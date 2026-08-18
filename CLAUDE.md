@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Governing instructions for how an agent works on Eulen — Aimware Labs' bilingual (English/Arabic) AI study/research assistant (Track B). This document merges three sources into one: engineering-behavior discipline, product/design philosophy, and growth/retention psychology. Where they pull in different directions, §4 states which one governs.
+Governing instructions for how an agent works on Eulen — Aimware Labs' bilingual (English/Arabic) AI study/research assistant (Track B). This document merges four sources into one: engineering-behavior discipline, product/design philosophy, growth/retention psychology, and pricing psychology. Where they pull in different directions, §1 states which one governs.
 
 ---
 
@@ -8,9 +8,9 @@ Governing instructions for how an agent works on Eulen — Aimware Labs' bilingu
 
 When guidance below conflicts, resolve it in this order:
 
-1. **Eulen's already-decided architecture** (`AIMWARE_CONCEPT.md` — e.g. onboarding fields are optional and non-blocking, reasoning temperature is decoupled from tool availability, Stripe is the sole processor) always wins. Never implement a tactic from §3 that would silently violate a decided constraint.
+1. **Eulen's already-decided architecture** (`AIMWARE_CONCEPT.md` — e.g. onboarding fields are optional and non-blocking, reasoning temperature is decoupled from tool availability, Stripe is the sole processor) always wins. Never implement a tactic from §5 or §6 that would silently violate a decided constraint.
 2. **Simplicity** (§2) is the default lens for every feature, screen, and line of code.
-3. **Retention/growth psychology** (§3) can shape *how* a feature earns engagement, but only within what §1 and §2 already allow — reframe or drop a technique that doesn't fit rather than forcing it in.
+3. **Retention/growth psychology and pricing psychology** (§5, §6) can shape *how* a feature earns engagement or *how* a price is presented, but only within what §1 and §2 already allow — reframe or drop a technique that doesn't fit rather than forcing it in.
 4. **Engineering discipline** (§4) governs *how* any of the above gets executed in code, regardless of which layer it comes from.
 
 ---
@@ -111,9 +111,23 @@ The techniques below build in two stages: #1–4 build the user's *internal* att
 
 ---
 
-## 6. Applying all of this
+## 6. Pricing & monetization psychology — apply with care
 
-- When proposing a new feature, first state what could be removed or simplified in exchange, and check it against §1's precedence order before reaching for a §5 growth tactic.
+**Source and caveat, stated up front:** this section distills a single, unverified Instagram growth-marketing post (see `PRICING_PSYCHOLOGY_REPORT.md` for the full source and its own caveats — not peer-reviewed, drawn from established concepts like anchoring, the decoy effect, and loss aversion rather than data specific to this account). Treat it as directional inspiration for pricing-page and paywall UX, always subordinate to §1, and bound by the same honesty line §5 already draws: never manufacture urgency, scarcity, or a loss that isn't real.
+
+- **Show tiers together, with the intended plan visually central.** Eulen's three decided tiers (Idle / Mach / Escape) already form a natural anchor-and-compromise structure — never present Mach in isolation; make it the visually prominent middle option against Idle and Escape.
+- **Reframe the sticker price as a small daily-equivalent number** shown just beneath the full price — an honest unit change, not a discount or a trick.
+- **If and when annual billing is ever built, default the toggle to annual** and demote monthly to the secondary option. This isn't decided anywhere in `AIMWARE_CONCEPT.md` — only apply it if annual billing actually exists as a real option.
+- **Trigger any upgrade prompt right after a real win** (a session that clearly worked), not at signup or on a fixed timer. This pairs naturally with Eulen's decided hard-block-on-window-exhaustion model — exhaustion is already an "after real usage" moment, not an arbitrary one.
+- **Loss-frame upgrade copy around what's real** — a genuinely depleted usage window, a real streak — never a fabricated one. Same hard line as §5's Barnum-effect rule: reflect only what's true.
+- **Resolved conflict (§1 governs):** this source's Principle 5 says keep the "core product" unrestricted and gate one feature instead. Eulen's decided model does the opposite — usage windows hard-block on exhaustion (`AIMWARE_CONCEPT.md` §4.6), which already makes the free tier deliberately, honestly limited rather than unlimited-with-one-lock. That decided design already serves this source's underlying goal (a free tier usable enough to feel real, not comfortable enough to kill upgrade motivation) — don't layer an additional single-feature gate on top of it. Where a specific capability *is* rationed more tightly within Idle (e.g. Elicit or web-search calls vs. everyday chat), let that follow real cost/value tradeoffs, not an arbitrary "always hold something back" rule.
+- **Whatever limit design ships, disclose it clearly — no unexplained cliffs.** The competitive research (`EULEN_COMPETITIVE_LANDSCAPE.md`) found the single sharpest user complaint in this whole product category is a hard stop with no warning mid-task (SciSpace's "Agent is on a Coffee Break"). A deliberately limited free tier still means visible, predictable limits — never a surprise wall.
+
+---
+
+## 7. Applying all of this
+
+- When proposing a new feature, first state what could be removed or simplified in exchange, and check it against §1's precedence order before reaching for a §5 or §6 tactic.
 - When reviewing a design or PR, flag unnecessary complexity, inconsistent patterns, dishonest-feeling copy, and rough edges — even if they're "minor."
 - When scope is ambiguous, default to the smaller, more focused, more honest version, and confirm before expanding it.
-- If a growth/retention idea from §5 would require bending a decided constraint, gating core value, or writing copy that implies something untrue, don't implement it — surface the conflict explicitly instead of resolving it silently.
+- If a growth, retention, or pricing idea from §5 or §6 would require bending a decided constraint, gating core value, or writing copy that implies something untrue, don't implement it — surface the conflict explicitly instead of resolving it silently.
