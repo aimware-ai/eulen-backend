@@ -1252,7 +1252,6 @@ doesn't mistake "this document didn't mention it" for "this document decided it"
 |---|---|---|
 | Numeric usage-limit values (5h/5d credit counts) | `AIMWARE_CONCEPT.md` §4.8.1, Open Risk #4 | Designs the *UX shape* (§10.3) that works regardless of the eventual numbers |
 | Institutional licensing mechanics | `AIMWARE_CONCEPT.md` §4.9.3, Open Risk #9 | Fixes only the register (§10.6), not the flow |
-| Memory persistence mechanism (embedding store vs. structured extraction vs. hybrid) | `AIMWARE_CONCEPT.md` §4.5.3, Open Risk #8 | A concrete, research-backed recommendation now exists (`EULEN_MEMORY_ARCHITECTURE.md`) — structured-fact-primary, vector-secondary, on Supabase — pending founder confirmation, not yet closed |
 | Attachment type allowlist, literal list | `AIMWARE_CONCEPT.md` §4.7.6, Open Risk #10 | Fixes only the UX consequence (§6.4) — no rejected-type failure state to design around |
 | Textbook copyright exposure | `AIMWARE_CONCEPT.md` §4.3.2, Open Risk #1 | Not a UX question; not addressed here |
 | Eulen's own visual identity (color, type, component system) | Not addressed in any governing document yet | Out of this blueprint's scope entirely — this is product/UX, not visual design; a separate workstream, the way `AIMWARE_VISUAL.md` was for Track A |

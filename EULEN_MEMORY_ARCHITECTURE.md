@@ -1,9 +1,7 @@
 # Eulen — Memory Architecture Recommendation
 
-**Status:** Research complete, synthesized into a concrete recommendation. Resolves
-`AIMWARE_CONCEPT.md` §4.5.3 / Open Risk #8's persistence-mechanism question,
-pending the founder's confirmation below — this document proposes an answer, it
-does not unilaterally close a `[OPEN]` item.
+**Status:** Founder-confirmed. Resolves `AIMWARE_CONCEPT.md` §4.5.3 / Open Risk #8's
+persistence-mechanism question — that item is now `[DECIDED]` and closed.
 **Built from:** five independent research passes — a general best-practices survey
 (`doc/MEMORY_BEST_PRACTICES_RESEARCH.md`) and four objective technical evaluations
 of `TencentCloud/TencentDB-Agent-Memory`, vLLM, LangChain, and LlamaIndex (each in
