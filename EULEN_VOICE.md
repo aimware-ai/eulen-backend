@@ -206,19 +206,43 @@ chat, delivered as a result rather than a conversation turn.
 
 ---
 
-## 6. Localization note (structural, not a voice choice)
+## 6. Localization — resolved, per the founder's decision
 
 `AIMWARE_CONCEPT.md` §4.16.1 requires full RTL UI support and Arabic chat at MVP.
 `AIMWARE_VOICE.md` §5.7 had fixed Eulen's *authored* Arabic interface strings to
 formal MSA, distinct from the model's own dialect-mirroring output. That structural
 requirement (RTL layout, MSA baseline for human-authored UI strings, the model still
-mirrors the student's spoken dialect) is unchanged by this document — it was never
-part of the "sound like Aimware" coupling this document is revising. **How Eulen's
-new first-person character voice translates into MSA** — whether the same
-precise/dry/quietly-invested personality reads naturally in formal Arabic, or needs
-its own calibration — is not resolved here and should not be assumed. Flagging this
-explicitly as a follow-on question for whoever owns Eulen's Arabic UI strings, rather
-than silently deciding it.
+mirrors the student's spoken dialect) is unchanged — it was never part of the
+"sound like Aimware" coupling this document revised.
+
+**What was genuinely open — how Eulen's new first-person character voice
+translates into MSA — is now resolved.** The founder's decision, stated plainly:
+
+- **English and MSA are equal, not primary-and-afterthought.** Every surface must
+  read with the same confidence, accuracy, polish, and functional completeness in
+  both languages. Neither is the "real" version the other is translated from in
+  spirit, even though in practice English is authored first and Arabic is derived
+  from it (§5.7's structural note on authoring order is unchanged — this is about
+  the *result* reading equally finished, not about which is written first).
+- **This is a translation and localization discipline, not a new voice
+  question.** Eulen's character (§1) doesn't get re-invented in Arabic — it gets
+  translated *accurately and contextually*, the way a skilled human localizer
+  would: attentive to terminology, phrasing, natural rhythm, and clarity in MSA on
+  its own terms, never a literal or word-for-word rendering of the English.
+- **Choose terms a student actually reaches for.** Familiar, approachable,
+  easy-to-pronounce vocabulary over technically-correct-but-stiff formal
+  alternatives, wherever MSA offers a real choice between them — consistent with
+  this whole document's "precision as a form of respect" instinct (§1), applied to
+  what makes a phrase land naturally rather than just parse correctly.
+- **No inconsistency, no broken layout, no language-specific defect is
+  acceptable in either language.** RTL mirroring (`AIMWARE_CONCEPT.md` §4.16.1)
+  and the MSA baseline are both structural requirements this document treats as
+  binding, not aspirational.
+
+This closes the question this section previously left open. Whoever authors
+Eulen's Arabic UI strings should translate against this document's English worked
+examples (§9) with the discipline above — not re-derive Eulen's personality
+independently in Arabic, and not treat the translation as secondary polish.
 
 ---
 

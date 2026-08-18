@@ -1144,8 +1144,18 @@ Full RTL UI required at MVP, not just translated strings (`AIMWARE_CONCEPT.md`
 mirrors completely in Arabic, not just the running text. Authored Arabic UI strings are
 formal MSA (`AIMWARE_VOICE.md` §5.7, unchanged); the model's own generated answers
 mirror the student's spoken dialect (`AIMWARE_CONCEPT.md` §4.16.2) — two different
-registers by design, not a bug to reconcile (see `EULEN_VOICE.md` §6 for the open
-question of how the new personality itself translates).
+registers by design, not a bug to reconcile.
+
+**Per the founder's decision: English and MSA are equal, not primary-and-
+afterthought** (`EULEN_VOICE.md` §6, resolved). Every surface ships with the same
+confidence, accuracy, polish, and functional completeness in both languages — no
+surface is "good enough" in Arabic if it wouldn't be acceptable in English, and no
+layout, interaction, or copy quality gap between the two is treated as tolerable
+localization debt. Eulen's Arabic strings are translated accurately and
+contextually against the English voice (`EULEN_VOICE.md` §1, §9), never literally,
+choosing terminology a student would actually reach for over technically-correct
+but stiff alternatives. This is a translation/localization discipline applied to
+an already-decided character, not a second voice being independently invented.
 
 ### 12.7 Academic source infrastructure
 
@@ -1242,10 +1252,9 @@ doesn't mistake "this document didn't mention it" for "this document decided it"
 |---|---|---|
 | Numeric usage-limit values (5h/5d credit counts) | `AIMWARE_CONCEPT.md` §4.8.1, Open Risk #4 | Designs the *UX shape* (§10.3) that works regardless of the eventual numbers |
 | Institutional licensing mechanics | `AIMWARE_CONCEPT.md` §4.9.3, Open Risk #9 | Fixes only the register (§10.6), not the flow |
-| Memory persistence mechanism (embedding store vs. structured extraction vs. hybrid) | `AIMWARE_CONCEPT.md` §4.5.3, Open Risk #8 | Fixes only the UX contract (visible, editable, per §6.6) — works under any backend implementation |
+| Memory persistence mechanism (embedding store vs. structured extraction vs. hybrid) | `AIMWARE_CONCEPT.md` §4.5.3, Open Risk #8 | A concrete, research-backed recommendation now exists (`EULEN_MEMORY_ARCHITECTURE.md`) — structured-fact-primary, vector-secondary, on Supabase — pending founder confirmation, not yet closed |
 | Attachment type allowlist, literal list | `AIMWARE_CONCEPT.md` §4.7.6, Open Risk #10 | Fixes only the UX consequence (§6.4) — no rejected-type failure state to design around |
 | Textbook copyright exposure | `AIMWARE_CONCEPT.md` §4.3.2, Open Risk #1 | Not a UX question; not addressed here |
-| Arabic character-voice calibration | `EULEN_VOICE.md` §6 | Flagged there; MSA structural baseline unchanged in the meantime |
 | Eulen's own visual identity (color, type, component system) | Not addressed in any governing document yet | Out of this blueprint's scope entirely — this is product/UX, not visual design; a separate workstream, the way `AIMWARE_VISUAL.md` was for Track A |
 | Council's quota model (own allowance vs. shared pool) | §7.6 | Fixes the feature shape; the numeric/pooling question waits on the same cost modeling as Open Risk #4 |
 | Study-group permission model, invite mechanism, usage-window pooling | §7.7 | Fixes tier gate and scope only; mechanics are implementation-phase |
