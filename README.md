@@ -6,8 +6,10 @@ Seed repository for **Eulen**, the Track B backend project of Aimware Labs.
 
 Early-stage and documentation-only. This repository does not yet contain any
 backend code, service, schema, or implementation. It currently holds the
-initial research and design-principles documents that will inform Eulen's
-product, UX, and architecture decisions once implementation work begins.
+competitive research, product/UX blueprint, and voice/design-principles
+documents that define Eulen before any implementation work begins. The next
+phase — a phased backend implementation plan — is built directly on top of
+`EULEN_UX_BLUEPRINT.md`.
 
 ## What is Eulen
 
@@ -20,6 +22,32 @@ two; the only link between them is a one-way analytics feed that Track A
 consumes for internal reporting.
 
 ## Repository contents
+
+### `EULEN_UX_BLUEPRINT.md`
+
+The authoritative product and UX blueprint — Point A (first contact) through
+Point Z (long-term retention). Covers Eulen's identity and positioning,
+target users, value proposition, information architecture (Chat, Library,
+Writer, Dashboard), end-to-end user journeys, core interaction patterns
+(citation/grounding UX, deep-research escalation, memory), the full feature
+set including agent tasks and skills, pricing/limits/entitlement UX, and
+retention mechanics. Built directly on top of `AIMWARE_CONCEPT.md` §4 —
+every `[DECIDED]` item there is a hard constraint here, every `[OPEN]` item
+stays explicitly open (see the blueprint's own §13) rather than being
+silently resolved. This is the document the backend implementation plan is
+built from.
+
+### `EULEN_VOICE.md`
+
+Eulen's own voice and character specification, founder-authorized to
+supersede `AIMWARE_VOICE.md` §5.6 for Eulen's product surfaces specifically.
+Defines Eulen as a first-person character — precision drawn from Elicit,
+quiet credibility drawn from Anara — distinct from Aimware Labs' own
+institutional marketing voice, while carrying forward the genuinely
+essential constraints (no internal disclosure, no demographic address, no
+fabricated claims, no named-competitor comparisons, humor-free failure
+states). `AIMWARE_VOICE.md` remains fully authoritative for Track A and for
+how the lab itself talks.
 
 ### `EULEN_COMPETITIVE_LANDSCAPE.md`
 
