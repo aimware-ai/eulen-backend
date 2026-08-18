@@ -393,13 +393,28 @@ student just picks back up; memory and Library are still there.
 
 ### 5.9 Institutional onboarding
 
-Kept intentionally light here since the mechanics are genuinely open
-(`AIMWARE_CONCEPT.md` §4.9.3, Open Risk #9). What's clear enough to state: an
-institutional buyer's journey is administrator-first (seat provisioning, not a
-student-style signup) and its copy register is `AIMWARE_VOICE.md` §5.8, unchanged —
-warmth without wit, no procurement dialect. Seat-management UI, invoicing flow, and
-provisioning mechanics are explicitly deferred to the backend design phase, not
-designed here.
+Per the founder's decision, mostly resolved — only the volume-discount schedule
+stays numeric-open (`AIMWARE_CONCEPT.md` §4.9.3, Open Risk #9).
+
+**The institution's side.** A university reaches Eulen through a salesperson, not
+a self-serve checkout — there is no institutional sign-up page. Once a deal
+closes, the institution gets one designated admin account and a dashboard showing
+seats used, who holds each one, and usage statistics. Billing is one lump invoice
+covering the seat pool, at the annual Mach-or-Escape sticker price times seat
+count (one tier per institution, not a mix), with a volume discount. Its copy
+register throughout is `AIMWARE_VOICE.md` §5.8, unchanged — warmth without wit,
+no procurement dialect.
+
+**The student's side.** Each purchased seat is a single-use activation key. A
+student redeems it as part of account creation — this is what puts them on the
+institutional plan; possessing a valid key is the proof of eligibility, with no
+separate university-email verification layered on top. From there, their
+experience is identical to any Mach/Escape student's, with one addition: they can
+still add a personal payment method in Settings → Billing even though nothing is
+being charged to it under normal circumstances. That card exists purely as a
+standing fallback for two cases — buying overage beyond what the seat includes
+(§10.4–§10.5, same mechanic as any subscriber), and the rare case where the
+institution's own renewal lapses (§10.6).
 
 ### 5.10 Changing university or major mid-use
 
@@ -806,7 +821,7 @@ consistent with the same line Anara and Perplexity's memory controls draw
 | Preferences | Language (English/Arabic), reasoning temperature default, role |
 | Memory | The full "what I remember" panel (§6.6) |
 | Notifications | Category toggles (§9.6) |
-| Billing | Plan (Idle/Mach/Escape), usage window status, overage credits, payment method (Stripe) |
+| Billing | Plan (Idle/Mach/Escape, or institutional seat, §5.9), usage window status, overage credits, payment method (Stripe) — a personal card is addable even on an institutional seat, as a standing overage/fallback method |
 | Skills | Saved skills (§7.5), organized by provenance; published/shared skills (Escape) |
 
 ### 9.6 Notification categories
@@ -946,12 +961,23 @@ Claude's own consumer overage model. Presented plainly at the moment of the bloc
 
 ### 10.6 Institutional/bulk tier
 
-Deliberately under-specified here — mechanics are `[OPEN]` in
-`AIMWARE_CONCEPT.md` §4.9.3. What's fixed: register is `AIMWARE_VOICE.md` §5.8
-(warmth without wit, no procurement dialect), pricing model is separate from
-Idle/Mach/Escape (a seat pool, not a per-user tier), and no institutional
-copy/pricing page ships until the mechanics exist — this document does not invent
-them.
+Per the founder's decision (§5.9 has the full onboarding-flow detail). Recapped
+here for the pricing/entitlement view specifically:
+
+- A seat *is* an annual Mach or Escape subscription — not a distinct institutional
+  tier with its own feature set. Everything else in this document's entitlement
+  matrix (§10.2) applies to an institutional student exactly as it does to anyone
+  else on that tier.
+- **Institutional payment failure, specifically.** If the institution's renewal
+  lapses — non-renewal, contract expiry, a delayed or failed payment — the system
+  first attempts to charge the affected student's own personal card if one is on
+  file (§5.9's standing-fallback payment method); if none exists, the seat follows
+  the exact same expiration handling as any other subscription lapse (§10.8's
+  paused-and-resumable pattern) — there is no separate, bespoke
+  institutional-access-revocation flow to design.
+- **What's still open:** only the volume-discount's numeric schedule — bundled
+  with the same cost-modeling work already tracked against Open Risk #4's usage
+  limits, not a separate product-shape question.
 
 ### 10.7 Upgrade triggers
 
@@ -1251,7 +1277,7 @@ doesn't mistake "this document didn't mention it" for "this document decided it"
 | Item | Where it's tracked | What this blueprint does instead |
 |---|---|---|
 | Numeric usage-limit values (5h/5d credit counts) | `AIMWARE_CONCEPT.md` §4.8.1, Open Risk #4 | Designs the *UX shape* (§10.3) that works regardless of the eventual numbers |
-| Institutional licensing mechanics | `AIMWARE_CONCEPT.md` §4.9.3, Open Risk #9 | Fixes only the register (§10.6), not the flow |
+| Institutional volume-discount numeric schedule | `AIMWARE_CONCEPT.md` §4.9.3, Open Risk #9 | The mechanics are now fully specified (§5.9, §10.6) — only the discount numbers wait on the same cost modeling as Open Risk #4 |
 | Attachment type allowlist, literal list | `AIMWARE_CONCEPT.md` §4.7.6, Open Risk #10 | Fixes only the UX consequence (§6.4) — no rejected-type failure state to design around |
 | Textbook copyright exposure | `AIMWARE_CONCEPT.md` §4.3.2, Open Risk #1 | Not a UX question; not addressed here |
 | Eulen's own visual identity (color, type, component system) | Not addressed in any governing document yet | Out of this blueprint's scope entirely — this is product/UX, not visual design; a separate workstream, the way `AIMWARE_VISUAL.md` was for Track A |
