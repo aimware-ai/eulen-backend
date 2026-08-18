@@ -6,7 +6,7 @@ backend implementation plan on.
 **Authority:** `AIMWARE_CONCEPT.md` §4 is the architecture this blueprint builds on
 top of — every `[DECIDED]` item there is a hard constraint here, never relitigated.
 Every `[BEST-JUDGMENT]` item there is refined into something concrete here. Every
-`[OPEN]` item there stays open here too (see §13) — this document does not close a
+`[OPEN]` item there stays open here too (see §14) — this document does not close a
 backend-architecture question by writing UX around it, it designs the UX so that
 whichever answer that question eventually gets, the UX still holds.
 **Voice:** every piece of UI copy quoted below is written against `EULEN_VOICE.md`,
@@ -22,7 +22,7 @@ read §§4–12 and know what capabilities and state the API/data model must sup
 and so a frontend/design team can read the same sections and know what the product
 actually is before a single pixel gets placed. Where a decision is genuinely open
 upstream (in the concept doc), this document says so explicitly rather than quietly
-picking an answer — see §13.
+picking an answer — see §14.
 
 ---
 
@@ -170,7 +170,7 @@ being paid for at this tier.
 Per the founder's decision, Eulen ships as a full workspace: **Chat**, **Library**,
 and **Writer** are three coequal top-level surfaces from day one, plus a
 **Dashboard** (named directly in the concept doc's tier matrix as a differentiated
-feature) and **Settings**.
+feature), **Council** (Escape-exclusive, §4.7), and **Settings**.
 
 ```
 ┌──────────┬──────────────────────────────────┐
@@ -215,6 +215,12 @@ What's actually in Library:
 - **Saved sources** — a source or passage the student explicitly pins out of a chat
   answer for later ("save this"), the same pattern Elicit and Consensus both use for
   moving a citation out of an ephemeral answer into something durable.
+- **Imported reference-manager libraries — per the founder's decision, in MVP
+  scope.** A student with an existing Zotero, Mendeley, or EndNote library can sync
+  it into Library directly rather than re-uploading everything by hand — every
+  competitor researched ships this; it meets students where their existing tooling
+  already lives. Pairs with the export capability decided in §13 (Artifacts &
+  Outputs): import brings a library in, export (BibTeX/RIS) gets citations back out.
 
 Library is organized simply: a flat, searchable, taggable collection — folders are a
 reasonable `[BEST-JUDGMENT]` addition if volume warrants it post-launch, but the MVP
@@ -223,24 +229,31 @@ interface" (`CLAUDE.md` §3).
 
 ### 4.3 Writer
 
-**Scope, per the founder's decision: unified — one surface that handles both general
-coursework documents and citation-grounded academic writing**, switching register
-based on what the student is actually working on rather than being two separate
-tools. Concretely:
+**Scope, per the founder's decision: unified — one surface, three sub-editors
+sharing one shell**, handling both general coursework documents and
+citation-grounded academic writing, switching register based on what the student is
+actually working on rather than being two separate tools. Concretely:
 
-- A rich-text document canvas, not a chat window — this is where the
-  "document/spreadsheet/slide working support" tier-matrix line
-  (`AIMWARE_CONCEPT.md` §4.9.2) lives.
+- A rich-text document canvas is the default and only sub-editor every tier gets —
+  this is where prose drafting, academic writing, and citation-grounded sections
+  live.
+- A lightweight spreadsheet grid and a simple slide editor are the other two
+  sub-editors named in the concept doc's tier matrix as "document/spreadsheet/slide
+  working support" (`AIMWARE_CONCEPT.md` §4.9.2) — genuinely different UI paradigms
+  from the document canvas, not a table pasted into prose, but sharing the same
+  navigation shell, the same citation/grounding plumbing, and the same
+  Eulen-drafts-with-you interaction model as the document editor.
+- **Tier gate, per the founder's decision:** Idle gets the document canvas only —
+  prose drafting and academic writing, no spreadsheet or slide sub-editor. Mach and
+  Escape unlock all three sub-editors (§7.1–§7.3, §10.2).
 - Eulen drafts *with* the student inline — suggestions, autocomplete, and edits
   appear in the document, attributable and reversible, never a silent full
   replacement.
 - When a claim in the document needs support, Eulen can pull a cited source in from
   the baseline knowledge layer or Library — the same grounding mechanism as Chat,
   surfaced as an inline citation rather than a chat citation card.
-- Handles the range the concept doc names — documents, spreadsheets, slides — plus
-  academic-writing-specific needs (structured sections, citation formatting) when
-  that's what the student is actually doing, without being two separately-branded
-  tools.
+- Documents, spreadsheets, and slides are all exportable — see §13 (Artifacts &
+  Outputs) for formats.
 
 ### 4.4 Dashboard
 
@@ -254,6 +267,7 @@ elsewhere in this document:
 | Streak (§9.7) | — | ✓ | ✓ |
 | Usage window remaining (§10.3) | — | ✓ | ✓ |
 | Recent threads / continue where you left off | — | ✓ | ✓ |
+| Weekly study recap (§11.4) | — | ✓ | ✓ |
 | Upcoming deadlines (from deadline-prep agent tasks, §7.4) | — | — | ✓ |
 | Recurring-monitoring task results (§7.4) | — | — | ✓ |
 | Suggested skill (§7.5, agent-created) | — | ✓ | ✓ |
@@ -274,7 +288,29 @@ Web-only at MVP (`AIMWARE_CONCEPT.md` §4.12, Stage 1). Persistent left-hand rai
 (Chat/Library/Writer/Dashboard + thread list), consistent with the mockup in §4
 above — familiar to anyone who's used any chat-based AI product, extended with the
 workspace surfaces rather than replacing the pattern outright. RTL mirrors the
-entire layout, not just the text direction (§12.6).
+entire layout, not just the text direction (§12.6). Council (§4.7) adds a fifth nav
+item, visible only on Escape — on Idle/Mach it simply isn't in the rail, rather than
+appearing greyed-out, consistent with how the reasoning-temperature tier gate
+handles a locked option (§6.5) versus a capability that doesn't exist for that tier
+at all.
+
+### 4.7 Council
+
+**Per the founder's decision: an independent, top-level surface, not a mode inside
+Chat or a behavior folded into High reasoning.** Escape-exclusive. Where Chat is
+Eulen answering directly, Council is Eulen answering by first deliberating with
+itself — inspired by the mechanism in `karpathy/llm-council` (independent parallel
+takes → cross-review → a synthesized final answer), rebuilt around Eulen-native
+**agents** rather than swapping in different third-party models, and around Eulen's
+own identity rather than a generic multi-model demo. Full specification, tier gate,
+and the reasoning behind the design choices are in §7.6.
+
+At the surface level: a student poses a question in Council the same way they would
+in Chat, but the view that unfolds shows the deliberation itself — several
+independent takes, then Eulen's own combined answer — rather than a single response
+appearing after a pause. This is a deliberate, visible design (see §7.6) matching
+the founder's requirement that Council read as its own feature, not an invisible
+depth setting.
 
 ---
 
@@ -365,6 +401,23 @@ warmth without wit, no procurement dialect. Seat-management UI, invoicing flow, 
 provisioning mechanics are explicitly deferred to the backend design phase, not
 designed here.
 
+### 5.10 Changing university or major mid-use
+
+A real lifecycle case the original journeys missed: a transfer, a new declared
+major, or graduation. The field lives in Settings → Account (§9.5); the *experience*
+of changing it, per the founder's decision, isn't a silent edit. Eulen acknowledges
+it conversationally, in character —
+
+> "Got it — Mechanical Engineering now. I'll adjust."
+
+— rather than the retrieval scope simply following the new value with no signal.
+This is consistent with treating Eulen as a character who notices things about the
+student (`EULEN_VOICE.md` §1), not a settings form that happens to affect answers
+downstream. What happens to memory entries anchored to the old university/major
+(blended with the new context, or kept distinguishable) is left as a
+`[BEST-JUDGMENT]` implementation detail — the founder decision fixed the *tone* of
+the moment, not the memory-retention mechanics underneath it.
+
 ---
 
 ## 6. Core Interaction Patterns
@@ -405,9 +458,13 @@ confident either way — directly responsive to the Elicit/Consensus finding tha
 vendor benchmarks consistently overstate real-world recall
 (`EULEN_COMPETITIVE_LANDSCAPE.md`, point 7).
 
-### 6.3 Deep research: auto-suggested, user-confirmed
+### 6.3 Deep research: auto-suggested and manually triggered
 
-Per the founder's decision. The routing layer (`AIMWARE_CONCEPT.md` §4.4.2) already
+Per the founder's decision, deep research now has two ways in — the automatic
+path from the original decision, unchanged, and a manual one added alongside it,
+never replacing it.
+
+**Auto-suggested.** The routing layer (`AIMWARE_CONCEPT.md` §4.4.2) already
 classifies every turn for whether baseline grounding is needed — deep research
 escalation extends that same classification with a second threshold: "this needs
 more than the baseline pass." When crossed, Eulen doesn't silently spend the
@@ -418,12 +475,57 @@ separate button. It surfaces the choice:
 > research across more sources. Want me to go ahead?"
 > `[ Go deeper ]   [ Just answer now ]`
 
+**Manually triggered.** A second, always-discoverable entry point sits next to
+the composer, alongside the reasoning-temperature control (§6.5) — a small "Deep
+research" action the student can reach for on any query, without waiting for
+Eulen to notice the need. This is the same kind of conscious, deliberate action
+Perplexity's and Anara's own deep-search entry points offer
+(`doc/PERPLEXITY_RESEARCH.md` §5.3, `doc/ANARA_RESEARCH.md` §5, "Agent / Deep
+Search") — though unlike either competitor, Eulen keeps exactly one named
+deep-research mode rather than a proliferating set of research/agent surfaces, for
+the reason given at the end of this section. Pressing it doesn't skip
+confirmation — it still names the cost before committing, the same principle
+§10.3 already applies to the automatic path, because a manually chosen expensive
+action deserves the same disclosure as a system-suggested one, not less:
+
+> "Deep research pulls from more sources and takes a few minutes — it'll draw on
+> your deep research quota for this window. Want me to start?"
+> `[ Start ]   [ Never mind ]`
+
+A manually triggered run and an auto-suggested one draw from the same quota and
+the same tier gate — there's no separate, more generous allowance for choosing it
+yourself.
+
+**Tier gate.** Idle has no deep research access at all (§10.2), and that has to
+read consistently across both entry points. The auto-suggested prompt already
+handles this by simply never firing for an Idle student — the routing layer's
+second threshold is moot when the tier can't act on it regardless of what the turn
+needs. The manual button can't rely on that same invisibility: it sits in a
+persistent part of the composer, not a contextual suggestion that only appears
+situationally, and quietly vanishing a fixture other tiers rely on would make the
+composer's own layout tier-dependent in a way nothing else in it is. So the manual
+button follows §6.5's reasoning-temperature pattern instead — visible to every
+student, shown locked on Idle rather than hidden:
+
+> *(Idle, tapping the locked button)*
+> "Deep research is part of Mach and Escape — Idle doesn't include it."
+> `[ See plans ]`
+
+On Mach, the button is active and draws against the *limited* deep-research
+allowance named in §10.2; on Escape, against the full allowance. The confirmation
+copy above doesn't change with remaining budget — only the composer's usage-window
+indicator (§10.3) does.
+
 This sidesteps the two failure modes the competitive research documented on both
-sides: Perplexity's proliferation of separately-named modes that even professional
-reviewers confused (fully manual), and a fully silent escalation that would spend a
-Mach/Escape student's limited quota without their awareness (fully automatic). The
-tier gate applies at the confirmation step — an Idle user simply never sees the
-prompt, since baseline grounding is all Idle includes.
+sides: Perplexity's proliferation of separately-named modes that even
+professional reviewers confused (fully manual, and multiplied — Deep Research,
+Labs, Pro Search, and Focus modes all doing adjacent things under different
+names, `EULEN_COMPETITIVE_LANDSCAPE.md` point 3 and `doc/PERPLEXITY_RESEARCH.md`
+§14), and a fully silent escalation that would spend a Mach/Escape student's
+limited quota without their awareness (fully automatic). Adding a manual trigger
+doesn't reopen that risk, because Eulen still exposes exactly one named
+deep-research capability with one confirmation shape, reached by two doors
+instead of one — not a second, separately-branded mode.
 
 ### 6.4 Attachments
 
@@ -457,6 +559,21 @@ also the primary vehicle for the "attentiveness, not jokes" warmth `EULEN_VOICE.
 §1 commits to — memory is where Eulen's personality actually gets to show it's
 paying attention.
 
+### 6.7 Explicit per-turn retrieval scope control
+
+Per the founder's decision, added on top of the invisible-by-default scoping
+described in §9.4: a student can narrow a specific question to a specific source —
+"just my Bio 301 notes," "using only this file" — rather than always relying on
+Eulen's automatic scoping. Concretely, an @-mention or an attach-scoped picker in
+the composer lets the student point a single turn at a Library item, an upload, or
+(where relevant) the declared course context specifically, the same shape as
+Anara's Library/Web/Auto toggle plus @-mention pattern (`ANARA_RESEARCH.md`).
+Two things this is *not*: it doesn't expose or require understanding of the
+university/major RAG silo mechanism underneath (§12.1) — the student picks a
+visible file or source, never a retrieval tier — and it doesn't replace the
+default automatic scoping, which stays the behavior for any turn the student
+doesn't explicitly scope.
+
 ---
 
 ## 7. Features, Capabilities, Tools & Workflows
@@ -464,21 +581,24 @@ paying attention.
 ### 7.1 Baseline (Idle — every tier inherits this)
 
 Conversational chat with always-on grounded retrieval (`AIMWARE_CONCEPT.md`
-§4.4.2), memory panel, Library (personal uploads + saved sources), Writer (unified,
-at base throughput), reasoning Low/Medium, capped web search, platform-provided
-skills, standard queue.
+§4.4.2), memory panel, Library (personal uploads + saved sources + reference-manager
+import), Writer (document canvas only — prose and academic writing, per §4.3's tier
+gate), reasoning Low/Medium, capped web search, platform-provided skills, standard
+queue.
 
 ### 7.2 Mach adds
 
 Elevated usage multiplier and priority queue, higher attachment/web-search caps,
-*limited* deep-research escalation access, full document/spreadsheet/slide Writer
-throughput, agent-created skills, Low/Medium/High reasoning, basic Dashboard.
+*limited* deep-research escalation access, the spreadsheet and slide sub-editors in
+Writer (full document/spreadsheet/slide throughput), agent-created skills,
+Low/Medium/High reasoning, basic Dashboard.
 
 ### 7.3 Escape adds
 
 Highest usage multiplier and priority, *full* deep-research access, agent
-multi-tasking and scheduled tasks (§7.4), user-created skills, full Dashboard,
-prioritized compute.
+multi-tasking and scheduled tasks (§7.4), user-created and shareable skills, full
+Dashboard, prioritized compute, **Council** (§7.6), and study-group/shared threads
+(§7.7).
 
 ### 7.4 Agent tasks — concrete specification
 
@@ -513,8 +633,8 @@ can cancel or edit a standing task at any time from the Dashboard.
 
 A **skill** is a reusable, named instruction bundle that customizes how Eulen
 approaches a recurring kind of task — "Exam Cram," "Explain Simply," "IEEE
-Citations," "Turn this into flashcards." Three provenance tiers, matching the
-concept doc's tier-matrix row exactly:
+Citations." Three provenance tiers, matching the concept doc's tier-matrix row
+exactly:
 
 - **Platform-provided (Idle+):** a small, curated library Aimware ships and
   maintains — the safe, always-available default set.
@@ -529,6 +649,91 @@ Skills are invoked the same way regardless of provenance — typed or selected i
 in the composer — so the tier distinction is about *who can make one*, not a
 different interaction model per tier.
 
+**Security, per the founder's decision: structurally limited privilege, not
+review.** A skill is persistent, student-authored instruction content that fires
+automatically on future turns without being re-stated — functionally close to a
+small, student-written system-prompt fragment, and `AIMWARE_CONCEPT.md` §4.15 names
+prompt-injection/jailbreak defense as explicit MVP security scope. Rather than a
+moderation queue, a skill is constrained by construction: it can never invoke
+anything, or reach any privilege, beyond what a normal user turn already could.
+Running a skill is architecturally identical to the student typing the skill's
+instruction directly — no elevated tool access, no bypass of the same
+prompt-injection defenses already scoped for MVP generally, whether the skill is
+platform-provided, agent-created, or user-created.
+
+**Sharing, per the founder's decision: a shareable community library.** A
+user-created skill isn't strictly private — a student can publish one for other
+students to discover and use, a genuinely differentiated feature (nothing in the
+competitive set has shareable, user-authored AI-behavior "recipes"). Because
+sharing multiplies exposure of skill content to other users, published skills sit
+behind a lightweight, named review step before they're publicly listed (distinct
+from the *security* posture above, which needs no review because privilege is
+already structurally capped) — this review is about content quality and
+appropriateness for a shared, discoverable library, not about re-litigating whether
+the skill can do anything dangerous, which it structurally can't. A private,
+unpublished skill needs no review at all.
+
+### 7.6 Council — concrete specification
+
+**Per the founder's decision: an independent feature with its own interface (§4.7),
+Escape-exclusive, and its own reasoning-temperature control, separate from the
+main Low/Medium/High dial used everywhere else (§6.5).** Concept and base mechanism
+are drawn from `karpathy/llm-council` — independent parallel takes on the same
+question, cross-reviewed, then synthesized into one final answer — rebuilt around
+Eulen-native **agents** in place of swapping in different third-party models, and
+around Eulen's own voice and identity rather than a generic multi-model
+demonstration.
+
+**How it works, concretely:**
+
+1. The student poses a question in the Council surface.
+2. Several independent agents — the same committed base model, given different
+   roles/framings rather than being different models — each produce their own
+   answer, without seeing each other's work.
+3. Each agent then reviews the *others'* answers (not its own), identifying what's
+   strong, what's missing, or what it would push back on.
+4. A final synthesis pass — in Eulen's own first-person voice, not a committee
+   transcript — combines the reviewed takes into one answer, the way the rest of
+   the product speaks.
+
+**What the student sees:** the independent takes and the cross-review are visibly
+shown, not hidden — this is a deliberate exception to the usual invisible-routing
+posture (`EULEN_VOICE.md` §2.1), because for Council specifically, *seeing the
+deliberation* is the feature the founder is asking for, not an internal mechanism
+being disclosed. Nothing about *how* the underlying model works is named or
+explained — no model identity, no architecture — only the outcome (multiple takes,
+reviewed, then combined) is visible, the same boundary the citation-grounding UX
+already draws for sources (§6.2).
+
+**Reasoning temperature:** Council's own Low/Medium/High dial governs how much each
+participating pass reasons before cross-review — independent from, and settable
+differently than, the dial governing ordinary Chat turns. A student might run
+everyday Chat at Medium but push Council to High for a question that specifically
+warrants it.
+
+**Tier gate and quota:** Escape-exclusive (§7.3, §10.2). Whether Council draws
+against its own dedicated allowance or shares the general usage pool is a numeric
+question bundled with the still-open usage-limit values (`AIMWARE_CONCEPT.md`
+§4.8.1, Open Risk #4) — not resolved here, since it's a cost-modeling question, not
+a product-shape one.
+
+### 7.7 Study groups & shared threads — concrete specification
+
+**Per the founder's decision: in scope, flagged as a genuine scope expansion**, not
+a small addition — the audit that surfaced this idea explicitly named the same
+discipline Track A's four-function ceiling models for this repository: don't let a
+real feature in without an explicit founder call, which this is. Real student
+behavior (studying together) that no competitor researched is built around.
+
+At minimum, this requires: a thread shared among more than one student account,
+visible permissions (who can post, who can only read), and a moderation posture for
+shared content — none of which exists anywhere else in this blueprint's
+single-user-by-default design. `[BEST-JUDGMENT — deferred]`: the concrete
+permission model, invite mechanism, and whether a shared thread draws against one
+participant's usage window or is split/pooled are implementation-phase design
+questions, not resolved here. Tier gate: Escape, consistent with Council and agent
+tasks as the other Escape-exclusive, higher-complexity features.
+
 ---
 
 ## 8. AI Capabilities, Agents, Models & Automation (UX-facing)
@@ -540,10 +745,14 @@ belongs to the backend plan this blueprint feeds into, not here.
   sees "retrieval fired" — they see an answer with a source (§6.2). This is the
   `AIMWARE_CONCEPT.md` §4.4.2 routing/classification step, entirely hidden per
   `EULEN_VOICE.md` §2.1.
-- **Deep research is the one moment the underlying process becomes visible**, and
-  only because the founder decided it should be a confirmed choice (§6.3) — not
-  because the mechanism is being disclosed, but because spending a tier-gated
-  resource deserves the student's awareness.
+- **Deep research is one moment the underlying process becomes visible**, and only
+  because the founder decided it should be a confirmed choice (§6.3) — not because
+  the mechanism is being disclosed, but because spending a tier-gated resource
+  deserves the student's awareness.
+- **Council (§7.6) is the other, more deliberate exception** — its whole value is
+  showing the deliberation, by founder decision, on its own dedicated surface
+  (§4.7). Still no model identity or architecture is ever named; only the outcome
+  (independent takes, reviewed, combined) is visible.
 - **Reasoning temperature is the only dial the student directly turns** on the
   model's own behavior (§6.5) — everything else about "how" Eulen thinks stays
   invisible infrastructure, by design and by `AIMWARE_VOICE.md` §0.1's still-binding
@@ -593,12 +802,12 @@ consistent with the same line Anara and Perplexity's memory controls draw
 
 | Section | Contents |
 |---|---|
-| Account | Name, email, password/OAuth, residence, university, major |
+| Account | Name, email, password/OAuth, residence, university, major, **delete account (§9.9)** |
 | Preferences | Language (English/Arabic), reasoning temperature default, role |
 | Memory | The full "what I remember" panel (§6.6) |
 | Notifications | Category toggles (§9.6) |
 | Billing | Plan (Idle/Mach/Escape), usage window status, overage credits, payment method (Stripe) |
-| Skills | Saved skills (§7.5), organized by provenance |
+| Skills | Saved skills (§7.5), organized by provenance; published/shared skills (Escape) |
 
 ### 9.6 Notification categories
 
@@ -607,6 +816,9 @@ Rare and factual by default (`EULEN_VOICE.md` §4.6), each independently togglea
 - **Streak** — a genuine milestone, not a daily nag.
 - **Agent-task results** — a recurring-monitoring result, or a deadline-prep
   milestone, ready to view.
+- **Council session ready** — a Council deliberation (§7.6) has finished.
+- **Weekly recap** — ready to view, only on the weeks there's something real in
+  it (§11.4).
 - **Usage window** — approaching or resetting, disclosed ahead of the block
   (§10.4), never after.
 - **Billing** — payment issues, plan changes. Always humor-free
@@ -641,6 +853,18 @@ Situational and warm, per `EULEN_VOICE.md` §4.3's "the best place for warmth":
 - **Empty memory panel:** explains, briefly, that it fills in as they use Eulen —
   never a guilt-trip about not having onboarded.
 
+### 9.9 Account deletion & data export
+
+Per the founder's decision: **self-service, soft delete, mirroring how message
+deletion already works** (`AIMWARE_CONCEPT.md` §4.7.3) rather than a support-
+ticket-only process or a genuine data purge. A "Delete my account" action in
+Settings → Account hides the student's account and content immediately from their
+own view and from Eulen's future responses; the underlying data is retained on the
+same indefinite-retention posture the concept doc already sets for the rest of the
+product (`AIMWARE_CONCEPT.md` §4.17), not a separately-invented policy. This keeps
+account deletion consistent with the one retention model already decided, rather
+than introducing a second one.
+
 ---
 
 ## 10. Pricing, Limits, Entitlements & Upgrade Paths
@@ -651,7 +875,11 @@ Idle / Mach / Escape shown together, Mach visually central, per `CLAUDE.md` §6'
 anchor-and-compromise structure — this is already the natural shape of three flat,
 decided tiers (`AIMWARE_CONCEPT.md` §4.9.1). Price shown with an honest
 daily-equivalent figure beneath the sticker price (same section) — a unit
-conversion, not a discount framing.
+conversion, not a discount framing. **Annual billing, per the founder's decision, is
+offered at launch alongside monthly** — per `CLAUDE.md` §6's own pricing-psychology
+guidance (which only applies once annual billing genuinely exists, and now does),
+the toggle defaults to annual with monthly as the secondary option, on the same
+tier-comparison view described above.
 
 ### 10.2 Entitlement matrix (refined)
 
@@ -662,12 +890,22 @@ conversion, not a discount framing.
 | Attachment caps | Base | Increased | Highest |
 | Web search | Included, capped | Higher cap | Highest cap |
 | Deep research escalation | Not included | Limited | Full |
-| Writer — documents/sheets/slides | Base | Full | Full, higher throughput |
+| Writer | Document canvas only | + spreadsheet/slide sub-editors | + higher throughput |
+| Export (§13) | Included | Included | Included |
+| Reference-manager import (§4.2) | Included | Included | Included |
 | Agent tasks (§7.4) | Not included | Not included | Included |
 | Dashboard | Not included | Basic | Full |
 | Scheduled/recurring tasks | Not included | Not included | Included |
 | Reasoning range | Low/Medium | Low/Medium/High | Low/Medium/High, prioritized |
-| Skills | Platform-provided | + agent-created | + user-created |
+| Skills | Platform-provided | + agent-created | + user-created, shareable |
+| Council (§7.6) | Not included | Not included | Included |
+| Study groups (§7.7) | Not included | Not included | Included |
+| Weekly study recap (§11.4) | Not included | Included | Included, with agent-task highlights |
+
+Deep research escalation (§6.3) covers both entry points identically — the
+manually triggered button and the auto-suggested prompt draw from the same
+quota and the same tier gate; there is no separate, more generous allowance for
+choosing it yourself.
 
 Numeric multipliers and caps stay unspecified here deliberately — those depend on
 the still-open cost modeling behind `AIMWARE_CONCEPT.md` §4.8.1 (Open Risk #4). This
@@ -722,6 +960,18 @@ use — never at signup, never on a fixed timer (`CLAUDE.md` §6). The limit-exh
 moment (§10.4) already is that trigger; no separate, manufactured upgrade prompt is
 needed on top of it.
 
+### 10.8 Downgrade & payment failure
+
+Per the founder's decision: **paused, resumable on re-upgrade — nothing is lost.**
+Scheduled agent tasks (§7.4), in-flight deep research, user-created and shareable
+skills (§7.5), and Council/study-group access (§7.6, §7.7) all go dormant rather
+than being deleted or becoming permanently inaccessible when a student drops from
+Escape/Mach to Idle or a payment fails. Re-upgrading picks everything back up
+exactly where it was. This is the most generous of the three options considered and
+was chosen specifically to avoid punishing a lapsed card the same way as a
+deliberate downgrade — the product doesn't need to distinguish the two cases,
+because the same graceful pause serves both.
+
 ---
 
 ## 11. Retention, Engagement & Loyalty
@@ -749,17 +999,84 @@ A recurring-monitoring task or a deadline-prep plan the student set up is exactl
 `CLAUDE.md` §5 technique #3's "sequence small commitments" — voluntary investment
 that pays the student back later, never gating core use, never mandatory.
 
-### 11.4 A shareable artifact — proposed, not yet decided
+### 11.4 The weekly study recap — shareable
 
-`CLAUDE.md` §5 technique #5 explicitly asks for a recurring, desirable, shareable
-artifact. Nothing in `AIMWARE_CONCEPT.md` currently specifies one. A natural
-candidate, given what's already designed: a **weekly study recap** — streak status,
-what got covered, what the recurring-monitoring tasks surfaced — generated
-automatically from real Dashboard data, worth having for its own sake, with sharing
-as a low-friction add-on rather than the point of the feature. **This is a proposal,
-not a decision** — flagged explicitly here rather than silently added to the
-entitlement matrix in §10.2, since it isn't named anywhere in the concept doc and
-deserves the founders' direct sign-off before it's treated as real scope.
+`CLAUDE.md` §5 technique #5 asks for a recurring, desirable, shareable artifact —
+built to be worth having for its own sake first, with any share action layered on
+top as a low-friction add-on, never the point of the feature. The founder has
+approved adopting this as real scope: the **weekly study recap**.
+
+**What's in it.** Everything in the recap is something that actually happened —
+the same "never fabricate" line running through `EULEN_VOICE.md` §2.3, and
+already governing the streak (§9.7), applies here without exception:
+
+- **Streak status** — the current streak, and whether it held or grew that week.
+- **What got covered** — which courses/topics the student's actual conversations
+  touched that week, drawn from real thread activity, never a generic "keep
+  studying" filler line.
+- **What the recurring-monitoring agent tasks surfaced** (§7.4, point 1) —
+  Escape only, since Mach doesn't have agent tasks to report on at all (see the
+  tier reasoning below).
+- **Notable milestones** — a real, checkable event: a first deep-research session
+  (§6.3), a deadline-prep plan (§7.4, point 2) completed, a new memory-panel
+  entry, and similar. Never an invented "insight" — only something the
+  Dashboard's own data already shows happened.
+
+If a week had nothing genuinely worth reporting, no recap generates for it. This
+is the same principle §7.4 already commits recurring-monitoring tasks to —
+**silence is the default, a result is the exception** — applied here instead of
+manufacturing a hollow "quiet week!" notification just to keep the cadence
+unbroken.
+
+**Cadence.** Generated once a week, at the start of the week, summarizing the
+seven days prior — a fixed, predictable cadence rather than a rolling "every 7
+days since signup" window, so it reads as a natural weekly check-in rather than
+an arbitrary per-user timer.
+
+**Tier availability, and why.** Mach and Escape, not Idle — the same logic
+`AIMWARE_CONCEPT.md` §4.9.2 and this blueprint's own Dashboard widget table
+(§4.4) already apply to every other Dashboard-adjacent feature: until there's a
+real Dashboard and real accumulated usage history, there's nothing genuine to
+summarize, and Idle has neither. This split wasn't separately specified by the
+founder, so the reasoning is stated explicitly rather than assumed: the recap's
+actual *content* varies between Mach and Escape the same way the Dashboard's own
+widget table already varies by tier — a Mach student's recap has streak, topics
+covered, and milestones; an Escape student's recap has all of that plus the
+recurring-monitoring section, because only Escape has agent tasks (§7.3)
+generating that data in the first place. This isn't a new gating rule invented
+for the recap — it falls directly out of what each tier already has to draw on.
+
+**Sharing.** The full recap is always available to the student first, complete,
+inside the Dashboard — never a teaser that requires sharing to unlock the rest of
+it. This is `CLAUDE.md` §5 point 6's constraint applied directly: the recap is
+the student's own earned result, and nothing about viewing it in full is ever
+gated behind a share or invite action. A share action sits next to it — it
+generates a plain, shareable card version of the same content, with nothing
+added or dressed up for the shared version that isn't already in the recap the
+student already has — and is purely optional, per point 5's "desirability
+first, share prompt second."
+
+> **Your week, Feb 2–8** *(an Escape-tier recap)*
+>
+> Nine days in a row now.
+>
+> You spent most of your time in Organic Chemistry this week, then Data
+> Structures. Thermo didn't come up once — first week that's happened since you
+> started.
+>
+> I checked in on Cell Bio like you asked. One thing worth flagging: a new
+> lecture upload on enzyme kinetics went up since last week.
+>
+> That's everything real to report. See you next week.
+>
+> `[ Share ]`
+
+**Surfacing.** The recap lands as a Dashboard widget (§4.4) and as a
+notification (§9.6) — reusing the same two delivery mechanisms every other
+Dashboard-adjacent feature already has, rather than inventing a third.
+
+Added to the entitlement matrix (§10.2) and the Dashboard widget table (§4.4)
+accordingly — no longer an open item (see §14).
 
 ### 11.5 Referral — deliberately not designed yet
 
@@ -800,7 +1117,12 @@ overridden" UI would be solving a problem that shouldn't come up often.
 Load beyond inference capacity is absorbed by a queue, never a hard failure
 (`AIMWARE_CONCEPT.md` §4.14). UX consequence: a genuine "queued" state in the
 composer (distinct from ordinary latency and from a usage-limit block) is needed —
-honest about what's happening, not disguised as a longer thinking animation.
+honest about what's happening, not disguised as a longer thinking animation. **Per
+the founder's decision: no estimate, ever** — "you're queued, I'll start as soon as
+I can," with a visible status, never a number or a countdown attached. This is
+never wrong, because it never claims anything specific — consistent with
+`EULEN_VOICE.md` §2.3's "never fabricate" line applied to a moment (system load)
+that's genuinely unpredictable to promise a time against.
 
 ### 12.4 Soft delete and branching
 
@@ -818,16 +1140,100 @@ this whole blueprint leans on elsewhere.
 ### 12.6 RTL and bilingual
 
 Full RTL UI required at MVP, not just translated strings (`AIMWARE_CONCEPT.md`
-§4.16.1) — every surface in §4 (Chat, Library, Writer, Dashboard, Settings) mirrors
-completely in Arabic, not just the running text. Authored Arabic UI strings are
+§4.16.1) — every surface in §4 (Chat, Library, Writer, Dashboard, Council, Settings)
+mirrors completely in Arabic, not just the running text. Authored Arabic UI strings are
 formal MSA (`AIMWARE_VOICE.md` §5.7, unchanged); the model's own generated answers
 mirror the student's spoken dialect (`AIMWARE_CONCEPT.md` §4.16.2) — two different
 registers by design, not a bug to reconcile (see `EULEN_VOICE.md` §6 for the open
 question of how the new personality itself translates).
 
+### 12.7 Academic source infrastructure
+
+Verified via `doc/ACADEMIC_SOURCE_RESEARCH.md` — facts and founder decisions, not
+new claims made here.
+
+**Elicit's raw-retrieval path is real, not assumed.** Verified directly against
+Elicit's OpenAPI spec: `POST /search/papers` and `POST /search/trials` return only
+structured metadata and abstracts, with no LLM-generated field in either schema —
+Eulen's own model can reason over Elicit-retrieved material without double-
+processing through Elicit's synthesis layer, exactly as the citation-grounding UX
+(§6.2) assumes. Full paper text is not available in the general case (abstract-only
+unless open-access) — the grounding UX should never imply full-text access it
+doesn't have.
+
+**Source stack for MVP, per the founder's decision: free/open-access only.**
+PubMed/PMC (Open Access subset), arXiv, Springer Nature's free tier, CrossRef, DOAJ,
+and Elicit's own corpus — all usable today with no licensing negotiation. Scopus,
+IEEE Xplore, and ScienceDirect all require a paid/negotiated commercial license and
+stay a named future option, not silently dropped, if broader journal coverage is
+ever funded. **JSTOR is excluded outright, not deferred** — its terms explicitly
+prohibit using its data "to build, train, fine-tune, or otherwise enhance the
+output of any LLM," a hard legal blocker rather than a cost question. Semantic
+Scholar carries a real access risk worth flagging to the backend team specifically:
+it has stated it is not currently approving new third-party API keys.
+
+**Source credibility, per the founder's decision: a heuristic proxy, not a paid
+subscription or an accepted gap.** No free, API-accessible predatory-journal
+blocklist exists anywhere (the original Beall's List is defunct; Cabells, the main
+paid successor, has no confirmed API) — this is a verified gap, not a preference.
+The credibility signal Eulen builds instead: DOAJ membership as a positive
+legitimacy signal, Crossref's free Retraction Watch database for retraction
+exclusion (both free, live APIs), and citation-count/recency re-ranking in the
+style Consensus already validated (`CONSENSUS_RESEARCH.md`). Imperfect, but real
+and free — the alternative (silence on credibility entirely) was explicitly not
+chosen.
+
+**No Arabic-language academic source with genuine public API access was found.**
+A real, verified gap given Eulen's bilingual scope, not a silent omission — flagged
+here for whoever designs the retrieval layer, not resolved.
+
 ---
 
-## 13. Open Items — Explicitly Deferred, Not Resolved Here
+## 13. Artifacts & Outputs
+
+What Eulen can actually produce, in what format, and how that differs by surface —
+a gap the blueprint's own self-audit found: nothing below invents a new capability,
+it assembles and formats decisions already made elsewhere in this document plus a
+handful the founder settled directly.
+
+### 13.1 Output taxonomy
+
+| Output | Produced by | Format / surface | Export |
+|---|---|---|---|
+| Grounded chat answer with inline citation | Chat (§6.2) | Inline in the conversation | N/A |
+| Prose document | Writer (§4.3) | Document canvas | DOCX, PDF |
+| Spreadsheet | Writer (§4.3, Mach+) | Spreadsheet sub-editor | CSV, XLSX |
+| Slide deck | Writer (§4.3, Mach+) | Slide sub-editor | PDF, PPTX |
+| Saved source / passage | Library (§4.2) | Library item | BibTeX, RIS |
+| Deep research report | Chat, Deep Research (§6.3) | Structured report in-thread | DOCX, PDF |
+| Study plan / practice questions | Agent tasks (§7.4) | Dashboard + notification | DOCX, PDF |
+| Flashcards / quiz | Skills (§7.5), agent tasks (§7.4) | **A lightweight dedicated viewer** (§13.2) | CSV (question/answer pairs) |
+| Recurring-monitoring digest | Agent tasks (§7.4) | Dashboard + notification | N/A (in-product only) |
+| Weekly study recap | Retention (§11.4) | Dashboard + notification | Shareable card (§11.4) |
+| Council deliberation + synthesis | Council (§7.6) | Council surface | DOCX, PDF (synthesis only, by default) |
+| Bibliography / citation list | Writer, Library | Compiled from any conversation or document | BibTeX, RIS |
+
+### 13.2 Flashcards and quizzes — dedicated viewer
+
+Per the founder's decision: flashcards and practice-question sets get **a
+lightweight, purpose-built review surface** — flip/reveal for flashcards,
+multiple-choice or short-answer interaction for quizzes — living inside Library or
+Writer, not rendered as plain chat text. This is what makes them actually function
+as a study tool (something to revisit, not a wall of text scrolled past once),
+consistent with how this audience actually uses flashcards.
+
+### 13.3 Export, per the founder's decision: full parity, every tier
+
+DOCX/PDF for documents, CSV/XLSX for tables and spreadsheets, PPTX for slides,
+BibTeX/RIS for citations — available identically across Idle, Mach, and Escape, not
+tier-gated. This matches the baseline every competitor researched ships and
+directly answers the "you own your work" expectation the competitive research
+flagged as a real trust requirement for academic users (Perplexity's Pages was
+criticized for exactly the opposite).
+
+---
+
+## 14. Open Items — Explicitly Deferred, Not Resolved Here
 
 Nothing above silently closes one of these. Listed so a backend or design team
 doesn't mistake "this document didn't mention it" for "this document decided it":
@@ -839,27 +1245,38 @@ doesn't mistake "this document didn't mention it" for "this document decided it"
 | Memory persistence mechanism (embedding store vs. structured extraction vs. hybrid) | `AIMWARE_CONCEPT.md` §4.5.3, Open Risk #8 | Fixes only the UX contract (visible, editable, per §6.6) — works under any backend implementation |
 | Attachment type allowlist, literal list | `AIMWARE_CONCEPT.md` §4.7.6, Open Risk #10 | Fixes only the UX consequence (§6.4) — no rejected-type failure state to design around |
 | Textbook copyright exposure | `AIMWARE_CONCEPT.md` §4.3.2, Open Risk #1 | Not a UX question; not addressed here |
-| A shareable weekly-recap artifact (§11.4) | Not tracked anywhere upstream | Proposed, explicitly flagged as undecided, not added to the entitlement matrix |
 | Arabic character-voice calibration | `EULEN_VOICE.md` §6 | Flagged there; MSA structural baseline unchanged in the meantime |
 | Eulen's own visual identity (color, type, component system) | Not addressed in any governing document yet | Out of this blueprint's scope entirely — this is product/UX, not visual design; a separate workstream, the way `AIMWARE_VISUAL.md` was for Track A |
+| Council's quota model (own allowance vs. shared pool) | §7.6 | Fixes the feature shape; the numeric/pooling question waits on the same cost modeling as Open Risk #4 |
+| Study-group permission model, invite mechanism, usage-window pooling | §7.7 | Fixes tier gate and scope only; mechanics are implementation-phase |
+| University/major-change memory handling (blend vs. archive) | §5.10 | Fixes the *tone* of the moment; the memory-retention mechanic underneath is unresolved |
 
 ---
 
-## 14. Summary — the blueprint at a glance
+## 15. Summary — the blueprint at a glance
 
 - **Identity:** a study assistant built around one specific student's actual
   coursework, not a general research tool adapted for students.
 - **Voice:** Eulen, a real character (`EULEN_VOICE.md`) — precise like Elicit, quietly
   credible like Anara, first-person, its own thing entirely.
-- **Shape:** a full workspace — Chat, Library, Writer, Dashboard — not a single chat
-  window.
+- **Shape:** a full workspace — Chat, Library, Writer, Dashboard, and (Escape)
+  Council — not a single chat window.
 - **Trust mechanism:** every grounded claim shows its source, inline, checkable,
-  always.
-- **Escalation:** deep research is offered, never sprung or hidden.
+  always; Elicit's own raw-retrieval path is verified real, not assumed (§12.7).
+- **Escalation:** deep research is offered — auto-suggested or manually triggered,
+  never sprung or hidden.
+- **Deliberation:** Council (Escape) makes Eulen's own reasoning process visible by
+  design, on its own surface, with its own reasoning-temperature control.
 - **Memory:** visible, editable, the primary vehicle for warmth.
-- **Money:** three flat tiers, disclosed limits, upgrade prompts only after a real
-  win.
-- **Retention:** an honest streak, real memory, genuine agent tasks doing background
-  work — no manufactured pressure anywhere in the loop.
+- **Outputs:** full export parity (DOCX/PDF/CSV/XLSX/PPTX/BibTeX/RIS) across every
+  tier, plus a dedicated flashcard/quiz viewer and reference-manager import.
+- **Money:** three flat tiers, annual or monthly, disclosed limits, upgrade prompts
+  only after a real win; a downgrade or failed payment pauses entitlements rather
+  than deleting anything.
+- **Retention:** an honest streak, real memory, a weekly recap, genuine agent tasks
+  doing background work — no manufactured pressure anywhere in the loop.
+- **Scope, deliberately held:** no plagiarism-evasion tooling, no systematic-review
+  workflows, no journal auto-formatting, no exam-topic prediction — all explicitly
+  considered and explicitly declined, not silently absent.
 - **What's still open stays open** — nothing here quietly resolves a backend
   decision that belongs to the founders or the implementation-phase team.
