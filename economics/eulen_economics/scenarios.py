@@ -11,6 +11,16 @@ from dataclasses import dataclass
 from .actions import cost_table
 from .aggregate import ConcurrencyEstimate, capacity_multiplier_needed, estimate_peak_concurrency
 from .config import EulenEconomicConfig, ProviderName
+from .growth import (
+    JORDAN_TOTAL_TERTIARY_ENROLLMENT,
+    MilestoneCapacityEstimate,
+    all_capacity_estimates,
+)
+from .institutional import (
+    DEFAULT_MARGIN_FLOOR,
+    InstitutionalDiscountSweep,
+    scenario_institutional_discount_sweep,
+)
 from .providers import default_config
 from .simulate import SimulationResult, run_population_simulation
 from .tiers import TierBucketCapacities, all_tier_capacities
@@ -286,6 +296,50 @@ def scenario_exam_period_concurrency(
 
 
 # ---------------------------------------------------------------------------
+# Scenario 7: Jordan growth-model-driven concurrency/infrastructure sizing
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class GrowthCapacityScenario:
+    tam: int
+    estimates: list[MilestoneCapacityEstimate]
+
+
+def scenario_growth_capacity(
+    config: EulenEconomicConfig, tam: int = JORDAN_TOTAL_TERTIARY_ENROLLMENT
+) -> GrowthCapacityScenario:
+    return GrowthCapacityScenario(tam=tam, estimates=all_capacity_estimates(config, tam))
+
+
+# ---------------------------------------------------------------------------
+# Scenario 8: institutional volume-discount schedule
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class InstitutionalDiscountScenario:
+    mach: InstitutionalDiscountSweep
+    escape: InstitutionalDiscountSweep
+
+
+def scenario_institutional_discounts(
+    config: EulenEconomicConfig,
+    n_users: int = DEFAULT_N_USERS,
+    simulated_days: int = DEFAULT_SIMULATED_DAYS,
+    margin_floor: float = DEFAULT_MARGIN_FLOOR,
+) -> InstitutionalDiscountScenario:
+    return InstitutionalDiscountScenario(
+        mach=scenario_institutional_discount_sweep(
+            config, "mach", margin_floor=margin_floor, n_users=n_users, simulated_days=simulated_days
+        ),
+        escape=scenario_institutional_discount_sweep(
+            config, "escape", margin_floor=margin_floor, n_users=n_users, simulated_days=simulated_days
+        ),
+    )
+
+
+# ---------------------------------------------------------------------------
 # Full suite
 # ---------------------------------------------------------------------------
 
@@ -301,6 +355,8 @@ class FullScenarioSuite:
     safety_margin_sweep: SafetyMarginSweepScenario
     overage_markup_sweep: OverageMarkupScenario
     exam_period_concurrency: ConcurrencyScenario
+    growth_capacity: GrowthCapacityScenario
+    institutional_discounts: InstitutionalDiscountScenario
 
 
 def run_all_scenarios(config: EulenEconomicConfig | None = None) -> FullScenarioSuite:
@@ -315,6 +371,8 @@ def run_all_scenarios(config: EulenEconomicConfig | None = None) -> FullScenario
     safety_margin_sweep = scenario_safety_margin_sweep(cfg)
     overage_markup_sweep = scenario_overage_markup_sweep(cfg)
     exam_period_concurrency = scenario_exam_period_concurrency(cfg)
+    growth_capacity = scenario_growth_capacity(cfg)
+    institutional_discounts = scenario_institutional_discounts(cfg)
 
     return FullScenarioSuite(
         baseline=baseline,
@@ -326,4 +384,6 @@ def run_all_scenarios(config: EulenEconomicConfig | None = None) -> FullScenario
         safety_margin_sweep=safety_margin_sweep,
         overage_markup_sweep=overage_markup_sweep,
         exam_period_concurrency=exam_period_concurrency,
+        growth_capacity=growth_capacity,
+        institutional_discounts=institutional_discounts,
     )

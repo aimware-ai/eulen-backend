@@ -1,19 +1,21 @@
 # Eulen — Unit Economics Model
 
-**Status: `AIMWARE_CONCEPT.md` Open Risk #4 is now CLOSED — see §11 for the final decision
-record.** §1–§10 below are this model's original build-out, kept intact for the method and
-reasoning they document, but their specific numbers have been superseded by an executable
-simulation package (`economics/`) and real external benchmark research; §11 says exactly what
-changed and why, and is the section to read for the numbers actually in effect. Built step by
-step from three research passes: `doc/USAGE_LIMIT_RESEARCH.md` (enforcement algorithm + first cost
-model), `doc/INFERENCE_PROVIDER_COMPARISON.md` (real bridge-phase provider pricing), and
+**Status: `AIMWARE_CONCEPT.md` Open Risk #4 is CLOSED (§11) and Open Risk #9's remaining
+institutional-discount item is CLOSED (§12.4).** §1–§10 below are this model's original build-out,
+kept intact for the method and reasoning they document, but their specific numbers have been
+superseded by an executable simulation package (`economics/`) and real external benchmark research.
+§11 records the usage-limit decision round; §12 records a second round covering the Jordan growth/
+concurrency model and the institutional discount schedule. Built step by step from three research
+passes: `doc/USAGE_LIMIT_RESEARCH.md` (enforcement algorithm + first cost model),
+`doc/INFERENCE_PROVIDER_COMPARISON.md` (real bridge-phase provider pricing), and
 `doc/USAGE_FORECASTING_METHODOLOGY.md` (usage-distribution and worst-case methodology), then
 finalized against `doc/COMPARABLE_USAGE_BENCHMARKS.md` (real comparable-product usage benchmarks)
-and the founder's own explicit decisions on safety margin, overage markup, and migration strategy.
+and the founder's own explicit decisions across two rounds.
 
-**Read this first if you only read one thing:** §11. Everything before it is the derivation this
-document originally used to get there; the numbers stopped there, but the reasoning in §1–§9 does
-not need to be re-read to trust §11's conclusions — it's cited from there, not repeated.
+**Read this first if you only read one thing:** §11 and §12. Everything before them is the
+derivation this document originally used to get there; the numbers stopped there, but the reasoning
+in §1–§9 does not need to be re-read to trust §11/§12's conclusions — it's cited from there, not
+repeated.
 
 ---
 
@@ -539,21 +541,205 @@ profiles after this change (true margin, including overage revenue): Mach 75.6�
 88.4–95.9%, depending on profile — see the regenerated report's §4 for the full breakdown by
 profile and the naive-vs-true margin distinction §0's bug-fix made visible.
 
-### 11.5 What is still genuinely open after this round
+### 11.5 What was still genuinely open after this round — see §12 for what happened to each
 
-Consistent with §10's own discipline — nothing below is guessed at to make this section feel more
-finished than it is:
+Consistent with §10's own discipline — nothing below was guessed at to make this section feel more
+finished than it was at the time:
 
 - **Real Eulen-specific traffic remains unmeasured.** The recalibration trigger from §3/`USAGE_LIMIT_RESEARCH.md`
   §4.2 is unchanged: the first 30 days of production traffic, or the first 1,000 active users,
   whichever comes first, should re-run this model against real data, not comparable-product proxies.
+  **Founder direction, §12.1: this stays deferred by design, not a blocker.**
 - **The aggregate/concurrent capacity risk (§6) is untouched by this round** and remains the larger of
   the two risks per §6.4's own finding — it needs a real founder-supplied growth/go-to-market
   projection and confirmation of DeepInfra's actual concurrency ceiling, neither of which any amount
-  of further research or simulation can supply on its own.
+  of further research or simulation can supply on its own. **Addressed in §12.2** with a real
+  population anchor and three named adoption scenarios.
 - **The RunPod native-phase throughput figure is still a proxy** (a 32B-class-model benchmark, not
   Eulen's actual fine-tuned Qwen3.8-Max-27B checkpoint) — §7's option 3 (re-derive native-phase
   numbers once real throughput data exists) was not chosen over option 2, but remains available to
-  revisit once that data exists.
+  revisit once that data exists. **Founder direction, §12.3: stays deferred — capacity/cost accounted
+  for using the existing proxy, no new throughput benchmarking done.**
 - **The institutional volume-discount numeric schedule** (`AIMWARE_CONCEPT.md` §4.9.3, referenced
   from Open Risk #9) was explicitly out of scope for this round and stays open on its own.
+  **Closed in §12.4.**
+
+---
+
+## §12. Second decision round — growth modeling and institutional pricing
+
+The founder gave explicit direction on each of §11.5's four remaining items, rather than leaving
+them all in a single undifferentiated "still open" bucket. This section records what happened to
+each one, in the same order.
+
+### 12.1 Real Eulen-specific traffic — stays deferred, by design, not a gap
+
+**Founder direction:** real usage data must remain deferred until Eulen is live and generating it —
+and its absence should **not** be treated as a reason to block or hedge any current pricing/financial
+decision. Reasonable external benchmarks and modeled assumptions are the standing basis for every
+number in this document until real data exists.
+
+**Nothing changes as a result of this** — it is a confirmation of the posture §3, §11.3, and
+`doc/COMPARABLE_USAGE_BENCHMARKS.md` already took, made explicit rather than left implicit. The
+recalibration trigger (first 30 days of production, or first 1,000 active users) is unchanged and
+remains the point at which real data *should* start informing this model — not a precondition for
+treating the model as usable before then.
+
+### 12.2 Aggregate/concurrent capacity — a real Jordan growth model
+
+**Founder direction:** don't leave this to me. Propose a practical growth model using real Jordan
+population/enrollment data and realistic adoption scenarios, clearly labeling every assumption. The
+founder's own stated ambition: Eulen should reach, at minimum, **awareness across all university
+students in Jordan** — with no reliable numeric projection beyond that.
+
+**Addressable population (Observed, cited).** Jordan's Ministry of Higher Education and Scientific
+Research, via Petra (the Kingdom's official government news agency), reported on 2026-05-14, for
+academic year 2025-2026: **480,009 total students enrolled in Jordan's higher-education sector** —
+287,320 (60%) in public institutions (10 universities, 10 university colleges), 192,689 (40%) in
+private institutions (18 universities, 42 community colleges). Of the total, **55,410 (11.5%) are
+international students from 119 countries**, leaving **424,599 Jordanian nationals**. This is now
+`eulen-backend/economics/eulen_economics/growth.py`'s `JORDAN_TOTAL_TERTIARY_ENROLLMENT` constant —
+the addressable-market anchor this document's earlier §6.2 said only the founders could supply.
+
+**Three adoption scenarios, each an ASSUMED milestone shape anchored to a real external benchmark —
+none of these percentages are sourced numbers themselves, each is this document's own reasoned
+interpolation, explicitly labeled as such:**
+
+- **Conservative anchor:** standard early-stage consumer/SaaS market-sizing guidance — startups
+  typically capture 1–5% of their serviceable addressable market in the first few years, with a
+  realistic 3-year benchmark closer to ~2% (statsforstartups.com / shno.co market-sizing guidance).
+- **Base anchor:** Khanmigo's own real, sourced engagement floor — only ~15% of students *with
+  product access* use it regularly (`doc/COMPARABLE_USAGE_BENCHMARKS.md` §2.1, Khan Academy's own
+  redesign announcement). Eulen's direct-to-student distribution (no K-12-style institutional
+  gatekeeping standing between the product and the student) plausibly clears this floor at maturity
+  under a realistic, non-aggressive scenario.
+- **Optimistic anchor, bounded two ways:** on the upper side, a global 20,000-respondent study finds
+  over 70% of students already use ChatGPT specifically (74% in developed countries), and a UK survey
+  found generative-AI usage for assessments jump from 53% to 88% in a single year (HEPI/Kortext 2025
+  Student Generative AI Survey) — evidence the underlying *behavior* is already normalized at a
+  70–90% ceiling, but evidence about the category, not about any one branded product's achievable
+  share, since ChatGPT's free tier and universal brand awareness are not transferable advantages.
+  Optimistic is deliberately kept well under this ceiling. On the lower side, a real single-product
+  outlier disciplines how aggressive "optimistic" is allowed to be: Fizz, a campus social app, reached
+  70–95% download penetration at specific US campuses within roughly a year (TechCrunch, 2022–2023
+  reporting) — aided by direct incentives (free food for downloads) and social-network viral loops.
+  Eulen's own Study Groups / shared-thread feature (`EULEN_UX_BLUEPRINT.md` §7.7) is a structurally
+  similar viral mechanism for a study tool, which is why Optimistic is allowed to run meaningfully
+  above the generic SaaS benchmark — but Fizz's own numbers are a single-campus, incentivized
+  outlier, not a national-market organic-adoption precedent, so Optimistic deliberately stays well
+  under Fizz's own figures too.
+
+| Scenario | Year 1 | Year 2 | Year 3 | Mature (Year 4+) |
+|---|---|---|---|---|
+| Conservative | 1.0% (4,800 users) | 3.0% (14,400) | 6.0% (28,801) | 10.0% (48,001) |
+| Base | 3.0% (14,400) | 10.0% (48,001) | 18.0% (86,402) | 25.0% (120,002) |
+| Optimistic | 8.0% (38,401) | 20.0% (96,002) | 35.0% (168,003) | 50.0% (240,004) |
+
+**The founder's stated floor — "awareness across all university students in Jordan" — is
+*awareness*, not active usage**, and is treated here as a separate, easier-to-clear funnel stage: a
+population of 424,599–480,009 spread across a bounded, enumerable set of 28 universities and 52
+university colleges is a tractable grassroots/campus-ambassador marketing target, structurally
+unlike trying to reach "awareness" across an unbounded global market. Nothing in this section
+depends on resolving exactly how full awareness is achieved (a go-to-market question, not an
+economics one) — only the *active-usage* fraction of it matters for the capacity math below.
+
+**Concurrency and RunPod infrastructure sizing at each milestone**, computed by feeding each
+scenario's active-user count through the same `aggregate.py` estimator already used for the
+single-cohort illustration in Sec 8 of the generated report, holding `fraction_active_in_peak_window
+= 0.15` and the seasonal exam-period multiplier `2.35×` (already Observed/cited from the
+Quizlet/Google Trends study, §3 above) constant across all milestones. RunPod pod counts and monthly
+infra cost reuse `providers.py`'s existing, already-flagged 32B-class-model throughput proxy
+(577 tokens/sec peak, 3.0× duty-cycle discount → ~192 effective tokens/sec/pod) — **deliberately no
+new throughput benchmarking was done for this**, per the founder's explicit instruction (§12.3).
+Full table: `economics/EULEN_ECONOMIC_SIMULATION_RESULTS.md` §9. Selected milestones:
+
+| Scenario | Milestone | Active users | Peak concurrent sessions | RunPod pods needed | RunPod monthly infra cost |
+|---|---|---|---|---|---|
+| Conservative | Year 1 | 4,800 | 1,692 | 66 | ~$67,016 |
+| Base | Year 1 | 14,400 | 5,076 | 198 | ~$201,048 |
+| Base | Mature | 120,002 | 42,301 | 1,650 | ~$1,675,402 |
+| Optimistic | Mature | 240,004 | 84,601 | 3,300 | ~$3,350,804 |
+
+**Reading this honestly:** these RunPod pod counts and dollar figures are a **capacity-accounting
+exercise, not a validated infrastructure budget** — they inherit every caveat the underlying proxy
+already carries (a 32B-class-model benchmark, not Eulen's actual fine-tuned checkpoint; an ASSUMED
+3×–5× duty-cycle discount). Their value is directional and comparative: they show infra needs scale
+roughly linearly with the adoption scenario (as expected, since concurrency is a linear function of
+active users at fixed behavioral assumptions), and they give a first-order sense of scale (tens of
+pods at a modest Year-1 cohort, low thousands at Optimistic maturity) worth having on record before
+launch, not a number to commit capital against without the real throughput work §12.3 explicitly
+defers. **DeepInfra's own concurrency ceiling remains an unconfirmed gap** (`doc/INFERENCE_PROVIDER_COMPARISON.md`)
+— during the bridge phase specifically (where Eulen actually operates today), this RunPod-pod
+accounting is not the immediate capacity question; DeepInfra's shared infrastructure is. That gap is
+unchanged by this section and remains genuinely open (§6.3).
+
+### 12.3 RunPod native-phase throughput — deliberately still deferred
+
+**Founder direction:** keep RunPod's expected capacity, infrastructure requirements, and costs
+accounted for in the overall economics, but defer the detailed, tedious throughput/implementation
+work — not tonight's priority.
+
+**Honored exactly as stated.** §12.2 above folds RunPod capacity and cost into the growth model using
+the *existing* proxy figures already in `providers.py` (`RUNPOD_A100_SELF_HOSTED`) — no new
+benchmarking, no new throughput measurement, no change to `runpod_economics`'s underlying numbers.
+This satisfies "keep it accounted for" without doing the "detailed and tedious" work the founder
+explicitly named as out of scope for this round. §7's option 3 (re-derive native-phase numbers once
+real throughput data exists) remains available whenever that work becomes the priority.
+
+### 12.4 Institutional volume-discount schedule — closes the remainder of Open Risk #9
+
+**Founder direction:** the discount structure should follow from Mach/Escape's own already-decided
+pricing and this package's own completed margin math — not from new external research. Determine
+what's financially defensible without undermining Mach/Escape's economics.
+
+**Method.** `eulen_economics/institutional.py` sweeps only `monthly_price_usd` downward by a discount
+fraction, holding every other tier parameter (bucket sizes, action costs, entitlements) identical to
+retail, and re-runs the exact same population simulation used everywhere else in this package —
+under the **heavy** usage profile specifically, not expected usage, because institutional/
+university-affiliated cohorts are plausibly correlated toward heavier, more exam-synchronized usage
+than the general individual population (the same correlated-demand concern §6 already raises for
+the aggregate case). A margin floor of **50% true margin** was chosen as the bar a discount level
+must clear to count as "defensible" — BEST-JUDGMENT, not externally sourced: comfortably above raw
+COGS breakeven, with real headroom for the uncosted operational overhead §9 already names (Supabase/
+Tinybird/hosting, the memory layer's own LLM-mediated write path), against a retail heavy-usage
+baseline of 76.4% (Mach) / 89.1% (Escape).
+
+**The finding, stated plainly because it's the honest one, not the expected one: cost is not the
+binding constraint on institutional discounting at current DeepInfra bridge-phase economics.** The
+sweep (`economics/EULEN_ECONOMIC_SIMULATION_RESULTS.md` §10) shows Mach clearing the 50% floor up to
+a **90% discount** (margin 50.2% at $1.00/seat/mo) and Escape clearing it at every discount tested up
+to 90% (margin 59.7%). This is a direct consequence of §0's own headline finding — DeepInfra bridge
+pricing is roughly 16× cheaper per message than the RunPod proxy — carried through to its logical
+conclusion: **the current cost structure gives far more discount headroom than any realistic
+institutional deal would ever use.**
+
+**This means the actual discount ceiling should be set by market/positioning judgment, not cost** —
+offering anywhere near a 90% discount would badly undervalue and commoditize the product regardless
+of whether the unit economics technically allow it. **Recommended schedule (BEST-JUDGMENT, using
+standard enterprise/education-SaaS volume-discount conventions, not derived from further external
+research per the founder's own direction)**, all of it far inside the cost-driven ceiling and
+therefore carrying negligible incremental margin risk relative to retail:
+
+| Seats | Discount | Mach true margin at this discount | Escape true margin at this discount |
+|---|---|---|---|
+| 10–49 | 10% | 74.9% | 88.1% |
+| 50–199 | 20% | 73.3% | 87.0% |
+| 200–499 | 30% | 71.4% | 85.6% |
+| 500+ (flagship/anchor deals, negotiable) | up to 35–40% | ~68–69% | ~83–84% |
+
+Every tier in this schedule sits within a few points of the retail heavy-usage margin — meaningfully
+different from the retail price, not meaningfully different from the retail *risk*. This is a
+genuine business decision, not a resolved research finding, and is presented as this document's own
+recommendation rather than something the math alone proves correct — but the math does establish,
+concretely, that the schedule is not COGS-constrained.
+
+**One caveat that must travel with this schedule, not be forgotten alongside it:** this entire
+discount ceiling is a **bridge-phase-specific finding**, dependent on DeepInfra's currently cheap
+per-message pricing. `AIMWARE_CONCEPT.md` §4.9.3 already commits institutional licenses to **one
+annual Mach-or-Escape tier per institution** — a 12-month lock-in. If Eulen migrates to native RunPod
+hosting mid-contract (§7's chosen strategy: size generously against DeepInfra now, transition
+deliberately later), real per-message cost could rise ~16× per §0/§3, and this discount schedule was
+**not** re-validated against that scenario — doing so was explicitly out of scope for this round
+(§12.3). Before signing any multi-year or auto-renewing institutional commitment at these discount
+levels, re-run `institutional.py`'s sweep with `config.with_provider(ProviderName.RUNPOD)` to confirm
+the schedule still holds — a five-minute check against code that already exists, not new work.

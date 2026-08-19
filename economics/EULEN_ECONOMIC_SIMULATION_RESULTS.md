@@ -40,9 +40,9 @@ This is the concrete illustration of `EULEN_UNIT_ECONOMICS.md` Sec 7's bridge-to
 
 | Tier | Mean cost/user/mo | P95 cost/user/mo | Exhaustion rate | Overage purchase rate | Margin (naive, ignores overage revenue) | Margin (true, includes overage revenue) |
 |---|---|---|---|---|---|---|
-| idle | $0.173291 | $0.673478 | 0.0% | 1.9% | N/A | **N/A** |
-| mach | $1.16 | $4.38 | 0.0% | 53.2% | 88.4% | **90.2%** |
-| escape | $1.32 | $4.94 | 0.0% | 53.6% | 95.6% | **95.9%** |
+| idle | $0.171170 | $0.657008 | 0.0% | 1.8% | N/A | **N/A** |
+| mach | $1.13 | $4.41 | 0.0% | 50.8% | 88.7% | **90.4%** |
+| escape | $1.08 | $4.41 | 0.0% | 50.6% | 96.4% | **96.6%** |
 
 The naive column is what a subscription-price-vs-total-cost calculation gives if overage credit *revenue* isn't counted -- it's shown specifically because it's the wrong number and this report wants that visible, not hidden. Overage is priced at cost (1.0x multiplier, `OveragePricing` default) in this run -- a conservative, no-markup assumption, not a recommendation; see `providers.py`.
 
@@ -50,9 +50,9 @@ The naive column is what a subscription-price-vs-total-cost calculation gives if
 
 | Tier | Mean cost/user/mo | P95 cost/user/mo | Exhaustion rate | Overage purchase rate | Margin (naive, ignores overage revenue) | Margin (true, includes overage revenue) |
 |---|---|---|---|---|---|---|
-| idle | $0.335016 | $1.22 | 0.0% | 5.3% | N/A | **N/A** |
-| mach | $4.28 | $17.19 | 0.0% | 79.8% | 57.2% | **75.6%** |
-| escape | $4.35 | $16.02 | 0.0% | 79.1% | 85.5% | **88.4%** |
+| idle | $0.329507 | $1.24 | 0.0% | 5.2% | N/A | **N/A** |
+| mach | $3.69 | $13.76 | 0.0% | 80.0% | 63.1% | **77.6%** |
+| escape | $4.16 | $16.23 | 0.0% | 79.0% | 86.1% | **88.8%** |
 
 The naive column is what a subscription-price-vs-total-cost calculation gives if overage credit *revenue* isn't counted -- it's shown specifically because it's the wrong number and this report wants that visible, not hidden. Overage is priced at cost (1.0x multiplier, `OveragePricing` default) in this run -- a conservative, no-markup assumption, not a recommendation; see `providers.py`.
 
@@ -60,9 +60,9 @@ The naive column is what a subscription-price-vs-total-cost calculation gives if
 
 | Tier | Mean cost/user/mo | P95 cost/user/mo | Exhaustion rate | Overage purchase rate | Margin (naive, ignores overage revenue) | Margin (true, includes overage revenue) |
 |---|---|---|---|---|---|---|
-| idle | $0.419394 | $1.69 | 0.0% | 8.2% | N/A | **N/A** |
-| mach | $2.63 | $9.57 | 0.0% | 68.7% | 73.7% | **81.5%** |
-| escape | $2.80 | $11.49 | 0.0% | 71.0% | 90.7% | **91.9%** |
+| idle | $0.448648 | $1.67 | 0.0% | 7.8% | N/A | **N/A** |
+| mach | $2.34 | $9.54 | 0.0% | 69.2% | 76.6% | **82.9%** |
+| escape | $2.58 | $9.78 | 0.0% | 70.5% | 91.4% | **92.4%** |
 
 The naive column is what a subscription-price-vs-total-cost calculation gives if overage credit *revenue* isn't counted -- it's shown specifically because it's the wrong number and this report wants that visible, not hidden. Overage is priced at cost (1.0x multiplier, `OveragePricing` default) in this run -- a conservative, no-markup assumption, not a recommendation; see `providers.py`.
 
@@ -108,7 +108,9 @@ Given how often overage is purchased even under expected usage (Sec 4), a modest
 | 35.0% | 950 | 2,376 | 5,702 |
 | 50.0% | 855 | 2,138 | 5,132 |
 
-## 8. Exam-period aggregate concurrency estimate
+## 8. Exam-period aggregate concurrency estimate (illustrative 2,000-user cohort)
+
+This section's `base_active_users` is an illustrative placeholder cohort size, kept for continuity with earlier runs of this report. Section 9 below replaces it with a real population anchor and named growth scenarios -- read that section for the actual capacity-planning numbers.
 
 **Inputs (ASSUMED, business-model inputs this simulator cannot supply on its own):**
 
@@ -121,3 +123,60 @@ Given how often overage is purchased even under expected usage (Sec 4), a modest
 - Estimated peak concurrent sessions: **705**
 - Required throughput at peak: **5,287.5 tokens/sec**
 - No capacity figure was supplied for comparison -- `doc/INFERENCE_PROVIDER_COMPARISON.md` did not find a published concurrency ceiling for DeepInfra; this is a real, unresolved gap, not filled in here by assumption.
+
+## 9. Jordan growth model: active-user milestones and infrastructure sizing
+
+Addressable population (TAM): **480,009** total tertiary students in Jordan -- Observed, Ministry of Higher Education via Petra (Jordan News Agency), 2026-05-14, academic year 2025-2026. Three adoption scenarios (conservative/base/optimistic) are ASSUMED milestone shapes anchored to real external benchmarks -- see `EULEN_UNIT_ECONOMICS.md` Sec 12 for the full citation trail. RunPod pod counts and infra cost use the same unverified 32B-class-model throughput proxy already flagged in `providers.py` -- no new throughput benchmarking was done for this section.
+
+| Scenario | Milestone | Penetration | Active users | Peak concurrent sessions | Required tokens/sec | RunPod pods needed | RunPod monthly infra cost |
+|---|---|---|---|---|---|---|---|
+| conservative | year_1 | 1.0% | 4,800 | 1,692 | 12,690.0 | 66 | $67,016.07 |
+| conservative | year_2 | 3.0% | 14,400 | 5,076 | 38,070.0 | 198 | $201,048.21 |
+| conservative | year_3 | 6.0% | 28,801 | 10,152 | 76,142.6 | 396 | $402,096.42 |
+| conservative | mature | 10.0% | 48,001 | 16,920 | 126,902.6 | 660 | $670,160.70 |
+| base | year_1 | 3.0% | 14,400 | 5,076 | 38,070.0 | 198 | $201,048.21 |
+| base | year_2 | 10.0% | 48,001 | 16,920 | 126,902.6 | 660 | $670,160.70 |
+| base | year_3 | 18.0% | 86,402 | 30,457 | 228,425.3 | 1,188 | $1,206,289.26 |
+| base | mature | 25.0% | 120,002 | 42,301 | 317,255.3 | 1,650 | $1,675,401.75 |
+| optimistic | year_1 | 8.0% | 38,401 | 13,536 | 101,522.6 | 528 | $536,128.56 |
+| optimistic | year_2 | 20.0% | 96,002 | 33,841 | 253,805.3 | 1,320 | $1,340,321.40 |
+| optimistic | year_3 | 35.0% | 168,003 | 59,221 | 444,157.9 | 2,310 | $2,345,562.45 |
+| optimistic | mature | 50.0% | 240,004 | 84,601 | 634,510.6 | 3,300 | $3,350,803.50 |
+
+## 10. Institutional volume-discount sweep (heavy usage, per-seat)
+
+Margin floor used to bound a defensible schedule: **50.0%** true margin under heavy usage -- BEST-JUDGMENT, not externally sourced; see `institutional.py` for the reasoning. Swept by discounting `monthly_price_usd` only; bucket sizes, action costs, and usage pattern are identical to the retail tier.
+
+### Mach
+
+| Discount | Effective price/mo | True margin | Clears floor? |
+|---|---|---|---|
+| 0.0% | $10.00 | 76.4% | Yes |
+| 10.0% | $9.00 | 74.9% | Yes |
+| 20.0% | $8.00 | 73.3% | Yes |
+| 30.0% | $7.00 | 71.4% | Yes |
+| 40.0% | $6.00 | 69.2% | Yes |
+| 50.0% | $5.00 | 66.6% | Yes |
+| 60.0% | $4.00 | 63.6% | Yes |
+| 70.0% | $3.00 | 60.0% | Yes |
+| 80.0% | $2.00 | 55.6% | Yes |
+| 90.0% | $1.000000 | 50.2% | Yes |
+
+**Maximum defensible discount at this floor: 90.0%.**
+
+### Escape
+
+| Discount | Effective price/mo | True margin | Clears floor? |
+|---|---|---|---|
+| 0.0% | $30.00 | 89.1% | Yes |
+| 10.0% | $27.00 | 88.1% | Yes |
+| 20.0% | $24.00 | 87.0% | Yes |
+| 30.0% | $21.00 | 85.6% | Yes |
+| 40.0% | $18.00 | 83.8% | Yes |
+| 50.0% | $15.00 | 81.6% | Yes |
+| 60.0% | $12.00 | 78.7% | Yes |
+| 70.0% | $9.00 | 74.8% | Yes |
+| 80.0% | $6.00 | 69.0% | Yes |
+| 90.0% | $3.00 | 59.7% | Yes |
+
+**Maximum defensible discount at this floor: 90.0%.**

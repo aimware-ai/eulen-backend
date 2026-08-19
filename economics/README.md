@@ -67,9 +67,11 @@ economics/
     tiers.py              Derives bucket capacities from tier budgets + active pricing
     usage_model.py          Usage distribution (log-normal, calibrated P95:P50), seasonal exam-period ramp, action mix
     aggregate.py               Peak-concurrency / capacity estimation (Erlang-flavored)
-    simulate.py                  Monte Carlo population simulation over the real bucket-enforcement logic
-    scenarios.py                  The named scenarios from the founder's request list
-    report.py                      Markdown report rendering
+    growth.py                    Jordan TAM + adoption-scenario growth model, feeding aggregate.py
+    institutional.py               Institutional volume-discount margin sweep
+    simulate.py                      Monte Carlo population simulation over the real bucket-enforcement logic
+    scenarios.py                      The named scenarios from the founder's request list
+    report.py                          Markdown report rendering
   tests/                              pytest suite validating the model logic itself
   run.py                                CLI entry point -- runs everything, writes a report
 ```

@@ -167,8 +167,15 @@ def render_markdown(suite: FullScenarioSuite) -> str:
         )
     w("")
 
-    # --- Concurrency ---
-    w("## 8. Exam-period aggregate concurrency estimate")
+    # --- Concurrency (illustrative cohort) ---
+    w("## 8. Exam-period aggregate concurrency estimate (illustrative 2,000-user cohort)")
+    w("")
+    w(
+        "This section's `base_active_users` is an illustrative placeholder cohort "
+        "size, kept for continuity with earlier runs of this report. Section 9 "
+        "below replaces it with a real population anchor and named growth "
+        "scenarios -- read that section for the actual capacity-planning numbers."
+    )
     w("")
     est = suite.exam_period_concurrency.estimate
     w("**Inputs (ASSUMED, business-model inputs this simulator cannot supply on its own):**")
@@ -189,5 +196,65 @@ def render_markdown(suite: FullScenarioSuite) -> str:
             "not filled in here by assumption."
         )
     w("")
+
+    # --- Growth-model-driven capacity ---
+    w("## 9. Jordan growth model: active-user milestones and infrastructure sizing")
+    w("")
+    w(
+        f"Addressable population (TAM): **{suite.growth_capacity.tam:,}** total tertiary "
+        "students in Jordan -- Observed, Ministry of Higher Education via Petra "
+        "(Jordan News Agency), 2026-05-14, academic year 2025-2026. Three "
+        "adoption scenarios (conservative/base/optimistic) are ASSUMED "
+        "milestone shapes anchored to real external benchmarks -- see "
+        "`EULEN_UNIT_ECONOMICS.md` Sec 12 for the full citation trail. RunPod "
+        "pod counts and infra cost use the same unverified 32B-class-model "
+        "throughput proxy already flagged in `providers.py` -- no new "
+        "throughput benchmarking was done for this section."
+    )
+    w("")
+    w(
+        "| Scenario | Milestone | Penetration | Active users | Peak concurrent sessions | "
+        "Required tokens/sec | RunPod pods needed | RunPod monthly infra cost |"
+    )
+    w("|---|---|---|---|---|---|---|---|")
+    for est9 in suite.growth_capacity.estimates:
+        m = est9.milestone
+        pods = f"{est9.runpod_pods_needed:,}" if est9.runpod_pods_needed is not None else "N/A"
+        cost = _fmt_usd(est9.runpod_monthly_infra_cost_usd) if est9.runpod_monthly_infra_cost_usd is not None else "N/A"
+        w(
+            f"| {m.scenario.value} | {m.milestone.value} | {_fmt_pct(m.penetration_fraction)} | "
+            f"{m.active_users:,} | {est9.concurrency.peak_concurrent_sessions:,.0f} | "
+            f"{est9.concurrency.required_tokens_per_second:,.1f} | {pods} | {cost} |"
+        )
+    w("")
+
+    # --- Institutional discount schedule ---
+    w("## 10. Institutional volume-discount sweep (heavy usage, per-seat)")
+    w("")
+    w(
+        f"Margin floor used to bound a defensible schedule: **{_fmt_pct(suite.institutional_discounts.mach.margin_floor)}** "
+        "true margin under heavy usage -- BEST-JUDGMENT, not externally sourced; "
+        "see `institutional.py` for the reasoning. Swept by discounting "
+        "`monthly_price_usd` only; bucket sizes, action costs, and usage pattern "
+        "are identical to the retail tier."
+    )
+    w("")
+    for label, sweep in (("Mach", suite.institutional_discounts.mach), ("Escape", suite.institutional_discounts.escape)):
+        w(f"### {label}")
+        w("")
+        w("| Discount | Effective price/mo | True margin | Clears floor? |")
+        w("|---|---|---|---|")
+        for r in sweep.results_by_discount:
+            clears = "Yes" if r.simulation.implied_margin >= sweep.margin_floor else "No"
+            w(
+                f"| {_fmt_pct(r.discount_fraction)} | {_fmt_usd(r.effective_monthly_price_usd)} | "
+                f"{_fmt_pct(r.simulation.implied_margin)} | {clears} |"
+            )
+        w("")
+        if sweep.max_defensible_discount is not None:
+            w(f"**Maximum defensible discount at this floor: {_fmt_pct(sweep.max_defensible_discount)}.**")
+        else:
+            w("**No swept discount level clears the floor.**")
+        w("")
 
     return "\n".join(lines)
