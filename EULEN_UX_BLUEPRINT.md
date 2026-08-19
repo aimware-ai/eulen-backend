@@ -83,8 +83,8 @@ what class you're in.
 
 ### 2.1 Primary user: the university student
 
-Jordanian and Levantine university students, per `AIMWARE_CONCEPT.md` §0's framing
-of the training corpus and dialect design. Onboarding fields (`AIMWARE_CONCEPT.md`
+Jordanian and Levantine university students, per `AIMWARE_CONCEPT.md` §4.3.1's
+book-library sourcing and §4.16.2's dialect design. Onboarding fields (`AIMWARE_CONCEPT.md`
 §4.6.2) imply the concrete profile the product is built around: a student with a
 declared university, a declared major, studying in some mix of English and Arabic
 source material, at a specific point in a specific degree.
@@ -110,14 +110,14 @@ at MVP (that's explicitly future scope, `AIMWARE_CONCEPT.md` §6.1).
 
 ### 2.3 Tertiary user: the institutional buyer
 
-Institutional/bulk licensing is in MVP scope, mechanics unspecified
-(`AIMWARE_CONCEPT.md` §4.9.3, Open Risk #9). This user is a university administrator
+Institutional/bulk licensing is in MVP scope, with its mechanics and volume-discount
+schedule specified (`AIMWARE_CONCEPT.md` §4.9.3). This user is a university administrator
 deciding whether to buy seats for a student body, not a student. Their needs are
 different in kind, not degree: clear terms, no procurement dialect
 (`AIMWARE_VOICE.md` §5.8's register — carried forward unchanged, since it was never
 about the lab-vs-Eulen voice split), and confidence the product actually works for
-their students before committing budget. Given the mechanics are genuinely open,
-§10.6 treats this lightly rather than over-specifying.
+their students before committing budget. §5.9 carries the onboarding flow and §10.6
+the pricing/entitlement view.
 
 ---
 
@@ -393,8 +393,8 @@ student just picks back up; memory and Library are still there.
 
 ### 5.9 Institutional onboarding
 
-Per the founder's decision, mostly resolved — only the volume-discount schedule
-stays numeric-open (`AIMWARE_CONCEPT.md` §4.9.3, Open Risk #9).
+Per the founder's decision, fully specified — mechanics and volume-discount schedule
+alike (`AIMWARE_CONCEPT.md` §4.9.3).
 
 **The institution's side.** A university reaches Eulen through a salesperson, not
 a self-serve checkout — there is no institutional sign-up page. Once a deal
@@ -728,9 +728,9 @@ warrants it.
 
 **Tier gate and quota:** Escape-exclusive (§7.3, §10.2). Council draws against the
 **same general usage pool** as everything else, not a separate dedicated
-allowance — resolved by the usage-limit cost modeling that closed
-`AIMWARE_CONCEPT.md` Open Risk #4 (see §10.2 above, `EULEN_UNIT_ECONOMICS.md`
-§11). That same modeling confirmed Council's Escape-exclusivity is a product/
+allowance — settled by the usage-limit cost modeling behind the credit values in
+`AIMWARE_CONCEPT.md` §4.8.1 (see §10.2 above, `EULEN_UNIT_ECONOMICS.md`
+§10). That same modeling confirmed Council's Escape-exclusivity is a product/
 positioning choice, not an economic necessity — its simulated margin impact is
 negligible everywhere it was tested, including on Mach.
 
@@ -924,12 +924,11 @@ manually triggered button and the auto-suggested prompt draw from the same
 quota and the same tier gate; there is no separate, more generous allowance for
 choosing it yourself.
 
-Numeric multipliers and caps stay unspecified in this table deliberately — it
-remains the *shape* of entitlement, not the numbers — but the underlying cost
-modeling that used to block them is now closed. Final per-tier 5h/5d credit
+Numeric multipliers and caps stay unspecified in this table deliberately — it is
+the *shape* of entitlement, not the numbers. Final per-tier 5h/5d credit
 values, and the economic validation behind two of this matrix's rows
 specifically, live in `AIMWARE_CONCEPT.md` §4.8.1 and `EULEN_UNIT_ECONOMICS.md`
-§11: **Deep research escalation**'s "Limited on Mach / Full on Escape" split is
+§10: **Deep research escalation**'s "Limited on Mach / Full on Escape" split is
 economically necessary, not just a product-tier convention — simulated under
 heavy usage, unrestricted Deep Research access on Mach costs roughly 21
 percentage points of gross margin, enough to push Mach below its target; **Council**
@@ -938,8 +937,8 @@ positioning choice — its simulated margin impact is negligible (within noise)
 on both Mach and Escape, so nothing about its cost requires gating it there.
 
 Council and Deep Research both draw against the **same general credit pool**
-described in §10.3/§10.4, not a separate dedicated allowance — this was an open
-question (§7.6) that the simulation resolved by construction: every action type,
+described in §10.3/§10.4, not a separate dedicated allowance — the simulation
+settles this by construction: every action type,
 Council included, is costed and debited through the identical dual-window
 token-bucket mechanism, and no scenario in the simulated results required
 splitting it out.
@@ -993,9 +992,9 @@ here for the pricing/entitlement view specifically:
   the exact same expiration handling as any other subscription lapse (§10.8's
   paused-and-resumable pattern) — there is no separate, bespoke
   institutional-access-revocation flow to design.
-- **What's still open:** only the volume-discount's numeric schedule — bundled
-  with the same cost-modeling work already tracked against Open Risk #4's usage
-  limits, not a separate product-shape question.
+- **Volume discount, per seat count:** 10% at 10–49 seats, 20% at 50–199, 30% at
+  200–499, and up to 35–40% negotiable on 500+ flagship/anchor deals
+  (`AIMWARE_CONCEPT.md` §4.9.3; derivation in `EULEN_UNIT_ECONOMICS.md` §11.3).
 
 ### 10.7 Upgrade triggers
 
@@ -1119,8 +1118,7 @@ first, share prompt second."
 notification (§9.6) — reusing the same two delivery mechanisms every other
 Dashboard-adjacent feature already has, rather than inventing a third.
 
-Added to the entitlement matrix (§10.2) and the Dashboard widget table (§4.4)
-accordingly — no longer an open item (see §14).
+Carried in the entitlement matrix (§10.2) and the Dashboard widget table (§4.4).
 
 ### 11.5 Referral — deliberately not designed yet
 
@@ -1294,12 +1292,9 @@ doesn't mistake "this document didn't mention it" for "this document decided it"
 
 | Item | Where it's tracked | What this blueprint does instead |
 |---|---|---|
-| Numeric usage-limit values (5h/5d credit counts) | `AIMWARE_CONCEPT.md` §4.8.1, Open Risk #4 | Designs the *UX shape* (§10.3) that works regardless of the eventual numbers |
-| Institutional volume-discount numeric schedule | `AIMWARE_CONCEPT.md` §4.9.3, Open Risk #9 | The mechanics are now fully specified (§5.9, §10.6) — only the discount numbers wait on the same cost modeling as Open Risk #4 |
-| Attachment type allowlist, literal list | `AIMWARE_CONCEPT.md` §4.7.6, Open Risk #10 | Fixes only the UX consequence (§6.4) — no rejected-type failure state to design around |
+| Attachment type allowlist, literal list | `AIMWARE_CONCEPT.md` §4.7.6, Open Risk #4 | Fixes only the UX consequence (§6.4) — no rejected-type failure state to design around |
 | Textbook copyright exposure | `AIMWARE_CONCEPT.md` §4.3.2, Open Risk #1 | Not a UX question; not addressed here |
 | Eulen's own visual identity (color, type, component system) | Not addressed in any governing document yet | Out of this blueprint's scope entirely — this is product/UX, not visual design; a separate workstream, the way `AIMWARE_VISUAL.md` was for Track A |
-| Council's quota model (own allowance vs. shared pool) | §7.6 | Fixes the feature shape; the numeric/pooling question waits on the same cost modeling as Open Risk #4 |
 | Study-group permission model, invite mechanism, usage-window pooling | §7.7 | Fixes tier gate and scope only; mechanics are implementation-phase |
 | University/major-change memory handling (blend vs. archive) | §5.10 | Fixes the *tone* of the moment; the memory-retention mechanic underneath is unresolved |
 

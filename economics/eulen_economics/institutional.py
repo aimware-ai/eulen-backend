@@ -35,7 +35,7 @@ DEFAULT_SIMULATED_DAYS = 30
 # vs. real cost) an institutional deal must retain to still be a defensible
 # business, not just a break-even volume play. 50% is chosen because it sits
 # comfortably above raw COGS breakeven, leaves real headroom for the
-# uncosted operational overhead EULEN_UNIT_ECONOMICS.md Sec 9 names
+# uncosted operational overhead EULEN_UNIT_ECONOMICS.md Sec 8 names
 # (Supabase/Tinybird/hosting, the memory layer's own LLM-mediated write
 # path), and is consistent with common enterprise/wholesale SaaS practice of
 # selling bulk seats at a real, but bounded, margin compression relative to

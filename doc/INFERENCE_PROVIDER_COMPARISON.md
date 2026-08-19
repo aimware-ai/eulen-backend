@@ -1,12 +1,11 @@
-# Inference Provider Comparison — Eulen's Bridge-Phase Model
+# Inference Provider Comparison — Eulen's Managed Inference Provider
 
-**Status:** Research feeding a founder decision on the bridge-phase inference strategy — a
-stock, off-the-shelf model served by a managed provider, used before the fine-tuned Qwen3.8-
-Max-27B checkpoint (`AIMWARE_CONCEPT.md` §4.2.1, §4.3.5) is trained and validated. That
-long-term self-hosted RunPod/Qwen path is fixed and not relitigated here; this document builds
-the equivalent cost/capacity model for the temporary bridge, per the same evidence-based method
-as `doc/USAGE_LIMIT_RESEARCH.md` (GPU-hour + throughput-proxy cost model) and
-`doc/ACADEMIC_SOURCE_RESEARCH.md` (citation discipline).
+**Status:** The provider research behind Eulen's standing inference arrangement — a stock,
+off-the-shelf model served by a managed third-party provider (`AIMWARE_CONCEPT.md` §4.2.1).
+Eulen does not self-host and does not train, and no migration to a self-hosted checkpoint is
+planned, so this is the arrangement rather than a stopgap for one. Built per the same
+evidence-based method as `doc/USAGE_LIMIT_RESEARCH.md` (GPU-hour + throughput-proxy cost model)
+and `doc/ACADEMIC_SOURCE_RESEARCH.md` (citation discipline).
 
 **Method.** Sourced via `WebSearch`/`WebFetch` against official pricing/documentation pages and
 independent third-party benchmark aggregators (Artificial Analysis, OpenRouter's own provider
@@ -18,7 +17,7 @@ that date (§1.2), so every figure below states its as-of date explicitly rather
 presented as evergreen.
 
 **Fixed constraint, not relitigated:** Fireworks AI is ruled out for Eulen generally on
-reliability grounds (`AIMWARE_CONCEPT.md` §4.3.5). It appears in the comparison tables below
+reliability grounds. It appears in the comparison tables below
 only because independent benchmark aggregators list it as a DeepSeek V4 provider — its inclusion
 in a table is not a recommendation, and it is excluded from the final recommendation regardless
 of how it scores.
@@ -299,8 +298,8 @@ Pro offering and Featherless's Pro listing is not independently corroborated by 
 
 *Fireworks's 0.00% uptime figure on this specific table is likely a snapshot artifact (a recent
 outage at measurement time) rather than a durable statistic — flagged as such, and moot regardless
-since Fireworks is excluded on the separate, already-decided reliability grounds in
-`AIMWARE_CONCEPT.md` §4.3.5.
+since Fireworks is excluded on the separate reliability grounds stated at the head of
+this document.
 
 **Provider markup, directly answerable from the two tables above.** DeepSeek's own official price
 for V4-Pro ($0.66/$1.98) is meaningfully *below* every third-party reseller's price ($1.15–$1.74
@@ -366,27 +365,27 @@ The real tradeoff, now grounded in sourced numbers rather than presumption: **Pr
 8–9× more per token than Flash across every reseller where both are priced**, for a capability
 gain that independent benchmarks describe as narrow on bounded/structured reasoning tasks and
 concentrated specifically in factual-recall and complex multi-step agentic workflows (§1.2). For
-Eulen's stated bridge-phase use case — grounded reasoning over retrieved course material, not
+Eulen's actual use case — grounded reasoning over retrieved course material, not
 creative writing or coding — the *bounded-reasoning* benchmark category is the more relevant one,
 and that is exactly the category where the sourced gap is smallest.
 
 ### 4.2 Recommendation
 
-**Start the bridge phase on DeepSeek-V4-Flash-0731, served through DeepInfra rather than through
-either Wafer or Featherless as the primary path — with Wafer as a credible secondary/backup
-option and Featherless not recommended at Eulen's committed launch scale.**
+**Serve DeepSeek-V4-Flash-0731 through DeepInfra rather than through either Wafer or
+Featherless as the primary path — with Wafer as a credible secondary/backup option and
+Featherless not recommended at Eulen's committed launch scale.**
 
 Reasoning, weighed explicitly against the alternatives:
 
 1. **Featherless fails Eulen's stated production-scale requirement at its own published
-   numbers.** §4.7 of `AIMWARE_CONCEPT.md` commits to "hundreds of concurrent users at launch."
+   numbers.** §4.14 of `AIMWARE_CONCEPT.md` commits to "hundreds of concurrent users at launch."
    Featherless's Premium tier (the minimum tier that even fits DeepSeek's parameter-count
    requirement) caps at **4 concurrent requests**; its next tier caps at **8+**. This is not a
    close call or a matter of taste — it is two to three orders of magnitude short, and it is
    Featherless's own disclosed number, not an inference. Featherless only becomes viable if the
    founders are willing to enter the undisclosed-pricing "private infrastructure" enterprise
    conversation implied by its Scale tier — a real option, but not one this research can price or
-   verify, and not what "start the bridge phase" should mean if a self-serve path exists elsewhere.
+   verify, and not what the primary path should be when a self-serve one exists elsewhere.
 2. **Wafer is real but Flash-only, and its own numbers (from third parties, since its pricing page
    404'd in this pass) are internally consistent but not independently confirmed for Pro.** It is
    a credible, well-capitalized (if young) infrastructure company with plausible production
@@ -404,8 +403,8 @@ Reasoning, weighed explicitly against the alternatives:
    DeepSeek's own official docs and multiple independent benchmark posts (its own blog aside)
    treat as a standard, established DeepSeek reseller — i.e., it is not a niche or unproven
    option, unlike Wafer's sub-one-year operating history.
-5. **This does not close the Flash-vs-Pro question permanently** — it is a bridge-phase decision,
-   consistent with the founder's framing. If early production usage shows the factual-recall gap
+5. **This does not close the Flash-vs-Pro question permanently.** If early production usage
+   shows the factual-recall gap
    (§1.2) materially hurting answer quality on retrieval-grounded queries, upgrading to Pro on a
    reseller like DeepInfra, CoreWeave, or Baseten (all independently benchmarked, all offering
    both models) is a config change, not an architecture change — the FastAPI backend should treat

@@ -1,13 +1,13 @@
 # Usage-Forecasting Methodology — Estimating Eulen's Usage Distribution Before Launch
 
-**Status:** Research feeding the founder's stated open question on Open Risk #4
-(`AIMWARE_CONCEPT.md` §4.6, §5 — "usage limit numeric values — need cost modeling"),
+**Status:** The pre-launch usage-distribution methodology behind Eulen's credit sizing —
 specifically the sub-problem `doc/USAGE_LIMIT_RESEARCH.md` Part 2.2 identified but explicitly
 declined to solve: *"this methodology requires real usage data Eulen does not yet have... it is
 fundamentally a post-launch calibration tool, not a pre-launch one."* This document is that
-pre-launch problem, worked from first principles. It does not set final numbers — it builds an
-evidence base and a recommended method, so the founders can substitute Eulen's real figures into
-the same calculation once they exist.
+pre-launch problem, worked from first principles. It does not carry the shipped numbers (those
+are in `AIMWARE_CONCEPT.md` §4.8.1, derived in `EULEN_UNIT_ECONOMICS.md` §10) — it builds the
+evidence base and the method those numbers were produced by, and the method Eulen's real
+figures get substituted into once they exist.
 
 **Method.** Sourced via `WebSearch`/`WebFetch` against engineering blogs, published research
 (NBER, arXiv), official company research pages, and industry practitioner writing. No live
@@ -27,7 +27,8 @@ extended, not replaced: this document supplies the missing pre-launch input — 
 distribution assumption* — that Part 4's worked example currently has to skip by going straight to
 cost-based and competitor-based floors. This document also does not relitigate
 `AIMWARE_CONCEPT.md`'s `[DECIDED]` items (dual rolling windows, hard-block-with-overage,
-role-independence) and treats Open Risk #4's numeric values as genuinely `[OPEN]` throughout.
+role-independence), and it does not itself assert any numeric credit value — it produces the
+distribution assumption those values are sized against.
 
 ---
 
@@ -671,9 +672,11 @@ per-user worst case:
    "what fraction of the launch cohort shares a synchronized exam calendar," since this document
    found no way to resolve that fraction from public data.
 2. Convert peak concurrent users into an Erlang-shaped traffic-intensity figure (concurrent
-   sessions × average per-session inference time, Part 6.3), using the same GPU throughput/cost
-   inputs `USAGE_LIMIT_RESEARCH.md` Part 2.1/4.1 already sourced (RunPod A100 pricing, the vLLM
-   throughput proxy, the 3× duty-cycle discount) — **re-run at peak-concurrency utilization instead
+   sessions × average per-session inference time, Part 6.3), using whichever throughput/cost
+   inputs describe the serving arrangement in force (`doc/INFERENCE_PROVIDER_COMPARISON.md` for
+   the managed provider Eulen actually uses; `USAGE_LIMIT_RESEARCH.md` Part 2.1/4.1's RunPod A100
+   pricing, vLLM throughput proxy and 3× duty-cycle discount only for the self-hosted
+   comparison) — **re-run at peak-concurrency utilization instead
    of the steady-state duty-cycle assumption that document used**, since duty-cycle underfill is
    specifically a *low*-concurrency phenomenon (per the introl.com finding that document already
    cites) that should not be assumed to hold during a deliberately-modeled peak.

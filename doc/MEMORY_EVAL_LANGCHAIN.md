@@ -2,9 +2,11 @@
 
 **Status:** Source-verified technical research, evaluating whether LangChain and/or
 LangGraph are relevant to Eulen's **contextual memory layer** (`AIMWARE_CONCEPT.md`
-§4.5.3, Open Risk #8 — persistence mechanism explicitly unchosen) and the binding
-UX constraint that memory must be a **visible, editable panel of discrete,
-inspectable facts, never an opaque blob** (`EULEN_UX_BLUEPRINT.md` §6.6). Extended
+§4.5.3) and the binding UX constraint that memory must be a **visible, editable
+panel of discrete, inspectable facts, never an opaque blob**
+(`EULEN_UX_BLUEPRINT.md` §6.6). One of the five research passes behind
+`EULEN_MEMORY_ARCHITECTURE.md`, which carries the decision this evaluation fed.
+Extended
 consideration is given to whether adopting either framework would help or entangle
 Eulen's already-decided, bespoke Elicit routing/classification step
 (`AIMWARE_CONCEPT.md` §4.4.2).
@@ -16,10 +18,11 @@ Hacker News discussion thread and secondary blog commentary — the latter expli
 flagged as secondary, not official. No live interactive browser automation was
 used. Every factual claim is marked **Observed** (directly sourced, cited) or
 **Inference** (this document's own reasoning) — never presented as fact without a
-citation. This document does not make an architecture decision on Eulen's behalf;
-per `AIMWARE_CONCEPT.md`'s decision-tag discipline, Open Risk #8 stays open — this
-research surfaces facts and a reasoned recommendation for the founders' and
-engineering team's use.
+citation. This document does not make an architecture decision on Eulen's behalf —
+it surfaces facts and a reasoned recommendation. The decision it fed into is
+`EULEN_MEMORY_ARCHITECTURE.md`: a bespoke structured-fact-primary,
+vector-secondary layer on Supabase Postgres, adopting none of the evaluated
+frameworks as a dependency.
 
 ---
 

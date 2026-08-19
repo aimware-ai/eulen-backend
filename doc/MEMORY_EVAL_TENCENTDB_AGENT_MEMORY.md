@@ -3,10 +3,11 @@
 **Status:** Source-verified technical evaluation, written for Track B (Eulen) backend
 architecture research — specifically the "contextual memory layer" described in
 `AIMWARE_CONCEPT.md` §4.4 and the visible/editable memory panel requirement in
-`EULEN_UX_BLUEPRINT.md` §6.6. This is an objective technical assessment only — it does
-not adopt, recommend against, or close the `[OPEN]` memory-persistence-mechanism
-question in `AIMWARE_CONCEPT.md`. That choice remains for the founders and engineering
-team.
+`EULEN_UX_BLUEPRINT.md` §6.6. This is an objective technical assessment only — it
+makes no adoption decision on Eulen's behalf. One of the five research passes behind
+`EULEN_MEMORY_ARCHITECTURE.md`, which carries the decision it fed: a bespoke
+structured-fact-primary, vector-secondary layer on Supabase Postgres, adopting none of
+the evaluated frameworks as a dependency.
 
 **Method.** All claims below are sourced via direct `WebFetch`/`WebSearch` against the
 live GitHub repository — its README (English and Chinese), `LICENSE`, `CHANGELOG.md`,
@@ -210,10 +211,9 @@ plus embeddings) is driven by its own configured LLM endpoint —
 alternative in the deployment guide's own example
 ([`README.deployment.md`](https://github.com/TencentCloud/TencentDB-Agent-Memory/blob/feat/server_team/README.deployment.md)).
 This is an operational cost and integration surface Eulen does not currently have:
-either point it at Aimware Eulen 1 itself (untested compatibility — the tool was
-built and demonstrated against OpenAI/DeepSeek-class chat-completions APIs, not
-verified against a custom fine-tuned RunPod-hosted model) or run a second LLM
-dependency purely to generate memory.
+either point it at whichever model serves Eulen (untested compatibility — the tool
+was built and demonstrated against OpenAI/DeepSeek-class chat-completions APIs) or run
+a second LLM dependency purely to generate memory.
 
 ---
 
@@ -237,8 +237,8 @@ Tencent Cloud infrastructure at all** — it is genuinely self-hostable anywhere
 SQLite and a filesystem, which directly answers "does it require TencentDB
 specifically" in the negative for that mode. **Service mode is the opposite: TCVDB and
 COS are proprietary Tencent Cloud managed services**, not open-source software
-installable on other infrastructure — a company building on RunPod/Supabase/Railway
-(Eulen's committed stack, `AIMWARE_CONCEPT.md` §4.3) would need either (a) a running
+installable on other infrastructure — a company building on Supabase/Railway
+(Eulen's committed stack, `AIMWARE_CONCEPT.md` §4.4.3) would need either (a) a running
 Tencent Cloud account and to provision TCVDB + COS specifically to use Service mode as
 designed, or (b) accept Standalone mode's single-space, no-distributed-coordination
 architecture, which is explicitly documented as not the multi-tenant path.
@@ -249,7 +249,7 @@ database and object store, the "Tencent lock-in" concern raised in the evaluatio
 prompt is not hypothetical — it is the *load-bearing* difference between the mode meant
 for hobby/single-agent use and the mode meant for the production, multi-tenant,
 horizontally-scaled deployment a "hundreds of concurrent users, growing" product
-(`AIMWARE_CONCEPT.md` §4.3.4) would actually need. Standalone mode's single-space model
+(`AIMWARE_CONCEPT.md` §4.14) would actually need. Standalone mode's single-space model
 would require Eulen to either run one Standalone instance per student (impractical at
 scale) or accept that Standalone was never designed for the isolation Eulen needs
 between different students' memories in the first place — the "space" in Standalone
@@ -351,8 +351,8 @@ RAG-integrated, budget-constrained context pipeline.
 ## 7. Fit against Eulen's existing stack — entanglement analysis
 
 **Observed/Inference, combined.** Eulen's committed stack is Python + FastAPI, Supabase
-+ Tinybird for the knowledge layer, RunPod for production inference, one committed
-fine-tuned base model (`AIMWARE_CONCEPT.md` §4.3, §4.7). Assessed against that:
++ Tinybird for the knowledge layer, and a managed third-party inference provider serving
+an existing model (`AIMWARE_CONCEPT.md` §4.4.3, §4.13, §4.2.1). Assessed against that:
 
 - **No entanglement with Supabase/Tinybird.** TencentDB Agent Memory does not touch, or
   offer to touch, Postgres/Supabase or Tinybird in either deployment mode — it is a
@@ -366,11 +366,12 @@ fine-tuned base model (`AIMWARE_CONCEPT.md` §4.3, §4.7). Assessed against that
   new thing to monitor, patch, and scale — on top of, not inside, the FastAPI backend.
   This is a materially different integration shape than a Python package Eulen's own
   process would import directly.
-- **RunPod inference has no documented interaction.** Nothing in the fetched
-  documentation shows RunPod-hosted-model compatibility being tested; the memory
-  pipeline's own LLM calls (extraction/embeddings) assume an OpenAI-compatible chat
-  API, which RunPod-hosted inference could plausibly satisfy with an adapter, but this
-  is **Inference**, not something the project's docs confirm.
+- **Inference-provider interaction is undocumented.** Nothing in the fetched
+  documentation shows compatibility testing against a third-party managed provider
+  beyond OpenAI/DeepSeek-class endpoints; the memory pipeline's own LLM calls
+  (extraction/embeddings) assume an OpenAI-compatible chat API, which Eulen's provider
+  could plausibly satisfy directly or with a thin adapter, but this is **Inference**,
+  not something the project's docs confirm.
 - **The "Memory Proxy" component is actively hostile to Eulen's architecture if used as
   designed.** Memory Proxy works by intercepting and rewriting the *system prompt* of
   requests from supported coding-agent clients before forwarding them upstream —
@@ -418,7 +419,7 @@ Reasoning, weighing the findings above:
    horizontally-scaled mode Eulen would need at "hundreds of concurrent users, growing."
    Service mode — the mode actually built for that scale — requires Tencent Cloud's own
    TCVDB and COS, a genuine, load-bearing lock-in for a company committed to
-   RunPod/Supabase/Railway and not otherwise on Tencent Cloud.
+   Supabase/Railway and not otherwise on Tencent Cloud.
 4. **Language fit is weaker than a first glance ("there's a Python SDK") suggests.**
    The system of record is a Node.js service; the Python SDK is source-only, unpublished
    to PyPI, and versioned `0.1.0` against a project whose own core is already at

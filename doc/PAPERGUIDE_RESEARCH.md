@@ -565,7 +565,7 @@ Each idea below is tied to a specific, named Eulen design question from the proj
    thesis) about exactly what the AI did and didn't do.
 
 2. **Single unified credit pool across every capability — relevant to Eulen's 5h/5d usage-limit design
-   (§4.6 of the concept doc, an [OPEN] numeric-value question).** Paperguide meters search, chat, writing,
+   (§4.8 of the concept doc).** Paperguide meters search, chat, writing,
    extraction, Deep Research, and even MCP/API access from one shared "AI credits" balance (§6, §10). Eulen's
    concept already specifies that attachments and text share one pool while web search draws a separate
    quota — Paperguide's implementation is a real-world precedent for how a single-currency system reads to
@@ -609,8 +609,9 @@ Each idea below is tied to a specific, named Eulen design question from the proj
    personal assistant relationship. Given Eulen's audience includes thesis-writing academics as well as
    day-to-day students, it may be worth considering whether Eulen's memory layer should support lightweight
    "project" framing (without adopting Paperguide's heavier workspace/seat-management machinery) — but this
-   is offered only as a question raised by the comparison, not a resolved recommendation, since it touches
-   Eulen's [OPEN] memory-persistence-mechanism question (concept doc §4.4).
+   is offered only as a question raised by the comparison, not a resolved recommendation. It is a scoping
+   question for the memory layer, distinct from its persistence mechanism (concept doc §4.5.3,
+   `EULEN_MEMORY_ARCHITECTURE.md`).
 
 7. **Reviewer-reported audience/tone incoherence is a cautionary tale — relevant to Eulen's voice consistency
    requirement (VOICE.md).** Paperguide's copy currently reads as torn between an enterprise
@@ -618,8 +619,8 @@ Each idea below is tied to a specific, named Eulen design question from the proj
    Eulen's own audience is explicitly narrower and more coherent by design (Jordanian/Levantine university
    students and academics, per this task's framing) — this comparison is a concrete illustration of the
    failure mode Eulen's tighter, ratified voice spec is presumably designed to avoid: don't let a later
-   expansion (e.g., adding an institutional/bulk-licensing tier, itself already an Eulen [OPEN] item per
-   concept doc §4.6) quietly shift the product's tone away from the primary student audience without an
+   expansion (e.g., the institutional/bulk-licensing track, concept doc §4.9.3) quietly shift the
+   product's tone away from the primary student audience without an
    explicit, deliberate decision.
 
 8. **Undisclosed/absent model identity and absent reasoning-depth control — relevant to how Eulen frames its
@@ -638,7 +639,7 @@ Each idea below is tied to a specific, named Eulen design question from the proj
    isn't shipped yet. Given this project's CLAUDE.md explicitly states "no deadlines exist" and forbids
    scope cuts justified by schedule pressure, this is a useful negative example to keep in view when Eulen's
    own tiers (Idle/Mach/Escape) are built out: avoid pricing a paid tier around a capability (e.g., a
-   not-yet-built memory-layer feature, still [OPEN] per concept §4.4) before it is actually functional.
+   memory-layer feature that is designed but not yet built) before it is actually functional.
 
 ---
 

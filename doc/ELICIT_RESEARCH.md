@@ -233,8 +233,9 @@ separate primary sources reveal Elicit is **multi-model / model-agnostic under t
 **Inference:** Elicit is a **model-orchestration layer**, not a single fine-tuned model — it
 routes different sub-tasks (search/ranking, extraction, report writing, agentic reasoning) to
 whichever commercial LLM provider suits that sub-task, and swaps/upgrades providers over time
-as better models ship. This is architecturally the mirror image of Eulen (one committed
-fine-tuned base model, Qwen3.8-Max-27B) — worth noting as a structural difference, not a
+as better models ship. This is architecturally the mirror image of Eulen, which ships a
+single model served by a managed provider and presents no model selector at all
+(`AIMWARE_CONCEPT.md` §4.1, §4.2.1) — worth noting as a structural difference, not a
 flaw in either design.
 
 **Accuracy / hallucination-mitigation claims (Observed, all from
@@ -592,8 +593,9 @@ Each idea below is tied to a specific Eulen design question named in the assignm
 5. **Multi-model orchestration as precedent, contrasted with Eulen's single-model
    commitment.** Elicit routes different sub-tasks across OpenAI and Anthropic models (§6) —
    evidence that a production research-assistant product can credibly run on a
-   heterogeneous model stack. This is *not* a reason to revisit Eulen's single-committed-model
-   decision (Qwen3.8-Max-27B is [DECIDED] and out of scope to relitigate), but it does suggest
+   heterogeneous model stack. This is *not* a reason to revisit Eulen's single-model decision
+   (shipping as one model with no model picker is `[DECIDED]`, `AIMWARE_CONCEPT.md` §4.1), but
+   it does suggest
    that when Eulen's routing layer calls the *external* Elicit tool, it is explicitly calling
    into a system that is itself multi-model — a useful mental model for setting latency and
    consistency-of-tone expectations for that specific tool call, versus Eulen's own

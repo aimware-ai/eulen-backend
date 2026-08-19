@@ -4,10 +4,11 @@
 (Eulen) contextual memory layer described in `AIMWARE_CONCEPT.md` §4.5.3 (persist and
 retrieve long-term user facts, cross-conversation history, and platform consistency
 signal) and the visible/editable memory-panel requirement in `EULEN_UX_BLUEPRINT.md`
-§6.6. Per §4.5.3, the persistence mechanism is explicitly **[OPEN]** — this document
-does not choose one. It surveys published research and production engineering
-practice and closes with a general architectural-shape synthesis for the concrete
-mechanism decision to be made against.
+§6.6. It does not choose a persistence mechanism — it surveys published research and
+production engineering practice and closes with a general architectural-shape
+synthesis. One of the five research passes behind `EULEN_MEMORY_ARCHITECTURE.md`,
+which carries the decision it fed: a bespoke structured-fact-primary,
+vector-secondary layer on Supabase Postgres.
 
 **Method:** All claims below are sourced via `WebSearch`/`WebFetch` against papers
 (arXiv, ACM), official product/API documentation, and engineering blog posts. No live
@@ -259,10 +260,10 @@ layer *inside* a graph structure rather than choosing one over the other
 ### 2.2 Fit against Eulen's already-committed stack
 
 **Observed (from `AIMWARE_CONCEPT.md` §4.4.3).** Supabase + Tinybird are already
-committed as the data layer for the separate RAG/knowledge-base component, and RunPod
-for inference; no vector or graph database beyond that is yet chosen for memory
-specifically. **This document does not resolve that gap — it is exactly the [OPEN]
-item this research feeds.**
+committed as the data layer for the separate RAG/knowledge-base component; no vector
+or graph database beyond that is chosen for memory specifically. **This document does
+not resolve that gap — it is exactly the question this research feeds**
+(`EULEN_MEMORY_ARCHITECTURE.md` answers it).
 
 **Inference.** Supabase's native pgvector support means a structured-fact-table-plus-
 embeddings design does not require a new infrastructure dependency — it is an
@@ -278,8 +279,8 @@ conversation history, platform-consistency signal) is not established by the con
 document. Nothing in `AIMWARE_CONCEPT.md` §4.5.3 asks for multi-hop relational
 reasoning over memory specifically — the graph layer's strongest documented advantage
 in the literature above is not a requirement Eulen has actually stated. Whether that
-remains true as the product matures is exactly the kind of judgment call the [OPEN]
-tag exists to leave to the backend design phase, not to this document.
+remains true as the product matures is a judgment call for the backend design phase,
+not for this document.
 
 **Observed, and directly relevant to a stack question the concept document does not
 address.** Tinybird is built on ClickHouse and is optimized for append-only,
@@ -721,9 +722,9 @@ saturation) generalizes naturally to: a memory-store timeout degrades a turn to
 "answer without injected memory context," not a failed turn — a pattern-level
 implication of Part 7, not a stated requirement.
 
-None of the above resolves `AIMWARE_CONCEPT.md` §4.5.3's `[OPEN]` tag — it narrows the
+None of the above names a specific product, library, or exact schema — it narrows the
 shape of the decision (structured-primary, vector-secondary, hybrid; LLM-mediated
 lifecycle; bounded ranked retrieval; async writes with a graceful-degradation read
-path) without naming a specific product, library, or exact schema. That remains for
-the backend design phase, informed by this research alongside the parallel product/
+path). `EULEN_MEMORY_ARCHITECTURE.md` takes it from here, informed by this research
+alongside the parallel product/
 library evaluation being conducted separately.

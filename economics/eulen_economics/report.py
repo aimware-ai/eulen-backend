@@ -53,11 +53,10 @@ def render_markdown(suite: FullScenarioSuite) -> str:
     w("## 3. Provider switch: DeepInfra vs. RunPod (hypothetical comparison)")
     w("")
     w(
-        "RunPod is kept configured as a self-hosted comparison option only -- "
-        "not an active plan. The prior commitment to self-host a fine-tuned "
-        "model on RunPod was removed by founder decision "
-        "(`EULEN_UNIT_ECONOMICS.md` Sec 13), made on the strength of the "
-        "finding this section illustrates."
+        "RunPod is configured as a self-hosted comparison option only, never an "
+        "active plan -- Eulen runs on a managed third-party provider serving an "
+        "existing model. This section is the cost comparison that architecture "
+        "rests on."
     )
     w("")
     w(
@@ -74,9 +73,8 @@ def render_markdown(suite: FullScenarioSuite) -> str:
     w("")
     w(
         f"The same dollar budget buys {suite.provider_switch.baseline_cost_ratio_runpod_to_deepinfra:.1f}x "
-        "fewer credits on RunPod -- this is the finding that led the founder "
-        "to remove the self-hosting plan entirely (`EULEN_UNIT_ECONOMICS.md` "
-        "Sec 13), not a live migration risk to plan around."
+        "fewer credits on RunPod -- the finding that rules self-hosting out, "
+        "not a live migration risk to plan around."
     )
     w("")
 
@@ -179,9 +177,9 @@ def render_markdown(suite: FullScenarioSuite) -> str:
     w("")
     w(
         "This section's `base_active_users` is an illustrative placeholder cohort "
-        "size, kept for continuity with earlier runs of this report. Section 9 "
-        "below replaces it with a real population anchor and named growth "
-        "scenarios -- read that section for the actual capacity-planning numbers."
+        "size. Section 9 below carries the real population anchor and named "
+        "growth scenarios -- read that section for the actual capacity-planning "
+        "numbers."
     )
     w("")
     est = suite.exam_period_concurrency.estimate
@@ -213,12 +211,11 @@ def render_markdown(suite: FullScenarioSuite) -> str:
         "(Jordan News Agency), 2026-05-14, academic year 2025-2026. Three "
         "adoption scenarios (conservative/base/optimistic) are ASSUMED "
         "milestone shapes anchored to real external benchmarks -- see "
-        "`EULEN_UNIT_ECONOMICS.md` Sec 12 for the full citation trail. The "
+        "`EULEN_UNIT_ECONOMICS.md` Sec 11 for the full citation trail. The "
         "RunPod pod-count/infra-cost columns below are a **hypothetical "
-        "capacity comparison only** -- the RunPod self-hosting plan they were "
-        "originally sized against has been removed (`EULEN_UNIT_ECONOMICS.md` "
-        "Sec 13); the Peak concurrent sessions / Required tokens/sec columns "
-        "remain live and provider-independent."
+        "capacity comparison only** -- Eulen does not self-host; the Peak "
+        "concurrent sessions / Required tokens/sec columns are live and "
+        "provider-independent."
     )
     w("")
     w(

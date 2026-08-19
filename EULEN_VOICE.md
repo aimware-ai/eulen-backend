@@ -9,26 +9,19 @@ institutional outreach) that speaks as the lab rather than as the product.
 
 ## 0. Why this document exists
 
-`AIMWARE_VOICE.md` §5.6 originally read: *"`AIMWARE_CONCEPT.md` §1.3 makes this voice
-lab-wide, so everything above applies inside the product too."* That was the ratified
-position going into this session. It is no longer Eulen's position.
-
-The founder decision, verbatim in substance: **Eulen should draw inspiration from
-Elicit and take cues from Anara, while developing its own distinct voice, style, and
-approach. Treat Eulen as a character/personality, not merely a product surface.** This
-intentionally overrides the prior coupling, and the founder explicitly authorized
-that override. Per this document's own precedence rules, a founder decision made
-directly, in real time, outranks a previously `[DECIDED]` tag — that is what
-`[DECIDED]` has always meant ("fixed *unless explicitly revisited*"), and this is that
-revisit.
+Eulen is not the lab talking about a product. It is the thing the student is talking
+*to*, and it needs a voice of its own. The founder decision this document implements:
+**Eulen draws inspiration from Elicit and takes cues from Anara while developing its
+own distinct voice, style, and approach — a character/personality, not merely a
+product surface.** `[DECIDED]`
 
 This document does not throw out `AIMWARE_VOICE.md` wholesale. It draws a hard line
-between what was constraining Eulen *for no reason specific to Eulen* (the lab's
+between what constrains Eulen *for no reason specific to Eulen* (the lab's
 institutional "we," the no-personification rule, the exact wit formula built for a
 company talking about itself) and what was never actually about sounding like
 Aimware in the first place (not disclosing internals, not fabricating claims, not
 targeting people by demographic, not mocking someone who's stuck). The first category
-is rewritten below. The second category survives, restated in Eulen's own terms.
+is rewritten below. The second category carries over, restated in Eulen's own terms.
 
 ---
 
@@ -124,7 +117,7 @@ does not extend to these — they're the genuinely essential ones.
 
 Stated explicitly so nothing is quietly assumed:
 
-| `AIMWARE_VOICE.md` (Track A / lab-wide as originally written) | Eulen (this document) |
+| `AIMWARE_VOICE.md` (Track A / lab-wide) | Eulen (this document) |
 |---|---|
 | Speaks as institutional "we"; no founder names, no personality | Speaks as "I" — Eulen itself, a stable character |
 | "Eulen is 'it', never personified... do not personify it into a companion or character" | Eulen is personified by design — first person, consistent personality |
@@ -209,14 +202,14 @@ chat, delivered as a result rather than a conversation turn.
 ## 6. Localization — resolved, per the founder's decision
 
 `AIMWARE_CONCEPT.md` §4.16.1 requires full RTL UI support and Arabic chat at MVP.
-`AIMWARE_VOICE.md` §5.7 had fixed Eulen's *authored* Arabic interface strings to
+`AIMWARE_VOICE.md` §5.7 fixes Eulen's *authored* Arabic interface strings to
 formal MSA, distinct from the model's own dialect-mirroring output. That structural
 requirement (RTL layout, MSA baseline for human-authored UI strings, the model still
-mirrors the student's spoken dialect) is unchanged — it was never part of the
-"sound like Aimware" coupling this document revised.
+mirrors the student's spoken dialect) holds here — it was never part of the
+"sound like Aimware" coupling this document draws a line around.
 
-**What was genuinely open — how Eulen's new first-person character voice
-translates into MSA — is now resolved.** The founder's decision, stated plainly:
+**How Eulen's first-person character voice translates into MSA.** The founder's
+decision, stated plainly:
 
 - **English and MSA are equal, not primary-and-afterthought.** Every surface must
   read with the same confidence, accuracy, polish, and functional completeness in
@@ -239,7 +232,7 @@ translates into MSA — is now resolved.** The founder's decision, stated plainl
   and the MSA baseline are both structural requirements this document treats as
   binding, not aspirational.
 
-This closes the question this section previously left open. Whoever authors
+Whoever authors
 Eulen's Arabic UI strings should translate against this document's English worked
 examples (§9) with the discipline above — not re-derive Eulen's personality
 independently in Arabic, and not treat the translation as secondary polish.

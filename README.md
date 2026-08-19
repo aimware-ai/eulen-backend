@@ -5,11 +5,13 @@ Seed repository for **Eulen**, the Track B backend project of Aimware Labs.
 ## Status
 
 Early-stage and documentation-only. This repository does not yet contain any
-backend code, service, schema, or implementation. It currently holds the
-competitive research, product/UX blueprint, and voice/design-principles
-documents that define Eulen before any implementation work begins. The next
-phase — a phased backend implementation plan — is built directly on top of
-`EULEN_UX_BLUEPRINT.md`.
+backend service, schema, or API implementation. It holds the decision and
+specification documents that define Eulen before implementation work begins —
+competitive research, the product/UX blueprint, Eulen's voice specification,
+the memory architecture, and the unit-economics model — plus one executable
+Python package (`economics/`) that makes the economics model runnable and
+testable. The next phase — a phased backend implementation plan — is built
+directly on top of `EULEN_UX_BLUEPRINT.md`.
 
 ## What is Eulen
 
@@ -33,9 +35,17 @@ Writer, Dashboard), end-to-end user journeys, core interaction patterns
 set including agent tasks and skills, pricing/limits/entitlement UX, and
 retention mechanics. Built directly on top of `AIMWARE_CONCEPT.md` §4 —
 every `[DECIDED]` item there is a hard constraint here, every `[OPEN]` item
-stays explicitly open (see the blueprint's own §13) rather than being
+stays explicitly open (see the blueprint's own §14) rather than being
 silently resolved. This is the document the backend implementation plan is
 built from.
+
+### `EULEN_BLUEPRINT_AUDIT.md`
+
+The skeptical, evidence-based self-audit of the blueprint — every substantive
+claim classified against what is genuinely settled, what is a reasonable but
+unconfirmed inference, and what was a real fork picked silently. Each fork it
+surfaced carries the founder decision that resolved it and the blueprint
+section that now specifies it.
 
 ### `EULEN_VOICE.md`
 
@@ -49,22 +59,61 @@ fabricated claims, no named-competitor comparisons, humor-free failure
 states). `AIMWARE_VOICE.md` remains fully authoritative for Track A and for
 how the lab itself talks.
 
+### `EULEN_MEMORY_ARCHITECTURE.md`
+
+The contextual memory layer's architecture: a structured-fact-primary,
+vector-secondary hybrid built bespoke on Supabase Postgres, with the storage
+schema, the LLM-mediated ADD/UPDATE/DELETE/NOOP lifecycle, precedence
+handling, retrieval bounds, reliability posture, and the write-path security
+boundary. Synthesized from the five memory research passes in `doc/`.
+
+### `EULEN_UNIT_ECONOMICS.md`
+
+The unit-economics model: real inference cost per interaction, per-action
+credit weighting, the expected usage distribution, the dual-window credit
+allowances, the Jordan growth and concurrency model, and the institutional
+volume-discount schedule. Carries the live per-tier 5h/5d credit values and
+points at `economics/` for anything re-derivable.
+
 ### `EULEN_COMPETITIVE_LANDSCAPE.md`
 
 Synthesis document drawing together six independent competitor research
 passes (Perplexity, Elicit, Anara, SciSpace, Consensus, Paperguide). Surfaces
-cross-competitor patterns relevant to Eulen's still-open design questions —
-including citation grounding as the near-universal trust mechanism,
-retrieval-before-generation as an architectural commitment, the absence of
-any reasoning-depth toggle across the entire category, credit-metering
-failure modes, and Arabic/RTL support as unclaimed market territory. This is
-the entry point into the six underlying reports, which carry more
-citation-level detail than is reproduced here.
+cross-competitor patterns relevant to Eulen's design — including citation
+grounding as the near-universal trust mechanism, retrieval-before-generation
+as an architectural commitment, the absence of any reasoning-depth toggle
+across the entire category, credit-metering failure modes, and Arabic/RTL
+support as unclaimed market territory. This is the entry point into the six
+underlying reports, which carry more citation-level detail than is
+reproduced here.
+
+### `PRICING_PSYCHOLOGY_REPORT.md` and `APP_RETENTION_PSYCHOLOGY_PLAYBOOK.md`
+
+Two distillations of single, unverified social-media source material —
+pricing/paywall psychology and retention psychology respectively. Both are
+directional inspiration only, subordinate to decided architecture and to the
+honesty standard `CLAUDE.md` §1 sets, and each carries its own provenance
+caveat.
+
+### `economics/`
+
+An executable, tested Python package (`eulen_economics`) that makes
+`EULEN_UNIT_ECONOMICS.md`'s methodology runnable: action costing, dual-window
+bucket enforcement, tier derivation, usage distributions, Monte Carlo
+population simulation, peak-concurrency estimation, the Jordan growth model,
+and the institutional discount sweep — all driven by one swappable, immutable
+`EulenEconomicConfig`. `python run.py` regenerates
+`economics/EULEN_ECONOMIC_SIMULATION_RESULTS.md`, the generated report
+carrying the live numbers. See `economics/README.md`.
 
 ### `doc/`
 
-The six underlying competitor research reports that feed the synthesis
-above:
+Sixteen underlying research reports. Six are the competitor passes feeding
+the synthesis above; the rest cover the knowledge layer, the inference
+provider comparison, usage limits and forecasting, and the memory-layer
+evaluations.
+
+**Competitor research:**
 
 - **`PERPLEXITY_RESEARCH.md`** — Perplexity's positioning as a general-purpose
   "answer engine" that expanded into Deep Research, Labs, Spaces, and the
@@ -90,10 +139,45 @@ above:
   toward an enterprise pharma/HEOR audience — treated as a cautionary
   example of audience drift.
 
+**Knowledge layer and inference:**
+
+- **`ACADEMIC_SOURCE_RESEARCH.md`** — the academic/scientific source stack:
+  which corpora and APIs are actually reachable, at what price, under what
+  licence, plus the credibility-signal and retraction-exclusion options
+  available for free.
+- **`INFERENCE_PROVIDER_COMPARISON.md`** — the managed-provider comparison
+  behind Eulen's standing inference arrangement: real per-token pricing,
+  throughput and uptime telemetry, and the model/provider recommendation.
+
+**Usage limits and forecasting:**
+
+- **`USAGE_LIMIT_RESEARCH.md`** — the dual rolling-window enforcement
+  algorithm, and the first cost model built against it.
+- **`USAGE_FORECASTING_METHODOLOGY.md`** — how to estimate a usage
+  distribution before launch: heavy-tailed shape, P95:P50 ratios, seasonal
+  academic-calendar timing, and the aggregate/concurrency method.
+- **`COMPARABLE_USAGE_BENCHMARKS.md`** — real comparable-product usage
+  benchmarks (large conversation-log datasets, tutoring studies, and
+  OpenAI's own telemetry-tuned rolling-window rate limit) used to
+  stress-test the credit allowances.
+
+**Memory layer:**
+
+- **`MEMORY_BEST_PRACTICES_RESEARCH.md`** — a first-principles survey of
+  production memory architectures (MemGPT/Letta, Mem0, Zep/Graphiti,
+  Anthropic's memory tool, ChatGPT's saved memories).
+- **`MEMORY_EVAL_TENCENTDB_AGENT_MEMORY.md`**, **`MEMORY_EVAL_LANGCHAIN.md`**,
+  **`MEMORY_EVAL_LLAMAINDEX.md`**, **`MEMORY_EVAL_VLLM.md`** — four
+  independent technical evaluations of candidate frameworks, each read at
+  source-code level where documentation was ambiguous. All four feed
+  `EULEN_MEMORY_ARCHITECTURE.md`.
+
 ### `CLAUDE.md`
 
-Design-principles reference governing how this project approaches product
-and design decisions, adapted from Steve Jobs–style design philosophy:
-simplicity first, starting from the user rather than the technology,
-questioning defaults rather than just polling users, sweating the details,
-and preferring coherence over fragmentation.
+Governing instructions for how an agent works on Eulen, merging four layers
+under one stated precedence order: Eulen's already-decided architecture,
+simplicity as the default lens, growth/retention and pricing psychology, and
+engineering discipline. The product and design principles are adapted from
+Steve Jobs–style design philosophy — simplicity first, starting from the user
+rather than the technology, questioning defaults rather than just polling
+users, sweating the details, and preferring coherence over fragmentation.

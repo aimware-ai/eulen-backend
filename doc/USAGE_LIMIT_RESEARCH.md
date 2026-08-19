@@ -1,10 +1,18 @@
 # Usage-Limit Research — Eulen's Dual Rolling-Window Credit System
 
-**Status:** Research feeding a founder decision on Open Risk #4 (`AIMWARE_CONCEPT.md` §4.6,
-§5 — "usage limit numeric values — need cost modeling"). This document does not set final
-numbers. It builds the evidence base and a rigorous calculation framework; every numeric
-value in Part 4 is explicitly an **illustrative worked example**, not a recommendation to ship
-as-is.
+**Status:** The research behind Eulen's dual rolling-window credit system — the enforcement
+algorithm, the calculation framework, and a first worked cost example. It does not carry the
+shipped numbers: the per-tier credit values are set in `AIMWARE_CONCEPT.md` §4.8.1 and derived
+in `EULEN_UNIT_ECONOMICS.md` §10. Every numeric value in Part 4 below is explicitly an
+**illustrative worked example** demonstrating the method.
+
+**A note on the cost basis used in Part 2.1 and Part 4.** The worked example prices a message by
+amortizing a self-hosted RunPod A100 GPU pod. **Eulen does not self-host** — it serves through a
+managed third-party provider (`AIMWARE_CONCEPT.md` §4.2.1), priced in
+`doc/INFERENCE_PROVIDER_COMPARISON.md`. The self-hosted model is kept here because it is the
+comparison that established how much more expensive self-hosting would be — roughly 16× per
+message (`EULEN_UNIT_ECONOMICS.md` §0) — which is the evidence the managed-provider arrangement
+rests on. Read Part 2.1 and Part 4 as that comparison, not as Eulen's architecture.
 
 **Method.** Sourced via `WebSearch`/`WebFetch` against official documentation, engineering
 blogs, and pricing pages, plus this repository's own prior research
@@ -20,8 +28,9 @@ every assumption in Part 4 is labeled **ASSUMED** inline, not just in a caveat p
 window structure (5h + 5d), the guiding calibration principle ("generous but not excessive"),
 role-independence, hard-block-with-overage exhaustion behavior, the attachments+text/web-search
 pool split, and queueing-for-saturation are all `[DECIDED]` and are treated as fixed constraints
-throughout, never relitigated. Only the *numeric values* and the *enforcement algorithm* are
-open, and only the numeric values are genuinely `[OPEN]` per the concept document.
+throughout, never relitigated. What this document works on is the *enforcement algorithm* and
+the *cost framework* the numeric values are derived through; the values themselves are set in
+`AIMWARE_CONCEPT.md` §4.8.1.
 
 ---
 
@@ -267,9 +276,9 @@ features are "directly applicable given the 128K–200K context commitment... un
 KV-cache-memory-hungry at that model size." Serverless pricing runs 60–95% higher than dedicated
 pods across every listed GPU class specifically because it prices in on-demand availability
 rather than sustained utilization (**Inference**, reading the pricing differential); at "hundreds
-of concurrent users" (`AIMWARE_CONCEPT.md` §4.7), dedicated/reserved capacity is the more
-realistic production shape, so pod pricing (not serverless) is the more representative input for
-a cost model at Eulen's committed scale.
+of concurrent users" (`AIMWARE_CONCEPT.md` §4.14), dedicated/reserved capacity would be the more
+realistic shape for a self-hosted deployment, so pod pricing (not serverless) is the more
+representative input for this comparison at Eulen's committed scale.
 
 **Observed — throughput data point.** A synthesized 2026 benchmark result reports **~577
 tokens/second aggregate batched throughput for a 32B-class model (DeepSeek-R1-Distill-Qwen-32B)
@@ -277,13 +286,11 @@ on a single A100 80GB via vLLM**
 ([search-aggregated result citing vLLM/DeepSeek-R1-32B benchmarks](https://www.databasemart.com/blog/vllm-gpu-benchmark-a100-80gb);
 corroborated in kind by
 [markaicode.com/benchmarks/vllm-a100-benchmark](https://markaicode.com/benchmarks/vllm-a100-benchmark/)).
-This figure is offered here as the best available public proxy for a ~27B dense model, not a
-verified benchmark of Eulen's own checkpoint — Eulen's actual base is Qwen3.8-Max-27B
-(`AIMWARE_CONCEPT.md` §4.1), a different model family and size than the DeepSeek-R1-Qwen3-32B
-distillation this number was measured on, and `doc/MEMORY_EVAL_VLLM.md` Part 3 already flags
-that "27B is not among the publicly documented stock Qwen3 release sizes" — so this number
-carries real uncertainty and should be re-benchmarked against Eulen's actual fine-tuned
-checkpoint before being relied on for a real budget decision.
+This figure is offered here as the best available public proxy for a ~27B dense model in a
+self-hosted deployment — a hypothetical Eulen does not operate. It is not a benchmark of
+anything Eulen runs, and it carries real uncertainty of its own: `doc/MEMORY_EVAL_VLLM.md`
+Part 3 flags that "27B is not among the publicly documented stock Qwen3 release sizes." Treat it
+as a comparison figure, not a budget input.
 
 **Observed — real-world throughput discount.** An independent cost-modeling analysis states
 plainly that published peak/batched throughput figures overstate real production throughput:
@@ -295,15 +302,16 @@ This is a real, sourced, general finding about the gap between benchmark and pro
 throughput — used in Part 4's worked example as the basis for a discount multiplier, applied as
 an explicitly labeled assumption regarding its exact size for Eulen specifically.
 
-**Observed — LLM API token pricing as an external reference point, not a cost input** (Eulen
-self-hosts, so this is a sanity-check ceiling, not a direct cost). Anthropic's current published
+**Observed — LLM API token pricing as an external reference point, not a cost input** (a
+sanity-check ceiling for the self-hosted comparison, not Eulen's own cost). Anthropic's current published
 per-million-token API rates: Claude Haiku 4.5 at $1/$5 (input/output), Sonnet 5 at $2/$10 (input/
 output through an introductory period), Opus 5 at $5/$25
 ([search-aggregated result citing current Anthropic pricing](https://www.finout.io/blog/anthropic-api-pricing)).
-**Inference:** a self-hosted 27B model's true marginal cost should land well under even Haiku-
-class managed-API pricing, since the whole economic case for self-hosting on RunPod
-(`AIMWARE_CONCEPT.md` §4.2.5) rests on avoiding third-party API margin — this is a directional
-sanity check, not a number to design a limit against directly.
+**Inference:** the economic case for self-hosting rests on a self-hosted model's marginal cost
+landing well under managed-API pricing by avoiding third-party margin. At Eulen's actual scale
+it does not — `EULEN_UNIT_ECONOMICS.md` §0 finds a managed provider roughly 16× cheaper per
+message than this self-hosted proxy, which is why Eulen serves through one. Directional sanity
+check, not a number to design a limit against directly.
 
 **Observed — the general self-hosted-cost formula**, stated plainly by an independent cost-
 modeling source: `(GPU hourly cost) / (tokens/sec throughput × 3,600) × 1,000,000 = cost per
@@ -658,23 +666,26 @@ SciSpace of reserving the heaviest capability for paid tiers, `EULEN_COMPETITIVE
 "Where they genuinely differ"), or a signal that either the Deep Research credit weight or the
 Idle budget assumption needs revisiting once real figures replace the ASSUMED inputs above.
 
-### 4.4 What the founders need to supply before these numbers are real
+### 4.4 The ASSUMED inputs this worked example rests on
 
-Every one of the following ASSUMED inputs in §4.3 needs a real figure before this framework
-produces a number Eulen should actually ship:
+Every one of the following is an ASSUMED input in §4.3, named so the worked example is not
+mistaken for a shipped figure. The shipped figures, and what has since been done about each of
+these, are in `EULEN_UNIT_ECONOMICS.md`:
 
-- Real average token volume per Low/Medium/High-reasoning message (currently ASSUMED 1,500 /
-  3,750 / 9,000 tokens).
-- Real target free-tier COGS ceiling and real target paid-tier gross margins (currently ASSUMED
-  $1.00 flat / 75% / 80%).
-- Real benchmark throughput for Eulen's actual fine-tuned Qwen3.8-Max-27B checkpoint on the
-  actual production GPU class chosen, replacing the 32B-model proxy figure and the ASSUMED 3×
-  duty-cycle discount.
+- Real average token volume per Low/Medium/High-reasoning message (ASSUMED 1,500 / 3,750 /
+  9,000 tokens) — tested against real comparable-product data in
+  `doc/COMPARABLE_USAGE_BENCHMARKS.md` and found generous rather than thin.
+- Real target free-tier COGS ceiling and real target paid-tier gross margins (ASSUMED
+  $1.00 flat / 75% / 80%) — still assumptions.
+- Throughput for the self-hosted comparison, currently a 32B-model proxy figure plus an ASSUMED
+  3× duty-cycle discount. No dedicated benchmarking is owed here: Eulen does not self-host, so
+  this only ever bounds the comparison, not a production budget.
 - Real expected Deep Research and Council call volume per active user, replacing the ASSUMED
-  100-calls/month Elicit amortization and the ASSUMED 4-agent Council cost model.
-- A decision on the 5-day-window-to-monthly-budget split ratio (ASSUMED 1/6th here) and the
-  5-hour-to-5-day ratio (ASSUMED 45% here), both currently arbitrary round numbers chosen only to
-  demonstrate the method.
+  100-calls/month Elicit amortization and the ASSUMED 4-agent Council cost model — still
+  assumptions.
+- The 5-day-window-to-monthly-budget split and the 5-hour-to-5-day ratio, ASSUMED 1/6th and 45%
+  here purely to demonstrate the method. The shipped split is solved for a 3.25× 5-day:5-hour
+  ratio against real benchmarks (`EULEN_UNIT_ECONOMICS.md` §10.3).
 
 ---
 

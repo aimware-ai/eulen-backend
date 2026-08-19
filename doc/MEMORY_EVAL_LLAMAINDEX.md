@@ -2,12 +2,14 @@
 
 **Status:** Source-verified technical research. Written to inform Track B (Eulen)
 backend architecture — specifically the contextual memory layer described in
-`AIMWARE_CONCEPT.md` §4.5.3 (Open Risk #8: persistence mechanism unchosen) and the
-binding UX contract in `EULEN_UX_BLUEPRINT.md` §6.6 (memory must be a visible,
-editable panel of discrete facts, never an opaque blob). This document is an
-objective technical evaluation of whether LlamaIndex is a good fit for that layer —
-it does not make the decision. Per `AIMWARE_CONCEPT.md`'s decision-tag discipline,
-Open Risk #8 stays open; this research surfaces facts and options only.
+`AIMWARE_CONCEPT.md` §4.5.3 and the binding UX contract in
+`EULEN_UX_BLUEPRINT.md` §6.6 (memory must be a visible, editable panel of discrete
+facts, never an opaque blob). This document is an objective technical evaluation of
+whether LlamaIndex is a good fit for that layer — it surfaces facts and options and
+does not make the decision. One of the five research passes behind
+`EULEN_MEMORY_ARCHITECTURE.md`, which carries the decision: a bespoke
+structured-fact-primary, vector-secondary layer on Supabase Postgres, adopting none
+of the evaluated frameworks as a dependency.
 
 **Method:** All claims below are sourced via `WebSearch`/`WebFetch` against
 LlamaIndex's official documentation (`developers.llamaindex.ai`), its official blog,
@@ -377,10 +379,10 @@ memory subsystem with its own storage model, ID scheme, or edit API.
 ### 4.5 Fit for Eulen's specific runtime
 
 **Inference.** Eulen's backend is Python + FastAPI, so LlamaIndex's Python-native
-API is not a platform mismatch. Eulen's production inference runs on RunPod with
-one committed fine-tuned model (`AIMWARE_CONCEPT.md` §4.1, §4.3.5), so any
-LlamaIndex `LLM` wrapper used for fact extraction (§1.2) would need a custom
-adapter pointed at that self-hosted endpoint rather than one of LlamaIndex's
+API is not a platform mismatch. Eulen's inference runs on a managed third-party
+provider serving an existing model (`AIMWARE_CONCEPT.md` §4.2.1), so any
+LlamaIndex `LLM` wrapper used for fact extraction (§1.2) would need an adapter
+pointed at that provider's endpoint unless it happens to be one of LlamaIndex's
 first-party hosted-provider integrations (OpenAI, Anthropic, etc.) — a small,
 well-understood integration task, not a blocker, since `LLM` is an abstract
 interface class in the framework regardless of provider.

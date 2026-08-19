@@ -9,7 +9,7 @@ Every population figure below is Observed and cited to a primary source.
 Every adoption-curve milestone is ASSUMED/Inference -- built from real
 external benchmarks that bracket what is plausible for one branded product in
 a national market this size, not invented from nothing. See
-EULEN_UNIT_ECONOMICS.md Sec 12 for the full citation trail and the reasoning
+EULEN_UNIT_ECONOMICS.md Sec 11 for the full citation trail and the reasoning
 behind each scenario's shape. This module does not pretend to forecast real
 Eulen adoption -- it turns the founder's ambition into three internally
 consistent, clearly labeled scenarios so the concurrency/infrastructure
@@ -67,7 +67,7 @@ class Milestone(str, Enum):
 # Adoption-curve milestones: fraction of JORDAN_TOTAL_TERTIARY_ENROLLMENT
 # that is an *active* Eulen user (not merely aware of it) by each milestone.
 #
-# Anchors, all Observed and cited in EULEN_UNIT_ECONOMICS.md Sec 12:
+# Anchors, all Observed and cited in EULEN_UNIT_ECONOMICS.md Sec 11:
 #  - Standard early-stage consumer/SaaS penetration: startups typically
 #    capture 1-5% of their serviceable addressable market in the first few
 #    years; a realistic 3-year benchmark is roughly 2% (statsforstartups.com /
@@ -156,18 +156,16 @@ def all_growth_milestones(tam: int = JORDAN_TOTAL_TERTIARY_ENROLLMENT) -> list[G
 # ---------------------------------------------------------------------------
 # Concurrency + RunPod infrastructure sizing at each milestone
 #
-# NOTE (EULEN_UNIT_ECONOMICS.md Sec 13): the RunPod/Qwen self-hosting plan
-# this sizing was originally written against has since been removed by
-# founder decision. The RunPod pod-count/cost figures below are now a
-# hypothetical capacity comparison, not a planning number -- kept because
-# the concurrency/peak-session math itself is provider-independent and still
-# live; only the "how many RunPod pods" translation of it is no longer
-# actionable.
+# NOTE: Eulen does not self-host (AIMWARE_CONCEPT.md Sec 4.2.1). The RunPod
+# pod-count/cost figures below are a hypothetical capacity comparison, not a
+# planning number -- the concurrency/peak-session math itself is
+# provider-independent and live; only the "how many RunPod pods" translation
+# of it is not actionable.
 #
 # Reuses aggregate.py's existing estimator and providers.py's existing
 # RunPod proxy throughput figure exactly as-is -- deliberately no new
 # throughput benchmarking here (that work stays out of scope for this pass;
-# see EULEN_UNIT_ECONOMICS.md Sec 12.4). This only asks: given the *already
+# see EULEN_UNIT_ECONOMICS.md Sec 11.3). This only asks: given the *already
 # modeled* per-pod effective throughput, how many pods would growth at each
 # milestone require, and what would that cost -- a capacity-and-cost
 # accounting question, not a performance-engineering one.

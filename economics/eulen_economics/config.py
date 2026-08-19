@@ -32,17 +32,13 @@ from pydantic import BaseModel, ConfigDict, model_validator
 class ProviderName(str, Enum):
     """Inference providers Eulen can be configured to use.
 
-    DEEPINFRA is the founder-decided, standing provider (see
-    EULEN_UNIT_ECONOMICS.md Sec 13 -- no longer described as a "bridge
-    phase," since the plan it was bridging toward no longer exists). RUNPOD
-    is kept as a self-hosted comparison option, NOT an active plan -- the
-    prior commitment to a self-hosted, fine-tuned Qwen checkpoint on RunPod
-    was removed by founder decision (AIMWARE_CONCEPT.md Sec 4.2.1,
-    EULEN_UNIT_ECONOMICS.md Sec 13), made on the strength of this package's
-    own finding that self-hosting runs ~16x more expensive per message. It
+    DEEPINFRA is the founder-decided, standing provider (AIMWARE_CONCEPT.md
+    Sec 4.2.1). RUNPOD is a self-hosted comparison option, NOT an active
+    plan -- Eulen does not self-host, on the strength of this package's own
+    finding that self-hosting runs ~16x more expensive per message. It
     remains configurable purely as general infrastructure flexibility, in
     case the provider or model is ever reevaluated for ordinary vendor
-    reasons -- not because a RunPod migration is planned. Both must remain
+    reasons. Both must remain
     switchable at any time without code changes elsewhere in this package --
     adding a third provider later means adding one more ProviderPricing
     instance and one more enum member, not restructuring anything downstream.

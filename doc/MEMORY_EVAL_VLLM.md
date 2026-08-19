@@ -1,27 +1,24 @@
 # vLLM Evaluation — Memory Architecture & Adjacent Inference Infrastructure
 
-> **SUPERSEDED (this document's §2/"adjacent inference infrastructure" findings only — its
-> memory-layer conclusions in §3+ are unaffected).** This document's premise was Eulen's then-
-> committed architecture: a single fine-tuned Qwen checkpoint, self-hosted on RunPod. That
-> commitment has been removed by founder decision (`AIMWARE_CONCEPT.md` §4.2.1,
-> `EULEN_UNIT_ECONOMICS.md` §13) — Eulen now runs on a managed third-party inference provider
-> serving an existing model, not a self-hosted fine-tune. Every vLLM-on-RunPod finding below
-> (and the "worth flagging to whoever designs Eulen's production inference-serving layer"
-> verdict) no longer applies: there is no self-hosted deployment for vLLM to serve. Preserved as
-> the original, source-verified research record — not corrected in place — should self-hosting
-> ever be reconsidered for unrelated reasons in the future.
+> **Read the inference-serving half of this document as a hypothetical, not a plan.** Eulen
+> runs on a managed third-party inference provider serving an existing model
+> (`AIMWARE_CONCEPT.md` §4.2.1) — it does not self-host and does not train, so there is no
+> deployment for vLLM to serve. Every vLLM-on-a-self-hosted-GPU finding in §2 below describes
+> what serving would involve *if* Eulen ever self-hosted, and nothing in it is an action item.
+> The memory-layer conclusions in §3 onward are independent of that and stand as written.
 
 **Status:** Source-verified technical research, evaluating whether vLLM (the open-source
 inference-serving engine) has any bearing on Eulen's **contextual memory layer**
 (`AIMWARE_CONCEPT.md` §4.5.3 — persisting long-term user facts/preferences and cross-
-conversation history, exact persistence mechanism explicitly `[OPEN]`) and its binding UX
+conversation history) and its binding UX
 constraint that memory be a **visible, editable panel of discrete, inspectable facts**, not an
 opaque blob (`EULEN_UX_BLUEPRINT.md` §6.6). Also evaluates vLLM against adjacent, already-
 decided infrastructure facts: the shared 128K–200K context budget across system prompt,
 user-specific prompt, RAG passages, memory output, and history (`AIMWARE_CONCEPT.md` §4.2.3);
-committed production inference on **RunPod** serving a single fine-tuned Qwen3-family ~27B
-checkpoint (§4.3.5, §4.14); Python/FastAPI backend; and the queueing-over-hard-failure
-requirement at hundreds of concurrent users (§4.14).
+a Python/FastAPI backend; and the queueing-over-hard-failure requirement at hundreds of
+concurrent users (§4.14). Its inference-serving half additionally assumes a **self-hosted
+GPU deployment on RunPod serving a single ~27B checkpoint** — a hypothetical, per the note
+above, not Eulen's architecture.
 
 **Method:** All claims below are sourced via `WebSearch`/`WebFetch` against vLLM's official
 documentation (`docs.vllm.ai`), its GitHub repository, RunPod's official documentation and
@@ -30,10 +27,10 @@ it is the primary source for an unresolved design question. No live interactive 
 automation was used; all research was stateless, run in parallel with other research threads.
 Every factual claim is marked **Observed** (directly sourced, cited) or **Inference** (this
 document's own reasoning connecting sourced facts to Eulen's requirements) — never presented
-as fact without a citation. This document does not make architecture decisions; per
-`AIMWARE_CONCEPT.md`'s decision-tag discipline, the memory-persistence mechanism stays
-`[OPEN]` regardless of this document's findings — this is an input to that future decision,
-not a resolution of it.
+as fact without a citation. This document does not make architecture decisions — it is one of
+the five research passes feeding `EULEN_MEMORY_ARCHITECTURE.md`, which carries the
+memory-persistence decision: a bespoke structured-fact-primary, vector-secondary layer on
+Supabase Postgres.
 
 ---
 
@@ -140,9 +137,9 @@ prefix caching (with or without LMCache) fails on every axis that matters:
 functions as, or could be adapted into, a semantic memory store, a facts database, or
 anything exposable as an editable panel. Prefix caching can make *replaying a long, unchanged
 history cheaper at inference time* once the memory layer has already decided what belongs in
-context — a downstream performance detail, not an architectural input to §4.5.3's `[OPEN]`
-persistence-mechanism question. Any engineer choosing among embedding stores, structured fact
-extraction, or a hybrid for that `[OPEN]` item gets no usable signal from vLLM's feature set.
+context — a downstream performance detail, not an architectural input to §4.5.3's
+persistence-mechanism question. Any engineer weighing embedding stores against structured fact
+extraction or a hybrid gets no usable signal from vLLM's feature set.
 
 ---
 
@@ -151,16 +148,17 @@ extraction, or a hybrid for that `[OPEN]` item gets no usable signal from vLLM's
 This is a materially different question: not "does vLLM help with memory" but "is vLLM a
 plausible choice for the thing that actually runs the model in production."
 
-**Observed — fit against Eulen's committed shape.** `AIMWARE_CONCEPT.md` commits to a single
-fine-tuned base model (Qwen3.8-Max-27B-derived) served in production on RunPod, for hundreds of
-concurrent users. Matched against vLLM's documented feature set (Part 1):
+**Fit against the hypothetical self-hosted shape.** The deployment evaluated here is a single
+fine-tuned ~27B checkpoint served on RunPod for hundreds of concurrent users — the architecture
+this research pass was scoped against, and one Eulen does not operate (see the note at the top).
+Matched against vLLM's documented feature set (Part 1):
 
 - **Continuous batching + PagedAttention** directly targets the throughput problem of serving
   one model to many concurrent requests efficiently on shared GPU memory — the exact shape of
   "hundreds of concurrent users, one model" (§4.14).
 - **Quantization support** (FP8/INT8/INT4/GPTQ/AWQ/GGUF, Observed §1) is relevant if a ~27B
-  model needs to fit a target RunPod GPU tier more cheaply — a real, live lever for that
-  deployment, not a hypothetical.
+  model needs to fit a target RunPod GPU tier more cheaply — a real lever for that deployment
+  shape.
 - **Tensor/pipeline parallelism** (Observed §1) is the standard path to running a 27B-class
   model across multiple GPUs if a single GPU's memory is insufficient at the desired batch
   size/context length — directly applicable given the 128K–200K context commitment (§4.2.3),
@@ -270,25 +268,25 @@ cache rather than updating a fact; it persists only for a process's lifetime (or
 separate LMCache project, on local disk/CPU — still not a queryable store); and it activates
 *after* the memory layer has already decided what to include in the prompt, contributing
 nothing to that decision. It cannot inform, and should not be treated as informing, the
-`[OPEN]` choice of memory-persistence mechanism (embedding store, structured fact extraction,
+choice of memory-persistence mechanism (embedding store, structured fact extraction,
 or hybrid) named in `AIMWARE_CONCEPT.md` §4.5.3, nor does it satisfy `EULEN_UX_BLUEPRINT.md`
 §6.6's requirement for a visible, editable facts panel. That requirement needs an actual
 application-level data store; vLLM does not compete in that space and was never designed to.
 
 **(b) Is vLLM worth flagging to whoever designs Eulen's production inference-serving layer,
 independent of memory?**
-**Yes.** Given the committed shape — RunPod production inference, a single fine-tuned ~27B
-Qwen3-family checkpoint, a 128K–200K shared context budget, hundreds of concurrent users, and a
-Python/FastAPI backend — vLLM is a serious, realistically-fitting candidate: RunPod maintains
-an official vLLM worker template with documented support for private/custom fine-tuned weights
-(the exact deployment shape Eulen needs, not a stock public model), and vLLM's own feature set
-(continuous batching, PagedAttention, broad quantization support, tensor parallelism, an
-OpenAI-compatible API surface) addresses real, already-decided constraints directly. The one
+**Only if Eulen ever self-hosts, which it does not.** Against the self-hosted shape this pass
+evaluated — RunPod inference, a single fine-tuned ~27B Qwen3-family checkpoint, a 128K–200K
+shared context budget, hundreds of concurrent users, and a Python/FastAPI backend — vLLM is a
+serious, realistically-fitting candidate: RunPod maintains an official vLLM worker template with
+documented support for private/custom fine-tuned weights, and vLLM's own feature set (continuous
+batching, PagedAttention, broad quantization support, tensor parallelism, an OpenAI-compatible
+API surface) addresses that shape's constraints directly. Eulen serves through a managed
+provider instead (`AIMWARE_CONCEPT.md` §4.2.1), so none of this is an action item. The one
 open gap found is that 27B is not among vLLM's publicly documented stock Qwen3 release sizes —
 expected to be a non-issue for a custom checkpoint sharing the same architecture class, but not
 independently confirmed in official docs, and flagged as such rather than asserted. Separately,
-vLLM's internal scheduler does not discharge the §4.14 queueing-over-hard-failure requirement
-on its own (Part 4) — that still needs an application-layer admission/queueing component
-regardless of serving-engine choice. This document does not choose vLLM over alternatives
-(TGI, TensorRT-LLM, SGLang, etc.); it establishes that vLLM belongs in that evaluation set, and
-leaves the actual selection to whoever designs Eulen's inference-serving layer.
+one finding here that does carry over regardless of serving arrangement: **§4.14's
+queueing-over-hard-failure requirement is not discharged by any serving engine's internal
+scheduler** (Part 4) — it needs an application-layer admission/queueing component whether the
+model is self-hosted or served by a third party.

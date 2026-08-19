@@ -100,7 +100,7 @@ class ActionMix:
     """Probability that a given user turn is each action type. Must sum to
     1.0. ASSUMED throughout -- no real Eulen traffic exists yet; this is a
     reasonable illustrative mix, not a sourced figure, and is exactly the
-    kind of input EULEN_UNIT_ECONOMICS.md Sec 10 flags as needing real data.
+    kind of input EULEN_UNIT_ECONOMICS.md Sec 9 flags as needing real data.
     """
 
     p_low: float = 0.80

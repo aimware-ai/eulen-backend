@@ -1,9 +1,8 @@
 # Comparable Usage Benchmarks — Message Length, Session Shape, and Cram-Session
 # Stress-Testing for Eulen's Credit Allowance
 
-**Status:** Research feeding the same founder-stated open question as
-`USAGE_FORECASTING_METHODOLOGY.md` (Open Risk #4, `AIMWARE_CONCEPT.md` §4.6/§5 — "usage limit
-numeric values — need cost modeling"), but a different sub-problem. That document built a
+**Status:** The real-world calibration research behind Eulen's credit allowance, addressing a
+different sub-problem from `USAGE_FORECASTING_METHODOLOGY.md`. That document built a
 pre-launch *distribution-shape* methodology (heavy-tailed, P95:P50 ratios, seasonal timing curves)
 from population-level message-*count* data (NBER/OpenAI's ~3.7 messages/user/day) and exam-season
 *search-volume* timing data (the Quizlet/Google Trends 128–141% pre-exam climb). It explicitly did
@@ -11,10 +10,12 @@ not — and stated it could not, from the sources it had — address **token len
 **messages-per-session for tutoring products specifically**, or **what a genuinely intensive
 multi-hour single-sitting session looks like**. This document supplies those three missing inputs,
 plus a real-world-calibrated comparable for RAG-context input-token sizing, and closes with a
-direct evidence-grounded read on whether Eulen's proposed **731 credits/5-hour window, 1,624
-credits/5-day window** allowance (1 credit = 1 Low-reasoning message ≈ 800 input + 700 output =
-1,500 total tokens, per `USAGE_LIMIT_RESEARCH.md` §3.3/§4.1, confirmed **ASSUMED**, no Eulen-specific
-traffic data exists) is sufficient, tight, or inadequate.
+direct evidence-grounded read on whether a candidate **731 credits/5-hour, 1,624 credits/5-day**
+Mach allowance (1 credit = 1 Low-reasoning message ≈ 800 input + 700 output = 1,500 total tokens,
+per `USAGE_LIMIT_RESEARCH.md` §3.3/§4.1, confirmed **ASSUMED**, no Eulen-specific traffic data
+exists) was sufficient, tight, or inadequate. Its verdict — the 5-hour window generously sized,
+the 5-day:5-hour ratio too tight and needing widening to 3.0–3.5× — is what produced the shipped
+values in `AIMWARE_CONCEPT.md` §4.8.1 (`EULEN_UNIT_ECONOMICS.md` §10.3).
 
 **Method.** `WebSearch`/`WebFetch` only, no live browser automation. Every claim is marked
 **Observed** (cited, sourced) or **Inference** (this document's own reasoning connecting sourced
@@ -396,8 +397,8 @@ well-compressed retrieved context per §4.2's production figure) — **modestly 
 above, the existing 800-token ASSUMED baseline**, provided Eulen's own retrieval pipeline compresses
 retrieved passages the way Perplexity's does rather than feeding raw uncompressed source material.
 **A genuine risk this document can identify but not resolve**: if Eulen's retrieval pipeline design
-(not yet built, per `AIMWARE_CONCEPT.md` §4.3's own **[OPEN]**-adjacent framing of retrieval
-specifics) does *not* include a comparable compression stage, input tokens on grounded turns could
+(not yet built — `AIMWARE_CONCEPT.md` §4.3/§4.4.4 fix the retrieval *structure*, not the
+passage-handling specifics) does *not* include a comparable compression stage, input tokens on grounded turns could
 run closer to the 4.1 uncompressed range (1,000s of tokens), which would matter far more for the
 credit budget on those specific turns — this is a real, concrete engineering-design contingency, not
 a resolved fact either way, and is surfaced here rather than assumed.

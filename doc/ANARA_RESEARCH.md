@@ -265,7 +265,7 @@ gate**, not available free. [support.anara.com/en/articles/14473109]
 **Reasonable inference.** This is architecturally the closest analog in the competitive set to
 Eulen's own model-selection-adjacent concerns — though structurally different: Anara exposes
 **which foundation model answers** (a routing/selection problem across third-party models),
-whereas Eulen's reasoning-temperature toggle (Low/Medium/High) is a **single fine-tuned model's
+whereas Eulen's reasoning-temperature toggle (Low/Medium/High) is **one served model's
 inference parameter**, not a model swap. They solve different problems but sit in the same UI
 territory ("give the user some control over how the AI thinks/answers"). Anara's "Auto mode"
 default (free tier) with manual override unlocked by upgrading is a clean pattern: **smart
@@ -567,7 +567,7 @@ architecture and audience.
 4. **Reasoning-temperature UX — Anara's model-choice UI is a structurally different but
    adjacent problem worth distinguishing explicitly when designing Eulen's toggle.** Anara
    exposes *which model* answers (Auto vs. manual pick among GPT/Claude/Gemini/Grok); Eulen
-   exposes *how hard the one fine-tuned model thinks* (Low/Medium/High). Anara's UI doesn't
+   exposes *how hard its one served model thinks* (Low/Medium/High). Anara's UI doesn't
    answer the reasoning-depth question at all — no comparable toggle was found. This means
    Eulen's reasoning-temperature control is genuinely novel relative to this competitor, not a
    solved-problem to copy; the main transferable lesson is Anara's tier-gating pattern (auto
@@ -590,12 +590,11 @@ architecture and audience.
 
 6. **Memory/persistent-workspace UX — organize by durable structure, not just conversation
    history.** Anara's library/folder/tag persistence contrasts with a pure chat-history model.
-   Eulen's memory-layer persistence mechanism is explicitly `[OPEN]` (AIMWARE_CONCEPT.md §4.4,
-   §5 item 8). Anara demonstrates one concrete shape memory/context could take on the *product*
-   side (durable, user-organized structure the AI can reference) as distinct from the *model*
-   side (embedding store / fact extraction) that's actually unresolved for Eulen — worth keeping
-   in mind as a UX reference for whatever mechanism the founders eventually choose, without this
-   research resolving the open question itself.
+   Anara demonstrates one concrete shape memory/context can take on the *product* side
+   (durable, user-organized structure the AI can reference), which is a separate question from
+   the *storage* side — `EULEN_MEMORY_ARCHITECTURE.md`'s structured-fact-primary,
+   vector-secondary layer on Supabase. Worth keeping as a UX reference for how memory is
+   surfaced and organized.
 
 7. **Artifact generation — pairing a chat surface with a genuinely separate editor/output
    surface.** Anara's split between "Ask Chat" (conversational) and Agent-delivered documents
@@ -615,12 +614,11 @@ architecture and audience.
 
 9. **Pricing/credits — a caution, not a pattern to copy.** Anara's five-tier-plus-credits
    structure, and the internal tension between its "simple by default" product philosophy and
-   its comparatively complex pricing ladder, is a useful cautionary example: Eulen's numeric
-   credit values are explicitly `[OPEN]` (AIMWARE_CONCEPT.md §4.6, §5 item 4), and Anara's
-   experience suggests that letting the pricing structure grow tier-by-tier as features are
-   added (rather than being designed as one coherent ladder up front) risks producing a
-   structure that undercuts an otherwise clean product feel. This is a risk to be aware of, not
-   a resolution to the open item.
+   its comparatively complex pricing ladder, is a useful cautionary example. Eulen's three flat
+   tiers and its 5h/5d credit values are set (AIMWARE_CONCEPT.md §4.9.1, §4.8.1), and Anara's
+   experience is the argument for keeping them that way: letting a pricing structure grow
+   tier-by-tier as features are added, rather than holding one coherent ladder, risks producing
+   a structure that undercuts an otherwise clean product feel.
 
 ---
 
