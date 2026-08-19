@@ -6,6 +6,7 @@ together for report.py to render.
 
 from __future__ import annotations
 
+import zlib
 from dataclasses import dataclass
 
 from .actions import cost_table
@@ -32,6 +33,20 @@ from .usage_model import (
 
 DEFAULT_N_USERS = 2000
 DEFAULT_SIMULATED_DAYS = 30
+
+
+def _stable_seed(*parts: str) -> int:
+    """A deterministic, cross-process-stable seed derived from string parts.
+
+    Python's built-in `hash()` on strings is randomized per-process by
+    design (PEP 456, since Python 3.3, for security reasons) -- using it to
+    derive a Monte Carlo seed silently breaks this package's own
+    "reproducible seeded sampling" guarantee: the same scenario would sample
+    a *different* population every time the process restarts, even with
+    every input held fixed. `zlib.crc32` has no such randomization and is
+    stable across processes, machines, and Python versions.
+    """
+    return zlib.crc32("|".join(parts).encode("utf-8"))
 
 
 # ---------------------------------------------------------------------------
@@ -112,7 +127,7 @@ def scenario_usage_stress(
                 simulated_days=simulated_days,
                 distribution=profile.distribution,
                 action_mix=profile.action_mix,
-                seed=hash((profile_key, tier_name)) % (2**32),
+                seed=_stable_seed(profile_key, tier_name),
             )
     return UsageStressScenarios(
         expected=results["expected"],

@@ -40,9 +40,9 @@ This is the concrete illustration of `EULEN_UNIT_ECONOMICS.md` Sec 7's bridge-to
 
 | Tier | Mean cost/user/mo | P95 cost/user/mo | Exhaustion rate | Overage purchase rate | Margin (naive, ignores overage revenue) | Margin (true, includes overage revenue) |
 |---|---|---|---|---|---|---|
-| idle | $0.182254 | $0.692283 | 0.0% | 2.4% | N/A | **N/A** |
-| mach | $0.941160 | $3.50 | 0.0% | 53.5% | 90.6% | **91.8%** |
-| escape | $1.05 | $4.47 | 0.0% | 50.4% | 96.5% | **96.7%** |
+| idle | $0.186480 | $0.685816 | 0.0% | 2.2% | N/A | **N/A** |
+| mach | $1.18 | $4.63 | 0.0% | 50.4% | 88.2% | **90.1%** |
+| escape | $1.10 | $4.03 | 0.0% | 51.4% | 96.3% | **96.5%** |
 
 The naive column is what a subscription-price-vs-total-cost calculation gives if overage credit *revenue* isn't counted -- it's shown specifically because it's the wrong number and this report wants that visible, not hidden. The true column includes overage revenue priced at **1.4x** the tier's own safety-margin-inclusive cost/credit (the config's current `OveragePricing.price_multiplier` -- see `providers.py`'s `default_overage_pricing()`).
 
@@ -50,9 +50,9 @@ The naive column is what a subscription-price-vs-total-cost calculation gives if
 
 | Tier | Mean cost/user/mo | P95 cost/user/mo | Exhaustion rate | Overage purchase rate | Margin (naive, ignores overage revenue) | Margin (true, includes overage revenue) |
 |---|---|---|---|---|---|---|
-| idle | $0.338923 | $1.25 | 0.0% | 5.0% | N/A | **N/A** |
-| mach | $4.16 | $16.59 | 0.0% | 78.0% | 58.4% | **76.0%** |
-| escape | $3.93 | $15.35 | 0.0% | 79.7% | 86.9% | **89.3%** |
+| idle | $0.326926 | $1.23 | 0.0% | 5.1% | N/A | **N/A** |
+| mach | $4.60 | $17.32 | 0.0% | 82.3% | 54.0% | **74.6%** |
+| escape | $4.31 | $18.01 | 0.0% | 79.7% | 85.6% | **88.5%** |
 
 The naive column is what a subscription-price-vs-total-cost calculation gives if overage credit *revenue* isn't counted -- it's shown specifically because it's the wrong number and this report wants that visible, not hidden. The true column includes overage revenue priced at **1.4x** the tier's own safety-margin-inclusive cost/credit (the config's current `OveragePricing.price_multiplier` -- see `providers.py`'s `default_overage_pricing()`).
 
@@ -60,9 +60,9 @@ The naive column is what a subscription-price-vs-total-cost calculation gives if
 
 | Tier | Mean cost/user/mo | P95 cost/user/mo | Exhaustion rate | Overage purchase rate | Margin (naive, ignores overage revenue) | Margin (true, includes overage revenue) |
 |---|---|---|---|---|---|---|
-| idle | $0.411771 | $1.50 | 0.0% | 6.5% | N/A | **N/A** |
-| mach | $2.59 | $9.44 | 0.0% | 69.5% | 74.1% | **81.8%** |
-| escape | $2.45 | $9.81 | 0.0% | 66.1% | 91.8% | **92.8%** |
+| idle | $0.449607 | $1.69 | 0.0% | 8.0% | N/A | **N/A** |
+| mach | $2.45 | $9.50 | 0.0% | 69.6% | 75.5% | **82.4%** |
+| escape | $2.84 | $9.95 | 0.0% | 70.0% | 90.5% | **91.8%** |
 
 The naive column is what a subscription-price-vs-total-cost calculation gives if overage credit *revenue* isn't counted -- it's shown specifically because it's the wrong number and this report wants that visible, not hidden. The true column includes overage revenue priced at **1.4x** the tier's own safety-margin-inclusive cost/credit (the config's current `OveragePricing.price_multiplier` -- see `providers.py`'s `default_overage_pricing()`).
 
