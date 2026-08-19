@@ -726,11 +726,13 @@ differently than, the dial governing ordinary Chat turns. A student might run
 everyday Chat at Medium but push Council to High for a question that specifically
 warrants it.
 
-**Tier gate and quota:** Escape-exclusive (§7.3, §10.2). Whether Council draws
-against its own dedicated allowance or shares the general usage pool is a numeric
-question bundled with the still-open usage-limit values (`AIMWARE_CONCEPT.md`
-§4.8.1, Open Risk #4) — not resolved here, since it's a cost-modeling question, not
-a product-shape one.
+**Tier gate and quota:** Escape-exclusive (§7.3, §10.2). Council draws against the
+**same general usage pool** as everything else, not a separate dedicated
+allowance — resolved by the usage-limit cost modeling that closed
+`AIMWARE_CONCEPT.md` Open Risk #4 (see §10.2 above, `EULEN_UNIT_ECONOMICS.md`
+§11). That same modeling confirmed Council's Escape-exclusivity is a product/
+positioning choice, not an economic necessity — its simulated margin impact is
+negligible everywhere it was tested, including on Mach.
 
 ### 7.7 Study groups & shared threads — concrete specification
 
@@ -922,9 +924,25 @@ manually triggered button and the auto-suggested prompt draw from the same
 quota and the same tier gate; there is no separate, more generous allowance for
 choosing it yourself.
 
-Numeric multipliers and caps stay unspecified here deliberately — those depend on
-the still-open cost modeling behind `AIMWARE_CONCEPT.md` §4.8.1 (Open Risk #4). This
-matrix is the *shape* of entitlement, not the numbers.
+Numeric multipliers and caps stay unspecified in this table deliberately — it
+remains the *shape* of entitlement, not the numbers — but the underlying cost
+modeling that used to block them is now closed. Final per-tier 5h/5d credit
+values, and the economic validation behind two of this matrix's rows
+specifically, live in `AIMWARE_CONCEPT.md` §4.8.1 and `EULEN_UNIT_ECONOMICS.md`
+§11: **Deep research escalation**'s "Limited on Mach / Full on Escape" split is
+economically necessary, not just a product-tier convention — simulated under
+heavy usage, unrestricted Deep Research access on Mach costs roughly 21
+percentage points of gross margin, enough to push Mach below its target; **Council**
+staying Escape-exclusive, by contrast, is confirmed to be a pure product/
+positioning choice — its simulated margin impact is negligible (within noise)
+on both Mach and Escape, so nothing about its cost requires gating it there.
+
+Council and Deep Research both draw against the **same general credit pool**
+described in §10.3/§10.4, not a separate dedicated allowance — this was an open
+question (§7.6) that the simulation resolved by construction: every action type,
+Council included, is costed and debited through the identical dual-window
+token-bucket mechanism, and no scenario in the simulated results required
+splitting it out.
 
 ### 10.3 Usage window UX
 

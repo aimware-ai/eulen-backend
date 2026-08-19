@@ -1,0 +1,329 @@
+"""Named scenarios exercising the full model, per the founder's explicit
+request list. Each scenario function returns a small, structured result
+object; `run_all_scenarios()` runs the complete suite and returns everything
+together for report.py to render.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from .actions import cost_table
+from .aggregate import ConcurrencyEstimate, capacity_multiplier_needed, estimate_peak_concurrency
+from .config import EulenEconomicConfig, ProviderName
+from .providers import default_config
+from .simulate import SimulationResult, run_population_simulation
+from .tiers import TierBucketCapacities, all_tier_capacities
+from .usage_model import (
+    exam_period_usage_profile,
+    expected_usage_profile,
+    heavy_usage_profile,
+)
+
+DEFAULT_N_USERS = 2000
+DEFAULT_SIMULATED_DAYS = 30
+
+
+# ---------------------------------------------------------------------------
+# Scenario 1: baseline cost table + bucket capacities under the active config
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class CostAndCapacityScenario:
+    label: str
+    cost_table: dict[str, dict[str, float]]
+    tier_capacities: dict[str, TierBucketCapacities]
+
+
+def scenario_cost_and_capacity(config: EulenEconomicConfig, label: str) -> CostAndCapacityScenario:
+    return CostAndCapacityScenario(
+        label=label,
+        cost_table=cost_table(config),
+        tier_capacities=all_tier_capacities(config),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Scenario 2: provider switch (DeepInfra vs RunPod), same everything else
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class ProviderSwitchScenario:
+    deepinfra: CostAndCapacityScenario
+    runpod: CostAndCapacityScenario
+    baseline_cost_ratio_runpod_to_deepinfra: float
+
+
+def scenario_provider_switch(config: EulenEconomicConfig) -> ProviderSwitchScenario:
+    di_config = config.with_provider(ProviderName.DEEPINFRA)
+    rp_config = config.with_provider(ProviderName.RUNPOD)
+    di = scenario_cost_and_capacity(di_config, "deepinfra")
+    rp = scenario_cost_and_capacity(rp_config, "runpod")
+    ratio = (
+        rp.cost_table["low_reasoning_message"]["dollar_cost"]
+        / di.cost_table["low_reasoning_message"]["dollar_cost"]
+    )
+    return ProviderSwitchScenario(
+        deepinfra=di, runpod=rp, baseline_cost_ratio_runpod_to_deepinfra=ratio
+    )
+
+
+# ---------------------------------------------------------------------------
+# Scenario 3: population simulations under expected / heavy / exam-peak usage
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class UsageStressScenarios:
+    expected: dict[str, SimulationResult]
+    heavy: dict[str, SimulationResult]
+    exam_peak: dict[str, SimulationResult]
+
+
+def scenario_usage_stress(
+    config: EulenEconomicConfig,
+    n_users: int = DEFAULT_N_USERS,
+    simulated_days: int = DEFAULT_SIMULATED_DAYS,
+) -> UsageStressScenarios:
+    profiles = {
+        "expected": expected_usage_profile(),
+        "heavy": heavy_usage_profile(),
+        "exam_peak": exam_period_usage_profile(),
+    }
+    results: dict[str, dict[str, SimulationResult]] = {k: {} for k in profiles}
+    for profile_key, profile in profiles.items():
+        for tier_name in config.tiers:
+            results[profile_key][tier_name] = run_population_simulation(
+                config=config,
+                tier_name=tier_name,
+                n_users=n_users,
+                simulated_days=simulated_days,
+                distribution=profile.distribution,
+                action_mix=profile.action_mix,
+                seed=hash((profile_key, tier_name)) % (2**32),
+            )
+    return UsageStressScenarios(
+        expected=results["expected"],
+        heavy=results["heavy"],
+        exam_peak=results["exam_peak"],
+    )
+
+
+# ---------------------------------------------------------------------------
+# Scenario 4: Deep Research / Council tier-eligibility economic impact
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class TierEligibilityScenario:
+    feature: str
+    tier_name: str
+    with_feature: SimulationResult
+    without_feature: SimulationResult
+    margin_delta: float  # without - with; positive means the feature costs margin
+
+
+def scenario_feature_eligibility(
+    config: EulenEconomicConfig,
+    feature: str,  # "deep_research" or "council"
+    tier_name: str,
+    n_users: int = DEFAULT_N_USERS,
+    simulated_days: int = DEFAULT_SIMULATED_DAYS,
+) -> TierEligibilityScenario:
+    if feature not in ("deep_research", "council"):
+        raise ValueError("feature must be 'deep_research' or 'council'")
+
+    flag_name = "allow_deep_research" if feature == "deep_research" else "allow_council"
+
+    with_config = config.with_tier_update(tier_name, **{flag_name: True})
+    without_config = config.with_tier_update(tier_name, **{flag_name: False})
+
+    profile = heavy_usage_profile()  # use the heavier mix so the feature's
+    # usage rate is high enough to produce a measurable margin difference --
+    # under the default "expected" mix its probability is small enough that
+    # the effect would be swamped by simulation noise at DEFAULT_N_USERS.
+
+    with_result = run_population_simulation(
+        with_config, tier_name, n_users, simulated_days,
+        profile.distribution, profile.action_mix, seed=1001,
+    )
+    without_result = run_population_simulation(
+        without_config, tier_name, n_users, simulated_days,
+        profile.distribution, profile.action_mix, seed=1001,
+    )
+
+    margin_delta = without_result.implied_margin - with_result.implied_margin
+    return TierEligibilityScenario(
+        feature=feature,
+        tier_name=tier_name,
+        with_feature=with_result,
+        without_feature=without_result,
+        margin_delta=margin_delta,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Scenario 5: safety-margin sensitivity sweep
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class SafetyMarginSweepScenario:
+    padding_fractions: list[float]
+    tier_capacities_by_padding: dict[float, dict[str, TierBucketCapacities]]
+
+
+def scenario_safety_margin_sweep(
+    config: EulenEconomicConfig,
+    padding_fractions: list[float] | None = None,
+) -> SafetyMarginSweepScenario:
+    if not padding_fractions:
+        padding_fractions = [0.0, 0.20, 0.35, 0.50]
+    results = {}
+    for pad in padding_fractions:
+        swept_config = config.model_copy(
+            update={"safety_margin": config.safety_margin.model_copy(update={"padding_fraction": pad})}
+        )
+        results[pad] = all_tier_capacities(swept_config)
+    return SafetyMarginSweepScenario(
+        padding_fractions=list(padding_fractions), tier_capacities_by_padding=results
+    )
+
+
+# ---------------------------------------------------------------------------
+# Scenario 5b: overage-markup sensitivity
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class OverageMarkupScenario:
+    price_multipliers: list[float]
+    results_by_multiplier: dict[float, dict[str, SimulationResult]]
+
+
+def scenario_overage_markup_sweep(
+    config: EulenEconomicConfig,
+    price_multipliers: list[float] | None = None,
+    n_users: int = DEFAULT_N_USERS,
+    simulated_days: int = DEFAULT_SIMULATED_DAYS,
+) -> OverageMarkupScenario:
+    """How much would a modest overage markup improve margin, given how
+    frequently overage is already purchased even under expected usage?
+    Run under the heavy profile, since that's where overage purchase rates
+    (and therefore markup sensitivity) are highest."""
+    if not price_multipliers:
+        price_multipliers = [1.0, 1.2, 1.5, 2.0]
+
+    profile = heavy_usage_profile()
+    results: dict[float, dict[str, SimulationResult]] = {}
+    for multiplier in price_multipliers:
+        swept_config = config.model_copy(
+            update={
+                "overage_pricing": config.overage_pricing.model_copy(
+                    update={"price_multiplier": multiplier}
+                )
+            }
+        )
+        results[multiplier] = {
+            tier_name: run_population_simulation(
+                swept_config, tier_name, n_users, simulated_days,
+                profile.distribution, profile.action_mix, seed=2002,
+            )
+            for tier_name in ("mach", "escape")
+        }
+    return OverageMarkupScenario(
+        price_multipliers=list(price_multipliers), results_by_multiplier=results
+    )
+
+
+# ---------------------------------------------------------------------------
+# Scenario 6: exam-period aggregate concurrency check
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class ConcurrencyScenario:
+    label: str
+    assumptions: dict[str, float]
+    estimate: ConcurrencyEstimate
+    capacity_multiplier_needed: float | None
+
+
+def scenario_exam_period_concurrency(
+    config: EulenEconomicConfig,
+    base_active_users: int = 2000,  # ASSUMED: illustrative early-launch cohort size
+    fraction_active_in_peak_window: float = 0.15,  # ASSUMED: fraction of the
+    # base cohort actively using Eulen in any given peak moment
+    avg_session_duration_seconds: float = 600.0,  # ASSUMED: 10-minute session
+    assumed_capacity_tokens_per_second: float | None = None,
+) -> ConcurrencyScenario:
+    low_tokens = config.actions.low
+    avg_session_total_tokens = float(low_tokens.input_tokens + low_tokens.output_tokens) * 3
+    # ASSUMED: ~3 messages per session as a rough session-shape proxy.
+
+    estimate = estimate_peak_concurrency(
+        base_active_users=base_active_users,
+        fraction_active_in_peak_window=fraction_active_in_peak_window,
+        avg_session_total_tokens=avg_session_total_tokens,
+        avg_session_duration_seconds=avg_session_duration_seconds,
+        seasonal_multiplier_at_peak=2.35,
+        assumed_capacity_tokens_per_second=assumed_capacity_tokens_per_second,
+    )
+    return ConcurrencyScenario(
+        label="exam_period_peak_concurrency",
+        assumptions={
+            "base_active_users": base_active_users,
+            "fraction_active_in_peak_window": fraction_active_in_peak_window,
+            "avg_session_total_tokens": avg_session_total_tokens,
+            "avg_session_duration_seconds": avg_session_duration_seconds,
+            "seasonal_multiplier_at_peak": 2.35,
+        },
+        estimate=estimate,
+        capacity_multiplier_needed=capacity_multiplier_needed(estimate),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Full suite
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class FullScenarioSuite:
+    baseline: CostAndCapacityScenario
+    provider_switch: ProviderSwitchScenario
+    usage_stress: UsageStressScenarios
+    deep_research_on_mach: TierEligibilityScenario
+    council_on_mach: TierEligibilityScenario
+    council_on_escape: TierEligibilityScenario
+    safety_margin_sweep: SafetyMarginSweepScenario
+    overage_markup_sweep: OverageMarkupScenario
+    exam_period_concurrency: ConcurrencyScenario
+
+
+def run_all_scenarios(config: EulenEconomicConfig | None = None) -> FullScenarioSuite:
+    cfg = config or default_config()
+
+    baseline = scenario_cost_and_capacity(cfg, "baseline_deepinfra")
+    provider_switch = scenario_provider_switch(cfg)
+    usage_stress = scenario_usage_stress(cfg)
+    deep_research_on_mach = scenario_feature_eligibility(cfg, "deep_research", "mach")
+    council_on_mach = scenario_feature_eligibility(cfg, "council", "mach")
+    council_on_escape = scenario_feature_eligibility(cfg, "council", "escape")
+    safety_margin_sweep = scenario_safety_margin_sweep(cfg)
+    overage_markup_sweep = scenario_overage_markup_sweep(cfg)
+    exam_period_concurrency = scenario_exam_period_concurrency(cfg)
+
+    return FullScenarioSuite(
+        baseline=baseline,
+        provider_switch=provider_switch,
+        usage_stress=usage_stress,
+        deep_research_on_mach=deep_research_on_mach,
+        council_on_mach=council_on_mach,
+        council_on_escape=council_on_escape,
+        safety_margin_sweep=safety_margin_sweep,
+        overage_markup_sweep=overage_markup_sweep,
+        exam_period_concurrency=exam_period_concurrency,
+    )

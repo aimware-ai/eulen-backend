@@ -1,18 +1,19 @@
 # Eulen — Unit Economics Model
 
-**Status:** The load-bearing calculation the founder asked for, built step by step from three
-research passes: `doc/USAGE_LIMIT_RESEARCH.md` (enforcement algorithm + first cost model),
-`doc/INFERENCE_PROVIDER_COMPARISON.md` (real bridge-phase provider pricing), and
-`doc/USAGE_FORECASTING_METHODOLOGY.md` (usage-distribution and worst-case methodology). This
-document does not set final numbers — every business input (target margins, budget ceilings,
-growth projections) is explicitly labeled **ASSUMED** and stays a placeholder until the founders
-supply real figures. What it does deliver: a complete, transparent, step-by-step method, run
-against the most real numbers currently available, so the arithmetic is ready the moment real
-inputs exist.
+**Status: `AIMWARE_CONCEPT.md` Open Risk #4 is now CLOSED — see §11 for the final decision
+record.** §1–§10 below are this model's original build-out, kept intact for the method and
+reasoning they document, but their specific numbers have been superseded by an executable
+simulation package (`economics/`) and real external benchmark research; §11 says exactly what
+changed and why, and is the section to read for the numbers actually in effect. Built step by
+step from three research passes: `doc/USAGE_LIMIT_RESEARCH.md` (enforcement algorithm + first cost
+model), `doc/INFERENCE_PROVIDER_COMPARISON.md` (real bridge-phase provider pricing), and
+`doc/USAGE_FORECASTING_METHODOLOGY.md` (usage-distribution and worst-case methodology), then
+finalized against `doc/COMPARABLE_USAGE_BENCHMARKS.md` (real comparable-product usage benchmarks)
+and the founder's own explicit decisions on safety margin, overage markup, and migration strategy.
 
-**Read this first if you only read one thing:** the numbers in this document are **not** the
-same as the illustrative ones in `USAGE_LIMIT_RESEARCH.md` Part 4.3, and the reason why is itself
-an important finding — see §0.
+**Read this first if you only read one thing:** §11. Everything before it is the derivation this
+document originally used to get there; the numbers stopped there, but the reasoning in §1–§9 does
+not need to be re-read to trust §11's conclusions — it's cited from there, not repeated.
 
 ---
 
@@ -185,6 +186,13 @@ is exactly why §6 below (the aggregate case) is where the real modeling work ha
 ---
 
 ## §5. Sustainable 5-hour and 5-day token-bucket allowances
+
+> **Superseded for numeric purposes — see §11.** The hand-calculated figures below
+> were this document's first pass, before the executable `economics/` simulation
+> package existed and before real external comparable-product benchmarks were
+> researched (`doc/COMPARABLE_USAGE_BENCHMARKS.md`). The calculation *method* here
+> is still correct and worth reading; the specific numbers are not the final ones —
+> §11 has those, and explains what changed and why.
 
 ### 5.1 Target budget ceilings — still ASSUMED, unchanged from the prior pass pending real figures
 
@@ -359,6 +367,10 @@ research finding.
 
 ## §9. Safety margin
 
+> **Superseded for the numeric percentage — see §11.** The reasoning below for
+> *why* a safety margin belongs in the model is unchanged and still the
+> justification; the founders have since set the actual percentage (35%, §11).
+
 **Inference, synthesizing considerations raised across all three source documents but not
 previously assembled into one place.** A responsible credit allowance should not be computed
 directly against the raw §1–§2 cost figures — it should include headroom for:
@@ -414,3 +426,134 @@ Every one of the following remains a labeled placeholder:
 None of these are guessed at above. Where a number appears in this document without one of these
 inputs, it is because it was computed transparently from a real, cited source (DeepInfra's actual
 pricing, the actual algorithm/methodology recommendations) — never invented to fill a gap.
+
+---
+
+## §11. Final decision record — closing Open Risk #4
+
+**This section is the authoritative closure of `AIMWARE_CONCEPT.md` Open Risk #4.** Everything
+above (§1–§10) was built by hand, one calculation at a time, and flagged every number it could not
+finalize. This section records what the founders actually decided once two further things existed
+that §1–§10 didn't have: (1) an executable, tested simulation package that could measure the
+*consequences* of a candidate set of inputs instead of only computing them once by hand, and (2)
+real external comparable-product benchmarks, researched specifically because the founders correctly
+pushed back on leaving this model "provisional" indefinitely for lack of Eulen's own traffic data —
+real usage data doesn't exist pre-launch, but real *comparable* usage data does, and research should
+find it before treating the model as unfinishable.
+
+### 11.1 The executable model
+
+`eulen-backend/economics/` (Python, Pydantic-validated, 30/30 tests passing) is now the source of
+truth for any future recalibration of these numbers — not this document's §1–§9 hand arithmetic,
+which remains correct as a *method* explanation but is no longer where the live numbers live. Every
+economically meaningful parameter (provider, model, pricing, action costs, bucket-split fractions,
+tier entitlements, safety margin, overage markup) is a field on one swappable, immutable
+`EulenEconomicConfig` object; provider switching between DeepInfra (active default) and RunPod (the
+long-term, `[DECIDED]` self-hosted destination, `AIMWARE_CONCEPT.md` §4.2/§4.3) is `.with_provider(...)`
+— a config change, not an architectural one, exactly as the founder required. Running
+`python economics/run.py` regenerates `economics/EULEN_ECONOMIC_SIMULATION_RESULTS.md` from current
+inputs; that generated report, not this document, is the number to check first after any future input
+change.
+
+### 11.2 Decisions made this round
+
+- **Safety margin: 35% padding on cost-per-credit** (§9's 20–50% range, founder-selected midpoint).
+- **Overage markup: 1.4×** — a modest markup, not sold at cost, within the founder-approved 1.3–1.5×
+  range. Simulated effect: closes most of the Deep-Research-on-Mach heavy-usage margin gap (naive
+  57–61% true margin without it, ~75–77% with it) without being a punitive rate.
+- **Bridge-to-native migration strategy: option 2 of §7's three** — size bridge-phase (DeepInfra)
+  limits generously against real DeepInfra economics now, and treat the eventual migration to
+  self-hosted Qwen/RunPod as a deliberate, well-communicated adjustment later, rather than
+  under-sizing today against a still-unmeasured native-phase proxy.
+- **Council stays Escape-exclusive** (already the working assumption; now economically confirmed,
+  not just asserted) — simulated margin impact is negligible (within ±0.1 percentage points) on both
+  Mach and Escape, meaning this is a pure product/positioning decision, not a cost-driven one.
+- **Deep Research's "limited on Mach / full on Escape" split is economically necessary, not just a
+  tier-differentiation convention** — simulated under heavy usage, unrestricted Deep Research access
+  on Mach costs roughly 21 percentage points of gross margin (75.3% with the feature vs. 96.6%
+  without it), which would push Mach materially below its 75% target. This validates the entitlement
+  matrix's existing "Limited" framing (`AIMWARE_CONCEPT.md` §4.9.2) with a real number behind it for
+  the first time.
+- **The 5-day:5-hour bucket ratio is widened from 2.222× to 3.25×** (§11.3) — the single substantive
+  numeric change this round made, in direct response to the founder's explicit instruction to
+  evaluate sufficiency against real benchmarks before locking anything in.
+
+### 11.3 The sufficiency evaluation the founder asked for
+
+The founder's directive was explicit: don't declare these numbers final or provisional by default —
+determine whether the simulated Mach allowance (originally 731 credits/5h, 1,624 credits/5d) is
+actually *sufficient* for real student usage, using real external comparable-product benchmarks
+where Eulen has none of its own. `doc/COMPARABLE_USAGE_BENCHMARKS.md` did that research (WildChat and
+LMSYS-Chat-1M's real conversation-log datasets, LearnLM/Chrysalis tutoring-specific studies, a Harvard
+AI-tutoring session-duration pre-print, and — the single most load-bearing comparable found —
+OpenAI's own real, telemetry-tuned ChatGPT Plus rolling-window rate limit). Its four-scenario
+verdict, applied here:
+
+| Scenario | Real-benchmark estimate | Against the (pre-widening) 731-credit/5h Mach window | Verdict |
+|---|---|---|---|
+| Normal daily session | 15–35 messages (Harvard 45–70 min session × plausible exchange cadence) | ~15–88 credits (Low–Medium) | Trivially sufficient |
+| Moderate-to-heavy session | 60–120 messages | ~60–300 credits (Low–Medium) | Comfortably sufficient |
+| Exam-night cram (single 5h window) | 100–250 messages (independently cross-checked against OpenAI's own rate-scaled 5-hour equivalent, ~250–270) | 100–250 credits at Low; ~1,500 credits at High | **Sufficient at Low/Medium; binds under sustained High-reasoning use** |
+| Several consecutive heavy days (5-day window) | 4–5 heavy nights × 100–250 msgs/night = 400–1,250 credits | Against the *original* 1,624-credit 5-day bucket: 62–77% consumed at the upper end | **The one genuine soft spot — not the 5-hour window, the 5-day:5-hour ratio** |
+
+**Two structural findings from the same research pass, both directly load-bearing for this
+document's own §1.2 and §5.3:**
+
+1. **Token-per-message assumptions were, if anything, generous, not thin.** Real general-chat data
+   (WildChat, LMSYS-Chat-1M) brackets an ordinary exchange at ~280–740 total tokens; every real
+   assistant-response figure found across this entire research pass came in at or below Eulen's
+   700-output-token ASSUMED baseline. **No change made to §1.2/§2.2's token assumptions** — they were
+   tested against real data and held up.
+2. **The 5-hour window was found generously, not thinly, sized** — Mach's 731-credit allowance sits
+   at roughly 2.7–4.5× a directly comparable real competitor's own telemetry-tuned rate limit
+   (OpenAI ChatGPT Plus, rate-scaled to a 5-hour window), for a nominally pricier tier ($20/mo Plus
+   vs. $10/mo Mach). **No change made to the 5-hour bucket** — shrinking it would have removed real
+   headroom the research confirmed is being used productively (a High-reasoning-heavy single-window
+   cram session is the one place the 5-hour number is *already* the binding constraint, not slack to
+   cut).
+
+**The actual fix, applied in `economics/eulen_economics/providers.py`'s `default_tiers()`:** rather
+than growing or shrinking the 5-hour bucket, the 5-day bucket was grown relative to it — the
+`bucket_5d_fraction_of_monthly` / `bucket_5h_fraction_of_5d` split was re-solved so the 5-day:5-hour
+ratio widens from 2.222× to **3.25×** (the midpoint of the benchmark document's own recommended
+3.0–3.5× range) while leaving the 5-hour bucket numerically identical to before. Re-run against the
+same upper-range multi-day scenario: 1,250 credits against the new 2,376-credit Mach 5-day bucket is
+**52.6% consumed, not 77%** — a materially healthier margin for a second exam clustered in the same
+rolling window, non-cram usage earlier in the week, or any Medium/High-reasoning mix, without
+disturbing the number the research validated as already correctly sized.
+
+### 11.4 Final numbers
+
+Generated by `economics/run.py` against DeepInfra bridge-phase pricing, 35% safety margin, 1.4×
+overage markup, and the widened 3.25× bucket-ratio — full report at
+`economics/EULEN_ECONOMIC_SIMULATION_RESULTS.md`:
+
+| Tier | 5-hour bucket (credits) | 5-day bucket (credits) | Cost/credit (safety-margin-inclusive) |
+|---|---|---|---|
+| Idle | 292 | 950 | $0.000257 |
+| Mach | 731 | 2,376 | $0.000257 |
+| Escape | 1,754 | 5,702 | $0.000257 |
+
+Simulated margins hold at healthy levels across expected, heavy, and exam-period-peak usage
+profiles after this change (true margin, including overage revenue): Mach 75.6–90.2%, Escape
+88.4–95.9%, depending on profile — see the regenerated report's §4 for the full breakdown by
+profile and the naive-vs-true margin distinction §0's bug-fix made visible.
+
+### 11.5 What is still genuinely open after this round
+
+Consistent with §10's own discipline — nothing below is guessed at to make this section feel more
+finished than it is:
+
+- **Real Eulen-specific traffic remains unmeasured.** The recalibration trigger from §3/`USAGE_LIMIT_RESEARCH.md`
+  §4.2 is unchanged: the first 30 days of production traffic, or the first 1,000 active users,
+  whichever comes first, should re-run this model against real data, not comparable-product proxies.
+- **The aggregate/concurrent capacity risk (§6) is untouched by this round** and remains the larger of
+  the two risks per §6.4's own finding — it needs a real founder-supplied growth/go-to-market
+  projection and confirmation of DeepInfra's actual concurrency ceiling, neither of which any amount
+  of further research or simulation can supply on its own.
+- **The RunPod native-phase throughput figure is still a proxy** (a 32B-class-model benchmark, not
+  Eulen's actual fine-tuned Qwen3.8-Max-27B checkpoint) — §7's option 3 (re-derive native-phase
+  numbers once real throughput data exists) was not chosen over option 2, but remains available to
+  revisit once that data exists.
+- **The institutional volume-discount numeric schedule** (`AIMWARE_CONCEPT.md` §4.9.3, referenced
+  from Open Risk #9) was explicitly out of scope for this round and stays open on its own.

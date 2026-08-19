@@ -1,0 +1,5 @@
+# Python bytecode/cache artifacts (economics/ is this repo's first Python code)
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
