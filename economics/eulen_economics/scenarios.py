@@ -357,6 +357,10 @@ class FullScenarioSuite:
     exam_period_concurrency: ConcurrencyScenario
     growth_capacity: GrowthCapacityScenario
     institutional_discounts: InstitutionalDiscountScenario
+    active_overage_multiplier: float  # the multiplier actually used to compute
+    # Sec 4's margin figures -- read from the config, never hardcoded in the
+    # report, so this can never silently drift out of sync with providers.py
+    # the way a hardcoded string in report.py once did.
 
 
 def run_all_scenarios(config: EulenEconomicConfig | None = None) -> FullScenarioSuite:
@@ -386,4 +390,5 @@ def run_all_scenarios(config: EulenEconomicConfig | None = None) -> FullScenario
         exam_period_concurrency=exam_period_concurrency,
         growth_capacity=growth_capacity,
         institutional_discounts=institutional_discounts,
+        active_overage_multiplier=cfg.overage_pricing.price_multiplier,
     )

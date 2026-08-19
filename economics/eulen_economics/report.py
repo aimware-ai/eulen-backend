@@ -103,10 +103,11 @@ def render_markdown(suite: FullScenarioSuite) -> str:
             "The naive column is what a subscription-price-vs-total-cost "
             "calculation gives if overage credit *revenue* isn't counted -- "
             "it's shown specifically because it's the wrong number and this "
-            "report wants that visible, not hidden. Overage is priced at cost "
-            "(1.0x multiplier, `OveragePricing` default) in this run -- a "
-            "conservative, no-markup assumption, not a recommendation; see "
-            "`providers.py`."
+            "report wants that visible, not hidden. The true column includes "
+            f"overage revenue priced at **{suite.active_overage_multiplier:.1f}x** "
+            "the tier's own safety-margin-inclusive cost/credit (the config's "
+            "current `OveragePricing.price_multiplier` -- see `providers.py`'s "
+            "`default_overage_pricing()`)."
         )
         w("")
 
