@@ -156,6 +156,14 @@ def all_growth_milestones(tam: int = JORDAN_TOTAL_TERTIARY_ENROLLMENT) -> list[G
 # ---------------------------------------------------------------------------
 # Concurrency + RunPod infrastructure sizing at each milestone
 #
+# NOTE (EULEN_UNIT_ECONOMICS.md Sec 13): the RunPod/Qwen self-hosting plan
+# this sizing was originally written against has since been removed by
+# founder decision. The RunPod pod-count/cost figures below are now a
+# hypothetical capacity comparison, not a planning number -- kept because
+# the concurrency/peak-session math itself is provider-independent and still
+# live; only the "how many RunPod pods" translation of it is no longer
+# actionable.
+#
 # Reuses aggregate.py's existing estimator and providers.py's existing
 # RunPod proxy throughput figure exactly as-is -- deliberately no new
 # throughput benchmarking here (that work stays out of scope for this pass;

@@ -30,8 +30,10 @@ from .config import (
 
 # Observed: doc/INFERENCE_PROVIDER_COMPARISON.md Sec 2.3, sourced from
 # OpenRouter's live provider telemetry (2026-08-19). DeepInfra serving
-# DeepSeek-V4-Flash-0731. This is the founder-decided default provider for
-# development and Eulen's initial production environment.
+# DeepSeek-V4-Flash-0731. This is the founder-decided, standing provider for
+# development and production -- EULEN_UNIT_ECONOMICS.md Sec 13: no longer a
+# "bridge phase," since the RunPod/Qwen self-hosting plan it was bridging
+# toward has been removed.
 DEEPINFRA_DEEPSEEK_V4_FLASH = ProviderPricing(
     provider=ProviderName.DEEPINFRA,
     model_name="deepseek-ai/DeepSeek-V4-Flash-0731",
@@ -51,10 +53,13 @@ DEEPINFRA_DEEPSEEK_V4_FLASH = ProviderPricing(
 
 # Observed: doc/USAGE_LIMIT_RESEARCH.md Part 2.1 / Part 4.1. RunPod A100
 # 80GB PCIe Secure Cloud pod pricing, and a 32B-class-model throughput proxy
-# via vLLM (NOT independently benchmarked against Eulen's actual fine-tuned
-# Qwen3.8-Max-27B checkpoint -- flagged there and here). The duty-cycle
-# discount is ASSUMED, within a sourced 3x-5x range for spiky, low-
-# concurrency production workloads.
+# via vLLM. NOT AN ACTIVE PLAN -- the self-hosted-fine-tune commitment this
+# was originally priced against was removed by founder decision
+# (AIMWARE_CONCEPT.md Sec 4.2.1, EULEN_UNIT_ECONOMICS.md Sec 13), made on
+# the strength of this figure's own ~16x-more-expensive finding. Kept as a
+# hypothetical self-hosted comparison, not a benchmark of anything Eulen
+# will actually run. The duty-cycle discount is ASSUMED, within a sourced
+# 3x-5x range for spiky, low-concurrency production workloads.
 RUNPOD_A100_SELF_HOSTED = SelfHostedGpuEconomics(
     gpu_hourly_cost_usd=1.39,
     peak_throughput_tokens_per_sec=577.0,
@@ -68,8 +73,12 @@ RUNPOD_A100_SELF_HOSTED = SelfHostedGpuEconomics(
     ),
 )
 
-RUNPOD_MODEL_NAME = "Aimware Eulen 1 (fine-tuned Qwen3.8-Max-27B, self-hosted)"
-RUNPOD_CONTEXT_WINDOW_TOKENS = 200_000  # AIMWARE_CONCEPT.md Sec 4.2.3, top of the 128K-200K committed range
+# Hypothetical self-hosted comparison label only -- not a model Eulen trains
+# or runs (AIMWARE_CONCEPT.md Sec 4.2.1's reversal). Kept for the provider-
+# switching code path's benefit, not as a plan.
+RUNPOD_MODEL_NAME = "Hypothetical self-hosted comparison (no active fine-tune plan)"
+RUNPOD_CONTEXT_WINDOW_TOKENS = 200_000  # AIMWARE_CONCEPT.md Sec 4.2.3's 128K-200K figure, originally
+# calibrated against the now-removed Qwen/RunPod plan -- not re-derived for this hypothetical.
 
 
 # ---------------------------------------------------------------------------
@@ -212,8 +221,11 @@ def default_overage_pricing() -> OveragePricing:
 # ---------------------------------------------------------------------------
 
 def default_config() -> EulenEconomicConfig:
-    """The founder-decided default configuration: DeepInfra active, RunPod
-    configured and ready to switch to at any time via `.with_provider(...)`.
+    """The founder-decided default configuration: DeepInfra active (standing,
+    not a bridge phase -- EULEN_UNIT_ECONOMICS.md Sec 13), RunPod configured
+    as a hypothetical self-hosted comparison, switchable via
+    `.with_provider(...)` for general infrastructure flexibility -- not
+    because a RunPod migration is planned (AIMWARE_CONCEPT.md Sec 4.2.1).
     """
     return EulenEconomicConfig(
         active_provider=ProviderName.DEEPINFRA,

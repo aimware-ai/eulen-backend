@@ -21,10 +21,12 @@ against measured simulation output, not arbitrary numbers.
 ## Provider switching is first-class, not bolted on
 
 `config.py` defines the schema; `providers.py` defines the concrete,
-research-cited default values for **DeepInfra** (the founder-decided default
-provider for development and initial production) and **RunPod** (the
-long-term, self-hosted destination for the fine-tuned Qwen checkpoint).
-Switching which one is active is one line:
+research-cited default values for **DeepInfra** (the founder-decided,
+standing provider -- no longer a "bridge phase," since the RunPod/Qwen
+self-hosting plan it was bridging toward has been removed, see
+`EULEN_UNIT_ECONOMICS.md` §13) and **RunPod** (kept configured as a
+hypothetical self-hosted comparison and general infrastructure flexibility,
+not an active plan). Switching which one is active is one line:
 
 ```python
 from eulen_economics.providers import default_config

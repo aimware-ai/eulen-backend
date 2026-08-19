@@ -1,5 +1,16 @@
 # vLLM Evaluation — Memory Architecture & Adjacent Inference Infrastructure
 
+> **SUPERSEDED (this document's §2/"adjacent inference infrastructure" findings only — its
+> memory-layer conclusions in §3+ are unaffected).** This document's premise was Eulen's then-
+> committed architecture: a single fine-tuned Qwen checkpoint, self-hosted on RunPod. That
+> commitment has been removed by founder decision (`AIMWARE_CONCEPT.md` §4.2.1,
+> `EULEN_UNIT_ECONOMICS.md` §13) — Eulen now runs on a managed third-party inference provider
+> serving an existing model, not a self-hosted fine-tune. Every vLLM-on-RunPod finding below
+> (and the "worth flagging to whoever designs Eulen's production inference-serving layer"
+> verdict) no longer applies: there is no self-hosted deployment for vLLM to serve. Preserved as
+> the original, source-verified research record — not corrected in place — should self-hosting
+> ever be reconsidered for unrelated reasons in the future.
+
 **Status:** Source-verified technical research, evaluating whether vLLM (the open-source
 inference-serving engine) has any bearing on Eulen's **contextual memory layer**
 (`AIMWARE_CONCEPT.md` §4.5.3 — persisting long-term user facts/preferences and cross-

@@ -48,7 +48,9 @@ from different angles:
 as a direct dependency for Eulen's memory layer.** All three carry real, specific
 costs the research surfaced — TencentDB's production mode requires Tencent Cloud's
 proprietary TCVDB/COS (real lock-in against Eulen's committed
-RunPod/Supabase/Railway stack) and is a 15-day-old architecture that already
+Supabase/Railway stack — this finding predates, and is unaffected by, the later
+removal of RunPod from Eulen's inference plan; `AIMWARE_CONCEPT.md` §4.2.1) and
+is a 15-day-old architecture that already
 needed two bug-fix patches for memory-loss and empty-retrieval issues; LangGraph
 would pull Eulen's clean, bespoke Elicit-routing logic toward a graph-execution
 model it doesn't need; LlamaIndex has visibly pivoted away from being primarily a
@@ -161,7 +163,13 @@ already does — not the live table the panel reads and writes against. This kee
 Supabase and Tinybird doing exactly the jobs they already do elsewhere in this
 architecture.
 
-## 3. Separately — vLLM, flagged for the inference layer, not memory
+## 3. Separately — vLLM, flagged for the inference layer, not memory (SUPERSEDED)
+
+**Superseded — no longer applicable.** This finding was about serving a
+self-hosted fine-tuned model on RunPod via vLLM. `AIMWARE_CONCEPT.md` §4.2.1
+later removed that plan entirely: Eulen has no self-hosted fine-tune and no
+RunPod deployment to serve it on. Preserved below as the original research
+record, not as a live option.
 
 Not part of the memory decision, but worth carrying forward: RunPod maintains an
 official vLLM worker template with documented support for custom fine-tuned

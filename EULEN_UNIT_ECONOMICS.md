@@ -1,20 +1,24 @@
 # Eulen — Unit Economics Model
 
-**Status: `AIMWARE_CONCEPT.md` Open Risk #4 is CLOSED (§11) and Open Risk #9's remaining
-institutional-discount item is CLOSED (§12.4).** §1–§10 below are this model's original build-out,
-kept intact for the method and reasoning they document, but their specific numbers have been
-superseded by an executable simulation package (`economics/`) and real external benchmark research.
-§11 records the usage-limit decision round; §12 records a second round covering the Jordan growth/
-concurrency model and the institutional discount schedule. Built step by step from three research
-passes: `doc/USAGE_LIMIT_RESEARCH.md` (enforcement algorithm + first cost model),
-`doc/INFERENCE_PROVIDER_COMPARISON.md` (real bridge-phase provider pricing), and
+**Status: `AIMWARE_CONCEPT.md` Open Risk #4 is CLOSED (§11), Open Risk #9's remaining
+institutional-discount item is CLOSED (§12.4), and the RunPod/Qwen self-hosting plan this document
+originally priced against has been REMOVED (§13, founder decision).** §1–§10 below are this model's
+original build-out, kept intact for the method and reasoning they document, but their specific
+numbers have been superseded by an executable simulation package (`economics/`) and real external
+benchmark research. §11 records the usage-limit decision round; §12 records a second round covering
+the Jordan growth/concurrency model and the institutional discount schedule; §13 records the
+RunPod/Qwen removal and corrects the guidance in §7 and §12.4 that depended on it. Built step by
+step from three research passes: `doc/USAGE_LIMIT_RESEARCH.md` (enforcement algorithm + first cost
+model), `doc/INFERENCE_PROVIDER_COMPARISON.md` (real bridge-phase provider pricing), and
 `doc/USAGE_FORECASTING_METHODOLOGY.md` (usage-distribution and worst-case methodology), then
 finalized against `doc/COMPARABLE_USAGE_BENCHMARKS.md` (real comparable-product usage benchmarks)
-and the founder's own explicit decisions across two rounds.
+and the founder's own explicit decisions across three rounds.
 
-**Read this first if you only read one thing:** §11 and §12. Everything before them is the
-derivation this document originally used to get there; the numbers stopped there, but the reasoning
-in §1–§9 does not need to be re-read to trust §11/§12's conclusions — it's cited from there, not
+**Read this first if you only read one thing:** §11, §12, and §13. Everything before them is the
+derivation this document originally used to get there — including the DeepInfra-vs-RunPod cost
+comparison in §0/§1.4/§3 that §13's removal decision was itself built on, which is why that history
+is preserved rather than deleted. The numbers stopped at §11/§12, but the reasoning in §1–§9 does
+not need to be re-read to trust §11/§12/§13's conclusions — it's cited from there, not
 repeated.
 
 ---
@@ -314,6 +318,13 @@ questions Eulen actually faces.
 ---
 
 ## §7. Handling the bridge-phase → native-phase transition without a jarring cut
+
+> **MOOT — see §13.** The founder removed the RunPod/Qwen self-hosting plan this whole section is
+> about transitioning *to*. There is no longer a native phase to migrate toward, so none of the
+> three options below is being chosen, and the "jarring cut" risk this section identifies no longer
+> applies (there is nothing to transition into that would trigger it). Preserved as the historical
+> record of a real risk that correctly informed the eventual decision in §13, not as a live open
+> question.
 
 **Inference, not addressed in any of the three source documents individually — this is where
 synthesizing them surfaces a genuine, previously-unstated risk.** §0 already established the
@@ -643,7 +654,10 @@ unlike trying to reach "awareness" across an unbounded global market. Nothing in
 depends on resolving exactly how full awareness is achieved (a go-to-market question, not an
 economics one) — only the *active-usage* fraction of it matters for the capacity math below.
 
-**Concurrency and RunPod infrastructure sizing at each milestone**, computed by feeding each
+**Concurrency and RunPod infrastructure sizing at each milestone** (§13 note: the RunPod columns
+below are now a hypothetical capacity comparison, not a planning figure — the founder removed the
+RunPod/Qwen self-hosting plan after this section was written; the concurrency/peak-session figures
+remain live and provider-independent), computed by feeding each
 scenario's active-user count through the same `aggregate.py` estimator already used for the
 single-cohort illustration in Sec 8 of the generated report, holding `fraction_active_in_peak_window
 = 0.15` and the seasonal exam-period multiplier `2.35×` (already Observed/cited from the
@@ -673,11 +687,13 @@ defers. **DeepInfra's own concurrency ceiling remains an unconfirmed gap** (`doc
 accounting is not the immediate capacity question; DeepInfra's shared infrastructure is. That gap is
 unchanged by this section and remains genuinely open (§6.3).
 
-### 12.3 RunPod native-phase throughput — deliberately still deferred
+### 12.3 RunPod native-phase throughput — deliberately still deferred (later superseded, §13)
 
-**Founder direction:** keep RunPod's expected capacity, infrastructure requirements, and costs
-accounted for in the overall economics, but defer the detailed, tedious throughput/implementation
-work — not tonight's priority.
+**Founder direction at the time:** keep RunPod's expected capacity, infrastructure requirements, and
+costs accounted for in the overall economics, but defer the detailed, tedious throughput/
+implementation work — not tonight's priority. **§13 note:** the founder's subsequent decision to
+remove the RunPod/Qwen plan entirely means this deferred work is no longer owed at all, not merely
+postponed — nothing below is a live to-do.
 
 **Honored exactly as stated.** §12.2 above folds RunPod capacity and cost into the growth model using
 the *existing* proxy figures already in `providers.py` (`RUNPOD_A100_SELF_HOSTED`) — no new
@@ -733,13 +749,101 @@ genuine business decision, not a resolved research finding, and is presented as 
 recommendation rather than something the math alone proves correct — but the math does establish,
 concretely, that the schedule is not COGS-constrained.
 
-**One caveat that must travel with this schedule, not be forgotten alongside it:** this entire
-discount ceiling is a **bridge-phase-specific finding**, dependent on DeepInfra's currently cheap
-per-message pricing. `AIMWARE_CONCEPT.md` §4.9.3 already commits institutional licenses to **one
-annual Mach-or-Escape tier per institution** — a 12-month lock-in. If Eulen migrates to native RunPod
-hosting mid-contract (§7's chosen strategy: size generously against DeepInfra now, transition
-deliberately later), real per-message cost could rise ~16× per §0/§3, and this discount schedule was
-**not** re-validated against that scenario — doing so was explicitly out of scope for this round
-(§12.3). Before signing any multi-year or auto-renewing institutional commitment at these discount
-levels, re-run `institutional.py`'s sweep with `config.with_provider(ProviderName.RUNPOD)` to confirm
-the schedule still holds — a five-minute check against code that already exists, not new work.
+**Update, §13: the caveat this schedule originally carried here no longer applies.** This
+paragraph originally warned that the discount ceiling was a bridge-phase-specific finding that
+would need re-validating if Eulen ever migrated to native RunPod hosting mid-contract (a real risk
+given `AIMWARE_CONCEPT.md` §4.9.3's 12-month institutional lock-in). §13 records that the RunPod/Qwen
+self-hosting plan has since been **removed** — there is no planned migration to a materially more
+expensive architecture for this schedule to be caught out by. The schedule should still be
+re-checked if the underlying provider or model is ever changed for ordinary vendor reasons (the same
+diligence any cost-derived pricing decision warrants), but that is a materially smaller, unscheduled
+risk than the specific RunPod-migration scenario this paragraph used to warn about.
+
+---
+
+## §13. Third decision round — the RunPod/Qwen self-hosting plan is removed
+
+**Founder decision, made directly on the strength of this document's own findings.** The founder
+reviewed the calculations, financial analysis, and figures established across every round of this
+report (§0's ~16× cost multiplier finding above all) and decided: **Eulen will not train and will
+not run a Qwen model on RunPod.** This section is the authoritative record of that reversal and of
+every downstream correction it required — read it alongside `AIMWARE_CONCEPT.md` §4.2.1 (the
+primary-source record of the same decision) and `AIMWARE_CONCEPT.md` §4.3 (the book library's
+redefined role).
+
+### 13.1 What was removed, and why
+
+`AIMWARE_CONCEPT.md` previously committed, as `[DECIDED]`, to a specific long-term architecture:
+Eulen would be a **fine-tuned Qwen3.8-Max-27B checkpoint, self-hosted on RunPod**, with DeepInfra
+serving an off-the-shelf model only as a temporary **bridge phase** until that fine-tune was trained
+and validated. This document's own §0 and §1 built the evidence that ultimately undid that plan: a
+Low-reasoning message costs **roughly 16× more** on the RunPod self-hosted proxy than on DeepInfra
+serving an existing model, and §12.4 additionally found the DeepInfra-priced cost structure gives
+Eulen far more institutional-discount headroom than any realistic deal would use — two independent
+findings both pointing the same direction, that the "bridge phase" was doing more economic work on
+its own merits than the destination it was supposedly bridging toward. The founder's own words,
+verbatim: *"dispatch an agent to remove the previously planned decision to train and/or run a Qwen
+model on RunPod, based on the calculations, equations, financial analysis, and figures established
+throughout the report rounds."*
+
+### 13.2 What replaces it
+
+**Eulen runs on a managed third-party inference provider serving an existing model — not a
+self-hosted, Aimware-trained fine-tune.** The currently active pairing (DeepInfra serving
+DeepSeek-V4-Flash-0731) is no longer described as a "bridge phase" pending a later migration; with
+the migration destination removed, it is Eulen's standing inference architecture. `AIMWARE_CONCEPT.md`
+§4.2.1 deliberately does **not** hardcode this specific pairing as a new fixed, `[DECIDED]`
+architectural commitment the way Qwen once was — that pairing is exactly the kind of operational
+detail this economics repository is built to keep current, and re-litigating it here would risk
+repeating the same mistake in a new form. The `economics/` package's provider-switching mechanism
+(`.with_provider(...)`, `ProviderName.RUNPOD` included) is **kept, not removed** — it is general
+configurable-infrastructure flexibility, not an assertion of a migration plan, and remains available
+if the provider or model is ever reevaluated for ordinary vendor reasons.
+
+### 13.3 The book library — redefined, not removed
+
+**Explicit founder instruction, not an inference this document drew on its own:** *"This decision
+must not affect the book library. Its role is simply redefined: instead of being used for model
+training, it will serve as a retrieval library and knowledge source for the model, similar in
+purpose to Elicit and retrieval-based paper sources."* The book library's acquisition pipeline
+(physical textbook acquisition → in-house scanning → OCR → cleaning → chunking/filtering) is
+**unaffected** — every step still happens. Only its final destination changes: the corpus now feeds
+Eulen's retrieval/knowledge layer directly (`AIMWARE_CONCEPT.md` §4.3, §4.4.4) rather than a
+training-dataset conversion step. Full detail lives in `AIMWARE_CONCEPT.md`, not duplicated here,
+since this is a product/architecture decision, not an economics one — this document's role is
+recording why the economics justified the reversal, not redesigning the retrieval pipeline.
+
+### 13.4 Every place this document's own guidance needed correcting
+
+Consistent with this document's own citation discipline — nothing below is silently left stale:
+
+- **§7** (the three bridge-to-native transition options) is now moot in its entirety — annotated in
+  place rather than deleted, since it's the correct historical record of a real risk that informed
+  §13.1's decision.
+- **§12.2's** RunPod pod-count/infrastructure-cost table is now a **hypothetical capacity comparison
+  only** — annotated in place. The concurrency/peak-session figures in the same table remain live and
+  provider-independent (they don't depend on which provider serves the load, only on how much load
+  there is).
+- **§12.3's** "deliberately deferred" RunPod throughput work is no longer deferred-but-owed — it is
+  not owed at all, since there is no RunPod deployment for that work to serve.
+- **§12.4's** institutional-discount schedule caveat (re-validate before a RunPod migration) is
+  corrected in place: that specific trigger no longer exists. The schedule itself (§12.4's table) is
+  **unaffected** — it was never RunPod-priced, only its caveat referenced a since-removed migration
+  risk.
+- **§0/§1/§3's** DeepInfra-vs-RunPod cost comparison is **preserved, not corrected** — it is the
+  evidence base §13.1 cites, and remains accurate as a historical comparison regardless of which
+  option the founder chose based on it.
+
+### 13.5 What this does not resolve
+
+This section removes a plan; it does not choose a new one to replace it beyond what was already
+established (DeepInfra/DeepSeek-V4-Flash-0731 as the standing, not bridge, arrangement). Two things
+explicitly remain open, not decided here or anywhere else in this round:
+
+- Whether a specific provider/model pairing should ever be elevated to a new fixed `[DECIDED]`
+  architectural commitment in `AIMWARE_CONCEPT.md`, the way Qwen once was — or whether keeping it
+  as a live, economics-repository-tracked detail (as it is now) is the permanent posture.
+  `AIMWARE_CONCEPT.md` §4.2.1 flags this explicitly as `[OPEN]`.
+- Whether the 128K–200K context-window ceiling (`AIMWARE_CONCEPT.md` §4.2.3), originally calibrated
+  against Qwen/RunPod's assumed capability, is still the right number for whichever model actually
+  serves Eulen — not re-derived here, flagged `[OPEN]` at the source.

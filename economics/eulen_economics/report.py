@@ -50,7 +50,15 @@ def render_markdown(suite: FullScenarioSuite) -> str:
     w("")
 
     # --- Provider switch ---
-    w("## 3. Provider switch: DeepInfra vs. RunPod")
+    w("## 3. Provider switch: DeepInfra vs. RunPod (hypothetical comparison)")
+    w("")
+    w(
+        "RunPod is kept configured as a self-hosted comparison option only -- "
+        "not an active plan. The prior commitment to self-host a fine-tuned "
+        "model on RunPod was removed by founder decision "
+        "(`EULEN_UNIT_ECONOMICS.md` Sec 13), made on the strength of the "
+        "finding this section illustrates."
+    )
     w("")
     w(
         f"A Low-reasoning message costs **{suite.provider_switch.baseline_cost_ratio_runpod_to_deepinfra:.1f}x more** "
@@ -65,12 +73,10 @@ def render_markdown(suite: FullScenarioSuite) -> str:
         w(f"| {name} | {di.bucket_5d_credits:,.0f} | {rp.bucket_5d_credits:,.0f} |")
     w("")
     w(
-        "This is the concrete illustration of `EULEN_UNIT_ECONOMICS.md` Sec 7's "
-        "bridge-to-native transition risk: the same dollar budget buys "
-        f"{suite.provider_switch.baseline_cost_ratio_runpod_to_deepinfra:.1f}x fewer "
-        "credits on RunPod. A naive switch from DeepInfra defaults to RunPod "
-        "defaults, with no other change, would cut every tier's allowance by "
-        "this ratio."
+        f"The same dollar budget buys {suite.provider_switch.baseline_cost_ratio_runpod_to_deepinfra:.1f}x "
+        "fewer credits on RunPod -- this is the finding that led the founder "
+        "to remove the self-hosting plan entirely (`EULEN_UNIT_ECONOMICS.md` "
+        "Sec 13), not a live migration risk to plan around."
     )
     w("")
 
@@ -207,15 +213,17 @@ def render_markdown(suite: FullScenarioSuite) -> str:
         "(Jordan News Agency), 2026-05-14, academic year 2025-2026. Three "
         "adoption scenarios (conservative/base/optimistic) are ASSUMED "
         "milestone shapes anchored to real external benchmarks -- see "
-        "`EULEN_UNIT_ECONOMICS.md` Sec 12 for the full citation trail. RunPod "
-        "pod counts and infra cost use the same unverified 32B-class-model "
-        "throughput proxy already flagged in `providers.py` -- no new "
-        "throughput benchmarking was done for this section."
+        "`EULEN_UNIT_ECONOMICS.md` Sec 12 for the full citation trail. The "
+        "RunPod pod-count/infra-cost columns below are a **hypothetical "
+        "capacity comparison only** -- the RunPod self-hosting plan they were "
+        "originally sized against has been removed (`EULEN_UNIT_ECONOMICS.md` "
+        "Sec 13); the Peak concurrent sessions / Required tokens/sec columns "
+        "remain live and provider-independent."
     )
     w("")
     w(
         "| Scenario | Milestone | Penetration | Active users | Peak concurrent sessions | "
-        "Required tokens/sec | RunPod pods needed | RunPod monthly infra cost |"
+        "Required tokens/sec | RunPod pods (hypothetical) | RunPod monthly cost (hypothetical) |"
     )
     w("|---|---|---|---|---|---|---|---|")
     for est9 in suite.growth_capacity.estimates:
