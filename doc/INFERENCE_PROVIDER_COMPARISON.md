@@ -178,10 +178,15 @@ directly conflicts with the 1M/1.05M context figures every other source in this 
 for the same models (DeepSeek's own official docs, Artificial Analysis, OpenRouter) — flagged as
 a real, unresolved discrepancy: either Featherless caps context below the model's native window,
 or its model-family page understates the number. **Not resolved here — a material fact to verify
-directly with Featherless before committing to this provider**, since it is the one context-window
-figure in this whole document that falls inside, rather than above, Eulen's committed 128K–200K
-band, and if it's a genuine hard cap it constrains headroom for RAG-passage-heavy turns more than
-any other provider surveyed.
+directly with Featherless before committing to this provider**, since at the time this was written
+it was the one context-window figure in this whole document close to Eulen's then-committed
+128K–200K band rather than far above it, and if it's a genuine hard cap it constrains headroom for
+RAG-passage-heavy turns more than any other provider surveyed. **Note, 2026-08-20:** Eulen's
+context-window ceiling is now fixed at exactly 256K tokens (`AIMWARE_CONCEPT.md` §4.2.3) — the same
+number Featherless states as its own cap. If Featherless's cap is real and hard, that leaves zero
+headroom rather than merely "constrained" headroom; worth direct verification with Featherless
+before this provider is used for anything beyond the DeepInfra recommendation already made in
+Part 4.
 
 **Pricing model — structurally different from every other provider compared here.** Featherless
 is **flat-rate/subscription, not per-token metered**: *"instead of charging developers for each
@@ -325,25 +330,30 @@ Featherless" just because the brief named those two first.
 
 ---
 
-## Part 3 — Context-window support at Eulen's committed 128K–200K band
+## Part 3 — Context-window support at Eulen's committed context ceiling
 
-**Observed, and this is good news across the board.** Every provider found in this pass —
-DeepSeek official, Wafer, DeepInfra, Together, Novita, CoreWeave, Baseten, GMICloud, SiliconFlow,
-Fireworks — advertises **1M or 1.05M token context** for both V4-Flash and V4-Pro, comfortably
-above Eulen's 128K–200K commitment (`AIMWARE_CONCEPT.md` §4.2.3) with no separate pricing tier or
-throughput penalty disclosed for staying inside that sub-range in any source found. The one
-exception is Featherless's own model-family page, which states a **256K cap** for all three of
-its DeepSeek-4-family listings (§2.2) — still technically above 200K, but a real outlier worth
-independently verifying before relying on it, since every other source in this document reports
-4-5× more headroom than Featherless's own stated number for the identical model weights.
+**Observed, and this was good news across the board when written; the margin has since tightened
+for one provider.** Every provider found in this pass — DeepSeek official, Wafer, DeepInfra,
+Together, Novita, CoreWeave, Baseten, GMICloud, SiliconFlow, Fireworks — advertises **1M or 1.05M
+token context** for both V4-Flash and V4-Pro, comfortably above Eulen's context ceiling with no
+separate pricing tier or throughput penalty disclosed for staying inside that sub-range in any
+source found. The one exception is Featherless's own model-family page, which states a **256K
+cap** for all three of its DeepSeek-4-family listings (§2.2) — at the time this was written, that
+was still technically above Eulen's then-committed 128K–200K band and flagged as a real outlier
+worth independently verifying. **Note, 2026-08-20:** Eulen's context ceiling is now fixed at
+exactly 256K tokens (`AIMWARE_CONCEPT.md` §4.2.3) — the same figure Featherless states as its own
+hard cap. If that cap is real, Featherless would leave Eulen zero headroom rather than an outlier
+margin, while every 1M/1.05M provider above still comfortably clears the new 256K ceiling with
+room to spare.
+
 **Inference:** since 1M-context serving generally requires proportionally larger KV-cache memory
 and can degrade throughput at genuinely long contexts even when the provider doesn't publish a
 separate long-context price tier, and none of the benchmark figures cited above state what input
 length they were measured at beyond the default "10,000 input tokens" workload DeepInfra's own
 benchmark post discloses — **the throughput/TTFT numbers in Part 2 should be read as
-short-to-medium-context figures, not validated at Eulen's actual 128K–200K operating point.** This
-is a real gap: no source in this pass reports throughput specifically at a 128K+ prompt length for
-any provider.
+short-to-medium-context figures, not validated at Eulen's actual operating point (256K tokens).**
+This is a real gap: no source in this pass reports throughput specifically at a 128K+ prompt
+length for any provider.
 
 ---
 
