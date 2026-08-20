@@ -124,7 +124,7 @@ This section's `base_active_users` is an illustrative placeholder cohort size. S
 
 - Estimated peak concurrent sessions: **705**
 - Required throughput at peak: **5,287.5 tokens/sec**
-- No capacity figure was supplied for comparison -- `doc/INFERENCE_PROVIDER_COMPARISON.md` did not find a published concurrency ceiling for DeepInfra; this is a real, unresolved gap, not filled in here by assumption.
+- No capacity figure appears in this document for comparison -- `doc/INFERENCE_PROVIDER_COMPARISON.md` did not find a published concurrency ceiling for DeepInfra at the time of that research. **Resolved 2026-08-20**: the founders have since confirmed DeepInfra's concurrency capacity (`AIMWARE_CONCEPT.md` §4.8.1); no specific figure or source was supplied to fold into this simulation's numbers.
 
 ## 9. Jordan growth model: active-user milestones and infrastructure sizing
 
