@@ -26,12 +26,21 @@ such by the source. `[SPECULATIVE]` — plausible, untested, needs an
 experiment. Where this synthesis compresses several verified facts into one
 sentence, the tag reflects the weakest link in the chain.
 
-**Scope discipline, per `CLAUDE.md` §6.2:** nothing below resolves an
-**[OPEN]** item from `AIMWARE_CONCEPT.md`/`CLAUDE.md` §5 — provider/model
-pairing permanence, the real context-window ceiling, textbook copyright
-exposure, the attachment-type allowlist, or the Arabic-academic-source gap.
-Findings that *touch* one of these are flagged inline and stopped there. No
-legal opinion is offered anywhere in this document or its sources.
+**Scope discipline, per `CLAUDE.md` §6.2:** nothing below resolves an item
+that was **[OPEN]** at the time this research was conducted —
+provider/model pairing permanence, the real context-window ceiling, textbook
+copyright exposure, the attachment-type allowlist, or the Arabic-academic-source
+gap. Findings that *touch* one of these are flagged inline and stopped there,
+and that inline framing is left as written below, as a record of this
+research's own scope at the time. **Status update, 2026-08-20:** four of those
+five have since been resolved by founder decision in `AIMWARE_CONCEPT.md` —
+provider/model pairing (§4.2.1, now fixed to DeepInfra serving
+DeepSeek-V4-Flash-0731), context-window ceiling (§4.2.3, now fixed at exactly
+256K tokens), textbook copyright (§4.3.2, gated on prior legal clearance), and
+the attachment-type allowlist (§4.7.6, ownership delegated to the
+implementation team). Only the **Arabic-academic-source gap** remains
+genuinely open. No legal opinion is offered anywhere in this document or its
+sources.
 
 ---
 
@@ -882,16 +891,20 @@ specification, not a criticism of work already done.
 ## 6. Open items this research touches but does not resolve
 
 Per `CLAUDE.md` §6.2, restated here as a single consolidated list so no reader
-mistakes any finding above for a resolution:
+mistakes any finding above for a resolution. **Status column added 2026-08-20**
+— four items below were open when this research was written and have since
+been resolved by founder decision in `AIMWARE_CONCEPT.md`; the "how this
+research touches it" column is left as originally written, as a record of this
+research's own scope at the time.
 
-| `[OPEN]` item | How this research touches it |
-|---|---|
-| Provider/model pairing permanence | Prefix-cache economics (§2.2) and pixel-space retrieval's VLM-reader requirement (§2.13) both bear on this criterion; neither resolves it |
-| Context-window ceiling (128K–200K) | The DeepSeek adapter's default context figure (§2.3) and extraction-quality-changes-token-consumption arguments (§2.5) touch allocation, not the ceiling itself |
-| Textbook copyright exposure | Referenced only as the reason the Arabic-ingestion question has real business weight (§2.6); **no legal opinion offered anywhere in this research** |
-| Attachment-type allowlist | Capability-and-risk *signals* found (`inspectPdf`, `replacementCharRatio`, hidden-text flags, embedded-`/Filespec` detection) would inform the list; none enumerate or resolve it |
-| Arabic-academic-source gap | Reinforced, not closed, by every document-processing finding in Groups 3 and 4 — the tooling side is verified weak for Arabic across every repo examined except by delegation (`pdf.js`'s bidi implementation) |
-| Firecrawl server licensing (newly surfaced, not previously an `[OPEN]` item) | AGPL-3.0 server vs. MIT SDK (§2.8) — a real decision point worth recording explicitly if self-hosting is ever considered |
+| Item | How this research touches it | Status as of 2026-08-20 |
+|---|---|---|
+| Provider/model pairing permanence | Prefix-cache economics (§2.2) and pixel-space retrieval's VLM-reader requirement (§2.13) both bear on this criterion; neither resolves it | **Resolved** — fixed to DeepInfra serving DeepSeek-V4-Flash-0731 (`AIMWARE_CONCEPT.md` §4.2.1) |
+| Context-window ceiling (was 128K–200K) | The DeepSeek adapter's default context figure (§2.3) and extraction-quality-changes-token-consumption arguments (§2.5) touch allocation, not the ceiling itself | **Resolved** — fixed at exactly 256K tokens (`AIMWARE_CONCEPT.md` §4.2.3) |
+| Textbook copyright exposure | Referenced only as the reason the Arabic-ingestion question has real business weight (§2.6); **no legal opinion offered anywhere in this research** | **Resolved** — gated on prior legal clearance, no legal review required (`AIMWARE_CONCEPT.md` §4.3.2) |
+| Attachment-type allowlist | Capability-and-risk *signals* found (`inspectPdf`, `replacementCharRatio`, hidden-text flags, embedded-`/Filespec` detection) would inform the list; none enumerate or resolve it | **Resolved** — ownership delegated to the implementation team (`AIMWARE_CONCEPT.md` §4.7.6); the literal list itself is still pending |
+| Arabic-academic-source gap | Reinforced, not closed, by every document-processing finding in Groups 3 and 4 — the tooling side is verified weak for Arabic across every repo examined except by delegation (`pdf.js`'s bidi implementation) | **Still open** — not part of the 2026-08-20 founder-decision round |
+| Firecrawl server licensing (newly surfaced, not previously an `[OPEN]` item) | AGPL-3.0 server vs. MIT SDK (§2.8) — a real decision point worth recording explicitly if self-hosting is ever considered | **Still open** — not part of the 2026-08-20 founder-decision round |
 
 ---
 
