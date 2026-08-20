@@ -378,17 +378,18 @@ this document pretends otherwise:
   (`USAGE_FORECASTING_METHODOLOGY.md` §2.4) — the only method identified anywhere in this research
   program capable of producing real Eulen-specific usage data before full launch.
 - **DeepInfra's own concurrent-request ceiling** (§6.3, §11.2) — a provider-side confirmation, not
-  something the growth model can supply. Genuinely open.
+  something the growth model can supply. **Resolved 2026-08-20**: the founders have confirmed
+  DeepInfra's concurrency capacity (`AIMWARE_CONCEPT.md` §4.8.1); no specific figure or source is
+  recorded in this document, since none was supplied at the time of this update.
 
-Two further questions are open at their source in `AIMWARE_CONCEPT.md` rather than here, and this
-document does not resolve either:
+Two further questions this document had left open at their source in `AIMWARE_CONCEPT.md` are
+resolved there as of 2026-08-20:
 
-- Whether a specific provider/model pairing should ever be elevated to a fixed `[DECIDED]`
-  architectural commitment, or whether keeping it as a live, economics-tracked operational detail
-  is the permanent posture (`AIMWARE_CONCEPT.md` §4.2.1, `[OPEN]`).
-- Whether the 128K–200K context-window ceiling is the right number for the model actually serving
-  Eulen, whose native context window is substantially larger (`AIMWARE_CONCEPT.md` §4.2.3,
-  `[OPEN]`).
+- The provider/model pairing is now fixed: DeepInfra serving DeepSeek-V4-Flash-0731 is a
+  `[DECIDED]` architectural commitment, not a live, economics-tracked operational detail
+  (`AIMWARE_CONCEPT.md` §4.2.1).
+- The context-window ceiling is fixed at exactly **256K tokens** — a deliberate conservative floor
+  below the serving model's larger native window (1,048,576 tokens) (`AIMWARE_CONCEPT.md` §4.2.3).
 
 None of these are guessed at above. Where a number appears in this document without one of these
 inputs, it is because it was computed transparently from a real, cited source (DeepInfra's actual
