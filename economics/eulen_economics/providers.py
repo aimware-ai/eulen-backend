@@ -71,11 +71,12 @@ RUNPOD_A100_SELF_HOSTED = SelfHostedGpuEconomics(
 )
 
 # Hypothetical self-hosted comparison label only -- not a model Eulen trains
-# or runs (AIMWARE_CONCEPT.md Sec 4.2.1's reversal). Kept for the provider-
-# switching code path's benefit, not as a plan.
+# or runs (AIMWARE_CONCEPT.md Sec 4.2.1). Kept for the provider-switching
+# code path's benefit, not as a plan.
 RUNPOD_MODEL_NAME = "Hypothetical self-hosted comparison (no active fine-tune plan)"
-RUNPOD_CONTEXT_WINDOW_TOKENS = 200_000  # AIMWARE_CONCEPT.md Sec 4.2.3's 128K-200K figure, originally
-# calibrated against the now-removed Qwen/RunPod plan -- not re-derived for this hypothetical.
+RUNPOD_CONTEXT_WINDOW_TOKENS = 200_000  # AIMWARE_CONCEPT.md Sec 4.2.3's 128K-200K
+# figure, which that section itself flags as not derived against the actual serving
+# model -- and not re-derived for this hypothetical either.
 
 
 # ---------------------------------------------------------------------------
