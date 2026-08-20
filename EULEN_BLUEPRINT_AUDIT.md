@@ -226,7 +226,7 @@ Outputs are produced in at least five places: Writer documents (§4.3), Library 
 
 ### 6.4 Attachment-type allowlist — a first-pass candidate list for a university-student audience
 
-Input for whoever eventually builds the real allowlist (`AIMWARE_CONCEPT.md` §4.7.6, Open Risk #4) — not a resolution, but concrete candidates specific to this audience, organized by the two tests the concept doc already sets (can the stack reliably extract usable content; does the type pose unmanaged risk):
+Input for whoever eventually builds the real allowlist — as of 2026-08-20 explicitly the implementation team's call (`AIMWARE_CONCEPT.md` §4.7.6) — not a resolution, but concrete candidates specific to this audience, organized by the two tests the concept doc already sets (can the stack reliably extract usable content; does the type pose unmanaged risk):
 
 - **Lecture slides** (PPTX, and PDF exports of slides) — extremely common, high-value, needs real text/diagram extraction, not just OCR of a title slide.
 - **Lecture recordings** (audio and video) — already named in the blueprint's Library section; confirms the concept doc's transcription pipeline needs to handle both.
@@ -240,7 +240,7 @@ Input for whoever eventually builds the real allowlist (`AIMWARE_CONCEPT.md` §4
 - **Citation/reference files** (`.bib`/`.ris`) — tied directly to the reference-manager round-tripping gap named in §4.2 above; if that capability is ever built, these need to be an accepted attachment/import type, not just a chat attachment.
 - **Presentation files received from professors** — same category as lecture slides, named separately because the ownership/redistribution question (a professor's copyrighted slide deck, uploaded by a student) is a subtly different risk profile than a student's own notes, and worth the allowlist-builder's separate attention.
 
-None of this resolves Open Risk #4 — it's raw material for whoever does.
+None of this enumerates the actual allowlist — it's raw material for the implementation team that now owns building it.
 
 ---
 

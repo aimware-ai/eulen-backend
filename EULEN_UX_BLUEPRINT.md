@@ -1292,8 +1292,7 @@ doesn't mistake "this document didn't mention it" for "this document decided it"
 
 | Item | Where it's tracked | What this blueprint does instead |
 |---|---|---|
-| Attachment type allowlist, literal list | `AIMWARE_CONCEPT.md` §4.7.6, Open Risk #4 | Fixes only the UX consequence (§6.4) — no rejected-type failure state to design around |
-| Textbook copyright exposure | `AIMWARE_CONCEPT.md` §4.3.2, Open Risk #1 | Not a UX question; not addressed here |
+| Attachment type allowlist, literal list | `AIMWARE_CONCEPT.md` §4.7.6 — resolved 2026-08-20: ownership delegated to the implementation team; the literal list itself is still pending | Fixes only the UX consequence (§6.4) — no rejected-type failure state to design around |
 | Eulen's own visual identity (color, type, component system) | Not addressed in any governing document yet | Out of this blueprint's scope entirely — this is product/UX, not visual design; a separate workstream, the way `AIMWARE_VISUAL.md` was for Track A |
 | Study-group permission model, invite mechanism, usage-window pooling | §7.7 | Fixes tier gate and scope only; mechanics are implementation-phase |
 | University/major-change memory handling (blend vs. archive) | §5.10 | Fixes the *tone* of the moment; the memory-retention mechanic underneath is unresolved |
