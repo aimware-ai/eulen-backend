@@ -412,15 +412,17 @@ Reasoning, weighed explicitly against the alternatives:
 
 ### 4.3 The single biggest risk in this recommendation
 
-**The 128K–200K context-length throughput/latency figures are unverified for every provider in
-this document, including DeepInfra.** Every benchmark cited in Part 2 was measured at short
-default prompt lengths (DeepInfra's own benchmark methodology explicitly states a 10,000-input-token
-default workload); none of the sourced throughput/TTFT numbers are known to hold at Eulen's actual
-committed operating point of 128K–200K tokens of context per request, where KV-cache pressure
-typically degrades both metrics. This should be load-tested directly against DeepInfra's
-DeepSeek-V4-Flash-0731 endpoint at realistic RAG-passage-loaded prompt lengths before committing
-production traffic to it — the pricing and uptime evidence in this document is solid, but the
-latency evidence at Eulen's actual context-length operating point is not.
+**The throughput/latency figures at Eulen's actual context-length operating point are unverified
+for every provider in this document, including DeepInfra.** Every benchmark cited in Part 2 was
+measured at short default prompt lengths (DeepInfra's own benchmark methodology explicitly states a
+10,000-input-token default workload); none of the sourced throughput/TTFT numbers are known to hold
+at Eulen's committed operating point — fixed at exactly 256K tokens of context per request as of
+`AIMWARE_CONCEPT.md` §4.2.3 (2026-08-20; at the time this comparison was written, the figure was a
+128K–200K range) — where KV-cache pressure typically degrades both metrics. This should be
+load-tested directly against DeepInfra's DeepSeek-V4-Flash-0731 endpoint at realistic
+RAG-passage-loaded prompt lengths before committing production traffic to it — the pricing and
+uptime evidence in this document is solid, but the latency evidence at Eulen's actual
+context-length operating point is not.
 
 ---
 
@@ -455,9 +457,12 @@ latency evidence at Eulen's actual context-length operating point is not.
 - Featherless's context-window figure (256K, on its own model-family page) directly conflicts with
   every other source's 1M/1.05M figure for the identical model weights — verify directly with
   Featherless support before treating either number as reliable.
-- No throughput/latency benchmark found in this pass was measured at Eulen's actual 128K–200K
+- No throughput/latency benchmark found in this pass was measured at Eulen's actual 256K
   context-length operating point — load-test the recommended DeepInfra endpoint at realistic
   RAG-loaded prompt lengths before production commitment (§4.3).
+- This document did not find a published DeepInfra concurrent-request ceiling. **Resolved
+  2026-08-20**: the founders have since confirmed DeepInfra's concurrency capacity directly
+  (`AIMWARE_CONCEPT.md` §4.8.1); no specific figure or source was supplied to record here.
 - The Pro parameter-count conflict (862B vs. 1.6T total) across sources was not resolved — does
   not change the pricing/recommendation but is worth a clean answer if it ever matters for a
   self-hosting comparison later.
