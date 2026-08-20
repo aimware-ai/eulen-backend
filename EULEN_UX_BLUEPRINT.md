@@ -1297,6 +1297,7 @@ doesn't mistake "this document didn't mention it" for "this document decided it"
 | Eulen's own visual identity (color, type, component system) | Not addressed in any governing document yet | Out of this blueprint's scope entirely — this is product/UX, not visual design; a separate workstream, the way `AIMWARE_VISUAL.md` was for Track A |
 | Study-group permission model, invite mechanism, usage-window pooling | §7.7 | Fixes tier gate and scope only; mechanics are implementation-phase |
 | University/major-change memory handling (blend vs. archive) | §5.10 | Fixes the *tone* of the moment; the memory-retention mechanic underneath is unresolved |
+| Alternate-modality outputs (podcast-style audio summaries, generated diagrams/visuals) | `EULEN_BLUEPRINT_AUDIT.md` item 14 | §13.1's output taxonomy specifies text, document, spreadsheet, slide, and flashcard/quiz artifacts only — no audio or generated-visual output type is defined, and none is ruled out |
 
 ---
 
