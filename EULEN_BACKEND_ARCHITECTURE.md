@@ -1,0 +1,2657 @@
+# Eulen — Backend Architecture
+
+**Status:** Finalized architecture specification
+**Applies to:** The Eulen backend (`eulen.ai`) — Delivery Track B, as scoped in `AIMWARE_CONCEPT.md` §4
+**Does not apply to:** The Aimware Labs marketing website backend (Track A) — a separate system, separately architected in `aimware-backend/AIMWARE_BACKEND_ARCHITECTURE.md`. No code, schema, or domain model is shared between the two; the only link is the one-way analytics feed specified in §23.
+**Document role:** This is the authoritative, implementation-ready backend architecture specification for Eulen. Where `AIMWARE_CONCEPT.md` §4 established *what* Eulen is and `EULEN_UX_BLUEPRINT.md` established *what it does*, this document establishes precisely *how the backend is built* to satisfy both.
+
+**Companion documents, and what each remains authoritative for:**
+
+| Document | Remains authoritative for |
+|---|---|
+| `../aimware-backend/AIMWARE_CONCEPT.md` §4 | Every `[DECIDED]` product/architecture constraint it carries, until a newer founder decision supersedes one. Never relitigated here. |
+| `EULEN_UX_BLUEPRINT.md` | Product/UX behaviour, surfaces, journeys, entitlement *shape* |
+| `EULEN_MEMORY_ARCHITECTURE.md` | The memory layer's storage model and lifecycle (§11 restates and never supersedes it; a newer founder decision may) |
+| `EULEN_UNIT_ECONOMICS.md` + `economics/` | Every credit value, cost figure, margin and discount number (§18, §19 read from them) |
+| `EULEN_REPO_RESEARCH_SYNTHESIS.md` + `doc/repo-research/` | The source-level evidence behind §9, §10, §12, §21's implementation choices |
+| `doc/ACADEMIC_SOURCE_RESEARCH.md` | The verified capability and pricing of every external knowledge source |
+| `doc/INFERENCE_PROVIDER_COMPARISON.md` | Provider pricing, uptime telemetry, and the model recommendation |
+| `doc/USAGE_LIMIT_RESEARCH.md` | The dual rolling-window enforcement algorithm's derivation |
+| `EULEN_VOICE.md` | Every user-visible string this backend emits |
+| `../aimware-backend/docs/integration-eulen.md` | The v1 webhook contract §23 implements against — owned by Track A, not by this document |
+
+---
+
+### How to read this document
+
+Every substantive item below carries exactly one tag. The distinction is load-bearing: this document must never read as having invented a founder decision, nor as having left an engineer without an answer.
+
+| Tag | Meaning |
+|---|---|
+| **[DECIDED]** | A founder decision — carried from `AIMWARE_CONCEPT.md` §4, `EULEN_UX_BLUEPRINT.md`, `EULEN_MEMORY_ARCHITECTURE.md` or `EULEN_UNIT_ECONOMICS.md`, or taken directly and dated inline. A hard constraint this document implements and never relitigates. Where two `[DECIDED]` items conflict, the later one governs and the earlier is superseded, per the precedence rule below. The source — and the date, where it supersedes something — is cited inline. |
+| **[DERIVED]** | A necessary, non-optional consequence of one or more `[DECIDED]` items — the only way to satisfy a decision already made, not a new decision. The decision it derives from is cited. |
+| **[ARCHITECTURE]** | Settled *here*, at implementation depth, because the upstream documents delegated it or were silent and implementation cannot proceed without an answer. Every one has a record in §32 stating the constraint that determines it and the alternatives ruled out. Founders may overturn any of these at any time and without notice; none contradicts a current `[DECIDED]` item. |
+| **[EVIDENCE]** | A verified external fact (a price, an API shape, a benchmark, a licence) that constrains a decision. Traceable to a research document in `doc/`. |
+| **[OPEN]** | Genuinely unresolved. Not resolved here. Listed in full in §33 with what it blocks and what would close it. |
+
+**§31 is the consolidated decision log**; **§32 carries the decision records** behind everything tagged `[ARCHITECTURE]`; **§33 is the complete open-items register.** A tag of the form **[ARCHITECTURE — §32.7]** is a cross-reference into that record.
+
+### Precedence — the rule that governs every other
+
+**Authority runs by decision, not by document.** No document in this project outranks a founder decision, and no document's authority survives a founder decision that contradicts it.
+
+1. **The latest valid founder decision wins, absolutely.** Where a founder decision conflicts with any statement, requirement, or prior decision in any document — this one, `AIMWARE_CONCEPT.md`, `EULEN_UX_BLUEPRINT.md`, `EULEN_MEMORY_ARCHITECTURE.md`, `EULEN_UNIT_ECONOMICS.md`, or anything else in the repository — **the founder decision governs.** This holds regardless of which document carries the conflicting statement, how authoritative that document is on its own subject, how a tag inside it reads, or whether it has been updated to match. There is no exception, no document-level override, and nothing to dispute.
+
+2. **Between two founder decisions, the newer supersedes the older.** A later decision replaces an earlier one on the same subject immediately, without needing the earlier one to be edited, withdrawn, or acknowledged first. A superseded decision stays on the record marked as superseded — §32.57 is the pattern — because the reasoning stays useful even once it no longer binds.
+
+3. **A document that has not caught up is stale, not authoritative.** When a founder decision supersedes a statement elsewhere, that statement is stale **from the moment of the decision**, not from the moment someone edits the document. Updating the source document is housekeeping; it is not the act that confers authority. §33.4 lists every statement currently in that condition. Reading a stale statement as still binding is the error — the newer decision was never in question.
+
+4. **Below founder decisions, documents divide by subject.** `EULEN_UX_BLUEPRINT.md` governs *what the student experiences*; this document governs *how it is built*; each companion document in the table above governs its own subject. That division settles ordinary questions of scope between documents. It never settles a conflict with a founder decision, because rule 1 has already settled it.
+
+5. **Anything tagged `[ARCHITECTURE]` yields to all of the above.** Those are this document's own decisions, taken where the founders had not decided. A founder decision on the same subject supersedes one immediately and without notice.
+
+---
+
+## 1. Scope Boundary
+
+This backend serves the Eulen product and nothing else. Its functional areas:
+
+1. **Identity, accounts, onboarding and entitlement** — end-user auth, optional profile, plan state, institutional seats (§5, §18, §19).
+2. **The conversation system** — threads, branching, soft delete, attachments, streaming generation (§7).
+3. **The inference layer** — context assembly, the managed-provider client, reasoning temperature, admission control (§8, §9, §20).
+4. **The retrieval / knowledge layer** — the book library, the academic source stack, Elicit, Firecrawl, web search, citation grounding (§10).
+5. **The contextual memory layer** (§11).
+6. **Escalated and agentic capability** — Deep Research, Council, agent tasks, skills (§12–§15).
+7. **The workspace** — Library, Writer, artifacts and export (§16).
+8. **Retention surfaces** — Dashboard, streak, weekly recap, notifications (§17).
+9. **Billing** — Stripe subscriptions, overage credits, institutional invoicing (§19).
+10. **Security and abuse prevention** (§6, §21).
+11. **Platform analytics** — Tinybird ingestion, and the one-way signed feed to Track A (§23).
+
+**What this backend explicitly does not include:** any marketing-site content management, any Research/News/Legal CMS surface, any staff-facing editorial tooling, and any financial *reporting* console. Those are Track A's four functional areas (`AIMWARE_BACKEND_ARCHITECTURE.md` §1) and must never be duplicated here. Eulen emits usage/health events to Track A and answers a reconciliation query; it does not render a business dashboard. **[DECIDED — `AIMWARE_CONCEPT.md` §2.2, §3.3]**
+
+**Platform scope.** Eulen launches **web-only** (Rollout Stage 1: TypeScript + Vite + shadcn/ui). Native mobile (Stage 2, Swift/Kotlin) and desktop (Stage 3, Tauri) remain in Track B's *design* scope, which binds this backend in exactly one way: **every capability is exposed through the HTTP/SSE API in §26, never through web-only mechanisms**, so a native client is a new consumer of the same API rather than a backend change. **[DECIDED — `AIMWARE_CONCEPT.md` §4.12; the API-shape consequence is DERIVED]**
+
+**One model, no selector.** The initial release ships as a single model with no model picker, no variants, and no "powered by" line anywhere in the product or the API. **[DECIDED — §4.1, §4.2.1, `EULEN_VOICE.md` §2.1]**
+
+---
+
+## 2. Architectural Overview
+
+### 2.1 Shape
+
+Eulen's backend is a **Python 3.13 / FastAPI application**, deployed as **one codebase running in three process roles** — an HTTP/SSE API process, an async worker process, and a scheduler process — against **Supabase Postgres** (primary store, with pgvector), **Redis** (queues, token buckets, cache, generation streams), **S3-compatible object storage** (attachments, page images, exports), and **Tinybird** (append-only event analytics). Book-library ingestion runs as a **separate, batch-scheduled worker image** with its own heavier dependency set (§10.3). **[DECIDED — Python/FastAPI: `AIMWARE_CONCEPT.md` §4.13; Supabase/Tinybird: §4.4.3; S3-compatible storage: §4.7.6. Process split and ingestion-image separation: ARCHITECTURE — §32.1]**
+
+This is deliberately **a modular monolith, not a service mesh**. The eleven functional areas in §1 are Python packages with explicit internal interfaces, not independently deployed services. `CLAUDE.md` §2 makes simplicity the default lens; nothing in Eulen's scale projection (§20.4) requires independently scaling one functional area against another, and a distributed system would multiply the failure modes a single team has to reason about. The one exception is the ingestion image, separated because its resource, latency and dependency characteristics are genuinely different — not because it is a different domain. **[ARCHITECTURE — §32.1]**
+
+```
+                            ┌──────────────────────────────────────┐
+   Web / (later) native ───▶│  api          FastAPI + uvicorn      │
+   clients                  │               HTTP + SSE             │
+                            └───────┬──────────────────────────────┘
+                                    │
+              ┌─────────────────────┼──────────────────────┬───────────────────┐
+              ▼                     ▼                      ▼                   ▼
+     ┌────────────────┐   ┌──────────────────┐   ┌──────────────────┐  ┌──────────────┐
+     │ Supabase       │   │ Redis            │   │ S3-compatible    │  │ Tinybird     │
+     │ Postgres       │   │ queues, buckets, │   │ object storage   │  │ append-only  │
+     │ + pgvector     │   │ cache, streams   │   │ (private)        │  │ events       │
+     └────────────────┘   └──────────────────┘   └──────────────────┘  └──────────────┘
+              ▲                     ▲
+              │                     │
+     ┌────────┴─────────┐  ┌────────┴──────────┐        ┌──────────────────────────┐
+     │ worker           │  │ scheduler         │        │ ingest  (separate image) │
+     │ ARQ async jobs   │  │ due-work dispatch │        │ parse / OCR / embed      │
+     └──────────────────┘  └───────────────────┘        └──────────────────────────┘
+              │
+              ├──▶ DeepInfra (DeepSeek-V4-Flash-0731)      ├──▶ Elicit API
+              ├──▶ Firecrawl (hosted)                      ├──▶ Web-search API
+              ├──▶ Stripe                                  ├──▶ Crossref / DOAJ / PubMed / arXiv
+              └──▶ Track A webhook receiver (signed, one-way)
+```
+
+### 2.2 The request path for one chat turn
+
+This is the single most important control flow in the product; most other sections are a detail of one of its steps.
+
+```
+1.  POST /v1/threads/{id}/messages            JWT-authenticated (§5.3)
+2.  Entitlement pre-check                     §18.5 — reserve credits against BOTH token
+                                              buckets before any work begins; block with
+                                              honest exhaustion copy if either is out and
+                                              no overage balance exists
+3.  Persist the user message                  §7.2 — durable before anything expensive
+4.  Route the turn                            §10.2 — structured classification: does this
+                                              need grounded retrieval? does it cross the
+                                              deep-research threshold? (an `off`-effort
+                                              model call, purpose-tagged, §9.4)
+5.  Retrieve, if step 4 said so               §10.5–§10.9 — silo-scoped RAG, plus Elicit and
+                                              Firecrawl where the router selected them; each
+                                              source reports a capability state (§10.11)
+6.  Assemble context                          §8 — one shared 256K budget, priority-ordered,
+                                              safety content never evictable
+7.  Admission control                         §20 — priority class by tier; a genuine queued
+                                              state is emitted on the stream if capacity is
+                                              unavailable, with no ETA, ever
+8.  Generate                                  §9 — streamed from DeepInfra; chunks written to
+                                              a Redis stream so the client can reattach
+9.  Enforce citations                         §10.12 — every quoted span verified to be a
+                                              literal substring of its cited chunk before the
+                                              answer is finalized
+10. Settle the ledger                         §18.6 — reconcile the reservation against real
+                                              usage from the provider's `usage` block
+11. Post-turn async work                      §11.3 memory lifecycle, §17 streak/recap
+                                              counters, §23 analytics, §25 cost ledger —
+                                              all off the response path, none blocking
+```
+
+**Steps 2, 3, 9 and 10 are non-negotiable and non-skippable.** Step 2 is what makes the per-user worst-case cost a closed-form number (`EULEN_UNIT_ECONOMICS.md` §4). Step 3 is what makes acceptance durable. Step 9 is what turns `EULEN_UX_BLUEPRINT.md` §6.2's citation promise into a guarantee rather than a prompt. Step 10 is what keeps the credit model honest against actuals. **[DERIVED]**
+
+### 2.3 Boundary with Track A
+
+One-way, push-only, signed. Eulen sends usage and health events to Track A's receiver (§23) and exposes one read-only reconciliation endpoint Track A's nightly job calls. Eulen consumes nothing from Track A and shares no database, no auth, and no domain model with it. Track A owns the contract; Eulen implements it as published. **[DECIDED — `AIMWARE_BACKEND_ARCHITECTURE.md` §7.2, §14.2]**
+
+---
+
+## 3. Technology Stack Summary
+
+| Layer | Choice | Basis |
+|---|---|---|
+| Language | Python **3.13** | [ARCHITECTURE — §32.2] |
+| Web framework | **FastAPI** (async), served by **uvicorn** | [DECIDED — §4.13] |
+| Validation / schemas | **Pydantic v2** | [DERIVED — FastAPI's native model layer] |
+| Primary database | **Managed Postgres + pgvector.** Supabase at launch; portable to Railway Postgres or any managed Postgres by connection string | [DECIDED — §4.4.3; ARCHITECTURE — §32.67] |
+| DB access | **SQLAlchemy 2.x (async)** + **Alembic**; standard Postgres and pgvector only, no vendor-proprietary features | [ARCHITECTURE — §32.3, §32.67] |
+| Identity provider | **OIDC/JWT verification behind an internal interface.** Supabase Auth at launch (email/password, Google, Facebook); swappable without touching the domain model | [ARCHITECTURE — §32.4, §32.67] |
+| Object storage | **S3-compatible** — Cloudflare R2, **private**, short-lived presigned URLs | [DECIDED — §4.7.6 (S3-compatible); ARCHITECTURE — §32.5 (provider, access policy)] |
+| Cache / queues / buckets / streams | **Redis** (Upstash, TLS `rediss://`) | [ARCHITECTURE — §32.6] |
+| Background jobs | **ARQ** (asyncio-native, Redis-backed) | [ARCHITECTURE — §32.7] |
+| Scheduling | **Postgres-backed durable schedule table** + dispatcher; never cron | [ARCHITECTURE — §32.8] |
+| Inference provider / model | **DeepInfra** serving **DeepSeek-V4-Flash-0731** | [DECIDED — §4.2.1] |
+| Inference client | **`openai`** SDK against DeepInfra, under a thin Eulen-owned serialization layer | [EVIDENCE + ARCHITECTURE — §32.9] |
+| Context ceiling | **256K tokens**, one shared budget | [DECIDED — §4.2.3] |
+| Structured LLM output | **`instructor`** + **`json-repair`**, Pydantic-validated | [ARCHITECTURE — §32.10] |
+| Research-paper retrieval | **Elicit API** (`/search/papers`, `/search/trials`) | [DECIDED — §4.4.1, §4.4.2] |
+| Web scraping | **Firecrawl**, hosted API only, never self-hosted | [DECIDED — §4.10.1; licence constraint §28] |
+| Web search | **Tavily** primary, **Brave** secondary, behind one internal interface | [ARCHITECTURE — §32.11] |
+| HTML→text extraction | **`trafilatura`** | [EVIDENCE — synthesis §2.5] |
+| Document parsing (ingestion) | **Docling** presumptive primary, pending the Arabic acceptance gate | [ARCHITECTURE — §32.12; the gate itself is OPEN, §33] |
+| Reference extraction | **Grobid** (separate small JVM service) | [ARCHITECTURE — §32.13] |
+| Embeddings | Provider-served embedding model, dimension ≤ 2000 | [ARCHITECTURE — §32.14] |
+| Reranking | **`rerankers`** (CPU cross-encoder pass) | [EVIDENCE — synthesis §4.3] |
+| Payments | **Stripe** (sole processor), official `stripe` SDK | [DECIDED — §4.9.4] |
+| Transactional email | **Resend**, behind an internal mail interface | [ARCHITECTURE — §32.15] |
+| CAPTCHA | **Cloudflare Turnstile** | [ARCHITECTURE — §32.16] |
+| Product analytics sink | **Tinybird** | [DECIDED — §4.4.3] |
+| Internal reporting feed | Signed webhook to Track A, contract v1 | [DECIDED — `AIMWARE_BACKEND_ARCHITECTURE.md` §7.2] |
+| Error monitoring | **Sentry** | [ARCHITECTURE — §32.17] |
+| Export rendering | `python-docx`, `openpyxl`, `python-pptx`, **WeasyPrint** (PDF) | [ARCHITECTURE — §32.18] |
+| Dependency management | **uv** | [ARCHITECTURE — §32.2] |
+| Lint / format | **ruff** | [ARCHITECTURE — §32.2] |
+| Type checking | **mypy --strict** | [ARCHITECTURE — §32.2] |
+| Testing | **pytest**, `pytest-asyncio`, `factory_boy`, `coverage`, **`ragas`** (retrieval eval) | [ARCHITECTURE — §32.19] |
+| Pre-commit | **pre-commit** | [ARCHITECTURE — §32.2] |
+| CI | **GitHub Actions** | [ARCHITECTURE — §32.2] |
+| Deployment | **Railway** | [DECIDED — §4.4.3, "preferred if feasible"] |
+
+**Runtime version.** Python 3.13 is chosen because every dependency in §27 supports it, and because it matches the runtime Track A already standardised on — one Python version across the lab's two backends. Python 3.14 is deliberately not taken: several ingestion-side dependencies (the OCR/VLM candidates in §10.3) carry native wheels whose 3.14 coverage is not uniform, and the ingestion image must run the same interpreter as the API image to keep one lockfile. **[ARCHITECTURE — §32.2]**
+
+---
+
+## 4. Data Layer
+
+### 4.1 Primary database
+
+**Managed Postgres with pgvector enabled.** Supabase is the committed data layer (`AIMWARE_CONCEPT.md` §4.4.3) and ships pgvector natively, which is precisely why `EULEN_MEMORY_ARCHITECTURE.md` §2.1 could specify the memory layer with "zero new database technology." The same reasoning extends to retrieval: the book-library chunk store, its embeddings, the memory store, and every transactional table live in **one Postgres instance**, not a Postgres-plus-dedicated-vector-database split. **[DECIDED — §4.4.3; the single-store consequence is ARCHITECTURE — §32.20]**
+
+**Supabase is a managed Postgres host here, not a platform Eulen is built into.** The schema uses **only standard PostgreSQL plus the pgvector extension** — no Supabase-proprietary extensions, no `pg_net`, no database functions invoked as application logic, no PostgREST, and no RLS as an authorization boundary (§32.21). The database is therefore movable to Railway Postgres, or any managed Postgres offering pgvector, by changing `DATABASE_URL` and running the same migrations. **[ARCHITECTURE — §32.67]**
+
+Access is through **SQLAlchemy 2.x async** with **Alembic** migrations. Supabase's client libraries and its PostgREST surface are used for **nothing**: all database access goes through the application's own typed models over a direct Postgres connection. **[ARCHITECTURE — §32.3]**
+
+**Row-Level Security is not the enforcement boundary.** Every query runs as the application role and every tenant filter is applied in application code, tested per endpoint. RLS is enabled only on tables Supabase Auth itself owns. Making RLS the authorization mechanism would place the security boundary in policy SQL the application's own tests do not exercise, and would fight the pooled service-role access pattern a FastAPI backend uses. **[ARCHITECTURE — §32.21]**
+
+### 4.2 Schema domains
+
+Tables are grouped by the functional area that owns them. One package owns each group; no package writes another's tables directly. Every table carries `created_at timestamptz not null default now()`; every user-scoped table carries an indexed `user_id uuid not null`.
+
+**Identity & entitlement** (`accounts`)
+
+| Table | Purpose | Notable columns |
+|---|---|---|
+| `users` | One row per account. **`id` is an Eulen-owned UUID, never the identity provider's subject** (§32.67) | `id`, `email`, `email_verified_at`, `institutional_email_detected bool`, `role enum('student','teacher') null`, `display_name null`, `residence null`, `university_id null`, `major_id null`, `preferred_language enum('en','ar')`, `reasoning_default`, `council_reasoning_default`, `web_search_enabled bool`, `timezone null`, `deleted_at null` |
+| `user_identities` | Maps an external identity onto a Eulen account; one account may hold several | `user_id`, `provider`, `provider_subject`, `linked_at` — unique on `(provider, provider_subject)` |
+| `universities`, `majors` | Normalised reference entities; free-text onboarding input resolves to one, or is stored unresolved | `id`, `canonical_name_en`, `canonical_name_ar`, `country`, `aliases text[]` |
+| `subscriptions` | Current plan state | `user_id`, `tier enum('idle','mach','escape')`, `billing_interval enum('month','year') null`, `status enum('active','past_due','paused','institutional')`, `stripe_customer_id null`, `stripe_subscription_id null`, `institution_seat_id null`, `current_period_end null` |
+| `entitlement_snapshots` | Append-only record of every tier transition, so §19.5's pause/resume is auditable | `user_id`, `from_tier`, `to_tier`, `reason`, `at` |
+| `institutions`, `institution_seats` | Institutional licensing (§19.6) | seat: `id`, `institution_id`, `activation_key_hash`, `redeemed_by_user_id null`, `redeemed_at null`, `status` |
+| `device_signals` | Abuse correlation (§6.3) | `user_id null`, `signal_hash`, `ip_hash`, `asn`, `first_seen`, `last_seen`, `count` |
+
+**Conversation** (`chat`)
+
+| Table | Purpose | Notable columns |
+|---|---|---|
+| `threads` | One conversation | `id`, `user_id`, `title null`, `title_generated bool`, `archived_at null`, `shared_thread_id null` (§16.5) |
+| `messages` | Append-only message DAG (§7.1) | `id`, `thread_id`, `parent_message_id null`, `role enum('user','assistant','tool','system_note')`, `content text not null` (never null — §9.3), `reasoning_content text null`, `deleted_at null`, `branch_root_id`, `sequence` |
+| `generations` | One model invocation, reattachable (§7.5) | `id`, `message_id`, `status enum('queued','streaming','complete','failed','cancelled')`, `reasoning_effort`, `purpose`, `usage_input_tokens`, `usage_cached_input_tokens`, `usage_output_tokens`, `provider_request_id null`, `error_code null` |
+| `message_citations` | Grounding, per quoted span (§10.12) | `message_id`, `chunk_id`, `quote text`, `char_start`, `char_end`, `verified bool` |
+| `attachments` | Uploaded file, immutable, content-addressed (§7.6) | `id`, `owner_user_id`, `storage_key`, `mime`, `bytes`, `sha256`, `ingest_status`, `ingest_engine`, `page_count null` |
+| `message_attachments` | Join; a fork **references**, never copies (§4.3) | `message_id`, `attachment_id` |
+
+**Retrieval** (`knowledge`)
+
+| Table | Purpose | Notable columns |
+|---|---|---|
+| `corpus_documents` | One source document (textbook, uploaded file, saved paper, cached page) | `id`, `kind enum('book','user_upload','paper','web')`, `title`, `language`, `university_id null`, `major_id null`, `licence_cleared_at null` (§10.3.1), `born_digital bool`, `parse_engine`, `parse_confidence` |
+| `corpus_chunks` | The retrieval unit (§10.4) | `id`, `document_id`, `page int null`, `bbox jsonb null`, `text`, `token_count`, `order_index`, `quality_flags text[]` |
+| `corpus_chunk_embeddings` | pgvector; separate table so re-embedding never rewrites chunk rows | `chunk_id`, `model`, `embedding vector(N)` |
+| `source_records` | Academic-source metadata + credibility signals (§10.7) | `id`, `doi null`, `external_ids jsonb`, `in_doaj bool null`, `retracted bool`, `citation_count null`, `year null`, `fetched_at` |
+| `web_cache` | Shared scraped-content cache (§10.10) | `url_hash`, `url`, `content_hash`, `extracted_text`, `fetched_at`, `firecrawl_change_status`, `expires_at` |
+| `retrieval_events` | Per-turn record of what was consulted and each source's capability state (§10.11) | `generation_id`, `source`, `state enum('ok','empty','absent','error','not_checked')`, `latency_ms`, `result_count` |
+
+**Memory** (`memory`) — schema exactly as `EULEN_MEMORY_ARCHITECTURE.md` §2.1 specifies; restated in §11.2 and not varied.
+
+**Metering & billing** (`metering`, `billing`)
+
+| Table | Purpose |
+|---|---|
+| `credit_buckets` | Per (user, window) token-bucket state: `balance numeric`, `last_refill_at`, `capacity`, `refill_per_second` (§18.4) |
+| `credit_ledger` | Append-only, one row per metered action: `reservation_id`, `action_type`, `estimated_credits`, `settled_credits`, `real_cost_usd` (§18.6, §25.2) |
+| `overage_balances`, `overage_purchases` | The third, non-time-based ledger (§18.7) |
+| `stripe_events` | Raw verified Stripe envelopes, unique on Stripe event id (§19.2) |
+| `outbound_events` | Track A feed outbox, unique on `event_id` (§23.3) |
+
+**Agentic & workspace** (`agent`, `workspace`) — `scheduled_tasks`, `task_runs`, `deep_research_runs`, `council_sessions`, `council_takes`, `skills`, `skill_publications`, `library_items`, `documents`, `document_revisions`, `card_sets`, `exports`, `notifications`, `recaps`. Each is specified in the section that owns it (§12–§17).
+
+### 4.3 Object storage
+
+**S3-compatible, via `boto3`, on Cloudflare R2.** Buckets are **private**; every read is a **presigned URL with a short expiry** (default 300 seconds), issued by the API after an ownership check. This is the deliberate inverse of Track A's public-read policy (`AIMWARE_BACKEND_ARCHITECTURE.md` §9.2): Track A stores anonymous-audience marketing media and needs crawlability; Eulen stores a student's own coursework, lecture recordings and scanned notes, which must never be reachable by URL guess or by an expired link surviving in a shared document. **[DECIDED — S3-compatible, §4.7.6; ARCHITECTURE — §32.5 for provider and access policy]**
+
+Object classes, each in its own key prefix with its own lifecycle:
+
+| Prefix | Contents | Lifecycle |
+|---|---|---|
+| `att/` | User attachments, immutable, content-addressed by SHA-256 | Retained indefinitely (§4.6) |
+| `page/` | Rendered page images from the book library and PDF uploads, for citation highlighting (§10.12) | Retained with the document |
+| `exp/` | Generated exports (DOCX/PDF/XLSX/PPTX/CSV/BibTeX/RIS) | Deleted 7 days after generation; regenerable on demand |
+| `tmp/` | Ingestion intermediates | Deleted 24 hours after write |
+
+Attachments are **content-addressed**: two students uploading the same PDF share one object, and a forked conversation shares its parent's objects rather than copying them. This closes the unpriced fork-storage consequence the research flagged (`EULEN_REPO_RESEARCH_SYNTHESIS.md` §5.10). **[ARCHITECTURE — §32.22]**
+
+### 4.4 Redis
+
+One Upstash Redis instance, TLS-only, serving five roles under separate key prefixes:
+
+1. **ARQ job queues** (§24), including per-tier priority classes.
+2. **Credit token buckets** — the atomic check-and-deduct path (§18.4), implemented as a Lua script so read-then-write is never non-atomic.
+3. **Inference admission control** — the priority queue and concurrency semaphore (§20).
+4. **Generation streams** — a Redis Stream per `generation_id` holding emitted chunks, so a dropped SSE connection can reattach (§7.5). TTL one hour after completion.
+5. **Application cache** — routing-classifier results, entitlement snapshots, capability-state caches. Every cached value carries an explicit TTL; nothing is cached without one.
+
+**Redis is never the system of record.** Bucket balances mirror to `credit_buckets` on every settle, so a Redis flush degrades to a re-read from Postgres rather than granting unlimited usage; generation chunks are also persisted to `messages` on completion. **[DERIVED — §18.5's requirement that per-user worst-case cost stay closed-form]**
+
+### 4.5 Tinybird
+
+**Append-only event analytics.** Tinybird is committed infrastructure (`AIMWARE_CONCEPT.md` §4.4.3) and is architecturally suited to high-volume append, not single-row update (`EULEN_MEMORY_ARCHITECTURE.md` §2.8). Its role is exactly that:
+
+- The **cost ledger stream** (§25.2) — one row per model call, carrying `purpose`, token counts, cached-token counts and real dollar cost.
+- The **memory event log** (§11.6) — fact created/edited/superseded/deleted, timestamped.
+- **Retrieval telemetry** (§10.11) — per-turn source states, latencies, result counts.
+- **Usage rollups** feeding §23's `usage.window_summary` events and §17's Dashboard widgets.
+
+Tinybird is never queried on a user-facing path with a hard latency budget; Dashboard widgets read pre-materialised rollups with a documented staleness bound (§17.1). **[ARCHITECTURE — §32.23]**
+
+### 4.6 Retention and deletion semantics
+
+Three different deletion semantics coexist, and conflating them is a defect:
+
+| Action | Semantics | Source |
+|---|---|---|
+| Delete a **message** | Soft — `deleted_at` set, hidden from the UI *and excluded from context assembly*, retained in storage for abuse investigation and audit | **[DECIDED — §4.7.3]** |
+| Delete a **memory entry** from the panel | **Hard** — a real `DELETE`. A student pressing that button gets a real delete, never a soft flag | **[DECIDED — `EULEN_MEMORY_ARCHITECTURE.md` §2.2]** |
+| Delete an **account** | Soft — hidden immediately from the student's own view and from Eulen's future responses; underlying data stays on the indefinite-retention posture | **[DECIDED — `EULEN_UX_BLUEPRINT.md` §9.9; `AIMWARE_CONCEPT.md` §4.17]** |
+
+A **system-initiated** memory supersession sets `status='superseded'` rather than deleting (`EULEN_MEMORY_ARCHITECTURE.md` §2.3). That is not an exception to the hard-delete rule — it is a different operation with a different actor.
+
+**Data retention is indefinite, and there is no scheduled purge job anywhere in this backend** (`AIMWARE_CONCEPT.md` §4.17). The only scheduled deletions are §4.3's object lifecycles for regenerable artifacts and ingestion temporaries, neither of which is user content. **No compliance framework is targeted** (§4.17); this document does not design one, and the revisit trigger stated there — scale beyond Jordan, or entry into a regulated market — is unchanged. **[DECIDED]**
+
+**Data export.** `EULEN_UX_BLUEPRINT.md` §9.9 pairs deletion with export in its heading but specifies only deletion. Two different capabilities resolve that:
+
+- **Per-artifact export, user-facing** — documents, library items, citations, in the formats §16.4 lists.
+- **Full-account export, platform-side only** — an internal capability for platform analysis jobs, **not exposed to students**. Specified in §25.4. **[DECIDED — founder, 2026-08-21]**
+
+There is no user-facing archive-everything export, and none is planned.
+
+---
+
+## 5. Identity, Accounts & Onboarding
+
+### 5.1 Registration methods
+
+Email/password plus OAuth (Google, Facebook, and comparable providers). **[DECIDED — §4.6.1]**
+
+Institutional email addresses are accepted through **generic pattern matching**, never a curated domain allowlist. The purpose of this validation is **rejecting disposable/temporary addresses**, not verifying institutional affiliation. Detection is **purely informational**: it unlocks nothing, changes no tier, grants no status, and is never surfaced as a badge or a gate. It is stored as `users.institutional_email_detected` solely because Track A's `user.registered` event carries the field (§23.2). **[DECIDED — §4.6.1; `EULEN_UX_BLUEPRINT.md` §9.1]**
+
+Implementation is a two-stage check at signup: (a) a maintained disposable-domain blocklist, refreshed by a scheduled job; (b) a structural heuristic for institutional-looking domains (`*.edu`, `*.edu.*`, `*.ac.*`, and comparable national patterns). Neither result blocks registration — a disposable-domain hit is an abuse signal (§6.3), not a hard rejection, because the pattern list is imperfect and a false positive would lock out a real student. **[DERIVED + ARCHITECTURE — §32.16]**
+
+**There is no student-verification discount and no verified-student tier.** Pricing is flat across Idle/Mach/Escape regardless of email status. **[DECIDED — §4.9.5]**
+
+### 5.2 Identity provider
+
+Authentication sits behind an internal **`IdentityProvider` interface** that takes a bearer token and returns `(provider, subject, email, email_verified)`, verifying the token's signature, expiry, audience and issuer against a JWKS endpoint. That is a standard OIDC mechanism, not a vendor mechanism. **[ARCHITECTURE — §32.4]**
+
+**Supabase Auth is the launch implementation** of that interface — it handles credential storage, OAuth handshakes (Google, Facebook), email verification and password reset, so this backend never stores a password hash, never implements an OAuth callback, and never mints its own long-lived session credential. This is the same reasoning Track A applied when it chose SSO over a self-hosted credential store (`AIMWARE_BACKEND_ARCHITECTURE.md` §6.1): a credential store is a security surface that must be defended forever.
+
+**It is a launch choice, not a lock-in.** Two properties make it swappable (§32.67):
+
+1. **`users.id` is Eulen's own UUID**, and every foreign key in the schema references it. The provider's subject lives only in `user_identities`, so changing provider rewrites one small table rather than re-keying the database.
+2. **Nothing outside the `accounts` package knows an identity provider exists.** Every other package receives a resolved `user_id`.
+
+Migrating to a different OIDC provider — or to a self-hosted one on Railway — means implementing the interface once and backfilling `user_identities`. Password-credentialed accounts would still require either a hash export or a reset flow; that residual cost is stated rather than hidden.
+
+### 5.3 Session and authorization model
+
+- Access tokens are short-lived provider-issued JWTs, refreshed by the client against the provider; the API validates signature, expiry, audience and issuer on every request through the §5.2 interface.
+- A **`users` row plus a `user_identities` row are created lazily** on first authenticated request if absent, so an OAuth signup that never returns to the app leaves no orphan product state.
+- **Every endpoint is deny-by-default.** Authorization is one dependency that resolves `(user, subscription, entitlements)` once per request from cache, required by every route except `/health` and the Stripe webhook.
+- **Entitlement checks are never client-trusted.** The client renders a locked control (§18.8); the server independently refuses the action.
+
+**[DERIVED]**
+
+### 5.4 Onboarding
+
+**All fields optional and non-blocking**: role (teacher/student), first or full name, residence, university, major. **[DECIDED — §4.6.2]**
+
+The backend consequence of "optional" is that **every downstream consumer must handle absence** — not that absence is rare. Retrieval degrades through the silo fallback (§10.5); the user-specific prompt is assembled from whatever exists (§8.3); no endpoint returns an error because a profile field is null. **[DERIVED — §4.6.4]**
+
+Onboarding is **contextual, not a wizard** (`EULEN_UX_BLUEPRINT.md` §5.3). The backend exposes it as an ordinary `PATCH /v1/me/profile` with every field independently optional — there is no onboarding state machine, no "completed" flag, and no server-enforced step ordering. The nudge, and its single well-timed resurface, are client behaviour driven by two server-provided facts: which profile fields are absent, and whether the last turn was classified as course-specific (§10.2). Field ordering is retrieval-value ordering and lives in the client. **[DERIVED + ARCHITECTURE — §32.24]**
+
+### 5.5 Role behaviour
+
+`role` affects **tone and explanatory framing only** — no permission difference, no admin visibility, no quota difference. Implementation: a single field read by the user-specific prompt assembler (§8.3). It appears in no authorization check and nowhere in the metering path. **[DECIDED — §4.6.3, §4.8.2]**
+
+### 5.6 Changing university or major mid-use
+
+An ordinary profile update, with two backend consequences:
+
+1. **Retrieval scope follows immediately** — the next turn's silo selection uses the new value; the profile/entitlement cache is invalidated on write, so nothing stale survives the change.
+2. **Eulen acknowledges the change conversationally** (`EULEN_UX_BLUEPRINT.md` §5.10). The backend emits a `profile.context_changed` signal the client renders in-thread. It is **not** a model-generated turn — generating one would spend a student's credits on a settings edit — so the copy is fixed and voice-reviewed rather than model-authored. **[DECIDED — the tone; ARCHITECTURE — §32.25 for the non-generative mechanism]**
+
+**What happens to memory entries anchored to the old university/major is `[OPEN]`** — explicitly left unresolved by `EULEN_UX_BLUEPRINT.md` §5.10 and §14, and not resolved here. §11.7 states the interim behaviour the implementation ships with, and why it is reversible under either eventual answer.
+
+---
+
+## 6. Abuse Prevention & Free-Tier Integrity
+
+All three controls below are **MVP scope** (`AIMWARE_CONCEPT.md` §4.15) and all three sit at signup, so the rest of the product never feels adversarial (`EULEN_UX_BLUEPRINT.md` §12.5).
+
+### 6.1 CAPTCHA
+
+**Cloudflare Turnstile** at signup, at password reset, and at any suspicious-activity checkpoint (§6.3). Turnstile is chosen over hCaptcha/reCAPTCHA because it is free at Eulen's scale, requires no user interaction in the common case — which is what "genuinely unobtrusive" demands — and is natively supported by Supabase Auth's own signup path, so the check is enforced *by* the identity provider rather than bolted on in front of it. Verification is server-side; a failure emits an `abuse.flag_raised` event with `signal: "captcha_failed"` (§23.2). **[ARCHITECTURE — §32.16]**
+
+### 6.2 Email verification gate
+
+Full account activation requires a verified email. **[DECIDED — §4.15]** An unverified account may sign in and see the product shell but **may not consume credits**: the entitlement resolver treats `email_verified_at is null` as a hard entitlement block with its own distinct, honest copy, separate from a usage-limit block. Delivery is via Resend (§32.15); Supabase Auth's built-in mailer is not used in production because its rate limits are not sized for real signup volume. **[DERIVED + ARCHITECTURE — §32.15]**
+
+### 6.3 Device fingerprinting
+
+**Server-side signal correlation, with a client-provided device signal as one input.** `device_signals` records, per signup and per suspicious event: a hashed client device signal (open-source FingerprintJS), a hashed IP, the resolved ASN, and coarse request-header entropy. Correlation thresholds — N distinct free accounts sharing one device signal in a window; M signups from one ASN in a window — escalate through a Turnstile challenge, then a soft block, then an `abuse.flag_raised` event with `signal: "device_fingerprint_reuse"`.
+
+Stated honestly, because §21's threat model demands it: **an open-source fingerprint is evadable by a determined attacker.** It is adopted because the real target is *scripted, cheap, high-volume free-tier abuse*, where an evadable signal still raises attacker cost meaningfully, and because a commercial fingerprinting vendor is a per-MAU cost that cannot be justified before any abuse has been measured. **A commercial fingerprinting service is the named escalation path** if post-launch data warrants it; the signal is produced behind an interface, so swapping the producer changes one module. **[ARCHITECTURE — §32.16]**
+
+### 6.4 Rate limiting
+
+Distinct from credit metering (§18) and never conflated with it. Credit metering is an *entitlement* mechanism with user-visible, honest exhaustion copy; rate limiting is an *infrastructure* control that returns a bare `429`.
+
+- **Auth-adjacent endpoints** (signup, sign-in, password reset, verification resend) — strict per-IP and per-email limits.
+- **Every other authenticated endpoint** — a generous per-user limit a real student cannot reach, sized to stop scripted enumeration only.
+- **The Stripe webhook** — a defensive limit set high enough never to drop legitimate burst delivery, on Track A's own reasoning (`AIMWARE_BACKEND_ARCHITECTURE.md` §6.3): a limiter that drops a real payment event converts a delivery into a retry.
+
+All limits are Redis-backed (§4.4) so they hold across processes rather than per worker. **[DERIVED + ARCHITECTURE — §32.6]**
+
+### 6.5 Age and identity
+
+**No minimum age is enforced or verified at registration.** **[DECIDED — §4.17]** No age field exists in the schema; none is collected.
+
+---
+
+## 7. Conversation System
+
+### 7.1 Model
+
+A thread is a **DAG of messages, not a list.** This is forced by `AIMWARE_CONCEPT.md` §4.7.2: editing a past message forks the conversation. Every message carries `parent_message_id`; a thread's current view is one root-to-leaf path; siblings under a shared parent are branches. **[DERIVED — §4.7.2]**
+
+### 7.2 Durability ordering
+
+The user's message is persisted **before** any retrieval, routing or generation work begins, and the `generations` row is created before the provider call. Same reasoning Track A applies to webhook envelopes (`AIMWARE_BACKEND_ARCHITECTURE.md` §14.5): if the expensive step fails or the process dies, the received input must survive, and the client must be able to reattach to a generation it has already been charged a reservation for. **[DERIVED]**
+
+### 7.3 Editing, resending, regenerating
+
+| Action | Mechanism |
+|---|---|
+| **Edit a past message** | Insert a new message with the *same* `parent_message_id` as the edited one; the new subtree becomes the active path. Nothing is overwritten, nothing truncated. **[DECIDED — §4.7.2]** |
+| **Resend the latest message** | Regenerate in place: a new `generations` row against a new sibling assistant message. **[DECIDED — §4.7.4]** |
+| **Resend an earlier message** | Identical to an edit with unchanged content — produces a fork. **[DECIDED — §4.7.4]** |
+| **Alternative response** | A new sibling assistant message generated with **automatic sampling variation**. The backend varies sampling itself; no user-facing setting is involved, and none is required. **[DECIDED — §4.7.5]** |
+
+The client's branch indicator ("2 / 3" with arrows) renders from sibling counts the API returns per message; the backend does not model "branch" as a first-class entity beyond `parent_message_id` and `branch_root_id`. **[DERIVED]**
+
+**A fork does not inherit its parent's scheduled tasks or reminders.** This is a real bug class documented in `deepseek-harness` and carried into Eulen's spec because fork-on-edit makes it reachable: a standing task belongs to the thread and the user, not to a message path, and forking must never silently duplicate a recurring job. **[EVIDENCE + ARCHITECTURE — synthesis §2.19; §32.26]**
+
+### 7.4 Soft delete
+
+Deleting a message sets `deleted_at`. The message is excluded from the client view **and from context assembly** (§8) — a deleted message must not keep influencing answers — while remaining in storage for abuse investigation and audit. No UI exposes the retained copy. **[DECIDED — §4.7.3]**
+
+### 7.5 Streaming and reattachment
+
+Generation streams to the client over **SSE**. Every emitted chunk is also appended to a Redis Stream keyed by `generation_id`, and the client reconnects with `Last-Event-ID` to resume exactly where it dropped. On completion, assembled content is written to `messages`; the Redis stream expires an hour later.
+
+Three independently sufficient reasons: a Deep Research run takes minutes (§12) and a student will change tabs; a queued turn (§20) must report a genuine queued state over a connection that may outlive a proxy timeout; and agent tasks (§14) produce results with no client attached at all. **[ARCHITECTURE — §32.27]**
+
+**SSE, not WebSocket, for everything.** A single authenticated `GET /v1/events` SSE stream also carries asynchronous notifications (agent-task results, Council progress, recap ready, usage-window warnings). A WebSocket layer would add a second connection lifecycle, a second auth path, and a second set of proxy considerations for a product whose realtime needs are entirely server→client. **[ARCHITECTURE — §32.27]**
+
+### 7.6 Attachments
+
+**The policy model is capability-and-risk, per file type** (`AIMWARE_CONCEPT.md` §4.7.6). **The launch allowlist is now set.** **[DECIDED — founder, 2026-08-21]**
+
+| Accepted from day one | Ingestion route | Notes |
+|---|---|---|
+| **PDF — born-digital** | Direct structural parse | No OCR spend (§10.3.2) |
+| **PDF — scanned** | Confidence gate → OCR/VLM | The book library's own path, applied interactively (§32.28) |
+| **DOCX** | Direct structural parse | |
+| **PPTX** | Direct structural parse | Lecture slides — needs real text and diagram extraction, not a title-slide OCR |
+| **XLSX / CSV** | Typed structured parse | Also the Writer spreadsheet import path (§16.2) |
+| **Common image formats** | OCR/VLM | JPEG, PNG, WebP, HEIC |
+| **Handwritten-note images** | **Handwriting OCR** | Not the same capability as typeset OCR — see below |
+| **Audio** | Transcription | Lecture recordings; 200 MB per-file cap |
+| **Plain text / Markdown** | Direct read | |
+| **`.bib` / `.ris`** | Citation parse | Shares the reference-manager import path (§16.1) |
+| **Code files** | Direct read, treated as text | `.py`, `.ipynb`, and comparable source types |
+
+**Excluded: video.** **[DECIDED — founder, 2026-08-21]** The 200 MB cap in `AIMWARE_CONCEPT.md` §4.7.6 therefore applies to audio only, and §7.7's route table carries no video row.
+
+**Three consequences of this list that are real build work, not registry entries.**
+
+1. **Handwriting OCR is a distinct capability from typeset OCR**, and accepting handwritten notes on day one means the §10.3.4 bake-off must score handwriting, not only typeset pages — in Arabic as well as English. KITAB-Bench covers handwriting among its nine domains, so the evaluation asset already exists; the acceptance bar has to actually include it.
+2. **Code files change the risk test's shape.** They are inert as text and carry no executable risk in Eulen's own pipeline, but they are the one accepted type whose *content* is executable elsewhere. The mitigation is that they are read as text and never executed, interpreted, or written to a path — which is already true of every accepted type, and is stated here because for this one type it is the load-bearing property rather than an incidental one.
+3. **`.ipynb` is JSON containing both source and stored outputs**, which can include base64 image blobs and arbitrary HTML. It is parsed as structured JSON with outputs stripped before the content reaches the model, not read as raw text.
+
+The accepted-type registry remains a **single declarative module**. Each entry names the MIME type, the magic-byte signature it must match, the ingestion route (§7.7), the size cap, and the risk mitigations applied. Two properties are enforced by construction:
+
+1. **The composer never offers a type the backend cannot process**, because the client fetches the registry from `GET /v1/capabilities/attachments` rather than hardcoding it. There is therefore no "try uploading it anyway" rejection state to design (`EULEN_UX_BLUEPRINT.md` §6.4). **[DERIVED]**
+2. **Declared MIME type is never trusted.** Every upload is sniffed by magic bytes and re-validated against the registry entry before ingestion; a mismatch is rejected before any parser touches the bytes.
+
+**Size caps: per-file only. There is no per-conversation aggregate cap and no tier multiplier on attachment volume.** **[DECIDED — founder, 2026-08-21]**
+
+Per-file: **25 MB** for documents, images, spreadsheets and slides; **200 MB** for audio. Caps are disclosed by the capabilities endpoint, never discovered on rejection.
+
+The aggregate cap is dropped because **credit metering already bounds it, more tightly than a storage cap would.** Attachment processing weighs ≈84 credits and draws the general pool (§18.2), so Idle's 950-credit 5-day window permits roughly **11 attachments per five days** whatever any storage limit said. A second mechanism enforcing a looser bound than the first is a number to defend, a UI state to design, and a failure mode to explain, for no additional protection. **[DERIVED]**
+
+**Hardening before parse.** Untrusted PDFs are structurally sanitised with `pypdf` — `/OpenAction`, `/AA`, embedded files and JavaScript stripped, encryption removed where the user supplied a password — before any parser or OCR engine sees them. Archives get no category shortcut in either direction; each container type faces the same two tests as any other type. **[DERIVED — §4.7.6's risk test; EVIDENCE — synthesis §4.3]**
+
+### 7.7 Attachment ingestion
+
+Attachments become **model-consumable extracted content** before entering context; raw bytes are never fed to the model. **[DECIDED — §4.7.6]**
+
+| Type | Route |
+|---|---|
+| Born-digital PDF / DOCX / PPTX / XLSX | Direct structural parse (Docling) — **no OCR spend** (§10.3.2) |
+| Scanned PDF / image | Confidence gate (§10.3.3) → OCR/VLM route |
+| Handwritten-note image | Handwriting OCR — a distinct engine capability from typeset OCR (§7.6) |
+| Audio | Transcription |
+| Structured data (CSV/XLSX) | Direct typed parse |
+| Plain text / Markdown / code | Direct read as text; `.ipynb` parsed as JSON with outputs stripped (§7.6) |
+| `.bib` / `.ris` | Citation parse, shared with reference-manager import (§16.1) |
+
+**No video route exists**, per §7.6.
+
+**The interactive attachment path and the batch book-library path are separate pipelines sharing a chunk schema, not one capability.** Their latency, quality and cost profiles are opposite: a student waiting on a lecture-slide upload needs seconds; the book library can spend minutes per document on a rented batch machine. Treating them as one capability was named as a blind spot in the research (`EULEN_REPO_RESEARCH_SYNTHESIS.md` §5.13) and is deliberately avoided. **[ARCHITECTURE — §32.28]**
+
+Ingestion is asynchronous; an attachment is usable in a turn only once `ingest_status = 'ready'`. A turn referencing a still-ingesting attachment waits on it with a visible state, and never silently answers without it.
+
+### 7.8 Language handling
+
+The conversation system accepts **any language** for input (`AIMWARE_CONCEPT.md` §4.7.1). Detected input language is stored per message and feeds exactly two things: dialect mirroring in the system prompt (§22.2) and language-specific retrieval behaviour (§10.5). It never restricts input, and it never switches the UI language, which is an explicit user preference. **[DECIDED + DERIVED]**
+
+---
+
+## 8. Context Assembly & the 256K Budget
+
+### 8.1 The constraint
+
+The effective context window is **exactly 256K tokens**, budgeted as **one shared total**, not as fixed per-layer allocations. This is a deliberate conservative floor set below the serving model's native 1,048,576-token window. **[DECIDED — §4.2.3]**
+
+The layers competing for that budget: system prompt, user-specific prompt, retrieved context knowledge, contextual memory output, conversation history. Dynamic allocation with an explicit prioritization/truncation strategy is a **required design component**, not optional polish, because a total-budget model without prioritization risks silently dropping safety-critical system content in a long conversation. **[DECIDED — §4.2.3]**
+
+### 8.2 Three structural regions, not five equal layers
+
+The five layers above have different *eviction* and different *cache* properties, and the assembler is organised by those properties rather than by the layer list. This closes the "no documented decomposition of the context budget" blind spot in `EULEN_REPO_RESEARCH_SYNTHESIS.md` §5.8. **[ARCHITECTURE — §32.29]**
+
+| Region | Contents | Eviction | Cache property |
+|---|---|---|---|
+| **A — Stable prefix** | System prompt (identity, safety, language/dialect steering, skill catalog §15.3) | **Never evictable** | Must be byte-identical across turns for the same user; changing it invalidates the provider's prefix cache |
+| **B — Dynamic context snapshot** | User-specific prompt (§8.3), retrieved passages, memory output, active skill bodies | Evictable by priority (§8.4) | Materialised as a durable **user-role message appended after region A**, re-emitted only when its content changes |
+| **C — Message surface** | Conversation history along the active path | Evictable oldest-first, with a verbatim-retained tail | Grows monotonically within a turn |
+
+**Region B lives after the stable prefix, not inside the system prompt.** Eulen's stated stack ("system prompt → user-specific prompt → context knowledge → contextual memory layer") reads naturally as four system-prompt layers; putting the last three there would place per-turn-varying content *before* the shared content and destroy prefix-cache reuse on every single turn. `deepseek-harness`'s own design states this explicitly: a per-child persona given via system prompt invalidates the shared prefix before inherited history. **[EVIDENCE + ARCHITECTURE — synthesis §2.2; §32.29]**
+
+This ordering does not change the **precedence** rule in §8.5 — precedence is enforced by the assembler and by the safety layer, not by physical position in the prompt.
+
+### 8.3 The user-specific prompt
+
+**Auto-generated** from onboarding data, explicit preferences and accumulated interaction history — never manually authored by the student, never a static template. **[DECIDED — §4.5.2]**
+
+It is assembled deterministically from: `users.role`, university, major, residence, display name, preferred language, plus the top-ranked memory entries §11.5 returns. **It is not itself an LLM call** — a model call to write a prompt for a model call is pure cost with no accuracy benefit at this scale, and it would make the prompt non-reproducible. Every field is absence-tolerant (§5.4). **[ARCHITECTURE — §32.30]**
+
+### 8.4 Priority and truncation
+
+Allocation runs as a strict priority order. Anything that does not fit is dropped from the lowest-priority end, and **what was dropped is recorded on the generation row** so the cost ledger and any later quality investigation can see it.
+
+| Priority | Content | Behaviour under pressure |
+|---|---|---|
+| 1 | Safety/system instructions (region A) | **Never dropped.** If the remaining budget cannot hold region A plus the current user turn, the request fails with an explicit error rather than silently shipping a truncated safety layer. |
+| 2 | The current user turn (and its attachments' extracted content) | Never dropped; attachment content may be summarised down under §8.6 |
+| 3 | The user-specific prompt | Never dropped (it is small and bounded) |
+| 4 | Retrieved passages, relevance-ranked | Capped by rank; lowest-ranked dropped first |
+| 5 | Memory output | Capped top-k before it ever reaches the assembler (§11.5) |
+| 6 | Conversation history | Recency-weighted truncation with a verbatim-retained tail; older spans replaced by a compaction summary (§8.6) |
+
+**The safety-preservation guarantee is enforced by a test, not by convention**: the assembler has a property test asserting that no input — however long a history, however many retrieved passages — can produce an assembled context missing any region-A content. **[DERIVED — §4.2.3's explicit preservation requirement]**
+
+### 8.5 Precedence
+
+**Safety guardrails beat stored user preference beat default system behaviour**, strictly, and this is enforced **deterministically at the point memory is applied**, not left to the extraction step's judgement. The `category` field on each memory row (`preference` | `profile_fact` | `safety_sensitive`) is the mechanism; a `safety_sensitive` row can never override a guardrail regardless of how it was extracted. **[DECIDED — §4.5.1; `EULEN_MEMORY_ARCHITECTURE.md` §2.4]**
+
+UX consequence, already settled: when a memory entry would conflict with a safety constraint, Eulen simply does not act on that entry for that turn. No error is surfaced and no "your memory was overridden" UI exists. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §12.2]**
+
+### 8.6 Compaction, and the recursion rule
+
+Long-lived threads are compacted: older history spans are replaced by a summary. Two rules make this safe for conversations retained indefinitely (§4.6):
+
+1. **Compaction is an auxiliary call that appends, never prepends** — it replays the unchanged system prompt, tools and history, and adds one trailing user message carrying the instruction. This is `deepseek-harness`'s own pattern and exists specifically to preserve prefix-cache reuse. **[EVIDENCE — synthesis §2.2]**
+2. **Merge, never copy-forward.** A new compaction summarises *the original spans plus the previous summary's source range*, producing one summary at each level rather than a summary of a summary. Without this rule, summaries of summaries degrade over an indefinitely retained thread — a blind spot named in `EULEN_REPO_RESEARCH_SYNTHESIS.md` §5.9. **[ARCHITECTURE — §32.31]**
+
+Compaction is `purpose`-tagged (§9.4) so its cost is separable in the ledger, and it is billed to the turn that triggered it through `w_aux` (§18.3).
+
+### 8.7 Token accounting
+
+Budgeting uses the provider's own tokenizer semantics, and the assembler's estimate is **reconciled against the provider's returned `usage` block on every generation** (§9.3). A persistent divergence beyond a small tolerance raises an operational alert, because a drifting estimator silently corrupts both the context budget and the credit model.
+
+---
+
+## 9. Inference Layer
+
+### 9.1 Provider and model
+
+**DeepInfra serving DeepSeek-V4-Flash-0731**, a fixed architectural commitment. **[DECIDED — §4.2.1]** Observed pricing: **$0.08 / M input tokens, $0.18 / M output tokens**, 97.43% measured uptime (OpenRouter telemetry, 2026-08-19). **[EVIDENCE — `doc/INFERENCE_PROVIDER_COMPARISON.md` §2.3]**
+
+**The model identifier and the provider endpoint are configuration, never hardcoded.** This is retained as ordinary vendor flexibility, exactly as `economics/` retains a provider-switching mechanism — not because a switch is planned. **[DECIDED — §4.2.1; `doc/INFERENCE_PROVIDER_COMPARISON.md` §4.2, point 5]**
+
+### 9.2 Client
+
+There is **no first-party DeepSeek Python chat SDK**; the intended integration path is the `openai` package pointed at the served endpoint. That means **no library implements DeepSeek's own wire rules for you** — they are Eulen's responsibility. **[EVIDENCE — synthesis §2.3]**
+
+The client is therefore a thin Eulen-owned serialization layer over `openai`, and the wire contract in §9.3 is implemented in it on day one, not discovered through production incidents.
+
+### 9.3 The wire contract — mandatory rules
+
+Each of these is a verified requirement from DeepSeek's own published integration (`packages/llm/llm-deepseek/`), and each has a named failure mode. All are enforced by unit test. **[EVIDENCE + DERIVED — synthesis §2.3]**
+
+| Rule | Failure if violated |
+|---|---|
+| **Assistant `content` must be `""`, never `null`.** | A `null` in a durable session log **bricks every later turn of that thread** — trivially shipped by accident, discovered only downstream. `messages.content` is therefore `not null` at the schema level (§4.2). |
+| **`reasoning_content` is passed back on every reasoning-carrying turn.** | Reasoning continuity breaks silently. |
+| **Tool results are `role: 'tool'` wire messages**, never folded into user turns. | Tool-call semantics degrade. |
+| **`stream_options.include_usage: true` is always on**, and `usage` precedes `finish`. | No settle-time token counts, so §18.6's reconciliation and §25.2's ledger have nothing to reconcile against. |
+| **Reasoning effort is `off \| low \| high \| max`** on the wire. | See §9.5 for the mapping — it is not symmetric with Eulen's user-facing dial, and assuming symmetry is a real bug. |
+| **Every request carries a `purpose` tag and a distinguishing transport header.** | Internal traffic becomes inseparable from user-visible generation in the cost ledger, and the credit model has no verification mechanism (§25.2). |
+| **Credentials resolve per request from a reference, never a literal**, are format-checked, and errors name the failing entry point and never the key. | §21.1's key-exposure requirement. |
+| **Capability checks precede any credential, attachment or network I/O.** | Wasted spend and confusing errors on a rejected request. |
+| **Accumulated attachment payload has a byte budget**; when exceeded, the oldest items are replaced by an explicit model-visible placeholder rather than hard-failing. | A long thread with many attachments fails outright instead of degrading. |
+
+### 9.4 Purpose tagging and auxiliary calls
+
+Every model call declares a `purpose` from a closed enum:
+
+`chat` · `router` · `deep_research_plan` · `deep_research_synthesis` · `council_take` · `council_review` · `council_synthesis` · `memory_lifecycle` · `compaction` · `title` · `agent_task` · `skill_suggestion`
+
+Two rules attach to this and both are architectural, not conventional:
+
+1. **Auxiliary calls append, never prepend.** Compaction, memory extraction, title generation, Deep Research planning and Council cross-review each replay the unchanged system prompt + tools + history and add **one trailing user message**. Prepending or introducing a distinct system prompt invalidates the provider's prefix cache before the shared content, which is the single largest identified input-token lever in the product. **[EVIDENCE + ARCHITECTURE — synthesis §2.2; §32.32]**
+2. **Auxiliary calls are billed to the student, folded into the credit weight of the turn that triggered them** (§18.3). `router`, `memory_lifecycle`, `compaction`, `title` and `skill_suggestion` all descend from a specific user turn, and each is attributed to that turn's `reservation_id` rather than metered as a separate student-visible action. A model call with **no** triggering turn remains platform cost, and §18.9 is the complete register of those. **[DECIDED — founder, 2026-08-21; supersedes this document's prior architecture decision]**
+
+### 9.5 Reasoning temperature
+
+Eulen exposes a user-facing **Low / Medium / High** control, persisted as a per-user default and carried across sessions. **[DECIDED — §4.2.4]**
+
+**The hard constraint:** changing this setting must **never** disable, remove, or degrade any surrounding tool or infrastructure — web search, Elicit, memory, attachments. It adjusts reasoning intensity and response weighting, nothing else. It is wired as an isolated parameter to the inference layer, **architecturally decoupled from every tool-availability flag**, so a future engineer cannot accidentally couple "High reasoning" to "web search enabled." **[DECIDED — §4.2.4]**
+
+Enforcement is structural, not documentary: the tool-selection function's signature **does not receive the reasoning parameter at all**, and a test asserts that the set of tools offered for a given turn is identical across all three settings holding every other input fixed. **[DERIVED + ARCHITECTURE — §32.33]**
+
+**Mapping to the wire.** DeepSeek's effort vocabulary is `off | low | high | max`, which is four states against Eulen's three, so a mapping decision is unavoidable:
+
+| Eulen dial | Wire effort | Rationale |
+|---|---|---|
+| Low | `low` | Direct |
+| Medium | `high` | The middle of a four-state scale that starts at `off`; `low` is the floor, so Medium cannot map there without collapsing Low and Medium |
+| High | `max` | The ceiling maps to the ceiling |
+| *(no dial position)* | `off` | Used by internal `purpose` classes only — router, memory lifecycle, title generation — where reasoning is pure waste |
+
+**[ARCHITECTURE — §32.34]**
+
+**Tier gate.** Idle gets Low/Medium; Mach and Escape get the full range; Escape additionally gets prioritized compute (§20.2). On Idle, High is **visible but locked**, not hidden — the API returns the option with an entitlement flag, and the server refuses the parameter if sent. **[DECIDED — §4.9.2; `EULEN_UX_BLUEPRINT.md` §6.5]**
+
+**Council carries its own, independent dial** (§13.4). It is a separate stored preference, settable differently from the Chat default. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §7.6]**
+
+### 9.6 Structured output
+
+At least four subsystems need reliable structured output from a model that cannot be fine-tuned: the grounding-need router (§10.2), the Deep Research escalation threshold (§12.2), the memory ADD/UPDATE/DELETE/NOOP judge (§11.3), and Council's cross-review pass (§13.3).
+
+**Stack: `instructor` + `json-repair`, validating into Pydantic models.** A verified failure mode must be handled and must be reproduced before the stack is trusted: **some LiteLLM/OpenAI-compatible routes, DeepSeek included, reject `response_format={"type":"json_schema"}` outright at request time.** The documented working fallback is a single retry in JSON-object mode with the schema inlined into the instructions, then local Pydantic validation. **`instructor`'s own mode selection must be verified against the real DeepInfra endpoint before being relied on** rather than assumed to handle this silently. **[EVIDENCE + ARCHITECTURE — synthesis §2.14; §32.10]**
+
+`outlines` and `guidance` are ruled out by architecture, not preference: both require logit access a managed provider does not expose. **[EVIDENCE — synthesis §4.1]**
+
+### 9.7 Prompt-artifact discipline
+
+Eulen cannot fine-tune the served model (`AIMWARE_CONCEPT.md` §4.2.1). The only remaining lever for improving classifier accuracy is prompt/demonstration optimization. `dspy` is the correctly-shaped tool, used strictly as an **offline compiler producing a frozen prompt artifact**, checked into the repository and versioned — **never a runtime dependency on the request path.** It is applicable only once labelled data exists for at least one of the three target classifiers, which it does not yet. **[EVIDENCE + ARCHITECTURE — synthesis §2.15; §32.35]**
+
+### 9.8 Model-visible content is a reviewable artifact
+
+Every backend module that contributes model-visible content carries a mandatory `## Model Experience` block in its module docstring stating: exactly what text it puts in front of the model, what that costs per request, and whether it invalidates prefix-cache reuse.
+
+This is not documentation flourish. It is the mechanism by which the founders' economic framing becomes reviewable in code review, before production pays for it, and it is checked by a lint rule in CI. **[EVIDENCE + ARCHITECTURE — synthesis §2.16; §32.36]**
+
+---
+
+## 10. Retrieval & Knowledge Layer
+
+### 10.1 What grounding means here
+
+Baseline grounded retrieval is **universal across every tier, including Idle** — it is core to Eulen being an academically-grounded assistant rather than a generic chatbot, and cannot be tier-gated. **[DECIDED — §4.4.2]**
+
+Elicit and Firecrawl are **native, non-toggleable infrastructure**, invoked automatically by the routing layer when the model determines they are needed. **Web search is a user-toggleable capability**; once enabled, invocation within it is agentic and per-turn — the student never fires individual queries. **[DECIDED — §4.10.1]**
+
+Sources available to a turn:
+
+| Source | Nature | Toggleable |
+|---|---|---|
+| Book library (university/major/global silos) | Internal, §10.3–§10.5 | No |
+| Personal Library items and attachments | Internal, user-owned | No (but explicitly scopable, §10.6) |
+| Elicit | External, native | No |
+| Firecrawl | External, native | No |
+| Web search | External | **Yes**, per §4.10.1 |
+| Crossref / DOAJ / PubMed / arXiv / Springer free tier | External, metadata + credibility | No |
+
+### 10.2 The routing layer
+
+A **routing/classification step ahead of generation** determines whether a turn needs grounded retrieval at all; purely conversational turns (greetings, casual exchange, clarifying questions) do not trigger it. **[DECIDED — §4.4.2]**
+
+Implementation:
+
+- One structured-output call (§9.6) at `purpose = router`, wire effort `off`, returning a Pydantic model: `needs_retrieval: bool`, `sources: list[SourceKind]`, `scope_hint`, `is_course_specific: bool`, `deep_research_score: float`, `detected_language`, `detected_dialect`.
+- **`deep_research_score` is the same classification's second threshold**, not a separate call: deep-research escalation extends the same classification rather than duplicating it. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §6.3]**
+- Results are cached briefly per (thread, normalised turn) so a resend or a regenerate does not re-pay for classification.
+- **The router never fires the escalation prompt for a tier that cannot act on it.** For an Idle student, the second threshold is moot regardless of what the turn needs (§12.4).
+- `is_course_specific` is the single fact that lets the client decide whether to resurface the onboarding nudge (§5.4).
+
+**The router runs on every turn**, so it is the highest-volume model call in the product. It is `off`-effort, small-output, and prefix-cache-friendly by construction (§9.4), and it is the first target for the `dspy`-compiled artifact in §9.7.
+
+### 10.3 Book library ingestion
+
+#### 10.3.1 Sourcing and the legal gate
+
+The pipeline is: physical textbook acquisition from Jordanian universities → in-house manual scanning, university by university → OCR text extraction → text cleaning → chunking and filtering (discarding front matter, indices, boilerplate, page furniture; retaining core academic content) → retrieval-index ingestion. **[DECIDED — §4.3.1]**
+
+**A standing sourcing principle gates the entire pipeline: Eulen will not scan, ingest, retrieve, or use any textbook for commercial purposes unless that material has already been legally cleared for such use, with no outstanding copyright or licensing issue.** **[DECIDED — §4.3.2]**
+
+This is enforced in the schema, not by process discipline: `corpus_documents.licence_cleared_at` is `null` until clearance is recorded, and **the retrieval query filters on it unconditionally.** An uncleared document can be ingested and indexed for internal evaluation but can never be returned to a student. The clearance record itself is out of this backend's scope; the flag it sets is not. **[DERIVED — §4.3.2]**
+
+#### 10.3.2 Born-digital vs. scanned branch
+
+**Before any OCR or GPU second is spent**, the pipeline branches: a born-digital PDF with a usable text layer is extracted directly and exactly; only a scan takes the OCR route. Spending VLM compute on a document that already carries text is pure waste, and `AIMWARE_CONCEPT.md` §4.3.1 describes the pipeline linearly without this branch. **[EVIDENCE + ARCHITECTURE — synthesis §2.7; §32.37]**
+
+#### 10.3.3 Quality gates
+
+Three gates, each cheap, each closing a named silent-failure mode. All three write to `corpus_chunks.quality_flags`, and the standing discipline is **flag rather than delete** — suspect content is marked and resolved at the retrieval boundary where context exists, never dropped silently at parse time. **[EVIDENCE + ARCHITECTURE — synthesis §2.7; §32.37]**
+
+1. **Per-page extraction confidence**, computed from several near-free signals: replacement-character ratio (`>= 0.3` routes to OCR fallback), characters-per-page floor, glyph coverage against the page's declared script, image-area ratio, and tagged-vs-untagged structure. This routing decision **publishes its own precision/recall**, measured against a held-out sample — because that ratio *is* the ingestion cost model, and a triage running at, say, 42% precision means over half its expensive backend calls are provably wasted.
+2. **Repetition/degeneracy detection on OCR output.** Dense-page VLM OCR has a real, verified failure mode: silent repetition collapse. A duplicated paragraph poisons a retrieval index invisibly — it throws no error, it just degrades every later answer. An n-gram repetition check runs on every OCR'd page and flags the page rather than admitting it.
+3. **Language/script check** — a page whose detected script does not match the document's declared language is flagged, which is the cheapest available detector for an Arabic page silently decoded as garbage.
+
+#### 10.3.4 Engine selection, and the acceptance gate that must precede it
+
+**Docling (MIT) is the presumptive primary structural parser**, called directly as a Python library. `opendataloader-pdf` is a challenger that must earn a JVM in a Python/FastAPI stack: its own published benchmark rates Docling above its local mode (0.882 vs. 0.831 overall; 0.887 vs. **0.489** on tables), its own best score is achieved *by calling Docling*, and it has no daemon mode — every conversion spawns a fresh JVM, against its own speed-experiment log showing a resident worker is 3.3× faster. **[EVIDENCE + ARCHITECTURE — synthesis §2.9; §32.12]**
+
+**The Arabic acceptance gate is `[OPEN]` and blocks the final engine choice.** This is the highest-priority experiment in the entire research effort, and shipping the book library without it risks a corpus that silently does not work in one of Eulen's two equal languages (§22.1). The evidence that this is a real risk, not a hypothetical:
+
+- Neither `Unlimited-OCR` nor `opendataloader-pdf`'s deterministic core has demonstrated Arabic competence; the latter's Java core has **zero bidi handling**, and its only Arabic path is a transitive `python-bidi` dependency pulled in by `easyocr` under an optional extra.
+- `PaddleOCR-VL` (Apache-2.0) is the **only** model examined across the whole research effort with a published, quantified Arabic document-parsing number: edit distance **0.122**, against Qwen2.5-VL-72B's 0.405 and MinerU2.5's 0.978.
+- Two ready-made evaluation assets exist off the shelf: **KITAB-Bench** (ACL 2025, 8,809 samples) and **Misraj-DocOCR** (400 expert-verified Arabic images), to be paired with 20–30 real scanned Jordanian textbook pages including phone-camera captures, plus ~10 digital Arabic PDFs, measured with `pdfplumber`'s char-level output as the harness.
+
+Bake-off candidates, ranked by evidence strength: `PaddleOCR-VL`, `QARI-OCR`, `Baseer`, `Docling`, and `Surya`/`RapidOCR` as the low-cost OCR tier — with **Surya's OpenRAIL-M weight licence flagged as a commercial blocker, not merely a technical consideration** (§28). **[EVIDENCE — synthesis §2.6; OPEN — §33]**
+
+Until the gate runs, the ingestion pipeline is built **engine-agnostic**: every engine sits behind one `DocumentParser` protocol emitting the §10.4 chunk schema, so the bake-off's outcome changes a configuration value and a dependency, not the pipeline.
+
+#### 10.3.5 Continuous ingestion is not MVP
+
+Expanding the one-time scan-and-index pass into an ongoing pipeline is explicitly future scope. **[DECIDED — §6.1]** The schema does not preclude it; no scheduler entry exists for it.
+
+### 10.4 The chunk and grounding schema
+
+**Every retrieval chunk stores `(document_id, page, bbox)`.** This is a hard ingestion-pipeline requirement, not an optimisation.
+
+The reason it is mandatory: `EULEN_UX_BLUEPRINT.md` §6.2 promises "the passage, not just a title — exactly where the claim came from," and **that promise silently depends on the parse stage emitting coordinates**, which no Eulen document previously required. Adding the columns later means re-ingesting the entire corpus. Three independent sources converged on rectangle-addressed provenance as the right primitive, and the frontend counterpart already exists: `@anaralabs/lector` (MIT, headless, Radix-slot-composable, therefore compatible with the shadcn/ui-exclusivity constraint) exposes `HighlightRect = {pageNumber, top, left, height, width}` and `scrollToHighlightRects()`, composing with a PDF-point→percent coordinate transform. Its Arabic/RTL story is inherited from `pdf.js`, which implements the Unicode Bidirectional Algorithm itself. **[EVIDENCE + ARCHITECTURE — synthesis §2.1; §32.38]**
+
+Caveats to settle in the coordinate prototype, all cheap up front and expensive later: page rotation (`/Rotate`), `CropBox` vs. `MediaBox` origin, and reconciling coordinate spaces when OCR rather than native parsing produced the box.
+
+Chunking parameters (target token size, overlap, structural boundaries) are tuned against the §10.13 evaluation harness, not fixed by fiat here.
+
+### 10.5 Silo selection and fallback
+
+Textbook content is indexed across **three simultaneous layers**, prioritized dynamically by whatever onboarding information the student actually provided:
+
+1. **Per-university silo**
+2. **Per-major silo**
+3. **Global index with metadata filtering** — the fallback covering everything
+
+Retrieval prefers the most specific available silo (university + major) and **falls back gracefully** as onboarding data gets sparser, rather than requiring complete onboarding to function. **[DECIDED — §4.4.4]**
+
+Implementation is a **single query against `corpus_chunks` with metadata predicates and a scope-derived boost**, not three physically separate indexes. Physical separation would triple index maintenance and make the fallback a multi-query orchestration for no retrieval-quality gain; the silo is a *scoping and ranking* concept, and metadata filtering expresses it exactly. **[ARCHITECTURE — §32.39]**
+
+Ranking pipeline, per turn:
+
+```
+hybrid candidate generation  (pgvector ANN + Postgres full-text/BM25)
+        ↓
+silo boost                   (university+major > major > global)
+        ↓
+credibility adjustment       (§10.7 — academic sources only)
+        ↓
+cross-encoder rerank         (`rerankers`, CPU, top ~50 → top k)
+        ↓
+capability state recorded    (§10.11)
+```
+
+The cross-encoder rerank is a deliberate "better results at fewer tokens" move: it costs CPU milliseconds and removes passages that would otherwise consume context budget without earning it. **[EVIDENCE — synthesis §4.3]**
+
+**Arabic-side ranking needs its own validation.** Lexical scoring behaves differently under Arabic morphology, so the BM25 arm uses an Arabic-aware text-search configuration and the whole pipeline is scored separately per language in §10.13's harness. A pipeline validated only in English is not validated for a product where both languages are equal (§22.1). **[DERIVED — §22.1; EVIDENCE — synthesis §2.10]**
+
+### 10.6 Explicit per-turn scope control
+
+A student can narrow a single turn to a specific source — a Library item, an upload, or the declared course context — via an @-mention or an attach-scoped picker. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §6.7]**
+
+Two constraints the API shape must respect:
+
+1. **It never exposes the silo mechanism.** The scope parameter accepts *visible object identifiers* — a Library item id, an attachment id, or the token `course_context` — and never a retrieval tier. **[DECIDED]**
+2. **It does not replace automatic scoping**, which stays the default for any unscoped turn. **[DECIDED]**
+
+Wire shape: `scope: {kind: "library_item"|"attachment"|"course_context", ids: [...]}` on the message-create request; absent means automatic.
+
+### 10.7 Academic source stack and credibility
+
+**Source stack for MVP: free / open-access only.** PubMed / PMC (Open Access subset), arXiv, Springer Nature's free tier, Crossref, DOAJ, and Elicit's own corpus — all usable today with no licensing negotiation. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §12.7]**
+
+| Source | Status |
+|---|---|
+| PubMed/PMC OA, arXiv, Springer free tier, Crossref, DOAJ, Elicit corpus | **In MVP** |
+| **OpenAlex** | **In MVP**, added 2026-08-21 — free, key-less, and the broadest Arabic-language surface found (§10.7.1). Also supplies citation counts for the credibility re-ranking below |
+| Scopus, IEEE Xplore, ScienceDirect | **Named future options** — each requires a paid/negotiated commercial licence. Not silently dropped. |
+| e-Marefa, Shamaa, Arcif | **Named future options** — the Arabic-specialist indexes; subscription or negotiated access, no public API found (§10.7.1) |
+| **JSTOR** | **Excluded outright, not deferred.** Its terms explicitly prohibit using its data "to build, train, fine-tune, or otherwise enhance the output of any LLM" — a hard legal blocker, not a cost question. |
+| Semantic Scholar | **Access risk, flagged.** It has stated it is not currently approving new third-party API keys. Any use must therefore be treated as unavailable-until-confirmed, and no ranking signal may hard-depend on it. |
+
+**[DECIDED / EVIDENCE — `EULEN_UX_BLUEPRINT.md` §12.7; `doc/ACADEMIC_SOURCE_RESEARCH.md` Parts 2–3]**
+
+**Credibility is a heuristic proxy, deliberately — not a paid subscription and not an accepted gap.** No free, API-accessible predatory-journal blocklist exists (Beall's List is defunct; Cabells, the main paid successor, has no confirmed API). What Eulen builds instead, all free and live: **DOAJ membership as a positive legitimacy signal**, **Crossref's Retraction Watch database for retraction exclusion**, and **citation-count / recency re-ranking**. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §12.7]**
+
+Implementation: `source_records` is populated on first encounter with a DOI and refreshed on a schedule. **Retracted sources are excluded from grounding entirely, not merely down-ranked** — the stricter posture, matching the reference implementation the research validated. Retraction status is refreshed by a scheduled job against Crossref's `update-type:retraction` filter, so a source that becomes retracted after being cited stops being cited going forward. **[DERIVED + ARCHITECTURE — §32.40]**
+
+### 10.7.1 Arabic academic sources — searched, and partially resolved
+
+`EULEN_UX_BLUEPRINT.md` §12.7 recorded that "no Arabic-language academic source with genuine public API access was found." **A targeted search was commissioned on 2026-08-21 and that finding is now too pessimistic as stated.** A usable free surface exists — not as an Arabic-specialist index, but as language-filtered access to two sources already in Eulen's decided stack. Both were verified by live API call, not from documentation. **[DECIDED — founder directed the search, 2026-08-21; EVIDENCE — verified 2026-08-21]**
+
+| Source | Arabic surface | Verified | Access |
+|---|---|---|---|
+| **DOAJ** | `bibjson.language:ar` returns **624 Arabic-language open-access journals**; `bibjson.journal.language:ar` on the articles endpoint returns **227,968 articles** | Live call, 2026-08-21 | Free, **no API key**, 2 requests/second with a burst of five |
+| **OpenAlex** | `filter=language:ar` returns **822,171 works**, of which **401,533 carry an abstract** | Live call, 2026-08-21 | Free, no key |
+
+**Both carry precision limits that must be handled in code rather than trusted.**
+
+- **OpenAlex's `language` field is auto-detected**, by running `langdetect` over the abstract, or the title where no abstract exists. It is demonstrably noisy: **both records sampled at random from `language:ar` during verification were English-language false positives** — one titled "ggplot2", one a 2006 paper on electrical impedance tomography. A peer-reviewed assessment of OpenAlex's linguistic metadata (arXiv:2409.10633, manual validation of 6,836 articles) concludes the metadata "is not always accurate," overestimating English and underestimating other languages.
+- **DOAJ's article-level filter is the *journal's* declared language, not the article's.** The first sampled article from an Arabic-designated journal was written in Indonesian. The journal-level signal is reliable; the article-level one is a proxy.
+
+**The mitigation is cheap and mandatory: Eulen re-verifies language itself.** Every candidate returned by an Arabic-scoped query is script-and-language-checked against its own title and abstract before it can ground an answer, using the same detector §10.3.3 already runs over ingested pages. A source that fails its own language check is dropped from the Arabic result set rather than surfaced. This converts a noisy upstream flag into a usable signal at the cost of a local check. **[DERIVED — §22.1's equal-languages standard]**
+
+**Specialist Arabic databases remain out of reach on the same terms as Scopus and IEEE.** e-Marefa (~7M records), Shamaa (Arab educational research, free to read), and Arcif (the Arab citation index) are all subscription or negotiated-access, and **no public API was found for any of them**. They are named future options, not silently dropped — the same treatment §10.7 gives the paid English-language indexes.
+
+**What remains genuinely open** is narrower than the blueprint recorded: not "no Arabic academic source exists," but **"no Arabic-*specialist* index is reachable without a negotiated licence, and the free path's language metadata requires local verification."** §33 carries it in that form.
+
+**The hard rule that travels with this, per founder decision:** a non-academic source is **never** presented or represented as an academic one. Where Eulen falls back to general web results for an Arabic query because the academic path returned nothing, the response must say so — §10.11's capability states carry the distinction, and no copy may blur it. **[DECIDED — founder, 2026-08-21]**
+
+### 10.8 Elicit
+
+**The actual Elicit product** (elicit.org / elicit.com), not an internally built analog. **[DECIDED — §4.4.1]**
+
+Eulen calls only Elicit's **verified raw-retrieval path**: `POST /search/papers` and `POST /search/trials`, which return structured metadata and abstracts with **no LLM-generated field anywhere in either response schema** — verified against Elicit's own OpenAPI JSON, not just prose docs. This lets Eulen's own model reason over Elicit-retrieved material without double-processing through Elicit's synthesis layer. **[EVIDENCE — `doc/ACADEMIC_SOURCE_RESEARCH.md` §1.1, §1.2, §1.9]**
+
+`POST /sessions/reports` and the Research Agent (`/sessions/agents`) have **no raw-only mode** and are therefore **not used**: synthesis on those paths is unavoidable and would put an un-inspectable, un-attributable narrative layer inside a product whose entire trust architecture is citation grounding. **[EVIDENCE + ARCHITECTURE — §32.41]**
+
+**Full paper text is not available in the general case** — the `Paper` schema has no `fullText` field; access is abstract-only unless the item is open-access. **The grounding UX must never imply full-text access it does not have**, and the citation enforcer (§10.12) therefore verifies quotes against the abstract span actually retrieved, never against an assumed full text. **[EVIDENCE + DERIVED — `doc/ACADEMIC_SOURCE_RESEARCH.md` §1.9; `EULEN_UX_BLUEPRINT.md` §12.7]**
+
+**Framing constraint that binds generated copy:** an independent peer-reviewed replication found Elicit's real-world search sensitivity averaging ~39.5% against marketed ~95–97%. Eulen's copy and prompts must present grounded answers as **well-evidenced, never exhaustive or comprehensive.** **[EVIDENCE — `EULEN_COMPETITIVE_LANDSCAPE.md` point 7]**
+
+**Cost note.** Elicit is sold as a flat monthly seat, not per call; §18.3's Deep Research credit weight amortizes a seat over an assumed call volume and is therefore the single most assumption-laden number in the credit model. §25.2's ledger is what will replace the assumption with a measurement. **[EVIDENCE — `EULEN_UNIT_ECONOMICS.md` §2.2]**
+
+### 10.9 Firecrawl and web search
+
+**Firecrawl** is native, non-toggleable infrastructure (§4.10.1), used through its **hosted API only**. Self-hosting is architecturally excluded: the Firecrawl SDK is MIT but **the server itself is AGPL-3.0**, so self-hosting raises AGPL §13 network-use questions. Calling the hosted API carries no such obligation. **[EVIDENCE + ARCHITECTURE — synthesis §2.8; §32.42]**
+
+Endpoints used: `/scrape` (markdown extraction with metadata), `/search` (with `scrapeOptions` when content is needed, without when a result list suffices), `/map`, and `/parse`. `changeTracking` is used by recurring monitoring (§14.3). **[EVIDENCE — `doc/ACADEMIC_SOURCE_RESEARCH.md` §4.1]**
+
+**`read_paper` / `search_papers` is a genuine, currently under-exploited capability** in a vendor already in the stack: `read_paper(id, question, k)` returns *the passages inside a paper that answer a specific question* over an index of ~43M abstracts — precisely the passage-level primitive §6.2 requires and that Elicit's raw path does not provide. Caveats that must travel with it: coverage is ~90% biomedical/life-sciences plus arXiv (wrong-shaped for law, business, humanities and education), **no Arabic coverage**, and the research methods return raw camelCase dicts rather than typed models. It is therefore adopted as a **supplement, not a replacement for Elicit**, and its relative recall must be measured bilingually before it is wired into the router's source selection. **[EVIDENCE — synthesis §2.11; OPEN — §33]**
+
+**Web search** is the one user-toggleable capability. Provider: **Tavily primary, Brave secondary**, both behind one internal `WebSearch` protocol so the choice is a configuration value. Tavily publishes an explicit 180 ms p50 and returns structured, chunked, LLM-shaped output; Brave publishes 50 req/s on its raw Search tier and offers a genuine raw-results mode. Bing's classic Search API is **retired** (HTTP 410 since 2025-08-11) and its Azure replacement is an agent-shaped platform commitment, not a drop-in — it is not a candidate. **Both providers must be evaluated in Arabic as well as English before the choice is fixed**, because semantic search quality is language-dependent. **[EVIDENCE + ARCHITECTURE — `doc/ACADEMIC_SOURCE_RESEARCH.md` §4.2; synthesis §4.2; §32.11]**
+
+**Fetch escalation ladder.** Cost per document differs by roughly two orders of magnitude across fetch tiers, so the ladder is explicit rather than implicit: `curl-cffi` (TLS impersonation, cheapest) → Firecrawl hosted → headless browser, only where a page genuinely requires JS rendering. `browser-use`-style per-step LLM-driven browsing is rejected for MVP as the most expensive possible way to read a known URL. **[EVIDENCE + ARCHITECTURE — synthesis §4.2, §5.12; §32.43]**
+
+**Extraction pipeline order is fixed** and every externally fetched byte passes through all of it:
+
+```
+fetch → anti-bot / block gate (§21.4) → _sanitize_for_ai (§21.4) → trafilatura.extract → chunk
+```
+
+`trafilatura` measures F-score 0.924 / precision 0.906 on a 990-document benchmark; the difference against naive tag-stripping is navigation, cookie banners, related-article rails and footers — plausibly 40–70% of a fetched article's tokens, every one of which would otherwise compete against retrieval and memory inside the same 256K budget. This is the cheapest token lever identified anywhere in the research. **[EVIDENCE — synthesis §2.5]**
+
+### 10.10 Scraped-content cache
+
+Firecrawl-sourced content is **cached and stored for reuse across users** — a shared cache, not fetch-per-user-per-query. **[DECIDED — §4.10.2]**
+
+`web_cache` is keyed by URL hash and stores extracted text plus a content hash. Freshness is handled by **Firecrawl's own `changeTracking`** rather than a hand-rolled differ: it returns `New | Same | Changed | Removed` per URL, with snapshots that persist indefinitely, at no extra credit cost for basic and git-diff modes. A `Same` result refreshes the TTL without re-extracting; `Changed` re-extracts and re-chunks; `Removed` marks the entry unusable for grounding and is surfaced honestly rather than served stale. **[DECIDED — §4.10.2; EVIDENCE — `doc/ACADEMIC_SOURCE_RESEARCH.md` §4.1c]**
+
+The cache is **content-scoped, never user-scoped**: nothing user-identifying is stored in it, so cross-user sharing leaks nothing.
+
+### 10.11 Capability states: "configuration is not availability"
+
+When a retrieval source returns nothing, **"no such silo exists for this university," "the silo exists but is empty," "the silo has content but nothing matched," and "the retrieval service errored" are four different truths.** Collapsing them into "I couldn't find anything" is exactly the ungrounded-confidence failure `EULEN_UX_BLUEPRINT.md` §6.2 forbids, relocated one layer down where nobody is watching. **[EVIDENCE + ARCHITECTURE — synthesis §2.12; §32.44]**
+
+Every source therefore returns an explicit state, recorded on `retrieval_events`:
+
+| State | Meaning |
+|---|---|
+| `ok` | Consulted, returned results |
+| `empty` | Consulted, genuinely nothing matched |
+| `absent` | The scope does not exist (no silo for this university/major) |
+| `error` | The source failed or timed out |
+| `not_checked` | Deliberately not consulted this turn (e.g. web search disabled, or the router did not select it) |
+
+The generation layer receives these states and the response distinguishes them. **`error` must never be presented as `empty`** — telling a student "I couldn't find this in your course material" when Elicit timed out is a false statement about their coursework. The exact copy for each state is `EULEN_VOICE.md`'s to specify; the distinction is this backend's to preserve.
+
+**Never claim availability on the strength of configuration alone.** A configured-but-unprobed source reports `not_checked`, never `ok`.
+
+### 10.12 Citation enforcement
+
+**This is where `EULEN_UX_BLUEPRINT.md` §6.2's promise stops being a prompt and becomes a guarantee.**
+
+Every quoted span in a generated answer is checked, **in code**, before the answer is finalized:
+
+1. The quote must be a **literal substring** of the chunk it cites.
+2. The cited page must fall within that chunk's recorded source span.
+3. A violation is caught **before the student ever sees it** — the offending citation is stripped and the turn is regenerated once with a corrective trailing instruction; a second violation degrades to an explicitly uncited answer rather than shipping a fabricated citation.
+
+`message_citations.verified` records the outcome per span, and the verification failure rate is a monitored metric (§25.3), because a rising rate is an early signal of a retrieval or prompt regression. Runtime cost is `str.__contains__` plus metadata the parse stage already produced. **[EVIDENCE + ARCHITECTURE — synthesis §2.1; §32.38]**
+
+**When nothing grounds an answer**, Eulen says so plainly and offers the next real option (checking the web, if that capability is enabled) rather than answering ungrounded with the same confidence. That decision is already made; the backend's part is emitting the capability state (§10.11) that lets the response layer tell the truth about *why*. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §6.2]**
+
+### 10.13 Retrieval evaluation harness
+
+**No retrieval-quality evaluation harness of any kind is specified anywhere in Eulen's prior documents.** This is a real gap, and it is closed here because every tuning decision in §10.4 and §10.5 is otherwise unfalsifiable. **The harness ships; shipping without it and tuning by feel is not an available option.** **[DECIDED — founder, 2026-08-21; design is ARCHITECTURE — §32.45]**
+
+The design problem is that the obvious implementation — run `ragas` with LLM-judge metrics over a large evaluation set on every pull request — is both slow and a recurring inference bill on the busiest path a team touches. **The harness is therefore two tiers with different costs, different cadences, and different blocking authority.**
+
+**Tier 1 — deterministic, zero inference, blocks every merge.**
+
+Retrieval is scored as retrieval, against a labelled gold set, with no model in the loop:
+
+| Metric | What it catches |
+|---|---|
+| `recall@k` and `nDCG@k` against labelled relevant chunks | A chunking, embedding, boost or reranker change that loses the right passage |
+| Silo-fallback correctness | A university+major query resolving to the global index when a specific silo existed |
+| Citation-verifiability rate | The share of gold answers whose supporting quote is a literal substring of a retrieved chunk — the §10.12 guarantee, measured at the retrieval layer rather than after generation |
+| Capability-state correctness | `absent` vs `empty` vs `error` returned correctly against fixtures that force each condition (§10.11) |
+| Per-language split on all of the above | An Arabic regression that an aggregate number would hide |
+
+This tier runs in seconds, costs nothing per run, is fully deterministic, and is therefore safe to gate merges on.
+
+**Tier 2 — LLM-judge, nightly and per release candidate, blocks releases only.**
+
+`ragas` faithfulness, answer relevancy, and context precision/recall over a smaller sampled subset. It answers the question Tier 1 cannot — whether the *answer* is grounded in what was retrieved — and it is where the inference budget goes. It runs on a schedule and before a release, never per pull request.
+
+**The gold set.** ~200–300 query/relevant-chunk pairs, **half English and half Arabic**, drawn from real course material rather than synthesised, versioned in the repository alongside the code, and grown when a production failure reveals a gap the set did not cover. Building it once is the real cost of this harness; running it is nearly free.
+
+**Two disciplines that are easy to get wrong, stated so they are not.**
+
+- **Judging Arabic answers with an English-tuned judge model is not obviously sound.** Before any Arabic Tier-2 number is treated as meaningful, the judge configuration is validated against a human-scored sample and its agreement rate reported. An unvalidated Arabic judge produces numbers that look like evidence and are not.
+- **Tier 2's own spend is `purpose`-tagged and appears in the cost ledger** (§25.2, Group D of §18.9), so evaluation cost is visible rather than buried in a CI bill.
+
+**What the harness gates:** chunking parameters, silo boost weights, reranker inclusion, embedding-model changes, and any parser or OCR engine change from §10.3.4 — including the bake-off's own outcome, which is scored on this harness rather than on a vendor benchmark.
+
+---
+
+## 11. Contextual Memory Layer
+
+### 11.1 What is already decided
+
+The persistence mechanism is `[DECIDED]`: a **structured-fact-primary, vector-secondary hybrid**, built directly on the committed Supabase Postgres instance — not a new database, not a third-party memory framework. `EULEN_MEMORY_ARCHITECTURE.md` is authoritative for this layer; this section restates it in backend terms and adds only what an implementation needs beyond it. **[DECIDED — §4.5.3; `EULEN_MEMORY_ARCHITECTURE.md`]**
+
+**TencentDB-Agent-Memory, LangChain/LangGraph/LangMem and LlamaIndex are explicitly not adopted as dependencies**, each for a recorded reason. That decision is not revisited. **[DECIDED — `EULEN_MEMORY_ARCHITECTURE.md` §2]**
+
+### 11.2 Storage
+
+```
+user_memories
+  id              uuid, primary key
+  user_id         uuid, references the student's account
+  content         text            -- one plain-language fact
+  category        enum            -- 'preference' | 'profile_fact' | 'safety_sensitive'
+  source_turn_id  uuid, nullable  -- provenance
+  status          enum            -- 'active' | 'superseded'
+  embedding       vector(N)       -- pgvector, from `content`; secondary ranking only,
+                                  -- never the primary record of truth
+  created_at      timestamptz
+  updated_at      timestamptz
+```
+
+**[DECIDED — `EULEN_MEMORY_ARCHITECTURE.md` §2.1]**
+
+The embedding lives on the row here (unlike corpus chunks, §4.2, which separate it) because memory rows are few per user and are read as whole rows by the panel; splitting would add a join to the panel's simplest query for no benefit.
+
+### 11.3 Lifecycle
+
+After a turn completes — **never blocking the response** — an LLM call (`purpose = memory_lifecycle`, wire effort `off`) compares any candidate new fact against existing similar memories and chooses **ADD / UPDATE / DELETE / NOOP**. **[DECIDED — `EULEN_MEMORY_ARCHITECTURE.md` §2.3]**
+
+- A **user-initiated** delete from the panel is always a real, immediate `DELETE`.
+- A **system-initiated** staleness resolution sets `status = 'superseded'`, preserving an audit trail for exactly the question a student might later raise ("why does it think I'm still in my old major").
+- The lifecycle job is idempotent per `source_turn_id`, so a retried job cannot duplicate a fact.
+
+### 11.4 The panel
+
+`EULEN_UX_BLUEPRINT.md` §6.6's visible, editable, first-person panel is direct relational CRUD against this table: read is `SELECT ... WHERE user_id = ? AND status = 'active'`, edit is `UPDATE ... SET content = ?`, delete is `DELETE`. No framework mediates it. **[DECIDED — `EULEN_MEMORY_ARCHITECTURE.md` §2.2]**
+
+An edit re-embeds asynchronously; the row remains readable and rankable with its previous embedding in the interim.
+
+### 11.5 Retrieval
+
+Per turn, memory retrieval is a **capped top-k selection** using hybrid keyword+vector ranking weighted by recency and relevance — **never "inject everything stored about this student."** This is what lets memory compete correctly inside the one shared, dynamically budgeted context window. **[DECIDED — `EULEN_MEMORY_ARCHITECTURE.md` §2.5]**
+
+The cap, the exact ranking weights, the embedding model and its dimensionality, the per-user stored-fact ceiling, and the extraction-prompt design are all **implementation-phase engineering**, explicitly not product decisions — tuned against §10.13's harness rather than fixed here. **[DECIDED as open engineering — `EULEN_MEMORY_ARCHITECTURE.md` §3]**
+
+### 11.6 Reliability
+
+Writes happen after the turn, off the critical path. On the read side, **a memory-store timeout degrades the turn to "answer without injected memory," never fails the turn** — the same "queue, never hard-fail" instinct §20 applies to inference saturation. **[DECIDED — `EULEN_MEMORY_ARCHITECTURE.md` §2.6]**
+
+Memory events (created/edited/superseded/deleted) stream to Tinybird as an append-only log; Tinybird is **never** the live store the panel reads and writes. **[DECIDED — `EULEN_MEMORY_ARCHITECTURE.md` §2.8]**
+
+### 11.7 University/major change — interim behaviour
+
+`EULEN_UX_BLUEPRINT.md` §5.10 fixes the *tone* of this moment and explicitly leaves the memory mechanics `[BEST-JUDGMENT]` and unresolved (§14). **[OPEN]**
+
+The implementation ships with the **most reversible** interim behaviour: on a university or major change, memory rows whose `category = 'profile_fact'` and whose content references the previous value are **marked `superseded`, not deleted, and not blended**. Supersession is already the system-initiated primitive (§11.3), so this introduces no new mechanism, and either eventual answer — blend into the new context, or keep the old context distinguishable — remains fully implementable from a preserved row. Choosing to *delete* would foreclose both. This interim behaviour is recorded as an implementation detail, not as a resolution of the open item. **[ARCHITECTURE — §32.46]**
+
+### 11.8 The write path is a security boundary
+
+Persistent memory is a distinct attack surface: **memory poisoning produces slow behavioural drift rather than the immediate anomalies single-turn prompt injection causes, and existing prompt-injection defences do not fully cover it.** The write/consolidation step is therefore explicit MVP security scope (§21.5), not assumed safe because it is "just memory." **[DECIDED — `EULEN_MEMORY_ARCHITECTURE.md` §2.7; `AIMWARE_CONCEPT.md` §4.15]**
+
+Concretely: content arriving from an externally fetched document or a tool result is **never** a memory-extraction candidate; only the student's own authored turns are. The extraction call runs with the same injection defences as any other model call, and `safety_sensitive` is the only category that can carry a precedence implication — and it can never override a guardrail (§8.5).
+
+---
+
+## 12. Deep Research
+
+### 12.1 What it is
+
+A heavier, multi-step, more exhaustive research mode — broader Elicit querying, longer synthesis — layered **on top of** the always-on baseline retrieval. **The escalation is what is tier-gated; baseline grounded retrieval is not.** **[DECIDED — §4.4.2, §4.9.2]**
+
+### 12.2 Two entry points, one capability
+
+- **Auto-suggested** — the router's second threshold (§10.2) crosses, and Eulen surfaces the choice rather than silently spending a tier-gated quota.
+- **Manually triggered** — a persistent composer action, reachable on any query without waiting for Eulen to notice the need.
+
+Both **draw from the same quota and the same tier gate**; there is no more generous allowance for choosing it yourself, and both name the cost before committing. Exactly **one named deep-research mode** exists, reached by two doors — deliberately, to avoid the mode proliferation the competitive research documented. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §6.3]**
+
+Backend shape: both paths hit the same `POST /v1/threads/{id}/deep-research`, which requires an explicit `confirmed: true` — the confirmation is a server-enforced precondition, not a client-side courtesy, so a client bug cannot spend a student's quota silently.
+
+### 12.3 The run
+
+A Deep Research run is a **durable, resumable job**, not a long HTTP request:
+
+```
+deep_research_runs
+  id, user_id, thread_id, status, query, plan jsonb,
+  batches_completed, confidence numeric, stop_reason,
+  credits_reserved, credits_settled, started_at, finished_at
+```
+
+The run executes on the worker (§24), streams progress into the thread's SSE channel (§7.5), and survives a client disconnect. Cancellation is a first-class operation and settles the ledger against work actually done.
+
+**Stop condition.** The hardest engineering question in the feature is *when to stop*, and the naive answer — asking the model after every batch "do we have enough yet?" — is exactly the token-burning pattern the economic discipline exists to prevent, scaling linearly with crawl depth. Eulen uses a **statistical stop signal computed from term statistics alone, with no LLM and no embeddings**:
+
+```
+confidence = 0.4·coverage + 0.3·consistency + 0.3·saturation
+saturation = 1 − (recent_new_term_rate / initial_new_term_rate)
+```
+
+Saturation is the diminishing-returns signal that most directly answers "are we still learning anything new." **The weights and the 0.7 default threshold are unvalidated defaults, not laws** — they are calibrated against Eulen's own corpora before shipping, **separately per language**, because the coverage term is purely lexical and surface term-frequency is a poor coverage proxy under Arabic morphology (lemmatization, or a fallback to an embedding-based strategy, is required on the Arabic side). The implementation ports the small (~120-line) strategy rather than vendoring a 1,900-line module. **[EVIDENCE + ARCHITECTURE — synthesis §2.10; §32.47]**
+
+A **hard batch ceiling and a hard credit ceiling** bound every run regardless of what the confidence signal says, so a pathological query cannot consume an entire window.
+
+### 12.4 Tier gate
+
+| Tier | Deep Research |
+|---|---|
+| Idle | **Not included.** The auto-suggested prompt never fires; the manual button is **visible but locked** (a capability other tiers rely on must not make the composer's layout tier-dependent). |
+| Mach | **Limited** allowance |
+| Escape | **Full** allowance |
+
+**[DECIDED — §4.9.2; `EULEN_UX_BLUEPRINT.md` §6.3, §10.2]**
+
+**The Mach/Escape split is economically necessary, not a tier convention.** Simulated under heavy usage, unrestricted Deep Research on Mach costs roughly **21 percentage points of gross margin** (75.3% with, 96.6% without), which would push Mach materially below its 75% target. **[EVIDENCE — `EULEN_UNIT_ECONOMICS.md` §10.2]**
+
+**The numeric per-tier allowance for "limited" is not specified anywhere upstream** and is listed in §33; the derivation path is `economics/` with an added per-tier Deep Research cap parameter.
+
+### 12.5 Cost shape
+
+Deep Research is weighted at **≈2,579 credits** — roughly **400–500× an ordinary Low-reasoning message** — and that ratio is stable across cost bases because it derives from Elicit's own external pricing, not Eulen's chat inference. Consequently **a single Deep Research call does not fit inside Idle's or Mach's entire 5-day budget**, and only about two fit in Escape's. This is either confirmation that tight rationing is correct, or a signal that the assumed $0.49/call Elicit amortization needs a real figure — both readings point the same way, and §25.2's ledger is what resolves it. **[EVIDENCE — `EULEN_UNIT_ECONOMICS.md` §2.4, §5.4]**
+
+Deep Research debits the **same general credit pool** as everything else, not a separate allowance. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §10.2]**
+
+---
+
+## 13. Council
+
+### 13.1 What it is
+
+An **independent, top-level surface** — not a mode inside Chat and not a behaviour folded into High reasoning. **Escape-exclusive.** Where Chat is Eulen answering directly, Council is Eulen answering by first deliberating with itself. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §4.7, §7.6]**
+
+### 13.2 Mechanism
+
+1. The student poses a question in the Council surface.
+2. **Several independent agents — the same committed base model given different roles/framings, never different models** — each produce an answer without seeing each other's work.
+3. Each agent reviews the *others'* answers (not its own), identifying what is strong, what is missing, what it would push back on.
+4. A final synthesis pass, **in Eulen's own first-person voice, not a committee transcript**, combines the reviewed takes.
+
+**[DECIDED — `EULEN_UX_BLUEPRINT.md` §7.6]**
+
+The independent takes and the cross-review are **visibly shown** — a deliberate exception to the usual invisible-routing posture, because *seeing the deliberation* is the feature. Nothing about how the underlying model works is ever named: no model identity, no architecture, only the outcome. **[DECIDED]**
+
+Persistence: `council_sessions` (one per question) and `council_takes` (one row per agent take and per cross-review, with `stage`, `agent_role`, `content`, `generation_id`), so the whole deliberation is durable, reattachable and exportable (§16.4).
+
+### 13.3 The prefix-cache rule — the single largest cost lever on this surface
+
+**Council panelists must not differ by system prompt.** The obvious implementation — a different system prompt per panelist — makes every panelist pay full uncached input price on the shared question, because the divergence sits *before* the shared content. **Each panelist's role is given as a trailing message instead**, letting N−1 panelists hit a warm prefix cache. Council is both Escape-exclusive and the most token-hungry surface in the product, so this is potentially a large fraction of its input-token cost. **[EVIDENCE + ARCHITECTURE — synthesis §2.2; §32.32]**
+
+This must be **measured on the actual DeepInfra route** before being assumed; the measurement is listed in §33 as a pre-launch experiment, not as an unknown blocking design.
+
+Cross-review calls follow the same append-never-prepend rule (§9.4) and are `purpose = council_review`.
+
+### 13.4 Reasoning temperature
+
+Council has **its own Low/Medium/High dial, independent of the Chat dial** — a student might run everyday Chat at Medium and push Council to High. It is a separate stored preference (`users.council_reasoning_default`) and maps to the wire through §9.5's table. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §7.6]**
+
+### 13.5 Tier gate and quota
+
+**Escape-exclusive**, and Council draws against the **same general usage pool** as everything else, not a dedicated allowance. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §7.6, §10.2]**
+
+Its Escape-exclusivity is **confirmed to be a product/positioning choice, not an economic necessity** — simulated margin impact is negligible (within ±0.1 percentage points) on both Mach and Escape. That is worth recording precisely so it is never later defended on cost grounds it does not have. **[EVIDENCE — `EULEN_UNIT_ECONOMICS.md` §10.2]**
+
+Credit weight: **≈30 credits**, modelled as 4 independent agents plus 1 synthesis pass at High-reasoning-equivalent cost. The agent count is an economics-model assumption, and the implementation's actual panelist count must be reconciled with it (§25.2) rather than diverging silently. **[EVIDENCE — `economics/eulen_economics/providers.py`]**
+
+---
+
+## 14. Agent Tasks & the Scheduler
+
+### 14.1 Scope
+
+All three shapes are in scope as genuinely distinct capabilities under one "agent tasks" umbrella, **Escape-tier**. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §7.4; `AIMWARE_CONCEPT.md` §4.9.2]**
+
+1. **Recurring monitoring** — a standing instruction that runs on a schedule and pushes a result *when there is something worth surfacing*. **Silence is the default; a result is the exception** — never a "nothing new" notification.
+2. **Deadline/exam-driven prep** — the student sets a date; Eulen proactively assembles material, practice questions or a study plan building toward it, with visible progress.
+3. **Parallel multi-part research** — several independent research or drafting jobs handed off at once within a session, surfaced as a visible, individually trackable task list.
+
+**One shared UX contract binds all three:** the student always knows a task is running (never invisible background magic), always gets a real result or an honest "nothing worth surfacing yet" if they ask, and can cancel or edit a standing task at any time. **[DECIDED]**
+
+### 14.2 The scheduler
+
+**A durable, event-sourced schedule table in Postgres with a dispatcher process — never cron, never a distributed periodic-task scheduler.** Per-user schedules with timezone semantics are data, not deployment configuration; cron cannot express "this student's Tuesday 9pm in Amman" and cannot be edited by a student at runtime. **[ARCHITECTURE — §32.8]**
+
+```
+scheduled_tasks
+  id, user_id, thread_id, kind, instruction, skill_id null,
+  schedule_kind enum('recurring','deadline'),
+  rrule text null, timezone text not null, next_run_at timestamptz,
+  deadline_at timestamptz null,
+  status enum('active','paused','completed','cancelled'),
+  last_run_at, consecutive_failures, created_at
+
+task_runs
+  id, task_id, started_at, finished_at, status, result_ref null,
+  surfaced bool, credits_settled, failure_reason null
+```
+
+Semantics, each closing a real bug class documented in `deepseek-harness`'s own scheduler and carried in deliberately:
+
+| Rule | Why |
+|---|---|
+| **Minimum recurring interval: 5 minutes** | A floor that prevents a runaway schedule from becoming a self-inflicted denial of service |
+| **All instants stored RFC-3339 UTC**, with an **explicit timezone required** on the task — never inferred from context | An inferred timezone silently misfires for a travelling student |
+| **DST gaps rejected; DST overlaps resolve to the earlier instant** | Both are otherwise silent, once-a-year misfires |
+| **A fork does not inherit its parent's reminders** (§7.3) | Fork-on-edit would otherwise duplicate standing jobs |
+| **Runs are idempotent per `(task_id, scheduled_instant)`** | A dispatcher retry must never double-charge or double-notify |
+
+**[EVIDENCE + ARCHITECTURE — synthesis §2.19; §32.8, §32.26]**
+
+The dispatcher polls for due rows with `SELECT ... FOR UPDATE SKIP LOCKED`, enqueues an ARQ job per due task, and advances `next_run_at`. Two dispatcher replicas are safe by construction.
+
+### 14.3 Recurring monitoring, and its honest failure state
+
+A standing task like "watch this course page weekly" pins a specific region of a specific page. **If that page is restyled between runs, a naive selector silently returns empty and the task reports "nothing new" forever — exactly the failure the §14.1 contract forbids.** This is not hypothetical; it is the normal lifecycle of a university course page.
+
+Two mitigations, in order:
+
+1. **Firecrawl `changeTracking`** provides `New | Same | Changed | Removed` per URL as the primary signal (§10.10) — structural rather than selector-based, so a restyle does not read as "unchanged."
+2. **Adaptive element relocation** (a thresholded structural-similarity scan that either recovers the element or fails honestly and loudly) is scoped **narrowly to recurring monitoring only** — never wired into Deep Research, where it has no target. Its own storage is a local SQLite file in the upstream implementation, which is the wrong shape for an ephemeral container; Eulen's version persists the structural fingerprint on the task row.
+
+A task that cannot locate its target records `failure_reason` and surfaces an honest degraded state; it never reports "nothing new." After N consecutive failures the task pauses itself and notifies. **[EVIDENCE + ARCHITECTURE — synthesis §2.17; §32.48]**
+
+### 14.4 Tool-loop guards
+
+Agent tasks, Deep Research and Council all issue tool calls in a loop, and a runaway loop spends a student's credits. Two guards, both from the same verified reference implementation:
+
+- **Repeat-tool-reminder** — an advisory loop-breaker chained on canonicalized (tool name + arguments), where untracked bookkeeping calls correctly do *not* launder a detected loop.
+- **Cooperative per-tool timeouts**, declared by the tool itself rather than imposed uniformly.
+
+Plus **hidden, non-model-facing budgets** on web-search result count, query count and output characters, with **round-robin merging across multiple queries** rather than concatenate-and-truncate — which keeps the tool schema stable regardless of budget changes and gives better coverage per token. **[EVIDENCE + ARCHITECTURE — synthesis §2.19; §32.49]**
+
+### 14.5 Tier gate and downgrade
+
+Escape only. On downgrade or payment failure, scheduled tasks go **dormant, not deleted**, and resume exactly where they were on re-upgrade (§19.5). A dormant task's `next_run_at` is preserved; the dispatcher skips tasks whose owner lacks the entitlement, re-evaluated at dispatch time rather than cached. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §10.8]**
+
+---
+
+## 15. Skills
+
+### 15.1 What a skill is
+
+A reusable, named instruction bundle that customizes how Eulen approaches a recurring kind of task — "Exam Cram," "Explain Simply," "IEEE Citations." Three provenance tiers matching the tier matrix exactly:
+
+| Provenance | Tier | Creation |
+|---|---|---|
+| **Platform-provided** | Idle+ | A small curated library Aimware ships and maintains |
+| **Agent-created** | Mach+ | Eulen notices a repeated pattern and **offers** to save it — never created silently |
+| **User-created** | Escape | The student authors a fully custom skill from scratch |
+
+Skills are invoked identically regardless of provenance — the tier distinction is about **who can make one**, not a different interaction model. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §7.5]**
+
+### 15.2 Security: structurally limited privilege, not review
+
+**A skill can never invoke anything, or reach any privilege, beyond what a normal user turn already could. Running a skill is architecturally identical to the student typing the skill's instruction directly** — no elevated tool access, no bypass of the prompt-injection defences already in MVP scope, whether platform-provided, agent-created or user-created. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §7.5]**
+
+Enforcement is structural: skill content enters context in **region B** (§8.2) as ordinary user-role content, never in region A, and the tool-selection function receives no skill-derived input. A test asserts that the tool set offered for a turn is identical with and without any skill active. **[DERIVED + ARCHITECTURE — §32.50]**
+
+### 15.3 Two-stage progressive disclosure
+
+A durably injected **catalog** of name + bounded description sits in region A; **the full skill body loads only when the model actually invokes it.** A 40-skill catalog at ~30 tokens each is manageable; 40 full bodies loaded eagerly would not be — and the catalog's stability is what keeps region A prefix-cacheable. **[EVIDENCE + ARCHITECTURE — synthesis §2.19; §32.51]**
+
+The catalog is per-user (platform skills + their own), sorted deterministically so it is byte-identical across turns until the set genuinely changes.
+
+### 15.4 Sharing and review
+
+A user-created skill can be **published to a shareable community library**. Because sharing multiplies exposure of skill content to other students, **published skills pass a lightweight, named review step before public listing** — a content quality/appropriateness review, explicitly *not* a re-litigation of whether the skill can do anything dangerous, which it structurally cannot (§15.2). **A private, unpublished skill needs no review at all.** **[DECIDED — `EULEN_UX_BLUEPRINT.md` §7.5]**
+
+Backend: `skill_publications` carries `status enum('pending','listed','rejected')`, the reviewer identity, and a decision note. Review is a staff operation exposed through an internal-only endpoint — **not** through Track A's Wagtail admin, which has no relationship to Eulen product data (§1). The internal review surface is the one staff-facing capability this backend carries, and it is scoped to exactly this. **[ARCHITECTURE — §32.52]**
+
+Adopting a published skill copies its body at adoption time; a later edit by the author does not silently change behaviour for everyone who adopted it.
+
+### 15.5 Downgrade
+
+User-created and shareable skills go **dormant, not deleted**, on downgrade (§19.5). A dormant skill is invisible in the catalog and un-invokable, and returns intact on re-upgrade. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §10.8]**
+
+---
+
+## 16. Workspace: Library, Writer, Artifacts & Export
+
+### 16.1 Library
+
+**Scope is personal uploads and saved/cited sources — not a browsable version of Eulen's built-in knowledge base.** The university/major-scoped retrieval corpus stays invisible infrastructure, queried during chat and never exposed as a thing to browse; surfacing "here is the corpus I draw from" would edge toward disclosing retrieval mechanics. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §4.2]**
+
+Contents: personal uploads (lecture recordings, notes, scanned pages), saved sources/passages pinned out of a chat answer, and **imported reference-manager libraries**.
+
+Organisation is **flat, searchable, taggable — search-first, not a folder tree.** **[DECIDED]**
+
+**Reference-manager import is MVP scope on every tier.** **[DECIDED — `EULEN_UX_BLUEPRINT.md` §4.2, §10.2]** Implementation: **Zotero** and **Mendeley** via their OAuth-authorized Web APIs, and **EndNote** via file import (`.ris`/`.bib`/`.xml` export from the desktop client), since EndNote offers no comparable public sync API. Import is an async job creating `library_items` and `source_records`, deduplicated by DOI, then by normalised title+year. **[DECIDED — the capability; ARCHITECTURE — §32.53 for the per-vendor mechanism]**
+
+Library items are `corpus_documents` of kind `user_upload` or `paper`, so a Library item is directly scopable in a turn (§10.6) with no separate retrieval path.
+
+### 16.2 Writer
+
+**One surface, three sub-editors sharing one shell** — a rich-text document canvas, a lightweight spreadsheet grid, and a simple slide editor — sharing one navigation shell, one citation/grounding plumbing, and one drafts-with-you interaction model. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §4.3]**
+
+**Tier gate: Idle gets the document canvas only. Mach and Escape unlock all three sub-editors; Escape adds higher throughput.** This resolves the one genuine contradiction the blueprint audit found between two documents both claiming authority, and both now state the same thing. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §4.3, §10.2; `AIMWARE_CONCEPT.md` §4.9.2; audit item 1]**
+
+Backend model:
+
+```
+documents           id, user_id, kind enum('doc','sheet','slides'), title, content jsonb,
+                    updated_at, deleted_at null
+document_revisions  id, document_id, content jsonb, created_at, origin enum('user','assistant')
+```
+
+`content` is a structured JSON document model, never HTML and never a rendered blob — the same reasoning Track A applies to StreamField (`AIMWARE_BACKEND_ARCHITECTURE.md` §4.2): typed, structured content is what makes export, citation anchoring and diffing tractable. Revisions are append-only and every assistant-authored change is attributable and reversible, because Eulen **drafts with the student inline — suggestions and edits appear in the document, never a silent full replacement.** **[DECIDED — `EULEN_UX_BLUEPRINT.md` §4.3; ARCHITECTURE — §32.54 for the storage model]**
+
+Inline citations in a document use the **same grounding mechanism as Chat** and the same `message_citations`-equivalent verification (§10.12), surfaced as an inline citation rather than a chat citation card. **[DECIDED]**
+
+### 16.3 Flashcards and quizzes
+
+Flashcard and practice-question sets get a **lightweight, purpose-built review surface** — flip/reveal for cards, multiple-choice or short-answer for quizzes — living inside Library or Writer, never rendered as plain chat text. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §13.2]**
+
+Backend: `card_sets` + `cards` with a typed shape per card kind, produced by skills (§15) or agent tasks (§14), exported as CSV question/answer pairs. No spaced-repetition scheduling is specified upstream and none is invented here.
+
+### 16.4 Artifacts and export
+
+**Full export parity, every tier, not tier-gated.** **[DECIDED — `EULEN_UX_BLUEPRINT.md` §13.3]**
+
+| Output | Produced by | Export |
+|---|---|---|
+| Grounded chat answer with inline citation | Chat | — (in-conversation) |
+| Prose document | Writer | DOCX, PDF |
+| Spreadsheet | Writer (Mach+) | CSV, XLSX |
+| Slide deck | Writer (Mach+) | PDF, PPTX |
+| Saved source / passage | Library | BibTeX, RIS |
+| Deep research report | Chat / Deep Research | DOCX, PDF |
+| Study plan / practice questions | Agent tasks | DOCX, PDF |
+| Flashcards / quiz | Skills, agent tasks | CSV (question/answer pairs) |
+| Recurring-monitoring digest | Agent tasks | — (in-product only) |
+| Weekly study recap | Retention | Shareable card (§17.3) |
+| Council deliberation + synthesis | Council | DOCX, PDF (synthesis only, by default) |
+| Bibliography / citation list | Writer, Library | BibTeX, RIS |
+| **Diagram** | Chat, Writer (§16.4.1) | SVG, PNG; embedded in DOCX/PDF/PPTX export |
+
+**[DECIDED — `EULEN_UX_BLUEPRINT.md` §13.1; the diagram row added by founder decision, 2026-08-21]**
+
+#### 16.4.1 Diagrams — generated as code, not as images
+
+`EULEN_UX_BLUEPRINT.md` §14 left alternate-modality outputs open. That item is now settled in two parts: **diagrams are in scope, generated as code; podcast-style audio summaries are out of MVP scope.** **[DECIDED — founder, 2026-08-21]**
+
+The model emits a **diagram specification in a text format** (Mermaid for flow/sequence/class/ER diagrams, and a constrained chart schema for plots), which the client renders. Three properties make this the cheap option and the reason it was chosen over image generation:
+
+- **No new vendor and no new cost line.** A diagram is output tokens from the model already serving every turn.
+- **No vision-capable model is required**, so it does not touch the `[DECIDED]` provider/model pairing (§9.1) the way an image model or pixel-space reading would.
+- **It stays inspectable and editable.** A diagram-as-code artifact can be corrected by the student, diffed in `document_revisions`, and re-rendered — an image cannot.
+
+Backend responsibilities: validate the emitted specification against a schema before it reaches the client (a malformed diagram is a failed render, not a broken page); render server-side to SVG/PNG for export embedding; and **apply the same RTL discipline as every other surface** — Arabic labels in a diagram need correct shaping and direction, and this is covered by §16.4's export acceptance tests rather than assumed. **[DERIVED — §22.1]**
+
+**Audio summaries remain out of MVP scope**, named explicitly rather than left ambiguous. They would add a TTS vendor, a per-minute cost line, and an Arabic-parity problem — Arabic TTS quality is materially weaker than English, which collides directly with §22.1. **[DECIDED — founder, 2026-08-21, by selecting the cheaper option]**
+
+Rendering: `python-docx`, `openpyxl`, `python-pptx`, and **WeasyPrint** for PDF via an HTML/CSS intermediate. WeasyPrint is chosen specifically because it shapes text through Pango/HarfBuzz, which is what makes correct Arabic glyph shaping and bidi reordering achievable at all; a naive PDF library with base-14 fonts has **no Arabic glyph coverage whatsoever**. **[ARCHITECTURE — §32.18; EVIDENCE — synthesis §1]**
+
+**Arabic export correctness is an acceptance test, not an assumption.** DOCX, XLSX and PPTX writers emit markup, and RTL requires explicitly setting bidi paragraph and run properties — it does not happen by default. Every export format carries a test asserting correct shaping and direction for an Arabic sample, because §22.1 makes an Arabic export defect exactly as unacceptable as an English one. **[DERIVED — §22.1]**
+
+Exports render asynchronously into `exp/` (§4.3) and are delivered by presigned URL; the object is deleted after 7 days and regenerated on demand.
+
+**Bibliography extraction from an academic PDF** — turning a paper's reference list into BibTeX/RIS — uses **Grobid** (Apache-2.0), which is purpose-built for it at ~0.87–0.90 F1 on independent reference sets, also emits PDF coordinates (composing with §10.4), and is correctly scoped to scholarly-article input only, not textbooks. It runs as a small separate JVM service invoked by the ingestion worker. **[EVIDENCE + ARCHITECTURE — synthesis §2.18; §32.13]**
+
+### 16.5 Study groups and shared threads
+
+**In scope, Escape-tier, and flagged upstream as a genuine scope expansion.** The blueprint fixes the tier gate and the minimum requirements — a thread shared among more than one account, visible permissions, and a moderation posture — and explicitly defers the concrete permission model, invite mechanism, and usage-window question to the implementation phase. **[DECIDED — the scope and tier; `EULEN_UX_BLUEPRINT.md` §7.7]**
+
+This document is that implementation phase, so it answers them, marked as decided here and overturnable:
+
+| Question | Answer | Rationale |
+|---|---|---|
+| Who can create one | Only an Escape student | **[DECIDED — founder, 2026-08-21]** Matches the stated tier gate |
+| Who can join | **Mach and Escape, by invite. Idle is excluded.** | **[DECIDED — founder, 2026-08-21]** Membership requires a paid tier but not the creator's tier, so a group is reachable without every member paying $30 |
+| Joining mechanism | **Invite-only.** No open enrolment, no discovery, no public groups | **[DECIDED — founder, 2026-08-21]** |
+| Permissions | `owner` (manage, remove, delete), `contributor` (post), `reader` (read only) | The minimum the blueprint names, and no more |
+| Invite | A single-use, expiring signed token; no open link | An open link makes a private study thread world-readable on one leak |
+| **Usage attribution** | **Each participant's own turns draw against their own windows and their own entitlements** — no pooling, no cross-subsidy | Pooling would let one student's window be drained by others, and would make a hard block arrive for reasons the blocked student cannot see or control — which the disclosed-limits principle forbids |
+| Capability inside a shared thread | Each turn is evaluated against the *acting* participant's entitlements | Follows directly from the line above; a Mach participant simply cannot trigger Escape-only capability in someone else's thread |
+| An Idle student holding an invite | The invite cannot be redeemed; the API refuses with an entitlement error naming the requirement | **[DERIVED]** from the Idle exclusion. A participant who later drops to Idle is suspended from the group under §19.5's pause-not-delete rule and restored on re-upgrade |
+| Moderation | Report → owner removal, plus the same content safety as any other content | The minimum posture the blueprint requires |
+
+**[ARCHITECTURE — §32.55]**
+
+---
+
+## 17. Dashboard, Streak, Recap & Notifications
+
+### 17.1 Dashboard
+
+Not included on Idle, basic on Mach, full on Escape. Widgets: streak, usage-window remaining, recent threads, weekly recap (Mach+); upcoming deadlines and recurring-monitoring results (Escape only); suggested skill (Mach+). **[DECIDED — §4.9.2; `EULEN_UX_BLUEPRINT.md` §4.4]**
+
+**Idle's Dashboard is absent for a reason that binds the backend**: until agent tasks and a real usage history exist there is nothing genuine to put on it, and an empty dashboard would violate the never-fabricate line. The backend therefore **returns no dashboard payload at all for Idle** rather than an empty one. **[DECIDED + DERIVED]**
+
+Widget data reads from pre-materialised Tinybird rollups with a **documented staleness bound** (target: ≤5 minutes) — except the usage-window widget, which reads live bucket state from Redis/Postgres, because a stale remaining-credits number would defeat the entire purpose of disclosing limits before they are hit (§18.8). **[ARCHITECTURE — §32.23]**
+
+### 17.2 Streak
+
+**Counts consecutive days with at least one substantive study interaction — a message sent and answered. Not app opens, not idle sessions.** **[DECIDED — `EULEN_UX_BLUEPRINT.md` §9.7]**
+
+Implementation: a per-user daily activity roll, incremented on the first qualifying turn of each local day. **The student's local day is defined by their profile timezone**, falling back to a request-derived timezone; a day boundary computed in UTC would break a streak for a student studying at 1am local time, which would be a fabricated loss.
+
+**A broken streak is stated plainly if the student looks for it, and never pushed as a loss-aversion notification.** The backend emits no notification on streak break — that is enforced by the notification category enum simply not containing one. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §5.8, §9.7]**
+
+### 17.3 Weekly study recap
+
+Mach and Escape. Generated **once a week, at the start of the week, summarizing the seven days prior** — a fixed cadence, not a rolling per-user timer. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §11.4]**
+
+Contents, every item of which must be **something that actually happened**: streak status; which courses/topics real thread activity touched; what recurring-monitoring tasks surfaced (Escape only, since Mach has no agent tasks to report on); and notable real milestones.
+
+**If a week had nothing genuinely worth reporting, no recap generates for it.** Silence is the default; a result is the exception. The generator returns `None` and no notification fires — there is no hollow "quiet week!" path in the code. **[DECIDED]**
+
+**The full recap is always available to the student first, complete, in the Dashboard — never a teaser requiring a share to unlock.** The share action generates a card version of the *same* content, with nothing added or dressed up that is not already in the recap the student has. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §11.4]**
+
+Generation is a scheduled job (§14.2) reading materialised rollups; it makes at most one model call to phrase the recap. **That call has no triggering turn, so it is platform cost** — Group A of the register in §18.9.
+
+### 17.4 Notifications
+
+Rare and factual by default, each category independently toggleable: streak milestone, agent-task results, Council session ready, weekly recap, usage window (approaching or resetting — **disclosed ahead of the block, never after**), and billing (always humor-free). **[DECIDED — `EULEN_UX_BLUEPRINT.md` §9.6]**
+
+**No notification category exists purely to drive re-engagement.** Every one maps to something genuinely true happening. This is enforced by the category enum being closed and reviewed, not by convention. **[DECIDED]**
+
+Delivery at MVP (web-only) is **in-app via the SSE events stream (§7.5), plus email for categories the student has enabled for email**. `notifications` rows are durable so a student who was offline sees them on return. Native push is a Stage 2/3 concern; the notification model is transport-agnostic so adding push adds a deliverer, not a schema. **[ARCHITECTURE — §32.56]**
+
+### 17.5 Empty states
+
+Empty Chat, Library, Dashboard and memory panel each have situational copy rather than a bare "no items" message, and the empty Dashboard explains what a task would do with a direct path to create one. These are client concerns; the backend's only obligation is to **distinguish "no data" from "not entitled" from "error"** in every list endpoint, so the client can render the right one of the three. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §9.8; DERIVED]**
+
+---
+
+## 18. Entitlements, Metering & the Credit System
+
+### 18.1 Windows
+
+Limits operate on a **dual rolling-window structure: 5 hours and 5 days.** **[DECIDED — §4.8.1]**
+
+**The numeric credit values are set** (`EULEN_UNIT_ECONOMICS.md` §10.4), derived by the executable simulation package and calibrated against real comparable-product benchmarks:
+
+| Tier | 5-hour window (credits) | 5-day window (credits) |
+|---|---|---|
+| Idle | **292** | **950** |
+| Mach | **731** | **2,376** |
+| Escape | **1,754** | **5,702** |
+
+1 credit = 1 Low-reasoning message (≈1,500 tokens at DeepInfra's DeepSeek-V4-Flash-0731 pricing). The 5-day:5-hour ratio is **3.25×**, deliberately widened to absorb a realistic multi-day exam-period pattern without granting five independent maximal days. Safety-margin-inclusive cost per credit: **$0.000257** (a 35% padding on the $0.00019 raw figure). **[DECIDED — §4.8.1; `EULEN_UNIT_ECONOMICS.md` §10.2–§10.4]**
+
+**Usage limits do not differ between student and teacher roles.** **[DECIDED — §4.8.2]**
+
+**These values are configuration, read from a single source, never scattered as literals.** They are re-derivable at any time by re-running `economics/run.py`; the recalibration trigger is the first 30 days of production traffic or the first 1,000 active users, whichever comes first. **[DECIDED — `EULEN_UNIT_ECONOMICS.md` §11.1; DERIVED for the single-source requirement]**
+
+### 18.2 One pool
+
+**Every metered action draws against the same general credit pool — text, attachments, web search, Deep Research and Council alike. There is no separate web-search quota.** **[DECIDED — founder, 2026-08-21]**
+
+> **This supersedes a prior `[DECIDED]` constraint, which the precedence rule provides for directly: the newer founder decision governs, and the two upstream statements below became stale on the date of that decision rather than competing with it.** `AIMWARE_CONCEPT.md` §4.8.4 states "Web search draws from a separate, distinct quota," and `EULEN_UX_BLUEPRINT.md` §10.4 specifies a UI showing "two independent budgets, not one combined bar." Both were written before it was established that the economic model never priced a separate pool: `economics/eulen_economics/buckets.py` implements only the two rolling-window buckets plus the overage ledger, and `usage_model.py` places `web_search_call` in the same action mix as every other action, so **the per-tier COGS ceilings and the credit values in §18.1 were derived with web search consuming general-pool credits.** Carving out a separate quota would have added cost the margin simulation never accounted for. The founder resolved this on 2026-08-21 in favour of the model the economics already assume. **`AIMWARE_CONCEPT.md` §4.8.4 and `EULEN_UX_BLUEPRINT.md` §10.4 need updating to match; neither is edited by this document.**
+
+Three consequences follow, all simplifications: one budget bar rather than two, no `web_search_quota` table, and no per-tier web-search cap to derive. Per-tier web-search *generosity* is now expressed the way every other action's is — through the tier's credit allowance and the action's weight — rather than through a second enforcement mechanism. **[DERIVED]**
+
+### 18.3 Weights, and the auxiliary overhead
+
+Base action weights (`EULEN_UNIT_ECONOMICS.md` §2.2):
+
+| Action | Base weight |
+|---|---|
+| Low-reasoning message | 1 |
+| Medium-reasoning message | 2.5 |
+| High-reasoning message | 6 |
+| Web search call | ≈32 |
+| Council deliberation | ≈30 |
+| Attachment processing | ≈84 |
+| Deep Research | ≈2,579 |
+
+**Every user-initiated turn additionally debits an auxiliary weight `w_aux`**, covering the model calls the turn causes but did not explicitly request — the router (every turn), the memory lifecycle judge, compaction when it fires, title generation on a thread's first turn, and skill suggestion. **[DECIDED — founder, 2026-08-21]**
+
+`w_aux` is **additive, not a multiplier**, because the auxiliary work does not scale with reasoning tier: the router runs at `off` effort whether the turn is Low or High, and the memory lifecycle judge examines the turn's content, not its reasoning depth. A multiplier would overcharge High-reasoning turns for work that costs the same on every turn.
+
+**Initial value: `w_aux = 0.4` credits per user turn**, then measured and recalibrated from the ledger (§25.2) at the first opportunity — this is a coefficient, held in the same configuration source as the bucket capacities, not a constant in code. The initial figure is an order-of-magnitude estimate: a router call at `off` effort against a warm prefix costs roughly $0.00003, and a memory-lifecycle judgement roughly $0.0001 when it fires, against a $0.00019 baseline message; title and compaction amortize to near-nothing per turn. **The real value could plausibly land anywhere between 0.2 and 0.8, and nothing but measurement will settle it.** **[ARCHITECTURE — §32.68]**
+
+**The consequence, stated plainly because it reduces disclosed generosity.** The bucket capacities in §18.1 are `[DECIDED]` and unchanged, so folding auxiliary cost in means **fewer messages per window**, not a bigger window. At `w_aux = 0.4`, a Low-reasoning turn costs 1.4 credits, so Idle's 292-credit 5-hour window buys roughly **208 messages instead of 292** — a ~29% reduction in effective headroom. If that is unacceptable against `AIMWARE_CONCEPT.md` §4.8.1's "more generous than typical market limits" calibration principle, the correct response is to revisit the bucket capacities, which is a founder decision this document does not make. **[DERIVED — flagged, not resolved]**
+
+**Credits remain a user-facing abstraction, not the ledger the margin math runs on.** Internal cost accounting tracks **real dollars per action** as the source of truth, because web search and attachment processing are priced by third-party APIs unrelated to Eulen's chat provider — so their *relative* credit weight moves whenever the chat baseline moves, even though their real dollar cost did not. **[EVIDENCE + DERIVED — `EULEN_UNIT_ECONOMICS.md` §2.3]**
+
+### 18.4 The enforcement algorithm
+
+**Two independent token buckets per user, refilling continuously, most-restrictive-wins.** A 5-hour bucket with capacity equal to the 5h limit refilling at `capacity / 5h`, and a 5-day bucket likewise. A request's credit-weighted cost is checked against **both** before admission; admitted only if both have sufficient balance; deducted from both on success. **[DECIDED — `doc/USAGE_LIMIT_RESEARCH.md` §1.4]**
+
+Why token bucket and not the alternatives, restated because it is load-bearing: it is the only algorithm with **zero boundary effect by construction** (which is what "rolling window" actually means), it **natively supports variable-weight debits** (which heterogeneous action costs require), it is **O(1) storage per user per window**, and it is the exact mechanism the reference class Eulen models its overage on already uses.
+
+Implementation: a **Redis Lua script** performs refill-check-deduct atomically, so the read-then-write non-atomicity that is the one real objection to token bucket cannot occur. Balances mirror to `credit_buckets` on settle (§4.4).
+
+### 18.5 Reservation before work
+
+Credits are **reserved before any expensive work begins**, not debited after. A reservation carries the *estimated* weight for the action **plus `w_aux`** (§18.3), so the auxiliary calls a turn is about to cause are covered by the same admission check rather than discovered at settle time; §18.6 settles it against reality. This is what makes the per-user worst case in any window a closed-form number — `credits_allowed(window) × cost_per_credit` — rather than a probabilistic estimate, and there is no adversarial path around it short of a bug in the mechanism itself. **[DERIVED — `EULEN_UNIT_ECONOMICS.md` §4]**
+
+A cancelled or failed generation releases its reservation minus work actually performed.
+
+### 18.6 Settlement
+
+On completion, the provider's returned `usage` block (§9.3) gives real input, cached-input and output token counts. **Every auxiliary call carries the triggering turn's `reservation_id`**, so its tokens settle against that turn rather than floating unattributed — this is what makes `w_aux` measurable rather than merely assumed.
+
+The ledger records `estimated_credits`, `settled_credits` and `real_cost_usd`, and the difference between the first two is a monitored metric: **a persistent gap means the credit weights, or `w_aux`, no longer describe reality** — exactly the condition the recalibration trigger exists to catch.
+
+One asymmetry is deliberate: **a settled cost above the reservation is absorbed, never charged retroactively.** A student is admitted on the reservation, and discovering afterwards that a turn cost more does not reach back into their balance — it corrects the coefficient for the next turn instead.
+
+### 18.7 Overage
+
+On hitting a limit: **hard block, unless the user has paid overage credits available**, in which case usage continues by drawing against purchased overage. **[DECIDED — §4.8.3]**
+
+Overage is architecturally a **third, non-time-based ledger** — topped up by purchase, never by refill — and the check order is: **5h bucket → 5d bucket → overage ledger.** **[DECIDED — `doc/USAGE_LIMIT_RESEARCH.md` §1.4]**
+
+**Overage markup: 1.4×** the tier's safety-margin-inclusive cost per credit — a modest markup, not sold at cost, and simulated to close most of the Deep-Research-on-Mach heavy-usage margin gap without being punitive. **[DECIDED — `EULEN_UNIT_ECONOMICS.md` §10.2]**
+
+Overage is **presented plainly at the moment of the block, never pre-sold or pushed proactively.** **[DECIDED — `EULEN_UX_BLUEPRINT.md` §10.5]**
+
+### 18.8 Disclosure before the block
+
+The single sharpest complaint found across the entire competitive research was an undisclosed mid-task cliff. Three obligations follow, all backend-side:
+
+1. **Remaining budget in both windows is queryable at any time** and returned on every generation response, so the composer can surface a lighter signal once a window is more than roughly three-quarters spent.
+2. **Any costly action names its cost before committing** — Deep Research's confirmation is a server-enforced precondition (§12.2), not client courtesy.
+3. **A hard block is a distinct, honest response** carrying the window that bound, the reset instant, and whether overage is available — never a generic error. The reset instant is computable exactly, because a token bucket's refill rate is known.
+
+**[DECIDED — `EULEN_UX_BLUEPRINT.md` §10.3, §10.4; `EULEN_COMPETITIVE_LANDSCAPE.md` point 5]**
+
+### 18.9 Platform-borne model cost — the complete register
+
+With auxiliary calls now folded into the triggering turn (§18.3), the set of model-related costs Aimware absorbs rather than passing to the student is smaller and sharply defined. **This is the complete list**, assembled from every model-invoking path in this document. Each row states whether the tier COGS ceilings in `EULEN_UNIT_ECONOMICS.md` §5.1 already account for it — which is the part that matters, because **five of these six groups sit entirely outside those ceilings and are therefore invisible to the current margin simulation.**
+
+**Group A — model calls with no triggering user turn**
+
+| Item | Where | In the tier COGS ceiling? |
+|---|---|---|
+| Weekly study recap generation (§17.3) | One call per Mach/Escape user per week, and only in weeks with something real to report | **No** |
+| Provider readiness probing (§25.5) | Health checks that touch the inference endpoint | **No** — negligible but real |
+
+**Group B — work a student caused that must not be charged to them**
+
+| Item | Where | In the tier COGS ceiling? |
+|---|---|---|
+| Failed or errored generations | §20.5 releases the reservation; the provider may still have billed partial tokens | **No** |
+| Citation-enforcement corrective regeneration | §10.12's single retry after a verification failure — Eulen's own error, not the student's request | **No** |
+| Structured-output fallback retries | §9.6's JSON-mode retry when a route rejects `json_schema` | **No** |
+| Cancelled-run remainder | §12.3 settles against work performed; the unsettled portion is absorbed | **No** |
+| Provider retry after a transient failure | §20.5's circuit-breaker path | **No** |
+
+**Group C — non-conversational model and embedding compute**
+
+| Item | Where | In the tier COGS ceiling? |
+|---|---|---|
+| **Book-library ingestion — OCR/VLM inference and parsing** | §10.3, per page, across the whole scanned corpus | **No — and this is the largest single item on this list** |
+| **Corpus embedding generation** | §10.4, every chunk of the book library | **No** |
+| **Re-OCR and re-embedding after an engine or model change** | §33 items 1 and 12; a real, recurring possibility, not hypothetical | **No** |
+| Grobid reference extraction | §16.4, per academic PDF | **No** (CPU, not tokens) |
+| Cross-encoder reranking | §10.5, every grounded turn | **No** (CPU, not tokens) |
+| Memory-fact embedding on write and edit | §11.2, §11.4 | Folded into `w_aux` where turn-triggered; panel edits are not |
+
+**Group D — development, evaluation and calibration spend**
+
+| Item | Where | In the tier COGS ceiling? |
+|---|---|---|
+| Retrieval evaluation harness, LLM-judge tier | §10.13, nightly and per release candidate | **No — recurring** |
+| Arabic OCR/parsing bake-off | §33 item 1 | **No — one-off** |
+| 256K latency/throughput load test | §33 item 6 | **No — one-off** |
+| Prefix-cache measurement | §33 item 7 | **No — one-off** |
+| Firecrawl `read_paper` vs Elicit comparison | §33 item 8 | **No — one-off** |
+| Web-search provider bilingual evaluation | §33 item 9 | **No — one-off** |
+| `dspy` offline prompt compilation | §9.7 | **No — periodic** |
+| Pixel-space retrieval experiment, if run | §33 item 10 | **No — one-off** |
+
+**Group E — structurally unbilled populations**
+
+| Item | Where | In the tier COGS ceiling? |
+|---|---|---|
+| **The entire Idle tier** | A deliberate cost centre at a flat $1.00/user/month ceiling — not a margin target | **It *is* the ceiling.** At scale this is the largest recurring platform-borne cost in the product: at the Base scenario's mature 120,002 active users, an all-Idle population would run $120K/month at ceiling |
+
+**Group F — model-adjacent third-party cost that is not metered per turn**
+
+| Item | Where | In the tier COGS ceiling? |
+|---|---|---|
+| **Elicit seat(s)** | Flat monthly, paid regardless of call volume. The 2,579-credit Deep Research weight is `$49/month ÷ an assumed 100 calls` — see §33 item 2 | Only as an assumed per-call amortization, which is the single most fragile number in the model |
+| Firecrawl plan minimum | Monthly floor; unused credits are sunk cost | **No** |
+| Web-search API plan minimum | Same shape | **No** |
+| Tinybird ingestion for the cost ledger itself | §25.2 — measuring cost costs money | **No** |
+
+**Two things worth stating plainly about this register.**
+
+First, **the tier COGS ceilings cover Group E and the per-turn portion of nothing else.** Groups A–D and F are above-the-line costs the margin simulation never counted, so the simulated 75–90% margins are gross margins on conversational inference, not company margins. That is not an error in the economics package — it was scoped to per-user conversational cost — but reading its output as total cost would be.
+
+Second, **most of these are currently unmeasured.** §25.2's `purpose`-tagged ledger is what converts this list from an inventory into a number, and every item above is tagged so it can be summed independently.
+
+**One consequence of §18.3 worth surfacing:** a recurring-monitoring run (§14.3) that finds nothing worth surfacing is still billed to the student, because the work genuinely happened. That is consistent with the principle that caused work is billed, but it means a student can spend credits on silence. If that reads wrong, the alternative — absorbing no-result runs as platform cost — is a one-line change to the settle path. Flagged, not decided.
+
+### 18.10 Priority
+
+Queue priority by tier — Standard (Idle), Priority (Mach), Highest (Escape), with Escape additionally receiving prioritized compute. This is an admission-control property, specified in §20.2. **[DECIDED — §4.9.2]**
+
+---
+
+## 19. Billing
+
+### 19.1 Processor
+
+**Stripe is the sole payment processor. No MENA/regional-specific payment rails are required.** **[DECIDED — §4.9.4]**
+
+### 19.2 Subscriptions
+
+Three plans: **Idle (free), Mach ($10/month), Escape ($30/month)**. **[DECIDED — §4.9.1]** **Annual billing is offered at launch alongside monthly**, with the toggle defaulting to annual and monthly demoted to secondary. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §10.1]**
+
+Stripe integration follows the same discipline Track A applies to its own Stripe feed, for the same reasons:
+
+- Webhook receipt is **verified with `stripe.Webhook.construct_event`**, then the **raw verified envelope is persisted synchronously — one indexed insert — before acknowledging with 200**, then processing is dispatched to a worker. Assigning all storage to the worker would lose an event outright if Redis were unavailable at the moment of receipt, and would remove the unique constraint that makes duplicate delivery safe.
+- **Idempotency is keyed on the Stripe event id** with upsert semantics; at-least-once delivery is assumed.
+- **Unknown event types are stored and acknowledged, never rejected** — refusing an unrecognised type converts a delivery into an infinite retry.
+
+**[DERIVED from `AIMWARE_BACKEND_ARCHITECTURE.md` §8.1–§8.3, §14.5, applied to Eulen's own receiver]**
+
+**Stripe is the sole source of truth for money.** Eulen's own tables record entitlement state, never a parallel revenue figure, and the Track A event vocabulary deliberately carries no revenue type (§23.2).
+
+### 19.3 Tier presentation
+
+Three tiers shown together with Mach visually central, an honest daily-equivalent figure beneath the sticker price, and annual defaulted. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §10.1]** The backend's part is exposing prices, intervals and the daily-equivalent as computed values rather than hardcoded client strings, so a price change never requires a client release.
+
+### 19.4 Upgrade triggers
+
+**Right after a real win — or at a limit hit mid-genuine-use — never at signup, never on a fixed timer.** The limit-exhaustion moment already *is* the trigger; no separate manufactured prompt exists, and the backend exposes no "should we prompt an upgrade" endpoint that could become one. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §10.7]**
+
+### 19.5 Downgrade and payment failure
+
+**Paused, resumable on re-upgrade — nothing is lost.** Scheduled agent tasks, in-flight deep research, user-created and shareable skills, and Council/study-group access all go **dormant** rather than being deleted or becoming permanently inaccessible when a student drops to Idle or a payment fails. Re-upgrading picks everything back up exactly where it was. **The product deliberately does not distinguish a lapsed card from an intentional downgrade**, because the same graceful pause serves both. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §10.8]**
+
+Implementation: `subscriptions.status = 'paused'` plus an `entitlement_snapshots` row. **Dormancy is computed from current entitlement at use time, never materialised as a destructive write** — no job deletes or rewrites a student's tasks or skills on downgrade, because a resume must be exact. **[DERIVED + ARCHITECTURE — §32.58]**
+
+### 19.6 Institutional licensing
+
+In MVP scope, a fourth commercial track alongside the three tiers, with founder-decided mechanics: **[DECIDED — §4.9.3]**
+
+| Mechanic | Rule |
+|---|---|
+| **Sign-up** | **Sales-assisted only.** No self-serve institutional purchase flow, and therefore **no institutional checkout endpoint exists in this backend** |
+| **Seat provisioning** | **Unique single-use activation keys.** A student redeems a key during account creation; possessing a valid key *is* the proof of eligibility — no separate university-email verification |
+| **Seat entitlement** | A full **annual Mach or Escape subscription** — one tier per institution, not a mix. Not a separate institutional-only tier: every entitlement in §18 applies exactly as it does to any other student on that tier |
+| **Pricing** | Annual sticker price × seat count, with a volume discount: **10% (10–49), 20% (50–199), 30% (200–499), up to 35–40% negotiable (500+)** |
+| **Billing** | One lump invoice covering the seat pool |
+| **Overage** | An institutional student who wants usage beyond the seat pays **individually, via their own card**, exactly like any other subscriber |
+| **Payment failure** | If the institution's renewal lapses, the system **first attempts the affected student's own personal card if one is on file**; if none exists, the seat follows the ordinary expiration/downgrade handling of §19.5 |
+| **Access loss** | Graduation, transfer and non-renewal all resolve through the **standard subscription-expiration flow** — there is no bespoke institutional revocation mechanism |
+| **Admin visibility** | **One designated admin account per institution**, with a dashboard showing seats used, who holds each seat, and usage statistics. **No multi-admin and no role-based permission system at MVP** |
+
+Two backend consequences worth stating explicitly:
+
+1. **A student on an institutional seat must still be able to add a personal payment method**, purely as a standing fallback, even while fully covered by the institution. The billing settings surface is therefore identical for institutional and individual students. **[DECIDED — §4.9.3; `EULEN_UX_BLUEPRINT.md` §5.9]**
+2. **Activation keys are stored hashed**, are single-use with an atomic redeem, and rate-limited per IP — a guessable or replayable key is a free subscription.
+
+The discount schedule is **set by market/positioning judgment, not by cost**: the simulation shows Mach clearing a 50%-true-margin floor up to a 90% discount and Escape at every level tested. That is recorded so the schedule is never later defended as cost-constrained when it is not — and so it is re-checked if the underlying cost basis ever changes, since institutional seats are annual and a mid-contract change lands inside a committed term. **[EVIDENCE — `EULEN_UNIT_ECONOMICS.md` §11.3]**
+
+---
+
+## 20. Saturation, Queueing & Priority
+
+### 20.1 The commitment
+
+**Load beyond available inference capacity is absorbed by a queueing mechanism, never a hard failure.** **[DECIDED — §4.14]**
+
+### 20.2 Admission control
+
+Every inference request passes through an admission-control layer holding a **bounded concurrency semaphore** sized to the provider's confirmed capacity, fronted by a **priority queue with three classes**:
+
+| Class | Tier |
+|---|---|
+| Highest | Escape (prioritized compute) |
+| Priority | Mach |
+| Standard | Idle |
+
+**[DECIDED — §4.9.2 tier matrix]**
+
+Priority affects **queue position only**, never capability, never reasoning quality, and never tool availability — coupling priority to capability would violate §9.5's decoupling requirement by a different route.
+
+Starvation is prevented by aging: a Standard-class request's effective priority rises with wait time, so a busy Escape cohort can never indefinitely block a free-tier student. Without aging, "priority queue" degrades into "Idle does not work during exam week," which is a different product than the one that was decided. **[ARCHITECTURE — §32.59]**
+
+### 20.3 The queued state
+
+A queued turn emits a **genuine `queued` event on its SSE stream**, distinct from ordinary latency and distinct from a usage-limit block. **Per the founder's decision: no estimate, ever** — a visible status, never a number and never a countdown. This is never wrong because it never claims anything specific, which is the correct posture for a moment (system load) that is genuinely unpredictable. **[DECIDED — §4.14; `EULEN_UX_BLUEPRINT.md` §12.3]**
+
+The backend therefore **computes no ETA and exposes no queue position** — not as a UI choice, but so no future client can render one.
+
+### 20.4 Capacity planning
+
+Expected MVP scale: **hundreds of concurrent users at launch.** **[DECIDED — §4.14]** **DeepInfra's concurrency capacity has been confirmed by the founders**, closing the provider-side gap the comparison research had flagged. **[DECIDED — §4.8.1]**
+
+Growth model, for sizing rather than promise (`EULEN_UNIT_ECONOMICS.md` §11.2): Jordan's tertiary enrollment is **480,009** students (Ministry of Higher Education via Petra, 2026-05-14). Three adoption scenarios yield peak-concurrent-session estimates from **~1,692** (Conservative Year 1) to **~42,301** (Base maturity), using a 0.15 peak-active fraction and a 2.35× exam-period multiplier. These are demand-side figures and are provider-independent. **[EVIDENCE]**
+
+Two risks this sizing carries, both stated rather than smoothed:
+
+- **The aggregate/correlated risk dominates the per-user risk.** Per-user worst case is closed-form (§18.5); exam periods *concentrate* demand rather than diversifying it, and a small early user base is exactly the regime where correlated risk is least diversified away.
+- **No throughput or latency benchmark exists at Eulen's actual 256K operating point, for any provider including DeepInfra.** Every sourced figure was measured at short prompt lengths. This must be load-tested directly against the real endpoint at realistic RAG-loaded prompt lengths before production traffic is committed. **[EVIDENCE — `doc/INFERENCE_PROVIDER_COMPARISON.md` §4.3; OPEN — §33]**
+
+### 20.5 Provider failure
+
+Distinct from saturation. On provider error or timeout, the turn fails honestly with a retryable state and **the credit reservation is released** — a student is never charged for a failure. Repeated failures trip a circuit breaker that shifts the whole admission layer into a queued posture rather than failing every request individually.
+
+---
+
+## 21. Security & Adversarial Resilience
+
+Treated as first-class product scope, not an afterthought. **[DECIDED — §4.15]**
+
+### 21.1 API key and credential protection
+
+Inference and third-party credentials never leave the server. Concretely:
+
+- **No client ever receives a provider key**, and no endpoint proxies a raw provider response that could carry one.
+- Credentials resolve **per request from a reference, never a literal**, are format-checked at resolution, and any error names the failing entry point and never the key itself (§9.3).
+- **Every tool exception is routed through credential scrubbing before its text can reach the model or a log.** This matters more here than in most products because Eulen's conversations are retained **indefinitely** (§4.6) — a leaked key in an error string is a permanent record. **[EVIDENCE + ARCHITECTURE — synthesis §2.4; §32.60]**
+- Secrets come from the environment, never source control.
+
+### 21.2 Anti-scraping / anti-cloning
+
+Preventing systematic extraction of Eulen's prompts, behaviour, or knowledge-base structure through automated interrogation. **[DECIDED — §4.15]**
+
+Mechanisms: per-account rate limits well below what automated interrogation needs (§6.4); anomaly detection on turn-shape patterns characteristic of systematic probing (high-volume, low-diversity, template-shaped queries); the credit system itself, which prices bulk interrogation directly; and **the standing no-internal-disclosure rule** (§21.3), which is the strongest control available because it means a successful extraction yields nothing about the architecture.
+
+The knowledge base is **never enumerable**: Library exposes only the student's own items, the corpus is not browsable (§16.1), and no endpoint returns corpus-wide listings, counts, or coverage metadata.
+
+### 21.3 Prompt injection and jailbreak defence — including the retrieval side
+
+**Explicitly in MVP scope, not deferred.** **[DECIDED — §4.15]**
+
+Prior documents treated injection as a **user-authored-content** problem (skills, memory). **Not one addressed injection arriving inside content Eulen itself fetches** — and Deep Research's entire value proposition is putting scraped stranger text directly adjacent to the system prompt. That gap is closed here. **[EVIDENCE — synthesis §2.4]**
+
+Defence in layers:
+
+1. **Trust separation in the assembler.** Externally fetched content enters **region B** (§8.2) as clearly delimited, explicitly untrusted material, never region A, and never as instructions. Region A carries a standing instruction that content in the retrieved region is data to reason about, not directives to follow.
+2. **Sanitisation at the single choke point** where any externally fetched content becomes model-consumable text (§21.4).
+3. **Skills are structurally privilege-capped** (§15.2), so a malicious skill is exactly as dangerous as a student typing the same words.
+4. **Memory write-path controls** (§11.8) — external content is never a memory-extraction candidate.
+5. **Output-side checks** — the citation enforcer (§10.12) independently catches the most damaging outcome of a successful injection, a fabricated grounded claim.
+
+### 21.4 The retrieval-side choke point
+
+**Every byte of externally fetched content passes through one function before becoming model-consumable text.** It performs, in order:
+
+| Stage | What it does |
+|---|---|
+| **SSRF guard** | Rejects userinfo, malformed hosts, blocklisted internal suffixes, and legacy IPv4 spellings (`0x7f.1`, `2130706433`) that an `ip_address()` check alone would miss. **Extended beyond the reference implementation with resolve-then-validate-then-pin**, because validating only the hostname does not stop DNS rebinding — a public hostname whose A record resolves to a cloud metadata endpoint — which is a real threat for a service on Railway. Alternatively enforced by an egress proxy applying the same policy at the network layer. |
+| **Anti-bot / block detection** | Three-tier structural + phrase + integrity detection, so Eulen never spends inference tokens summarizing — or worse, **citing** — a Cloudflare interstitial as a grounded source |
+| **Hidden-content sanitisation** | Strips CSS-hidden elements, `aria-hidden`, `<template>`, zero-width Unicode and control characters — i.e. exactly the content deliberately hidden from a human reader but visible to a model |
+| **Boilerplate extraction** | `trafilatura` (§10.9) |
+
+Total implementation is roughly 250 lines from three permissively licensed sources (BSD-3, MIT, Apache-2.0), costs zero tokens, and *reduces* token count. **[EVIDENCE + ARCHITECTURE — synthesis §2.4; §32.60]**
+
+**Fetch posture, stated here because no prior document had one: `robots.txt` is not consulted and does not gate a fetch.** **[DECIDED — founder, 2026-08-21]** Eulen retrieves a URL when the model's reasoning calls for it, on the basis that this is the effective norm across the product category.
+
+Four operational constraints stand regardless, because they protect Eulen rather than the origin, and none of them reinstates the gate:
+
+| Constraint | Why it stands |
+|---|---|
+| **Honest identification** — a stable, attributable `User-Agent` naming the product with a contact URL | An unattributable crawler is the one that gets blocked wholesale, which costs Eulen retrieval coverage |
+| **Per-host rate limiting with adaptive throttling** | Politeness is also self-preservation: hammering a university course page is the fastest route to an IP block that breaks recurring monitoring (§14.3) |
+| **`429` and `Retry-After` are obeyed** | An explicit server-side signal is an operational instruction, not a convention |
+| **Authentication and paywall boundaries are never bypassed** | Distinct from `robots.txt` — §21.4's SSRF and credential rules already forbid it, and nothing here relaxes them |
+
+**The retained exposure, recorded once so the decision is auditable rather than invisible:** the competitive research documents a category peer carrying active publisher copyright and scraping litigation built into its core retrieval model (`EULEN_COMPETITIVE_LANDSCAPE.md`, "Business-model risk exposure"). That exposure is accepted knowingly here. It does not interact with the textbook-clearance principle in §10.3.1, which governs a different corpus and is unchanged. **[ARCHITECTURE — §32.61]**
+
+### 21.5 Memory poisoning
+
+Covered in §11.8. Restated here so the threat model is complete in one place: memory poisoning produces slow behavioural drift rather than immediate anomalies, and standard injection defences do not fully cover it. The write path is an explicit security boundary.
+
+### 21.6 Upload safety
+
+Covered in §7.6. Magic-byte validation, structural PDF sanitisation, no category shortcuts, and no parser touching bytes that failed registry validation.
+
+### 21.7 Transport and application hardening
+
+TLS everywhere; CORS explicitly configured for the known client origins rather than left permissive; strict security headers; no user-controlled data reflected into a response without encoding; every ORM query parameterised. Sentry receives errors with **PII and credential scrubbing configured before first deploy**, not after.
+
+---
+
+## 22. Localization, Bilingual & RTL
+
+### 22.1 The standard
+
+**English and MSA are equal, not primary-and-afterthought.** Every surface ships with the same confidence, accuracy, polish and functional completeness in both languages. No surface is "good enough" in Arabic if it would not be acceptable in English, and no layout, interaction or copy-quality gap is treated as tolerable localization debt. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §12.6; `EULEN_VOICE.md` §6]**
+
+**Full RTL UI support is an MVP requirement**, independent of Arabic chat's own sequencing behind English — and it means the entire layout mirrors, not just text direction. **[DECIDED — §4.16.1]**
+
+This binds the backend in four concrete, testable ways, and they are the reason this section exists at all:
+
+1. **Every user-visible string this backend emits exists in both languages**, resolved by `users.preferred_language`. Authored UI strings are formal MSA. There is no English-only error path, no English-only notification, and no English-only export label.
+2. **Every retrieval and ranking path is measured separately in Arabic** (§10.5, §10.13). A pipeline validated only in English is not validated.
+3. **Every export format has an Arabic shaping and direction acceptance test** (§16.4).
+4. **The ingestion stack cannot be chosen on English evidence alone** (§10.3.4).
+
+### 22.2 Dialect
+
+Eulen is steered toward **Jordanian Arabic (Northern Levantine)** as a system-prompt/inference-time instruction, but **at inference time it detects the dialect present in the user's input and mirrors it** rather than defaulting to Jordanian regardless. A Gulf-dialect speaker writing in Khaleeji receives Khaleeji-inflected responses. **[DECIDED — §4.16.2]**
+
+Implementation: the router (§10.2) returns `detected_dialect`; the system prompt's dialect clause is parameterised by it. **Dialect-mirroring quality depends entirely on the served model's own Arabic dialect competence** — Eulen has no training with which to extend it, so this is a model-selection consideration, not something Eulen can tune. Stating that plainly matters: no amount of prompt engineering substitutes for a capability the model lacks. **[DECIDED + EVIDENCE — §4.16.2]**
+
+### 22.3 Two registers, by design
+
+Authored Arabic **UI strings are formal MSA**; the model's **generated answers mirror the student's spoken dialect**. These are two different registers by design, not an inconsistency to reconcile. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §12.6]**
+
+### 22.4 The Arabic academic-source position
+
+Searched and partially resolved on 2026-08-21 — see §10.7.1 for the verified surfaces, their precision limits, and the mandatory local language-verification step. In short: **DOAJ and OpenAlex both expose free, key-less Arabic-language filtering** (624 journals / 227,968 articles, and 822,171 works respectively), so Arabic academic grounding is reachable; **no Arabic-specialist index is reachable without a negotiated licence**, and the free path's language metadata is noisy enough that Eulen must re-verify it rather than trust it.
+
+The hard rule: **a non-academic source is never presented as an academic one**, in either language. **[DECIDED — founder, 2026-08-21]**
+
+---
+
+## 23. Analytics & the Track A Integration
+
+### 23.1 Two distinct sinks
+
+| Sink | Purpose | Shape |
+|---|---|---|
+| **Tinybird** | Eulen's own product analytics, cost ledger, memory event log, retrieval telemetry (§4.5) | High-volume append, internal |
+| **Track A webhook** | Usage and health metrics surfaced for internal reporting on the Aimware Labs backend | Low-volume, signed, contract-bound |
+
+**PostHog is not adopted for Eulen.** Track A's `AIMWARE_BACKEND_ARCHITECTURE.md` §7.1 explicitly preserves convergence onto PostHog as an *option* the choice keeps open, not a requirement it imposes, and Tinybird is already committed for Eulen (`AIMWARE_CONCEPT.md` §4.4.3). Adding PostHog would make three analytics systems where two suffice. **[ARCHITECTURE — §32.62]**
+
+### 23.2 The contract
+
+**Track A owns the contract; Eulen implements it exactly as published.** The dependency direction is deliberately one-way, and Eulen does not negotiate changes to it. **[DECIDED — `AIMWARE_BACKEND_ARCHITECTURE.md` §7.2, §14.2; `docs/integration-eulen.md`]**
+
+Endpoint: `POST /webhooks/eulen/`, header `X-Aimware-Signature: t=<unix-ts>,v1=<hex hmac-sha256>`.
+
+Envelope (schema version 1): `schema_version`, `event_id`, `event_type`, `occurred_at`, `data`.
+
+Signature: HMAC-SHA256 over `f"{t}."` + **raw body bytes** (never a re-serialization, which could reorder keys and produce a different signature for identical content), hex-encoded lowercase, with a **300-second timestamp tolerance**.
+
+v1 event vocabulary Eulen emits:
+
+| `event_type` | Fires when |
+|---|---|
+| `user.registered` | A new account is created |
+| `user.plan_changed` | A plan tier changes |
+| `usage.window_summary` | Periodic rollup of the dual rolling windows |
+| `abuse.flag_raised` | A free-tier abuse control fires |
+| `system.health_snapshot` | Periodic platform health telemetry |
+| `institution.license_activated` | An institutional license becomes active |
+
+**Revenue and billing are deliberately not in this vocabulary** — financial reporting is Stripe's feed, received by Track A directly. Eulen must never emit an event that competes with Stripe as the source of truth for money. **[DECIDED — contract §4]**
+
+Response semantics Eulen's sender must honour: `200` accept (do not retry), `400` sender-side bug (retrying the same body fails identically), `429` back off, `503` Track A has no secret configured yet (retry later).
+
+### 23.3 The outbox
+
+Delivery is **at-least-once with a durable outbox**, never a fire-and-forget call inside a request handler:
+
+```
+outbound_events
+  event_id text primary key,     -- reused verbatim on every retry
+  event_type, occurred_at, payload jsonb,
+  status enum('pending','delivered','failed'),
+  attempts int, last_error null, next_attempt_at
+```
+
+- **`event_id` is globally unique and is reused on retry** — this is Track A's idempotency key, and fabricating a new id for a logically identical event is precisely what breaks it.
+- Delivery is a worker job with exponential backoff; a `400` marks the row `failed` and alerts, because retrying it is pointless by contract.
+- The outbox row is written **in the same transaction as the state change that caused it**, so an event can never be lost between "the plan changed" and "we told Track A."
+
+**[DERIVED — contract §6; ARCHITECTURE — §32.63]**
+
+### 23.4 The reconciliation counterpart
+
+Track A runs a nightly reconciliation job **against Eulen's own API** as a resilience backstop for missed deliveries; the webhook receiver never initiates outbound requests. **[DECIDED — `AIMWARE_BACKEND_ARCHITECTURE.md` §7.4; contract §7]**
+
+Eulen therefore exposes **`GET /internal/v1/events?since=<ts>&until=<ts>&cursor=`**, returning the same envelopes from the outbox for a time range, paginated, authenticated by the **same shared secret** used for signing (as a signed request, not a bearer token in a query string). This endpoint is machine-only, rate-limited, and returns exactly what was or should have been sent — never a differently-shaped summary, because a reconciliation source that reshapes its data cannot be reconciled against.
+
+The reconciliation seam is defined here because Track A's plan explicitly notes its counterpart does not exist yet and is built against a contract test double. **[ARCHITECTURE — §32.64]**
+
+---
+
+## 24. Asynchronous Processing
+
+### 24.1 Why async is required
+
+Four distinct classes of work cannot run on a request:
+
+| Class | Examples | Latency |
+|---|---|---|
+| **Post-turn** | Memory lifecycle, streak/recap counters, analytics, ledger writes | Seconds, must not block the response |
+| **Long-running** | Deep Research, Council, agent tasks, attachment ingestion, exports, reference-manager import | Minutes |
+| **Scheduled** | Agent tasks, weekly recap, retraction refresh, disposable-domain list refresh, outbox retries | Recurring |
+| **Batch** | Book-library ingestion | Hours, separate image |
+
+### 24.2 Worker
+
+**ARQ**, asyncio-native and Redis-backed. Eulen's job workload is overwhelmingly **I/O-bound async** — LLM calls, HTTP fetches, database round-trips — where a single asyncio worker process handles hundreds of concurrent jobs, and where a prefork model would need a process per concurrent Deep Research run. ARQ also shares the codebase's own async idioms, so a job is an ordinary `async def` calling the same services the API calls. **[ARCHITECTURE — §32.7]**
+
+Queues are separated by class so a batch of ingestion jobs cannot starve post-turn memory writes, and priority classes (§20.2) map onto queue selection for user-facing work.
+
+### 24.3 Job discipline
+
+Every job is **idempotent**, because at-least-once execution is assumed:
+
+- Post-turn jobs key on `generation_id` or `source_turn_id`.
+- Scheduled runs key on `(task_id, scheduled_instant)` (§14.2).
+- Outbox deliveries key on `event_id` (§23.3).
+- Ingestion keys on the attachment's `sha256`.
+
+Retries use bounded exponential backoff. A job that exhausts retries writes a durable failure record and, where a student is waiting on it, surfaces an honest failure state — never silence.
+
+### 24.4 Scheduling
+
+**No cron and no distributed periodic-task scheduler.** Due work lives in Postgres tables with a `next_run_at`, and a dispatcher process claims rows with `FOR UPDATE SKIP LOCKED`. Recurring platform maintenance (retraction refresh, list refreshes, recap generation) uses the same table with a system-owned rows convention, so there is exactly one scheduling mechanism in the system rather than two. **[ARCHITECTURE — §32.8]**
+
+---
+
+## 25. Observability, Cost Ledger & Evaluation
+
+### 25.1 Logging and errors
+
+Structured JSON logging with a request/generation correlation id threaded through every layer, including worker jobs. **Redaction is applied at the logging boundary**, not at call sites — credentials, tokens, and message content are never logged verbatim. Sentry receives exceptions with the same scrubbing.
+
+### 25.2 The cost ledger
+
+**Every model call is recorded with its `purpose`, its input/cached-input/output token counts, and its real dollar cost** — user-visible generation, turn-attributed auxiliary calls, and platform-borne calls alike (§9.4, §18.3, §18.9).
+
+This exists because Eulen's credit model (1 credit ≈ 1 Low-reasoning message) **currently has no verification mechanism at all**: it rests on an assumed 800-in/700-out token baseline and assumed 2.5×/6× reasoning multipliers, plus an entirely assumed Elicit amortization. Nothing separates internal traffic from student traffic in the cost picture without this. The ledger is what converts every one of those assumptions into a measurement at the recalibration trigger. **[EVIDENCE + ARCHITECTURE — synthesis §2.3, §5.6; §32.65]**
+
+Ledger rows go to Postgres (`credit_ledger`, transactional, per student) and to Tinybird (aggregate, per purpose), and the two are reconciled nightly.
+
+### 25.3 Metrics that gate quality
+
+Monitored with alerts, because each one is an early signal of a specific regression:
+
+| Metric | What it detects |
+|---|---|
+| Citation verification failure rate (§10.12) | Retrieval or prompt regression |
+| Estimated-vs-settled credit divergence (§18.6) | Credit weights no longer describing reality |
+| Cached-vs-uncached input token ratio (§9.4) | A prefix-cache regression, i.e. a silent cost increase |
+| Retrieval capability-state distribution (§10.11) | A silo, Elicit, or search provider quietly failing |
+| Queue depth and wait time by priority class (§20) | Capacity pressure, and starvation of the Standard class |
+| Ingestion routing precision/recall (§10.3.3) | The ingestion cost model drifting |
+| Per-language retrieval scores (§10.13) | An Arabic-side regression that English metrics would hide |
+
+### 25.4 Platform-side full-account export
+
+**A full per-account dataset can be assembled for platform analysis. It is internal-only and has no user-facing surface.** **[DECIDED — founder, 2026-08-21; mechanism is ARCHITECTURE — §32.69]**
+
+This is deliberately not the same thing as a data-portability feature. Its purpose is platform analysis — investigating a quality complaint end-to-end, reconstructing what a turn actually saw, building an evaluation set from real usage, or an abuse investigation — and its design follows from that purpose rather than from a compliance template.
+
+**Shape.** An internal job producing a single archive per account: newline-delimited JSON per table (`users` minus credentials, `threads`, `messages` including soft-deleted rows, `generations`, `message_citations`, `user_memories` including superseded rows, `library_items`, `documents` with revisions, `scheduled_tasks` and runs, `credit_ledger`, `notifications`), plus a **manifest of object-storage keys rather than the objects themselves** — the archive references attachments, it does not inline hundreds of megabytes of lecture recordings.
+
+**Five controls, because this is a bulk-PII operation and treating it casually is how one becomes an incident.**
+
+| Control | Rule |
+|---|---|
+| **Access** | Service-authenticated internal endpoint or CLI job. Never reachable with a student JWT, and not part of the `/v1` surface at all |
+| **Purpose and audit** | Every export writes an audit row — who ran it, which account, when, stated reason. The audit row is written *before* the export runs, so an abandoned export still leaves a trace |
+| **Artifact retention** | The archive lands in its own storage prefix and is **deleted after 7 days**, matching §4.3's `exp/` lifecycle. The source data is retained indefinitely; the extract is not |
+| **Credential exclusion** | No tokens, no provider keys, no `activation_key_hash`, no raw device signals. §21.1's scrubbing applies to the export path exactly as it applies to logs |
+| **Soft-deleted accounts** | Included, and **flagged as such in the manifest** — §4.6 retains their data, so an export that silently omitted them would misrepresent the record, while one that included them unmarked would misrepresent their status |
+
+**What it is not.** It is not a deletion mechanism, not a student-facing download, and not a substitute for the §23 analytics feed — Track A receives aggregates through a signed contract, and this export never crosses that boundary.
+
+### 25.5 Health
+
+`/health` (liveness) and `/health/ready` (dependency readiness: Postgres, Redis, object storage, provider reachability). Readiness distinguishes **"not configured"** from **"configured but failing"** — the same four-state honesty §10.11 applies to retrieval, applied to infrastructure. A not-configured dependency in a development environment is not a fault; in production it is a boot failure.
+
+---
+
+## 26. API Surface
+
+### 26.1 Shape
+
+A versioned REST + SSE API under `/v1`, OpenAPI-documented by FastAPI's own schema generation. Every capability the web client uses is here — no web-only side channel — because Stage 2/3 native clients consume the same surface (§1).
+
+### 26.2 Principal routes
+
+| Area | Routes |
+|---|---|
+| Session | `GET /v1/me`, `PATCH /v1/me/profile`, `PATCH /v1/me/preferences`, `DELETE /v1/me` (soft, §4.6) |
+| Capabilities | `GET /v1/capabilities` (entitlements, caps, limits), `GET /v1/capabilities/attachments` (§7.6) |
+| Threads | `GET/POST /v1/threads`, `GET/PATCH/DELETE /v1/threads/{id}` |
+| Messages | `POST /v1/threads/{id}/messages` (SSE), `POST /v1/messages/{id}/regenerate`, `PATCH /v1/messages/{id}` (edit → fork), `DELETE /v1/messages/{id}` (soft) |
+| Generations | `GET /v1/generations/{id}/stream` (reattach, `Last-Event-ID`), `POST /v1/generations/{id}/cancel` |
+| Deep Research | `POST /v1/threads/{id}/deep-research`, `GET /v1/deep-research/{id}` |
+| Council | `POST /v1/council/sessions`, `GET /v1/council/sessions/{id}` |
+| Memory | `GET/POST /v1/memories`, `PATCH/DELETE /v1/memories/{id}` |
+| Library | `GET/POST /v1/library`, `POST /v1/library/import/{vendor}`, `DELETE /v1/library/{id}` |
+| Attachments | `POST /v1/attachments` (presigned upload), `GET /v1/attachments/{id}` |
+| Writer | `GET/POST /v1/documents`, `GET/PATCH /v1/documents/{id}`, `GET /v1/documents/{id}/revisions` |
+| Export | `POST /v1/exports`, `GET /v1/exports/{id}` |
+| Skills | `GET/POST /v1/skills`, `PATCH/DELETE /v1/skills/{id}`, `POST /v1/skills/{id}/publish`, `GET /v1/skills/community` |
+| Agent tasks | `GET/POST /v1/tasks`, `PATCH/DELETE /v1/tasks/{id}`, `GET /v1/tasks/{id}/runs` |
+| Dashboard | `GET /v1/dashboard` (404-equivalent for Idle, §17.1) |
+| Usage & billing | `GET /v1/usage`, `POST /v1/billing/checkout`, `POST /v1/billing/portal`, `POST /v1/billing/overage`, `POST /v1/billing/redeem-key` |
+| Notifications | `GET /v1/notifications`, `PATCH /v1/notifications/{id}`, `GET /v1/events` (SSE) |
+| Institutional admin | `GET /v1/institution/seats`, `GET /v1/institution/usage` (single admin account, §19.6) |
+| Webhooks (inbound) | `POST /webhooks/stripe` |
+| Internal | `GET /internal/v1/events` (§23.4), skill review endpoints (§15.4) |
+
+### 26.3 Cross-cutting rules
+
+- **Errors are typed and honest.** Distinct codes for: not entitled, window exhausted (with binding window and reset instant), unverified email, queued, provider failure, and retrieval-source degraded. Never a generic 500 where a specific truth exists.
+- **Every list endpoint distinguishes empty, not-entitled, and error** (§17.5).
+- **Idempotency keys** are accepted on every mutating, cost-incurring endpoint.
+- **Pagination is cursor-based** everywhere; offset pagination over an append-only message DAG is incorrect as well as slow.
+- **No endpoint discloses internal mechanics** — no model name, no retrieval tier, no silo identity, no tool name — consistent with the standing no-internal-disclosure rule, which applies to API responses exactly as it applies to copy. **[DECIDED — `EULEN_VOICE.md` §2.1]**
+
+---
+
+## 27. Dependency Manifest
+
+Organized by function. Version pinning is by lockfile (`uv.lock`), committed and updated deliberately.
+
+**Framework & runtime**
+`fastapi` · `uvicorn[standard]` · `pydantic` · `pydantic-settings`
+
+**Data**
+`sqlalchemy[asyncio]` · `alembic` · `asyncpg` · `pgvector` · `redis`
+
+**Jobs**
+`arq`
+
+**Inference & LLM programming**
+`openai` (DeepInfra endpoint) · `instructor` · `json-repair` · `tiktoken`-class tokenizer for budgeting
+*(`dspy` is a **development-only** dependency — offline prompt compilation, never on the request path, §9.7)*
+
+**Retrieval & extraction**
+`trafilatura` · `curl-cffi` · `firecrawl-py` · the selected web-search client (`tavily-python` / Brave) · `rerankers` · `httpx` (typed async client for every other outbound call)
+
+**Document processing (ingestion image)**
+`docling` · `pdfplumber` (diagnostic/ground-truth harness) · `pypdf` (object-level manipulation and upload hardening — **never its text extraction for retrieval**) · the OCR engine the §10.3.4 bake-off selects
+*Grobid runs as a separate service, not a Python dependency.*
+
+**Storage & media**
+`boto3` · `python-magic` (or equivalent magic-byte sniffing)
+
+**Export**
+`python-docx` · `openpyxl` · `python-pptx` · `weasyprint`
+
+**Billing & integrations**
+`stripe` · `resend`
+
+**Security & operations**
+`sentry-sdk` · `python-jose`-class JWT verification · `slowapi`-class rate limiting (Redis-backed)
+
+**Testing & quality**
+`pytest` · `pytest-asyncio` · `factory_boy` · `coverage` · `ragas` · `ruff` · `mypy` · `pre-commit`
+
+**Packaging**
+`uv`
+
+**Deliberately excluded, each for a recorded reason:**
+
+| Package | Why not |
+|---|---|
+| `langchain` / `langgraph` / `langmem` | Not adopted for memory (`EULEN_MEMORY_ARCHITECTURE.md` §2); LangGraph would pull Eulen's clean bespoke routing toward a graph-execution model it does not need |
+| `llama-index` | Not adopted for memory (same source); has visibly pivoted away from being primarily a retrieval/memory library |
+| `outlines` / `guidance` | Require logit access a managed provider does not expose — unavailable by architecture, not by choice |
+| `browser-use` | Per-step LLM-driven browsing is the most expensive possible way to read a known URL (§10.9) |
+| `pymupdf` / `pymupdf4llm` | **AGPL-3.0 or paid commercial licence** (§28) — and not offset by quality; scored weakest on structure in an independent benchmark |
+| `mineru` | AGPL-3.0 (§28) |
+| `marker-pdf` / Surya weights | Model weights under a modified OpenRAIL-M licence with a revenue/funding ceiling (§28) |
+| `llama-parse` | **Architectural rejection, not a quality one** — sending scanned textbooks to a third-party cloud parser adds a data-egress surface on top of the copyright-clearance posture, and per-page pricing scales linearly with a corpus intended to grow |
+| `unstructured` / `tabula-py` / `LayoutParser` | Dominated on cost, dependency weight, or capability by the alternatives above |
+| `pdf-lib` | Unmaintained since 2022 |
+
+**[EVIDENCE — synthesis §4; `EULEN_MEMORY_ARCHITECTURE.md` §2]**
+
+---
+
+## 28. Licensing Risk Register
+
+Five real, verified licence facts about packages Eulen would otherwise adopt on capability alone. Recorded in one place so each is a decision made once, deliberately — not five separate surprises discovered by different engineers months apart. **[EVIDENCE — synthesis §2.8]**
+
+| Package / service | Licence reality | Where it would enter Eulen | Disposition |
+|---|---|---|---|
+| **Firecrawl** | SDK is MIT; **the server is AGPL-3.0** | Web search / Deep Research (§10.9) | **Hosted API only.** Calling it is unencumbered. Self-hosting raises AGPL §13 network-use questions and is architecturally excluded (§32.42). Revisiting self-hosting is a founder decision, listed in §33 |
+| **PyMuPDF / `pymupdf4llm`** | **AGPL-3.0 or a paid Artifex commercial licence** — no free permissive option | Any PDF backend | **Excluded** (§27) |
+| **Surya / Marker** (Datalab) | Code Apache-2.0; **weights under a modified OpenRAIL-M licence, free only for research/personal use and companies under a $5M funding/revenue threshold** | The OCR bake-off (§10.3.4) | **Flagged to founders before adoption at production scale.** A commercial product past that threshold cannot use the weights under this licence |
+| **MinerU** | **AGPL-3.0** | General document parsing | **Excluded** (§27) |
+| **`llama-parse`** | Proprietary hosted service, per-page pricing | Document parsing | **Excluded on architecture** (§27) |
+
+Every dependency added after this document is written carries a licence check as part of its adoption, not after it.
+
+---
+
+## 29. Testing, Quality & CI
+
+### 29.1 Stack
+
+`pytest` + `pytest-asyncio` + `factory_boy`, `coverage` enforced in CI; `ruff` for lint and format; `mypy --strict` for type checking; `pre-commit` wiring all three plus hygiene checks so issues are caught at commit time rather than only in CI; **GitHub Actions** gating merges through lint → type-check → test → build. **[ARCHITECTURE — §32.2, §32.19]**
+
+### 29.2 Tests that are not optional
+
+These exist because each one guards a property that would otherwise fail silently in production. Every one is named here so it cannot be quietly dropped:
+
+| Test | Guards |
+|---|---|
+| Context assembler property test | No input can produce an assembled context missing region-A safety content (§8.4) |
+| Reasoning/tool decoupling test | The tool set offered for a turn is identical across Low/Medium/High (§9.5) — and identical with and without an active skill (§15.2) |
+| Wire-contract tests | Assistant `content` is never `null`; `reasoning_content` round-trips; `include_usage` is always set (§9.3) |
+| Citation enforcement tests | A fabricated quote is caught and never reaches a student (§10.12) |
+| Token-bucket concurrency test | Concurrent requests cannot overdraw a bucket (§18.4) |
+| Reservation-release tests | A failed or cancelled generation never leaves a student charged (§18.5, §20.5) |
+| Licence-gate test | An uncleared corpus document can never be returned to a student (§10.3.1) |
+| Retention semantics tests | Message soft-delete, memory hard-delete, account soft-delete each behave exactly as §4.6 specifies |
+| Fork semantics tests | A fork inherits no scheduled task, and shares rather than copies attachment objects (§7.3, §4.3) |
+| Scheduler semantics tests | Minimum interval, DST gap rejection, overlap resolution, per-instant idempotency (§14.2) |
+| Outbox tests | `event_id` reuse on retry; event written in the same transaction as its cause; signature computed over raw bytes (§23.3) |
+| Arabic export tests | Correct shaping and direction in DOCX, XLSX, PPTX and PDF (§16.4) |
+| Bilingual retrieval evaluation | Per-language retrieval scores, reported separately (§10.13) |
+| `Model Experience` lint | Every module contributing model-visible content declares its token and cache effect (§9.8) |
+
+### 29.3 What is verified against a real dependency
+
+Following Track A's discipline of testing against real infrastructure rather than stubs where it is possible at all: Postgres and Redis are real services in CI. The inference provider, Stripe, Elicit, Firecrawl and the search provider are exercised against recorded fixtures in CI and against live sandboxes in a staging environment. **The Track A webhook feed is the one integration with no live counterparty until Track A is deployed with a shared secret** — it is verified against a signed-payload harness built from the published contract, exactly as Track A verifies its own receiver. **[DERIVED — `AIMWARE_BACKEND_ARCHITECTURE.md` §14.2]**
+
+---
+
+## 30. Deployment & Infrastructure
+
+### 30.1 Target
+
+**Railway**, consistent with the preference already established for Eulen's API backend and with Track A's own deployment target. **[DECIDED — §4.4.3]**
+
+Services:
+
+| Service | Process | Scaling |
+|---|---|---|
+| `api` | `uvicorn` running the FastAPI app | Horizontal; stateless |
+| `worker` | ARQ worker | Horizontal by queue class |
+| `scheduler` | Due-work dispatcher | 1–2 replicas (safe by `SKIP LOCKED`) |
+| `ingest` | Batch ingestion image | Run-and-release, not always-on |
+
+**`ingest` is deliberately not always-on.** Book-library ingestion is bursty, heavy, and has no latency requirement; paying for an idle GPU-adjacent worker between scanning batches would be exactly the utilization mistake the managed-provider decision was made to avoid. **[ARCHITECTURE — §32.1]**
+
+### 30.2 Managed dependencies
+
+- **Supabase** — Postgres + pgvector, and the launch identity provider. **Neither role is exclusive**: the database moves on a connection string (§4.1) and the identity provider moves behind the §5.2 interface. Railway's own Postgres is a supported alternative for the database role, and the application does not care which one it is pointed at. **[ARCHITECTURE — §32.67]**
+- **Upstash Redis** — reached over the standard Redis protocol, TLS-only (`rediss://`), so the provider is purely a connection string. Same reasoning Track A recorded: a platform-bound add-on cannot be exercised from a developer machine or CI without that platform's project existing first, and the queue/bucket layer is untestable without a real broker. **[ARCHITECTURE — §32.6]**
+- **Cloudflare R2** — S3-compatible, so the provider is endpoint plus credentials and can change without touching application code.
+- **Tinybird**, **DeepInfra**, **Stripe**, **Elicit**, **Firecrawl**, the search provider, **Resend**, **Sentry** — all reached by configuration.
+
+### 30.3 Configuration
+
+Every environment variable the backend will ever read is declared in one settings module, typed with `pydantic-settings`, and split into local / test / production profiles. Production requires the variables that must never silently fall back — `DATABASE_URL`, `REDIS_URL`, the provider key, the Stripe secrets, the Track A shared secret — and refuses to boot without them, while local and test may take documented fallbacks so a fresh checkout runs. **A blank value is never treated as an unset one.** **[ARCHITECTURE — §32.66]**
+
+Variable names are **provider-agnostic** (`REDIS_URL`, `OBJECT_STORAGE_ENDPOINT`, `INFERENCE_BASE_URL`), never vendor-named, so a provider change costs no rename anywhere in the configuration surface.
+
+### 30.4 Migrations and rollback
+
+Alembic migrations run as a release step, not at application boot. Every migration is **backward-compatible with the previous application version** (expand, then migrate, then contract in a later release), so a rollback never requires a down-migration against live data. Destructive column drops are separated by at least one release from the code change that stopped using them.
+
+---
+
+## 31. Consolidated Decision Log
+
+Every architectural decision this document makes or carries, in one place. **Basis** distinguishes what was decided upstream from what is settled here.
+
+| # | Decision | Outcome | Basis |
+|---|---|---|---|
+| 1 | Backend language & framework | Python 3.13 + FastAPI | DECIDED §4.13 |
+| 2 | Deployment shape | Modular monolith; 3 process roles + separate ingestion image | ARCHITECTURE §32.1 |
+| 3 | Primary database | Managed Postgres + pgvector, single store; **standard Postgres only, portable off Supabase** | DECIDED §4.4.3 / ARCHITECTURE §32.20, §32.67 |
+| 4 | DB access layer | SQLAlchemy 2.x async + Alembic; no Supabase client/PostgREST | ARCHITECTURE §32.3 |
+| 5 | Authorization boundary | Application code, not RLS | ARCHITECTURE §32.21 |
+| 6 | Identity provider | OIDC/JWT behind an internal interface; Supabase Auth at launch; `users.id` is Eulen-owned | ARCHITECTURE §32.4, §32.67 |
+| 7 | Object storage | S3-compatible; Cloudflare R2; **private**, presigned reads; content-addressed | DECIDED §4.7.6 / ARCHITECTURE §32.5, §32.22 |
+| 8 | Redis | Upstash, TLS; queues, buckets, admission control, streams, cache | ARCHITECTURE §32.6 |
+| 9 | Background jobs | ARQ (asyncio-native) | ARCHITECTURE §32.7 |
+| 10 | Scheduling | Postgres-backed durable schedule + dispatcher; never cron | ARCHITECTURE §32.8 |
+| 11 | Inference provider/model | DeepInfra serving DeepSeek-V4-Flash-0731; identifier is configuration | DECIDED §4.2.1 |
+| 12 | Inference client | `openai` SDK + Eulen-owned serialization layer implementing DeepSeek's wire contract | ARCHITECTURE §32.9 |
+| 13 | Context ceiling & budgeting | 256K, one shared budget, three structural regions, priority truncation, safety never evictable | DECIDED §4.2.3 / ARCHITECTURE §32.29 |
+| 14 | Prefix-cache discipline | Auxiliary calls append, never prepend; Council roles as trailing messages | ARCHITECTURE §32.32 |
+| 15 | Compaction | Merge, never copy-forward | ARCHITECTURE §32.31 |
+| 16 | Reasoning temperature | Low/Medium/High, per-user default, structurally decoupled from tools; mapped `low`/`high`/`max`, with `off` for internal calls | DECIDED §4.2.4 / ARCHITECTURE §32.33, §32.34 |
+| 17 | Structured output | `instructor` + `json-repair`, with the DeepSeek `json_schema`-rejection fallback verified before reliance | ARCHITECTURE §32.10 |
+| 18 | Prompt optimization | `dspy` offline only, frozen artifact, never on the request path | ARCHITECTURE §32.35 |
+| 19 | Model-visible content | Mandatory `Model Experience` block, lint-enforced | ARCHITECTURE §32.36 |
+| 20 | Routing layer | One structured call per turn carrying both grounding and deep-research thresholds | DECIDED §4.4.2 / DERIVED |
+| 21 | Silo implementation | One index, metadata predicates + scope boost — not three physical indexes | ARCHITECTURE §32.39 |
+| 22 | Chunk schema | `(document_id, page, bbox)` mandatory on every chunk | ARCHITECTURE §32.38 |
+| 23 | Citation enforcement | In-code verbatim substring + page-span verification before the student sees it | ARCHITECTURE §32.38 |
+| 24 | Capability states | Five-state vocabulary; `error` never presented as `empty` | ARCHITECTURE §32.44 |
+| 25 | Ingestion branch | Born-digital vs. scanned before any OCR spend | ARCHITECTURE §32.37 |
+| 26 | Ingestion quality gates | Per-page confidence (with published precision/recall), repetition detection, script check; flag rather than delete | ARCHITECTURE §32.37 |
+| 27 | Parser | Docling presumptive primary; `opendataloader-pdf` must earn a JVM | ARCHITECTURE §32.12 |
+| 28 | Reference extraction | Grobid, scholarly input only | ARCHITECTURE §32.13 |
+| 29 | Retrieval evaluation | **Ships.** Two tiers: deterministic zero-inference gating merges, LLM-judge nightly gating releases; per-language | DECIDED founder 2026-08-21 / ARCHITECTURE §32.45 |
+| 30 | Elicit usage | Raw-retrieval endpoints only; synthesis endpoints never called | ARCHITECTURE §32.41 |
+| 31 | Firecrawl | Hosted API only; self-hosting excluded on AGPL grounds | ARCHITECTURE §32.42 |
+| 32 | Web search | Tavily primary, Brave secondary, one interface; bilingual evaluation required | ARCHITECTURE §32.11 |
+| 33 | Fetch ladder | `curl-cffi` → Firecrawl → browser; no LLM-driven browsing | ARCHITECTURE §32.43 |
+| 34 | Extraction pipeline | fetch → anti-bot gate → sanitize → `trafilatura` → chunk | EVIDENCE synthesis §2.4, §2.5 |
+| 35 | Scraped cache | Shared, content-scoped, freshness via Firecrawl `changeTracking` | DECIDED §4.10.2 |
+| 36 | Academic sources | Free/open-access only at MVP; **OpenAlex added**; JSTOR excluded outright; Semantic Scholar flagged | DECIDED blueprint §12.7 / EVIDENCE §10.7.1 |
+| 37 | Credibility | DOAJ positive signal, Crossref/Retraction Watch exclusion, citation/recency re-ranking | DECIDED blueprint §12.7 / ARCHITECTURE §32.40 |
+| 38 | Memory layer | Structured-primary, vector-secondary, on Supabase; bespoke, no framework | DECIDED memory arch |
+| 39 | Memory on context change | Supersede, do not delete or blend (interim, reversible) | ARCHITECTURE §32.46 |
+| 40 | Memory write path | Security boundary; external content never a memory candidate | DECIDED memory arch §2.7 |
+| 41 | Deep Research stop condition | Statistical (`0.4·coverage + 0.3·consistency + 0.3·saturation`), calibrated per language; hard batch and credit ceilings | ARCHITECTURE §32.47 |
+| 42 | Council | 4 takes + cross-review + synthesis; Escape-only; own reasoning dial; same credit pool | DECIDED blueprint §7.6 |
+| 43 | Agent tasks | Three shapes; durable event-sourced scheduler with the five stated semantics | DECIDED blueprint §7.4 / ARCHITECTURE §32.8 |
+| 44 | Monitoring failure state | `changeTracking` primary + adaptive relocation, scoped to monitoring only; never "nothing new" on a broken selector | ARCHITECTURE §32.48 |
+| 45 | Tool-loop guards | Repeat-tool-reminder, per-tool timeouts, hidden search budgets with round-robin merge | ARCHITECTURE §32.49 |
+| 46 | Skills | Three provenance tiers; structurally privilege-capped; two-stage progressive disclosure; review only for publication | DECIDED blueprint §7.5 / ARCHITECTURE §32.51 |
+| 47 | Skill review surface | Internal endpoint in this backend; never Track A's admin | ARCHITECTURE §32.52 |
+| 48 | Writer storage | Structured JSON document model + append-only revisions; assistant edits attributable and reversible | ARCHITECTURE §32.54 |
+| 49 | Export | Full parity every tier; `python-docx`/`openpyxl`/`python-pptx`/WeasyPrint; Arabic shaping is an acceptance test | DECIDED blueprint §13.3 / ARCHITECTURE §32.18 |
+| 50 | Reference-manager import | Zotero + Mendeley via OAuth API; EndNote via file import | DECIDED blueprint §4.2 / ARCHITECTURE §32.53 |
+| 51 | Study groups | Escape creates; **Mach/Escape join, Idle excluded**; invite-only; per-participant usage attribution, no pooling | DECIDED founder 2026-08-21 / ARCHITECTURE §32.55 |
+| 52 | Dashboard | No payload at all for Idle; live usage widget, rolled-up everything else | DECIDED §4.9.2 / ARCHITECTURE §32.23 |
+| 53 | Streak | Consecutive days with a substantive interaction, computed in the student's local day; no break notification | DECIDED blueprint §9.7 |
+| 54 | Weekly recap | Fixed weekly cadence; no recap generated for an empty week; full content never share-gated | DECIDED blueprint §11.4 |
+| 55 | Notifications | Closed category enum; in-app SSE + email at MVP; transport-agnostic model | DECIDED blueprint §9.6 / ARCHITECTURE §32.56 |
+| 56 | Usage enforcement | Two continuous token buckets, most-restrictive-wins, atomic Lua; overage as a third non-time ledger | DECIDED §4.8 / usage-limit research §1.4 |
+| 57 | Credit values | Idle 292/950, Mach 731/2,376, Escape 1,754/5,702; 3.25× ratio; $0.000257/credit | DECIDED §4.8.1 |
+| 58 | Reserve-then-settle | Reservation before work; settlement against provider `usage`; divergence monitored | DERIVED / ARCHITECTURE §32.65 |
+| 59 | Auxiliary model calls | **Billed to the triggering turn** via an additive `w_aux` (init 0.4 credits), measured from the ledger | DECIDED founder 2026-08-21 / ARCHITECTURE §32.68 |
+| 60 | Overage | 1.4× markup; offered only at the moment of block | DECIDED unit economics §10.2 |
+| 61 | Billing | Stripe sole processor; annual + monthly, annual default; verify → persist raw → 200 → dispatch | DECIDED §4.9.4 / DERIVED |
+| 62 | Downgrade | Paused and resumable; dormancy computed, never materialised destructively | DECIDED blueprint §10.8 / ARCHITECTURE §32.58 |
+| 63 | Institutional | Sales-assisted only; hashed single-use keys; annual seat at one tier; 10/20/30/35–40% discounts; one admin | DECIDED §4.9.3 |
+| 64 | Saturation | Priority admission control with aging; genuine queued state; **no ETA, ever** | DECIDED §4.14 / ARCHITECTURE §32.59 |
+| 65 | Retrieval-side security | One choke point: SSRF guard with DNS-rebinding hardening, anti-bot gate, hidden-content sanitisation, credential scrubbing | ARCHITECTURE §32.60 |
+| 66 | Fetch posture | **`robots.txt` not consulted**; identification, per-host throttling, `429`/`Retry-After` and auth boundaries stand | DECIDED founder 2026-08-21 / ARCHITECTURE §32.61 |
+| 67 | Bilingual standard | English and MSA equal; four testable backend obligations | DECIDED blueprint §12.6 |
+| 68 | Analytics | Tinybird for Eulen's own; signed one-way feed to Track A; PostHog not adopted | DECIDED §4.4.3 / ARCHITECTURE §32.62 |
+| 69 | Track A feed | Durable outbox, `event_id` reused on retry, written in the causing transaction | ARCHITECTURE §32.63 |
+| 70 | Reconciliation counterpart | `GET /internal/v1/events`, signed, returning outbox envelopes verbatim | ARCHITECTURE §32.64 |
+| 71 | Cost ledger | Every model call recorded with `purpose` and real dollars; Postgres + Tinybird, reconciled nightly | ARCHITECTURE §32.65 |
+| 72 | Retention | Indefinite; no purge job; three distinct deletion semantics | DECIDED §4.17 |
+| 73 | Toolchain | uv, ruff, mypy --strict, pytest, pre-commit, GitHub Actions | ARCHITECTURE §32.2, §32.19 |
+| 74 | Deployment | Railway; api/worker/scheduler always-on, ingest run-and-release | DECIDED §4.4.3 / ARCHITECTURE §32.1 |
+| 75 | Configuration | One typed settings module; production refuses to boot without required secrets; provider-agnostic names | ARCHITECTURE §32.66 |
+| 76 | Migrations | Expand-migrate-contract; no down-migration required for rollback | §30.4 |
+| 77 | Licensing | Five-item register; PyMuPDF/MinerU/llama-parse excluded; Surya weights flagged; Firecrawl hosted-only | EVIDENCE synthesis §2.8 |
+| 78 | Credit pools | **One pool.** Web search returns to the general pool; no separate quota, no second budget bar | DECIDED founder 2026-08-21 / §18.2 |
+| 79 | Platform-borne cost | Complete register of model cost Aimware absorbs, by group, with COGS-ceiling coverage stated | §18.9 |
+| 80 | Attachment allowlist | Day-one set incl. handwritten notes, audio, code, `.bib`/`.ris`; **video excluded**; per-file caps only | DECIDED founder 2026-08-21 / §7.6 |
+| 81 | Alternate modalities | **Diagrams as validated code**, rendered client-side; audio summaries out of MVP scope | DECIDED founder 2026-08-21 / ARCHITECTURE §32.70 |
+| 82 | Account data export | **Platform-side only**, internal, audited before execution, 7-day artifact retention; no user-facing archive | DECIDED founder 2026-08-21 / ARCHITECTURE §32.69 |
+| 83 | Arabic academic sources | DOAJ + OpenAlex language filters verified live; **Eulen re-verifies language locally**; specialist indexes remain licensed-only | DECIDED founder 2026-08-21 / EVIDENCE §10.7.1 |
+| 84 | Platform portability | No exclusive vendor; standard Postgres only, identity behind an interface, provider-agnostic connection strings | DECIDED founder 2026-08-21 / ARCHITECTURE §32.67 |
+
+---
+
+## 32. Decision Records
+
+Each record states the decision, the constraint that determines it, the alternatives ruled out, and the sections it governs. All carry equal authority relative to each other; all are subordinate to any founder decision, including one taken after the record was written, which supersedes it immediately and without the record needing to be edited first (precedence rule, rule 5).
+
+### 32.1 Deployment shape — modular monolith, three process roles, separate ingestion image
+**Decision.** One codebase, three always-on process roles (`api`, `worker`, `scheduler`) plus a run-and-release `ingest` image.
+**Constraint.** Eleven functional areas share a domain model densely (a turn touches entitlement, retrieval, memory, metering and analytics), and the team is small. Ingestion is the one workload whose resource profile, dependency weight and latency requirements differ in kind.
+**Ruled out.** Independent services per functional area — multiplies failure modes and deployment surface for no scaling need §20.4 identifies. A single always-on process including ingestion — pays for idle heavy compute between scanning batches, the exact utilization mistake §4.2.1's managed-provider decision exists to avoid.
+**Governs.** §2.1, §30.1.
+
+### 32.2 Toolchain and runtime
+**Decision.** Python 3.13, `uv`, `ruff`, `mypy --strict`, `pre-commit`, GitHub Actions.
+**Constraint.** `AIMWARE_CONCEPT.md` §4.13 sets a "production-grade, dependency-first standard, deliberately excluding manual sloppy work" as an explicit founder quality bar. Track A already runs this exact toolchain, so a second convention would be gratuitous divergence. Python 3.14 is not taken because ingestion-side native wheels are not uniformly available and the ingestion image must share the API image's interpreter to keep one lockfile.
+**Ruled out.** Poetry/pip-tools (slower, and `uv` is ecosystem-coherent with `ruff`); non-strict mypy (a type checker that permits `Any` at boundaries does not catch the class of bug it exists for).
+**Governs.** §3, §29.1.
+
+### 32.3 SQLAlchemy async + Alembic; no Supabase client
+**Decision.** All database access goes through the application's own typed models over a direct Postgres connection.
+**Constraint.** Supabase's client libraries and PostgREST surface are designed for clients talking directly to the database; this backend is the trust boundary and needs typed models, transactions spanning several tables, and migrations under version control.
+**Ruled out.** `supabase-py` for data access — it would put a second, untyped access path beside the primary one, and make transactional invariants (the outbox written in its causing transaction, §23.3) impossible to express.
+**Governs.** §3, §4.1.
+
+### 32.4 Identity behind an interface; Supabase Auth as the launch implementation
+**Decision.** Authentication sits behind an internal `IdentityProvider` interface verifying OIDC/JWT against a JWKS endpoint. Supabase Auth implements it at launch.
+**Constraint.** §4.6.1 requires email/password plus Google and Facebook OAuth, and §4.15 requires an email-verification gate — all provided natively by infrastructure already committed. A self-built version would be a second credential surface to defend forever. But §32.67's portability requirement means the provider cannot be allowed to reach into the domain model.
+**Ruled out.** Hand-rolled auth (the surface Track A deliberately avoided for the same reason); Auth0/Clerk (a new vendor and per-MAU cost for capability already present); **binding `users.id` to the provider's subject** (convenient, and it is precisely what makes an identity provider unswappable).
+**Residual cost, stated.** Migrating providers still requires either a password-hash export or a reset flow for credentialed accounts. The interface removes the schema-wide cost, not that one.
+**Governs.** §5.2, §5.3, §6.1, §6.2.
+
+### 32.5 Object storage — Cloudflare R2, private, presigned reads
+**Decision.** R2, private buckets, short-lived presigned URLs.
+**Constraint.** §4.7.6 decides S3-compatible storage but names no provider. R2 speaks the S3 API, so `boto3` is unchanged and the provider stays endpoint-plus-credentials. Access policy is the inverse of Track A's public-read: Eulen's objects are a student's own coursework, and a durable public URL would make private material permanently reachable.
+**Ruled out.** Public-read (correct for Track A's anonymous-audience marketing media, wrong for student content); long-lived signed URLs (a leaked link becomes a durable one).
+**Governs.** §3, §4.3.
+
+### 32.6 Redis provider and roles
+**Decision.** One Upstash Redis instance over TLS, serving queues, token buckets, admission control, generation streams and cache.
+**Constraint.** The metering layer (§18.4) is untestable without a real Redis, and it must be exercisable from a developer machine and CI, not only from a deployed platform project. Upstash speaks the standard wire protocol, so provider choice is purely a connection string — the same reasoning §32.5 applies to object storage.
+**Ruled out.** A platform-bound managed add-on (cannot be reached before the platform project exists); a second stateful service for caching (reusing the required instance keeps the infrastructure footprint unchanged).
+**Governs.** §3, §4.4, §6.4, §30.2.
+
+### 32.7 ARQ for background jobs
+**Decision.** ARQ, asyncio-native, Redis-backed.
+**Constraint.** Eulen's job workload is overwhelmingly I/O-bound async — provider calls, HTTP fetches, database round-trips. A Deep Research run holds many concurrent outbound calls for minutes; an asyncio worker handles hundreds of such jobs per process. Jobs also call the same async services the API calls, so a sync worker would need a parallel sync path or thread-pool bridging everywhere.
+**Ruled out.** Celery — prefork-first and sync-first; would need a process per concurrent long-running job and an awkward async bridge, and its scheduler (Beat) is the wrong shape for per-user timezone-aware schedules (§32.8). Temporal — a whole additional stateful service and operational model for durability §14.2's own table already provides. The job interface is a thin internal module, so this is reversible.
+**Governs.** §3, §24.2.
+
+### 32.8 Scheduling — durable Postgres table, never cron
+**Decision.** Due work lives in Postgres with `next_run_at`; a dispatcher claims rows with `FOR UPDATE SKIP LOCKED`. Platform maintenance uses the same table.
+**Constraint.** Per-student schedules with explicit timezones are *data*: a student creates, edits, pauses and cancels them at runtime. Cron and deployment-level periodic schedulers cannot express that, cannot be edited by a user, and cannot carry the semantics §14.2 requires (minimum interval, DST gap rejection, per-instant idempotency, non-inheritance across forks).
+**Ruled out.** Celery Beat / cron entries (schedules become deployment configuration); a third-party scheduling service (new vendor for a table and a loop).
+**Governs.** §14.2, §24.4.
+
+### 32.9 Inference client — thin Eulen-owned layer over `openai`
+**Decision.** The `openai` SDK pointed at DeepInfra, wrapped by an Eulen-owned serialization layer implementing §9.3's wire contract.
+**Constraint.** There is no first-party DeepSeek Python chat SDK, so no library implements DeepSeek's own rules — the `null`-content session-bricking bug, `reasoning_content` round-tripping, `include_usage`, effort vocabulary, purpose tagging. These are Eulen's responsibility whichever client is used.
+**Ruled out.** `litellm` as the *only* layer — provider abstraction is useful, but the wire-contract details must not be silently lost inside an abstraction; if `litellm` is added later for fallback routing, this serialization layer stays underneath it.
+**Governs.** §3, §9.2, §9.3.
+
+### 32.10 Structured output — `instructor` + `json-repair`, with a verified fallback
+**Decision.** Adopt the pair; reproduce the documented `json_schema`-rejection failure against the real DeepInfra route before relying on default mode selection.
+**Constraint.** Four core subsystems depend on reliable structured output from a model that cannot be fine-tuned. A verified failure exists where some OpenAI-compatible routes reject `response_format={"type":"json_schema"}` outright at request time, and the working fallback is a JSON-object-mode retry with the schema inlined, then local validation.
+**Ruled out.** A hand-rolled implementation (`instructor` already implements mode selection and validation-retry); `outlines`/`guidance` (require logit access a managed provider does not expose).
+**Governs.** §3, §9.6.
+
+### 32.11 Web-search provider — Tavily primary, Brave secondary, one interface
+**Decision.** Both behind a `WebSearch` protocol; Tavily default.
+**Constraint.** Web search is invoked agentically mid-turn, so latency matters. Tavily publishes an explicit 180 ms p50 and returns structured, chunked, LLM-shaped output; Brave publishes 50 req/s on raw Search with a genuine raw-results mode. Bing's classic API is retired (HTTP 410) and its replacement is an agent-shaped platform commitment, not a drop-in.
+**Ruled out.** SerpApi (undisclosed baseline latency and hourly rather than per-second limits — unconfirmed fit for a latency-sensitive per-turn call); Exa as primary (differentiated neural search, but no disclosed standard-tier latency).
+**Caveat carried.** **Neither provider is chosen finally until both are evaluated in Arabic as well as English** — semantic search quality is language-dependent, and §22.1 makes an English-only evaluation insufficient.
+**Governs.** §3, §10.9.
+
+### 32.12 Document parser — Docling presumptive primary
+**Decision.** Docling (MIT), called directly as a Python library; `opendataloader-pdf` is a challenger that must earn a JVM.
+**Constraint.** `opendataloader-pdf`'s own published benchmark rates Docling above its local mode overall (0.882 vs 0.831) and dramatically on tables (0.887 vs 0.489), and its own best score is achieved by calling Docling. It has no daemon mode, so every conversion spawns a JVM — against its own experiment log showing a resident worker is 3.3× faster.
+**Ruled out.** Adopting the JVM orchestration layer on benchmark ordering alone (the benchmark is vendor-published; the ordering is a hypothesis).
+**Carried forward regardless of engine.** The bounding-box-on-every-element output contract (§10.4), the hidden-content filters (§21.4), and the triage-with-published-precision discipline (§10.3.3) are adopted as requirements independent of which engine wins.
+**Gated by.** The Arabic acceptance bake-off, which is `[OPEN]`.
+**Governs.** §3, §10.3.4.
+
+### 32.13 Grobid for the academic-reference lane
+**Decision.** Grobid (Apache-2.0) as a small separate service, for bibliography/reference extraction only.
+**Constraint.** `EULEN_UX_BLUEPRINT.md` §13.1 commits to BibTeX/RIS export and reference-manager round-tripping; nothing else in the stack extracts a reference list from a paper. Grobid is purpose-built for it (~0.87–0.90 F1 on independent sets) and emits PDF coordinates, composing with §10.4.
+**Ruled out.** A general parser doing double duty (none of the candidates handles reference parsing at this quality); an LLM extraction pass (per-document inference cost for a task a deterministic tool solves).
+**Scope.** Scholarly-article input only, never textbooks.
+**Governs.** §3, §16.4.
+
+### 32.14 Embedding dimensionality ceiling
+**Decision.** The embedding model must produce ≤ 2000 dimensions.
+**Constraint.** pgvector's HNSW index has a hard dimensionality ceiling that several attractive modern embedding models exceed. Choosing a model above it silently forfeits indexed ANN search on the corpus, which is the entire point of storing embeddings.
+**Effect.** The model choice is constrained before it is made, rather than discovered after the corpus is embedded.
+**Governs.** §3, §10.5, §11.5.
+
+### 32.15 Transactional email — Resend behind an interface
+**Decision.** Resend, called through an internal `Mailer` interface.
+**Constraint.** §4.15's email-verification gate and §17.4's notification categories both require reliable transactional delivery. Supabase Auth's built-in mailer is explicitly not sized for production signup volume.
+**Ruled out.** Raw SMTP with no provider (deliverability becomes an unmanaged problem); coupling verification email to Supabase's mailer (rate-limited, and would split delivery across two systems).
+**Reversibility.** Provider swaps behind the interface.
+**Governs.** §3, §6.2, §17.4.
+
+### 32.16 Abuse controls — Turnstile, disposable-domain check, correlated device signals
+**Decision.** Cloudflare Turnstile; a refreshed disposable-domain list as a *signal*, not a hard reject; server-side correlation of a client device signal with IP/ASN/header entropy.
+**Constraint.** §4.15 requires CAPTCHA, an email gate and device fingerprinting, and §4.6.1 requires disposable-address rejection to be the *purpose* of email validation — while `EULEN_UX_BLUEPRINT.md` §12.5 requires all of it to stay genuinely unobtrusive. A commercial fingerprinting vendor is a per-MAU cost with no measured abuse to justify it yet.
+**Ruled out.** Interactive CAPTCHA on every signup (adversarial-feeling, against §12.5); hard-rejecting on a disposable-domain match (an imperfect list would lock out real students).
+**Stated honestly.** An open-source fingerprint is evadable; it raises attacker cost against the actual threat (scripted bulk signup) and a commercial escalation path is named.
+**Governs.** §5.1, §6.1, §6.3.
+
+### 32.17 Sentry for error monitoring
+**Decision.** Sentry, with PII and credential scrubbing configured before first deploy.
+**Constraint.** Track A already uses Sentry; one error-monitoring system across the lab's backends keeps operational practice singular. Eulen's indefinite retention makes unscrubbed error capture a permanent liability, so scrubbing is a precondition, not a follow-up.
+**Governs.** §3, §21.1, §25.1.
+
+### 32.18 Export rendering stack
+**Decision.** `python-docx`, `openpyxl`, `python-pptx`, and WeasyPrint for PDF via an HTML/CSS intermediate.
+**Constraint.** §22.1 makes Arabic output exactly as load-bearing as English. PDF generation requires real text shaping — WeasyPrint renders through Pango/HarfBuzz, which is what makes Arabic glyph shaping and bidi reordering achievable; base-14-font PDF libraries have no Arabic coverage at all.
+**Ruled out.** A LibreOffice conversion service (a heavy additional runtime for one format); ReportLab-class direct generation (shaping burden falls on the application).
+**Obligation.** Arabic shaping and direction are acceptance-tested in all four formats — the Office writers emit markup and require explicit bidi properties.
+**Governs.** §3, §16.4.
+
+### 32.19 Testing stack and the non-optional test list
+**Decision.** `pytest` + `pytest-asyncio` + `factory_boy` + `coverage`, plus `ragas` for retrieval evaluation, and the enumerated list in §29.2.
+**Constraint.** Most of this architecture's guarantees — safety-content preservation, reasoning/tool decoupling, citation verification, bucket atomicity, licence gating, fork semantics, Arabic export — are properties that fail *silently* in production. A property that fails silently must be asserted by a test or it does not exist.
+**Governs.** §29.
+
+### 32.20 One store for transactional data and vectors
+**Decision.** Corpus chunks, embeddings, memory and transactional tables share one Postgres instance.
+**Constraint.** Supabase ships pgvector natively; a dedicated vector database would add a second stateful service, a second consistency story, and a synchronization job between a chunk and its embedding — for a corpus whose scale (hundreds of thousands of chunks, not billions) pgvector handles.
+**Ruled out.** A dedicated vector service (new infrastructure against the memory architecture's own explicit "no new database technology" reasoning).
+**Revisit trigger.** Measured ANN latency at the p95 target failing at real corpus size.
+**Governs.** §4.1, §4.2.
+
+### 32.21 Authorization in application code, not RLS
+**Decision.** Application-code tenant filtering, tested per endpoint; RLS only on Supabase-owned tables.
+**Constraint.** The security boundary must be exercised by the same tests that exercise the endpoints. RLS policies are SQL the application test suite does not run through, and they fight a pooled service-role connection pattern.
+**Ruled out.** RLS as the primary boundary (a boundary nobody tests is a boundary nobody can trust); RLS *and* application filtering (two boundaries that must agree, where a disagreement is a silent bug).
+**Governs.** §4.1, §5.3.
+
+### 32.22 Content-addressed attachments
+**Decision.** Attachments are stored by SHA-256; forks and duplicate uploads reference rather than copy.
+**Constraint.** Fork-on-edit (§7.3) makes conversation duplication routine, and the research flagged fork storage as an unpriced consequence. Copying a 200 MB lecture recording on every fork is unbounded cost for zero benefit; the object is immutable, so sharing is safe by construction.
+**Governs.** §4.3, §7.3.
+
+### 32.23 Tinybird as append-only sink; Dashboard reads rollups
+**Decision.** Tinybird carries the cost ledger, memory event log, retrieval telemetry and usage rollups; the Dashboard reads pre-materialised rollups with a stated staleness bound, except the usage widget, which reads live.
+**Constraint.** Tinybird is committed and suited to append, not to frequent single-row update. A stale *usage* number would defeat §18.8's whole purpose — disclosing limits before they are hit — so that one widget cannot tolerate rollup latency.
+**Governs.** §4.5, §17.1.
+
+### 32.24 Onboarding has no server-side state machine
+**Decision.** Profile fields are independently optional on one PATCH; no completion flag, no step order, no server-driven wizard.
+**Constraint.** Every field is optional and non-blocking by decision, and the UX is a contextual nudge rather than a wizard. A server-side completion state would create a concept the product does not have, and would invite a future gate.
+**Governs.** §5.4.
+
+### 32.25 Context-change acknowledgement is not a generated turn
+**Decision.** A university/major change emits a fixed, voice-reviewed `profile.context_changed` signal, not a model call.
+**Constraint.** The founder decision fixes the *tone* of the moment. Generating it would spend a student's credits on a settings edit and would make a short, high-visibility string non-deterministic.
+**Governs.** §5.6.
+
+### 32.26 Forks inherit no scheduled work
+**Decision.** A forked conversation inherits no reminders or standing tasks.
+**Constraint.** Fork-on-edit is routine; a task duplicated per fork would multiply silently, spend credits, and produce duplicate notifications — a documented bug class in the reference scheduler implementation.
+**Governs.** §7.3, §14.2.
+
+### 32.27 SSE everywhere, with reattachable generation streams
+**Decision.** SSE for generation and for asynchronous notifications; chunks mirrored to a Redis Stream keyed by `generation_id`; reconnect via `Last-Event-ID`.
+**Constraint.** Deep Research runs for minutes, queued turns must report state over long-lived connections, and agent tasks produce results with no client attached. All communication is server→client.
+**Ruled out.** WebSocket (a second connection lifecycle, auth path and proxy story for no bidirectional need); polling (worse latency and more load for the same result).
+**Governs.** §7.5, §17.4, §20.3.
+
+### 32.28 Interactive and batch ingestion are separate pipelines
+**Decision.** Attachment ingestion and book-library ingestion share a chunk schema and nothing else.
+**Constraint.** Their latency, quality and cost profiles are opposite: seconds-scale interactive versus minutes-scale batch on rented capacity. Treating them as one capability forces one engine choice to serve two incompatible requirements — a blind spot the research named explicitly.
+**Governs.** §7.7, §10.3.
+
+### 32.29 Context budget decomposed into three structural regions
+**Decision.** Region A (stable prefix, never evictable), region B (dynamic context snapshot, appended after A), region C (message surface, evictable with a verbatim tail).
+**Constraint.** §4.2.3 requires one shared budget with prioritization and a safety-preservation guarantee, and prefix-cache economics require per-turn-varying content to sit *after* the stable prefix. The naive reading of "system prompt → user prompt → context → memory" as four system-prompt layers would invalidate the cache on every turn.
+**Governs.** §8.2, §8.4, §21.3.
+
+### 32.30 The user-specific prompt is assembled, not generated
+**Decision.** Deterministic assembly from profile fields plus ranked memory; no model call.
+**Constraint.** §4.5.2 requires auto-generation from onboarding, preferences and history — which assembly satisfies. A model call to write a prompt for a model call adds cost and makes the prompt non-reproducible, which breaks both the cache discipline and any later debugging of an answer.
+**Governs.** §8.3.
+
+### 32.31 Compaction merges, never copies forward
+**Decision.** A new compaction summarises the original spans plus the previous summary's source range.
+**Constraint.** Conversations are retained indefinitely, so summaries-of-summaries would compound degradation without bound — a blind spot the research named with no mitigation anywhere in Eulen's prior documents.
+**Governs.** §8.6.
+
+### 32.32 Auxiliary calls append; Council roles are trailing messages
+**Decision.** Every auxiliary call replays the unchanged prefix and appends one trailing message; Council panelists differ by trailing role message, never by system prompt.
+**Constraint.** A per-panelist system prompt places divergence *before* the shared question, so every panelist pays full uncached input price. Council is the most token-hungry surface in the product, so this is potentially its largest single cost lever. The same rule applies to compaction, memory extraction, titling and Deep Research planning.
+**Verification required.** Measure cached-vs-uncached input tokens on the actual DeepInfra route under both layouts before treating the saving as banked (§33).
+**Governs.** §8.6, §9.4, §13.3.
+
+### 32.33 Reasoning is structurally decoupled from tools
+**Decision.** The tool-selection function does not receive the reasoning parameter, and a test asserts identical tool sets across all three settings.
+**Constraint.** §4.2.4 states the decoupling as a hard architectural requirement precisely so a future engineer cannot accidentally couple High reasoning to a tool flag. A convention would not survive that; a signature that cannot express the coupling does.
+**Governs.** §9.5, §15.2, §29.2.
+
+### 32.34 Reasoning-effort mapping
+**Decision.** Low→`low`, Medium→`high`, High→`max`; `off` reserved for internal purposes.
+**Constraint.** The wire vocabulary is `off | low | high | max` — four states against Eulen's three, with `off` being a real state Eulen's user-facing vocabulary has no name for. Mapping Medium to `low` would collapse Low and Medium into one behaviour.
+**Effect.** Internal classifiers, memory lifecycle and title generation use `off`, which is both cheaper and correct — reasoning is waste on those calls.
+**Governs.** §9.5, §10.2, §11.3.
+
+### 32.35 `dspy` is an offline compiler, never a runtime dependency
+**Decision.** Used only to produce a frozen, checked-in prompt artifact, once labelled data exists.
+**Constraint.** No fine-tuning is possible (§4.2.1), so prompt/demonstration optimization is the only accuracy lever for the three high-volume internal classifiers. But an optimizer on the request path would add latency, cost and non-determinism to the highest-frequency call in the product.
+**Governs.** §9.7.
+
+### 32.36 `Model Experience` documentation convention
+**Decision.** Every module contributing model-visible content declares, in its docstring, what text it adds, what it costs, and whether it invalidates prefix-cache reuse. Lint-enforced.
+**Constraint.** The founders' economic framing is otherwise unenforceable — a cost increase enters silently in a pull request nobody can evaluate for token impact. This makes it reviewable before production pays for it.
+**Governs.** §9.8, §29.2.
+
+### 32.37 Ingestion branch and quality gates
+**Decision.** Born-digital vs. scanned branch before any OCR spend; per-page confidence with published precision/recall; repetition detection; script check; flag rather than delete.
+**Constraint.** `AIMWARE_CONCEPT.md` §4.3.1 describes the pipeline linearly with no branch and no quality gate. Each omission has a specific silent failure: wasted GPU spend on text-layer PDFs; a garbage page indexed as if it were content; a repetition-collapsed paragraph poisoning retrieval invisibly; an Arabic page decoded as noise. None throws an error; all degrade every later answer.
+**Governs.** §10.3.2, §10.3.3.
+
+### 32.38 Bounding boxes and in-code citation enforcement
+**Decision.** `(document_id, page, bbox)` on every chunk; verbatim-substring and page-span verification in code before an answer is finalized.
+**Constraint.** `EULEN_UX_BLUEPRINT.md` §6.2 promises the passage, not the title, and calls citation grounding the most load-bearing pattern in the product — a promise that silently depends on the parse stage emitting coordinates, which no prior document required. Adding the columns after ingestion means re-ingesting the corpus. A prompt cannot guarantee a citation; a substring check can.
+**Governs.** §10.4, §10.12.
+
+### 32.39 Silos are metadata scoping, not separate indexes
+**Decision.** One index with metadata predicates and a scope-derived boost.
+**Constraint.** §4.4.4 requires three simultaneous layers with graceful fallback as onboarding data thins. Physical separation would triple index maintenance and turn the fallback into multi-query orchestration, with no retrieval-quality gain — the silo is a scoping and ranking concept, which metadata filtering expresses exactly.
+**Governs.** §10.5.
+
+### 32.40 Retraction exclusion, not down-ranking
+**Decision.** Retracted sources are excluded from grounding entirely; status refreshed on a schedule against Crossref.
+**Constraint.** The blueprint decides Crossref/Retraction Watch as the retraction mechanism. Down-ranking still permits a retracted paper to ground a claim, which is precisely the failure the signal exists to prevent, and the reference implementation the research validated excludes rather than down-ranks. Scheduled refresh matters because a source can become retracted after Eulen first cited it.
+**Governs.** §10.7.
+
+### 32.41 Elicit raw-retrieval endpoints only
+**Decision.** `POST /search/papers` and `/search/trials` only; `sessions/reports` and the Research Agent are never called.
+**Constraint.** The raw endpoints are verified to return metadata and abstracts with no LLM-generated field; the synthesis endpoints have no raw-only mode. Using them would insert an un-inspectable, un-attributable narrative layer into a product whose entire trust architecture is per-claim verifiable grounding — and would double-process content Eulen's own model should reason over.
+**Carried constraint.** Full text is unavailable in the general case, so citation verification runs against the abstract span actually retrieved and copy must never imply full-text access.
+**Governs.** §10.8, §10.12.
+
+### 32.42 Firecrawl hosted-only
+**Decision.** The hosted API only; self-hosting architecturally excluded.
+**Constraint.** The SDK is MIT but the server is AGPL-3.0. Calling the hosted API is unencumbered; self-hosting raises AGPL §13 network-use questions for a hosted commercial product.
+**Effect.** Recorded as a founder decision point in §28 and §33 rather than discovered later by an engineer optimizing scraping cost.
+**Governs.** §10.9, §28.
+
+### 32.43 Fetch escalation ladder
+**Decision.** `curl-cffi` → Firecrawl hosted → headless browser; no LLM-driven browsing.
+**Constraint.** Cost per document differs by roughly two orders of magnitude across tiers, and no prior document stated an escalation policy at all. Per-step LLM-driven browsing is the most expensive possible way to read a known URL, squarely against the stated economic discipline.
+**Governs.** §10.9.
+
+### 32.44 Four-plus-one capability states
+**Decision.** Every retrieval source returns `ok | empty | absent | error | not_checked`; `error` is never presented as `empty`.
+**Constraint.** `EULEN_UX_BLUEPRINT.md` §6.2 forbids answering ungrounded while looking equally confident either way — but that discipline currently applies only to *content*. The same failure exists one layer down in *capability*, where four different truths collapse into "I couldn't find anything." Telling a student their coursework lacks something when a provider timed out is a false statement about their coursework.
+**Governs.** §10.11, §25.3, §25.5.
+
+### 32.45 Retrieval evaluation harness — two tiers
+**Decision.** The harness ships (founder, 2026-08-21). Its design is settled here: a **deterministic, zero-inference tier gating every merge**, and an **LLM-judge tier running nightly and per release candidate, gating releases only**, over a versioned ~200–300-pair gold set that is half English and half Arabic.
+**Constraint.** No retrieval-quality harness exists in any prior document, which makes every tuning decision in §10 unfalsifiable, and §22.1's equal-languages standard makes an English-only harness insufficient by definition. But the obvious single-tier implementation puts a recurring inference bill and minutes of latency on every pull request, which is how an evaluation harness gets disabled six weeks after it ships.
+**Ruled out.** LLM-judge on every PR (cost and latency on the busiest path; non-deterministic gating). Deterministic-only (cannot measure whether an answer is faithful to what was retrieved). Synthesised gold sets (they encode the retrieval system's own assumptions and pass trivially).
+**Efficiency rationale.** Splitting on determinism rather than on scope means the expensive tier runs ~1–2× a day instead of ~20×, while the property most likely to regress silently — retrieval recall — is checked on every change at zero marginal cost.
+**Obligation.** The Arabic judge configuration is validated against human-scored samples and its agreement rate published before any Arabic Tier-2 number is treated as evidence.
+**Governs.** §10.13, §29.2.
+
+### 32.46 Memory on context change — supersede, interim
+**Decision.** On a university/major change, matching `profile_fact` rows are marked `superseded`, not deleted and not blended.
+**Constraint.** The upstream decision fixes only the tone of the moment and leaves the memory mechanics explicitly open. Supersession is already the system-initiated primitive, introduces no new mechanism, and keeps both eventual answers implementable. Deleting would foreclose both.
+**Status.** An interim implementation detail, not a resolution of the open item.
+**Governs.** §11.7, §33.
+
+### 32.47 Deep Research stop condition
+**Decision.** A statistical confidence signal from term statistics alone, calibrated per language, with hard batch and credit ceilings.
+**Constraint.** The naive stop condition — asking the model after every batch — is the token-burning pattern the economic discipline exists to prevent, and scales linearly with depth. The chosen signal costs zero inference. Its weights and threshold are unvalidated defaults, and its coverage term is purely lexical, which is a known weakness under Arabic morphology.
+**Ruled out.** Vendoring a 1,900-line module for a ~120-line strategy; a fixed batch count (either wasteful or premature depending on the query).
+**Governs.** §12.3.
+
+### 32.48 Recurring monitoring fails honestly
+**Decision.** Firecrawl `changeTracking` as the primary signal, adaptive element relocation scoped to monitoring only, honest degraded state, self-pause after N failures.
+**Constraint.** §7.4's own UX contract forbids reporting "nothing new" when the task is actually broken — and a restyled course page is the normal case, not an edge case. Relocation is credible but narrow; wiring it into Deep Research would be pointless, since Deep Research has no pinned target.
+**Governs.** §14.3.
+
+### 32.49 Tool-loop guards and hidden search budgets
+**Decision.** Repeat-tool-reminder chained on canonicalized tool+arguments, cooperative per-tool timeouts, and hidden non-model-facing caps on search result count, query count and output characters with round-robin merging.
+**Constraint.** Agent tasks, Deep Research and Council all loop over tool calls; a runaway loop spends a student's credits directly. Model-facing budgets would change the tool schema every time a budget changed; round-robin merging gives better coverage per token than concatenate-and-truncate.
+**Governs.** §14.4.
+
+### 32.50 Skills carry no privilege
+**Decision.** Skill content enters region B as ordinary user-role content; the tool-selection function receives no skill-derived input; a test asserts identical tool sets with and without a skill.
+**Constraint.** The upstream decision is that running a skill is architecturally identical to the student typing its instruction. That is a structural claim, and structural claims need structural enforcement, not documentation.
+**Governs.** §15.2, §29.2.
+
+### 32.51 Two-stage skill disclosure
+**Decision.** A stable catalog of name + bounded description in region A; the body loads only on invocation.
+**Constraint.** Eager loading of 40 skill bodies would consume a large fraction of the context budget for content that is almost always unused, and a catalog that changed per turn would break region A's prefix-cache stability.
+**Governs.** §15.3.
+
+### 32.52 Skill review is an internal endpoint here
+**Decision.** The publication review surface lives in this backend, not in Track A's admin.
+**Constraint.** Track A's scope is four content functional areas and explicitly no Eulen product logic; putting Eulen product moderation there would breach its stated ceiling. Review needs the skill data, which lives here.
+**Scope discipline.** This is the *only* staff-facing capability in this backend, and it exists because publication review is a decided requirement with nowhere else to live.
+**Governs.** §15.4.
+
+### 32.53 Reference-manager import mechanisms
+**Decision.** Zotero and Mendeley via OAuth-authorized Web APIs; EndNote via file import.
+**Constraint.** The capability is decided for MVP on every tier. Zotero and Mendeley expose usable web APIs; EndNote does not expose a comparable public sync API, and its practical interchange path is an exported `.ris`/`.bib`/`.xml` file.
+**Effect.** "EndNote import" means file import, stated plainly rather than implying a sync that does not exist.
+**Governs.** §16.1.
+
+### 32.54 Writer storage model
+**Decision.** Structured JSON document content plus append-only revisions, with assistant-authored changes attributable and reversible.
+**Constraint.** The decided interaction model is that Eulen drafts *with* the student — suggestions and edits appear in the document, attributable and reversible, never a silent replacement — and every artifact must export to DOCX/PDF/XLSX/PPTX with correct Arabic shaping. Structured typed content makes attribution, reversal, citation anchoring and export tractable; HTML or a rendered blob makes all four hard.
+**Governs.** §16.2, §16.4.
+
+### 32.55 Study-group mechanics
+**Decision.** Escape creates; **Mach and Escape join by single-use expiring invite, Idle excluded** (founder, 2026-08-21); **invite-only, no discovery** (founder, 2026-08-21); owner/contributor/reader permissions; **each participant's turns draw against their own windows and entitlements** (architecture); report-and-remove moderation.
+**Constraint.** The blueprint fixes scope and tier and explicitly defers permission model, invite mechanism and usage attribution to the implementation phase, which this document is. Pooling usage would let one student's window be drained by others and would deliver a hard block for reasons the blocked student can neither see nor control — which the disclosed-limits principle forbids.
+**Ruled out.** All-Escape membership (would make the feature unreachable in practice); Idle participation (founder decision — a shared thread is a paid-tier capability); an open share link (one leak makes a private thread world-readable); pooled usage (above).
+**Status.** Creation tier, membership tier and invite model are founder decisions. **Usage attribution and the permission model remain this document's own decisions and are overturnable.**
+**Governs.** §16.5.
+
+### 32.56 Notification delivery
+**Decision.** In-app via the SSE events stream plus email at MVP, with durable `notifications` rows and a transport-agnostic model.
+**Constraint.** MVP is web-only, but Stage 2/3 native clients will need push. A transport-agnostic model means adding push later adds a deliverer, not a schema migration. Durable rows matter because a student who was offline must still see an agent-task result.
+**Governs.** §17.4.
+
+### 32.57 Auxiliary calls are billed to their triggering turn — *this document's original decision, superseded*
+**Original decision (this document's first draft).** `router`, `memory_lifecycle`, `compaction`, `title` and `skill_suggestion` were platform cost, never debiting a student, on the reasoning that billing for a router which runs on every turn makes the credit unit meaningless.
+**Superseding decision (founder, 2026-08-21).** They are billed, folded into the credit weight of the turn that triggered them, implemented as the additive `w_aux` term (§18.3, §32.68).
+**Effect.** Platform-borne model cost is now limited to calls with no triggering turn, plus failures and Eulen's own corrections — §18.9 is the complete register. The `purpose` taxonomy and full ledger recording are unchanged; what changed is which side of the billing line each purpose falls on.
+**Recorded rather than deleted** so the reversal is legible to a later reader.
+**Governs.** §9.4, §18.3, §18.9, §25.2.
+
+### 32.58 Dormancy is computed, never materialised
+**Decision.** Downgrade sets subscription status; no job deletes or rewrites tasks, skills or state. Entitlement is evaluated at use time.
+**Constraint.** The decided behaviour is that nothing is lost and re-upgrade picks everything back up *exactly* where it was. A destructive materialisation cannot guarantee exactness, and a failed-card downgrade must be as recoverable as an intentional one, since the product deliberately does not distinguish them.
+**Governs.** §14.5, §15.5, §19.5.
+
+### 32.59 Priority admission control with aging
+**Decision.** Three priority classes by tier, with wait-time aging on the Standard class.
+**Constraint.** The tier matrix decides queue priority, and §4.14 decides that saturation queues rather than fails. Without aging, a busy paid cohort during exam week starves free-tier students indefinitely — which converts "standard queue" into "Idle does not work when it matters," a materially different product from the one decided.
+**Governs.** §20.2.
+
+### 32.60 One retrieval-side security choke point
+**Decision.** All externally fetched content passes one function performing SSRF guarding (with resolve-then-validate-then-pin), anti-bot detection, hidden-content sanitisation, then boilerplate extraction; every tool exception is credential-scrubbed.
+**Constraint.** Prompt injection is decided MVP scope, but every prior document treated it as a user-authored-content problem. Deep Research's whole mechanic is placing scraped stranger text next to the system prompt. Hostname-only SSRF validation does not stop DNS rebinding, which is a real threat for a platform-hosted service. Indefinite retention makes an unscrubbed credential in an error string permanent.
+**Governs.** §21.3, §21.4.
+
+### 32.61 Fetch posture — `robots.txt` not consulted
+**Decision.** `robots.txt` is not consulted and does not gate a fetch (founder, 2026-08-21), on the basis that this is the effective category norm. Identification, per-host throttling, `429`/`Retry-After` compliance, and the prohibition on bypassing authentication all stand.
+**Constraint.** No prior document stated any posture, in a product whose defining research mechanic is "the model picks a URL and the server fetches it," so a default would have been set by omission rather than by choice.
+**Retained exposure, recorded once.** The competitive research documents a category peer carrying active publisher copyright/scraping litigation built into its core retrieval model. That risk is accepted knowingly rather than mitigated by this decision.
+**Boundary.** This governs web fetching only. It has no bearing on §10.3.1's textbook-clearance gate, which is a separate corpus under a separate, unchanged principle.
+**Governs.** §21.4.
+
+### 32.62 PostHog is not adopted for Eulen
+**Decision.** Tinybird for Eulen's own analytics; the signed feed for Track A's reporting; no PostHog.
+**Constraint.** Tinybird is committed for Eulen and Track A's own architecture explicitly frames PostHog convergence as an option its choice preserves, not a requirement it imposes. A third analytics system would be redundant infrastructure.
+**Reversibility.** If convergence is ever wanted, Eulen emits to PostHog additionally; nothing here forecloses it.
+**Governs.** §23.1.
+
+### 32.63 Durable outbox for the Track A feed
+**Decision.** Events written to `outbound_events` in the same transaction as the state change that caused them; delivery is a worker job; `event_id` is reused verbatim on retry; a `400` is terminal and alerts.
+**Constraint.** The contract makes `event_id` the idempotency key and requires reuse on retry; it also states a `400` will fail identically on retry. A fire-and-forget call inside a request handler loses events on any failure between the state change and delivery.
+**Governs.** §23.3.
+
+### 32.64 The reconciliation counterpart is defined here
+**Decision.** `GET /internal/v1/events?since&until&cursor`, signed with the same shared secret, returning outbox envelopes verbatim.
+**Constraint.** Track A's nightly reconciliation runs against Eulen's API, and Track A's own plan records that this counterpart does not exist and is built against a test double. Returning a reshaped summary would make reconciliation impossible, since reconciliation compares envelopes.
+**Governs.** §23.4.
+
+### 32.65 The cost ledger, and reserve-then-settle
+**Decision.** Reserve before work, settle against the provider's `usage` block, record every call with `purpose` and real dollars, monitor estimate-vs-settled divergence.
+**Constraint.** The credit model rests on assumed token counts, assumed reasoning multipliers and an assumed Elicit amortization, and currently has **no verification mechanism at all**. Without reserve-then-settle the per-user worst case stops being closed-form; without the ledger the assumptions never become measurements at the recalibration trigger.
+**Governs.** §18.5, §18.6, §25.2, §25.3.
+
+### 32.66 Configuration discipline
+**Decision.** One typed settings module declaring every variable; production refuses to boot without required secrets; local/test may take documented fallbacks; a blank value is never an unset one; names are provider-agnostic.
+**Constraint.** A silent fallback in production is how a backend runs without the control it believes it has — the same failure mode Track A recorded for its own cache backend. Provider-agnostic naming means a vendor change costs no rename.
+**Governs.** §30.3.
+
+### 32.67 Platform portability — no exclusive hosting dependency
+**Decision.** No vendor may become the platform Eulen is built into. Concretely: the schema uses **only standard PostgreSQL plus pgvector**; identity sits behind an interface (§32.4); `users.id` is Eulen's own UUID with external subjects isolated in `user_identities`; every managed dependency is addressed by a **provider-agnostic connection string**; and no vendor SDK, PostgREST surface, database-function-as-application-logic, or vendor-specific extension appears anywhere in the application. **[DECIDED — founder, 2026-08-21]**
+**Constraint.** `AIMWARE_CONCEPT.md` §4.4.3 commits Supabase as the data layer and Railway as the preferred application host, but says nothing about what happens if either becomes unsuitable. Portability is cheap to preserve at design time and expensive to recover afterwards — a schema using vendor extensions, or a `users` table keyed to a provider's subject, cannot be moved without a migration touching every foreign key in the database.
+**What this permits concretely.** Running the same application against Railway Postgres instead of Supabase Postgres is a `DATABASE_URL` change plus the same Alembic migrations. Running against a different OIDC provider is one interface implementation plus a `user_identities` backfill.
+**Ruled out.** Supabase client libraries for data access; RLS as the authorization boundary (§32.21 already rules this out on testability grounds — portability is a second, independent reason); vendor-named environment variables.
+**Residual dependency, stated honestly.** Password-credentialed accounts still need a hash export or a reset flow on an identity-provider migration (§32.4), and pgvector must exist on whatever Postgres is targeted. Neither is a platform lock-in; both are real work.
+**Governs.** §3, §4.1, §4.2, §5.2, §5.3, §30.2, §30.3.
+
+### 32.68 The auxiliary overhead is an additive, measured coefficient
+**Decision.** Auxiliary model calls are billed to their triggering turn (founder, 2026-08-21) through an **additive per-turn weight `w_aux`, initialised at 0.4 credits** and recalibrated from the ledger. Bucket capacities are unchanged. Supersedes §32.57, which is retained as a record of the reversal.
+**Constraint.** The founder decision fixes *that* auxiliary cost is billed; it does not fix *how*. Three mechanisms were available and they are not equivalent.
+**Ruled out.** (a) **Redefining 1 credit to mean a complete turn including overhead** — arithmetically identical, but it changes the credit values in `AIMWARE_CONCEPT.md` §4.8.1, which are `[DECIDED]`, so it would have this document silently editing a founder decision. (b) **A multiplier on each action weight** — overcharges High-reasoning turns, because the router runs at `off` effort and the memory judge examines content rather than reasoning depth, so the auxiliary cost does not scale with the tier. (c) **Metering each auxiliary call as its own student-visible action** — accurate and unusable: a student would watch their balance move for work they did not ask for and cannot see.
+**Why additive wins.** It preserves the decided bucket capacities, prices the work correctly across all three reasoning tiers, and is a single number the ledger can measure and correct.
+**Accepted consequence, flagged not hidden.** Effective messages per window fall by the overhead ratio — roughly 29% at the initial coefficient. Whether that is acceptable against §4.8.1's generosity principle is a founder question about bucket sizing, not an implementation detail.
+**Governs.** §9.4, §18.3, §18.5, §18.6, §18.9.
+
+### 32.69 Platform-side account export is internal-only, audited, and short-lived
+**Decision.** Full per-account extraction exists as an internal, service-authenticated job for platform analysis; it is not a user-facing feature and has no `/v1` surface. Every run is audited before it executes; artifacts are deleted after 7 days; credentials are excluded; soft-deleted accounts are included and flagged. **[DECIDED — founder, 2026-08-21; controls are ARCHITECTURE]**
+**Constraint.** The purpose is platform analysis — reconstructing what a turn saw, investigating a quality complaint, building an evaluation set, an abuse investigation — not data portability, and designing it as a portability feature would produce the wrong shape and the wrong access model.
+**Why the controls, given no compliance framework is targeted (§4.17).** A capability that assembles one person's complete record in one file is a concentration of risk regardless of what regulation does or does not apply. Auditing before execution, short artifact retention, and credential exclusion are the minimum that makes it operationally safe; none of them is compliance theatre and each is a few lines.
+**Ruled out.** Inlining object-storage contents (an archive containing lecture recordings is unbounded); indefinite artifact retention (the source is retained indefinitely, the extract need not be); reachability with a student token (it is not a student feature).
+**Governs.** §4.6, §25.4.
+
+### 32.70 Diagrams as code, not as images
+**Decision.** Diagram output is a validated text specification the client renders; audio summaries are out of MVP scope. **[DECIDED — founder, 2026-08-21]**
+**Constraint.** `EULEN_UX_BLUEPRINT.md` §14 left alternate-modality outputs genuinely open, and the two candidates have very different costs. A diagram-as-code artifact is output tokens from the model already serving every turn; an image model is a new vendor and a new cost line, and a vision-capable model would touch the `[DECIDED]` provider/model pairing.
+**Ruled out.** Image generation (new vendor, new cost, not inspectable, not editable, not diffable); audio summaries (TTS vendor, per-minute cost, and Arabic TTS quality materially weaker than English — a direct collision with §22.1's equal-languages standard).
+**Obligation.** The emitted specification is schema-validated server-side before it reaches a client, and Arabic diagram labels are covered by §16.4's export acceptance tests like every other surface.
+**Governs.** §16.4, §16.4.1.
+
+---
+
+## 33. Open Items
+
+The founder decision round of **2026-08-21** closed nine of the sixteen items this register previously carried, and changed the character of the rest. What remains divides into two kinds, and conflating them is how an open item stops being tracked:
+
+- **§33.1 — Empirical.** Answered by running something, not by choosing something. Per founder direction, these are **delegated to implementation time with a standing selection rule** (below) rather than held for a decision.
+- **§33.2 — Genuinely undecided.** Still requires a judgment nobody has made.
+
+**The standing selection rule for every empirical item, per founder direction (2026-08-21):** run the experiment at implementation time and adopt whichever option delivers the **highest efficiency, confidence and accuracy** on its stated measure. No further approval is required to act on a result. Two constraints bound that authority — they are the edge of it rather than exceptions to it: an outcome may not adopt anything that contradicts a **current** `[DECIDED]` constraint — current meaning the latest founder decision on that subject, not whichever document states it (item 5 below is the one live case) — and an outcome that would change a **user-visible entitlement or price** returns to the founders rather than being applied.
+
+### 33.1 Empirical — delegated to implementation
+
+| # | Item | What it decides | How it is settled |
+|---|---|---|---|
+| 1 | **Arabic OCR / parsing acceptance gate** | The ingestion engine (§10.3.4) | KITAB-Bench + Misraj-DocOCR + 20–30 real scanned Jordanian pages including phone captures + ~10 digital Arabic PDFs, scored on reading order, text fidelity and table structure with `pdfplumber` as the measurement harness, then re-scored through §10.13's Tier 1. **Must now also cover handwriting**, since §7.6 accepts handwritten notes from day one. ~3–4 days. **Still the highest-priority experiment in the program.** Bounded downside: page images are retained (§4.3), so a wrong engine costs re-OCR compute, not re-scanning — **the genuinely irreversible variable is scan capture quality, which should be standardised before the first university is scanned** |
+| 2 | **`w_aux`, the auxiliary overhead coefficient** | Effective messages per window (§18.3) | Measured directly from §25.2's ledger as soon as real traffic exists; initialised at 0.4. **If the measured value moves effective headroom far from §4.8.1's generosity principle, that returns to the founders** — it becomes a bucket-sizing question, not a coefficient question |
+| 3 | **Throughput and latency at the real 256K operating point** | The §20.2 concurrency semaphore, and whether 256K is practical at all | Direct load test against the DeepInfra endpoint at realistic RAG-loaded prompt lengths. Safe default until then: assemble at a lower practical budget — the 256K figure is a ceiling, so operating below it contradicts nothing |
+| 4 | **Prefix-cache behaviour and pricing on the real route** | The size of Council's cost saving (§32.32) | Measure cached-vs-uncached input tokens for a multi-panelist Council run under both prompt layouts. First establish whether DeepInfra prices cached input differently at all — its cache-read rate is not broken out in the sourced pricing. The discipline costs nothing either way, so this blocks nothing |
+| 5 | **Pixel-space retrieval as a ranking signal** | Whether OCR-then-chunk is the right pipeline (§32.13's documented non-comparison) | A bounded experiment on ~50 books in both languages: visual embeddings for ranking, OCR text for quoting. **The one bounded case:** the served model is text-only, so an outcome requiring a vision-capable model would touch the `[DECIDED]` provider/model pairing (§4.2.1) and returns to the founders rather than being adopted |
+| 6 | **Firecrawl `read_paper` / `search_papers` recall vs. Elicit, bilingually** | Whether it is a complement, a fallback, or unused (§10.9) | An afternoon against realistic Jordanian-curriculum queries in both languages. **Bears directly on §33.2 item 1** — coverage here reduces Elicit exposure |
+| 7 | **Web-search provider, Arabic side** | Tavily vs. Brave (§32.11) | Both providers against Arabic and English query sets, scored on the same measure |
+| 8 | **Arabic language-verification thresholds** | The §10.7.1 local re-verification step | Tune the detector's accept threshold against the gold set until Arabic false positives from OpenAlex and DOAJ are suppressed without dropping genuine Arabic results |
+
+### 33.2 Genuinely undecided
+
+| # | Item | Status | What it blocks | What closes it |
+|---|---|---|---|---|
+| 1 | **Elicit's actual licensing terms and cost for an embedded, multi-user product** | Never established. The 2,579-credit Deep Research weight is `$49/month ÷ an assumed 100 calls/month` — the divisor is arbitrary, and the real figure could differ by two orders of magnitude in either direction | The Mach Deep Research allowance (item 2), and the credibility of the single largest action weight in the model | **A commercial conversation with Elicit, not an experiment.** Highest leverage per unit of effort of anything in this register |
+| 2 | **Numeric "limited" Deep Research allowance on Mach** | **Deferred by founder decision, 2026-08-21**, explicitly pending item 1 | Enforcing Mach's gate with a real number | Item 1, then an `economics/` sweep adding a per-tier cap parameter against the 75% Mach margin target |
+| 3 | **Arabic-*specialist* index access** | **Narrowed, not closed** (§10.7.1). The free path exists and is in MVP — DOAJ and OpenAlex, both verified by live call 2026-08-21. What remains unreachable is e-Marefa, Shamaa and Arcif, all subscription or negotiated with no public API found | Nothing today. Arabic academic grounding works through the free path with local language verification | A licensing conversation, if depth of Arabic coverage ever justifies one. Same class as Scopus/IEEE/ScienceDirect |
+| 4 | **Memory handling on university/major change** | Tone decided upstream, mechanics deliberately left open (`EULEN_UX_BLUEPRINT.md` §5.10, §14) | Nothing — §11.7 ships the reversible interim (supersede, neither delete nor blend) | A product decision; either eventual answer is implementable from a preserved row |
+| 5 | **Bucket capacities, if `w_aux` measures high** | Consequential rather than open today: the capacities are `[DECIDED]` and unchanged, but §18.3 reduces effective messages per window by the overhead ratio | Nothing today | A founder decision, and only if the measured overhead makes the effective allowance fall short of §4.8.1's calibration principle |
+| 6 | **Study-group usage attribution and permission model** | Resolved **here** (§16.5, §32.55) after being deferred by `EULEN_UX_BLUEPRINT.md` §7.7. Creation tier, membership tier and invite model are now founder-decided; these two are not | Nothing | Listed so it reads as answered-by-this-document rather than assumed. Overturnable |
+| 7 | **Billing a no-result recurring-monitoring run** | Surfaced by §18.9 as a direct consequence of billing caused work | Nothing — runs are billed today | A product call on whether a student should spend credits on silence. One line in the settle path either way |
+
+### 33.3 Closed by the 2026-08-21 decision round
+
+Recorded so a later reader does not reopen them by mistake.
+
+| Former item | Resolution |
+|---|---|
+| Attachment-type allowlist | Set — the day-one list in §7.6; video excluded |
+| Per-conversation attachment aggregate and tier multipliers | Dropped — per-file cap only; credit metering already bounds volume more tightly (§7.6) |
+| Per-tier web-search caps | Dissolved — web search returns to the general pool, so there is no second cap to derive (§18.2) |
+| Alternate-modality outputs | Split — diagrams-as-code in scope; audio summaries out of MVP scope, named explicitly (§16.4.1) |
+| User-facing full-account data export | Not in scope; replaced by platform-side export (§25.4) |
+| Firecrawl self-hosting | Hosted-only, confirmed (§32.42) |
+| Whether the retrieval evaluation harness ships | It ships; two-tier design settled (§10.13, §32.45) |
+| Platform lock-in to a single vendor | Portability is now a stated requirement with its own decision record (§32.67) |
+| Whether auxiliary model calls are billed | They are, folded into the triggering turn (§18.3) |
+
+### 33.4 Statements elsewhere that a newer founder decision has made stale
+
+Not open items, and not disagreements — **stale statements**, superseded by the 2026-08-21 decisions. The precedence rule resolves each one already: the newer founder decision governs, and these became stale on the date it was taken. Updating them at source is housekeeping, not the thing that settles them. None is edited by this document.
+
+| Document | Statement | Superseded by |
+|---|---|---|
+| `AIMWARE_CONCEPT.md` §4.8.4 | "Web search draws from a separate, distinct quota" | §18.2 — one pool, matching what `economics/` already models |
+| `EULEN_UX_BLUEPRINT.md` §10.4 | "the UI reflects two independent budgets, not one combined bar" | §18.2 — one budget bar |
+
+Additionally, `EULEN_UX_BLUEPRINT.md` §12.7's "no Arabic-language academic source with genuine public API access was found" is now **too pessimistic as written**, and should be narrowed to the §10.7.1 position rather than left standing.
+
+---
+
+*End of document.*
