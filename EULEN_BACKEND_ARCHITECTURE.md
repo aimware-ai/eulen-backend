@@ -793,7 +793,7 @@ Wire shape: `scope: {kind: "library_item"|"attachment"|"course_context", ids: [.
 | Source | Status |
 |---|---|
 | PubMed/PMC OA, arXiv, Springer free tier, Crossref, DOAJ, Elicit corpus | **In MVP** |
-| **OpenAlex** | **In MVP**, added 2026-08-21 — free, key-less, and the broadest Arabic-language surface found (§10.7.1). Also supplies citation counts for the credibility re-ranking below |
+| **OpenAlex** | **In MVP**, added 2026-08-21 — the broadest Arabic-language surface found (§10.7.1), and a source of citation counts for the credibility re-ranking below. **Not free at production volume**: metered since Feb 2026 at $1/1,000 searches, so it is a real cost line (§18.9 Group F) with a self-hosted-snapshot alternative (§10.7.2) |
 | Scopus, IEEE Xplore, ScienceDirect | **Named future options** — each requires a paid/negotiated commercial licence. Not silently dropped. |
 | e-Marefa, Shamaa, Arcif | **Named future options** — the Arabic-specialist indexes; subscription or negotiated access, no public API found (§10.7.1) |
 | **JSTOR** | **Excluded outright, not deferred.** Its terms explicitly prohibit using its data "to build, train, fine-tune, or otherwise enhance the output of any LLM" — a hard legal blocker, not a cost question. |
@@ -812,7 +812,7 @@ Implementation: `source_records` is populated on first encounter with a DOI and 
 | Source | Arabic surface | Verified | Access |
 |---|---|---|---|
 | **DOAJ** | `bibjson.language:ar` returns **624 Arabic-language open-access journals**; `bibjson.journal.language:ar` on the articles endpoint returns **227,968 articles** | Live call, 2026-08-21 | Free, **no API key**, 2 requests/second with a burst of five |
-| **OpenAlex** | `filter=language:ar` returns **822,171 works**, of which **401,533 carry an abstract** | Live call, 2026-08-21 | Free, no key |
+| **OpenAlex** | `filter=language:ar` returns **822,171 works**, of which **401,533 carry an abstract** | Live call, 2026-08-21 | **Metered since Feb 2026** — key mandatory for production, $1/day free per key, search billed at **$1 per 1,000 calls**; ID/DOI lookup free; **full dataset still free to bulk-download** |
 
 **Both carry precision limits that must be handled in code rather than trusted.**
 
@@ -824,6 +824,17 @@ Implementation: `source_records` is populated on first encounter with a DOI and 
 **Specialist Arabic databases remain out of reach on the same terms as Scopus and IEEE.** e-Marefa (~7M records), Shamaa (Arab educational research, free to read), and Arcif (the Arab citation index) are all subscription or negotiated-access, and **no public API was found for any of them**. They are named future options, not silently dropped — the same treatment §10.7 gives the paid English-language indexes.
 
 **What remains genuinely open** is narrower than the blueprint recorded: not "no Arabic academic source exists," but **"no Arabic-*specialist* index is reachable without a negotiated licence, and the free path's language metadata requires local verification."** §33 carries it in that form.
+
+### 10.7.2 OpenAlex is metered, and the bulk snapshot is the alternative
+
+**Correction of record.** An earlier draft of §10.7.1 described OpenAlex as free and key-less on the strength of a live keyless call. That call succeeded, but it is not the supported production route: **OpenAlex introduced usage-based pricing in February 2026** — an API key is mandatory for production use, each key carries **$1/day of free usage**, and **search is billed at $1 per 1,000 calls**. Lookup of a single work by DOI or ID is free, and **the full ~480M-work dataset remains free to bulk-download**. `doc/ACADEMIC_SOURCE_RESEARCH.md` §3.12 had this correct; the live call misled. **[EVIDENCE — verified 2026-08-21]**
+
+Two consequences:
+
+1. **OpenAlex search is a metered cost line**, belonging to §18.9's Group F, not a free source. At the router's expected invocation rate it is small in absolute terms, but it is not zero and it scales with users.
+2. **The bulk snapshot is a genuine architectural alternative**, and an unusually good fit here. Eulen already runs Postgres with the ingestion infrastructure to load a large corpus, already needs `language` filtering that the hosted API charges per query for, and already re-verifies language locally (§10.7.1) rather than trusting the upstream flag. Loading an OpenAlex snapshot into the existing index would convert a recurring per-search fee into a periodic bulk-refresh job, and would let the language re-verification run **once at ingestion instead of once per query.**
+
+**This is not decided here.** The trade is a metered external dependency against storage plus a refresh pipeline, and it should be settled on measured search volume once the router's real invocation rate is known. It is carried as an empirical item in §33.1.
 
 **The hard rule that travels with this, per founder decision:** a non-academic source is **never** presented or represented as an academic one. Where Eulen falls back to general web results for an Arabic query because the academic path returned nothing, the response must say so — §10.11's capability states carry the distinction, and no copy may blur it. **[DECIDED — founder, 2026-08-21]**
 
@@ -1516,6 +1527,7 @@ With auxiliary calls now folded into the triggering turn (§18.3), the set of mo
 | **Elicit seat(s)** | Flat monthly, paid regardless of call volume. The 2,579-credit Deep Research weight is `$49/month ÷ an assumed 100 calls` — see §33 item 2 | Only as an assumed per-call amortization, which is the single most fragile number in the model |
 | Firecrawl plan minimum | Monthly floor; unused credits are sunk cost | **No** |
 | Web-search API plan minimum | Same shape | **No** |
+| **OpenAlex search metering** | $1 per 1,000 searches since Feb 2026; $1/day free per key (§10.7.2) | **No** — scales with users; a self-hosted snapshot is the alternative |
 | Tinybird ingestion for the cost ledger itself | §25.2 — measuring cost costs money | **No** |
 
 **Two things worth stating plainly about this register.**
@@ -2612,6 +2624,7 @@ The founder decision round of **2026-08-21** closed nine of the sixteen items th
 | 6 | **Firecrawl `read_paper` / `search_papers` recall vs. Elicit, bilingually** | Whether it is a complement, a fallback, or unused (§10.9) | An afternoon against realistic Jordanian-curriculum queries in both languages. **Bears directly on §33.2 item 1** — coverage here reduces Elicit exposure |
 | 7 | **Web-search provider, Arabic side** | Tavily vs. Brave (§32.11) | Both providers against Arabic and English query sets, scored on the same measure |
 | 8 | **Arabic language-verification thresholds** | The §10.7.1 local re-verification step | Tune the detector's accept threshold against the gold set until Arabic false positives from OpenAlex and DOAJ are suppressed without dropping genuine Arabic results |
+| 9 | **OpenAlex: metered API vs. self-hosted bulk snapshot** | Whether academic search carries a per-query fee or a storage-plus-refresh cost (§10.7.2) | Measure the router's real OpenAlex invocation rate once live, price it against $1/1,000 searches, and compare with the snapshot's storage and refresh cost. The snapshot additionally moves language re-verification from per-query to once-at-ingestion |
 
 ### 33.2 Genuinely undecided
 
