@@ -256,6 +256,7 @@ Tables are grouped by the functional area that owns them. One package owns each 
 |---|---|
 | `credit_buckets` | Per (user, window) token-bucket state: `balance numeric`, `last_refill_at`, `capacity`, `refill_per_second` (§18.4) |
 | `credit_ledger` | Append-only, one row per metered action: `reservation_id`, `action_type`, `estimated_credits`, `settled_credits`, `real_cost_usd` (§18.6, §25.2) |
+| `web_search_quota` | The separate web-search pool (§18.2) — structurally a token bucket over the same 5h/5d windows, but a distinct budget |
 | `overage_balances`, `overage_purchases` | The third, non-time-based ledger (§18.7) |
 | `stripe_events` | Raw verified Stripe envelopes, unique on Stripe event id (§19.2) |
 | `outbound_events` | Track A feed outbox, unique on `event_id` (§23.3) |
@@ -680,6 +681,38 @@ Sources available to a turn:
 | Firecrawl | External, native | No |
 | Web search | External | **Yes**, per §4.10.1 |
 | Crossref / DOAJ / PubMed / arXiv / Springer free tier | External, metadata + credibility | No |
+
+### 10.1.1 The source-priority hierarchy — no source is a single point of failure
+
+**Sources are ranked by quality and efficiency, with the book library carrying the highest default priority. Where the required material is not found in a source, retrieval falls back to the next source in the hierarchy, and so on down.** **[DECIDED — founder, 2026-08-21]**
+
+This generalises the silo fallback in §10.5 from *within* the book library to *across the whole source stack*, and it is the single most consequential structural principle in this section, because of what it makes true:
+
+**No source's absence, incompleteness, or unavailability is a failure, a blocker, or a degradation of the process.** It means that source is unavailable and retrieval proceeds down the hierarchy. Three cases the founder has confirmed resolve this way rather than as exceptions:
+
+| Case | Resolution |
+|---|---|
+| **The book library is incomplete or not yet built** | It is treated as one paper source among others, holding the top priority slot. Its infrastructure is being prepared, and its turn comes as the corpus is built. **It is explicitly not a launch blocker** — retrieval simply starts one rung lower until the corpus exists **[DECIDED — founder, 2026-08-21]** |
+| **Elicit is unavailable** — contractually (negotiation ongoing) or operationally | Not a blocker, not a failed process, not a degraded one. The Elicit rung is skipped and retrieval continues **[DECIDED — founder, 2026-08-21]** |
+| **A silo, index or provider errors or returns nothing** | The `absent` / `empty` / `error` states of §10.11 are **fallback triggers, not terminal conditions** |
+
+**Default ordering.** Only "book library highest" is founder-decided; the ordering beneath it is set here and is tunable against §10.13's harness rather than fixed by fiat. **[ARCHITECTURE — §32.71]**
+
+```
+1. Book library            university+major silo → major → global   (§10.5)
+2. The student's own material   Library items, attachments          (§16.1)
+3. Academic sources        Elicit → OpenAlex / DOAJ / PubMed·PMC / arXiv / Springer
+4. Firecrawl read_paper    passage-level, where coverage fits       (§10.9)
+5. Web search              only if the student has enabled it       (§4.10.1)
+```
+
+Three implementation requirements follow, and none is optional:
+
+1. **The hierarchy is configuration, not control flow.** Sources are registered with a priority and a health state; adding one when a contract lands, or removing one when it lapses, is a configuration change. Nothing about Elicit's contractual status may be reachable from a code path that would need editing to survive it.
+2. **Descent is bounded by budget, not just by exhaustion.** Walking every rung on every turn would multiply latency and cost. Descent stops at the first rung that satisfies the turn, and is capped by the turn's own budget (§18.5) and a per-turn rung ceiling.
+3. **What was actually consulted is recorded per turn** in `retrieval_events` (§10.11), including rungs skipped and why. Without that, a quality regression caused by a silently unavailable source is indistinguishable from a model regression.
+
+**One honesty constraint carries through, unchanged.** Falling back is not the same as pretending. When the answer came from a lower rung than the student would expect — general web results rather than course material or peer-reviewed literature — the response says so. §22.4's hard rule stands: **a non-academic source is never presented as an academic one**, and the hierarchy's tolerance for missing sources must never become tolerance for misrepresenting which one answered.
 
 ### 10.2 The routing layer
 
@@ -1395,27 +1428,32 @@ Limits operate on a **dual rolling-window structure: 5 hours and 5 days.** **[DE
 
 **These values are configuration, read from a single source, never scattered as literals.** They are re-derivable at any time by re-running `economics/run.py`; the recalibration trigger is the first 30 days of production traffic or the first 1,000 active users, whichever comes first. **[DECIDED — `EULEN_UNIT_ECONOMICS.md` §11.1; DERIVED for the single-source requirement]**
 
-### 18.2 One pool
+### 18.2 Two pools
 
-**Every metered action draws against the same general credit pool — text, attachments, web search, Deep Research and Council alike. There is no separate web-search quota.** **[DECIDED — founder, 2026-08-21]**
+**Attachments and text messages share one general credit pool. Web search draws from a separate, distinct quota.** Deep Research and Council draw the general pool, not a dedicated allowance. The UI reflects **two independent budgets, not one combined bar**, so a student who is out of web search but not out of messages is never told they are "out." **[DECIDED — `AIMWARE_CONCEPT.md` §4.8.4; `EULEN_UX_BLUEPRINT.md` §10.2, §10.4; reaffirmed by founder 2026-08-21 with the blueprint named authoritative]**
 
-> **This supersedes a prior `[DECIDED]` constraint, which the precedence rule provides for directly: the newer founder decision governs, and the two upstream statements below became stale on the date of that decision rather than competing with it.** `AIMWARE_CONCEPT.md` §4.8.4 states "Web search draws from a separate, distinct quota," and `EULEN_UX_BLUEPRINT.md` §10.4 specifies a UI showing "two independent budgets, not one combined bar." Both were written before it was established that the economic model never priced a separate pool: `economics/eulen_economics/buckets.py` implements only the two rolling-window buckets plus the overage ledger, and `usage_model.py` places `web_search_call` in the same action mix as every other action, so **the per-tier COGS ceilings and the credit values in §18.1 were derived with web search consuming general-pool credits.** Carving out a separate quota would have added cost the margin simulation never accounted for. The founder resolved this on 2026-08-21 in favour of the model the economics already assume. **`AIMWARE_CONCEPT.md` §4.8.4 and `EULEN_UX_BLUEPRINT.md` §10.4 need updating to match; neither is edited by this document.**
+> **Resolution of record.** An earlier draft of this section collapsed both pools into one, on the reasoning that `economics/` never priced a separate quota. That was the wrong direction of travel: it made this document the sole outlier against four others. **`EULEN_UX_BLUEPRINT.md` is the authoritative basis, and it — together with `AIMWARE_CONCEPT.md` §4.8.4, `doc/USAGE_LIMIT_RESEARCH.md` §3.3, and `doc/PAPERGUIDE_RESEARCH.md` §12 — consistently specifies two pools.** The two agreed buckets are preserved. This document is realigned to them; no other document required a change. **[DECIDED — founder, 2026-08-21]**
 
-Three consequences follow, all simplifications: one budget bar rather than two, no `web_search_quota` table, and no per-tier web-search cap to derive. Per-tier web-search *generosity* is now expressed the way every other action's is — through the tier's credit allowance and the action's weight — rather than through a second enforcement mechanism. **[DERIVED]**
+**The genuine consequence, which does not disappear by resolving the contradiction:** `economics/eulen_economics/buckets.py` implements only the two rolling-window buckets plus the overage ledger, and `usage_model.py` places `web_search_call` in the same action mix as every other action. **The per-tier COGS ceilings in `EULEN_UNIT_ECONOMICS.md` §5.1 were therefore derived with web search consuming general-pool credits.** A separate quota is additional cost the margin simulation has not priced. Two things follow:
+
+1. **The economics package is now the outlier, not this document.** It needs a third bucket to model what the product actually does. Recorded in §33.2 as an item against `economics/`, not against the architecture.
+2. **Per-tier web-search caps must be derived, and they are not free.** At the observed ≈$0.006/call (§18.3), a 20-call-per-5-day allowance is ~120 calls/month, or **~$0.72 against Idle's entire $1.00 monthly ceiling.** Sizing them is a real budget decision, reopened in §33.2.
+
+The separate quota is enforced by the same token-bucket mechanism as the general pool (§18.4) over the same 5-hour and 5-day windows — a third and fourth bucket keyed to the same user, not a different algorithm.
 
 ### 18.3 Weights, and the auxiliary overhead
 
 Base action weights (`EULEN_UNIT_ECONOMICS.md` §2.2):
 
-| Action | Base weight |
-|---|---|
-| Low-reasoning message | 1 |
-| Medium-reasoning message | 2.5 |
-| High-reasoning message | 6 |
-| Web search call | ≈32 |
-| Council deliberation | ≈30 |
-| Attachment processing | ≈84 |
-| Deep Research | ≈2,579 |
+| Action | Base weight | Pool |
+|---|---|---|
+| Low-reasoning message | 1 | General |
+| Medium-reasoning message | 2.5 | General |
+| High-reasoning message | 6 | General |
+| Council deliberation | ≈30 | General |
+| Attachment processing | ≈84 | General |
+| Deep Research | ≈2,579 | General |
+| **Web search call** | ≈32 | **Web-search quota** (§18.2) |
 
 **Every user-initiated turn additionally debits an auxiliary weight `w_aux`**, covering the model calls the turn causes but did not explicitly request — the router (every turn), the memory lifecycle judge, compaction when it fires, title generation on a thread's first turn, and skill suggestion. **[DECIDED — founder, 2026-08-21]**
 
@@ -1471,7 +1509,15 @@ The single sharpest complaint found across the entire competitive research was a
 
 ### 18.9 Platform-borne model cost — the complete register
 
-With auxiliary calls now folded into the triggering turn (§18.3), the set of model-related costs Aimware absorbs rather than passing to the student is smaller and sharply defined. **This is the complete list**, assembled from every model-invoking path in this document. Each row states whether the tier COGS ceilings in `EULEN_UNIT_ECONOMICS.md` §5.1 already account for it — which is the part that matters, because **five of these six groups sit entirely outside those ceilings and are therefore invisible to the current margin simulation.**
+**The governing attribution rule, per founder decision (2026-08-21):** *any action the model takes that is directly related to executing the model's operation in the course of fulfilling a user's prompt or request belongs to that user's buckets — including operations involving memory, where that memory is drawn from the user's buckets. Such records must never be classified as platform cost.*
+
+Three classification consequences follow, and they narrow this register further than §18.3 alone did:
+
+1. **Every memory-layer operation attributable to a user is billed to that user** — the lifecycle judge, fact embedding on write, and re-embedding after a panel edit alike. Memory is no longer split between `w_aux` and platform cost; it is user-attributed in full.
+2. **Marginal per-request retrieval cost is user-attributed**, because it is caused by fulfilling the request. A web-search call already carries its own weight against its own pool (§18.2); academic-source calls caused by a turn are attributed to that turn.
+3. **Fixed subscription floors remain platform cost**, because they are paid whether or not any student makes a request. The dividing line in Group E below is therefore *marginal versus fixed*, not *external versus internal*.
+
+What remains here is the genuinely complete list of model-related cost Aimware absorbs rather than passing on. Each row states whether the tier COGS ceilings in `EULEN_UNIT_ECONOMICS.md` §5.1 account for it — the part that matters, because **every group but one sits entirely outside those ceilings and is invisible to the current margin simulation.**
 
 **Group A — model calls with no triggering user turn**
 
@@ -1499,7 +1545,8 @@ With auxiliary calls now folded into the triggering turn (§18.3), the set of mo
 | **Re-OCR and re-embedding after an engine or model change** | §33 items 1 and 12; a real, recurring possibility, not hypothetical | **No** |
 | Grobid reference extraction | §16.4, per academic PDF | **No** (CPU, not tokens) |
 | Cross-encoder reranking | §10.5, every grounded turn | **No** (CPU, not tokens) |
-| Memory-fact embedding on write and edit | §11.2, §11.4 | Folded into `w_aux` where turn-triggered; panel edits are not |
+
+**Memory operations are deliberately absent from Group C.** Under the attribution rule above they belong to the user's buckets in full — lifecycle judgements, embedding on write, and re-embedding after a panel edit — and are billed through `w_aux` (turn-triggered) or as a negligible direct debit (panel-initiated). They are recorded here only to make their absence legible rather than look like an oversight.
 
 **Group D — development, evaluation and calibration spend**
 
@@ -1520,23 +1567,29 @@ With auxiliary calls now folded into the triggering turn (§18.3), the set of mo
 |---|---|---|
 | **The entire Idle tier** | A deliberate cost centre at a flat $1.00/user/month ceiling — not a margin target | **It *is* the ceiling.** At scale this is the largest recurring platform-borne cost in the product: at the Base scenario's mature 120,002 active users, an all-Idle population would run $120K/month at ceiling |
 
-**Group F — model-adjacent third-party cost that is not metered per turn**
+**Group F — fixed third-party floors, paid whether or not anyone makes a request**
 
-| Item | Where | In the tier COGS ceiling? |
+Only the *fixed* component belongs here. Per-request cost against these same vendors is user-attributed under the rule above, and is not platform cost.
+
+| Item | Fixed component (platform) | Marginal component (user's buckets) |
 |---|---|---|
-| **Elicit seat(s)** | Flat monthly, paid regardless of call volume. The 2,579-credit Deep Research weight is `$49/month ÷ an assumed 100 calls` — see §33 item 2 | Only as an assumed per-call amortization, which is the single most fragile number in the model |
-| Firecrawl plan minimum | Monthly floor; unused credits are sunk cost | **No** |
-| Web-search API plan minimum | Same shape | **No** |
-| **OpenAlex search metering** | $1 per 1,000 searches since Feb 2026; $1/day free per key (§10.7.2) | **No** — scales with users; a self-hosted snapshot is the alternative |
-| Tinybird ingestion for the cost ledger itself | §25.2 — measuring cost costs money | **No** |
+| **Elicit** | The monthly seat, paid regardless of call volume — see §33.2 item 1 | Per-call cost, amortized into the Deep Research weight |
+| **Firecrawl** | Plan minimum; unused credits are sunk | Per-page scrape cost caused by a turn |
+| **Web-search API** | Plan minimum | Per-call cost — already its own ≈32 weight against the web-search quota (§18.2) |
+| **OpenAlex** | $1/day free allowance per key | $1 per 1,000 searches beyond it (§10.7.2), caused by turns; a self-hosted snapshot converts this into Group C |
+| **Tinybird** | Ingestion for the cost ledger itself — §25.2, measuring cost costs money | — |
 
 **Two things worth stating plainly about this register.**
 
-First, **the tier COGS ceilings cover Group E and the per-turn portion of nothing else.** Groups A–D and F are above-the-line costs the margin simulation never counted, so the simulated 75–90% margins are gross margins on conversational inference, not company margins. That is not an error in the economics package — it was scoped to per-user conversational cost — but reading its output as total cost would be.
+First, **the tier COGS ceilings cover Group E and the per-turn portion of nothing else.** Groups A–D and F's fixed components are above-the-line costs the margin simulation never counted, so the simulated 75–90% margins are gross margins on conversational inference, not company margins. That is not an error in the economics package — it was scoped to per-user conversational cost — but reading its output as total cost would be.
 
 Second, **most of these are currently unmeasured.** §25.2's `purpose`-tagged ledger is what converts this list from an inventory into a number, and every item above is tagged so it can be summed independently.
 
-**One consequence of §18.3 worth surfacing:** a recurring-monitoring run (§14.3) that finds nothing worth surfacing is still billed to the student, because the work genuinely happened. That is consistent with the principle that caused work is billed, but it means a student can spend credits on silence. If that reads wrong, the alternative — absorbing no-result runs as platform cost — is a one-line change to the settle path. Flagged, not decided.
+**Two consequences of the attribution rule, surfaced rather than buried.**
+
+A recurring-monitoring run (§14.3) that finds nothing worth surfacing is **billed to the student**, because the work genuinely happened in service of a standing instruction they set up. That follows directly from the rule, but it means a student can spend credits on silence.
+
+**Group B is my reading of the rule's boundary, not something the rule states.** Failed generations, citation-enforcement regenerations, structured-output retries and provider retries all occur "in the course of fulfilling a user's request" by the letter — but none of them *fulfils* it, and charging a student for Eulen's own failure would cut against §18.6's rule that a settled overage is absorbed rather than charged back. **I have therefore kept them as platform cost.** If the intended reading is stricter — that any token spent on the request path is the user's regardless of outcome — this is the one group that moves, and it is a one-line change to the settle path.
 
 ### 18.10 Priority
 
@@ -2180,13 +2233,15 @@ Every architectural decision this document makes or carries, in one place. **Bas
 | 75 | Configuration | One typed settings module; production refuses to boot without required secrets; provider-agnostic names | ARCHITECTURE §32.66 |
 | 76 | Migrations | Expand-migrate-contract; no down-migration required for rollback | §30.4 |
 | 77 | Licensing | Five-item register; PyMuPDF/MinerU/llama-parse excluded; Surya weights flagged; Firecrawl hosted-only | EVIDENCE synthesis §2.8 |
-| 78 | Credit pools | **One pool.** Web search returns to the general pool; no separate quota, no second budget bar | DECIDED founder 2026-08-21 / §18.2 |
+| 78 | Credit pools | **Two pools.** General (text/attachments/Council/Deep Research) + a separate web-search quota; two budget bars | DECIDED §4.8.4 + blueprint §10.4, reaffirmed founder 2026-08-21 / §18.2 |
 | 79 | Platform-borne cost | Complete register of model cost Aimware absorbs, by group, with COGS-ceiling coverage stated | §18.9 |
 | 80 | Attachment allowlist | Day-one set incl. handwritten notes, audio, code, `.bib`/`.ris`; **video excluded**; per-file caps only | DECIDED founder 2026-08-21 / §7.6 |
 | 81 | Alternate modalities | **Diagrams as validated code**, rendered client-side; audio summaries out of MVP scope | DECIDED founder 2026-08-21 / ARCHITECTURE §32.70 |
 | 82 | Account data export | **Platform-side only**, internal, audited before execution, 7-day artifact retention; no user-facing archive | DECIDED founder 2026-08-21 / ARCHITECTURE §32.69 |
 | 83 | Arabic academic sources | DOAJ + OpenAlex language filters verified live; **Eulen re-verifies language locally**; specialist indexes remain licensed-only | DECIDED founder 2026-08-21 / EVIDENCE §10.7.1 |
 | 84 | Platform portability | No exclusive vendor; standard Postgres only, identity behind an interface, provider-agnostic connection strings | DECIDED founder 2026-08-21 / ARCHITECTURE §32.67 |
+| 85 | Source-priority hierarchy | Ranked sources, book library highest, fall through on absence; no source is a blocker or a failure | DECIDED founder 2026-08-21 / ARCHITECTURE §32.71 |
+| 86 | Cost attribution rule | Work serving a user's request — memory included — belongs to that user's buckets, never platform-cost | DECIDED founder 2026-08-21 / §18.9 |
 
 ---
 
@@ -2571,6 +2626,13 @@ Each record states the decision, the constraint that determines it, the alternat
 **Constraint.** A silent fallback in production is how a backend runs without the control it believes it has — the same failure mode Track A recorded for its own cache backend. Provider-agnostic naming means a vendor change costs no rename.
 **Governs.** §30.3.
 
+### 32.71 Source-priority hierarchy and its default ordering
+**Decision.** Retrieval walks a ranked source hierarchy, book library highest (founder, 2026-08-21); the ordering beneath it, the bounded-descent rule, and the configuration-not-control-flow requirement are settled here.
+**Constraint.** Two live realities forced this: the book library is a months-long scanning operation that will not be complete at launch, and the Elicit contract is still under negotiation. An architecture in which either is load-bearing would make launch hostage to an operational process and a commercial one. Ranking sources and falling through makes both non-blocking without weakening any grounded answer that *can* be produced.
+**Ruled out.** Hard-coding a source order in control flow (a lapsed or newly-signed contract would then require a code change); unbounded descent through every rung on every turn (multiplies latency and cost for diminishing returns); treating `absent`/`error` as terminal (that is the failure §10.11 exists to prevent, relocated).
+**Boundary.** Tolerance for a missing source is not tolerance for misrepresenting which source answered — §22.4's rule that a non-academic source is never presented as an academic one is unaffected, and the response must disclose when it answered from a lower rung.
+**Governs.** §10.1.1, §10.5, §10.11, §12.
+
 ### 32.67 Platform portability — no exclusive hosting dependency
 **Decision.** No vendor may become the platform Eulen is built into. Concretely: the schema uses **only standard PostgreSQL plus pgvector**; identity sits behind an interface (§32.4); `users.id` is Eulen's own UUID with external subjects isolated in `user_identities`; every managed dependency is addressed by a **provider-agnostic connection string**; and no vendor SDK, PostgREST surface, database-function-as-application-logic, or vendor-specific extension appears anywhere in the application. **[DECIDED — founder, 2026-08-21]**
 **Constraint.** `AIMWARE_CONCEPT.md` §4.4.3 commits Supabase as the data layer and Railway as the preferred application host, but says nothing about what happens if either becomes unsuitable. Portability is cheap to preserve at design time and expensive to recover afterwards — a schema using vendor extensions, or a `users` table keyed to a provider's subject, cannot be moved without a migration touching every foreign key in the database.
@@ -2636,6 +2698,8 @@ The founder decision round of **2026-08-21** closed nine of the sixteen items th
 | 4 | **Memory handling on university/major change** | Tone decided upstream, mechanics deliberately left open (`EULEN_UX_BLUEPRINT.md` §5.10, §14) | Nothing — §11.7 ships the reversible interim (supersede, neither delete nor blend) | A product decision; either eventual answer is implementable from a preserved row |
 | 5 | **Bucket capacities, if `w_aux` measures high** | Consequential rather than open today: the capacities are `[DECIDED]` and unchanged, but §18.3 reduces effective messages per window by the overhead ratio | Nothing today | A founder decision, and only if the measured overhead makes the effective allowance fall short of §4.8.1's calibration principle |
 | 6 | **Study-group usage attribution and permission model** | Resolved **here** (§16.5, §32.55) after being deferred by `EULEN_UX_BLUEPRINT.md` §7.7. Creation tier, membership tier and invite model are now founder-decided; these two are not | Nothing | Listed so it reads as answered-by-this-document rather than assumed. Overturnable |
+| 8 | **Per-tier web-search caps** | **Reopened 2026-08-21.** The two-pool model is authoritative (§18.2), so a separate quota needs per-tier numbers that no document supplies | Enforcing the web-search quota with real values | An `economics/` derivation once that package models a third bucket (item 9). At ~$0.006/call, ~120 calls/month is ~$0.72 against Idle's entire $1.00 ceiling — the sizing is a real budget call, not arithmetic |
+| 9 | **`economics/` models one pool, the product has two** | **Surfaced 2026-08-21.** `buckets.py` implements two rolling-window buckets plus overage; `usage_model.py` puts `web_search_call` in the general action mix. The per-tier COGS ceilings were derived on that basis | Trusting the simulated margins once a separate web-search quota is funded | Adding a third bucket to `economics/` and re-running `run.py`. **This is a gap in the package, not in the architecture** |
 | 7 | **Billing a no-result recurring-monitoring run** | Surfaced by §18.9 as a direct consequence of billing caused work | Nothing — runs are billed today | A product call on whether a student should spend credits on silence. One line in the settle path either way |
 
 ### 33.3 Closed by the 2026-08-21 decision round
@@ -2646,7 +2710,6 @@ Recorded so a later reader does not reopen them by mistake.
 |---|---|
 | Attachment-type allowlist | Set — the day-one list in §7.6; video excluded |
 | Per-conversation attachment aggregate and tier multipliers | Dropped — per-file cap only; credit metering already bounds volume more tightly (§7.6) |
-| Per-tier web-search caps | Dissolved — web search returns to the general pool, so there is no second cap to derive (§18.2) |
 | Alternate-modality outputs | Split — diagrams-as-code in scope; audio summaries out of MVP scope, named explicitly (§16.4.1) |
 | User-facing full-account data export | Not in scope; replaced by platform-side export (§25.4) |
 | Firecrawl self-hosting | Hosted-only, confirmed (§32.42) |
@@ -2654,16 +2717,23 @@ Recorded so a later reader does not reopen them by mistake.
 | Platform lock-in to a single vendor | Portability is now a stated requirement with its own decision record (§32.67) |
 | Whether auxiliary model calls are billed | They are, folded into the triggering turn (§18.3) |
 
-### 33.4 Statements elsewhere that a newer founder decision has made stale
+### 33.4 Cross-document consistency — resolved
 
-Not open items, and not disagreements — **stale statements**, superseded by the 2026-08-21 decisions. The precedence rule resolves each one already: the newer founder decision governs, and these became stale on the date it was taken. Updating them at source is housekeeping, not the thing that settles them. None is edited by this document.
+**The credit-pool contradiction is closed.** `EULEN_UX_BLUEPRINT.md` is the authoritative basis (founder, 2026-08-21), and the two agreed buckets are preserved. Every document in the repository now says the same thing, and **this document was the one that changed**:
 
-| Document | Statement | Superseded by |
+| Document | Says | Status |
 |---|---|---|
-| `AIMWARE_CONCEPT.md` §4.8.4 | "Web search draws from a separate, distinct quota" | §18.2 — one pool, matching what `economics/` already models |
-| `EULEN_UX_BLUEPRINT.md` §10.4 | "the UI reflects two independent budgets, not one combined bar" | §18.2 — one budget bar |
+| `EULEN_UX_BLUEPRINT.md` §10.2, §10.4 | Two pools; two independent budget bars | **Authoritative — unchanged** |
+| `AIMWARE_CONCEPT.md` §4.8.4 | "Web search draws from a separate, distinct quota" | Consistent — unchanged |
+| `doc/USAGE_LIMIT_RESEARCH.md` §3.3 | "Eulen's own text/attachment pool vs. separate web-search quota split" | Consistent — unchanged |
+| `doc/PAPERGUIDE_RESEARCH.md` §12 | "attachments and text share one pool while web search draws a separate [quota]" | Consistent — unchanged |
+| **`EULEN_BACKEND_ARCHITECTURE.md` §18.2** | Previously collapsed both into one pool | **Realigned to two pools, 2026-08-21** |
 
-Additionally, `EULEN_UX_BLUEPRINT.md` §12.7's "no Arabic-language academic source with genuine public API access was found" is now **too pessimistic as written**, and should be narrowed to the §10.7.1 position rather than left standing.
+No other document required an edit, and none was made to one.
+
+**One real mismatch survives, and it is in code rather than prose.** `economics/` implements a single pool (`buckets.py` has two rolling-window buckets plus overage; `usage_model.py` puts `web_search_call` in the general action mix). The per-tier COGS ceilings were derived on that basis, so the package now understates cost for a product that meters web search separately. Tracked as §33.2 item 9, against `economics/` — not against the architecture.
+
+**One further statement remains too pessimistic as written**, unrelated to the pool question: `EULEN_UX_BLUEPRINT.md` §12.7's "no Arabic-language academic source with genuine public API access was found" should be narrowed to the §10.7.1 position. Not edited here.
 
 ---
 
