@@ -1,0 +1,541 @@
+# Eulen — Backend Implementation Plan
+
+**Status:** Finalized implementation plan
+**Applies to:** The Eulen backend (`eulen.ai`) — Delivery Track B, as architected in `EULEN_BACKEND_ARCHITECTURE.md`
+**Scope:** **Backend only.** No frontend, no mobile, no desktop, and no non-engineering operational workstream is sequenced here. Where the backend consumes something produced outside it, that thing is an **external dependency** (§0.5), never a phase.
+**Document role:** This document sequences `EULEN_BACKEND_ARCHITECTURE.md` into twelve implementation phases. **It introduces no architecture of its own.** Where the two documents touch the same subject they are kept in exact agreement, and the architecture document remains authoritative. If this plan appears to decide something the architecture does not, that is a defect in this plan.
+
+---
+
+## 0. How to use this document
+
+### 0.1 What each phase specifies
+
+| Field | Meaning |
+|---|---|
+| **Establishes** | What exists after this phase that did not before |
+| **Depends on** | Phases that must complete first, and why — not a courtesy ordering |
+| **Scope** | The deliverables, each traced to an architecture section |
+| **Provisioning** | Third-party accounts, contracts and services this phase requires. Per founder direction, provisioning happens **at the stage that needs it**, not up front |
+| **Verification** | How the phase is known to be done. Every phase gates on tests, not on a demo |
+| **Explicitly not in this phase** | Stated where a reader would reasonably expect something to be here |
+
+### 0.2 Launch scope
+
+**Everything in the tier matrix ships before launch.** **[DECIDED — founder, 2026-08-21]** There is no staged feature rollout, no Idle-and-Mach-first release, and no closed beta phase in this plan. Every capability in `AIMWARE_CONCEPT.md` §4.9.2 and `EULEN_UX_BLUEPRINT.md` §10.2 — including the Escape-tier agentic layer, Council, study groups and user-created skills — is in scope for the first shippable release.
+
+The direct consequence, stated once: **Phases 10 and 11 are not deferrable.** Under a core-first launch they would be, which is why the scope decision is recorded here rather than assumed.
+
+### 0.3 Sequencing principle
+
+**Phases are ordered by dependency, never by calendar.** No launch date or deadline exists for either track (`AIMWARE_CONCEPT.md` §2.3), so nothing here carries a duration, an estimate, or a date. A phase is done when its verification passes.
+
+Two ordering rules are load-bearing and hold throughout:
+
+1. **Nothing calls the inference provider before metering exists.** Phase 4 precedes Phase 5 so that no model call is ever made on an unmetered path. Building inference first and retrofitting metering would mean an unbounded-cost window during development and a settle path added after the fact to code that never expected one.
+2. **Nothing user-facing is built before the entitlement resolver exists.** Every capability is deny-by-default and tier-gated (§5.3), so the resolver is a Phase 3/4 primitive rather than a per-feature concern.
+
+### 0.4 Standing conventions, binding on every phase
+
+Established in Phase 1, and every later phase extends rather than re-litigates them:
+
+- **Every new module contributing model-visible content carries a `## Model Experience` block** stating what text it puts in front of the model, what that costs, and whether it invalidates prefix-cache reuse. Lint-enforced (§9.8, §32.36).
+- **Auxiliary model calls append, never prepend** (§9.4, §32.32). Any phase adding a model call inherits this.
+- **Every model call declares a `purpose`** from the closed enum and is recorded in the cost ledger (§9.4, §25.2).
+- **Migrations are expand-migrate-contract** — every migration is backward-compatible with the previous application version, so rollback never needs a down-migration against live data (§30.4).
+- **Tests mirror the package they cover.** Deliberate absences are documented rather than left as gaps.
+- **`mypy --strict` and `ruff` gate every merge** from Phase 1 onward (§29.1).
+
+### 0.5 External dependencies — consumed, not built
+
+Two things this backend depends on are produced outside it. Neither is a phase, neither is on the critical path, and neither blocks launch.
+
+| External dependency | Produced by | Consumed by | Blocking? |
+|---|---|---|---|
+| **The book-library scanning operation** — physical textbook acquisition from Jordanian universities, in-house manual scanning university by university, and the legal clearance that gates it (`AIMWARE_CONCEPT.md` §4.3.1, §4.3.2) | Aimware operations, outside engineering | **Phase 9**, which builds the pipeline that ingests whatever the operation has produced | **No.** §10.1.1's source-priority hierarchy makes an absent or incomplete book library ordinary fallback rather than failure. Phase 9 ships a working pipeline against whatever corpus exists — including none |
+| **The Elicit commercial agreement** — still under negotiation (§33.2 item 1) | Founders | **Phase 8**, which builds the Elicit rung behind the hierarchy | **No.** An unavailable Elicit is a skipped rung, not a degraded process (§10.1.1). Phase 8 builds and tests the rung against a contract double; the live contract can land at any point without rework |
+
+**Legal clearance for scanned material is handled and is not an engineering concern.** **[DECIDED — founder, 2026-08-21]** Phase 9 still implements the `licence_cleared_at` gate (§10.3.1) because it is a schema-enforced correctness mechanism, not a project dependency.
+
+### 0.6 What is deliberately absent from this plan
+
+- **Any frontend work.** The web client, and later the native mobile and desktop clients, consume the API in §26. Their construction is a separate effort.
+- **The book-library scanning operation itself** (§0.5).
+- **Team structure, ownership, and role division** — explicitly out of scope upstream (`AIMWARE_CONCEPT.md` §1.4, §2.1). This plan therefore assumes no particular parallelism and orders phases as if executed in sequence. Phases that *can* run in parallel are marked, but nothing depends on that.
+- **Any new architecture.** See the document role above.
+
+---
+
+## Phase map
+
+| # | Phase | Establishes |
+|---|---|---|
+| 1 | Foundation, toolchain & deployable skeleton | A deployable, typed, tested, observable empty service |
+| 2 | Data layer & portability spine | Postgres/pgvector, Redis, object storage — with vendor portability enforced |
+| 3 | Identity, accounts, onboarding & abuse prevention | Who a user is, and the deny-by-default authorization boundary |
+| 4 | Subscriptions, entitlements, metering & the cost ledger | What a user is allowed to do, what it costs, and who pays |
+| 5 | Inference layer, admission control & saturation | The first model call, correctly metered and correctly queued |
+| 6 | Conversation, context assembly, memory & streaming | A complete, ungrounded chat turn, end to end |
+| 7 | Retrieval, grounding & the citation guarantee | Grounded answers with verified citations |
+| 8 | External sources & the retrieval-side security boundary | Every source rung beneath the book library, safely fetched |
+| 9 | Ingestion — attachments, and consuming the book library | Documents becoming retrievable chunks |
+| 10 | Agentic capability — Deep Research, Council, agent tasks, skills | The Escape-tier layer |
+| 11 | Workspace — Library, Writer, artifacts & export | What a student produces and takes away |
+| 12 | Retention surfaces, analytics & launch readiness | Dashboard, the Track A feed, and the gates that permit go-live |
+
+---
+
+## Phase 1 — Foundation, toolchain & deployable skeleton
+
+**Establishes.** A FastAPI service that deploys, reports health, logs correctly, and refuses to merge untyped or unlinted code. Nothing domain-specific.
+
+**Depends on.** Nothing.
+
+**Scope.**
+- Repository layout: `config/` (settings only, never domain code) and `eulen/` application packages registered from the start, so the functional-area boundary in §1 is legible in the directory tree.
+- `uv` project, committed lockfile; `ruff`, `mypy --strict`, `pytest` + `pytest-asyncio` + `factory_boy` + `coverage`; `pre-commit` wiring lint, types and hygiene (§29.1, §32.2).
+- Settings: four modules (`base`/`local`/`test`/`production`) with `pydantic-settings`. `base` declares every environment variable the backend will ever read. **Production requires `DATABASE_URL`, `REDIS_URL`, the provider key, Stripe secrets and the Track A shared secret and refuses to boot without them**; local/test may take documented fallbacks. **A blank value is never treated as unset.** Variable names are provider-agnostic (§30.3, §32.66).
+- Structured JSON logging with a request/generation correlation id, and **redaction applied at the logging boundary rather than at call sites** (§25.1).
+- `/health` (liveness) and `/health/ready` (dependency readiness), where readiness distinguishes **"not configured" from "configured but failing"** (§25.5).
+- Sentry, with PII and credential scrubbing configured **before first deploy**, not after (§21.7, §32.17).
+- GitHub Actions: lint → type-check → test → build, gating merges.
+- Railway deployment of the empty service, plus the `Procfile` process definitions for the four roles (`api`, `worker`, `scheduler`, `ingest`) even where three are not yet implemented (§30.1).
+- The `Model Experience` lint rule (§0.4), active from the first module that could violate it.
+
+**Provisioning.** Railway; Sentry; GitHub repository and Actions.
+
+**Verification.**
+- CI green on an empty service; `mypy --strict` clean.
+- The service boots locally with no external services configured, and **fails to boot in production configuration with a required variable missing** — asserted by test, not by inspection.
+- A blank-vs-unset settings test.
+- Readiness returns the three-state distinction correctly against a deliberately unconfigured dependency.
+- Deployed instance reachable and reporting healthy.
+
+**Explicitly not in this phase.** Any database, any model call, any authentication.
+
+---
+
+## Phase 2 — Data layer & portability spine
+
+**Establishes.** Every persistence primitive, with vendor portability enforced by construction rather than by intention.
+
+**Depends on.** Phase 1 (settings, logging, CI).
+
+**Scope.**
+- Postgres with `pgvector`, via **SQLAlchemy 2.x async** and **Alembic**. Base model conventions: `created_at` on every table, indexed `user_id` on every user-scoped table (§4.2).
+- **The portability constraints of §32.67, enforced and tested:** standard PostgreSQL and pgvector only; **no vendor extensions, no PostgREST, no vendor client library, no database function used as application logic**, and **RLS is not the authorization boundary** (§32.21). A test asserts the migration set applies cleanly to a plain Postgres instance carrying only `pgvector` — this is what makes "portable to Railway Postgres" a fact rather than a claim.
+- Redis (TLS, `rediss://`) with the five key-prefix roles reserved: job queues, credit buckets, admission control, generation streams, application cache. **Every cached value carries an explicit TTL** (§4.4).
+- Object storage: S3-compatible via `boto3` on Cloudflare R2, **private buckets, short-lived presigned reads (default 300s)**, the four key prefixes (`att/`, `page/`, `exp/`, `tmp/`) with their lifecycle rules, and **content-addressing by SHA-256** so forks and duplicate uploads share one object (§4.3, §32.5, §32.22).
+- **ARQ** worker and the **Postgres-backed scheduler dispatcher** skeletons — the durable due-work table with `FOR UPDATE SKIP LOCKED` claiming, safe under two replicas (§24, §32.7, §32.8). No jobs yet; the mechanism only.
+- Migration discipline: expand-migrate-contract, run as a release step rather than at boot (§30.4).
+
+**Provisioning.** Supabase (or equivalent managed Postgres); Upstash Redis; Cloudflare R2.
+
+**Verification.**
+- Migrations apply and roll back cleanly against a real Postgres in CI, and against a **plain** Postgres to prove portability.
+- Redis and object storage exercised against real services in CI, not stubs (§29.3).
+- Presigned URL expiry asserted; a bucket-level public-read attempt fails.
+- Content-addressing test: the same bytes uploaded twice produce one object.
+- Scheduler claiming is safe under concurrent dispatchers.
+
+**Explicitly not in this phase.** Domain tables beyond base conventions. Those arrive with the phases that own them.
+
+---
+
+## Phase 3 — Identity, accounts, onboarding & abuse prevention
+
+**Establishes.** Who a user is, and the deny-by-default boundary every later phase depends on.
+
+**Depends on.** Phase 2 (persistence).
+
+**Scope.**
+- The **`IdentityProvider` interface** — bearer token in, `(provider, subject, email, email_verified)` out, verified against a JWKS endpoint. Standard OIDC, not a vendor mechanism. **Supabase Auth is the launch implementation** (§5.2, §32.4).
+- `users` with an **Eulen-owned UUID primary key**, and `user_identities` mapping `(provider, provider_subject)` — the two properties that make the identity provider swappable (§32.67). Lazy row creation on first authenticated request.
+- **Deny-by-default authorization**: one dependency resolving `(user, subscription, entitlements)` per request, required by every route except `/health` and the Stripe webhook. Entitlement checks are never client-trusted (§5.3).
+- Profile: `PATCH /v1/me/profile` with every field independently optional. **No onboarding state machine, no completion flag, no server-enforced step order** (§5.4, §32.24). `universities` / `majors` reference entities with alias resolution and an unresolved-value path.
+- Institutional-email detection: disposable-domain blocklist with a scheduled refresh, plus the institutional-pattern heuristic. **Neither blocks registration**; a disposable hit is an abuse signal only. Detection unlocks nothing and is never surfaced (§5.1).
+- Role handling: a single field read later by the prompt assembler, **appearing in no authorization check and nowhere in the metering path** (§5.5).
+- Abuse controls: **Cloudflare Turnstile** at signup/reset/checkpoints; the **email-verification gate**, where unverified accounts may sign in but **may not consume credits**, with distinct copy from a usage block; `device_signals` correlation with the escalation ladder (§6.1–§6.3, §32.16).
+- Rate limiting, Redis-backed so limits hold across processes: strict on auth-adjacent endpoints, generous per-user elsewhere, deliberately high on webhooks (§6.4).
+- `profile.context_changed` signal on university/major change — **a fixed, voice-reviewed string, not a model call** (§5.6, §32.25).
+- Account soft-delete (§4.6).
+
+**Provisioning.** Supabase Auth (Google and Facebook OAuth applications); Cloudflare Turnstile; Resend for transactional email.
+
+**Verification.**
+- Every route rejects unauthenticated access; a per-endpoint authorization test suite, since §32.21 makes application code the security boundary.
+- An unverified account is blocked from credit consumption with the correct distinct error.
+- Profile fields are independently optional — a PATCH of any single field succeeds with all others absent.
+- Turnstile verification failure emits the correct abuse signal.
+- Identity-provider swap test: a second stub implementation of the interface authenticates the same `users` row through `user_identities`.
+
+---
+
+## Phase 4 — Subscriptions, entitlements, metering & the cost ledger
+
+**Establishes.** What a user may do, what it costs, who pays, and the ledger that will later prove whether the credit model is real. **Nothing calls a model until this exists** (§0.3).
+
+**Depends on.** Phase 3 (identity, entitlement resolver).
+
+**Scope.**
+- **Subscriptions and billing.** Stripe as sole processor; Idle/Mach/Escape; **annual and monthly at launch with annual defaulted**; prices and daily-equivalents exposed as computed values so a price change needs no client release (§19.1–§19.3).
+- Stripe webhook receiver following the Track A discipline exactly: **verify → persist the raw envelope synchronously (one indexed insert) → 200 → dispatch to a worker.** Idempotent on Stripe event id; **unknown event types stored and acknowledged, never rejected** (§19.2).
+- **Two credit pools** (§18.2): the general pool (text, attachments, Council, Deep Research) and the **separate web-search quota**, both enforced by the same token-bucket mechanism over the same 5h/5d windows, surfaced as two independent budgets.
+- **Token buckets** (§18.4): two per pool per user, continuous refill, most-restrictive-wins, **check-and-deduct atomic via a Redis Lua script**, mirrored to `credit_buckets` on settle so a Redis flush degrades to a Postgres re-read rather than granting unlimited usage.
+- **Action weights and `w_aux`** (§18.3): base weights per action; the additive per-turn auxiliary weight initialised at 0.4 credits, held in the same configuration source as the bucket capacities — **a coefficient, never a literal**.
+- **Reserve-then-settle** (§18.5, §18.6): reservation before any expensive work, carrying the action weight plus `w_aux`; settlement against the provider's returned `usage`; **a settled cost above the reservation is absorbed, never charged back**.
+- **Overage** as a third, non-time-based ledger, drawn only after both windows are exhausted; 1.4× markup; offered **only at the moment of block** (§18.7).
+- **Disclosure before the block** (§18.8): remaining budget queryable at any time and returned on every generation response; a hard block is a distinct, honest response carrying the binding window, the exact reset instant, and overage availability.
+- **The cost ledger** (§25.2): every model call recorded with `purpose`, input/cached-input/output tokens and real dollar cost, to Postgres and Tinybird, reconciled nightly. The **founder attribution rule** of §18.9 is implemented here: work serving a user's request — **memory included** — is attributed to that user's buckets and never classified as platform cost.
+- **Institutional licensing** (§19.6): `institutions` / `institution_seats`; **hashed, single-use activation keys with an atomic redeem and per-IP rate limiting**; seats as annual Mach or Escape at one tier per institution; the volume-discount schedule; **no self-serve institutional checkout endpoint exists**; a personal payment method addable on an institutional seat.
+- **Downgrade and payment failure** (§19.5): `status = 'paused'` plus an `entitlement_snapshots` row. **Dormancy is computed at use time, never materialised by a destructive write** (§32.58).
+- **The capabilities endpoint** (§26.2) — entitlements, caps and limits, so no client hardcodes a tier rule.
+
+**Provisioning.** Stripe account, products and prices (Idle/Mach/Escape × monthly/annual, plus overage); Tinybird.
+
+**Verification.**
+- **Token-bucket concurrency test**: concurrent requests cannot overdraw a bucket (§29.2).
+- **Reservation-release test**: a failed or cancelled operation never leaves a student charged.
+- Most-restrictive-wins asserted across both windows and both pools.
+- Stripe idempotency: the same event delivered twice produces one effect; an unknown event type returns 200.
+- Activation-key redeem is atomic under concurrency and single-use.
+- Downgrade → re-upgrade restores entitlements exactly, with nothing deleted in between.
+- Ledger rows reconcile against Tinybird nightly in a test harness.
+
+**Explicitly not in this phase.** Any actual model call. The ledger and buckets are exercised against synthetic actions until Phase 5.
+
+---
+
+## Phase 5 — Inference layer, admission control & saturation
+
+**Establishes.** The first real model call — metered, queued, purpose-tagged, and wire-correct.
+
+**Depends on.** Phase 4 (metering must precede inference — §0.3).
+
+**Scope.**
+- The **DeepSeek client**: a thin Eulen-owned serialization layer over the `openai` SDK pointed at DeepInfra, with the **model identifier and endpoint as configuration, never hardcoded** (§9.1, §9.2, §32.9).
+- **The wire contract, implemented on day one and unit-tested** (§9.3): assistant `content` is `""` and **never `null`** (schema-enforced `not null`); `reasoning_content` round-trips on every reasoning-carrying turn; tool results are `role: 'tool'` messages; `stream_options.include_usage` always on with `usage` preceding `finish`; per-request `purpose` tagging with a distinguishing transport header; credentials resolved per request from a reference and format-checked, with errors naming the entry point and never the key; capability checks before any credential, attachment or network I/O; a byte budget on accumulated attachment payload with oldest-first placeholder replacement rather than hard failure.
+- **Reasoning temperature** (§9.5): Low/Medium/High persisted as a per-user default; the wire mapping `low`/`high`/`max` with **`off` reserved for internal purposes**; the Idle tier gate showing High as visible-but-locked with server-side refusal. **The decoupling is structural: the tool-selection function does not receive the reasoning parameter at all** (§32.33).
+- **Structured output** (§9.6): `instructor` + `json-repair` into Pydantic models. **The documented `json_schema`-rejection failure mode is deliberately reproduced against the real DeepInfra route before the stack is relied on** — not assumed handled (§32.10).
+- **Admission control and saturation** (§20): a bounded concurrency semaphore sized to confirmed provider capacity, fronted by a three-class priority queue (Escape/Mach/Idle) **with wait-time aging so the Standard class can never be starved** (§32.59). Priority affects queue position only — never capability, never reasoning quality, never tool availability.
+- **The queued state** (§20.3): a genuine `queued` event, distinct from latency and from a usage block. **No ETA is computed and no queue position is exposed** — not as a UI choice, but so no future client can render one.
+- **Provider failure** (§20.5): honest retryable failure, **reservation released**, circuit breaker shifting the admission layer into a queued posture rather than failing every request.
+- The `purpose` enum, and the **append-never-prepend** rule for auxiliary calls (§9.4, §32.32).
+
+**Provisioning.** DeepInfra account and API key.
+
+**Verification.**
+- Wire-contract tests for every rule in §9.3 — the `null`-content case specifically, since it silently bricks a session downstream.
+- **Reasoning/tool decoupling test**: the tool set offered is identical across Low/Medium/High with all else fixed (§29.2).
+- The `json_schema` rejection is reproduced and the fallback verified against the live endpoint.
+- Every model call appears in the ledger with a correct `purpose` and settles against real `usage`.
+- Priority ordering holds under load, **and aging prevents Standard-class starvation** — asserted, not assumed.
+- A queued turn emits the queued event and carries no numeric estimate anywhere in the payload.
+
+---
+
+## Phase 6 — Conversation, context assembly, memory & streaming
+
+**Establishes.** A complete chat turn end to end — persisted, assembled, streamed, remembered. Ungrounded, because retrieval arrives in Phase 7.
+
+**Depends on.** Phase 5 (inference).
+
+**Scope.**
+- **Conversation model** (§7.1–§7.4): `threads`, `messages` as an append-only **DAG** with `parent_message_id`, `generations`. Edit-forks, resend (regenerate in place on the latest, fork on any earlier), alternative responses via **automatic sampling variation with no user-facing setting**, soft delete excluded from both the UI **and context assembly**.
+- **Durability ordering** (§7.2): the user message persisted, and the `generations` row created, **before** any expensive work.
+- **Streaming and reattachment** (§7.5, §32.27): SSE, with every chunk mirrored to a Redis Stream keyed by `generation_id` and resumable via `Last-Event-ID`; assembled content written to `messages` on completion. A single authenticated `GET /v1/events` stream for asynchronous notifications. **SSE only — no WebSocket layer.**
+- **Context assembly** (§8): the **three structural regions** — A (stable prefix, never evictable), B (dynamic context snapshot, materialised as a user-role message **after** region A), C (message surface, evictable with a verbatim-retained tail). Priority-ordered truncation; the **256K ceiling** with the assembler targeting a practical budget beneath it pending Phase 12's load test.
+- **The safety-preservation property test** (§8.4, §29.2): no input — however long a history, however many passages — can produce an assembled context missing region-A content. If region A plus the current turn will not fit, the request fails explicitly rather than silently shipping a truncated safety layer.
+- **The user-specific prompt** (§8.3): deterministically assembled from profile plus ranked memory, **never a model call** (§32.30).
+- **Compaction** (§8.6): auxiliary, appending, `purpose`-tagged, billed to the triggering turn through `w_aux`, and **merge-never-copy-forward** so summaries of summaries cannot degrade an indefinitely retained thread (§32.31).
+- **The memory layer** (§11), built here because it is one of region B's contents: `user_memories` exactly as `EULEN_MEMORY_ARCHITECTURE.md` §2.1 specifies; the **LLM-mediated ADD/UPDATE/DELETE/NOOP lifecycle run asynchronously off the response path**, idempotent per `source_turn_id`; **panel CRUD where a user delete is a real `DELETE`** and a system supersession sets `status='superseded'`; bounded top-k hybrid retrieval, **never bulk injection**; **precedence enforced deterministically at the point memory is applied** via the `category` field; graceful read degradation — a memory-store timeout degrades the turn to "answer without memory," never fails it.
+- **The memory write path as a security boundary** (§11.8): externally fetched content is **never** a memory-extraction candidate; only the student's own authored turns are.
+- Title generation, `purpose`-tagged and billed through `w_aux`.
+
+**Provisioning.** None new.
+
+**Verification.**
+- **Fork semantics**: a fork inherits no scheduled work and shares rather than copies attachment objects (§29.2) — the scheduled-work half is asserted again in Phase 10 when tasks exist.
+- **Retention semantics**: message soft-delete, memory hard-delete and account soft-delete each behave exactly as §4.6 specifies (§29.2).
+- The safety-preservation property test passes under adversarial inputs.
+- Reattachment: a dropped SSE connection resumes without duplicate or lost chunks.
+- Deleted messages do not appear in assembled context.
+- Compaction merges rather than copies forward, asserted over repeated compactions.
+- Memory precedence: a `safety_sensitive` row cannot override a guardrail.
+
+---
+
+## Phase 7 — Retrieval, grounding & the citation guarantee
+
+**Establishes.** Grounded answers whose citations are verified in code rather than promised in a prompt.
+
+**Depends on.** Phase 6 (a turn to ground).
+
+**Scope.**
+- **The chunk and grounding schema** (§10.4, §32.38): `corpus_documents`, `corpus_chunks` with **`(document_id, page, bbox)` mandatory on every chunk**, `corpus_chunk_embeddings` in a separate table so re-embedding never rewrites chunk rows.
+- **The routing layer** (§10.2): one structured-output call per turn at `purpose = router`, wire effort `off`, returning grounding need, source selection, scope hint, `is_course_specific`, the **deep-research escalation score as a second threshold on the same classification**, detected language and dialect. Briefly cached per (thread, normalised turn) so a resend does not re-pay.
+- **Silo selection and fallback** (§10.5): university+major → major → global, implemented as **one index with metadata predicates and a scope-derived boost, not three physical indexes** (§32.39).
+- **The source-priority hierarchy** (§10.1.1, §32.71): sources registered with a priority and a health state; **book library highest**; descent on absence; **the hierarchy is configuration, not control flow**; descent bounded by the turn's budget and a per-turn rung ceiling; consulted and skipped rungs recorded in `retrieval_events`.
+- **Capability states** (§10.11, §32.44): `ok` / `empty` / `absent` / `error` / `not_checked` returned by every source, recorded per turn, and **`error` never presented as `empty`**. These are fallback triggers, not terminal conditions.
+- **Ranking pipeline**: hybrid pgvector ANN + Postgres full-text/BM25 candidate generation → silo boost → credibility adjustment → **cross-encoder rerank via `rerankers`** → top-k. Arabic-aware text-search configuration on the lexical arm (§10.5).
+- **Citation enforcement** (§10.12, §32.38): every quoted span verified as a **literal substring** of its cited chunk with the cited page inside that chunk's span; a violation strips the citation and regenerates once with a corrective trailing instruction; a second violation degrades to an explicitly uncited answer. `message_citations.verified` records the outcome; the failure rate is a monitored metric.
+- **Explicit per-turn scope control** (§10.6): `scope: {kind, ids}` accepting **visible object identifiers only — never a retrieval tier**; absent means automatic.
+- **The retrieval evaluation harness** (§10.13, §32.45), built here because everything above is otherwise unfalsifiable: **Tier 1 deterministic, zero-inference, gating every merge** — `recall@k`, `nDCG@k`, silo-fallback correctness, citation-verifiability rate, capability-state correctness, **all reported per language**. Tier 2 (`ragas` LLM-judge) runs nightly and per release candidate, gating releases only. The versioned gold set of ~200–300 pairs, **half English and half Arabic**, begins here.
+
+**Provisioning.** Embedding model access (dimension ≤ 2000 per §32.14).
+
+**Verification.**
+- **Citation enforcement test**: a fabricated quote is caught and never reaches a student (§29.2).
+- Tier 1 harness green and wired as a merge gate, reporting both languages separately.
+- Hierarchy descent: a forced `absent` on the top rung falls through and records why; a forced `error` is not reported as `empty`.
+- Scope control accepts only visible identifiers; a retrieval-tier value is rejected.
+- Bbox round-trip survives the coordinate transform, including a rotated page and a `CropBox`-offset page.
+
+**Explicitly not in this phase.** External sources (Phase 8) and real corpus content (Phase 9). The hierarchy is exercised against fixtures.
+
+---
+
+## Phase 8 — External sources & the retrieval-side security boundary
+
+**Establishes.** Every rung beneath the book library, and the single choke point through which all externally fetched content passes.
+
+**Depends on.** Phase 7 (the hierarchy and capability states these plug into).
+
+**Scope.**
+- **The retrieval-side security choke point** (§21.4, §32.60), built **before** the sources that need it: SSRF guard with **resolve-then-validate-then-pin** against DNS rebinding; three-tier anti-bot/block detection so a Cloudflare interstitial is never summarised or cited as a source; hidden-content sanitisation stripping CSS-hidden elements, `aria-hidden`, `<template>`, zero-width Unicode and control characters; **`trafilatura`** boilerplate extraction. Pipeline order is fixed: `fetch → anti-bot gate → sanitize → trafilatura → chunk`.
+- **Credential scrubbing on every tool exception** before its text can reach the model or a log — load-bearing because conversations are retained indefinitely (§21.1).
+- **Fetch posture** (§32.61): **`robots.txt` is not consulted.** Honest identification via a stable `User-Agent` with a contact URL, per-host rate limiting with adaptive throttling, `429`/`Retry-After` obeyed, and **authentication and paywall boundaries never bypassed**.
+- **Fetch escalation ladder** (§10.9, §32.43): `curl-cffi` → Firecrawl hosted → headless browser. No LLM-driven browsing.
+- **Academic sources** (§10.7): PubMed/PMC OA, arXiv, Crossref, DOAJ, Springer free tier, OpenAlex. **JSTOR excluded outright.** Semantic Scholar treated as unavailable-until-confirmed with no hard dependency.
+- **Arabic sources** (§10.7.1): DOAJ `bibjson.language:ar` and OpenAlex `filter=language:ar`, with the **mandatory local language re-verification** against each candidate's own title and abstract — because both upstream flags are demonstrably noisy.
+- **OpenAlex metering** (§10.7.2): keyed access, $1/day free, $1 per 1,000 searches. Usage recorded so §33.1 item 9 can be settled on measured volume.
+- **Credibility** (§10.7, §32.40): DOAJ membership as a positive signal; **Crossref/Retraction Watch retraction exclusion — excluded from grounding entirely, not down-ranked** — refreshed on a schedule so a newly retracted source stops being cited; citation-count and recency re-ranking.
+- **Elicit** (§10.8, §32.41): `POST /search/papers` and `/search/trials` only. **The synthesis endpoints are never called.** Built behind the hierarchy against a contract double so the pending agreement (§0.5) blocks nothing. Copy and prompts frame grounded answers as **well-evidenced, never exhaustive**.
+- **Firecrawl** (§10.9): hosted API only, **never self-hosted** (AGPL, §32.42). `/scrape`, `/search`, `/map`, `/parse`, plus `read_paper`/`search_papers`.
+- **Web search** (§10.9, §32.11): Tavily primary, Brave secondary, behind one `WebSearch` protocol. Drawing the **separate web-search quota** (§18.2).
+- **The shared scraped-content cache** (§10.10): keyed by URL hash, **content-scoped and never user-scoped**, with freshness via Firecrawl `changeTracking` rather than a hand-rolled differ.
+
+**Provisioning.** Firecrawl plan; Tavily and/or Brave keys; OpenAlex API key; Crossref polite-pool contact; Springer key. **Elicit if the agreement has landed — the phase completes either way.**
+
+**Verification.**
+- SSRF guard rejects userinfo, blocklisted suffixes, legacy IPv4 spellings, **and a DNS-rebinding case** — the one the reference implementation misses.
+- An anti-bot interstitial is detected and never enters context.
+- A tool exception containing a credential is scrubbed before logging and before reaching the model.
+- Retraction exclusion: a retracted DOI cannot ground an answer.
+- Arabic language re-verification suppresses known false positives from both upstream sources without dropping genuine Arabic results.
+- **Elicit-unavailable test**: with the Elicit rung forced unavailable, retrieval completes normally down the hierarchy and the response does not misrepresent what answered.
+
+---
+
+## Phase 9 — Ingestion: attachments, and consuming the book library
+
+**Establishes.** Documents becoming retrievable chunks — both the interactive path and the batch path.
+
+**Depends on.** Phase 7 (chunk schema), Phase 8 (Grobid sits alongside the source stack).
+**Consumes.** The book-library scanning operation, as an external dependency (§0.5).
+
+**Scope.**
+- **The accepted-type registry** (§7.6) as a single declarative module: MIME type, magic-byte signature, ingestion route, size cap, mitigations. The **day-one list**: PDF (born-digital and scanned), DOCX, PPTX, XLSX/CSV, common image formats, **handwritten-note images**, audio, plain text/Markdown, `.bib`/`.ris`, code files. **Video is excluded**, so the 200 MB cap applies to audio only.
+- **Declared MIME type is never trusted** — magic-byte sniffing and re-validation before any parser touches bytes. `GET /v1/capabilities/attachments` serves the registry so **no unprocessable type is ever offered** and there is no rejection state to design.
+- **Per-file caps only.** No per-conversation aggregate and no tier multiplier: credit metering already bounds volume more tightly (§7.6).
+- **Upload hardening**: `pypdf` structural sanitisation stripping `/OpenAction`, `/AA`, embedded files and JavaScript; `.ipynb` parsed as JSON **with outputs stripped**, not read as raw text; code files read as text and **never executed, interpreted, or written to a path**.
+- **Two separate pipelines sharing one chunk schema** (§7.7, §32.28): the interactive attachment path (seconds, always-on) and the batch book-library path (minutes, run-and-release `ingest` image). Not one capability.
+- **The born-digital vs. scanned branch before any OCR spend** (§10.3.2, §32.37).
+- **Three quality gates** (§10.3.3, §32.37), all writing `quality_flags` under a **flag-rather-than-delete** discipline: per-page extraction confidence **publishing its own precision/recall** because that ratio *is* the ingestion cost model; **repetition/degeneracy detection** on OCR output, since a silently duplicated paragraph poisons the index without throwing; script/language mismatch detection.
+- **The engine-agnostic `DocumentParser` protocol** so the bake-off's outcome changes configuration and a dependency, not the pipeline. **Docling presumptive primary** (§32.12).
+- **The Arabic OCR/parsing acceptance gate** (§33.1 item 1) runs here: KITAB-Bench + Misraj-DocOCR + 20–30 real scanned Jordanian pages including phone captures + ~10 digital Arabic PDFs, with `pdfplumber` as the measurement harness, **scored through Phase 7's Tier 1 harness rather than on a vendor benchmark**. **Must cover handwriting**, since the day-one list accepts handwritten notes.
+- **Grobid** as a small separate JVM service, scoped to the academic-reference lane only (§16.4, §32.13).
+- **The `licence_cleared_at` gate** (§10.3.1): null until clearance is recorded, and **the retrieval query filters on it unconditionally** — an uncleared document can be indexed for evaluation but never returned to a student.
+- **Consuming the external deliverable**: the batch pipeline ingests whatever the scanning operation has produced, incrementally and re-runnably. **The phase completes with an empty corpus**; §10.1.1's hierarchy makes that ordinary.
+
+**Provisioning.** Grobid hosting; OCR/VLM engine access per the bake-off outcome; batch compute for the `ingest` image.
+
+**Verification.**
+- **Licence-gate test**: an uncleared document can never be returned to a student (§29.2).
+- Magic-byte mismatch is rejected before parsing; a sanitised PDF has its active content stripped.
+- Born-digital documents consume no OCR budget — asserted by instrumentation, not inspection.
+- Repetition-collapse and low-confidence pages are flagged, not dropped.
+- The bake-off produces a published, reproducible score per engine **per language, including handwriting**, and the winner is recorded with its numbers.
+- **The whole phase passes with an empty book library**, proving the external dependency is genuinely non-blocking.
+
+---
+
+## Phase 10 — Agentic capability: Deep Research, Council, agent tasks & skills
+
+**Establishes.** The Escape-tier layer. In scope for launch under §0.2.
+
+**Depends on.** Phase 8 (sources for Deep Research), Phase 9 (corpus), Phase 2 (scheduler).
+
+**Scope.**
+- **Deep Research** (§12): `deep_research_runs` as a durable, resumable, cancellable job streaming progress into the thread's SSE channel. **Both entry points hit one endpoint requiring explicit `confirmed: true` — a server-enforced precondition, so a client bug cannot spend quota silently.** The **statistical stop condition** (`0.4·coverage + 0.3·consistency + 0.3·saturation`, threshold 0.7) ported as a small strategy rather than a vendored module, **calibrated per language** because the coverage term is lexical and weak under Arabic morphology. **Hard batch and credit ceilings** bound every run. Tier gate: Idle none (visible-but-locked), Mach limited, Escape full.
+- **Council** (§13): `council_sessions` / `council_takes`; independent takes → cross-review of others' answers → first-person synthesis. **Panelists differ by trailing role message, never by system prompt** (§32.32) — the single largest cost lever on the surface. Its **own reasoning dial**, independent of Chat's. Escape-exclusive, drawing the general pool.
+- **Agent tasks and the scheduler** (§14): all three shapes — recurring monitoring, deadline/exam prep, parallel multi-part research. `scheduled_tasks` / `task_runs` with the five semantics: **minimum 5-minute recurring interval; RFC-3339 UTC with an explicit required timezone never inferred; DST gaps rejected and overlaps resolved to the earlier instant; forks inherit nothing; runs idempotent per `(task_id, scheduled_instant)`.**
+- **Recurring monitoring's honest failure state** (§14.3, §32.48): Firecrawl `changeTracking` as the primary signal; adaptive relocation **scoped narrowly to monitoring only**; a task that cannot locate its target records the reason and surfaces a degraded state — **never "nothing new"** — self-pausing after N consecutive failures.
+- **Tool-loop guards** (§14.4, §32.49): repeat-tool-reminder chained on canonicalized tool+arguments where bookkeeping calls do not launder a loop; cooperative per-tool timeouts; **hidden, non-model-facing budgets** on search result count, query count and output characters, with round-robin merging rather than concatenate-and-truncate.
+- **Skills** (§15): three provenance tiers; **two-stage progressive disclosure** — a stable catalog in region A, bodies loaded only on invocation (§32.51); **structurally capped privilege** — skill content enters region B as ordinary user-role content and the tool-selection function receives no skill-derived input (§32.50); the **community library** with a lightweight publication review, an internal-only review endpoint (§32.52), and adoption copying the body so a later author edit does not silently change adopters' behaviour.
+- **Study groups** (§16.5): Escape creates; **Mach and Escape join by single-use expiring invite, Idle excluded**; invite-only with no discovery; owner/contributor/reader; **each participant's turns draw their own windows and entitlements — no pooling**; report-and-remove moderation.
+- **Dormancy** (§19.5, §32.58): tasks, skills and Council/study-group access go dormant on downgrade, computed at use time, restored exactly on re-upgrade.
+
+**Provisioning.** None new beyond Phase 8.
+
+**Verification.**
+- **Scheduler semantics tests**: minimum interval, DST gap rejection, overlap resolution, per-instant idempotency (§29.2).
+- **Fork inherits no scheduled task** (§29.2) — now assertable, since tasks exist.
+- Deep Research without `confirmed: true` is refused server-side.
+- The stop condition terminates on a saturating corpus and respects both ceilings; calibrated separately per language.
+- **Skill privilege test**: the tool set offered is identical with and without an active skill (§29.2).
+- A monitoring task whose target vanishes reports a degraded state, never "nothing new."
+- Downgrade → re-upgrade restores a scheduled task at its exact `next_run_at`.
+
+---
+
+## Phase 11 — Workspace: Library, Writer, artifacts & export
+
+**Establishes.** What a student produces and takes away.
+
+**Depends on.** Phase 7 (citation plumbing shared with Writer), Phase 9 (ingestion for uploads and imports).
+
+**Scope.**
+- **Library** (§16.1): personal uploads, saved sources and passages; **flat, searchable, taggable — search-first, not a folder tree**. Library items are `corpus_documents`, so an item is directly scopable in a turn with no separate retrieval path. **The built-in corpus is never browsable** — no endpoint returns corpus-wide listings, counts or coverage.
+- **Reference-manager import** (§16.1, §32.53), every tier: **Zotero and Mendeley via OAuth Web APIs; EndNote via file import** (`.ris`/`.bib`/`.xml`), because EndNote exposes no comparable public sync API. Async job creating `library_items` and `source_records`, deduplicated by DOI then normalised title+year.
+- **Writer** (§16.2): one shell, three sub-editors — document canvas, spreadsheet grid, slide editor. **Tier gate: Idle gets the document canvas only; Mach and Escape unlock all three.** `documents` with **structured JSON content, never HTML or a rendered blob**, plus append-only `document_revisions` where **every assistant-authored change is attributable and reversible** — Eulen drafts *with* the student, never a silent full replacement (§32.54).
+- **Inline citations in documents** use the same grounding mechanism and the same verification as Chat (§10.12).
+- **Flashcards and quizzes** (§16.3): `card_sets` / `cards` with a typed shape per kind, produced by skills or agent tasks, served to a **dedicated review surface** rather than rendered as chat text. CSV export of question/answer pairs. **No spaced-repetition scheduling** — none is specified upstream and none is invented.
+- **Export** (§16.4, §32.18), **full parity on every tier**: `python-docx`, `openpyxl`, `python-pptx`, and **WeasyPrint** for PDF via an HTML/CSS intermediate — chosen because Pango/HarfBuzz shaping is what makes correct Arabic glyph shaping and bidi reordering achievable at all. Exports render asynchronously into `exp/`, delivered by presigned URL, deleted after 7 days and regenerable.
+- **Diagrams as code** (§16.4.1, §32.70): the model emits a **schema-validated** text specification the client renders; server-side render to SVG/PNG for export embedding. **Audio summaries are out of MVP scope**, named explicitly.
+- **Bibliography extraction** via Grobid into BibTeX/RIS (§16.4).
+
+**Provisioning.** Zotero and Mendeley OAuth application registrations.
+
+**Verification.**
+- **Arabic export tests** (§29.2): correct shaping and direction in DOCX, XLSX, PPTX **and** PDF — the Office writers emit markup and require explicit bidi properties, so this does not happen by default.
+- Assistant edits in a document are attributable and individually reversible.
+- A malformed diagram specification fails validation server-side and never reaches a client.
+- Reference-manager import deduplicates correctly across all three vendors.
+- Corpus non-enumerability: no endpoint exposes built-in corpus listings or counts.
+- Export parity asserted across all three tiers.
+
+---
+
+## Phase 12 — Retention surfaces, analytics & launch readiness
+
+**Establishes.** The remaining user-facing surfaces, the Track A feed, and the gates that permit go-live.
+
+**Depends on.** Phases 1–11.
+
+**Scope — retention surfaces.**
+- **Dashboard** (§17.1): the widget set by tier. **No dashboard payload at all is returned for Idle** — not an empty one, because an empty dashboard would violate the never-fabricate line. Widgets read pre-materialised rollups with a **documented staleness bound (≤5 minutes)**, except the usage widget, which reads **live** bucket state (§32.23).
+- **Streak** (§17.2): consecutive days with a substantive interaction — a message sent and answered, **not app opens**. Computed in the **student's local day**, since a UTC boundary would fabricate a broken streak for a 1am session. **No streak-break notification exists** — enforced by the category enum not containing one.
+- **Weekly recap** (§17.3): fixed weekly cadence summarising the seven days prior. Everything in it actually happened. **If a week has nothing worth reporting, no recap generates and no notification fires** — there is no hollow "quiet week" path in the code. The full recap is always available first, complete, **never gated behind a share**. Its model call has no triggering turn and is therefore platform cost (§18.9 Group A).
+- **Notifications** (§17.4, §32.56): the **closed** category enum; in-app via SSE plus email; durable `notifications` rows so an offline student sees them on return; transport-agnostic so native push later adds a deliverer, not a schema.
+
+**Scope — analytics and the Track A feed.**
+- **Tinybird** streams (§4.5): cost ledger, memory event log, retrieval telemetry, usage rollups.
+- **The Track A outbox** (§23.3, §32.63): `outbound_events` written **in the same transaction as the state change that caused it**; `event_id` globally unique and **reused verbatim on retry**; exponential backoff; a `400` is terminal and alerts, because the contract states retrying it fails identically.
+- **The v1 contract implemented exactly as published** (§23.2): envelope, `X-Aimware-Signature` with HMAC-SHA256 over `f"{t}."` + **raw body bytes** (never a re-serialization), 300-second tolerance, and the six-type vocabulary. **Revenue is never emitted** — Stripe is Track A's own feed and the sole source of truth for money.
+- **The reconciliation counterpart** (§23.4, §32.64): `GET /internal/v1/events?since&until&cursor`, signed with the same shared secret, returning **outbox envelopes verbatim** — a reshaped summary cannot be reconciled against.
+- **Platform-side full-account export** (§25.4, §32.69): internal-only, service-authenticated, **audit row written before the export runs**, 7-day artifact retention, credentials excluded, soft-deleted accounts included **and flagged**.
+
+**Scope — launch readiness.**
+- **The 256K load test** (§33.1 item 3) against the real DeepInfra endpoint at realistic RAG-loaded prompt lengths, sizing the concurrency semaphore and confirming the practical context budget.
+- **The prefix-cache measurement** (§33.1 item 4): first establish whether DeepInfra prices cached input differently at all, then measure Council fan-out under both layouts.
+- **`w_aux` first calibration** from the ledger (§33.1 item 2). **If the measured value moves effective headroom far from §4.8.1's generosity principle, that returns to the founders** as a bucket-sizing question.
+- **Monitored metrics live** (§25.3): citation verification failure rate, estimated-vs-settled divergence, cached-vs-uncached ratio, capability-state distribution, queue depth and wait by class, ingestion routing precision/recall, per-language retrieval scores.
+- **Security review** across §21 in full; **operational runbook**; secret-rotation procedure.
+- **Tier 2 evaluation green**, with the **Arabic judge configuration validated against human-scored samples and its agreement rate published** before any Arabic number is treated as evidence.
+
+**Provisioning.** Track A shared secret, exchanged out of band; production Stripe keys; production DeepInfra capacity confirmation.
+
+**Verification.**
+- **Outbox tests** (§29.2): `event_id` reuse on retry; the event written in its causing transaction; the signature computed over raw bytes.
+- The Track A feed verified against a **signed-payload harness and a contract test double** — this remains the one integration with no live counterparty until Track A is deployed with a shared secret (§29.3).
+- Idle receives no dashboard payload; the usage widget is never stale.
+- A week with nothing to report generates no recap and no notification.
+- The full non-optional test list of §29.2 passes in aggregate.
+- Load test complete, semaphore sized on measured numbers rather than a conservative guess.
+
+---
+
+## 13. Architecture coverage map
+
+Every section of `EULEN_BACKEND_ARCHITECTURE.md` maps to at least one phase. This table exists so a reader can confirm nothing was dropped in sequencing.
+
+| Architecture § | Subject | Phase |
+|---|---|---|
+| §1, §2 | Scope, overview, request path | 1 (skeleton), realised across 4–7 |
+| §3 | Technology stack | 1, 2 |
+| §4.1–§4.2 | Database, schema domains | 2, then each owning phase |
+| §4.3 | Object storage | 2 |
+| §4.4 | Redis roles | 2 |
+| §4.5 | Tinybird | 12 |
+| §4.6 | Retention and deletion semantics | 3 (account), 6 (message, memory) |
+| §5 | Identity, accounts, onboarding | 3 |
+| §6 | Abuse prevention | 3 |
+| §7 | Conversation system | 6 (model, streaming), 9 (attachments) |
+| §8 | Context assembly, 256K budget | 6, budget confirmed 12 |
+| §9 | Inference layer | 5 |
+| §10.1–§10.6 | Grounding, hierarchy, routing, silos, scope | 7 |
+| §10.7–§10.10 | External sources, credibility, Elicit, Firecrawl, cache | 8 |
+| §10.3 | Book-library ingestion | 9 |
+| §10.11–§10.13 | Capability states, citation enforcement, eval harness | 7 |
+| §11 | Memory layer | 6 |
+| §12 | Deep Research | 10 |
+| §13 | Council | 10 |
+| §14 | Agent tasks, scheduler | 10 (mechanism in 2) |
+| §15 | Skills | 10 |
+| §16.1–§16.4 | Library, Writer, artifacts, export | 11 |
+| §16.5 | Study groups | 10 |
+| §17 | Dashboard, streak, recap, notifications | 12 |
+| §18 | Entitlements, metering, credit system | 4 |
+| §19 | Billing, institutional | 4 |
+| §20 | Saturation, queueing, priority | 5, load test 12 |
+| §21 | Security, adversarial resilience | 3 (abuse), 8 (retrieval-side), 12 (review) |
+| §22 | Localization, bilingual, RTL | Cross-cutting: 7 (retrieval), 11 (export), 12 (eval) |
+| §23 | Analytics, Track A integration | 12 |
+| §24 | Asynchronous processing | 2 (mechanism), each phase's jobs |
+| §25 | Observability, cost ledger, evaluation | 1 (logging), 4 (ledger), 12 (metrics, export) |
+| §26 | API surface | Each phase ships its own routes |
+| §27, §28 | Dependencies, licensing register | 1, enforced at each adoption |
+| §29 | Testing, quality, CI | 1, extended every phase |
+| §30 | Deployment, infrastructure | 1, 2 |
+| §31, §32 | Decision log, decision records | Referenced throughout |
+| §33 | Open items | Placed below |
+
+## 14. Where each open item lands
+
+`EULEN_BACKEND_ARCHITECTURE.md` §33 is the register. This plan does not resolve any of them; it schedules the empirical ones and names the phase that will feel each undecided one.
+
+| §33 item | Phase | Note |
+|---|---|---|
+| 33.1/1 Arabic OCR acceptance gate | **9** | Gates the engine choice. **Scan capture quality is the irreversible variable and should be standardised by the operation before the first university** — a re-OCR is only compute, since page images are retained |
+| 33.1/2 `w_aux` calibration | **12** | First measurement; returns to founders if headroom moves materially |
+| 33.1/3 256K load test | **12** | Assembler runs a lower practical budget until then |
+| 33.1/4 Prefix-cache measurement | **12** | Blocks nothing; the discipline is free either way |
+| 33.1/5 Pixel-space retrieval | **Not scheduled** | Adoption would need a vision-capable model, touching a `[DECIDED]` pairing. Runs only if the founders want that door open |
+| 33.1/6 Firecrawl `read_paper` vs Elicit | **8** | Bears on 33.2/1 |
+| 33.1/7 Web-search provider, Arabic | **8** | Both behind one protocol until settled |
+| 33.1/8 Arabic language-verification thresholds | **8** | Tuned against Phase 7's gold set |
+| 33.1/9 OpenAlex metered vs. snapshot | **8**, revisited **12** | A snapshot would move this into Phase 9's pipeline |
+| 33.2/1 Elicit licensing | **8** | External dependency (§0.5); the phase completes without it |
+| 33.2/2 Mach Deep Research allowance | **10** | Deferred pending 33.2/1; ships configurable |
+| 33.2/3 Arabic specialist index | — | Licensing conversation; the free path works |
+| 33.2/4 Memory on university/major change | **6** | Ships the reversible interim (supersede) |
+| 33.2/5 Bucket capacities if `w_aux` is high | **12** | Founder decision if triggered |
+| 33.2/6 Study-group attribution and permissions | **10** | Ships this document's answer; overturnable |
+| 33.2/7 No-result monitoring run billing | **10** | Ships billed; one line to change |
+| 33.2/8 Per-tier web-search caps | **4** | **Needs a number before Phase 4 can enforce the quota.** Blocked on 33.2/9 |
+| 33.2/9 `economics/` models one pool | **Before Phase 4** | Add a third bucket and re-run `run.py`. **The only open item on this plan's critical path** |
+
+## 15. The one thing on the critical path
+
+Everything above can proceed in order with one exception worth stating plainly rather than burying in a table.
+
+**Phase 4 enforces a separate web-search quota (§18.2), and no document supplies its per-tier numbers.** They cannot be derived until `economics/` models the second pool — the package currently implements one, so the per-tier COGS ceilings were computed with web search consuming general-pool credits (§33.2 items 8 and 9).
+
+This is a small piece of work in a tested Python package, not a research effort: add a third bucket, re-derive, re-run `run.py`. But it must happen **before Phase 4 completes**, and its output is a founder-visible number — at ≈$0.006/call, roughly 120 calls a month is about **$0.72 against Idle's entire $1.00 monthly ceiling**, so sizing it is a budget decision rather than arithmetic.
+
+Phase 4 can be built with the quota mechanism in place and the values held as configuration, so this does not stall the sequence — but it cannot ship without real numbers.
+
+---
+
+*End of document.*
