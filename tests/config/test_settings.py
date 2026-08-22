@@ -1,0 +1,271 @@
+"""Settings behaviour: profile selection, required-in-production, and blank-vs-unset.
+
+These cover three of Phase 1's verification items directly -- the service boots locally
+with nothing configured, production refuses to boot with a required variable missing,
+and a blank value is never treated as an unset one -- so each is asserted by test rather
+than by inspection.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from config import (
+    ENVIRONMENT_VARIABLE,
+    REQUIRED_IN_PRODUCTION,
+    BlankConfigurationValueError,
+    Environment,
+    LocalSettings,
+    LogLevel,
+    ProductionSettings,
+    UnknownEnvironmentError,
+    get_settings,
+    load_settings,
+    resolve_environment,
+)
+from config.base import AppSettings
+from config.test import TestSettings as AutomatedTestProfile
+
+
+def _set_all_required(monkeypatch: pytest.MonkeyPatch, *, omit: str | None = None) -> None:
+    for name in REQUIRED_IN_PRODUCTION:
+        if name != omit:
+            monkeypatch.setenv(name.upper(), f"value-for-{name}")
+
+
+# --------------------------------------------------------------- profile selection ---
+
+
+def test_absent_profile_selector_falls_back_to_local() -> None:
+    assert resolve_environment() is Environment.LOCAL
+
+
+@pytest.mark.parametrize("profile", list(Environment))
+def test_profile_selector_resolves_each_profile(
+    monkeypatch: pytest.MonkeyPatch, profile: Environment
+) -> None:
+    monkeypatch.setenv(ENVIRONMENT_VARIABLE, profile.value)
+    assert resolve_environment() is profile
+
+
+def test_profile_selector_tolerates_surrounding_whitespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(ENVIRONMENT_VARIABLE, "  production  ")
+    assert resolve_environment() is Environment.PRODUCTION
+
+
+def test_blank_profile_selector_is_an_error_not_a_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(ENVIRONMENT_VARIABLE, "   ")
+    with pytest.raises(BlankConfigurationValueError) as excinfo:
+        resolve_environment()
+    assert excinfo.value.variable == ENVIRONMENT_VARIABLE
+
+
+def test_unknown_profile_is_an_error_not_a_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(ENVIRONMENT_VARIABLE, "staging")
+    with pytest.raises(UnknownEnvironmentError) as excinfo:
+        resolve_environment()
+    assert excinfo.value.value == "staging"
+    assert "local, test, production" in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    ("profile", "expected"),
+    [
+        (Environment.LOCAL, LocalSettings),
+        (Environment.TEST, AutomatedTestProfile),
+    ],
+)
+def test_load_settings_builds_the_selected_profile(
+    profile: Environment, expected: type[AppSettings]
+) -> None:
+    assert isinstance(load_settings(profile), expected)
+
+
+def test_profile_is_fixed_by_the_class_not_read_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`ENVIRONMENT` is not a field, so nothing can make a profile misreport itself."""
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    assert load_settings(Environment.LOCAL).environment is Environment.LOCAL
+    assert "environment" not in AppSettings.model_fields
+
+
+# ------------------------------------------------------- local boots with nothing ---
+
+
+def test_local_boots_with_no_external_services_configured() -> None:
+    """Phase 1 verification: a fresh checkout runs with no environment at all."""
+    settings = load_settings(Environment.LOCAL)
+
+    assert settings.environment is Environment.LOCAL
+    assert settings.log_level is LogLevel.DEBUG
+    assert settings.database_url is None
+    assert settings.redis_url is None
+    assert settings.inference_api_key is None
+    assert settings.object_storage_endpoint is None
+
+
+def test_test_profile_boots_with_no_external_services_configured() -> None:
+    settings = load_settings(Environment.TEST)
+
+    assert settings.environment is Environment.TEST
+    assert settings.log_level is LogLevel.WARNING
+    assert settings.database_url is None
+
+
+def test_decided_defaults_are_the_decided_values() -> None:
+    """§4.3 fixes the presigned-read expiry at 300 seconds."""
+    assert load_settings(Environment.LOCAL).object_storage_presigned_ttl_seconds == 300
+
+
+def test_settings_are_frozen() -> None:
+    settings = load_settings(Environment.LOCAL)
+    with pytest.raises(ValidationError):
+        settings.log_level = LogLevel.ERROR
+
+
+# --------------------------------------------------- production refuses to boot ---
+
+
+def test_production_refuses_to_boot_with_no_required_variables() -> None:
+    """Phase 1 verification, and it names every missing variable in one error."""
+    with pytest.raises(ValidationError) as excinfo:
+        load_settings(Environment.PRODUCTION)
+
+    missing = {error["loc"][0] for error in excinfo.value.errors()}
+    assert missing == set(REQUIRED_IN_PRODUCTION)
+
+
+@pytest.mark.parametrize("omitted", REQUIRED_IN_PRODUCTION)
+def test_production_refuses_to_boot_with_any_one_required_variable_missing(
+    monkeypatch: pytest.MonkeyPatch, omitted: str
+) -> None:
+    _set_all_required(monkeypatch, omit=omitted)
+
+    with pytest.raises(ValidationError) as excinfo:
+        load_settings(Environment.PRODUCTION)
+
+    assert [error["loc"][0] for error in excinfo.value.errors()] == [omitted]
+
+
+def test_production_boots_once_every_required_variable_is_present(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_all_required(monkeypatch)
+
+    settings = load_settings(Environment.PRODUCTION)
+
+    assert settings.environment is Environment.PRODUCTION
+    assert settings.database_url == "value-for-database_url"
+    assert settings.elicit_api_key is None, "an optional source stays optional"
+
+
+def test_required_list_and_narrowed_fields_cannot_drift_apart() -> None:
+    narrowed = {
+        name for name, field in ProductionSettings.model_fields.items() if field.is_required()
+    }
+    assert narrowed == set(REQUIRED_IN_PRODUCTION)
+
+
+def test_required_set_is_exactly_the_six_the_plan_names() -> None:
+    assert set(REQUIRED_IN_PRODUCTION) == {
+        "database_url",
+        "redis_url",
+        "inference_api_key",
+        "stripe_secret_key",
+        "stripe_webhook_secret",
+        "track_a_shared_secret",
+    }
+
+
+# ---------------------------------------------------------- blank is not unset ---
+
+
+@pytest.mark.parametrize("blank", ["", " ", "\t", "  \n  "])
+@pytest.mark.parametrize("profile", list(Environment))
+def test_blank_value_is_an_error_in_every_profile(
+    monkeypatch: pytest.MonkeyPatch, profile: Environment, blank: str
+) -> None:
+    _set_all_required(monkeypatch)
+    monkeypatch.setenv("DATABASE_URL", blank)
+
+    with pytest.raises(BlankConfigurationValueError) as excinfo:
+        load_settings(profile)
+
+    assert excinfo.value.variable == "DATABASE_URL"
+
+
+def test_blank_does_not_fall_back_to_a_documented_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The sharp case: a field that *has* a default still rejects a blank value.
+
+    Falling back here is the §32.66 failure -- the operator set the variable, so the
+    backend running on the default is the backend running without a control it believes
+    it has.
+    """
+    monkeypatch.setenv("LOG_LEVEL", "  ")
+
+    with pytest.raises(BlankConfigurationValueError) as excinfo:
+        load_settings(Environment.LOCAL)
+
+    assert excinfo.value.variable == "LOG_LEVEL"
+
+
+def test_unset_does_fall_back_to_the_documented_default() -> None:
+    """The other half of the distinction, so the rule is asserted in both directions."""
+    assert load_settings(Environment.LOCAL).log_level is LogLevel.DEBUG
+
+
+def test_a_real_value_is_accepted_where_a_blank_one_is_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LOG_LEVEL", "ERROR")
+    assert load_settings(Environment.LOCAL).log_level is LogLevel.ERROR
+
+
+def test_blank_error_names_the_variable_and_never_a_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("INFERENCE_API_KEY", "")
+
+    with pytest.raises(BlankConfigurationValueError) as excinfo:
+        load_settings(Environment.LOCAL)
+
+    assert "INFERENCE_API_KEY" in str(excinfo.value)
+
+
+# ------------------------------------------------------------- source discipline ---
+
+
+def test_a_dotenv_file_beside_the_process_is_not_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Only the environment configures the backend (§21.1).
+
+    A `.env` file is a second source the blank-rejection rule does not cover, and
+    secrets come from the environment rather than from anything on disk. A checkout that
+    happened to contain one must not quietly acquire its values.
+    """
+    (tmp_path / ".env").write_text("DATABASE_URL=postgres://from-a-file/db\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    assert load_settings(Environment.LOCAL).database_url is None
+
+
+def test_the_process_wide_settings_object_is_built_once() -> None:
+    """`get_settings` is cached: the environment is read once, and the result shared."""
+    get_settings.cache_clear()
+    try:
+        first = get_settings()
+        assert first is get_settings()
+        assert first.environment is Environment.LOCAL
+    finally:
+        get_settings.cache_clear()

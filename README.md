@@ -4,14 +4,18 @@ Seed repository for **Eulen**, the Track B backend project of Aimware Labs.
 
 ## Status
 
-Early-stage and documentation-only. This repository does not yet contain any
-backend service, schema, or API implementation. It holds the decision and
-specification documents that define Eulen before implementation work begins —
-competitive research, the product/UX blueprint, Eulen's voice specification,
-the memory architecture, and the unit-economics model — plus one executable
-Python package (`economics/`) that makes the economics model runnable and
-testable. The next phase — a phased backend implementation plan — is built
-directly on top of `EULEN_UX_BLUEPRINT.md`.
+**Phase 1 of `EULEN_BACKEND_IMPLEMENTATION_PLAN.md` is implemented**: the
+foundation, toolchain and deployable skeleton — a typed, tested, observable
+FastAPI service with no domain behaviour yet. There is still no database, no
+model call and no authentication; those arrive with Phases 2, 5 and 3
+respectively.
+
+Alongside the service, the repository holds the decision and specification
+documents that define Eulen — competitive research, the product/UX blueprint,
+Eulen's voice specification, the memory architecture, the unit-economics
+model, the backend architecture and the twelve-phase implementation plan —
+plus one executable Python package (`economics/`) that makes the economics
+model runnable and testable.
 
 ## What is Eulen
 
@@ -23,7 +27,77 @@ and a separate backend from Track A's marketing-site backend
 two; the only link between them is a one-way analytics feed that Track A
 consumes for internal reporting.
 
+## Running the backend
+
+Python 3.13 and [`uv`](https://docs.astral.sh/uv/) are the only prerequisites.
+
+```bash
+uv sync                                  # create the environment from uv.lock
+uv run pre-commit install                # lint, types and hygiene at commit time
+uv run uvicorn eulen.main:create_app --factory --reload
+```
+
+A fresh checkout runs with **no environment configured at all**. Every external
+dependency is optional in the `local` profile, so `GET /health` returns `alive`
+and `GET /health/ready` reports honestly rather than failing. Production is the
+opposite: it refuses to boot without `DATABASE_URL`, `REDIS_URL`,
+`INFERENCE_API_KEY`, both Stripe secrets and `TRACK_A_SHARED_SECRET`
+(`config/production.py`).
+
+The gates, each of which also runs in CI:
+
+```bash
+uv run ruff check . && uv run ruff format --check .
+uv run mypy                              # --strict
+uv run python -m tools.model_experience  # the §9.8 declaration rule
+uv run coverage run -m pytest && uv run coverage report
+```
+
+## Deploying
+
+Railway, with the Nixpacks builder (`railway.json`). `.python-version` pins
+3.13 and `uv.lock` is committed, so the build resolves exactly what CI tested.
+
+`Procfile` declares all four process roles of §30.1 — `api`, `worker`,
+`scheduler`, `ingest` — but only `api` is active. The other three are written
+out with the command each will take and the phase that activates them
+(`worker` and `scheduler` in Phase 2, `ingest` in Phase 9), commented rather
+than live: a Procfile entry pointing at code that does not exist is a crash
+loop, not a placeholder.
+
+Variables the `api` service needs on the first deploy:
+
+| Variable | Value |
+|---|---|
+| `EULEN_ENV` | `production` — the profile is never inferred, and an unset value falls back to `local` |
+| `SENTRY_DSN` | The project DSN. Scrubbing is configured unconditionally at initialisation (§21.7), so there is no follow-up step |
+| `SENTRY_RELEASE` | Optional; attaches an error to a specific deploy |
+| `DATABASE_URL`, `REDIS_URL`, `INFERENCE_API_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `TRACK_A_SHARED_SECRET` | Required — the process exits during settings construction without them, naming all that are missing in one error. Phase 1 uses none of them; they are required so that a deployment cannot silently be missing one later |
+
+`railway.json` points the deploy health check at `/health` (liveness). Once
+Phase 2 registers real Postgres, Redis and object-storage probes, `/health/ready`
+becomes the better target — an instance that cannot reach its database should
+not take traffic — and the field is a one-line change at that point.
+
 ## Repository contents
+
+### The backend service — `eulen/`, `config/`, `tests/`, `tools/`
+
+`eulen/` is the application: a modular monolith whose eleven packages are
+§1's eleven functional areas, so the architecture is legible in the directory
+tree, plus `eulen/observability/` — the cross-cutting logging, redaction,
+error-reporting and health layer they all emit through.
+
+`config/` holds settings and never domain code: four profile modules
+(`base` / `local` / `test` / `production`) declaring every environment
+variable the backend reads, with provider-agnostic names and a blank value
+treated as an error rather than as an unset one.
+
+`tests/` mirrors the packages it covers. `tools/` holds checks that run
+against the repository rather than in the service — currently the
+`## Model Experience` lint rule, which requires any module contributing
+model-visible content to state what text it puts in front of the model, what
+that costs, and whether it invalidates prefix-cache reuse.
 
 ### `EULEN_UX_BLUEPRINT.md`
 

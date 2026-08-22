@@ -1,0 +1,136 @@
+# lint -> type-check -> test -> build, gating merges (§29.1).
+#
+# The four jobs are chained with `needs` rather than run in parallel, deliberately: a
+# type error reported alongside forty test failures caused by that same type error is
+# forty pieces of noise around one fact. Each stage answers a different question, and a
+# later stage's answer is only meaningful if the earlier one passed.
+#
+# Postgres and Redis become real services here in Phase 2, not stubs (§29.3). Phase 1
+# has no database, so there is nothing yet to stand up.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Pinned rather than floating: the lockfile is only a guarantee if the resolver that
+  # reads it is the one that wrote it.
+  UV_VERSION: "0.11.21"
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen --all-groups
+
+      - name: ruff check
+        run: uv run --frozen ruff check --output-format=github .
+
+      - name: ruff format
+        run: uv run --frozen ruff format --check .
+
+      - name: Model Experience declarations
+        run: uv run --frozen python -m tools.model_experience
+
+  type-check:
+    name: Type check
+    needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen --all-groups
+
+      - name: mypy --strict
+        run: uv run --frozen mypy
+
+  test:
+    name: Test
+    needs: type-check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen --all-groups
+
+      - name: pytest with coverage
+        run: |
+          uv run --frozen coverage run -m pytest
+          uv run --frozen coverage report
+          uv run --frozen coverage xml
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage
+          path: coverage.xml
+          if-no-files-found: error
+
+  build:
+    name: Build
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      - name: Lockfile describes pyproject.toml
+        run: uv lock --check
+
+      - name: Build the distribution
+        run: uv build
+
+      - name: The built artifact runs on its own
+        # Installed into a clean environment with no dev group and no source tree on the
+        # path, so this fails if a runtime import only ever worked because a test
+        # dependency happened to be installed beside it.
+        run: |
+          uv venv --python 3.13 /tmp/verify
+          VIRTUAL_ENV=/tmp/verify uv pip install dist/*.whl
+          cd /tmp && VIRTUAL_ENV=/tmp/verify uv run --no-project python -c "
+          from eulen.main import create_app
+          from config import Environment, load_settings
+          app = create_app(load_settings(Environment.LOCAL))
+          paths = sorted(app.openapi()['paths'])
+          assert paths == ['/health', '/health/ready'], paths
+          print(paths)
+          "
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: distribution
+          path: dist/
+          if-no-files-found: error

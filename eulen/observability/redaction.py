@@ -1,0 +1,205 @@
+"""Redaction, applied at the logging boundary rather than at call sites (§25.1).
+
+The distinction matters and is the whole design. If redaction lived at call sites, it
+would hold only for the call sites that remembered it -- and a log line emitted by a
+third-party library, or by a future module written by someone who did not read §25.1,
+would carry a credential verbatim. Eulen retains conversations **indefinitely** (§4.6),
+so a leaked key in an error string is a permanent record, not a transient one (§21.1).
+Putting the redactor in the formatter makes it unconditional: nothing reaches a handler
+without passing through it.
+
+Three things are redacted:
+
+1. **Values of credential-shaped structured fields** -- anything one of whose name
+   segments starts with a credential marker (`key`, `secret`, `token`, `password`,
+   `auth`, ...). Deliberately over-inclusive within that rule: over-redacting `cache_key`
+   costs a debugging detail, under-redacting `api_key` costs a permanent credential
+   leak. The one carve-out is `NON_CREDENTIAL_SEGMENTS`, which keeps the provider's
+   token *counts* loggable -- they are the measurement §25.2's whole cost ledger is
+   built from.
+2. **Values of content-shaped structured fields** -- `content`, `reasoning_content`,
+   `messages`, `prompt`, `quote` and their kin, matched by exact name rather than by
+   substring so ordinary diagnostics are unaffected. §25.1 forbids logging message
+   content verbatim. A call site that needs a size logs an explicit non-sensitive field
+   such as `content_chars`; it never logs the text.
+3. **Credential-shaped text anywhere in a message or an exception string** -- bearer
+   tokens, JWTs, Stripe keys, and credentials embedded in connection-string userinfo.
+   Plus every live configured secret value (§21.1's "any error names the failing entry
+   point and never the key"), so a provider that echoes a key back inside an error
+   cannot write it to the log.
+
+The same redactor is what Sentry's `before_send` hook applies (`sentry.py`), so an
+exception reaches Sentry scrubbed exactly as it reaches the log.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Any, Final
+
+REDACTED: Final = "[redacted]"
+
+_MAX_DEPTH: Final = 6
+"""Recursion bound for nested structured fields. A structure deeper than this is
+replaced wholesale rather than walked -- an unbounded walk over a cyclic or
+pathological object is a denial of service in the logging path."""
+
+_MIN_SECRET_LENGTH: Final = 8
+"""Configured values shorter than this are not substring-scrubbed from free text. A
+two-character secret would match everywhere and redact the log into uselessness; a
+value that short is a configuration defect, not something to paper over here."""
+
+CREDENTIAL_FIELD_MARKERS: Final[frozenset[str]] = frozenset(
+    {
+        "auth",
+        "cookie",
+        "credential",
+        "dsn",
+        "jwt",
+        "key",
+        "passwd",
+        "password",
+        "secret",
+        "session",
+        "signature",
+        "token",
+    }
+)
+"""Markers that mark a structured field as carrying a credential.
+
+Matched against the field name's **segments** -- `access_token` splits to
+`("access", "token")` -- and a segment matches if it starts with a marker, so
+`authorization` matches `auth` and `cookies` matches `cookie`. Segment matching rather
+than plain substring matching is what stops `monkey_patched` matching `key`.
+"""
+
+NON_CREDENTIAL_SEGMENTS: Final[frozenset[str]] = frozenset(
+    {"keyword", "keywords", "tokenized", "tokenizer", "tokens"}
+)
+"""Segments that prefix-match a marker but never denote a credential.
+
+`tokens` is the load-bearing one. §9.3 puts `usage_input_tokens`,
+`usage_cached_input_tokens` and `usage_output_tokens` on every generation, and §25.2's
+cost ledger and §25.3's cached-vs-uncached ratio are built from exactly those numbers.
+Redacting them would blind the one measurement that turns the credit model's assumptions
+into facts. The distinction is real rather than convenient: in this codebase's
+vocabulary a credential is always the singular `token` and a count is always the plural
+`tokens`.
+"""
+
+_SEGMENT_SPLIT: Final = re.compile(r"[^a-z0-9]+")
+
+CONTENT_FIELD_NAMES: Final[frozenset[str]] = frozenset(
+    {
+        "abstract",
+        "body",
+        "chunk",
+        "content",
+        "email",
+        "message",
+        "messages",
+        "prompt",
+        "query",
+        "quote",
+        "reasoning_content",
+        "system_prompt",
+        "text",
+    }
+)
+"""Exact field names that carry user or model-visible content (§25.1)."""
+
+_TEXT_PATTERNS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
+    # Authorization headers and any other bearer-token presentation.
+    (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"), r"\1 " + REDACTED),
+    # JSON Web Tokens, in a header or loose in a message.
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}"), REDACTED),
+    # Stripe secret, restricted and webhook-signing keys (§19.1 -- the sole processor).
+    (re.compile(r"\b(?:sk|rk|whsec)_[A-Za-z0-9_]{8,}"), REDACTED),
+    # Credentials embedded in connection-string userinfo, e.g. postgres://u:p@host.
+    (re.compile(r"(?<=://)[^/\s:@]+:[^/\s@]+(?=@)"), REDACTED),
+)
+
+
+def is_credential_field(name: str) -> bool:
+    """Whether a structured field's name says its value is a credential."""
+    segments = [segment for segment in _SEGMENT_SPLIT.split(name.lower()) if segment]
+    return any(
+        segment not in NON_CREDENTIAL_SEGMENTS
+        and any(segment.startswith(marker) for marker in CREDENTIAL_FIELD_MARKERS)
+        for segment in segments
+    )
+
+
+def is_content_field(name: str) -> bool:
+    """Whether a structured field's name says its value is user or model-visible content."""
+    return name.lower() in CONTENT_FIELD_NAMES
+
+
+class Redactor:
+    """Redacts credentials and content from log records and Sentry events.
+
+    `secret_values` is the set of live configured secrets to scrub from free text. It is
+    snapshotted once when logging is configured rather than read per record: the
+    settings object is frozen for the life of the process, so a per-record read would
+    buy nothing and put a cache lookup on every log line.
+    """
+
+    def __init__(self, secret_values: Iterable[str] = ()) -> None:
+        self._secret_values: tuple[str, ...] = tuple(
+            sorted(
+                {value for value in secret_values if len(value) >= _MIN_SECRET_LENGTH},
+                key=len,
+                reverse=True,
+            )
+        )
+
+    def text(self, value: str) -> str:
+        """Redact credential-shaped substrings from free text."""
+        redacted = value
+        for secret in self._secret_values:
+            if secret in redacted:
+                redacted = redacted.replace(secret, REDACTED)
+        for pattern, replacement in _TEXT_PATTERNS:
+            redacted = pattern.sub(replacement, redacted)
+        return redacted
+
+    def field(self, name: str, value: object) -> object:
+        """Redact one structured field, by its name and then by its contents."""
+        if is_credential_field(name) or is_content_field(name):
+            return REDACTED
+        return self.value(value)
+
+    def value(self, value: object, _depth: int = 0) -> object:
+        """Redact a structured value whose own name gave no reason to redact it."""
+        if _depth >= _MAX_DEPTH:
+            return REDACTED
+        if isinstance(value, str):
+            return self.text(value)
+        if isinstance(value, Mapping):
+            return self.mapping(value, _depth=_depth + 1)
+        if isinstance(value, (list, tuple, set, frozenset)):
+            return [self.value(item, _depth=_depth + 1) for item in value]
+        if isinstance(value, BaseException):
+            return self.text(f"{type(value).__name__}: {value}")
+        return value
+
+    def mapping(self, values: Mapping[str, Any], *, _depth: int = 0) -> dict[str, Any]:
+        """Redact every entry of a structured mapping by field name and by value."""
+        if _depth >= _MAX_DEPTH:
+            return {}
+        redacted: dict[str, Any] = {}
+        for name, value in values.items():
+            if is_credential_field(name) or is_content_field(name):
+                redacted[name] = REDACTED
+            else:
+                redacted[name] = self.value(value, _depth=_depth)
+        return redacted
+
+    def arguments(self, args: Sequence[object] | Mapping[str, Any] | None) -> object:
+        """Redact the `%`-style arguments carried on a log record."""
+        if args is None:
+            return None
+        if isinstance(args, Mapping):
+            return self.mapping(args)
+        return tuple(self.value(arg) for arg in args)

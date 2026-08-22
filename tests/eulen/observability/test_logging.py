@@ -1,0 +1,261 @@
+"""Structured JSON logging: shape, context, and redaction at the boundary (§25.1).
+
+The boundary property is the one worth restating: these tests log through an ordinary
+`logging.Logger` with no redaction at the call site, and assert that the *output* is
+redacted anyway. That is what makes the rule hold for code nobody has written yet, and
+for third-party libraries nobody controls.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import logging
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+
+from config import Environment, load_settings
+from config.base import AppSettings
+from eulen.observability.correlation import correlation_scope
+from eulen.observability.logging import (
+    JsonFormatter,
+    build_redactor,
+    collect_secret_values,
+    configure_logging,
+)
+from eulen.observability.redaction import REDACTED
+
+PROVIDER_KEY = "di-key-4f9c2a7b1e8d6035"
+
+
+@pytest.fixture
+def production_settings(monkeypatch: pytest.MonkeyPatch) -> AppSettings:
+    for name, value in (
+        ("DATABASE_URL", "postgresql://eulen:hunter2hunter2@db.internal:5432/eulen"),
+        ("REDIS_URL", "rediss://default:AXbQm9ZkQ0NkYw@cache.internal:6379"),
+        ("INFERENCE_API_KEY", PROVIDER_KEY),
+        ("STRIPE_SECRET_KEY", "sk_live_51H8xKzABCDEFGH"),
+        ("STRIPE_WEBHOOK_SECRET", "whsec_9f8a7b6c5d4e3f2a"),
+        ("TRACK_A_SHARED_SECRET", "track-a-shared-secret-value"),
+        ("LOG_LEVEL", "DEBUG"),
+    ):
+        monkeypatch.setenv(name, value)
+    return load_settings(Environment.PRODUCTION)
+
+
+@pytest.fixture
+def emit(production_settings: AppSettings) -> Iterator[Any]:
+    """Configure logging for real, then return a callable that emits and parses one line.
+
+    The handler `configure_logging` installed is redirected to an in-memory buffer
+    rather than replaced, so these assertions run against the real configured handler
+    and the real formatter -- the boundary itself, not a stand-in for it.
+    """
+    configure_logging(production_settings, build_redactor(production_settings))
+    handler = next(h for h in logging.getLogger().handlers if h.get_name() == "eulen-json")
+    assert isinstance(handler, logging.StreamHandler)
+    buffer = io.StringIO()
+    handler.setStream(buffer)
+
+    logger = logging.getLogger("eulen.tests.logging")
+    logger.propagate = True
+
+    def _emit(*args: object, **kwargs: object) -> dict[str, Any]:
+        buffer.seek(0)
+        buffer.truncate()
+        logger.info(*args, **kwargs)  # type: ignore[arg-type]
+        lines = [line for line in buffer.getvalue().splitlines() if line.strip()]
+        assert len(lines) == 1, f"expected exactly one log line, got {lines}"
+        parsed: dict[str, Any] = json.loads(lines[0])
+        return parsed
+
+    yield _emit
+
+    logging.getLogger().handlers.clear()
+
+
+# --------------------------------------------------------------------- line shape ---
+
+
+def test_every_line_is_one_json_object(emit: Any) -> None:
+    record = emit("Generation complete")
+    assert record["message"] == "Generation complete"
+    assert record["level"] == "INFO"
+    assert record["logger"] == "eulen.tests.logging"
+
+
+def test_every_line_carries_the_four_context_fields(emit: Any) -> None:
+    record = emit("Generation complete")
+    assert record["environment"] == "production"
+    assert record["service_role"] == "api"
+    assert "correlation_id" in record
+    assert record["source"].startswith("test_logging:")
+
+
+def test_the_timestamp_is_utc_and_machine_readable(emit: Any) -> None:
+    record = emit("Generation complete")
+    assert record["timestamp"].endswith("+00:00")
+
+
+def test_arabic_is_not_escaped(emit: Any) -> None:
+    """§22: the two languages are equals, and a log a reader cannot read is not a log."""
+    record = emit("جاري التحميل")
+    assert record["message"] == "جاري التحميل"
+
+
+# ------------------------------------------------------------------- correlation ---
+
+
+def test_correlation_id_is_null_outside_a_unit_of_work(emit: Any) -> None:
+    assert emit("Startup")["correlation_id"] is None
+
+
+def test_correlation_id_is_carried_inside_a_unit_of_work(emit: Any) -> None:
+    with correlation_scope("11111111-2222-3333-4444-555555555555"):
+        record = emit("Turn accepted")
+    assert record["correlation_id"] == "11111111-2222-3333-4444-555555555555"
+
+
+# -------------------------------------------------------------------- redaction ---
+
+
+def test_a_configured_secret_in_a_message_is_redacted(emit: Any) -> None:
+    """No call site redacted anything here. The boundary did."""
+    record = emit("Provider rejected the request using %s", PROVIDER_KEY)
+    assert PROVIDER_KEY not in json.dumps(record)
+    assert REDACTED in record["message"]
+
+
+def test_credential_extras_are_redacted(emit: Any) -> None:
+    record = emit("Outbound call", extra={"inference_api_key": PROVIDER_KEY, "attempt": 2})
+    assert record["extra"]["inference_api_key"] == REDACTED
+    assert record["extra"]["attempt"] == 2
+
+
+def test_content_extras_are_redacted(emit: Any) -> None:
+    record = emit("Turn assembled", extra={"content": "شرح قوانين نيوتن", "content_chars": 16})
+    assert record["extra"]["content"] == REDACTED
+    assert record["extra"]["content_chars"] == 16, "a length is not content"
+
+
+def test_token_counts_survive_redaction(emit: Any) -> None:
+    """§25.2's ledger is reconciled against these numbers; redacting them blinds it."""
+    record = emit(
+        "Generation settled",
+        extra={"usage_input_tokens": 812, "usage_cached_input_tokens": 640},
+    )
+    assert record["extra"]["usage_input_tokens"] == 812
+    assert record["extra"]["usage_cached_input_tokens"] == 640
+
+
+def test_percent_arguments_are_redacted_before_interpolation(emit: Any) -> None:
+    """A credential passed as an argument is caught even though it was never a field."""
+    record = emit("connecting to %s", "postgresql://other:s3cr3tp4ss@replica.internal:5432/eulen")
+
+    assert "s3cr3tp4ss" not in json.dumps(record)
+    assert "replica.internal:5432/eulen" in record["message"], (
+        "redaction must leave the part that makes the error diagnosable"
+    )
+
+
+def test_a_configured_connection_string_is_replaced_whole(emit: Any) -> None:
+    """The exact configured value goes entirely, host included -- it is a known secret."""
+    record = emit("connecting to %s", "postgresql://eulen:hunter2hunter2@db.internal:5432/eulen")
+
+    assert "hunter2hunter2" not in json.dumps(record)
+    assert record["message"] == f"connecting to {REDACTED}"
+
+
+def test_a_malformed_format_string_still_produces_a_line(
+    production_settings: AppSettings,
+) -> None:
+    """A formatting mistake must not lose the record it was carrying.
+
+    Exercised against the formatter directly rather than through a logger: `logging`
+    raises inside the *first* handler that renders the record, so a second handler --
+    pytest's own capture handler, here -- would fail before this one is reached.
+    """
+    formatter = JsonFormatter(build_redactor(production_settings), production_settings)
+    record = logging.LogRecord(
+        name="eulen.tests.logging",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=1,
+        msg="two placeholders %s %s",
+        args=("only-one",),
+        exc_info=None,
+    )
+
+    rendered = json.loads(formatter.format(record))
+
+    assert "two placeholders" in rendered["message"]
+    assert "only-one" in rendered["message"]
+
+
+def test_exceptions_are_captured_and_redacted(emit: Any) -> None:
+    try:
+        raise RuntimeError(f"401 unauthorized for {PROVIDER_KEY}")
+    except RuntimeError:
+        record = emit("Provider call failed", exc_info=True)
+
+    assert record["exception"]["type"] == "RuntimeError"
+    assert PROVIDER_KEY not in json.dumps(record)
+    assert "401 unauthorized" in record["exception"]["message"]
+    assert "RuntimeError" in record["exception"]["traceback"]
+
+
+# ------------------------------------------------------------------ configuration ---
+
+
+def test_secret_collection_finds_credentials_and_connection_strings(
+    production_settings: AppSettings,
+) -> None:
+    values = collect_secret_values(production_settings)
+    assert PROVIDER_KEY in values
+    assert "postgresql://eulen:hunter2hunter2@db.internal:5432/eulen" in values
+    assert "rediss://default:AXbQm9ZkQ0NkYw@cache.internal:6379" in values
+
+
+def test_configure_logging_is_idempotent(production_settings: AppSettings) -> None:
+    """Called twice, a line must appear once -- not twice."""
+    redactor = build_redactor(production_settings)
+    configure_logging(production_settings, redactor)
+    configure_logging(production_settings, redactor)
+
+    named = [h for h in logging.getLogger().handlers if h.get_name() == "eulen-json"]
+    assert len(named) == 1
+
+    logging.getLogger().handlers.clear()
+
+
+def test_uvicorn_logs_go_through_the_same_handler(production_settings: AppSettings) -> None:
+    """Half a log stream in JSON and half in plain text is half a log stream."""
+    uvicorn_logger = logging.getLogger("uvicorn.error")
+    uvicorn_logger.addHandler(logging.NullHandler())
+
+    configure_logging(production_settings, build_redactor(production_settings))
+
+    assert uvicorn_logger.handlers == []
+    assert uvicorn_logger.propagate is True
+
+    logging.getLogger().handlers.clear()
+
+
+def test_log_level_comes_from_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LOG_LEVEL", "ERROR")
+    settings = load_settings(Environment.LOCAL)
+
+    configure_logging(settings, build_redactor(settings))
+
+    assert logging.getLogger().level == logging.ERROR
+
+    logging.getLogger().handlers.clear()
+
+
+def test_a_stack_trace_is_captured_and_redacted(emit: Any) -> None:
+    record = emit("Slow path taken", stack_info=True)
+
+    assert "stack" in record
+    assert PROVIDER_KEY not in json.dumps(record)

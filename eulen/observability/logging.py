@@ -1,0 +1,174 @@
+"""Structured JSON logging with a correlation id and boundary redaction (§25.1).
+
+One line of JSON per record on stdout, which is what a container platform collects. The
+formatter is the redaction boundary: every record, from Eulen's own modules and from
+every third-party library alike, passes through `Redactor` before it reaches a handler.
+No call site is trusted to redact, and none has to remember to (§25.1, §21.1).
+
+Every line carries the same four context fields, so one aggregated stream stays
+separable without a parser per producer:
+
+| Field | Why it is on every line |
+|---|---|
+| `correlation_id` | The unit of work the line belongs to (§25.1); `null` outside one |
+| `service_role` | Which of §30.1's four processes emitted it |
+| `environment` | Which profile is running |
+| `logger` | The module, so a noisy dependency is silenceable without code changes |
+
+`uvicorn`'s own loggers are re-pointed at this handler rather than left with their
+default text formatters. A deployment where the application logs JSON and the server
+logs unparseable text is a deployment where half the log stream is invisible to the
+aggregator.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import sys
+from datetime import UTC, datetime
+from typing import Any, Final
+
+from config.base import AppSettings
+from eulen.observability.correlation import current_correlation_id
+from eulen.observability.redaction import Redactor, is_credential_field
+
+_HANDLER_NAME: Final = "eulen-json"
+"""Names the handler this module installs, so `configure_logging` is idempotent -- a
+second call replaces the handler rather than adding a duplicate that would double every
+line."""
+
+_ALWAYS_SENSITIVE_SETTINGS: Final[frozenset[str]] = frozenset({"database_url", "redis_url"})
+"""Settings whose names carry no credential marker but whose values do: a Postgres or
+Redis connection string embeds its own password in userinfo."""
+
+_UVICORN_LOGGERS: Final = ("uvicorn", "uvicorn.error", "uvicorn.access")
+
+_RESERVED_RECORD_ATTRIBUTES: Final[frozenset[str]] = frozenset(
+    {
+        "args",
+        "asctime",
+        "created",
+        "exc_info",
+        "exc_text",
+        "filename",
+        "funcName",
+        "levelname",
+        "levelno",
+        "lineno",
+        "message",
+        "module",
+        "msecs",
+        "msg",
+        "name",
+        "pathname",
+        "process",
+        "processName",
+        "relativeCreated",
+        "stack_info",
+        "taskName",
+        "thread",
+        "threadName",
+    }
+)
+"""Attributes `logging` puts on every record. Anything else on a record was supplied by
+a call site as `extra=` and is emitted as a structured field."""
+
+
+def collect_secret_values(settings: AppSettings) -> tuple[str, ...]:
+    """Return the live configured secret values, for scrubbing out of free text.
+
+    Read once at configuration time. The settings object is frozen for the life of the
+    process, so re-reading per record would put a lookup on the hot path and return the
+    same answer every time.
+    """
+    values: list[str] = []
+    for name in type(settings).model_fields:
+        if not (is_credential_field(name) or name in _ALWAYS_SENSITIVE_SETTINGS):
+            continue
+        value = getattr(settings, name)
+        if isinstance(value, str):
+            values.append(value)
+    return tuple(values)
+
+
+def build_redactor(settings: AppSettings) -> Redactor:
+    """Build the redactor shared by the log formatter and Sentry's `before_send` hook."""
+    return Redactor(secret_values=collect_secret_values(settings))
+
+
+class JsonFormatter(logging.Formatter):
+    """Renders one log record as a single redacted JSON object."""
+
+    def __init__(self, redactor: Redactor, settings: AppSettings) -> None:
+        super().__init__()
+        self._redactor = redactor
+        self._environment = settings.environment.value
+        self._service_role = settings.service_role.value
+
+    def format(self, record: logging.LogRecord) -> str:
+        payload: dict[str, Any] = {
+            "timestamp": datetime.fromtimestamp(record.created, tz=UTC).isoformat(),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": self._redactor.text(self._render_message(record)),
+            "correlation_id": current_correlation_id(),
+            "service_role": self._service_role,
+            "environment": self._environment,
+            "source": f"{record.module}:{record.lineno}",
+        }
+
+        extra = {
+            name: value
+            for name, value in record.__dict__.items()
+            if name not in _RESERVED_RECORD_ATTRIBUTES and not name.startswith("_")
+        }
+        if extra:
+            payload["extra"] = self._redactor.mapping(extra)
+
+        if record.exc_info is not None:
+            exc_type, exc_value, _ = record.exc_info
+            payload["exception"] = {
+                "type": exc_type.__name__ if exc_type is not None else None,
+                "message": self._redactor.text(str(exc_value)) if exc_value is not None else None,
+                "traceback": self._redactor.text(self.formatException(record.exc_info)),
+            }
+        if record.stack_info is not None:
+            payload["stack"] = self._redactor.text(self.formatStack(record.stack_info))
+
+        return json.dumps(payload, ensure_ascii=False, default=str)
+
+    def _render_message(self, record: logging.LogRecord) -> str:
+        """Interpolate `%`-style arguments after redacting them.
+
+        Redacting the arguments before interpolation rather than the interpolated
+        string afterwards is what makes `log.info("user %s", email)` safe: a value that
+        would be unrecognisable once embedded in prose is still an identifiable
+        argument at this point.
+        """
+        if not record.args:
+            return str(record.msg)
+        redacted_args = self._redactor.arguments(record.args)
+        try:
+            return str(record.msg) % redacted_args
+        except (TypeError, ValueError):
+            # A malformed format string must not lose the record. Emit both parts.
+            return f"{record.msg!s} {redacted_args!r}"
+
+
+def configure_logging(settings: AppSettings, redactor: Redactor) -> None:
+    """Install the JSON handler on the root logger. Safe to call more than once."""
+    handler = logging.StreamHandler(sys.stdout)
+    handler.set_name(_HANDLER_NAME)
+    handler.setFormatter(JsonFormatter(redactor, settings))
+
+    root = logging.getLogger()
+    for existing in [h for h in root.handlers if h.get_name() == _HANDLER_NAME]:
+        root.removeHandler(existing)
+    root.addHandler(handler)
+    root.setLevel(settings.log_level.value)
+
+    for name in _UVICORN_LOGGERS:
+        uvicorn_logger = logging.getLogger(name)
+        uvicorn_logger.handlers.clear()
+        uvicorn_logger.propagate = True

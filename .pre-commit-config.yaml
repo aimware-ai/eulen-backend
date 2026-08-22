@@ -1,0 +1,75 @@
+# Lint, types and hygiene at commit time rather than only in CI (§29.1).
+#
+# The point is not redundancy with GitHub Actions -- it is that the same three gates run
+# in both places, so a failure is found in the seconds after writing it rather than in
+# the minutes after pushing it. CI remains the authority: these hooks can be skipped
+# locally, and the workflow cannot.
+#
+# Tests are deliberately not wired in here. §29.1 asks pre-commit for lint, types and
+# hygiene; a suite that grows to include real Postgres and Redis (§29.3, from Phase 2)
+# would make every commit wait on services a developer may not have running.
+#
+# Install once per checkout:  uv run pre-commit install
+
+repos:
+  # Read-only checks, repository-wide: they report rather than rewrite, so running them
+  # over the specification documents costs nothing and catches a real mistake anywhere.
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-added-large-files
+      - id: check-case-conflict
+      - id: check-merge-conflict
+      - id: check-toml
+      - id: check-yaml
+      - id: detect-private-key # secrets come from the environment, never source control (§21.1)
+
+  # Rewriting checks, scoped to what the backend owns.
+  #
+  # The scope is not fastidiousness. The repository's specification documents and the
+  # pre-existing `economics/` package predate this toolchain, and a whitespace hook run
+  # across them turns any backend commit into a diff touching forty unrelated files --
+  # which is exactly the kind of change nobody can review and everybody approves.
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: end-of-file-fixer
+        files: &backend_files >-
+          ^(config|eulen|tests|tools|\.github)/|^(pyproject\.toml|uv\.lock|Procfile|railway\.json|\.pre-commit-config\.yaml|\.gitignore|\.python-version)$
+      - id: mixed-line-ending
+        args: [--fix=lf] # the four process roles all run on Linux (§30.1)
+        files: *backend_files
+      - id: trailing-whitespace
+        files: *backend_files
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.16.4
+    hooks:
+      - id: ruff-check
+        args: [--fix]
+      - id: ruff-format
+
+  - repo: https://github.com/astral-sh/uv-pre-commit
+    rev: 0.11.21
+    hooks:
+      # The lockfile is committed and must describe the current `pyproject.toml` (§27).
+      - id: uv-lock
+
+  - repo: local
+    hooks:
+      - id: mypy
+        name: mypy --strict
+        # Run inside the project environment rather than an isolated one: a type checker
+        # that cannot see FastAPI or Pydantic reports absence as `Any`, which is the one
+        # thing --strict exists to refuse (§32.2).
+        entry: uv run --frozen mypy
+        language: system
+        types: [python]
+        pass_filenames: false
+
+      - id: model-experience
+        name: Model Experience declarations (§9.8)
+        entry: uv run --frozen python -m tools.model_experience
+        language: system
+        types: [python]
+        pass_filenames: false

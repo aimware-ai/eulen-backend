@@ -4,3 +4,12 @@ __pycache__/
 .pytest_cache/
 *.egg-info/
 .claude/
+
+# Backend toolchain artifacts
+.venv/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+dist/

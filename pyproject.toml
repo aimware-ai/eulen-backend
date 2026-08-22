@@ -1,0 +1,121 @@
+[project]
+name = "eulen-backend"
+version = "0.1.0"
+description = "Eulen backend — Aimware Labs Track B (EULEN_BACKEND_ARCHITECTURE.md)"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.34",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+    "sentry-sdk[fastapi]>=2.19",
+]
+
+[dependency-groups]
+dev = [
+    "ruff>=0.8",
+    "mypy>=1.13",
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "factory-boy>=3.3",
+    "coverage>=7.6",
+    "pre-commit>=4.0",
+    "httpx2>=2.12.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["eulen", "config"]
+
+# `economics/` is a separate, pre-existing project with its own pyproject.toml.
+# It is deliberately outside this project's package set, lint scope, type scope
+# and test scope; it is not backend application code.
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+src = ["."]
+extend-exclude = [
+    ".claude", # worktree copies of this repository
+    "doc",     # research reports
+    "economics",
+    # Markdown, because `ruff format` reformats fenced Python blocks inside it. The
+    # research documents quote code verbatim from the repositories they assess, and
+    # rewriting a quotation to this project's style makes it a paraphrase.
+    "*.md",
+]
+
+[tool.ruff.lint]
+# The repository's prose uses real typography -- en dashes in section ranges such as
+# "§12–§15", and em dashes in sentences -- matching the architecture documents these
+# modules cite. Flagging them as ASCII look-alikes would mean rewriting the citations.
+allowed-confusables = ["–", "—", "’"]
+select = [
+    "E",     # pycodestyle errors
+    "W",     # pycodestyle warnings
+    "F",     # pyflakes
+    "I",     # isort
+    "N",     # pep8-naming
+    "UP",    # pyupgrade
+    "B",     # flake8-bugbear
+    "A",     # flake8-builtins
+    "C4",    # flake8-comprehensions
+    "T20",   # flake8-print — §29.1 hygiene: no stray print(); logging is structured (§25.1)
+    "SIM",   # flake8-simplify
+    "TID",   # flake8-tidy-imports
+    "PTH",   # flake8-use-pathlib
+    "RUF",   # ruff-specific
+]
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "parents"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+files = ["config", "eulen", "tests", "tools"]
+exclude = ['^economics/', '^\.claude/']
+warn_unreachable = true
+enable_error_code = ["redundant-expr", "possibly-undefined", "truthy-bool"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+addopts = "--strict-markers --strict-config"
+
+[tool.coverage.run]
+source = ["config", "eulen", "tools"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false
+# A floor that catches an untested module, not a target that rewards testing trivia.
+# §29.1 requires coverage to be enforced; it does not name a number, and a 100% gate on a
+# codebase that will grow to include provider clients and ingestion would be satisfied by
+# pragma comments rather than by tests.
+fail_under = 95
+exclude_also = [
+    # Script entry points, exercised through `main()` rather than through import.
+    "if __name__ == .__main__.:",
+]
+
+# The `Model Experience` lint rule (§9.8, §32.36). `paths` lists the modules that
+# contribute model-visible content; `tools/model_experience.py` requires each of
+# them to carry a well-formed `## Model Experience` block in its module docstring.
+# Adding a model-visible module is a deliberate two-line change here, which is the
+# point of the convention: the token and prefix-cache cost of a feature surfaces in
+# the pull request that introduces it.
+#
+# The list is empty at Phase 1 because no module in this phase puts text in front of
+# the model. Phase 5 onward populates it. The checker is nonetheless active and does
+# two things today: it fails an empty match for any declared glob (so a rename cannot
+# silently disarm the rule), and it fails a malformed block wherever one appears.
+[tool.eulen.model_experience]
+paths = []
