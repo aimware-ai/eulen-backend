@@ -13,3 +13,7 @@ __pycache__/
 coverage.xml
 htmlcov/
 dist/
+
+# Local developer configuration. Secrets come from the environment, never source
+# control (§21.1); `.env` is how `uv run --env-file` puts them there.
+.env

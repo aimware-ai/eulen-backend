@@ -1,0 +1,277 @@
+"""Object storage: private buckets, presigned reads, content addressing (§4.3).
+
+S3-compatible over `boto3`, on Cloudflare R2 (§32.5). The provider is an endpoint plus
+credentials and nothing else — no Cloudflare SDK, no R2-specific call — so changing it is
+configuration (§32.67).
+
+**Three properties this module exists to hold, each the inverse of an easy default.**
+
+*Buckets are private and every read is a short-lived presigned URL.* This is the
+deliberate opposite of Track A's public-read policy: Track A stores marketing media and
+needs crawlability, Eulen stores a student's own coursework, lecture recordings and
+scanned notes. A durable public URL makes private material permanently reachable by URL
+guess, and a long-lived signed one makes a link pasted into a shared document a
+permanent leak. 300 seconds is the decided default (§4.3); the expiry is configuration,
+but the fact that there is one is not.
+
+*Objects are addressed by the SHA-256 of their content.* Two students uploading the same
+PDF share one object, and a forked conversation references its parent's objects rather
+than copying them (§32.22). Fork-on-edit (§7.3) makes conversation duplication routine,
+so copy-on-fork would multiply a 200 MB lecture recording by the number of times a
+student edited a question. The objects are immutable, which is what makes sharing safe
+by construction rather than by policy.
+
+*Lifecycle belongs to the bucket, not to this code.* §4.3 gives `exp/` seven days and
+`tmp/` twenty-four hours, and those rules are configured on the bucket itself. That is
+not an omission here: applying them over the S3 API needs bucket-configuration rights,
+and the credential this backend runs with is deliberately scoped to reading and writing
+objects in one bucket — it cannot create, delete or reconfigure a bucket, so a
+compromised backend cannot destroy or expose the store. `RETENTION` below records what
+the bucket is configured to do, so a reader of this module learns the retention of the
+prefix they are about to write to without leaving it.
+
+`boto3` is synchronous, and every call here is wrapped in `asyncio.to_thread`. An
+S3 call inside an async request handler that is not moved off the loop blocks every
+other request in the process for the duration of the round trip.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import logging
+from datetime import timedelta
+from enum import StrEnum
+from typing import TYPE_CHECKING, Final
+
+import boto3
+from botocore.config import Config
+from botocore.exceptions import ClientError
+
+from config.base import AppSettings
+
+if TYPE_CHECKING:
+    from mypy_boto3_s3.client import S3Client
+
+logger = logging.getLogger(__name__)
+
+
+class StoragePrefix(StrEnum):
+    """§4.3's four object classes, one key prefix each.
+
+    The trailing slash is part of the value. It is what makes a prefix a folder to every
+    S3 console, every lifecycle rule and every `list_objects_v2` call, and leaving it to
+    the caller to remember is how `exp` and `exp/` end up as two different namespaces
+    with one lifecycle rule between them.
+    """
+
+    ATTACHMENT = "att/"
+    """User attachments: immutable, content-addressed (§7.6)."""
+
+    PAGE_IMAGE = "page/"
+    """Rendered page images from the book library and PDF uploads, for citation
+    highlighting (§10.12)."""
+
+    EXPORT = "exp/"
+    """Generated exports — DOCX, PDF, XLSX, PPTX, CSV, BibTeX, RIS (§16.4)."""
+
+    TEMPORARY = "tmp/"
+    """Ingestion intermediates (§10.3)."""
+
+
+RETENTION: Final[dict[StoragePrefix, timedelta | None]] = {
+    StoragePrefix.ATTACHMENT: None,
+    StoragePrefix.PAGE_IMAGE: None,
+    StoragePrefix.EXPORT: timedelta(days=7),
+    StoragePrefix.TEMPORARY: timedelta(days=1),
+}
+"""What the bucket's lifecycle rules are configured to do, per prefix.
+
+`None` means retained indefinitely, which is the decided posture for user content:
+data retention is indefinite and there is no scheduled purge job anywhere in this
+backend (§4.6). The two finite entries are regenerable artifacts and ingestion
+temporaries — neither is user content, which is exactly why they may expire.
+
+§4.3 words the temporary rule as twenty-four hours. S3 object expiration is expressed in
+whole days and evaluated at a day boundary, so the configured rule is one day and an
+object may outlive twenty-four hours by up to a day before collection. That is the
+storage layer's granularity, not a decision taken here, and nothing depends on the
+tighter reading — `tmp/` holds ingestion intermediates, not anything whose disclosure is
+time-bounded.
+"""
+
+
+def sha256_digest(data: bytes) -> str:
+    """The lowercase hex SHA-256 of `data` — an object's content address (§32.22)."""
+    return hashlib.sha256(data).hexdigest()
+
+
+def content_addressed_key(prefix: StoragePrefix, digest: str) -> str:
+    """The storage key for content with this digest under this prefix.
+
+    The key is the digest alone, with no user or thread segment. That is the point: two
+    students who upload the same file, and a fork that inherits its parent's
+    attachments, must arrive at the same key or the object is not shared. Ownership
+    lives on the `attachments` row (§4.2), where it can be checked before a presigned
+    URL is issued — the key itself is not an authorization boundary and is never treated
+    as one.
+    """
+    if len(digest) != 64 or not all(character in "0123456789abcdef" for character in digest):
+        raise ValueError(f"{digest!r} is not a lowercase hex SHA-256 digest.")
+    return f"{prefix.value}{digest}"
+
+
+class ObjectStorageNotConfiguredError(RuntimeError):
+    """An object-storage call was attempted with no storage configured."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Object storage is not configured. OBJECT_STORAGE_ENDPOINT, the two "
+            "credentials and OBJECT_STORAGE_BUCKET are all required to reach it."
+        )
+
+
+class ObjectStorage:
+    """The process's S3-compatible client.
+
+    One client per process. `botocore` clients are thread-safe for the calls made here
+    and hold their own connection pool, so building one per request would discard that
+    pool on every request.
+    """
+
+    def __init__(self, settings: AppSettings) -> None:
+        self._bucket = settings.object_storage_bucket
+        self._presigned_ttl = settings.object_storage_presigned_ttl_seconds
+        self._client: S3Client | None = None
+
+        if (
+            settings.object_storage_endpoint is None
+            or settings.object_storage_access_key_id is None
+            or settings.object_storage_secret_access_key is None
+            or settings.object_storage_bucket is None
+        ):
+            return
+
+        self._client = boto3.client(
+            "s3",
+            endpoint_url=settings.object_storage_endpoint,
+            region_name=settings.object_storage_region,
+            aws_access_key_id=settings.object_storage_access_key_id,
+            aws_secret_access_key=settings.object_storage_secret_access_key,
+            config=Config(
+                signature_version="s3v4",
+                retries={"max_attempts": 3, "mode": "standard"},
+                # botocore computes and sends a CRC32 checksum on every upload by
+                # default, and asks for one back on every download. S3-compatible
+                # providers are not uniformly ready for that, and this backend already
+                # verifies integrity with the SHA-256 it addresses the object by --
+                # which is a stronger guarantee than the default and is the one thing
+                # that must be right, because a corrupted upload under a content address
+                # is an object whose name lies about its contents.
+                request_checksum_calculation="when_required",
+                response_checksum_validation="when_required",
+            ),
+        )
+
+    def is_configured(self) -> bool:
+        """Whether an endpoint, credentials and a bucket were all supplied.
+
+        A callable rather than a property because `/health/ready` registers it as one
+        (§25.5), and because "configured" here means four variables agreeing rather than
+        one being present.
+        """
+        return self._client is not None
+
+    @property
+    def bucket(self) -> str:
+        """The single private bucket holding all four prefixes."""
+        if self._client is None or self._bucket is None:
+            raise ObjectStorageNotConfiguredError
+        return self._bucket
+
+    @property
+    def client(self) -> S3Client:
+        """The `boto3` client. Raises rather than returning `None`."""
+        if self._client is None:
+            raise ObjectStorageNotConfiguredError
+        return self._client
+
+    async def probe(self) -> None:
+        """Readiness probe: `HeadBucket` (§25.5).
+
+        The cheapest call that proves all four things readiness cares about at once —
+        the endpoint resolves, the credentials authenticate, the bucket exists, and this
+        token is allowed to reach it.
+        """
+        await asyncio.to_thread(self.client.head_bucket, Bucket=self.bucket)
+
+    async def exists(self, key: str) -> bool:
+        """Whether an object is already stored under `key`."""
+        try:
+            await asyncio.to_thread(self.client.head_object, Bucket=self.bucket, Key=key)
+        except ClientError as error:
+            if error.response["ResponseMetadata"]["HTTPStatusCode"] == 404:
+                return False
+            raise
+        return True
+
+    async def put(
+        self,
+        prefix: StoragePrefix,
+        data: bytes,
+        *,
+        content_type: str,
+    ) -> str:
+        """Store `data` under its content address, and return the key (§32.22).
+
+        Uploading bytes that are already stored is a no-op that returns the same key.
+        The check costs one `HeadObject` and saves the transfer, which is the whole
+        economics of content addressing: the second student to upload a 200 MB lecture
+        recording pays for a head request.
+
+        Two callers racing on the same new object both upload, and both write byte-
+        identical content to the same key. That is benign by construction — the key is
+        derived from the content, so there is no interleaving in which the object ends
+        up holding something other than `data`.
+        """
+        digest = sha256_digest(data)
+        key = content_addressed_key(prefix, digest)
+        if await self.exists(key):
+            return key
+
+        await asyncio.to_thread(
+            self.client.put_object,
+            Bucket=self.bucket,
+            Key=key,
+            Body=data,
+            ContentType=content_type,
+        )
+        return key
+
+    async def presigned_read_url(self, key: str) -> str:
+        """Issue a short-lived signed URL for one object (§4.3).
+
+        The expiry is `OBJECT_STORAGE_PRESIGNED_TTL_SECONDS` and takes no per-call
+        override. One expiry, set where the rest of the storage configuration is, is
+        what makes "300 seconds" a property of the system rather than of whichever
+        caller happened to issue the URL.
+
+        **This function performs no ownership check and must never be called before
+        one.** It signs whatever key it is given; the check that the requesting student
+        owns the row referencing that key belongs to the endpoint, where the identity is
+        known and where §32.21 puts every tenant filter.
+        """
+        return await asyncio.to_thread(
+            self.client.generate_presigned_url,
+            "get_object",
+            Params={"Bucket": self.bucket, "Key": key},
+            ExpiresIn=self._presigned_ttl,
+        )
+
+    async def delete(self, key: str) -> None:
+        """Remove one object.
+
+        Used for the regenerable classes and by tests. User content is retained
+        indefinitely and is not deleted through this path (§4.6).
+        """
+        await asyncio.to_thread(self.client.delete_object, Bucket=self.bucket, Key=key)

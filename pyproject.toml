@@ -9,6 +9,20 @@ dependencies = [
     "pydantic>=2.9",
     "pydantic-settings>=2.6",
     "sentry-sdk[fastapi]>=2.19",
+    # Data layer (§4, §27). `sqlalchemy[asyncio]` + `alembic` + `asyncpg` is §32.3's
+    # decision. §27 also lists `pgvector`, which is not here yet: that package supplies
+    # a SQLAlchemy column type, and no table maps an embedding column until Phase 9. The
+    # *extension* is created by this phase's first migration and exercised by
+    # `tests/eulen/data/test_portability.py`, which is what §4.1 actually requires.
+    "sqlalchemy[asyncio]>=2.0.36",
+    "alembic>=1.14",
+    "asyncpg>=0.30",
+    "redis>=5.2",
+    # Jobs (§24.2, §32.7).
+    "arq>=0.26",
+    # Object storage (§4.3, §32.5). S3-compatible, so the provider is endpoint plus
+    # credentials; no Cloudflare SDK appears anywhere.
+    "boto3>=1.35",
 ]
 
 [dependency-groups]
@@ -21,6 +35,9 @@ dev = [
     "coverage>=7.6",
     "pre-commit>=4.0",
     "httpx2>=2.12.0",
+    # `boto3` ships no type information, and `mypy --strict` reads an untyped client as
+    # `Any` -- which is the one thing --strict exists to refuse (§32.2).
+    "boto3-stubs[s3]>=1.35",
 ]
 
 [build-system]

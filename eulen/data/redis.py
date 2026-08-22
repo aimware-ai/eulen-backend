@@ -1,0 +1,220 @@
+"""Redis: the connection, the five key-prefix roles, and the TTL rule (§4.4).
+
+§4.4 gives one Redis instance five distinct jobs. They are listed there as a description
+of what Redis is for; here they are a closed enum, and every key this backend writes is
+built through `namespaced_key`, so the roles are a partition of the keyspace rather than
+a convention five different phases each half-remember.
+
+**Two rules from §4.4 are enforced rather than documented.**
+
+*Every cached value carries an explicit TTL; nothing is cached without one.* `Cache.set`
+takes `ttl` as a required keyword-only argument, so there is no call that omits it and
+no default that could quietly become one. An unbounded cache entry is not a performance
+choice — it is a stale entitlement or a stale capability state served after the fact it
+described stopped being true.
+
+*Redis is never the system of record.* Nothing in this module persists anything; it is a
+cache, a queue substrate, and a stream buffer. The phases that add bucket balances
+(§18.4) and generation chunks (§7.5) mirror them to Postgres, so a Redis flush degrades
+to a re-read rather than to granted usage.
+
+**The namespace is not decoration.** Every key sits under `eulen:`, which matters
+concretely today: the development Redis instance is shared with Track A's backend at the
+founder's direction, and a shared instance with unnamespaced keys is two products one
+`DEL` apart. Nothing here issues `FLUSHDB`.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import timedelta
+from enum import StrEnum
+from typing import Final
+from urllib.parse import urlsplit
+
+from redis.asyncio import Redis
+
+from config.base import AppSettings, Environment
+
+logger = logging.getLogger(__name__)
+
+NAMESPACE: Final = "eulen"
+"""Root of every key this backend owns."""
+
+SEPARATOR: Final = ":"
+"""Key segment separator. Redis' own convention, and what every Redis inspection tool
+renders as a tree."""
+
+_TLS_SCHEME: Final = "rediss"
+
+
+class KeyRole(StrEnum):
+    """§4.4's five roles, one key prefix each.
+
+    The values are short because they are on the wire in front of every key, on every
+    call. The names are not.
+    """
+
+    JOB_QUEUE = "q"
+    """ARQ job queues, separated by class so a batch of ingestion jobs cannot starve
+    post-turn memory writes (§24.2). ARQ additionally keeps its own bookkeeping — job
+    payloads, results, retries — under its own `arq:` prefix, which it does not let a
+    caller move; only the queue names are Eulen's to place, and they are placed here."""
+
+    CREDIT_BUCKET = "credit"
+    """The atomic check-and-deduct token buckets of §18.4."""
+
+    ADMISSION = "adm"
+    """The inference priority queue and concurrency semaphore (§20.2)."""
+
+    GENERATION_STREAM = "gen"
+    """One Redis Stream per `generation_id`, so a dropped SSE connection can reattach
+    (§7.5). TTL one hour after completion."""
+
+    CACHE = "cache"
+    """Routing-classifier results, entitlement snapshots, capability states (§4.4)."""
+
+
+class RedisNotConfiguredError(RuntimeError):
+    """A Redis operation was attempted with no `REDIS_URL` set.
+
+    Reachable only in `local` and `test`; production narrows `redis_url` to required and
+    exits during settings construction (§30.3).
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            "REDIS_URL is not set, so there is no Redis to reach. Set it in the "
+            "environment, or run only the paths that do not need one."
+        )
+
+
+class InsecureRedisUrlError(ValueError):
+    """A production `REDIS_URL` does not use TLS.
+
+    §4.4 and §32.6 make the instance TLS-only. The credential is in the URL, so a
+    `redis://` connection puts it on the wire in cleartext along with every credit
+    balance and generation chunk that follows it. Refusing at construction is the only
+    point at which this is cheap to notice.
+    """
+
+    def __init__(self, scheme: str) -> None:
+        self.scheme = scheme
+        super().__init__(
+            f"REDIS_URL uses {scheme!r} in production, and the instance is TLS-only. "
+            "Use a rediss:// URL."
+        )
+
+
+class MissingTtlError(ValueError):
+    """A cache write named a TTL that does not expire.
+
+    A non-positive TTL is the same mistake as an absent one, one step later: Redis
+    rejects it, and a caller who computed a deadline that has already passed meant to
+    write something that lives for a moment, not something that lives forever.
+    """
+
+    def __init__(self, key: str) -> None:
+        self.key = key
+        super().__init__(
+            f"Cache write to {key!r} named a non-positive TTL. Every cached value "
+            "carries an explicit, positive TTL (§4.4)."
+        )
+
+
+def namespaced_key(role: KeyRole, *parts: str) -> str:
+    """Build a key under `eulen:<role>:`.
+
+    Empty segments are rejected: `eulen:cache::x` and `eulen:cache:x` are different keys
+    that a reader cannot tell apart, and an empty segment almost always means an
+    identifier that was `None` where the caller expected a value.
+    """
+    if not parts:
+        raise ValueError("A key needs at least one segment after its role.")
+    if any(not part for part in parts):
+        raise ValueError(f"Empty key segment in {parts!r}.")
+    return SEPARATOR.join((NAMESPACE, role.value, *parts))
+
+
+class RedisConnection:
+    """The process's Redis client.
+
+    One connection pool per process, shared. Construction opens no socket — redis-py
+    connects lazily — so this can be built against an unreachable Redis and reported as
+    `failing` by readiness rather than preventing startup (§25.5).
+    """
+
+    def __init__(self, settings: AppSettings) -> None:
+        self._client: Redis | None = None
+        if settings.redis_url is None:
+            return
+
+        scheme = urlsplit(settings.redis_url).scheme
+        if settings.environment is Environment.PRODUCTION and scheme != _TLS_SCHEME:
+            raise InsecureRedisUrlError(scheme)
+
+        self._client = Redis.from_url(
+            settings.redis_url,
+            decode_responses=True,
+        )
+        """`decode_responses=True` because everything Eulen itself puts in Redis is
+        text: cached JSON, bucket balances, stream chunks. ARQ is unaffected — it builds
+        its own connection from its own settings and needs bytes for its pickled
+        payloads, which is one more reason its keyspace is separate from this one."""
+
+    @property
+    def is_configured(self) -> bool:
+        """Whether a `REDIS_URL` was supplied. No I/O, and no claim about reachability."""
+        return self._client is not None
+
+    @property
+    def client(self) -> Redis:
+        """The client. Raises rather than returning `None`."""
+        if self._client is None:
+            raise RedisNotConfiguredError
+        return self._client
+
+    async def probe(self) -> None:
+        """Readiness probe: `PING` (§25.5)."""
+        await self.client.ping()
+
+    async def close(self) -> None:
+        """Release the pool. Called at shutdown; safe when unconfigured."""
+        if self._client is not None:
+            await self._client.aclose()
+
+
+class Cache:
+    """§4.4's fifth role, with the TTL rule expressed in the signature.
+
+    Deliberately small. This is a string cache with mandatory expiry, not a caching
+    framework: there is no namespacing scheme beyond the key role, no serialization
+    policy, and no invalidation strategy, because no caller exists yet to need one and
+    each would be a guess about what the phases that do will want.
+    """
+
+    def __init__(self, connection: RedisConnection) -> None:
+        self._connection = connection
+
+    async def get(self, *parts: str) -> str | None:
+        """Read a cached value, or `None` if it is absent or has expired."""
+        key = namespaced_key(KeyRole.CACHE, *parts)
+        value = await self._connection.client.get(key)
+        return None if value is None else str(value)
+
+    async def set(self, *parts: str, value: str, ttl: timedelta) -> None:
+        """Write a cached value that expires.
+
+        `ttl` is keyword-only and required. That is the whole enforcement mechanism for
+        §4.4's rule, and it is enough: there is no way to call this function without
+        having decided how long the answer stays true.
+        """
+        key = namespaced_key(KeyRole.CACHE, *parts)
+        if ttl <= timedelta(0):
+            raise MissingTtlError(key)
+        await self._connection.client.set(key, value, ex=ttl)
+
+    async def delete(self, *parts: str) -> None:
+        """Drop a cached value ahead of its expiry."""
+        key = namespaced_key(KeyRole.CACHE, *parts)
+        await self._connection.client.delete(key)

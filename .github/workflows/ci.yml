@@ -5,8 +5,16 @@
 # forty pieces of noise around one fact. Each stage answers a different question, and a
 # later stage's answer is only meaningful if the earlier one passed.
 #
-# Postgres and Redis become real services here in Phase 2, not stubs (§29.3). Phase 1
-# has no database, so there is nothing yet to stand up.
+# Postgres and Redis are real services here, not stubs (§29.3), and object storage is the
+# real private R2 bucket. The Postgres image is `pgvector/pgvector`, which is plain
+# Postgres carrying only that one extension -- so "the migrations apply to a plain
+# Postgres" is what CI actually does on every run, rather than a claim tested nowhere
+# (§32.67).
+#
+# The object-storage credentials are repository secrets. When they are absent -- a fork's
+# pull request, most obviously -- those tests skip, and the coverage floor is what stops
+# that passing silently: `eulen/data/objects.py` uncovered takes the run below
+# `fail_under` and the build fails with a readable reason.
 
 name: CI
 
@@ -71,6 +79,50 @@ jobs:
     name: Test
     needs: type-check
     runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        # Plain Postgres plus pgvector and nothing else -- the portability claim of
+        # §32.67, exercised rather than asserted.
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: eulen
+          POSTGRES_PASSWORD: eulen
+          POSTGRES_DB: eulen
+          # Matches the local development instance, so a collation-dependent ordering
+          # cannot pass on one and fail on the other.
+          POSTGRES_INITDB_ARGS: "--locale-provider=builtin --builtin-locale=C.UTF-8"
+        options: >-
+          --health-cmd "pg_isready -U eulen"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+        ports:
+          - 5432:5432
+
+      redis:
+        # A real broker, reached over the standard wire protocol -- which is the whole of
+        # what §32.6 says the provider is. Upstash serves the same protocol over TLS;
+        # running the suite against a shared free-tier database instead would make CI
+        # depend on a third party for no additional coverage.
+        image: redis:8-alpine
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+        ports:
+          - 6379:6379
+
+    env:
+      DATABASE_URL: postgresql://eulen:eulen@127.0.0.1:5432/eulen
+      REDIS_URL: redis://127.0.0.1:6379
+      OBJECT_STORAGE_ENDPOINT: ${{ secrets.OBJECT_STORAGE_ENDPOINT }}
+      OBJECT_STORAGE_REGION: auto
+      OBJECT_STORAGE_ACCESS_KEY_ID: ${{ secrets.OBJECT_STORAGE_ACCESS_KEY_ID }}
+      OBJECT_STORAGE_SECRET_ACCESS_KEY: ${{ secrets.OBJECT_STORAGE_SECRET_ACCESS_KEY }}
+      OBJECT_STORAGE_BUCKET: ${{ secrets.OBJECT_STORAGE_BUCKET }}
+
     steps:
       - uses: actions/checkout@v5
 

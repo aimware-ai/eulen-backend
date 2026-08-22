@@ -185,25 +185,55 @@ def test_liveness_reports_alive(client: TestClient) -> None:
     assert response.json() == {"status": "alive"}
 
 
-def test_liveness_consults_no_dependency(client: TestClient) -> None:
-    """A liveness probe that failed on a slow dependency would restart a healthy process."""
-    registry.register(Dependency("postgres", is_configured=_configured, probe=_fails))
+@pytest.fixture
+def bare_client(client: TestClient) -> TestClient:
+    """`client` with the application's own dependency registrations removed.
 
-    assert client.get("/health").status_code == 200
+    From Phase 2 the lifespan registers Postgres, Redis and object storage (§4), which is
+    the right behaviour and is asserted directly below. The tests that follow are about
+    the endpoint's own mechanics — what each state renders as, what the status code says,
+    what the body discloses — and they register dependencies of their own to produce a
+    chosen state. Clearing first keeps them testing the router rather than colliding with
+    the names the application already took.
+    """
+    registry.clear()
+    return client
 
 
-def test_readiness_reports_ready_with_nothing_registered(client: TestClient) -> None:
+def test_readiness_reports_the_three_dependencies_of_phase_two(client: TestClient) -> None:
+    """The application registers Postgres, Redis and object storage, and says so.
+
+    In the `test` profile none of the three is configured, and §25.5 is explicit that a
+    not-configured dependency is not a fault outside production — so the honest report is
+    three dependencies, all `not_configured`, and an aggregate of `ready`. Production
+    cannot reach this state at all: `config/production.py` narrows the required variables,
+    so a process missing one exits during settings construction.
+    """
     response = client.get("/health/ready")
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ready", "dependencies": {}}
+    assert response.json() == {
+        "status": "ready",
+        "dependencies": {
+            "postgres": "not_configured",
+            "redis": "not_configured",
+            "object_storage": "not_configured",
+        },
+    }
 
 
-def test_readiness_reports_each_state(client: TestClient) -> None:
+def test_liveness_consults_no_dependency(bare_client: TestClient) -> None:
+    """A liveness probe that failed on a slow dependency would restart a healthy process."""
+    registry.register(Dependency("postgres", is_configured=_configured, probe=_fails))
+
+    assert bare_client.get("/health").status_code == 200
+
+
+def test_readiness_reports_each_state(bare_client: TestClient) -> None:
     registry.register(Dependency("postgres", is_configured=_unconfigured))
     registry.register(Dependency("redis", is_configured=_configured))
 
-    response = client.get("/health/ready")
+    response = bare_client.get("/health/ready")
 
     assert response.status_code == 200
     assert response.json() == {
@@ -212,24 +242,24 @@ def test_readiness_reports_each_state(client: TestClient) -> None:
     }
 
 
-def test_readiness_returns_503_when_degraded(client: TestClient) -> None:
+def test_readiness_returns_503_when_degraded(bare_client: TestClient) -> None:
     """A degraded instance leaves rotation on the status code, without parsing JSON."""
     registry.register(Dependency("redis", is_configured=_configured, probe=_fails))
 
-    response = client.get("/health/ready")
+    response = bare_client.get("/health/ready")
 
     assert response.status_code == 503
     assert response.json()["status"] == "degraded"
 
 
-def test_readiness_discloses_no_internals(client: TestClient) -> None:
+def test_readiness_discloses_no_internals(bare_client: TestClient) -> None:
     """§21.2, §26.3: the endpoint is unauthenticated and names nothing about the stack."""
     registry.register(Dependency("postgres", is_configured=_configured, probe=_fails))
 
-    payload = client.get("/health/ready").json()
+    payload = bare_client.get("/health/ready").json()
 
     assert payload["dependencies"] == {"postgres": "failing"}, (
         "the state, and nothing else -- no host, no driver, no error text"
     )
-    assert "db.internal" not in client.get("/health/ready").text
-    assert "ConnectionRefusedError" not in client.get("/health/ready").text
+    assert "db.internal" not in bare_client.get("/health/ready").text
+    assert "ConnectionRefusedError" not in bare_client.get("/health/ready").text

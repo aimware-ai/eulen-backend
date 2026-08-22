@@ -1,0 +1,249 @@
+"""The `scheduler` process: the due-work dispatcher (§24.4, §32.8).
+
+One loop. Claim the rows that have come due, hand each to the worker, and drop the row.
+That is the whole process, and keeping it that small is deliberate — everything that
+makes scheduling *interesting* (recurrence rules, per-student timezones, DST gaps and
+overlaps, minimum intervals, entitlement re-evaluation at dispatch time) is §14.2's, and
+belongs to the phase that has schedules. What has to be right here is the part every one
+of those depends on: that two dispatchers never dispatch the same row, and that a
+dispatcher dying mid-claim loses nothing.
+
+**Two replicas are safe by construction**, which is what §30.1 assumes when it sizes this
+role at one to two — no leader election, no lock key in Redis, and no running exactly one
+replica and hoping. The claim being a single statement is what makes it exactly-once;
+`SKIP LOCKED` is what stops the second replica queueing behind the first. Both live in
+`eulen/data/scheduling.py`, and both are tested separately because they fail differently.
+
+**Enqueueing is idempotent.** ARQ deduplicates by job id, and the id here is derived from
+the row rather than generated, so a dispatcher that enqueues and then dies before
+deleting the row — the one interleaving the lease deliberately allows to be retried —
+produces one job, not two. §24.3 requires at-least-once execution to be safe; this makes
+the dispatch half of it exactly-once in the ordinary case and harmless in the rest.
+
+A failed enqueue is not a lost row. The claim is released with a bounded exponential
+backoff and the reason recorded on the row, so work that cannot be dispatched retries on
+a schedule and says why in the meantime, rather than disappearing or spinning.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import signal
+import socket
+import sys
+from datetime import UTC, datetime, timedelta
+from types import FrameType
+from typing import Final
+
+from arq import create_pool
+from arq.connections import ArqRedis
+
+from config import get_settings
+from config.base import AppSettings, ServiceRole
+from eulen.data.engine import Database
+from eulen.data.scheduling import DueWork, DueWorkRepository
+from eulen.observability import configure_observability
+from eulen.worker import JobQueue, redis_settings
+
+logger = logging.getLogger(__name__)
+
+POLL_INTERVAL: Final = timedelta(seconds=5)
+"""How long the dispatcher waits between polls when it finds nothing due.
+
+§14.2 sets a five-minute floor on recurring intervals, so five seconds is two orders of
+magnitude finer than the finest schedule anyone can create — the poll is not what bounds
+punctuality. It is short enough that a deadline-driven task fires when a student expects
+it to, and long enough that an idle dispatcher costs one trivial query every five seconds
+rather than a busy loop against the database.
+"""
+
+RETRY_BASE: Final = timedelta(seconds=10)
+"""First backoff after a failed dispatch (§24.3)."""
+
+RETRY_CEILING: Final = timedelta(minutes=10)
+"""Longest backoff between dispatch attempts.
+
+Bounded, because the failures this backs off from are transient — Redis unreachable, a
+deploy in progress — and an unbounded doubling would leave a recovered system waiting
+hours for work that became due before the outage.
+"""
+
+
+MAX_BACKOFF_DOUBLINGS: Final = 10
+"""How many times the backoff may double before the exponent stops growing.
+
+The ceiling already clamps the *result*, so this is not about the delay -- it is about
+the arithmetic. `attempts` is a column on a row that can fail indefinitely, and
+`2 ** attempts` on a row that has failed a few thousand times is an integer with
+hundreds of digits, which `timedelta` raises on rather than clamping. Ten doublings
+reaches the ceiling with room to spare.
+"""
+
+
+def retry_delay(attempts: int) -> timedelta:
+    """Bounded exponential backoff for a row that failed to dispatch (§24.3)."""
+    doublings: int = 2 ** min(attempts, MAX_BACKOFF_DOUBLINGS)
+    return min(RETRY_BASE * doublings, RETRY_CEILING)
+
+
+def job_id(work: DueWork) -> str:
+    """The deterministic ARQ job id for one due row.
+
+    Derived from `reference` where the scheduling caller supplied one, because that is
+    the idempotency key §24.3 asks that caller to choose — `(task_id, scheduled_instant)`
+    for a scheduled run, `event_id` for an outbox delivery. Where none was supplied the
+    row's own id is the key, which still makes a redelivery of *this row* idempotent.
+    """
+    return f"{work.kind}:{work.reference}" if work.reference is not None else str(work.id)
+
+
+class Dispatcher:
+    """Claims due work and hands it to the worker."""
+
+    def __init__(self, database: Database, queue: ArqRedis, identity: str) -> None:
+        self._database = database
+        self._queue = queue
+        self._identity = identity
+        self._stopping = asyncio.Event()
+
+    async def poll_once(self, now: datetime | None = None) -> int:
+        """Claim, dispatch and settle one batch. Returns how many rows were dispatched.
+
+        The claim commits before any enqueue happens, in its own transaction. That
+        ordering is the point of the lease: holding the claiming transaction open across
+        a Redis round trip would make the database wait on Redis, and would mean a
+        dispatcher that hangs on Redis also holds rows locked against its replica.
+        """
+        instant = now if now is not None else datetime.now(UTC)
+
+        async with self._database.session() as session:
+            claimed = list(await DueWorkRepository(session).claim(self._identity, instant))
+
+        dispatched = 0
+        for work in claimed:
+            if await self._dispatch(work, instant):
+                dispatched += 1
+        return dispatched
+
+    async def _dispatch(self, work: DueWork, now: datetime) -> bool:
+        """Enqueue one row's job, then drop the row. Returns whether it was dispatched."""
+        try:
+            await self._queue.enqueue_job(
+                work.kind,
+                str(work.id),
+                _queue_name=JobQueue.SCHEDULED.value,
+                _job_id=job_id(work),
+            )
+        except Exception as error:
+            delay = retry_delay(work.attempts)
+            logger.warning(
+                "Due work could not be dispatched",
+                extra={
+                    "due_work_id": str(work.id),
+                    "due_work_kind": work.kind,
+                    "retry_in_seconds": delay.total_seconds(),
+                },
+                exc_info=True,
+            )
+            async with self._database.session() as session:
+                await DueWorkRepository(session).release(work.id, now + delay, error=repr(error))
+            return False
+
+        async with self._database.session() as session:
+            await DueWorkRepository(session).complete(work.id)
+
+        logger.info(
+            "Due work dispatched",
+            extra={"due_work_id": str(work.id), "due_work_kind": work.kind},
+        )
+        return True
+
+    def stop(self) -> None:
+        """Ask the loop to finish the batch it is on and return."""
+        self._stopping.set()
+
+    async def run(self) -> None:
+        """Poll until stopped.
+
+        The wait is interruptible: shutdown does not sit through the remainder of a poll
+        interval, which is the difference between a deploy that rolls in seconds and one
+        that waits on every process's timer.
+        """
+        logger.info("Scheduler started", extra={"dispatcher": self._identity})
+        while not self._stopping.is_set():
+            try:
+                await self.poll_once()
+            except Exception:
+                # A failure here is the database being unreachable, not one row being
+                # undispatchable -- that is handled per row. Logging and continuing is
+                # correct: the next poll retries, and a scheduler that exits on a
+                # transient database error is a scheduler that needs a supervisor to do
+                # what its own loop could.
+                logger.exception("Scheduler poll failed")
+            # The timeout is the ordinary outcome -- it means the interval elapsed with
+            # nothing asking the loop to stop -- so it is suppressed rather than handled.
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._stopping.wait(), timeout=POLL_INTERVAL.total_seconds())
+        logger.info("Scheduler stopped", extra={"dispatcher": self._identity})
+
+
+def dispatcher_identity() -> str:
+    """A name for this dispatcher, recorded on every row it claims.
+
+    The hostname is what distinguishes one Railway replica from another, and "which
+    replica stopped releasing rows" is otherwise an unanswerable question at exactly the
+    moment it matters.
+    """
+    return socket.gethostname()
+
+
+async def serve(settings: AppSettings) -> None:
+    """Run the dispatcher until the process is asked to stop."""
+    database = Database(settings)
+    queue = await create_pool(redis_settings(settings))
+    dispatcher = Dispatcher(database, queue, dispatcher_identity())
+
+    def request_stop(_signal: int, _frame: FrameType | None) -> None:
+        dispatcher.stop()
+
+    # `signal.signal` rather than the loop's own handler registration, which is not
+    # available on every platform this is developed on. SIGTERM is what Railway sends to
+    # end a deploy; SIGINT is what a developer sends.
+    for received in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(received, request_stop)
+
+    try:
+        await dispatcher.run()
+    finally:
+        await queue.aclose()
+        await database.dispose()
+
+
+def scheduler_settings() -> AppSettings:
+    """Settings for this process, with the service role fixed rather than configured.
+
+    `SERVICE_ROLE` defaults to `api` and is threaded into every log line so that one log
+    stream is separable by role (§30.1). Leaving the scheduler's role to an environment
+    variable would mean a deployment that forgot to set it produced a scheduler whose
+    every log line claims to be the API — and the whole point of the field is to answer
+    "which process emitted this" during an incident, which is exactly when nobody can
+    check what the environment was.
+
+    The role is not really configuration: it is a fact about which entry point ran, and
+    this module is that entry point.
+    """
+    return get_settings().model_copy(update={"service_role": ServiceRole.SCHEDULER})
+
+
+def main() -> int:
+    """`python -m eulen.scheduler` (§30.1)."""
+    settings = scheduler_settings()
+    configure_observability(settings)
+    asyncio.run(serve(settings))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -4,11 +4,17 @@ Seed repository for **Eulen**, the Track B backend project of Aimware Labs.
 
 ## Status
 
-**Phase 1 of `EULEN_BACKEND_IMPLEMENTATION_PLAN.md` is implemented**: the
-foundation, toolchain and deployable skeleton — a typed, tested, observable
-FastAPI service with no domain behaviour yet. There is still no database, no
-model call and no authentication; those arrive with Phases 2, 5 and 3
-respectively.
+**Phases 1 and 2 of `EULEN_BACKEND_IMPLEMENTATION_PLAN.md` are implemented.**
+Phase 1 built the foundation, toolchain and deployable skeleton — a typed,
+tested, observable FastAPI service. Phase 2 added the persistence spine:
+Postgres with pgvector through SQLAlchemy 2.x async and Alembic, Redis with its
+five key-prefix roles, private S3-compatible object storage with
+content-addressed uploads and short-lived presigned reads, and the durable
+due-work table the scheduler claims from. Vendor portability is enforced by
+test rather than by intention.
+
+There is still no domain model beyond the base conventions, no model call and
+no authentication; those arrive with Phases 3, 5 and 3 respectively.
 
 Alongside the service, the repository holds the decision and specification
 documents that define Eulen — competitive research, the product/UX blueprint,
@@ -39,10 +45,41 @@ uv run uvicorn eulen.main:create_app --factory --reload
 
 A fresh checkout runs with **no environment configured at all**. Every external
 dependency is optional in the `local` profile, so `GET /health` returns `alive`
-and `GET /health/ready` reports honestly rather than failing. Production is the
-opposite: it refuses to boot without `DATABASE_URL`, `REDIS_URL`,
-`INFERENCE_API_KEY`, both Stripe secrets and `TRACK_A_SHARED_SECRET`
-(`config/production.py`).
+and `GET /health/ready` reports all three dependencies as `not_configured`
+rather than failing. Production is the opposite: it refuses to boot without
+`DATABASE_URL`, `REDIS_URL`, `INFERENCE_API_KEY`, both Stripe secrets and
+`TRACK_A_SHARED_SECRET` (`config/production.py`).
+
+To run against real services, put the credentials in a gitignored `.env` and let
+`uv` put them in the environment. The settings layer deliberately does **not**
+read `.env` itself — a second configuration source that the blank-value rule
+does not cover would be a hole in that rule (§32.66):
+
+```bash
+uv run --env-file .env alembic upgrade head          # the release step (§30.4)
+uv run --env-file .env uvicorn eulen.main:create_app --factory --reload
+uv run --env-file .env python -m eulen.scheduler     # the due-work dispatcher
+```
+
+### The persistence layer
+
+| Store | Reached by | Notes |
+|---|---|---|
+| Postgres + pgvector | SQLAlchemy 2.x async over `asyncpg`; Alembic for migrations | Standard PostgreSQL plus `pgvector` and nothing else. No vendor extension, no PostgREST, no vendor client, no database function as application logic, and RLS is not the authorization boundary — each asserted in `tests/eulen/data/test_portability.py` |
+| Redis | `redis` over the standard wire protocol, TLS in production | Five key-prefix roles under one `eulen:` namespace; every cached value carries a required, positive TTL |
+| Object storage | `boto3` against any S3-compatible endpoint | Private bucket, presigned reads expiring in 300s, content-addressed by SHA-256 so a fork shares its parent's objects rather than copying them |
+
+`DATABASE_URL` is normalised rather than dictated: whatever scheme the host
+emits (`postgres://`, `postgresql://`, with or without `?sslmode=`) is rewritten
+onto `asyncpg` with the connect arguments it implies, so the string a platform
+generated works unchanged. That is what makes "the database moves on a
+connection string" (§32.67) true in practice rather than on paper.
+
+Tests run against **real** Postgres, Redis and object storage (§29.3) — never
+stubs. Each run creates a throwaway database, migrates it from nothing, and
+drops it at the end, so `alembic upgrade` against an empty database is a tested
+path on every run. A missing service skips rather than fails; the coverage floor
+is what stops a silent skip in CI passing as a green build.
 
 The gates, each of which also runs in CI:
 
@@ -59,11 +96,20 @@ Railway, with the Nixpacks builder (`railway.json`). `.python-version` pins
 3.13 and `uv.lock` is committed, so the build resolves exactly what CI tested.
 
 `Procfile` declares all four process roles of §30.1 — `api`, `worker`,
-`scheduler`, `ingest` — but only `api` is active. The other three are written
-out with the command each will take and the phase that activates them
-(`worker` and `scheduler` in Phase 2, `ingest` in Phase 9), commented rather
-than live: a Procfile entry pointing at code that does not exist is a crash
-loop, not a placeholder.
+`scheduler`, `ingest`. `api` and `scheduler` are live, and `scheduler` is
+verified to start by an actual subprocess test. The other two stay commented
+for the same reason as before: an entry pointing at something that cannot start
+is a crash loop, not a placeholder. `worker` has its full ARQ configuration but
+no job registered yet, and ARQ raises at construction on an empty registry — a
+fact asserted in `tests/eulen/test_worker.py` rather than described in a
+comment, so the phase that adds the first job uncomments the line in the same
+change. `ingest` arrives in Phase 9.
+
+Migrations run as a **release step, never at boot** (§30.4): `railway.json`
+sets `preDeployCommand` to `alembic upgrade head`. Every migration is
+backward-compatible with the previous application version — expand, migrate,
+then contract in a later release — so rolling back the code never needs a
+down-migration against live data.
 
 Variables the `api` service needs on the first deploy:
 
@@ -74,10 +120,11 @@ Variables the `api` service needs on the first deploy:
 | `SENTRY_RELEASE` | Optional; attaches an error to a specific deploy |
 | `DATABASE_URL`, `REDIS_URL`, `INFERENCE_API_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `TRACK_A_SHARED_SECRET` | Required — the process exits during settings construction without them, naming all that are missing in one error. Phase 1 uses none of them; they are required so that a deployment cannot silently be missing one later |
 
-`railway.json` points the deploy health check at `/health` (liveness). Once
-Phase 2 registers real Postgres, Redis and object-storage probes, `/health/ready`
-becomes the better target — an instance that cannot reach its database should
-not take traffic — and the field is a one-line change at that point.
+`railway.json` points the deploy health check at `/health/ready`. That became
+the better target once Phase 2 registered real Postgres, Redis and
+object-storage probes: an instance that cannot reach its database should not
+take traffic. A configured-but-failing dependency returns `503`, so a degraded
+instance leaves rotation without anything having to parse JSON.
 
 ## Repository contents
 
@@ -85,8 +132,15 @@ not take traffic — and the field is a one-line change at that point.
 
 `eulen/` is the application: a modular monolith whose eleven packages are
 §1's eleven functional areas, so the architecture is legible in the directory
-tree, plus `eulen/observability/` — the cross-cutting logging, redaction,
-error-reporting and health layer they all emit through.
+tree, plus two cross-cutting packages the eleven use rather than belong to —
+`eulen/observability/`, the logging, redaction, error-reporting and health
+layer they all emit through, and `eulen/data/`, the Postgres, Redis and
+object-storage layer they all store through. Neither holds domain code, and the
+dependency direction for both is one-way, held by test.
+
+The process roles that are not the API sit beside them as top-level modules:
+`eulen/main.py` (`api`), `eulen/worker.py` (`worker`) and `eulen/scheduler.py`
+(`scheduler`).
 
 `config/` holds settings and never domain code: four profile modules
 (`base` / `local` / `test` / `production`) declaring every environment

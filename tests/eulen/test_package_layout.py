@@ -35,9 +35,19 @@ Names follow the architecture wherever it supplies one: `accounts` (§5.2), and 
 `knowledge`, `agent` and `workspace` from §4.2's schema-domain grouping.
 """
 
-CROSS_CUTTING = ("observability",)
-"""Packages that are not functional areas. `observability` is the layer the eleven emit
-through (§25); it is deliberately not one of them."""
+CROSS_CUTTING = ("observability", "data")
+"""Packages that are not functional areas.
+
+Two, and each is a layer the eleven areas use rather than one of them. `observability`
+is what they all emit through (§25). `data` is what they all store through (§4) —
+Postgres, Redis and object storage, plus §24.4's one scheduling mechanism. Neither holds
+domain code, and the dependency direction for both is one-way, which
+`test_cross_cutting_packages_depend_on_no_functional_area` below holds them to.
+
+A third entry is an architecture change, not a convenience: §1's boundary is eleven
+functional areas, and anything else claiming to be cross-cutting has to earn it by being
+something every one of them uses.
+"""
 
 EULEN = REPOSITORY_ROOT / "eulen"
 
@@ -97,14 +107,18 @@ def _imported_modules(path: Path) -> set[str]:
     return imported
 
 
-def test_observability_depends_on_no_functional_area() -> None:
-    """The dependency direction is one-way: every area may log, and logging knows none.
+@pytest.mark.parametrize("package", CROSS_CUTTING)
+def test_cross_cutting_packages_depend_on_no_functional_area(package: str) -> None:
+    """The dependency direction is one-way: every area may log and store, and neither
+    the logging layer nor the storage layer knows any area exists.
 
-    A reversal here is what turns a cross-cutting layer into a thirteenth participant in
-    the domain, and it happens one convenient import at a time.
+    A reversal here is what turns a cross-cutting layer into an extra participant in the
+    domain, and it happens one convenient import at a time — a storage module reaching
+    for an `accounts` type to annotate a column, a log helper importing a `chat` enum to
+    format a field.
     """
     offenders: list[str] = []
-    for path in sorted((EULEN / "observability").rglob("*.py")):
+    for path in sorted((EULEN / package).rglob("*.py")):
         for module in _imported_modules(path):
             if any(module.startswith(f"eulen.{area}") for area in FUNCTIONAL_AREAS):
                 offenders.append(f"{path.name} imports {module}")
