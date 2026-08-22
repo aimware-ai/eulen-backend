@@ -42,6 +42,7 @@ from datetime import datetime, timedelta
 from typing import Final
 
 from sqlalchemy import UniqueConstraint, or_, select, text, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -180,6 +181,45 @@ class DueWorkRepository:
         self._session.add(work)
         await self._session.flush()
         return work
+
+    async def ensure_scheduled(
+        self,
+        kind: str,
+        next_run_at: datetime,
+        *,
+        reference: str,
+        owner_user_id: uuid.UUID | None = None,
+    ) -> bool:
+        """Insert a row only if `(kind, reference)` is not already scheduled.
+
+        The idempotent counterpart to `schedule`, and the one recurring platform
+        maintenance needs (§24.4). A recurring system-owned row has exactly one
+        occurrence pending at a time, so the caller that wants the *next* one — the job
+        itself, scheduling its successor before it does any work — must not care whether
+        a concurrent worker already did. `ON CONFLICT DO NOTHING` against the unique
+        `(kind, reference)` constraint is what makes that true under the at-least-once
+        execution §24.3 assumes, rather than under an assumption that it will not
+        happen.
+
+        `reference` is required here where `schedule` makes it optional: without an
+        idempotency key there is nothing for the conflict to be *on*, and the call would
+        silently degrade into an unconditional insert.
+
+        Returns whether a row was inserted. Does not commit.
+        """
+        inserted = await self._session.scalar(
+            pg_insert(DueWork)
+            .values(
+                id=uuid.uuid4(),
+                kind=kind,
+                reference=reference,
+                owner_user_id=owner_user_id,
+                next_run_at=next_run_at,
+            )
+            .on_conflict_do_nothing(index_elements=["kind", "reference"])
+            .returning(DueWork.id)
+        )
+        return inserted is not None
 
     async def claim(
         self,

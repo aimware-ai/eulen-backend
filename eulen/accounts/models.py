@@ -1,0 +1,290 @@
+"""The identity and reference tables of §4.2's `accounts` domain.
+
+**`users.id` is an Eulen-owned UUID, never the identity provider's subject** (§32.4,
+§32.67). Every foreign key in the schema references it, and the provider's subject lives
+only in `user_identities` — which is what makes changing identity provider a rewrite of
+one small table rather than a re-keying of the database. Binding the primary key to the
+provider's subject is convenient, and it is precisely what makes an identity provider
+unswappable.
+
+**Which columns of §4.2's `users` are here, and why the rest are not.** This phase
+creates the columns it reads and writes: identity, the email gate, the optional profile
+of §5.4, and the language every user-visible string is resolved by (§22.1).
+`reasoning_default`, `council_reasoning_default`, `web_search_enabled` and `timezone` are
+§4.2 columns too, but each is a *gated* preference whose default, its tier rule and its
+server-side refusal belong to the phase that owns the capability — the reasoning dial to
+Phase 5 (§9.5), web search to Phase 8 (§10.9), the scheduling timezone to Phase 10
+(§14.2). Adding a column with an invented default that nothing reads would be a decision
+made by the phase least equipped to make it; adding it later is an ordinary additive
+migration under expand-migrate-contract (§30.4).
+
+**Enumerated columns are native Postgres enums with explicit names.** Standard
+PostgreSQL, so §32.67 is unaffected, and a named type is one Alembic can create and drop
+deterministically — an unnamed one is the kind of leftover that makes the *second*
+upgrade after a rollback fail.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from enum import StrEnum
+from typing import Final
+
+from sqlalchemy import (
+    Boolean,
+    Enum,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Text,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.orm import Mapped, mapped_column
+
+from eulen.data.base import Base, UserScopedMixin
+
+
+class Role(StrEnum):
+    """§5.5: affects tone and explanatory framing only.
+
+    No permission difference, no admin visibility, no quota difference. It is read by
+    the user-specific prompt assembler (§8.3) and **appears in no authorization check
+    and nowhere in the metering path** — a property `tests/eulen/accounts/test_role.py`
+    holds against the source tree, because it is the kind of rule that erodes the first
+    time someone needs a quick admin view.
+    """
+
+    STUDENT = "student"
+    TEACHER = "teacher"
+
+
+class Language(StrEnum):
+    """§22.1: English and MSA are equal, not primary-and-afterthought.
+
+    Every user-visible string this backend emits exists in both and is resolved by
+    `users.preferred_language`. There is no English-only error path.
+    """
+
+    EN = "en"
+    AR = "ar"
+
+
+DEFAULT_LANGUAGE: Final = Language.EN
+"""The language for a user who has not chosen one, and for an unauthenticated caller
+whose `Accept-Language` says nothing usable.
+
+A default is unavoidable — some string has to be emitted before anyone has expressed a
+preference — and English being it reflects the authoring order §6 of `EULEN_VOICE.md`
+already records, not a judgement that Arabic is secondary.
+"""
+
+
+def _enum(python_type: type[StrEnum], name: str) -> Enum:
+    """A native Postgres enum storing the members' *values*, not their names.
+
+    `values_callable` is the whole reason this helper exists: without it SQLAlchemy
+    stores `STUDENT` where §4.2 says `student`, and the difference is invisible until
+    something reads the column with anything other than this ORM.
+    """
+    return Enum(
+        python_type,
+        name=name,
+        native_enum=True,
+        values_callable=lambda enum_type: [member.value for member in enum_type],
+    )
+
+
+class ReferenceEntityMixin:
+    """The shared shape of §4.2's normalised reference entities.
+
+    `universities` and `majors` differ only in what they name, so they share a mixin
+    rather than a base class — a shared base would put them in one inheritance
+    hierarchy and invite a query that returns both.
+    """
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    match_key: Mapped[str] = mapped_column(unique=True, nullable=False)
+    """The normalised form of the canonical name, and the entity's resolution key.
+
+    Not in §4.2's column list, and not an architectural addition either: it is what makes
+    resolution a unique-index lookup instead of a scan, and — more importantly — what
+    makes the unresolved-value path race-safe. Two students typing the same unrecognised
+    university at the same moment must end up on one row, and a unique constraint is the
+    only thing that guarantees that.
+    """
+
+    canonical_name_en: Mapped[str] = mapped_column(nullable=False)
+    """The entity's English name. For an uncurated row this is the student's own text,
+    stored as they typed it."""
+
+    canonical_name_ar: Mapped[str | None] = mapped_column(default=None)
+    """The entity's Arabic name, where one is known. Null on an uncurated row, and the
+    English name is displayed in its place rather than a blank (§22.1 requires equal
+    polish, not an invented translation)."""
+
+    aliases: Mapped[list[str]] = mapped_column(
+        ARRAY(Text()), server_default=text("'{}'::text[]"), nullable=False
+    )
+    """Alternate normalised spellings that resolve to this entity — abbreviations,
+    transliterations, former names. Stored already normalised, so resolution compares
+    like with like.
+
+    The PostgreSQL `ARRAY` rather than the generic one, because only the dialect type
+    implements the containment operator resolution matches on (`@>`). §4.1 already fixes
+    the database as PostgreSQL plus pgvector, so this narrows nothing §32.67 was keeping
+    open.
+    """
+
+    curated: Mapped[bool] = mapped_column(Boolean, server_default=text("false"), nullable=False)
+    """Whether this row was curated or created from an unrecognised value (§4.2).
+
+    §4.2 says free-text input "resolves to one, or is stored unresolved", and this is
+    where unresolved lives: a real row, so `users.university_id` is always a real
+    foreign key and no downstream consumer has two places to look. The flag is what
+    keeps the curated set identifiable — and what lets curation later fold an uncurated
+    row into a canonical one by adding its `match_key` to that row's aliases.
+
+    It is never surfaced. A student is not told their university was unrecognised.
+    """
+
+
+class University(Base, ReferenceEntityMixin):
+    """§4.2's `universities`."""
+
+    __tablename__ = "universities"
+
+    country: Mapped[str | None] = mapped_column(default=None)
+    """ISO 3166-1 alpha-2, where known.
+
+    On `universities` only. §4.2 lists the column once for the pair, but a major is not
+    country-scoped, and a column that is null on every row of a table is schema that
+    misdescribes the thing it models.
+    """
+
+
+class Major(Base, ReferenceEntityMixin):
+    """§4.2's `majors`."""
+
+    __tablename__ = "majors"
+
+
+class User(Base):
+    """§4.2's `users`: one row per account.
+
+    Created lazily on first authenticated request (§5.3), so an OAuth signup that never
+    returns to the app leaves no orphan product state.
+    """
+
+    __tablename__ = "users"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    """Eulen's own UUID. See the module docstring — this is the load-bearing half of
+    §32.67's identity-portability claim."""
+
+    email: Mapped[str] = mapped_column(nullable=False)
+    """The address the identity provider asserted.
+
+    Not unique, deliberately. Uniqueness here would be Eulen asserting something about
+    the provider's account model that the provider does not guarantee, and the failure
+    mode would be a student unable to sign in at all — a hard failure to enforce a
+    property nothing in this backend needs.
+    """
+
+    email_verified_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the provider reported the address verified, or null (§6.2).
+
+    Null is a **hard entitlement block on credit consumption** with its own distinct
+    copy, separate from a usage-limit block. It is not a block on signing in: an
+    unverified account may sign in and see the product shell.
+    """
+
+    institutional_email_detected: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false"), nullable=False
+    )
+    """§5.1's structural heuristic, purely informational.
+
+    It unlocks nothing, changes no tier, grants no status, and is **never surfaced**.
+    The column exists solely because Track A's `user.registered` event carries the field
+    (§23.2), and a test asserts it never appears in an API response.
+    """
+
+    role: Mapped[Role | None] = mapped_column(_enum(Role, "user_role"), default=None)
+    """§5.5's tone field. Optional and non-blocking like every other profile field."""
+
+    display_name: Mapped[str | None] = mapped_column(default=None)
+    residence: Mapped[str | None] = mapped_column(default=None)
+
+    university_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("universities.id", name="fk_users_university_id_universities"),
+        default=None,
+    )
+    major_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("majors.id", name="fk_users_major_id_majors"),
+        default=None,
+    )
+
+    preferred_language: Mapped[Language] = mapped_column(
+        _enum(Language, "user_language"),
+        server_default=text(f"'{DEFAULT_LANGUAGE.value}'"),
+        nullable=False,
+    )
+    """§22.1: the language every user-visible string this backend emits is resolved by.
+
+    Not optional, unlike the profile fields: there is no such thing as emitting a string
+    in no language, so this carries a default rather than a null.
+    """
+
+    deleted_at: Mapped[datetime | None] = mapped_column(default=None)
+    """§4.6's account soft delete.
+
+    Soft, mirroring how message deletion works: the account and its content are hidden
+    immediately from the student's own view and from Eulen's future responses, and the
+    underlying data stays on the indefinite-retention posture the rest of the product
+    already sets. There is no purge job anywhere in this backend.
+    """
+
+
+class UserIdentity(Base, UserScopedMixin):
+    """§4.2's `user_identities`: an external identity mapped onto a Eulen account.
+
+    One account may hold several — a student who signed up with a password and later
+    linked Google has two rows and one `users.id`. This table is also the whole of what
+    an identity-provider migration rewrites (§32.4): implement the interface once, and
+    backfill here.
+    """
+
+    __tablename__ = "user_identities"
+    __table_args__ = (
+        # §4.2: unique on `(provider, provider_subject)`. This is the constraint that
+        # makes lazy creation safe under concurrency — two simultaneous first requests
+        # from one account race to insert, and exactly one wins.
+        UniqueConstraint("provider", "provider_subject"),
+        # Declared as a table-level constraint because `user_id` comes from the mixin,
+        # which supplies §4.2's indexed, non-null column but deliberately knows nothing
+        # about which table it is mixed into and so cannot name a foreign key.
+        ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_user_identities_user_id_users"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    provider: Mapped[str] = mapped_column(nullable=False)
+    """Which identity provider issued the subject.
+
+    Text rather than an enum: the set of providers is deployment configuration, not a
+    schema fact, and a provider migration must not need a `ALTER TYPE` before a single
+    row can be backfilled.
+    """
+
+    provider_subject: Mapped[str] = mapped_column(nullable=False)
+    """The provider's own stable identifier for the account — `sub` in an OIDC token."""
+
+    linked_at: Mapped[datetime] = mapped_column(nullable=False)
+    """When this identity was attached to the account.
+
+    Distinct from `created_at`, which is the row's own instant: an identity detached and
+    re-attached is the same row's second linking, and §4.2 names this column because
+    that is a question about the account rather than about the record.
+    """

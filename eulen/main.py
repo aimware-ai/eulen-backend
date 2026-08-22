@@ -13,8 +13,16 @@ itself — emits through the structured, redacted handler from its first line ra
 through Python's default one (§25.1, §21.7).
 
 Route registration is deliberately thin here. §26's `/v1` surface arrives one phase at a
-time and each phase mounts its own router; Phase 1 mounts only the health routes, which
-are outside `/v1` because they are platform probes rather than product API.
+time and each phase mounts its own router; the health routes sit outside `/v1` because
+they are platform probes rather than product API.
+
+**The authorization boundary is assembled here, once per process** (§5.3). The identity
+provider, the Turnstile verifier and the rate limiter are built in the lifespan and
+handed to the accounts package as one runtime object, so a request-scoped dependency
+never rebuilds a JWKS cache, a Redis script or an HTTP connection pool. Deny-by-default
+is a property of the routes themselves rather than of a middleware: every route outside
+`PUBLIC_PATHS` declares the dependency, and a test walks this application's real route
+table to prove it.
 """
 
 from __future__ import annotations
@@ -22,14 +30,21 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from datetime import timedelta
 
+import httpx2
 from fastapi import FastAPI
 
 from config import get_settings
 from config.base import AppSettings
+from eulen.accounts import router as session_router
+from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
+from eulen.accounts.errors import ApiError, handle_api_error
+from eulen.accounts.identity import LAUNCH_PROVIDER, OidcIdentityProvider
 from eulen.data import Database, ObjectStorage, RedisConnection, register_dependencies
 from eulen.observability import CorrelationIdMiddleware, configure_observability
 from eulen.observability.router import router as health_router
+from eulen.security import CorrelationThresholds, RateLimiter, TurnstileVerifier
 
 logger = logging.getLogger(__name__)
 
@@ -63,16 +78,58 @@ def _build_lifespan(
         storage = ObjectStorage(settings)
         register_dependencies(settings, database, redis, storage)
 
+        http = httpx2.AsyncClient()
+        setattr(app.state, STATE_ATTRIBUTE, build_accounts_runtime(settings, database, redis, http))
+
         app.state.database = database
         app.state.redis = redis
         app.state.storage = storage
+        app.state.http = http
         try:
             yield
         finally:
+            await http.aclose()
             await database.dispose()
             await redis.close()
 
     return lifespan
+
+
+def build_accounts_runtime(
+    settings: AppSettings,
+    database: Database,
+    redis: RedisConnection,
+    http: httpx2.AsyncClient,
+) -> AccountsRuntime:
+    """Assemble §5.3's authorization boundary from the settings surface.
+
+    One place where the launch identity provider is named, and it is named as *data* --
+    `LAUNCH_PROVIDER` is the string recorded in `user_identities`, and the three OIDC
+    coordinates beside it are ordinary configuration. Moving to a different provider is
+    those three values plus a backfill (§32.4, §32.67); nothing in this function is
+    vendor-shaped, and nothing outside the `accounts` package sees any of it.
+    """
+    return AccountsRuntime(
+        database=database,
+        identity=OidcIdentityProvider(
+            http,
+            provider=LAUNCH_PROVIDER,
+            issuer=settings.identity_issuer,
+            jwks_url=settings.identity_jwks_url,
+            audience=settings.identity_audience,
+            cache_seconds=settings.identity_jwks_cache_seconds,
+        ),
+        turnstile=TurnstileVerifier(http, settings.turnstile_secret_key),
+        limiter=RateLimiter(redis),
+        thresholds=CorrelationThresholds(
+            window=timedelta(hours=settings.abuse_correlation_window_hours),
+            device_challenge=settings.abuse_device_account_threshold,
+            device_block=settings.abuse_device_account_block_threshold,
+            asn_challenge=settings.abuse_asn_account_threshold,
+            asn_block=settings.abuse_asn_account_block_threshold,
+        ),
+        rate_limit_per_minute=settings.rate_limit_per_user_per_minute,
+    )
 
 
 def create_app(settings: AppSettings | None = None) -> FastAPI:
@@ -89,7 +146,9 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         lifespan=_build_lifespan(resolved),
     )
     app.add_middleware(CorrelationIdMiddleware)
+    app.add_exception_handler(ApiError, handle_api_error)
     app.include_router(health_router)
+    app.include_router(session_router)
 
     logger.info(
         "Application configured",

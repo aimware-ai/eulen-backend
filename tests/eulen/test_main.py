@@ -31,11 +31,24 @@ def test_creating_the_app_configures_observability() -> None:
     logging.getLogger().handlers.clear()
 
 
-def test_only_the_health_routes_are_mounted(client: TestClient) -> None:
-    """§26's `/v1` surface arrives one phase at a time; Phase 1 owns none of it."""
+def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient) -> None:
+    """§26's `/v1` surface arrives one phase at a time, and each phase mounts its own.
+
+    Asserted as an exact set rather than a subset: a route that appears without a phase
+    deciding to mount it is the same defect as a missing one, and `PUBLIC_PATHS` makes
+    an unnoticed route a security question rather than a cosmetic one (§5.3).
+    """
     paths = set(client.get("/openapi.json").json()["paths"])
 
-    assert paths == {"/health", "/health/ready"}
+    assert paths == {
+        # Platform probes, outside `/v1` because a load balancer is not a client (§25.5).
+        "/health",
+        "/health/ready",
+        # Phase 3 — §26.2's Session area (§5.3–§5.6, §4.6).
+        "/v1/me",
+        "/v1/me/profile",
+        "/v1/me/preferences",
+    }
 
 
 def test_the_openapi_document_is_generated(client: TestClient) -> None:

@@ -23,6 +23,17 @@ dependencies = [
     # Object storage (§4.3, §32.5). S3-compatible, so the provider is endpoint plus
     # credentials; no Cloudflare SDK appears anywhere.
     "boto3>=1.35",
+    # Outbound HTTP (§27). One typed async client for every outbound call this backend
+    # makes -- the JWKS endpoint (§5.2), Turnstile verification (§6.1) and the
+    # disposable-domain list refresh (§5.1) in this phase, the retrieval and billing
+    # surfaces later. `httpx2` is the maintained line of the client §27 names, and is
+    # already what Starlette's own test client is built against, so the application and
+    # the suite exercise one HTTP stack rather than two.
+    "httpx2>=2.12",
+    # JWT verification (§5.2, §27). `pyjwt` is the `python-jose`-class library §27
+    # specifies; `[crypto]` pulls `cryptography`, which is what verifies the RS256/ES256
+    # signatures a JWKS endpoint publishes. Licence: MIT (§28's standing check).
+    "pyjwt[crypto]>=2.10",
 ]
 
 [dependency-groups]
@@ -34,7 +45,6 @@ dev = [
     "factory-boy>=3.3",
     "coverage>=7.6",
     "pre-commit>=4.0",
-    "httpx2>=2.12.0",
     # `boto3` ships no type information, and `mypy --strict` reads an untyped client as
     # `Any` -- which is the one thing --strict exists to refuse (§32.2).
     "boto3-stubs[s3]>=1.35",
@@ -69,7 +79,12 @@ extend-exclude = [
 # The repository's prose uses real typography -- en dashes in section ranges such as
 # "§12–§15", and em dashes in sentences -- matching the architecture documents these
 # modules cite. Flagging them as ASCII look-alikes would mean rewriting the citations.
-allowed-confusables = ["–", "—", "’"]
+#
+# The Arabic letters are here for the same reason one layer down: §22.1 makes MSA an
+# equal language, so authored Arabic strings and the letter-folding table that
+# normalises them (`eulen/accounts/reference.py`) are ordinary source. Ruff reads alef
+# as a possible `l` and heh as a possible `o`; in this codebase they are neither.
+allowed-confusables = ["–", "—", "’", "ا", "آ", "أ", "إ", "ٱ", "ى", "ي", "ة", "ه"]
 select = [
     "E",     # pycodestyle errors
     "W",     # pycodestyle warnings

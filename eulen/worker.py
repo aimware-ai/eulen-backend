@@ -6,28 +6,54 @@ process handles hundreds of concurrent jobs, and where a prefork model would nee
 process per concurrent Deep Research run. Jobs are ordinary `async def` functions calling
 the same services the API calls, so there is no sync bridge anywhere.
 
-**This process has no functions registered yet, and therefore cannot start yet.** That is
-not an oversight and it is not a placeholder: ARQ raises at construction when its
-registry is empty, and `tests/eulen/test_worker.py` asserts exactly that. The `Procfile`
-consequently keeps `worker` commented, on the same reasoning Phase 1 recorded for the
-three roles it left commented — an entry pointing at something that cannot start is a
-crash loop, and on Railway it is a crash loop in a service that bills for it. The phase
-that adds the first job uncomments the line in the same change.
+**One worker process consumes one queue** (§24.2). The classes are separated precisely so
+they can be scaled against each other, and a process that drained all four would undo
+that: a batch of ingestion jobs would sit ahead of a post-turn memory write that has to
+complete in seconds. Which queue a process serves is therefore an argument to its entry
+point — `python -m eulen.worker scheduled` — and not an environment variable, on the same
+reasoning `eulen/scheduler.py` records for `SERVICE_ROLE`: it is a fact about which
+command was run, not configuration a deployment can get wrong silently.
 
-What *is* usable today is everything around the registry, and the scheduler already
-depends on it: the queue classes, the connection settings, and the retry discipline
-§24.3 requires of every job.
+**A queue with no registered functions cannot start**, because ARQ raises on an empty
+registry. That is asserted in `tests/eulen/test_worker.py` rather than described, and it
+is why the `Procfile` carries an entry per queue that has jobs and nothing for the ones
+that do not: an entry pointing at something that cannot start is a crash loop, and on
+Railway it is a crash loop in a service that bills for it. Phase 3 registers the first
+job — §5.1's disposable-domain list refresh, on the scheduled queue — so exactly one
+worker entry goes live in this phase.
+
+**Collaborators are built in `on_startup` and disposed in `on_shutdown`.** ARQ hands
+every job one `ctx` dict and constructs it itself, so there is no constructor to inject
+through; building the database engine and the HTTP client inside the running loop is also
+what keeps a module import from opening a connection pool.
 """
 
 from __future__ import annotations
 
+import logging
+import sys
+from collections.abc import Sequence
 from enum import StrEnum
 from typing import Any, Final
 
+import httpx2
+from arq import run_worker
 from arq.connections import RedisSettings
+from arq.typing import WorkerSettingsBase
 
-from config.base import AppSettings
+from config import get_settings
+from config.base import AppSettings, ServiceRole
+from eulen.data.engine import Database
 from eulen.data.redis import KeyRole, RedisNotConfiguredError, namespaced_key
+from eulen.observability import configure_observability
+from eulen.security.jobs import (
+    CONTEXT_DATABASE,
+    CONTEXT_HTTP,
+    CONTEXT_SETTINGS,
+    refresh_disposable_domains,
+)
+
+logger = logging.getLogger(__name__)
 
 
 class JobQueue(StrEnum):
@@ -97,22 +123,135 @@ def redis_settings(settings: AppSettings) -> RedisSettings:
     return RedisSettings.from_dsn(settings.redis_url)
 
 
-class WorkerSettings:
-    """The `worker` process's configuration, in the shape ARQ's CLI expects.
+QUEUE_FUNCTIONS: Final[dict[JobQueue, tuple[Any, ...]]] = {
+    JobQueue.POST_TURN: (),
+    JobQueue.LONG_RUNNING: (),
+    JobQueue.SCHEDULED: (refresh_disposable_domains,),
+    JobQueue.BATCH: (),
+}
+"""Which jobs each queue serves.
 
-    `arq eulen.worker.WorkerSettings` reads the class attributes directly, which is why
-    this is a plain class rather than a dataclass or a settings model.
+The registry is per queue rather than global, which is what makes "one worker consumes
+one queue" enforceable: a job cannot be run by the wrong class of worker, because that
+worker never registered it. An empty tuple is an honest statement that no phase has put
+work on that queue yet, and it is also what stops the corresponding process from
+starting.
+"""
+
+
+class WorkerSettings(WorkerSettingsBase):
+    """Job discipline shared by every worker, in the shape ARQ reads attributes from.
+
+    A plain class rather than a dataclass or a settings model, because `arq.run_worker`
+    reads class attributes off it directly. `functions`, `queue_name` and
+    `redis_settings` are supplied per process by `main` below and override what is here;
+    what remains is the discipline §24.3 requires of every job regardless of which queue
+    it runs on.
     """
 
     functions: tuple[Any, ...] = ()
-    """The job registry. Empty until a phase adds a job; see this module's docstring for
-    why that keeps the `Procfile` entry commented rather than merely idle."""
+    """Overridden per queue from `QUEUE_FUNCTIONS`. Empty here so that starting a worker
+    without choosing a queue fails at construction rather than silently draining one."""
 
     queue_name: str = JobQueue.POST_TURN.value
-    """The queue this worker consumes. §24.2 separates queues by class, and a worker
-    consumes one — running the classes on separate workers is what lets them be scaled
-    against each other, which is the reason for separating them at all."""
-
     max_tries: int = MAX_TRIES
     job_timeout: int = JOB_TIMEOUT_SECONDS
     keep_result: int = KEEP_RESULT_SECONDS
+
+
+async def on_startup(ctx: dict[str, Any]) -> None:
+    """Build the collaborators every job in this process shares.
+
+    One database pool and one HTTP client per process, exactly as the `api` role does.
+    Built here rather than at import so that a module import opens no sockets, and so
+    that both live on the loop ARQ actually runs jobs on.
+    """
+    settings = worker_settings()
+    ctx[CONTEXT_SETTINGS] = settings
+    ctx[CONTEXT_DATABASE] = Database(settings)
+    ctx[CONTEXT_HTTP] = httpx2.AsyncClient()
+
+
+async def on_shutdown(ctx: dict[str, Any]) -> None:
+    """Release what `on_startup` built."""
+    database = ctx.get(CONTEXT_DATABASE)
+    if isinstance(database, Database):
+        await database.dispose()
+    client = ctx.get(CONTEXT_HTTP)
+    if isinstance(client, httpx2.AsyncClient):
+        await client.aclose()
+
+
+class UnknownQueueError(ValueError):
+    """The entry point was given a queue name that is not one of §24.1's four."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        valid = ", ".join(queue.name.lower() for queue in JobQueue)
+        super().__init__(f"{name!r} is not a work queue. Valid queues: {valid}.")
+
+
+class EmptyQueueRegistryError(RuntimeError):
+    """A worker was asked to serve a queue no phase has put jobs on.
+
+    Raised here rather than left to ARQ, so the message names the queue and the reason
+    instead of surfacing as a generic complaint about an empty function list from inside
+    a library.
+    """
+
+    def __init__(self, queue: JobQueue) -> None:
+        self.queue = queue
+        super().__init__(
+            f"The {queue.name.lower()} queue has no registered jobs, so a worker for it "
+            "would have nothing to do. Its Procfile entry stays out until a phase adds "
+            "one."
+        )
+
+
+def resolve_queue(name: str) -> JobQueue:
+    """Turn an entry-point argument into one of §24.1's four classes."""
+    try:
+        return JobQueue[name.strip().upper()]
+    except KeyError as error:
+        raise UnknownQueueError(name) from error
+
+
+def worker_settings() -> AppSettings:
+    """Settings for this process, with the service role fixed rather than configured.
+
+    The same reasoning `eulen/scheduler.py` records: the role answers "which process
+    emitted this log line" during an incident, which is exactly when nobody can check
+    what the environment was, so it is a fact about the entry point rather than a
+    variable.
+    """
+    return get_settings().model_copy(update={"service_role": ServiceRole.WORKER})
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """`python -m eulen.worker <queue>` (§30.1)."""
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    if len(arguments) != 1:
+        raise UnknownQueueError(" ".join(arguments))
+
+    queue = resolve_queue(arguments[0])
+    functions = QUEUE_FUNCTIONS[queue]
+    if not functions:
+        raise EmptyQueueRegistryError(queue)
+
+    settings = worker_settings()
+    configure_observability(settings)
+    logger.info("Worker starting", extra={"work_queue": queue.name.lower()})
+
+    run_worker(
+        WorkerSettings,
+        redis_settings=redis_settings(settings),
+        queue_name=queue.value,
+        functions=list(functions),
+        on_startup=on_startup,
+        on_shutdown=on_shutdown,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,286 @@
+"""The durable outbox for the Track A feed (§23.2, §23.3, §32.63).
+
+Two of §29.2's non-optional outbox properties are asserted here — **`event_id` is the
+row's own key, so a retry cannot invent one**, and **the event is written in the same
+transaction as its cause**. The third, that the signature is computed over raw bytes,
+belongs to the Phase 12 sender and is not asserted against code that does not exist.
+
+The envelope is fixed when the event is created rather than rebuilt at send time, and
+that is the property most of these tests are really about: §23.2 signs the raw body
+bytes and §23.4's reconciliation endpoint must return "exactly what was or should have
+been sent", neither of which survives an envelope reassembled by whatever code happens to
+be deployed when it goes out.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from eulen.analytics.outbox import (
+    SCHEMA_VERSION,
+    DeliveryStatus,
+    EventType,
+    OutboundEvent,
+    Outbox,
+)
+from eulen.data.base import Base
+from eulen.data.engine import Database
+
+
+async def _all(session: AsyncSession) -> list[OutboundEvent]:
+    return list((await session.execute(select(OutboundEvent))).scalars().all())
+
+
+TABLE = Base.metadata.tables[OutboundEvent.__tablename__]
+"""The mapped table, read from the metadata rather than off the class.
+
+`Model.__table__` is typed as a generic `FromClause`, which has neither a primary key
+nor indexes as far as a type checker is concerned. The metadata holds the real `Table`.
+"""
+
+
+# ------------------------------------------------------------------ the vocabulary ---
+
+
+def test_the_v1_vocabulary_is_track_as_published_one() -> None:
+    """§23.2's six types, verbatim. Track A owns the contract and Eulen implements it as
+    published — the dependency direction is deliberately one-way and Eulen does not
+    negotiate changes to it."""
+    assert {event.value for event in EventType} == {
+        "user.registered",
+        "user.plan_changed",
+        "usage.window_summary",
+        "abuse.flag_raised",
+        "system.health_snapshot",
+        "institution.license_activated",
+    }
+
+
+def test_revenue_is_absent_from_the_vocabulary() -> None:
+    """§23.2: financial reporting is Stripe's feed, received by Track A directly. Eulen
+    must never emit an event that competes with Stripe as the source of truth for
+    money."""
+    forbidden = ("revenue", "payment", "invoice", "charge", "refund", "mrr")
+    for event in EventType:
+        assert not any(word in event.value for word in forbidden)
+
+
+# -------------------------------------------------------------------- the envelope ---
+
+
+async def test_the_envelope_carries_every_field_of_schema_version_one(
+    session: AsyncSession,
+) -> None:
+    """§23.2: `schema_version`, `event_id`, `event_type`, `occurred_at`, `data`."""
+    occurred = datetime.now(UTC)
+
+    event = await Outbox(session).record(EventType.USER_REGISTERED, occurred, {"user_id": "u-1"})
+
+    assert event.payload == {
+        "schema_version": SCHEMA_VERSION,
+        "event_id": event.event_id,
+        "event_type": "user.registered",
+        "occurred_at": occurred.isoformat(),
+        "data": {"user_id": "u-1"},
+    }
+
+
+async def test_the_envelope_is_json_serializable_as_stored(
+    session: AsyncSession,
+) -> None:
+    """The sender signs raw bytes (§23.2). An envelope holding a `datetime` would be
+    serialised by whatever the sender happens to use, so the instant is a string here
+    and the stored payload is already exactly what goes on the wire."""
+    event = await Outbox(session).record(
+        EventType.ABUSE_FLAG_RAISED, datetime.now(UTC), {"signal": "captcha_failed"}
+    )
+
+    assert json.loads(json.dumps(event.payload)) == event.payload
+
+
+async def test_the_schema_version_is_stored_rather_than_inferred(
+    session: AsyncSession,
+) -> None:
+    """An event written under one contract version and delivered after a deploy that
+    adopted the next must be delivered as what it was."""
+    event = await Outbox(session).record(
+        EventType.USER_REGISTERED, datetime.now(UTC), {"user_id": "u-1"}
+    )
+
+    assert event.payload["schema_version"] == 1
+
+
+# -------------------------------------------------------------------- the event id ---
+
+
+async def test_the_event_id_is_the_primary_key(session: AsyncSession) -> None:
+    """§23.3: `event_id` is Track A's idempotency key and is reused verbatim on every
+    retry. Making it the primary key means there is no second identifier a retry could
+    key on by mistake."""
+    event = await Outbox(session).record(
+        EventType.USER_REGISTERED, datetime.now(UTC), {"user_id": "u-1"}
+    )
+
+    assert list(TABLE.primary_key.columns.keys()) == ["event_id"]
+    assert event.payload["event_id"] == event.event_id
+
+
+async def test_the_id_inside_the_envelope_matches_the_row(session: AsyncSession) -> None:
+    """A payload whose `event_id` differed from the row's would make the retry that
+    resends it look like a new event to Track A — which is exactly what defeats an
+    idempotency key."""
+    for _ in range(3):
+        await Outbox(session).record(
+            EventType.USER_REGISTERED, datetime.now(UTC), {"user_id": "u-1"}
+        )
+
+    rows = await _all(session)
+    assert [row.event_id for row in rows] == [row.payload["event_id"] for row in rows]
+    assert len({row.event_id for row in rows}) == 3
+
+
+async def test_a_caller_may_supply_a_natural_idempotency_key(
+    session: AsyncSession,
+) -> None:
+    """A periodic rollup keyed on its window is idempotent to *produce* as well as to
+    deliver, which a minted UUID would not be."""
+    event = await Outbox(session).record(
+        EventType.USAGE_WINDOW_SUMMARY,
+        datetime.now(UTC),
+        {"window": "5h"},
+        event_id="usage:u-1:2026-08-22T00",
+    )
+
+    assert event.event_id == "usage:u-1:2026-08-22T00"
+
+
+async def test_two_events_with_one_supplied_id_collide(database: Database) -> None:
+    """Which is the point of supplying one: the database refuses the duplicate rather
+    than Track A receiving the same logical event twice.
+
+    Each attempt gets its own transaction, because an integrity error poisons the one it
+    happens in — which is exactly the behaviour a caller relies on to keep the duplicate
+    out.
+    """
+    async with database.session() as first:
+        await Outbox(first).record(
+            EventType.USAGE_WINDOW_SUMMARY, datetime.now(UTC), {}, event_id="fixed"
+        )
+
+    with pytest.raises(IntegrityError):
+        async with database.session() as second:
+            await Outbox(second).record(
+                EventType.USAGE_WINDOW_SUMMARY, datetime.now(UTC), {}, event_id="fixed"
+            )
+
+    async with database.session() as reader:
+        assert len(await _all(reader)) == 1
+
+
+# ------------------------------------------------------------- the resting state ---
+
+
+async def test_a_new_event_rests_pending_and_due_immediately(
+    session: AsyncSession,
+) -> None:
+    """The correct state for an outbox whose sender arrives in Phase 12: an event
+    written before its sender is delivered once the sender exists, and an event not
+    written is lost."""
+    occurred = datetime.now(UTC)
+
+    event = await Outbox(session).record(EventType.USER_REGISTERED, occurred, {})
+
+    assert event.status == DeliveryStatus.PENDING.value
+    assert event.attempts == 0
+    assert event.last_error is None
+    assert event.next_attempt_at == occurred
+
+
+def test_the_delivery_states_are_the_three_the_contract_names() -> None:
+    """§23.3. `failed` is terminal by contract: a `400` means retrying the same body
+    fails identically, so the row is marked and alerted rather than retried forever."""
+    assert {status.value for status in DeliveryStatus} == {"pending", "delivered", "failed"}
+
+
+# ------------------------------------------- the transaction the event rides in ---
+
+
+async def test_an_event_is_written_in_the_transaction_that_caused_it(
+    database: Database,
+) -> None:
+    """§29.2's outbox test, and §23.3's load-bearing property.
+
+    The event and its cause commit together, so an event cannot be lost between "the
+    thing happened" and "we told Track A".
+    """
+    async with database.session() as session:
+        await Outbox(session).record(EventType.USER_REGISTERED, datetime.now(UTC), {})
+
+    async with database.session() as reader:
+        assert len(await _all(reader)) == 1
+
+
+async def test_an_event_does_not_survive_a_rolled_back_transaction(
+    database: Database,
+) -> None:
+    """The other half, and the reason `Outbox` takes a session rather than a `Database`.
+
+    A state change that rolled back must not leave Track A believing it happened —
+    which is precisely what a fire-and-forget call inside a request handler would do.
+    """
+    with pytest.raises(RuntimeError):
+        async with database.session() as session:
+            await Outbox(session).record(EventType.USER_REGISTERED, datetime.now(UTC), {})
+            raise RuntimeError("the state change failed after the event was recorded")
+
+    async with database.session() as reader:
+        assert await _all(reader) == []
+
+
+async def test_the_row_is_visible_before_the_commit_within_its_own_transaction(
+    session: AsyncSession,
+) -> None:
+    """`record` flushes, so a caller that needs the id — to log it, or to reference it
+    from another row in the same transaction — has it without committing first."""
+    event = await Outbox(session).record(EventType.USER_REGISTERED, datetime.now(UTC), {})
+
+    found = await session.get(OutboundEvent, event.event_id)
+
+    assert found is not None
+
+
+async def test_next_attempt_at_is_indexed_for_the_sender(session: AsyncSession) -> None:
+    """The Phase 12 sender's whole predicate, against a table that grows with every
+    registration and every plan change."""
+    indexed = {next(iter(index.columns)).name for index in TABLE.indexes}
+
+    assert "next_attempt_at" in indexed
+
+
+async def test_the_type_column_accepts_a_value_the_schema_does_not_enumerate(
+    session: AsyncSession,
+) -> None:
+    """Text rather than a database enum, deliberately and unlike every other enumerated
+    column in this schema: the vocabulary is Track A's, and a contract that gains a type
+    must not require a migration on this side before a row can be written."""
+    occurred = datetime.now(UTC) - timedelta(minutes=1)
+    session.add(
+        OutboundEvent(
+            event_id="hand-written",
+            event_type="something.track_a_added_later",
+            occurred_at=occurred,
+            payload={},
+            status=DeliveryStatus.PENDING.value,
+            next_attempt_at=occurred,
+        )
+    )
+
+    await session.flush()
+
+    assert (await session.get(OutboundEvent, "hand-written")) is not None

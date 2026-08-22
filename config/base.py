@@ -214,10 +214,86 @@ class AppSettings(BaseSettings):
     identity_audience: str | None = None
     """Expected `aud` claim."""
 
+    identity_jwks_cache_seconds: int = Field(default=600, gt=0)
+    """How long a fetched JWKS document is reused before it is fetched again (§5.2).
+
+    Ten minutes is short enough that a rotated signing key is picked up without a
+    deploy, and long enough that the JWKS endpoint is not on the hot path of every
+    request. A key id absent from the cached document triggers an immediate refetch
+    regardless of this value, which is what makes rotation correct rather than merely
+    eventual."""
+
     # -------------------------------------------------- abuse prevention (§6) — P3 ---
 
     turnstile_secret_key: str | None = None
-    """Cloudflare Turnstile server-side verification key (§6.1, §32.16)."""
+    """Cloudflare Turnstile server-side verification key (§6.1, §32.16).
+
+    Absent means the checkpoint has no verifier, and §6.3's ladder then treats a
+    challenge as unsatisfiable rather than as passed -- configuration is never
+    availability (§32.44)."""
+
+    disposable_domain_list_url: str = (
+        "https://raw.githubusercontent.com/disposable-email-domains"
+        "/disposable-email-domains/main/disposable_email_blocklist.conf"
+    )
+    """The maintained disposable-domain list §5.1 refreshes on a schedule.
+
+    A default rather than a required variable, because the list is a *signal* and never
+    a rejection (§5.1): a deployment that never sets it still gets the maintained list,
+    and a deployment that wants a different one changes a URL. The value is a plain
+    newline-delimited file of domains, which is the shape the refresh job parses."""
+
+    disposable_domain_refresh_hours: int = Field(default=24, gt=0)
+    """Interval between refreshes of that list (§24.1's scheduled class).
+
+    Daily. The list changes on the order of a few domains a week, so a shorter interval
+    would spend requests to learn nothing, and a longer one would leave a newly-created
+    throwaway domain unrecognised for longer than it takes to abuse it."""
+
+    abuse_correlation_window_hours: int = Field(default=24, gt=0)
+    """The window §6.3's correlation thresholds are counted over.
+
+    One window serves both the device-signal and the ASN threshold. §6.3 names the
+    thresholds and the window without numbering either; every value in this block is
+    therefore configuration with a documented default rather than a literal, so
+    post-launch tuning against measured abuse is a configuration change."""
+
+    abuse_device_account_threshold: int = Field(default=3, gt=0)
+    """Distinct accounts sharing one device signal within the window before §6.3's first
+    rung fires — a Turnstile challenge.
+
+    Three, because a shared family or lab machine legitimately produces two, and a
+    challenge is unobtrusive enough (§12.5) that a false positive costs a student a
+    moment rather than access."""
+
+    abuse_device_account_block_threshold: int = Field(default=6, gt=0)
+    """Distinct accounts sharing one device signal within the window before the second
+    rung fires — a soft block, and an `abuse.flag_raised` event (§6.3).
+
+    Twice the challenge threshold: an actor that has answered or evaded a challenge and
+    kept going is no longer plausibly a shared machine."""
+
+    abuse_asn_account_threshold: int = Field(default=25, gt=0)
+    """Accounts created from one ASN within the window before the challenge rung fires.
+
+    Sized well above a university campus's ordinary signup rate, because an ASN is a
+    coarse unit — a whole institution, or a whole mobile carrier, sits behind one — and
+    an ASN threshold that fires on legitimate concurrent signups is a threshold that
+    challenges an entire lecture hall."""
+
+    abuse_asn_account_block_threshold: int = Field(default=50, gt=0)
+    """Accounts created from one ASN within the window before the soft block fires."""
+
+    # ------------------------------------------------- rate limiting (§6.4) — P3 ---
+
+    rate_limit_per_user_per_minute: int = Field(default=120, gt=0)
+    """Requests one authenticated principal may make per minute (§6.4).
+
+    §6.4 calls for "a generous per-user limit a real student cannot reach, sized to stop
+    scripted enumeration only". Two requests a second sustained is far above any human
+    interaction rate and far below what systematic interrogation (§21.2) needs. It is an
+    infrastructure control and returns a bare `429`: it is never conflated with credit
+    metering, which has honest user-visible exhaustion copy (§18.8)."""
 
     # ---------------------------------------------- transactional email (§6.2) — P3 ---
 

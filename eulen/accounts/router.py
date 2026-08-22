@@ -1,0 +1,177 @@
+"""§26.2's Session routes: `GET /v1/me`, the two edits, and the soft delete.
+
+Four routes, all under §5.3's deny-by-default dependency. There is no signup route, no
+sign-in route, no password-reset route and no OAuth callback: the identity provider hosts
+all four (§5.2), and this backend never stores a password hash or mints a session
+credential of its own.
+
+**Each handler owns its transaction explicitly** rather than taking a session from a
+`yield` dependency. FastAPI closes a `yield` dependency *after* the response has been
+produced, so a commit that failed there would fail after the client had already been
+told it succeeded. Opening the transaction in the handler puts the commit before
+serialization, where a failure is still a `500` and not a lie.
+
+**Nothing here re-checks authorization.** The principal is resolved once per request by
+the dependency (§5.3), and every read below is scoped to `principal.user` — there is no
+route that takes a user id, so there is no route on which a tenant filter can be
+forgotten. That is a deliberate shape for the surface, not an accident of it being
+small: §32.21 puts the security boundary in application code, and the cheapest way to
+keep application code correct is to give it nothing to get wrong.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import UTC, datetime
+
+from fastapi import APIRouter, Request, Response, status
+
+from eulen.accounts.copy import CONTEXT_CHANGED_SIGNAL
+from eulen.accounts.dependencies import PrincipalDep, runtime_of
+from eulen.accounts.models import Language, Role, User
+from eulen.accounts.schemas import (
+    MeResponse,
+    PreferencesPatch,
+    ProfilePatch,
+    ProfileResponse,
+    ReferenceEntityResponse,
+    SignalResponse,
+)
+from eulen.accounts.service import (
+    UNSET,
+    ProfileEdit,
+    apply_profile_edit,
+    load_reference_names,
+    set_preferred_language,
+    soft_delete,
+)
+from eulen.data.engine import Database
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/v1", tags=["session"])
+
+
+async def _me(database: Database, user: User) -> MeResponse:
+    """Render one account in its own language.
+
+    The reference names are read here rather than carried on the user object, because
+    what a student sees for their university depends on the language they chose — the
+    row is one thing, its presentation is two (§22.1).
+    """
+    async with database.session() as session:
+        university, major = await load_reference_names(
+            session, user, arabic=user.preferred_language is Language.AR
+        )
+
+    return MeResponse(
+        id=user.id,
+        email=user.email,
+        email_verified=user.email_verified_at is not None,
+        role=user.role if isinstance(user.role, Role) else None,
+        display_name=user.display_name,
+        residence=user.residence,
+        university=(
+            ReferenceEntityResponse(id=university[0], name=university[1])
+            if university is not None
+            else None
+        ),
+        major=(ReferenceEntityResponse(id=major[0], name=major[1]) if major is not None else None),
+        preferred_language=user.preferred_language,
+        created_at=user.created_at,
+    )
+
+
+def _edit_from(patch: ProfilePatch) -> ProfileEdit:
+    """Turn a validated body into an edit that distinguishes absent from null.
+
+    Pydantic gives both fields the same Python value — `None` — so the only thing that
+    separates "leave my major alone" from "I no longer have a major" is
+    `model_fields_set`, which records the keys the client actually sent. Reading it here,
+    once, is what keeps every handler below from having to remember the distinction.
+    """
+    present = patch.model_fields_set
+    return ProfileEdit(
+        role=patch.role if "role" in present else UNSET,
+        display_name=patch.display_name if "display_name" in present else UNSET,
+        residence=patch.residence if "residence" in present else UNSET,
+        university=patch.university if "university" in present else UNSET,
+        major=patch.major if "major" in present else UNSET,
+    )
+
+
+@router.get("/me", summary="The signed-in account")
+async def read_me(request: Request, principal: PrincipalDep) -> MeResponse:
+    """Return the student's own account.
+
+    Which fields are null *is* §5.4's onboarding surface: the client's contextual nudge
+    is driven by absence, not by a server-side completion flag, because the product has
+    no such concept (§32.24).
+    """
+    return await _me(runtime_of(request).database, principal.user)
+
+
+@router.patch("/me/profile", summary="Update the optional profile")
+async def update_profile(
+    request: Request, principal: PrincipalDep, patch: ProfilePatch
+) -> ProfileResponse:
+    """§5.4's one profile edit — every field independently optional.
+
+    No step order, no required predecessor, no completion state. A body containing one
+    field succeeds with all others absent, which is the whole of what "optional and
+    non-blocking" means on the wire.
+
+    A university or major change additionally carries §5.6's acknowledgement back, so
+    the client can render it in-thread. The retrieval scope follows the new value
+    immediately — the next turn's silo selection reads the row this handler just wrote
+    (§10.5) — and the acknowledgement is a fixed string, never a model call (§32.25).
+    """
+    database = runtime_of(request).database
+    async with database.session() as session:
+        merged = await session.merge(principal.user)
+        update = await apply_profile_edit(session, merged, _edit_from(patch))
+        signal = update.context_signal
+        session.expunge(merged)
+
+    signals: tuple[SignalResponse, ...] = ()
+    if signal is not None:
+        signals = (SignalResponse(name=CONTEXT_CHANGED_SIGNAL, message=signal),)
+    return ProfileResponse(me=await _me(database, merged), signals=signals)
+
+
+@router.patch("/me/preferences", summary="Update preferences")
+async def update_preferences(
+    request: Request, principal: PrincipalDep, patch: PreferencesPatch
+) -> MeResponse:
+    """Set the language every user-visible string is resolved by (§22.1)."""
+    database = runtime_of(request).database
+    async with database.session() as session:
+        merged = await session.merge(principal.user)
+        await set_preferred_language(session, merged, patch.preferred_language)
+        session.expunge(merged)
+
+    return await _me(database, merged)
+
+
+@router.delete(
+    "/me",
+    summary="Delete the account",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def delete_me(request: Request, principal: PrincipalDep) -> Response:
+    """§4.6's account soft delete: self-service, immediate, and not a purge.
+
+    The account and its content are hidden from the student's own view and from Eulen's
+    future responses from this moment; the underlying data stays on the indefinite-
+    retention posture the rest of the product already sets. That is the founder's
+    decision (`EULEN_UX_BLUEPRINT.md` §9.9) and it keeps deletion consistent with the one
+    retention model already decided rather than inventing a second.
+
+    `204` with no body, and idempotent: a retry is the same request, not a second
+    decision, so it does not move `deleted_at`.
+    """
+    async with runtime_of(request).database.session() as session:
+        merged = await session.merge(principal.user)
+        await soft_delete(session, merged, datetime.now(UTC))
+
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

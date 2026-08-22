@@ -45,6 +45,7 @@ from config.base import AppSettings, ServiceRole
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWork, DueWorkRepository
 from eulen.observability import configure_observability
+from eulen.security.jobs import ensure_system_schedules
 from eulen.worker import JobQueue, redis_settings
 
 logger = logging.getLogger(__name__)
@@ -200,8 +201,15 @@ def dispatcher_identity() -> str:
 
 
 async def serve(settings: AppSettings) -> None:
-    """Run the dispatcher until the process is asked to stop."""
+    """Run the dispatcher until the process is asked to stop.
+
+    Recurring platform maintenance is seeded before the loop starts (§24.4). It is
+    idempotent, so two replicas racing at boot insert one row between them, and it is a
+    self-heal as much as a bootstrap: a recurring row lost to a job that exhausted its
+    retries comes back on the next restart rather than staying gone.
+    """
     database = Database(settings)
+    await ensure_system_schedules(database, datetime.now(UTC))
     queue = await create_pool(redis_settings(settings))
     dispatcher = Dispatcher(database, queue, dispatcher_identity())
 

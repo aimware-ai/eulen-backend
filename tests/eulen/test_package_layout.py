@@ -107,6 +107,20 @@ def _imported_modules(path: Path) -> set[str]:
     return imported
 
 
+ALEMBIC_ENV = EULEN / "data" / "migrations" / "env.py"
+"""The one file inside a cross-cutting package that imports functional areas, and why.
+
+Alembic's entry point is a *migration harness*, not part of the storage layer's runtime.
+Autogenerate reads `Base.metadata`, which only knows about model modules something has
+imported — so a model whose module this file does not import is a table Alembic
+confidently proposes **dropping**. The import is therefore a requirement of the tool,
+and the exclusion below is narrow to exactly this file rather than to the directory.
+
+`test_the_migration_environment_imports_every_mapped_model` is the other half: the
+exclusion is only safe because something asserts the imports are *complete*.
+"""
+
+
 @pytest.mark.parametrize("package", CROSS_CUTTING)
 def test_cross_cutting_packages_depend_on_no_functional_area(package: str) -> None:
     """The dependency direction is one-way: every area may log and store, and neither
@@ -119,8 +133,63 @@ def test_cross_cutting_packages_depend_on_no_functional_area(package: str) -> No
     """
     offenders: list[str] = []
     for path in sorted((EULEN / package).rglob("*.py")):
+        if path == ALEMBIC_ENV:
+            continue
         for module in _imported_modules(path):
             if any(module.startswith(f"eulen.{area}") for area in FUNCTIONAL_AREAS):
                 offenders.append(f"{path.name} imports {module}")
 
     assert not offenders, offenders
+
+
+def _listed_in_the_migration_environment() -> set[str]:
+    """The class names in `env.py`'s `MAPPED_MODELS`, read from the source.
+
+    Parsed rather than imported: `env.py` runs migrations as an import side effect and
+    reads `alembic.context`, which only exists while Alembic is driving it. Reading the
+    source is also the more honest check — what matters is what the file *says*, since
+    that is what Alembic will execute.
+    """
+    tree = ast.parse(ALEMBIC_ENV.read_text(encoding="utf-8"), filename=str(ALEMBIC_ENV))
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Tuple):
+            continue
+        if any(
+            isinstance(target, ast.Name) and target.id == "MAPPED_MODELS" for target in node.targets
+        ):
+            return {element.id for element in node.value.elts if isinstance(element, ast.Name)}
+    raise AssertionError("env.py declares no MAPPED_MODELS tuple")
+
+
+def test_the_migration_environment_imports_every_mapped_model() -> None:
+    """What makes the exclusion above safe rather than a hole.
+
+    A model module missing from `env.py` is not an import error and not a test failure
+    anywhere else — it is a table Alembic proposes **dropping** on the next
+    autogenerate, discovered either by reading a generated migration very carefully or
+    by losing a table.
+
+    Every application module is imported first, so `Base.metadata` is the complete
+    schema rather than whatever this test happened to pull in — otherwise the assertion
+    would compare `env.py`'s list against a subset of itself.
+    """
+    import pkgutil
+
+    import eulen
+    from eulen.data.base import Base
+
+    for module in pkgutil.walk_packages(eulen.__path__, f"{eulen.__name__}."):
+        if ".migrations" in module.name:
+            continue
+        importlib.import_module(module.name)
+
+    listed = _listed_in_the_migration_environment()
+    covered = {
+        mapper.class_.__tablename__
+        for mapper in Base.registry.mappers
+        if mapper.class_.__name__ in listed
+    }
+
+    assert covered == set(Base.metadata.tables), (
+        "every mapped table's model must appear in env.py's MAPPED_MODELS"
+    )

@@ -28,12 +28,33 @@ from sqlalchemy import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from config import get_settings
+from eulen.accounts.models import Major, University, User, UserIdentity
+from eulen.analytics.outbox import OutboundEvent
 from eulen.data.base import Base
 from eulen.data.engine import DatabaseNotConfiguredError, normalise_database_url
+from eulen.data.scheduling import DueWork
+from eulen.security.abuse import DeviceSignal
+from eulen.security.email_domains import DisposableDomain
 
-# Every model module must be imported before `Base.metadata` is read, or autogenerate
-# will confidently propose dropping the tables it cannot see.
-from eulen.data.scheduling import DueWork  # noqa: F401  (imported for its side effect)
+MAPPED_MODELS = (
+    DeviceSignal,
+    DisposableDomain,
+    DueWork,
+    Major,
+    OutboundEvent,
+    University,
+    User,
+    UserIdentity,
+)
+"""Every mapped model, listed so importing this module registers all of their tables.
+
+Autogenerate reads `Base.metadata`, which only knows about model modules something has
+imported — so a model whose module is missing here is a table Alembic confidently
+proposes **dropping**. Naming the classes in a tuple rather than importing them for
+their side effect keeps that list something a reader and a linter both see, and
+`tests/eulen/data/test_migrations.py` asserts it covers every mapped table, so the next
+phase's tables cannot be forgotten quietly.
+"""
 
 config = context.config
 

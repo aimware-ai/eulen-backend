@@ -29,24 +29,32 @@ import asyncio
 import os
 import uuid
 from collections.abc import AsyncIterator, Iterator
+from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from types import MappingProxyType
 from urllib.parse import urlsplit, urlunsplit
 
+import httpx2
 import pytest
 from alembic import command
 from alembic.config import Config as AlembicConfig
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import Connection, text
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from config import ENVIRONMENT_VARIABLE, Environment, load_settings
 from config.base import AppSettings
+from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
+from eulen.accounts.identity import IdentityVerificationError, VerifiedIdentity
+from eulen.data.base import Base
 from eulen.data.engine import Database, normalise_database_url
 from eulen.data.objects import ObjectStorage
 from eulen.data.redis import RedisConnection
 from eulen.main import create_app
 from eulen.observability.health import registry
+from eulen.security.turnstile import TurnstileVerifier
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
 
@@ -184,6 +192,24 @@ def database_settings(postgres_url: str) -> AppSettings:
     return load_settings(Environment.TEST).model_copy(update={"database_url": postgres_url})
 
 
+TRUNCATE_STATEMENT = "TRUNCATE TABLE {tables} RESTART IDENTITY CASCADE"
+"""How every test starts: with an empty schema.
+
+Built from `Base.metadata` rather than from a hand-kept list, so a phase that adds a
+table cannot leave rows behind for the next test to trip over. `CASCADE` because the
+tables reference each other -- truncating `users` without it fails on `user_identities`
+-- and one statement rather than several so the order of the foreign keys does not
+matter.
+"""
+
+
+async def truncate_all(database: Database) -> None:
+    """Empty every mapped table."""
+    tables = ", ".join(sorted(Base.metadata.tables))
+    async with database.session() as session:
+        await session.execute(text(TRUNCATE_STATEMENT.format(tables=tables)))
+
+
 @pytest.fixture
 async def database(database_settings: AppSettings) -> AsyncIterator[Database]:
     """A connected `Database`, with every table emptied before the test runs.
@@ -193,12 +219,18 @@ async def database(database_settings: AppSettings) -> AsyncIterator[Database]:
     exactly the concurrency it exists to exercise.
     """
     connection = Database(database_settings)
-    async with connection.session() as session:
-        await session.execute(text("TRUNCATE TABLE due_work"))
+    await truncate_all(connection)
     try:
         yield connection
     finally:
         await connection.dispose()
+
+
+@pytest.fixture
+async def session(database: Database) -> AsyncIterator[AsyncSession]:
+    """One transaction against the empty schema, committed when the test ends."""
+    async with database.session() as open_session:
+        yield open_session
 
 
 # --------------------------------------------------------------------- real Redis ---
@@ -264,3 +296,157 @@ def storage_settings(object_storage_environment: dict[str, str]) -> AppSettings:
 def storage(storage_settings: AppSettings) -> ObjectStorage:
     """A configured `ObjectStorage` against the real private bucket."""
     return ObjectStorage(storage_settings)
+
+
+# ------------------------------------------------------------- the API under test ---
+
+
+class StubIdentityProvider:
+    """An `IdentityProvider` that maps opaque strings to identities (§5.2).
+
+    The interface exists so that the provider is swappable, and this is the cheapest
+    possible demonstration of that -- it is also what
+    `tests/eulen/accounts/test_identity.py` uses to prove a *second* implementation
+    resolves the same `users` row through `user_identities`.
+
+    Real JWT verification is exercised separately, against real keys and a real JWKS
+    document, in that same module. Threading a signed token through every route test
+    would test the signature library once per route and the route not at all.
+    """
+
+    def __init__(self) -> None:
+        self.identities: dict[str, VerifiedIdentity] = {}
+
+    def issue(
+        self,
+        token: str,
+        *,
+        provider: str = "stub",
+        subject: str | None = None,
+        email: str = "student@example.edu.jo",
+        email_verified: bool = True,
+    ) -> VerifiedIdentity:
+        """Register a token and return the identity it will resolve to."""
+        identity = VerifiedIdentity(
+            provider=provider,
+            subject=subject if subject is not None else token,
+            email=email,
+            email_verified=email_verified,
+        )
+        self.identities[token] = identity
+        return identity
+
+    async def verify(self, token: str) -> VerifiedIdentity:
+        try:
+            return self.identities[token]
+        except KeyError as error:
+            raise IdentityVerificationError("unknown_stub_token") from error
+
+
+def bearer(token: str) -> dict[str, str]:
+    """The `Authorization` header for `token`."""
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture
+def identity() -> StubIdentityProvider:
+    """The identity provider the API fixture below authenticates through."""
+    return StubIdentityProvider()
+
+
+def turnstile_transport(*, succeeds: bool) -> httpx2.MockTransport:
+    """A Turnstile verification endpoint answering `succeeds`, in Cloudflare's shape."""
+    body: dict[str, object] = (
+        {"success": True}
+        if succeeds
+        else {"success": False, "error-codes": ["invalid-input-response"]}
+    )
+
+    def respond(_request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json=body)
+
+    return httpx2.MockTransport(respond)
+
+
+def set_turnstile(app: FastAPI, *, succeeds: bool) -> None:
+    """Point a running application's Turnstile verifier at an endpoint answering `succeeds`.
+
+    The default is a *passing* endpoint (see the `api` fixture), because a student who
+    is challenged and answers is the ordinary path — and because §6.3's second rung is
+    only reachable by signups that got past the first. A test asserting the refusal path
+    calls this with `succeeds=False`.
+    """
+    runtime = getattr(app.state, STATE_ATTRIBUTE)
+    assert isinstance(runtime, AccountsRuntime)
+    setattr(
+        app.state,
+        STATE_ATTRIBUTE,
+        replace(
+            runtime,
+            turnstile=TurnstileVerifier(
+                httpx2.AsyncClient(transport=turnstile_transport(succeeds=succeeds)),
+                "test-secret",
+            ),
+        ),
+    )
+
+
+@pytest.fixture
+def api_settings(postgres_url: str, redis_url: str) -> AppSettings:
+    """`test`-profile settings pointed at the real Postgres and the real Redis.
+
+    Both are real services rather than stubs (§29.3). The authorization dependency is
+    not exercisable without either: it reads and writes `users` on the first request of
+    every account, and it counts §6.4's rate limit in Redis so the limit holds across
+    processes.
+    """
+    return load_settings(Environment.TEST).model_copy(
+        update={"database_url": postgres_url, "redis_url": redis_url}
+    )
+
+
+@pytest.fixture
+async def api_app(
+    api_settings: AppSettings, identity: StubIdentityProvider
+) -> AsyncIterator[FastAPI]:
+    """The real application, on an empty schema, authenticating through the stub.
+
+    The runtime is swapped *after* the lifespan has built the real one, so what is
+    replaced is exactly the two collaborators that reach a third party -- the identity
+    provider and Turnstile. The database, the rate limiter and the correlation
+    thresholds are the ones `create_app` assembled from settings, which is what makes
+    these tests exercise the wiring rather than a rebuilt copy of it.
+    """
+    database = Database(api_settings)
+    try:
+        await truncate_all(database)
+    finally:
+        await database.dispose()
+
+    app = create_app(api_settings)
+    async with app.router.lifespan_context(app):
+        runtime = getattr(app.state, STATE_ATTRIBUTE)
+        assert isinstance(runtime, AccountsRuntime)
+        setattr(app.state, STATE_ATTRIBUTE, replace(runtime, identity=identity))
+        set_turnstile(app, succeeds=True)
+        yield app
+
+
+@pytest.fixture
+async def api(api_app: FastAPI) -> AsyncIterator[httpx2.AsyncClient]:
+    """A client against `api_app`.
+
+    An ASGI transport rather than `TestClient`, because the suite is async: `TestClient`
+    drives the application through a blocking portal, which cannot be called from inside
+    a running event loop without deadlocking one of them.
+    """
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=api_app), base_url="http://testserver"
+    ) as client:
+        yield client
+
+
+@pytest.fixture
+def now() -> datetime:
+    """One instant, so a test asserting on ordering is not racing the clock."""
+    return datetime.now(UTC)

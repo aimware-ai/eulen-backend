@@ -1,0 +1,213 @@
+"""The durable outbox for the Track A feed (§23.3, §32.63).
+
+**Delivery is at-least-once with a durable outbox, never a fire-and-forget call inside a
+request handler.** Two properties carry that, and both are easy to break by accident:
+
+1. **`event_id` is globally unique and is reused verbatim on every retry.** It is Track
+   A's idempotency key, and fabricating a new id for a logically identical event is
+   precisely what defeats it. Here the id is the row's primary key, so a redelivery
+   cannot invent one.
+2. **The row is written in the same transaction as the state change that caused it.**
+   `Outbox` therefore takes a caller-supplied `AsyncSession` rather than a `Database`,
+   exactly as `DueWorkRepository` does and for the same reason: an event must not
+   survive a transaction that rolled back, and a state change must not commit without
+   the event that tells Track A about it.
+
+**What is here, and what is not.** This phase *causes* two of §23.2's events —
+`user.registered` when an account is created (§5.1), and `abuse.flag_raised` when a
+free-tier abuse control fires (§6.1, §6.3) — so this phase writes them. Signing,
+delivery, backoff and §23.4's reconciliation endpoint are Phase 12's, which is where the
+plan's coverage map places §23. Splitting it this way is not a compromise: an event
+written to a durable outbox before its sender exists is an event that will be delivered
+once the sender does, whereas an event not written is one that is simply lost. Rows
+therefore accumulate as `pending` until Phase 12 drains them, which is the correct
+resting state for an outbox with no drain yet.
+
+**Revenue is deliberately absent from the vocabulary** (§23.2). Financial reporting is
+Stripe's feed, received by Track A directly, and Eulen must never emit an event that
+competes with Stripe as the source of truth for money.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from datetime import datetime
+from enum import StrEnum
+from typing import Any, Final
+
+from sqlalchemy import Integer, text
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Mapped, mapped_column
+
+from eulen.data.base import Base
+
+logger = logging.getLogger(__name__)
+
+SCHEMA_VERSION: Final = 1
+"""The envelope version Track A publishes (§23.2).
+
+Carried in the payload rather than inferred at send time: an outbox row written under
+one contract version and delivered after a deploy that adopted the next must be
+delivered as what it was, not as what the sender now speaks.
+"""
+
+
+class EventType(StrEnum):
+    """The v1 event vocabulary Eulen emits (§23.2).
+
+    The whole vocabulary is declared here, not just the two this phase raises, because
+    it is Track A's published contract rather than a list this backend grows — Eulen
+    implements the contract exactly as published and does not negotiate changes to it.
+    """
+
+    USER_REGISTERED = "user.registered"
+    """A new account is created (§5.1, §23.2)."""
+
+    USER_PLAN_CHANGED = "user.plan_changed"
+    """A plan tier changes (§19). Raised in Phase 4."""
+
+    USAGE_WINDOW_SUMMARY = "usage.window_summary"
+    """Periodic rollup of the dual rolling windows (§18.1). Raised in Phase 12."""
+
+    ABUSE_FLAG_RAISED = "abuse.flag_raised"
+    """A free-tier abuse control fires (§6.1, §6.3)."""
+
+    SYSTEM_HEALTH_SNAPSHOT = "system.health_snapshot"
+    """Periodic platform health telemetry (§25.5). Raised in Phase 12."""
+
+    INSTITUTION_LICENSE_ACTIVATED = "institution.license_activated"
+    """An institutional license becomes active (§19.6). Raised in Phase 4."""
+
+
+class DeliveryStatus(StrEnum):
+    """§23.3's three delivery states.
+
+    `failed` is terminal and means Track A answered `400` — a sender-side bug, where
+    retrying the same body fails identically by contract, so the row is marked and
+    alerted rather than retried forever.
+    """
+
+    PENDING = "pending"
+    DELIVERED = "delivered"
+    FAILED = "failed"
+
+
+class OutboundEvent(Base):
+    """One event owed to Track A.
+
+    Not a user-scoped table in §4.2's sense: the subject of an event is inside its
+    payload, and several event types (`system.health_snapshot`, and an
+    `abuse.flag_raised` raised before any account exists) have no user at all. A
+    nullable `user_id` column would claim a convention this table cannot honour, so
+    there is none — the same reasoning `due_work.owner_user_id` records.
+    """
+
+    __tablename__ = "outbound_events"
+
+    event_id: Mapped[str] = mapped_column(primary_key=True)
+    """Track A's idempotency key, reused verbatim on every retry (§23.3).
+
+    The primary key rather than a plain unique column, so there is no second identifier
+    a retry could key on by mistake.
+    """
+
+    event_type: Mapped[str] = mapped_column(nullable=False)
+    """One of `EventType`, stored as its wire value.
+
+    Text rather than a database enum, deliberately and unlike every other enumerated
+    column in this schema: the vocabulary is Track A's, not Eulen's, and a contract that
+    gains a type must not require a migration on this side before a row can be written.
+    """
+
+    occurred_at: Mapped[datetime] = mapped_column(nullable=False)
+    """When the state change happened — not when it was written, and not when it is
+    sent. It is part of the signed envelope, so it must survive a retry unchanged."""
+
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    """The complete envelope: `schema_version`, `event_id`, `event_type`, `occurred_at`
+    and `data`.
+
+    Stored whole rather than assembled at send time. §23.2 signs the **raw body bytes**,
+    and §23.4's reconciliation endpoint must return "exactly what was or should have
+    been sent" — both are only true if the envelope is fixed when the event is created
+    rather than rebuilt by whatever code happens to be deployed when it goes out.
+    """
+
+    status: Mapped[str] = mapped_column(
+        nullable=False,
+        server_default=text(f"'{DeliveryStatus.PENDING.value}'"),
+    )
+    """One of `DeliveryStatus`. Text for the same reason `event_type` is: this column is
+    read by the Phase 12 sender, and a database enum would make its state machine a
+    migration."""
+
+    attempts: Mapped[int] = mapped_column(Integer, server_default=text("0"), nullable=False)
+    """Delivery attempts made. Zero until Phase 12's sender exists."""
+
+    last_error: Mapped[str | None] = mapped_column(default=None)
+    """The most recent delivery failure, so a stuck row says why (§24.3)."""
+
+    next_attempt_at: Mapped[datetime] = mapped_column(index=True, nullable=False)
+    """When the sender should next try this row.
+
+    Indexed, because it is the sender's whole predicate against a table that grows with
+    every registration and every plan change. Initialised to `occurred_at`, so a fresh
+    event is due immediately and backoff is expressed by moving it forward.
+    """
+
+
+class Outbox:
+    """Writes outbound events inside a caller-supplied transaction.
+
+    Write-only by design at this phase. The read side — claiming due rows, signing,
+    sending, recording the outcome — is the Phase 12 sender, and a half-built sender
+    living here would be a second answer to "has this been delivered" that could
+    disagree with the real one.
+    """
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def record(
+        self,
+        event_type: EventType,
+        occurred_at: datetime,
+        data: dict[str, Any],
+        *,
+        event_id: str | None = None,
+    ) -> OutboundEvent:
+        """Queue one event for Track A. Does not commit.
+
+        `event_id` is minted here unless the caller supplies one. A caller supplies it
+        only when the event has a natural idempotency key of its own — a periodic
+        rollup keyed on its window, say — because that is what makes *producing* the
+        event idempotent as well as delivering it. Everything else gets a UUID, which is
+        globally unique and carries no meaning a future reader could come to depend on.
+        """
+        identifier = event_id if event_id is not None else str(uuid.uuid4())
+        event = OutboundEvent(
+            event_id=identifier,
+            event_type=event_type.value,
+            occurred_at=occurred_at,
+            payload={
+                "schema_version": SCHEMA_VERSION,
+                "event_id": identifier,
+                "event_type": event_type.value,
+                # ISO-8601 rather than a `datetime`: the payload is JSON on the wire, and
+                # serialising it at send time would mean the bytes that get signed depend
+                # on the sender's serializer rather than on what was recorded here.
+                "occurred_at": occurred_at.isoformat(),
+                "data": data,
+            },
+            status=DeliveryStatus.PENDING.value,
+            next_attempt_at=occurred_at,
+        )
+        self._session.add(event)
+        await self._session.flush()
+        logger.info(
+            "Outbound event recorded",
+            extra={"event_id": identifier, "event_type": event_type.value},
+        )
+        return event

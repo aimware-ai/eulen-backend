@@ -17,5 +17,30 @@ cannot be lost between the change and the telling.
 
 Owns `outbound_events` (§4.2).
 
-No code yet: Phase 1 establishes the boundary, not the contents.
+**Phase 3 ships the write half only.** The events this backend owes Track A are caused
+by the phases that change the state -- `user.registered` and `abuse.flag_raised` are
+caused in Phase 3 -- and §23.3 requires the row to be written in the transaction that
+caused it, so the table and `Outbox.record` arrive with the first cause rather than with
+the sender. Signing, delivery, backoff and §23.4's reconciliation endpoint are Phase
+12's. Rows therefore rest as `pending` until that sender exists, which is the correct
+state for an outbox with no drain: an event written before its sender is delivered once
+the sender arrives, and an event not written is lost.
 """
+
+from __future__ import annotations
+
+from eulen.analytics.outbox import (
+    SCHEMA_VERSION,
+    DeliveryStatus,
+    EventType,
+    OutboundEvent,
+    Outbox,
+)
+
+__all__ = [
+    "SCHEMA_VERSION",
+    "DeliveryStatus",
+    "EventType",
+    "OutboundEvent",
+    "Outbox",
+]

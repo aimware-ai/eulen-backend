@@ -77,6 +77,23 @@ def _tables(connection: Connection) -> set[str]:
     return {str(row[0]) for row in result}
 
 
+def _types(connection: Connection) -> set[str]:
+    """Every enum type in the public schema.
+
+    Read separately from the tables because they are separate schema objects, and that
+    is exactly the trap: `DROP TABLE` leaves the enum types its columns used behind, so
+    a downgrade that looks complete breaks the *next* upgrade with
+    `type "user_role" already exists`.
+    """
+    result = connection.execute(
+        text(
+            "SELECT typname FROM pg_type "
+            "WHERE typtype = 'e' AND typnamespace = 'public'::regnamespace"
+        )
+    )
+    return {str(row[0]) for row in result}
+
+
 async def _tables_at(url: str) -> set[str]:
     engine = create_async_engine(url)
     try:
@@ -122,9 +139,11 @@ async def test_migrations_apply_to_an_empty_database_and_roll_back(
 
             await connection.run_sync(_run, "head")
             migrated = await connection.run_sync(_tables)
+            migrated_types = await connection.run_sync(_types)
 
             await connection.run_sync(_run, "base", downgrade=True)
             after = await connection.run_sync(_tables)
+            after_types = await connection.run_sync(_types)
 
             await connection.run_sync(_run, "head")
             again = await connection.run_sync(_tables)
@@ -132,8 +151,48 @@ async def test_migrations_apply_to_an_empty_database_and_roll_back(
         await engine.dispose()
 
     assert "due_work" in migrated
+    assert "users" in migrated
     assert "due_work" not in after
     assert again == migrated
+
+    # The enum types go with their tables. A downgrade that left them behind would
+    # succeed here and break the second upgrade above, which is the run an operator does
+    # under pressure after rolling something back.
+    assert migrated_types == {"user_role", "user_language"}
+    assert after_types == set()
+
+
+async def test_the_schema_matches_the_tables_the_phases_have_declared(
+    unmigrated_url: str,
+) -> None:
+    """An exact set, so a table arrives with a phase that decided to add it.
+
+    A table appearing without a decision is the same defect as a missing one — and for
+    a user-scoped table it is a defect with a security dimension, since §32.21 puts every
+    tenant filter in application code that has to know the table exists.
+    """
+    engine = create_async_engine(unmigrated_url)
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(_run, "head")
+            tables = await connection.run_sync(_tables)
+    finally:
+        await engine.dispose()
+
+    assert tables == {
+        # Alembic's own bookkeeping.
+        "alembic_version",
+        # Phase 2 — §24.4's one scheduling mechanism.
+        "due_work",
+        # Phase 3 — §4.2's `accounts` domain, §6's abuse tables, §23.3's outbox.
+        "users",
+        "user_identities",
+        "universities",
+        "majors",
+        "device_signals",
+        "disposable_domains",
+        "outbound_events",
+    }
 
 
 async def test_the_migrations_describe_the_models(unmigrated_url: str) -> None:

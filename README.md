@@ -4,17 +4,45 @@ Seed repository for **Eulen**, the Track B backend project of Aimware Labs.
 
 ## Status
 
-**Phases 1 and 2 of `EULEN_BACKEND_IMPLEMENTATION_PLAN.md` are implemented.**
-Phase 1 built the foundation, toolchain and deployable skeleton — a typed,
-tested, observable FastAPI service. Phase 2 added the persistence spine:
-Postgres with pgvector through SQLAlchemy 2.x async and Alembic, Redis with its
-five key-prefix roles, private S3-compatible object storage with
+**Phases 1, 2 and 3 of `EULEN_BACKEND_IMPLEMENTATION_PLAN.md` are
+implemented.** Phase 1 built the foundation, toolchain and deployable skeleton —
+a typed, tested, observable FastAPI service. Phase 2 added the persistence
+spine: Postgres with pgvector through SQLAlchemy 2.x async and Alembic, Redis
+with its five key-prefix roles, private S3-compatible object storage with
 content-addressed uploads and short-lived presigned reads, and the durable
 due-work table the scheduler claims from. Vendor portability is enforced by
 test rather than by intention.
 
-There is still no domain model beyond the base conventions, no model call and
-no authentication; those arrive with Phases 3, 5 and 3 respectively.
+Phase 3 added identity and the deny-by-default boundary every later phase
+depends on:
+
+- **Identity behind an interface** (§5.2) — a bearer token verified for
+  signature, expiry, audience and issuer against a JWKS endpoint, with
+  `users.id` an Eulen-owned UUID and the provider's subject isolated in
+  `user_identities`. Supabase Auth is the launch implementation, and a test
+  proves a second implementation resolves the same account.
+- **Deny-by-default authorization** (§5.3) — one dependency per request,
+  required by every route outside a reviewed `PUBLIC_PATHS` constant, with a
+  sweep over the application's real route table holding that true as later
+  phases mount routers.
+- **The optional, non-blocking profile** (§5.4) — every field independently
+  optional on one PATCH, no completion flag and no step order, with free-text
+  university and major resolved onto reference entities by alias or stored as
+  an uncurated one.
+- **Abuse controls** (§6) — the email-verification gate, the disposable-domain
+  signal and its scheduled refresh, correlated device signals with §6.3's
+  escalation ladder, server-side Turnstile at the checkpoint, and Redis-backed
+  per-user rate limiting.
+- **§4.6's account soft delete**, and §5.6's fixed, bilingual
+  `profile.context_changed` acknowledgement — never a model call.
+
+Two things ride along because the phases that cause them are here: the
+`outbound_events` outbox (§23.3) receives `user.registered` and
+`abuse.flag_raised` in the transaction that causes each, and the first worker
+job — §5.1's list refresh — puts the `scheduled` queue into service.
+
+There is still no model call and no subscription state; those arrive with
+Phases 5 and 4.
 
 Alongside the service, the repository holds the decision and specification
 documents that define Eulen — competitive research, the product/UX blueprint,
@@ -58,8 +86,46 @@ does not cover would be a hole in that rule (§32.66):
 ```bash
 uv run --env-file .env alembic upgrade head          # the release step (§30.4)
 uv run --env-file .env uvicorn eulen.main:create_app --factory --reload
-uv run --env-file .env python -m eulen.scheduler     # the due-work dispatcher
+uv run --env-file .env python -m eulen.scheduler          # the due-work dispatcher
+uv run --env-file .env python -m eulen.worker scheduled   # the scheduled-queue worker
 ```
+
+The worker takes its queue as an argument rather than from the environment: one
+process consumes one queue (§24.2), and which one is a fact about the command
+that ran rather than configuration a deployment can get wrong silently. A queue
+no phase has put jobs on refuses to start and says so.
+
+### The authorization boundary
+
+Every request outside `PUBLIC_PATHS` resolves one principal, once, through
+`eulen/accounts/dependencies.py`. In order: verify the bearer token against the
+cached JWKS, rate-limit on the verified subject, then read the database — so a
+flood costs a signature check against a cached key rather than a connection from
+the pool, and an unauthenticated flood cannot spend a real student's budget by
+guessing their subject. No network call happens inside a transaction: §6.3's
+ladder is one short read, Turnstile is verified with nothing open, and the
+account is created in a second transaction.
+
+The security boundary is application code, not RLS (§32.21) — which is only
+worth anything if the same tests that exercise the endpoints exercise the
+boundary. `tests/eulen/accounts/test_authorization.py` walks the application's
+real route table and asserts, per route, that it declares the dependency and
+that it answers `401` without one. A route added in a later phase is covered the
+moment it is mounted; one deliberately left public has to be added to
+`PUBLIC_PATHS`, which is a constant in the authorization module and therefore
+appears in the diff of whoever opens the hole.
+
+### Bilingual by construction
+
+§22.1 makes English and MSA equal, not primary-and-afterthought. Every
+user-visible string this backend emits lives in `eulen/accounts/copy.py` as a
+`LocalisedText`, which requires both languages — so there is no way to declare a
+string while writing only one of them — and is resolved by
+`users.preferred_language`, falling back to `Accept-Language` only where no
+account exists yet. `tests/eulen/accounts/test_copy.py` holds the whole set to
+the voice rules of `EULEN_VOICE.md` §4.4 and §5: no exclamation marks, no
+institutional "we", no growth-marketing verbs, no placeholder text, and no
+internal disclosure.
 
 ### The persistence layer
 
@@ -96,14 +162,16 @@ Railway, with the Nixpacks builder (`railway.json`). `.python-version` pins
 3.13 and `uv.lock` is committed, so the build resolves exactly what CI tested.
 
 `Procfile` declares all four process roles of §30.1 — `api`, `worker`,
-`scheduler`, `ingest`. `api` and `scheduler` are live, and `scheduler` is
-verified to start by an actual subprocess test. The other two stay commented
-for the same reason as before: an entry pointing at something that cannot start
-is a crash loop, not a placeholder. `worker` has its full ARQ configuration but
-no job registered yet, and ARQ raises at construction on an empty registry — a
-fact asserted in `tests/eulen/test_worker.py` rather than described in a
-comment, so the phase that adds the first job uncomments the line in the same
-change. `ingest` arrives in Phase 9.
+`scheduler`, `ingest` — with one worker entry per queue class, since the classes
+exist to be scaled against each other (§24.2). `api`, `scheduler` and
+`worker-scheduled` are live; `scheduler` is verified to start by an actual
+subprocess test. The remaining worker queues and `ingest` stay commented for the
+reason they always did: an entry pointing at something that cannot start is a
+crash loop, not a placeholder, and ARQ raises at construction on an empty
+registry. That is asserted in `tests/eulen/test_worker.py` rather than described
+in a comment — the test derives the live entries from the job registry, so a
+phase that adds a job to an idle queue and forgets its `Procfile` line fails the
+build. `ingest` arrives in Phase 9.
 
 Migrations run as a **release step, never at boot** (§30.4): `railway.json`
 sets `preDeployCommand` to `alembic upgrade head`. Every migration is
@@ -118,7 +186,11 @@ Variables the `api` service needs on the first deploy:
 | `EULEN_ENV` | `production` — the profile is never inferred, and an unset value falls back to `local` |
 | `SENTRY_DSN` | The project DSN. Scrubbing is configured unconditionally at initialisation (§21.7), so there is no follow-up step |
 | `SENTRY_RELEASE` | Optional; attaches an error to a specific deploy |
-| `DATABASE_URL`, `REDIS_URL`, `INFERENCE_API_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `TRACK_A_SHARED_SECRET` | Required — the process exits during settings construction without them, naming all that are missing in one error. Phase 1 uses none of them; they are required so that a deployment cannot silently be missing one later |
+| `DATABASE_URL`, `REDIS_URL`, `INFERENCE_API_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `TRACK_A_SHARED_SECRET` | Required — the process exits during settings construction without them, naming all that are missing in one error. They are required so that a deployment cannot silently be missing one later, whether or not the phase deployed today reads them |
+| `IDENTITY_ISSUER`, `IDENTITY_JWKS_URL`, `IDENTITY_AUDIENCE` | The OIDC coordinates of the identity provider (§5.2). Not narrowed to required, because a deployment without them is one nobody can sign in to rather than one that silently misbehaves — the failure names itself on the first request |
+| `TURNSTILE_SECRET_KEY` | Cloudflare Turnstile's server-side key (§6.1). Absent means §6.3's challenge rung cannot be satisfied, which is the safe direction: configuration is not availability, and its absence is not a pass |
+| `DISPOSABLE_DOMAIN_LIST_URL`, `DISPOSABLE_DOMAIN_REFRESH_HOURS` | Where §5.1's maintained blocklist comes from and how often it refreshes. Both carry documented defaults; the list is a signal, never a rejection |
+| `ABUSE_*_THRESHOLD`, `ABUSE_CORRELATION_WINDOW_HOURS`, `RATE_LIMIT_PER_USER_PER_MINUTE` | §6.3's ladder and §6.4's limit, as configuration with documented defaults — §6.3 names its thresholds and numbers none of them, so tuning against measured abuse is a configuration change rather than a deploy |
 
 `railway.json` points the deploy health check at `/health/ready`. That became
 the better target once Phase 2 registered real Postgres, Redis and

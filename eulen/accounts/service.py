@@ -1,0 +1,314 @@
+"""Account lifecycle: lazy creation, the profile edit, and the soft delete (§5.3–§5.6).
+
+Three operations, and each has one property that would fail silently if it were not
+written down here.
+
+**Lazy creation happens on first authenticated request** (§5.3), so an OAuth signup that
+never returns to the app leaves no orphan product state. It is also the moment §6.3's
+ladder is evaluated and the moment `user.registered` is owed to Track A — so all of it
+lands in **one transaction**: the `users` row, the `user_identities` row, the device
+signal, and the outbox event. §23.3 requires the outbox row to be written in the same
+transaction as the state change that caused it, and a registration that committed
+without its event would be a student Track A never hears about.
+
+**A concurrent first request must not create two accounts.** Two requests carrying the
+same token can arrive at once — a client that fires several calls on load does exactly
+this. `user_identities` is unique on `(provider, provider_subject)`, so one insert wins
+and the loser re-reads rather than erroring.
+
+**The profile edit is the whole of onboarding** (§5.4, §32.24). Every field is
+independently optional, there is no completion flag, no step order, and no server-side
+state machine. The one thing the edit does beyond writing columns is emit §5.6's
+acknowledgement when university or major moved — a fixed, voice-reviewed string, never a
+model call (§32.25).
+
+**Deletion is soft** (§4.6), mirroring message deletion: hidden immediately from the
+student's own view and from Eulen's future responses, with the underlying data staying on
+the indefinite-retention posture the rest of the product already sets. There is no purge
+job anywhere in this backend, and this is not the place one arrives.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Final
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from eulen.accounts.copy import context_changed
+from eulen.accounts.models import Language, Major, Role, University, User, UserIdentity
+from eulen.accounts.reference import ReferenceResolver, display_name
+from eulen.analytics.outbox import EventType, Outbox
+from eulen.security.abuse import (
+    AbuseSignal,
+    DeviceSignalRepository,
+    RequestFingerprint,
+)
+from eulen.security.email_domains import (
+    DisposableDomainRepository,
+    EmailDomainClassification,
+    email_domain,
+    is_institutional,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class UnsetType:
+    """The type of `UNSET`, so that "absent" is a type and not an untyped `object`.
+
+    A distinct class rather than a bare sentinel because the fields below are unions
+    with `None`, and `object` in that union would make every one of them `object` to a
+    type checker — which is exactly the widening `mypy --strict` exists to refuse.
+    """
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "UNSET"
+
+
+UNSET: Final = UnsetType()
+"""Sentinel separating "this field was not in the PATCH" from "this field was set to
+null".
+
+Both are legitimate and they mean opposite things: absent leaves a value alone, explicit
+null clears it. Without the distinction a student could set their major and never unset
+it, and `PATCH /v1/me/profile` would be the one endpoint in the API where a field is
+write-once.
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class ProfileEdit:
+    """One `PATCH /v1/me/profile` body, resolved from the wire.
+
+    Each field is either `UNSET`, `None` (clear it) or a value. Held as a value object
+    so the transaction below reads as a list of assignments rather than as a chain of
+    `if "role" in body` checks.
+    """
+
+    role: Role | UnsetType | None = UNSET
+    display_name: str | UnsetType | None = UNSET
+    residence: str | UnsetType | None = UNSET
+    university: str | UnsetType | None = UNSET
+    major: str | UnsetType | None = UNSET
+
+
+@dataclass(frozen=True, slots=True)
+class ProfileUpdate:
+    """What an edit changed, and what to tell the student about it."""
+
+    user: User
+    context_signal: str | None
+    """§5.6's acknowledgement, or `None` when neither university nor major moved."""
+
+
+async def classify_email(session: AsyncSession, address: str) -> EmailDomainClassification:
+    """Run §5.1's two checks against an address. Neither blocks anything."""
+    domain = email_domain(address)
+    return EmailDomainClassification(
+        domain=domain,
+        disposable=await DisposableDomainRepository(session).contains(domain),
+        institutional=is_institutional(domain),
+    )
+
+
+async def find_by_identity(session: AsyncSession, provider: str, subject: str) -> User | None:
+    """The account an external identity maps to, or `None`.
+
+    Includes soft-deleted accounts. §4.6 hides a deleted account from its own view, and
+    the caller is what renders that — resolving it to `None` here would instead make the
+    next authenticated request create a *second* account for the same identity, which is
+    the opposite of hiding one.
+    """
+    found = await session.execute(
+        select(User)
+        .join(UserIdentity, UserIdentity.user_id == User.id)
+        .where(UserIdentity.provider == provider)
+        .where(UserIdentity.provider_subject == subject)
+        .limit(1)
+    )
+    return found.scalars().first()
+
+
+async def create_account(
+    session: AsyncSession,
+    *,
+    provider: str,
+    subject: str,
+    email: str,
+    email_verified: bool,
+    fingerprint: RequestFingerprint,
+    now: datetime,
+) -> User:
+    """Create the account, its identity, its device signal and its Track A event.
+
+    One transaction, for the reason the module docstring gives. The caller supplies the
+    session and owns the commit, so a failure anywhere in here leaves no half-created
+    account behind.
+    """
+    classification = await classify_email(session, email)
+
+    user = User(
+        email=email,
+        email_verified_at=now if email_verified else None,
+        institutional_email_detected=classification.institutional,
+    )
+    session.add(user)
+    await session.flush()
+
+    session.add(
+        UserIdentity(
+            user_id=user.id,
+            provider=provider,
+            provider_subject=subject,
+            linked_at=now,
+        )
+    )
+    await session.flush()
+
+    await DeviceSignalRepository(session).record(fingerprint, now, user_id=user.id)
+
+    outbox = Outbox(session)
+    await outbox.record(
+        EventType.USER_REGISTERED,
+        now,
+        {
+            "user_id": str(user.id),
+            # §5.1: the sole reason this field is stored at all is that Track A's
+            # `user.registered` carries it. It is never returned by the API.
+            "institutional_email_detected": classification.institutional,
+        },
+    )
+    if classification.disposable:
+        # §5.1: a disposable-domain hit is an abuse signal, never a rejection. The
+        # account above has already been created, and deliberately.
+        await outbox.record(
+            EventType.ABUSE_FLAG_RAISED,
+            now,
+            {"signal": AbuseSignal.DISPOSABLE_EMAIL.value, "user_id": str(user.id)},
+        )
+
+    logger.info("Account created", extra={"user_id": str(user.id)})
+    return user
+
+
+async def record_blocked_signup(
+    session: AsyncSession,
+    *,
+    fingerprint: RequestFingerprint,
+    signal: AbuseSignal,
+    now: datetime,
+) -> None:
+    """Record a signup §6.3's ladder refused, and tell Track A.
+
+    The device signal is recorded with no account, which is what `observed_user_id`
+    being nullable is for: a refused signup that left no trace would make the very next
+    attempt from the same device look like a first one, and the ladder would never
+    escalate past its first rung.
+    """
+    await DeviceSignalRepository(session).record(fingerprint, now, user_id=None)
+    await Outbox(session).record(
+        EventType.ABUSE_FLAG_RAISED,
+        now,
+        {"signal": signal.value, "user_id": None},
+    )
+    logger.warning("Signup refused by an abuse control", extra={"abuse_signal": signal.value})
+
+
+async def apply_profile_edit(session: AsyncSession, user: User, edit: ProfileEdit) -> ProfileUpdate:
+    """Apply §5.4's independently-optional fields and resolve §5.6's acknowledgement.
+
+    No field validates against another, and no field is required by another. That is the
+    concrete meaning of "optional and non-blocking": a student who sets only a residence
+    is in exactly as valid a state as one who set everything, and the absence of a step
+    order here is what §32.24 means by there being no state machine.
+    """
+    resolver = ReferenceResolver(session)
+    arabic = user.preferred_language is Language.AR
+    changed_university: str | None = None
+    changed_major: str | None = None
+
+    if edit.role is not UNSET:
+        user.role = edit.role if isinstance(edit.role, Role) else None
+    if edit.display_name is not UNSET:
+        user.display_name = edit.display_name if isinstance(edit.display_name, str) else None
+    if edit.residence is not UNSET:
+        user.residence = edit.residence if isinstance(edit.residence, str) else None
+
+    if edit.university is not UNSET:
+        previous = user.university_id
+        if isinstance(edit.university, str):
+            resolved = await resolver.resolve(University, edit.university)
+            user.university_id = resolved.id
+            if resolved.id != previous:
+                changed_university = display_name(resolved, arabic)
+        else:
+            user.university_id = None
+
+    if edit.major is not UNSET:
+        previous = user.major_id
+        if isinstance(edit.major, str):
+            resolved_major = await resolver.resolve(Major, edit.major)
+            user.major_id = resolved_major.id
+            if resolved_major.id != previous:
+                changed_major = display_name(resolved_major, arabic)
+        else:
+            user.major_id = None
+
+    await session.flush()
+    return ProfileUpdate(
+        user=user,
+        context_signal=context_changed(
+            user.preferred_language, university=changed_university, major=changed_major
+        ),
+    )
+
+
+async def set_preferred_language(session: AsyncSession, user: User, language: Language) -> User:
+    """Set the language every user-visible string is resolved by (§22.1)."""
+    user.preferred_language = language
+    await session.flush()
+    return user
+
+
+async def soft_delete(session: AsyncSession, user: User, now: datetime) -> None:
+    """§4.6's account soft delete. Idempotent.
+
+    Idempotent because a second `DELETE /v1/me` must not move the instant: `deleted_at`
+    records when the student asked, and a retry — a flaky connection, a double-tapped
+    button — is the same request, not a second decision.
+    """
+    if user.deleted_at is not None:
+        return
+    user.deleted_at = now
+    await session.flush()
+    logger.info("Account soft-deleted", extra={"user_id": str(user.id)})
+
+
+async def load_reference_names(
+    session: AsyncSession, user: User, arabic: bool
+) -> tuple[tuple[uuid.UUID, str] | None, tuple[uuid.UUID, str] | None]:
+    """The student's university and major as `(id, name)`, in their language.
+
+    Loaded on demand rather than through ORM relationships. A relationship would emit
+    these reads on attribute access from anywhere in the codebase, including inside a
+    serializer — which is how a per-request query becomes a per-row one.
+    """
+    university: tuple[uuid.UUID, str] | None = None
+    major: tuple[uuid.UUID, str] | None = None
+
+    if user.university_id is not None:
+        row = await session.get(University, user.university_id)
+        if row is not None:
+            university = (row.id, display_name(row, arabic))
+    if user.major_id is not None:
+        major_row = await session.get(Major, user.major_id)
+        if major_row is not None:
+            major = (major_row.id, display_name(major_row, arabic))
+    return university, major

@@ -1,30 +1,55 @@
-"""The `worker` process's configuration, and why its `Procfile` entry stays commented.
+"""The `worker` process: one queue per process, and which queues can start (§24.2).
 
-The claim this module has to hold up is an unusual one: that the worker *cannot start
-yet*, and that this is a fact about ARQ rather than a story about unfinished work. If it
-were merely unfinished, leaving the `Procfile` entry commented would be a judgement call;
-because ARQ raises on an empty registry, an uncommented entry would be a crash loop in a
-service Railway bills for. So the constraint is asserted rather than described.
+Two claims this module holds up, and they are opposite sides of one fact about ARQ.
 
-The rest is the part that is already in use: the scheduler enqueues onto these queues
-with these connection settings on every dispatch.
+**A queue with jobs registered starts, and gets a `Procfile` entry.** Phase 3 registers
+the first job — §5.1's disposable-domain list refresh, on the scheduled queue — so
+exactly one worker entry is live.
+
+**A queue with none cannot start, and must not have one.** ARQ raises on an empty
+registry, so an uncommented entry would be a crash loop in a service Railway bills for.
+The constraint is asserted rather than described, because a comment in a `Procfile`
+claiming something about a library is a comment that rots.
 """
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+from typing import Any
+
+import httpx2
 import pytest
 from arq.worker import Worker
 
-from config import Environment, load_settings
+from config import Environment, get_settings, load_settings
+from config.base import AppSettings, ServiceRole
+from eulen.data.engine import Database
 from eulen.data.redis import NAMESPACE, KeyRole, RedisNotConfiguredError
+from eulen.security.jobs import (
+    CONTEXT_DATABASE,
+    CONTEXT_HTTP,
+    CONTEXT_SETTINGS,
+    refresh_disposable_domains,
+)
 from eulen.worker import (
     JOB_TIMEOUT_SECONDS,
     KEEP_RESULT_SECONDS,
     MAX_TRIES,
+    QUEUE_FUNCTIONS,
+    EmptyQueueRegistryError,
     JobQueue,
+    UnknownQueueError,
     WorkerSettings,
+    main,
+    on_shutdown,
+    on_startup,
     redis_settings,
+    resolve_queue,
+    worker_settings,
 )
+from tests.conftest import REPOSITORY_ROOT
 
 
 def test_the_four_classes_of_section_24_1_are_four() -> None:
@@ -51,9 +76,63 @@ def test_queue_names_are_distinct() -> None:
     assert len({queue.value for queue in JobQueue}) == len(JobQueue)
 
 
-def test_the_job_registry_is_empty_at_this_phase() -> None:
-    """No phase has added a job yet, and this states that rather than implying it."""
+def test_every_queue_has_a_registry_entry() -> None:
+    """Per queue rather than global, which is what makes "one worker consumes one queue"
+    enforceable: a job cannot be run by the wrong class of worker, because that worker
+    never registered it."""
+    assert set(QUEUE_FUNCTIONS) == set(JobQueue)
+
+
+def test_the_scheduled_queue_carries_this_phase_first_job() -> None:
+    """§24.1 puts the disposable-domain list refresh in the scheduled class, and §24.4
+    gives the system one scheduling mechanism to dispatch it through."""
+    assert QUEUE_FUNCTIONS[JobQueue.SCHEDULED] == (refresh_disposable_domains,)
+
+
+@pytest.mark.parametrize("queue", [JobQueue.POST_TURN, JobQueue.LONG_RUNNING, JobQueue.BATCH])
+def test_the_queues_no_phase_has_reached_are_honestly_empty(queue: JobQueue) -> None:
+    """An empty tuple is a statement, not an omission — and it is what stops the
+    corresponding process from starting."""
+    assert QUEUE_FUNCTIONS[queue] == ()
+
+
+def test_the_shared_settings_class_registers_nothing_itself() -> None:
+    """`functions` is supplied per process from `QUEUE_FUNCTIONS`, so starting a worker
+    without choosing a queue fails at construction rather than silently draining one."""
     assert WorkerSettings.functions == ()
+
+
+@pytest.mark.parametrize("queue", list(JobQueue), ids=lambda queue: queue.name)
+def test_a_queue_resolves_from_its_entry_point_argument(queue: JobQueue) -> None:
+    """`python -m eulen.worker scheduled`. An argument rather than an environment
+    variable, on the same reasoning the scheduler records for its role: it is a fact
+    about which command ran, not configuration a deployment can get wrong silently."""
+    assert resolve_queue(queue.name.lower()) is queue
+    assert resolve_queue(f"  {queue.name.upper()}  ") is queue
+
+
+@pytest.mark.parametrize("argument", ["", "postturn", "everything", "post-turn"])
+def test_an_unrecognised_queue_names_the_valid_ones(argument: str) -> None:
+    with pytest.raises(UnknownQueueError) as raised:
+        resolve_queue(argument)
+
+    assert "scheduled" in str(raised.value)
+
+
+@pytest.mark.parametrize("argv", [[], ["scheduled", "extra"]])
+def test_the_entry_point_requires_exactly_one_queue(argv: list[str]) -> None:
+    with pytest.raises(UnknownQueueError):
+        main(argv)
+
+
+@pytest.mark.parametrize("queue", [JobQueue.POST_TURN, JobQueue.LONG_RUNNING, JobQueue.BATCH])
+def test_starting_a_worker_for_an_empty_queue_says_why(queue: JobQueue) -> None:
+    """Raised here rather than left to ARQ, so the message names the queue and the
+    reason instead of surfacing as a generic complaint from inside a library."""
+    with pytest.raises(EmptyQueueRegistryError) as raised:
+        main([queue.name.lower()])
+
+    assert queue.name.lower() in str(raised.value)
 
 
 def test_arq_refuses_a_worker_with_no_functions() -> None:
@@ -67,18 +146,36 @@ def test_arq_refuses_a_worker_with_no_functions() -> None:
         Worker(functions=[], queue_name=JobQueue.POST_TURN.value)
 
 
-def test_the_procfile_does_not_activate_the_worker() -> None:
-    """The other half of the same fact. An entry pointing at something that cannot start
-    is a crash loop, and on Railway it is a crash loop in a service that bills for it."""
+def _procfile_entries() -> dict[str, str]:
     from tests.conftest import REPOSITORY_ROOT
 
     procfile = (REPOSITORY_ROOT / "Procfile").read_text(encoding="utf-8")
     live = [line for line in procfile.splitlines() if line.strip() and not line.startswith("#")]
+    return {line.split(":", 1)[0].strip(): line.split(":", 1)[1].strip() for line in live}
 
-    assert not any(line.startswith("worker:") for line in live)
-    assert any(line.startswith("scheduler:") for line in live), (
-        "the scheduler has real code and does start, so it is live"
-    )
+
+def test_the_procfile_activates_exactly_the_queues_that_have_jobs() -> None:
+    """The other half of the same fact, both ways round.
+
+    An entry pointing at something that cannot start is a crash loop, and on Railway it
+    is a crash loop in a service that bills for it. An entry *missing* for a queue that
+    has work is work nothing runs.
+    """
+    entries = _procfile_entries()
+    live_queues = {
+        command.rsplit(" ", 1)[1] for name, command in entries.items() if name.startswith("worker")
+    }
+
+    assert live_queues == {
+        queue.name.lower() for queue, functions in QUEUE_FUNCTIONS.items() if functions
+    }
+
+
+def test_the_always_on_roles_are_live() -> None:
+    entries = _procfile_entries()
+
+    assert "api" in entries
+    assert "scheduler" in entries
 
 
 def test_connection_settings_come_from_the_one_redis_url() -> None:
@@ -111,3 +208,111 @@ def test_job_discipline_is_bounded_in_every_direction() -> None:
     assert 0 < MAX_TRIES < 10
     assert JOB_TIMEOUT_SECONDS > 0
     assert KEEP_RESULT_SECONDS > 0
+
+
+# ------------------------------------------------------ what every job in a process shares ---
+
+
+async def test_startup_builds_the_collaborators_a_job_needs(
+    monkeypatch: pytest.MonkeyPatch, database_settings: AppSettings, redis_url: str
+) -> None:
+    """ARQ hands every job one `ctx` dict and constructs it itself, so there is no
+    constructor to inject through. Building the database engine and the HTTP client here
+    rather than at import is also what keeps a module import from opening a pool."""
+    monkeypatch.setenv("DATABASE_URL", database_settings.database_url or "")
+    monkeypatch.setenv("REDIS_URL", redis_url)
+    get_settings.cache_clear()
+
+    context: dict[str, Any] = {}
+    try:
+        await on_startup(context)
+        assert isinstance(context[CONTEXT_DATABASE], Database)
+        assert isinstance(context[CONTEXT_HTTP], httpx2.AsyncClient)
+        assert isinstance(context[CONTEXT_SETTINGS], AppSettings)
+        assert context[CONTEXT_DATABASE].is_configured
+    finally:
+        await on_shutdown(context)
+        get_settings.cache_clear()
+
+
+async def test_shutdown_releases_what_startup_built(
+    monkeypatch: pytest.MonkeyPatch, database_settings: AppSettings, redis_url: str
+) -> None:
+    """A worker that leaked a connection pool per deploy would exhaust the database's
+    connection limit on the deploy that doubled its replicas."""
+    monkeypatch.setenv("DATABASE_URL", database_settings.database_url or "")
+    monkeypatch.setenv("REDIS_URL", redis_url)
+    get_settings.cache_clear()
+
+    context: dict[str, Any] = {}
+    await on_startup(context)
+    client = context[CONTEXT_HTTP]
+    try:
+        await on_shutdown(context)
+    finally:
+        get_settings.cache_clear()
+
+    assert client.is_closed
+
+
+async def test_shutdown_is_safe_against_a_startup_that_never_ran() -> None:
+    """ARQ calls `on_shutdown` even when startup failed part-way, so it must not be the
+    thing that turns a startup failure into an unreadable one."""
+    await on_shutdown({})
+
+
+def test_the_service_role_is_a_fact_about_the_entry_point() -> None:
+    """`SERVICE_ROLE` is threaded into every log line so one stream is separable by role
+    (§30.1). Leaving it to the environment would mean a deployment that forgot it
+    produced a worker whose every line claims to be the API — and the whole point of the
+    field is to answer "which process emitted this" during an incident, which is exactly
+    when nobody can check what the environment was."""
+    get_settings.cache_clear()
+    try:
+        assert worker_settings().service_role is ServiceRole.WORKER
+    finally:
+        get_settings.cache_clear()
+
+
+def test_the_worker_process_starts(database_settings: AppSettings, redis_url: str) -> None:
+    """`python -m eulen.worker scheduled` — the `Procfile` entry — actually runs.
+
+    The same reasoning the scheduler's own subprocess test records: a `Procfile` line
+    pointing at something that cannot start is a crash loop, and on Railway it is a crash
+    loop in a service that bills for it. Asserting that the empty queues cannot start and
+    *assuming* the scheduled one can would be half a check.
+
+    Run as a real subprocess, so its coverage is not counted here — the value is that the
+    deployment manifest is verified rather than believed.
+    """
+    environment = {
+        **os.environ,
+        "EULEN_ENV": Environment.LOCAL.value,
+        "DATABASE_URL": database_settings.database_url or "",
+        "REDIS_URL": redis_url,
+        "PYTHONUNBUFFERED": "1",
+    }
+    process = subprocess.Popen(
+        [sys.executable, "-m", "eulen.worker", "scheduled"],
+        cwd=REPOSITORY_ROOT,
+        env=environment,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    assert process.stdout is not None
+
+    started = False
+    try:
+        for _ in range(200):
+            line = process.stdout.readline()
+            if not line:
+                break
+            if "Worker starting" in line or "redis_version" in line:
+                started = True
+                break
+        assert started, "the worker did not report starting"
+        assert process.poll() is None, "the worker exited instead of running"
+    finally:
+        process.terminate()
+        process.wait(timeout=30)

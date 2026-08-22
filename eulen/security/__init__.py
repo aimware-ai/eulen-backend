@@ -16,5 +16,72 @@ fetched content passes through before it can become model-consumable text: SSRF 
 with resolve-then-validate-then-pin, anti-bot detection, hidden-content sanitisation,
 then boilerplate extraction (§32.60).
 
-No code yet: Phase 1 establishes the boundary, not the contents.
+**Phase 3 ships the signup-side half.** Turnstile verification at §6.3's checkpoint,
+the email-domain classification of §5.1 and its scheduled list refresh, device-signal
+correlation and its escalation ladder, and the Redis-backed rate limiter. §21.4's
+retrieval-side choke point arrives in Phase 8, and §21's review in Phase 12.
+
+**Nothing here decides what a student is told.** This package returns decisions — a
+ladder rung, a classification, an allow-or-not — and the `accounts` package renders the
+user-visible, bilingual copy for them (§22.1). That direction is deliberate: it keeps
+every authored string in the package that owns `users.preferred_language`, and it keeps
+this package free of any dependency on `accounts`, which depends on it.
+
+Owns `device_signals` and `disposable_domains` (§4.2, §5.1).
 """
+
+from __future__ import annotations
+
+from eulen.security.abuse import (
+    ASN_HEADER,
+    DEVICE_SIGNAL_HEADER,
+    AbuseSignal,
+    Correlation,
+    CorrelationThresholds,
+    DeviceSignal,
+    DeviceSignalRepository,
+    EscalationRung,
+    RequestFingerprint,
+    client_address,
+    fingerprint_from,
+    hash_signal,
+)
+from eulen.security.email_domains import (
+    DisposableDomain,
+    DisposableDomainRepository,
+    EmailDomainClassification,
+    EmptyDomainListError,
+    email_domain,
+    fetch_domain_list,
+    is_institutional,
+    parse_domain_list,
+)
+from eulen.security.ratelimit import RateLimitDecision, RateLimiter
+from eulen.security.turnstile import TOKEN_HEADER, TurnstileVerifier
+
+__all__ = [
+    "ASN_HEADER",
+    "DEVICE_SIGNAL_HEADER",
+    "TOKEN_HEADER",
+    "AbuseSignal",
+    "Correlation",
+    "CorrelationThresholds",
+    "DeviceSignal",
+    "DeviceSignalRepository",
+    "DisposableDomain",
+    "DisposableDomainRepository",
+    "EmailDomainClassification",
+    "EmptyDomainListError",
+    "EscalationRung",
+    "RateLimitDecision",
+    "RateLimiter",
+    "RequestFingerprint",
+    "TurnstileVerifier",
+    "client_address",
+    "email_domain",
+    "fetch_domain_list",
+    "fingerprint_from",
+    "hash_signal",
+    "is_institutional",
+    "parse_domain_list",
+]

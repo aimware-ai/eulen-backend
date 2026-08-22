@@ -1,0 +1,585 @@
+"""§26.2's Session routes, against the real application (§5.3–§5.6, §4.6, §22.1).
+
+Four Phase 3 verification items land here:
+
+- **Profile fields are independently optional** — a PATCH of any single field succeeds
+  with all others absent. Asserted for every field, parametrised, because "optional" that
+  holds for four fields and not the fifth is exactly the failure §5.4 is guarding
+  against.
+- **An unverified account is blocked from credit consumption with the correct distinct
+  error** — with the distinctness itself asserted, not just the code.
+- **`profile.context_changed` fires on a university or major change**, with fixed copy
+  and in the student's language.
+- **Account soft delete behaves as §4.6 specifies** — hidden, retained, idempotent.
+
+Plus the standing rule §5.1 attaches to `institutional_email_detected`: it is stored and
+it is never surfaced. That one is asserted against the whole response body rather than
+against a named field, so a future serializer that widens what it returns cannot leak it.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import httpx2
+import pytest
+from fastapi import FastAPI
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from eulen.accounts.copy import (
+    CONTEXT_CHANGED_BOTH,
+    CONTEXT_CHANGED_SIGNAL,
+    EMAIL_UNVERIFIED,
+    UNAUTHENTICATED,
+)
+from eulen.accounts.dependencies import ConsumingPrincipalDep
+from eulen.accounts.errors import ErrorCode
+from eulen.accounts.models import Language, University, User
+from tests.conftest import StubIdentityProvider, bearer
+
+
+async def _signed_in(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    *,
+    token: str = "token",
+    email: str = "student@example.com",
+    email_verified: bool = True,
+) -> dict[str, Any]:
+    """Create an account through the ordinary first-request path and return it."""
+    identity.issue(token, email=email, email_verified=email_verified)
+    response = await api.get("/v1/me", headers=bearer(token))
+    assert response.status_code == 200
+    body: dict[str, Any] = response.json()
+    return body
+
+
+# ------------------------------------------------------------------- GET /v1/me ---
+
+
+async def test_the_first_authenticated_request_creates_the_account(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
+) -> None:
+    """§5.3's lazy creation. An OAuth signup that never returns leaves no product state,
+    so the row appears on the first request rather than at the provider's."""
+    before = (await session.execute(select(User))).scalars().all()
+    assert before == []
+
+    me = await _signed_in(api, identity)
+
+    after = (await session.execute(select(User))).scalars().all()
+    assert len(after) == 1
+    assert str(after[0].id) == me["id"]
+
+
+async def test_the_second_request_reuses_the_same_account(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
+) -> None:
+    """Lazy creation must be *creation*, not creation-per-request."""
+    first = await _signed_in(api, identity)
+    second = await _signed_in(api, identity)
+
+    assert first["id"] == second["id"]
+    assert len((await session.execute(select(User))).scalars().all()) == 1
+
+
+async def test_two_identities_are_two_accounts(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """Different subjects are different people. There is no linking by email address:
+    the provider owns account identity, and inferring a link here would merge two
+    students who happen to share an address at two providers."""
+    first = await _signed_in(api, identity, token="a", email="one@example.com")
+    second = await _signed_in(api, identity, token="b", email="two@example.com")
+
+    assert first["id"] != second["id"]
+
+
+async def test_the_response_never_carries_the_institutional_flag(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
+) -> None:
+    """§5.1: detection unlocks nothing and is **never surfaced** as a badge or a gate.
+
+    Asserted against the serialized body rather than against a named field, so a
+    serializer that later widens what it returns still fails this rather than quietly
+    exposing it. The column is checked to be genuinely set, so this is not passing
+    because nothing was detected.
+    """
+    identity.issue("t", email="student@just.edu.jo", email_verified=True)
+    response = await api.get("/v1/me", headers=bearer("t"))
+
+    stored = (await session.execute(select(User))).scalars().one()
+    assert stored.institutional_email_detected is True
+    assert "institutional" not in response.text
+
+
+async def test_the_response_carries_no_internal_mechanics(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """§26.3: no endpoint discloses internal mechanics, and that applies to the account
+    surface as much as to a generated answer. The identity provider's name is an
+    internal fact — nothing outside the `accounts` package knows one exists (§5.2)."""
+    await _signed_in(api, identity)
+    response = await api.get("/v1/me", headers=bearer("token"))
+
+    body = response.text.lower()
+    assert "supabase" not in body
+    assert "provider" not in body
+
+
+# --------------------------------------------------------- PATCH /v1/me/profile ---
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("role", "teacher"),
+        ("display_name", "Layla"),
+        ("residence", "Amman"),
+        ("university", "Jordan University of Science and Technology"),
+        ("major", "Mechanical Engineering"),
+    ],
+)
+async def test_each_profile_field_can_be_set_on_its_own(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, field: str, value: str
+) -> None:
+    """The Phase 3 verification item: every field independently optional (§5.4).
+
+    No step order, no required predecessor, no completion flag. A body with one key
+    succeeds with every other key absent — which is what "optional and non-blocking"
+    means once it reaches the wire (§32.24).
+    """
+    await _signed_in(api, identity)
+
+    response = await api.patch("/v1/me/profile", headers=bearer("token"), json={field: value})
+
+    assert response.status_code == 200
+    me = response.json()["me"]
+    if field in {"university", "major"}:
+        assert me[field]["name"] == value
+    else:
+        assert me[field] == value
+
+
+async def test_an_empty_patch_succeeds_and_changes_nothing(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """The degenerate case of "every field optional", and the one a client hits when a
+    student opens the inline form and closes it again."""
+    before = await _signed_in(api, identity)
+
+    response = await api.patch("/v1/me/profile", headers=bearer("token"), json={})
+
+    assert response.status_code == 200
+    assert response.json()["me"] == before
+
+
+async def test_setting_one_field_leaves_the_others_alone(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """Absence means "leave it", which is the half of PATCH semantics a body-replacing
+    handler gets wrong."""
+    await _signed_in(api, identity)
+    await api.patch(
+        "/v1/me/profile",
+        headers=bearer("token"),
+        json={"display_name": "Layla", "residence": "Amman"},
+    )
+
+    response = await api.patch(
+        "/v1/me/profile", headers=bearer("token"), json={"residence": "Irbid"}
+    )
+
+    me = response.json()["me"]
+    assert me["display_name"] == "Layla"
+    assert me["residence"] == "Irbid"
+
+
+async def test_an_explicit_null_clears_a_field(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """The other half. Without it a field would be write-once, and a student who set a
+    major could never remove it."""
+    await _signed_in(api, identity)
+    await api.patch("/v1/me/profile", headers=bearer("token"), json={"major": "Physics"})
+
+    response = await api.patch("/v1/me/profile", headers=bearer("token"), json={"major": None})
+
+    assert response.json()["me"]["major"] is None
+
+
+async def test_a_blank_string_is_rejected_rather_than_stored(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """`""` is neither "leave it" nor "clear it", and storing it would produce a display
+    name that renders as nothing."""
+    await _signed_in(api, identity)
+
+    response = await api.patch(
+        "/v1/me/profile", headers=bearer("token"), json={"display_name": "   "}
+    )
+
+    assert response.status_code == 422
+
+
+async def test_an_unknown_field_is_rejected(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """A misspelled key must not be a silent no-op: a profile edit that appears to
+    succeed and changes nothing is the worst outcome for a student who has just told
+    Eulen what they study."""
+    await _signed_in(api, identity)
+
+    response = await api.patch(
+        "/v1/me/profile", headers=bearer("token"), json={"universty": "JUST"}
+    )
+
+    assert response.status_code == 422
+
+
+async def test_an_overlong_reference_name_is_rejected(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """An uncurated row is student-authored text in a shared reference table, so the
+    input is bounded even though the column is `TEXT`."""
+    await _signed_in(api, identity)
+
+    response = await api.patch(
+        "/v1/me/profile", headers=bearer("token"), json={"university": "x" * 500}
+    )
+
+    assert response.status_code == 422
+
+
+# -------------------------------------------------- §5.6's context-changed signal ---
+
+
+async def test_changing_the_university_emits_the_context_signal(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """§5.6: Eulen acknowledges the change conversationally, and the client renders it
+    in-thread. Fixed copy, never a model call — generating it would spend a student's
+    credits on a settings edit (§32.25)."""
+    await _signed_in(api, identity)
+
+    response = await api.patch(
+        "/v1/me/profile", headers=bearer("token"), json={"university": "Yarmouk University"}
+    )
+
+    signals = response.json()["signals"]
+    assert len(signals) == 1
+    assert signals[0]["name"] == CONTEXT_CHANGED_SIGNAL
+    assert signals[0]["message"] == "Got it — Yarmouk University now. I'll adjust."
+
+
+async def test_changing_both_fields_emits_one_combined_signal(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """One edit is one moment, so it gets one acknowledgement rather than two."""
+    await _signed_in(api, identity)
+
+    response = await api.patch(
+        "/v1/me/profile",
+        headers=bearer("token"),
+        json={"university": "Yarmouk University", "major": "Mechanical Engineering"},
+    )
+
+    signals = response.json()["signals"]
+    assert len(signals) == 1
+    assert signals[0]["message"] == CONTEXT_CHANGED_BOTH.en.format(
+        university="Yarmouk University", major="Mechanical Engineering"
+    )
+
+
+async def test_an_unrelated_edit_emits_no_signal(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """Nothing about the student's retrieval context moved, so Eulen says nothing."""
+    await _signed_in(api, identity)
+
+    response = await api.patch(
+        "/v1/me/profile", headers=bearer("token"), json={"display_name": "Layla"}
+    )
+
+    assert response.json()["signals"] == []
+
+
+async def test_resubmitting_the_same_university_emits_no_signal(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """A client that resends the whole form on every edit must not make Eulen announce a
+    change that did not happen — which would be the same dishonesty as a fabricated
+    insight, one surface over."""
+    await _signed_in(api, identity)
+    await api.patch("/v1/me/profile", headers=bearer("token"), json={"university": "JUST"})
+
+    response = await api.patch(
+        "/v1/me/profile", headers=bearer("token"), json={"university": "JUST"}
+    )
+
+    assert response.json()["signals"] == []
+
+
+async def test_the_signal_is_emitted_in_the_students_language(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """§22.1: every user-visible string this backend emits is resolved by
+    `users.preferred_language`. There is no English-only path, including this one."""
+    await _signed_in(api, identity)
+    await api.patch(
+        "/v1/me/preferences", headers=bearer("token"), json={"preferred_language": "ar"}
+    )
+
+    response = await api.patch(
+        "/v1/me/profile", headers=bearer("token"), json={"major": "الهندسة الميكانيكية"}
+    )
+
+    message = response.json()["signals"][0]["message"]
+    assert message == "حسنًا — الهندسة الميكانيكية الآن. سأعدّل إجاباتي وفق ذلك."
+
+
+# ----------------------------------------------------- PATCH /v1/me/preferences ---
+
+
+async def test_the_language_preference_round_trips(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
+) -> None:
+    await _signed_in(api, identity)
+
+    response = await api.patch(
+        "/v1/me/preferences", headers=bearer("token"), json={"preferred_language": "ar"}
+    )
+
+    assert response.json()["preferred_language"] == "ar"
+    stored = (await session.execute(select(User))).scalars().one()
+    assert stored.preferred_language is Language.AR
+
+
+async def test_the_gated_preferences_are_not_settable_yet(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """The reasoning dial and web search are tier-gated (§9.5, §10.2), and a setter
+    shipped before its gate is a setting the server cannot refuse. They arrive with the
+    phases that own the gate; until then the endpoint refuses the key rather than
+    accepting and ignoring it."""
+    await _signed_in(api, identity)
+
+    response = await api.patch(
+        "/v1/me/preferences",
+        headers=bearer("token"),
+        json={"preferred_language": "en", "reasoning_default": "high"},
+    )
+
+    assert response.status_code == 422
+
+
+# ------------------------------------------------------- reference-entity display ---
+
+
+async def test_an_unrecognised_university_becomes_an_uncurated_entity(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
+) -> None:
+    """§4.2: free-text input resolves to one entity, or is stored unresolved.
+
+    Unresolved is a real row, so `users.university_id` is always a real foreign key —
+    and the student is never told their university was unrecognised.
+    """
+    await _signed_in(api, identity)
+
+    response = await api.patch(
+        "/v1/me/profile", headers=bearer("token"), json={"university": "A College Nobody Curated"}
+    )
+
+    stored = (await session.execute(select(University))).scalars().one()
+    assert stored.curated is False
+    assert stored.canonical_name_en == "A College Nobody Curated"
+    assert "curated" not in response.text
+
+
+async def test_a_curated_entity_displays_its_arabic_name_to_an_arabic_reader(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
+) -> None:
+    """§22.1: equal polish in both languages, resolved from the reader's own preference."""
+    session.add(
+        University(
+            match_key="jordan university of science and technology",
+            canonical_name_en="Jordan University of Science and Technology",
+            canonical_name_ar="جامعة العلوم والتكنولوجيا الأردنية",
+            aliases=["just"],
+            curated=True,
+        )
+    )
+    # Committed rather than flushed: the application reads through its own connection,
+    # so a row still inside this test's transaction is a row it cannot see.
+    await session.commit()
+
+    await _signed_in(api, identity)
+    await api.patch(
+        "/v1/me/preferences", headers=bearer("token"), json={"preferred_language": "ar"}
+    )
+    response = await api.patch(
+        "/v1/me/profile", headers=bearer("token"), json={"university": "JUST"}
+    )
+
+    assert response.json()["me"]["university"]["name"] == "جامعة العلوم والتكنولوجيا الأردنية"
+
+
+async def test_an_uncurated_entity_falls_back_to_its_english_name(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """Showing the English name is the honest fallback. A blank loses the fact and a
+    machine translation invents one."""
+    await _signed_in(api, identity)
+    await api.patch(
+        "/v1/me/preferences", headers=bearer("token"), json={"preferred_language": "ar"}
+    )
+
+    response = await api.patch(
+        "/v1/me/profile", headers=bearer("token"), json={"major": "Underwater Basket Weaving"}
+    )
+
+    assert response.json()["me"]["major"]["name"] == "Underwater Basket Weaving"
+
+
+# --------------------------------------------------------------- DELETE /v1/me ---
+
+
+async def test_deleting_the_account_hides_it_without_removing_it(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
+) -> None:
+    """§4.6's account soft delete, both halves.
+
+    **Hidden**: the next request with the same token is refused with its own code, not
+    silently re-provisioned into a second account. **Retained**: the row is still there,
+    on the indefinite-retention posture the rest of the product already sets. There is
+    no purge job anywhere in this backend.
+    """
+    await _signed_in(api, identity)
+
+    deleted = await api.delete("/v1/me", headers=bearer("token"))
+    assert deleted.status_code == 204
+
+    after = await api.get("/v1/me", headers=bearer("token"))
+    assert after.status_code == 403
+    assert after.json()["error"]["code"] == ErrorCode.ACCOUNT_DELETED.value
+
+    stored = (await session.execute(select(User))).scalars().one()
+    assert stored.deleted_at is not None
+
+
+async def test_deleting_twice_does_not_move_the_instant(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
+) -> None:
+    """A retry is the same request, not a second decision — and after the first delete
+    the account is refused, so the second `DELETE` is itself refused. `deleted_at`
+    therefore records when the student asked, once."""
+    await _signed_in(api, identity)
+    await api.delete("/v1/me", headers=bearer("token"))
+
+    first = (await session.execute(select(User))).scalars().one().deleted_at
+    await api.delete("/v1/me", headers=bearer("token"))
+    await session.commit()
+    second = (await session.execute(select(User))).scalars().one().deleted_at
+
+    assert first == second
+
+
+async def test_a_deleted_account_is_not_re_provisioned(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
+) -> None:
+    """The reason `find_by_identity` includes soft-deleted rows: resolving one to `None`
+    would make the next authenticated request create a *second* account for the same
+    identity, which is the opposite of hiding one."""
+    await _signed_in(api, identity)
+    await api.delete("/v1/me", headers=bearer("token"))
+
+    await api.get("/v1/me", headers=bearer("token"))
+
+    assert len((await session.execute(select(User))).scalars().all()) == 1
+
+
+# --------------------------------------------- §6.2's gate, and its distinctness ---
+
+
+async def test_an_unverified_account_may_sign_in(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """§6.2 is explicit: an unverified account may sign in and see the product shell.
+
+    Folding the gate into the resolver would lock an unverified student out of their own
+    settings — both wrong, and the opposite of what a verification nudge is for.
+    """
+    me = await _signed_in(api, identity, email_verified=False)
+
+    assert me["email_verified"] is False
+
+
+async def test_an_unverified_account_cannot_consume_credits(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """The Phase 3 verification item, exercised through the real dependency.
+
+    No route consumes credits at this phase — the first is Phase 5's generation — so the
+    gate is driven through a route mounted for this test on the same application. That
+    is deliberately the *real* `require_credit_consumption`, resolved through the *real*
+    principal: a unit call would prove the function raises, not that the dependency
+    graph reaches it.
+    """
+
+    @api_app.post("/v1/test-only/consume")
+    async def consume(principal: ConsumingPrincipalDep) -> dict[str, str]:
+        return {"user_id": str(principal.user_id)}
+
+    identity.issue("unverified", email="student@example.com", email_verified=False)
+    identity.issue("verified", subject="other", email="other@example.com", email_verified=True)
+
+    blocked = await api.post("/v1/test-only/consume", headers=bearer("unverified"))
+    allowed = await api.post("/v1/test-only/consume", headers=bearer("verified"))
+
+    assert blocked.status_code == 403
+    assert blocked.json()["error"]["code"] == ErrorCode.EMAIL_UNVERIFIED.value
+    assert allowed.status_code == 200
+
+
+def test_the_unverified_message_is_distinct_from_every_other_refusal() -> None:
+    """§6.2: "with its own distinct, honest copy, separate from a usage-limit block".
+
+    Asserted as a property of the copy rather than trusted to review: the whole point of
+    the gate having its own code is that a student is not sent to the billing page to
+    fix an unread email.
+    """
+    assert EMAIL_UNVERIFIED.en != UNAUTHENTICATED.en
+    assert EMAIL_UNVERIFIED.ar != UNAUTHENTICATED.ar
+    for text in (EMAIL_UNVERIFIED.en, EMAIL_UNVERIFIED.ar):
+        assert "credit" not in text.lower()
+        assert "upgrade" not in text.lower()
+
+
+async def test_a_refusal_is_rendered_in_the_students_language(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """§22.1 applies to error paths too. The language is stashed the moment the user is
+    resolved, so a refusal raised after that point reads in Arabic rather than falling
+    back to `Accept-Language`."""
+    await _signed_in(api, identity)
+    await api.patch(
+        "/v1/me/preferences", headers=bearer("token"), json={"preferred_language": "ar"}
+    )
+    await api.delete("/v1/me", headers=bearer("token"))
+
+    response = await api.get("/v1/me", headers=bearer("token"))
+
+    assert response.json()["error"]["message"] == "تم حذف هذا الحساب."
+
+
+async def test_an_unauthenticated_refusal_falls_back_to_accept_language(
+    api: httpx2.AsyncClient,
+) -> None:
+    """There is no account to read a preference from, so the header is the only signal
+    there is — and English is the documented default when it says nothing usable."""
+    arabic = await api.get("/v1/me", headers={"Accept-Language": "ar-JO,ar;q=0.9"})
+    english = await api.get("/v1/me", headers={"Accept-Language": "en-GB"})
+
+    assert arabic.json()["error"]["message"] == UNAUTHENTICATED.ar
+    assert english.json()["error"]["message"] == UNAUTHENTICATED.en
