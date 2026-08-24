@@ -48,7 +48,39 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/me",
         "/v1/me/profile",
         "/v1/me/preferences",
+        # Phase 4 — §26.2's Capabilities, Usage & billing, and Institutional admin areas
+        # (§18.8, §19.2, §19.3, §19.6).
+        "/v1/capabilities",
+        "/v1/usage",
+        "/v1/billing/checkout",
+        "/v1/billing/portal",
+        "/v1/billing/overage",
+        "/v1/billing/redeem-key",
+        "/v1/institution/seats",
+        "/v1/institution/usage",
     }
+
+
+def test_the_machine_only_surfaces_stay_out_of_the_published_schema(
+    client: TestClient,
+) -> None:
+    """The Stripe webhook and the administrative surface are mounted and undocumented.
+
+    Neither is product API: the webhook takes Stripe's body shape and no bearer token,
+    and the administrative endpoints are an operator's tooling reached by signed request
+    outside `/v1` (§19.2, §19.6). Publishing either in the schema would advertise a route
+    no client should ever call — so they are asserted *absent* from the document and
+    present on the application.
+    """
+    documented = set(client.get("/openapi.json").json()["paths"])
+    for path in ("/webhooks/stripe", "/internal/v1/admin/institutions"):
+        assert path not in documented
+
+    # Mounted, though: each answers its own refusal rather than a `404`. The webhook has
+    # no signing secret in this profile, so it is honestly unavailable (§32.44); the
+    # administrative endpoint has no signature on the request, so it is refused.
+    assert client.post("/webhooks/stripe", content=b"{}").status_code == 503
+    assert client.post("/internal/v1/admin/institutions", json={}).status_code == 401
 
 
 def test_the_openapi_document_is_generated(client: TestClient) -> None:

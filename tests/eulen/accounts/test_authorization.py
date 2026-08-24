@@ -134,14 +134,18 @@ def test_the_sweep_found_the_product_routes() -> None:
     assert {"/health", "/health/ready"} <= paths
 
 
-def test_every_public_path_that_is_declared_is_either_mounted_or_named_for_later() -> None:
-    """`PUBLIC_PATHS` may name a route ahead of the phase that mounts it, and exactly
-    one does: the Stripe webhook is signature-authenticated (§19.2) and arrives in
-    Phase 4. Anything else in that set must be a real route, or it is a stale exemption
-    nobody noticed."""
+def test_every_public_path_that_is_declared_is_mounted() -> None:
+    """`PUBLIC_PATHS` may name a route ahead of the phase that mounts it — the Stripe
+    webhook was listed from Phase 3 and arrived in Phase 4 — but a name that stays
+    unmounted is a stale exemption nobody noticed.
+
+    Every entry is now a real route, so the set difference is empty. A future phase that
+    pre-declares an exemption again narrows this assertion to that one path rather than
+    deleting it.
+    """
     mounted = {route.path for route in MOUNTED} | {"/docs", "/openapi.json"}
 
-    assert PUBLIC_PATHS - mounted == {"/webhooks/stripe"}
+    assert PUBLIC_PATHS - mounted == set()
 
 
 @pytest.mark.parametrize(

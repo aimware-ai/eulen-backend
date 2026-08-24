@@ -1,0 +1,642 @@
+"""The enforcement algorithm: two token buckets per pool, atomic, most-restrictive-wins
+(§18.4, §18.5, §18.7, §18.8).
+
+**Why token bucket, restated because it is load-bearing** (§18.4): it is the only
+algorithm with **zero boundary effect by construction** — which is what "rolling window"
+actually means — it natively supports variable-weight debits, which heterogeneous action
+costs require, it is O(1) storage per user per window, and it is the exact mechanism the
+reference class Eulen models its overage on already uses.
+
+**The atomicity is the whole design.** Refill, check and deduct happen inside one Redis
+Lua script (§18.4), because read-then-write across two round trips is the one real
+objection to a token bucket: two concurrent requests both read a balance of 5, both
+decide 4 is affordable, and both deduct. The script closes that by construction, and
+`tests/eulen/accounts/test_buckets.py` fires concurrent spends at one bucket to prove it
+— §29.2 lists that test as one that is not optional.
+
+**Redis is not the system of record** (§4.4). Balances mirror to `credit_buckets` /
+`web_search_quota` on settle, and a missing Redis key is re-seeded from Postgres rather
+than treated as a full bucket. That ordering matters in one direction only: a Redis
+flush must degrade to a re-read, never to granted usage. The seeding is a two-phase call
+— attempt, and on `UNINITIALISED` load from Postgres and attempt again — so the warm
+path costs one round trip and only a cold key costs two.
+
+**The check order is 5h → 5d → overage** (§18.7), and overage is a third, non-time-based
+ledger drawn only after both windows are exhausted. It is topped up by purchase, never
+by refill.
+
+**A hard block is computable, not approximate** (§18.8). A token bucket's refill rate is
+known, so the exact instant the request would become affordable is arithmetic:
+`(cost - balance) / refill_per_second`. That is what lets the refusal carry a real reset
+time instead of "try again later", which is the single sharpest complaint the
+competitive research found across the whole category.
+
+**Tier changes clamp, they do not re-grant.** When a capacity changes mid-window the
+balance is carried forward and clamped to the new ceiling. Granting a fresh full bucket
+on every upgrade would make upgrade-then-downgrade a way to mint credits; clamping means
+an upgrade gives a higher ceiling and a faster refill, which is what a higher tier
+actually is.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from decimal import Decimal
+from enum import StrEnum
+from typing import Final
+
+from redis.commands.core import AsyncScript
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from eulen.accounts.metering import (
+    WINDOW_SECONDS,
+    CreditBucket,
+    OverageBalance,
+    Pool,
+    WebSearchQuota,
+    Window,
+)
+from eulen.data.redis import KeyRole, RedisConnection, namespaced_key
+
+logger = logging.getLogger(__name__)
+
+OVERAGE_SEGMENT: Final = "overage"
+"""Key segment for the non-time-based ledger, beside the two windowed buckets."""
+
+KEY_TTL: Final = timedelta(days=10)
+"""How long an untouched bucket key survives in Redis.
+
+Twice the longest window, deliberately. A student who has not spent anything for ten
+days has a bucket that refilled to capacity days ago, so reclaiming the key costs
+nothing: the next request re-seeds from Postgres, and the refill computed from that
+row's stale instant arrives at the same full balance. Below one window length this
+would instead throw away balances that still had meaning.
+"""
+
+BucketRow = CreditBucket | WebSearchQuota
+"""Either pool's mirror row.
+
+§4.2 gives the two pools two tables of the same shape, so every read and write below has
+to work against both. A union rather than the shared mixin, because the mixin is not a
+mapped class and a query cannot be built from it — and rather than `type[Any]`, because
+that would hand back an untyped row and lose the columns this module actually reads.
+"""
+
+
+async def _stored(session: AsyncSession, pool: Pool, user_id: uuid.UUID) -> list[BucketRow]:
+    """This pool's mirror rows for one account.
+
+    Branching on the pool rather than indexing a table of model classes: a mapped class
+    selected out of a dictionary is a mapped class a type checker can only see as its
+    base, and the columns below would then be unchecked on the one path where a typo
+    silently means a bucket is never refilled.
+    """
+    if pool is Pool.WEB_SEARCH:
+        found = await session.execute(
+            select(WebSearchQuota).where(WebSearchQuota.user_id == user_id)
+        )
+        return list(found.scalars().all())
+    general = await session.execute(select(CreditBucket).where(CreditBucket.user_id == user_id))
+    return list(general.scalars().all())
+
+
+def _new_row(
+    pool: Pool,
+    *,
+    user_id: uuid.UUID,
+    window: Window,
+    balance: Decimal,
+    last_refill_at: datetime,
+    capacities: Capacities,
+) -> BucketRow:
+    """A fresh mirror row for `pool`'s window."""
+    fields = {
+        "user_id": user_id,
+        "window": window,
+        "balance": balance,
+        "last_refill_at": last_refill_at,
+        "capacity": capacities.capacity(window),
+        "refill_per_second": capacities.refill_per_second(window),
+    }
+    return WebSearchQuota(**fields) if pool is Pool.WEB_SEARCH else CreditBucket(**fields)
+
+
+class Outcome(StrEnum):
+    """What the script decided."""
+
+    UNINITIALISED = "uninitialised"
+    """At least one key was missing and no seed was supplied. Not a refusal — the
+    caller loads from Postgres and asks again."""
+
+    ALLOWED_FROM_WINDOW = "allowed_from_window"
+    """Both windows could afford it, and both were debited (§18.4)."""
+
+    ALLOWED_FROM_OVERAGE = "allowed_from_overage"
+    """A window was exhausted and purchased credits covered it (§18.7)."""
+
+    BLOCKED = "blocked"
+    """§18.8's hard block. The response carries the binding window and its exact reset
+    instant, never a generic error."""
+
+
+_STATUS_TO_OUTCOME: Final[dict[int, Outcome]] = {
+    0: Outcome.UNINITIALISED,
+    1: Outcome.ALLOWED_FROM_WINDOW,
+    2: Outcome.ALLOWED_FROM_OVERAGE,
+    3: Outcome.BLOCKED,
+}
+
+_SPEND: Final = """
+-- A bucket key is a hash of two fields: 'b', the balance at 't', and 't', the instant
+-- that balance was accurate. One character each because they are on the wire on every
+-- request.
+local function load(key, capacity, rate, now_ms, seeded, seed_balance, seed_ms)
+  local stored = redis.call('HMGET', key, 'b', 't')
+  local balance, instant
+  if stored[1] == false then
+    if seeded == 0 then return nil end
+    balance, instant = seed_balance, seed_ms
+  else
+    balance, instant = tonumber(stored[1]), tonumber(stored[2])
+  end
+  if now_ms > instant then
+    balance = balance + ((now_ms - instant) / 1000.0) * rate
+  end
+  if balance > capacity then balance = capacity end
+  if balance < 0 then balance = 0 end
+  return balance
+end
+
+local now_ms       = tonumber(ARGV[1])
+local cost         = tonumber(ARGV[2])
+local seeded       = tonumber(ARGV[3])
+local ttl          = tonumber(ARGV[4])
+local cap_a        = tonumber(ARGV[5])
+local rate_a       = tonumber(ARGV[6])
+local seed_bal_a   = tonumber(ARGV[7])
+local seed_ms_a    = tonumber(ARGV[8])
+local cap_b        = tonumber(ARGV[9])
+local rate_b       = tonumber(ARGV[10])
+local seed_bal_b   = tonumber(ARGV[11])
+local seed_ms_b    = tonumber(ARGV[12])
+local seed_overage = tonumber(ARGV[13])
+
+local balance_a = load(KEYS[1], cap_a, rate_a, now_ms, seeded, seed_bal_a, seed_ms_a)
+local balance_b = load(KEYS[2], cap_b, rate_b, now_ms, seeded, seed_bal_b, seed_ms_b)
+if balance_a == nil or balance_b == nil then
+  return {0, '0', '0', '0'}
+end
+
+local overage = redis.call('GET', KEYS[3])
+if overage == false then
+  if seeded == 0 then return {0, '0', '0', '0'} end
+  overage = seed_overage
+else
+  overage = tonumber(overage)
+end
+
+local status
+if balance_a >= cost and balance_b >= cost then
+  -- Most-restrictive-wins: admitted only if BOTH windows can afford it, and debited
+  -- from both on success (Sec 18.4).
+  balance_a = balance_a - cost
+  balance_b = balance_b - cost
+  status = 1
+elseif overage >= cost then
+  -- Sec 18.7's check order: 5h bucket, then 5d bucket, then the overage ledger. The
+  -- windows are left untouched -- an exhausted window is exhausted, and spending
+  -- purchased credits must not push a bucket negative and delay its own refill.
+  overage = overage - cost
+  status = 2
+else
+  status = 3
+end
+
+-- Written on every path, including the refusal. A refused request still advanced both
+-- buckets' clocks by refilling them, and discarding that would mean a client retrying
+-- in a tight loop never accumulates the refill it is waiting for.
+redis.call('HSET', KEYS[1], 'b', string.format('%.6f', balance_a), 't', now_ms)
+redis.call('HSET', KEYS[2], 'b', string.format('%.6f', balance_b), 't', now_ms)
+redis.call('PEXPIRE', KEYS[1], ttl)
+redis.call('PEXPIRE', KEYS[2], ttl)
+redis.call('SET', KEYS[3], string.format('%.6f', overage), 'PX', ttl)
+
+return {
+  status,
+  string.format('%.6f', balance_a),
+  string.format('%.6f', balance_b),
+  string.format('%.6f', overage)
+}
+"""
+"""Refill, check and deduct across one pool's two windows and the overage ledger.
+
+One script, because §18.4 requires the three steps to be atomic and because
+most-restrictive-wins is a property of the *pair* — evaluating the windows in two calls
+would admit a request that only one of them could afford.
+
+Balances are written back as fixed six-decimal strings rather than as Lua numbers, so a
+small balance never reaches Redis in scientific notation and come back as an unparseable
+`1e-06`.
+"""
+
+_REFUND: Final = """
+local ttl = tonumber(ARGV[1])
+local amount = tonumber(ARGV[2])
+local cap_a = tonumber(ARGV[3])
+local cap_b = tonumber(ARGV[4])
+local to_overage = tonumber(ARGV[5])
+
+if to_overage == 1 then
+  local overage = redis.call('GET', KEYS[3])
+  if overage == false then return 0 end
+  redis.call('SET', KEYS[3], string.format('%.6f', tonumber(overage) + amount), 'PX', ttl)
+  return 1
+end
+
+local keys = {KEYS[1], KEYS[2]}
+local caps = {cap_a, cap_b}
+for i = 1, 2 do
+  local stored = redis.call('HMGET', keys[i], 'b', 't')
+  if stored[1] == false then return 0 end
+  local balance = tonumber(stored[1]) + amount
+  if balance > caps[i] then balance = caps[i] end
+  redis.call('HSET', keys[i], 'b', string.format('%.6f', balance), 't', tonumber(stored[2]))
+  redis.call('PEXPIRE', keys[i], ttl)
+end
+return 1
+"""
+"""Return unused credits to whichever ledger they came from (§18.5, §18.6).
+
+**The refill instant is deliberately left alone.** Moving it to `now` would discard
+every second of refill accrued since the reservation was taken, so a student who
+cancelled a generation would silently lose the passive refill they were owed while it
+ran.
+
+**A missing key returns 0 rather than creating one.** A refund against a bucket Redis no
+longer holds is a refund into a balance that will be re-seeded from Postgres anyway, and
+inventing a key here would seed it from a refund amount rather than from the record —
+which is precisely the "Redis grants usage" failure §4.4 rules out. The caller treats a
+0 as "the mirror will carry this", and it does, because settlement writes Postgres from
+the ledger row.
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class Capacities:
+    """One pool's two capacities for one tier, and the refill rates they imply."""
+
+    five_hour: Decimal
+    five_day: Decimal
+
+    def capacity(self, window: Window) -> Decimal:
+        return self.five_hour if window is Window.FIVE_HOURS else self.five_day
+
+    def refill_per_second(self, window: Window) -> Decimal:
+        """`capacity / window_seconds` — §18.4's continuous refill rate."""
+        return self.capacity(window) / Decimal(WINDOW_SECONDS[window])
+
+
+@dataclass(frozen=True, slots=True)
+class PoolState:
+    """What a pool's budget looks like right now, for §18.8's disclosure."""
+
+    pool: Pool
+    remaining: dict[Window, Decimal]
+    capacity: dict[Window, Decimal]
+
+    @property
+    def binding_window(self) -> Window:
+        """The window with the least headroom — the one that will refuse first.
+
+        Compared as a fraction of capacity rather than in absolute credits, because the
+        5-day bucket is 3.25x the 5-hour one: an absolute comparison would name the
+        5-hour window as binding almost always, including when the 5-day budget is the
+        one actually about to run out.
+        """
+        five_hour, five_day = Window.FIVE_HOURS, Window.FIVE_DAYS
+        return five_hour if self._fraction(five_hour) <= self._fraction(five_day) else five_day
+
+    def _fraction(self, window: Window) -> Decimal:
+        capacity = self.capacity[window]
+        if capacity <= 0:
+            return Decimal(0)
+        return self.remaining[window] / capacity
+
+    def reset_at(self, cost: Decimal, capacities: Capacities, now: datetime) -> datetime | None:
+        """When this pool could next afford `cost`, exactly (§18.8).
+
+        `None` when the cost exceeds a window's entire capacity — a Deep Research run
+        against an Idle allowance never becomes affordable by waiting, and reporting a
+        reset instant for it would be a promise the refill cannot keep. That case is a
+        tier gate, not a usage block, and the caller says so.
+        """
+        latest: datetime | None = None
+        for window in (Window.FIVE_HOURS, Window.FIVE_DAYS):
+            shortfall = cost - self.remaining[window]
+            if shortfall <= 0:
+                continue
+            if cost > self.capacity[window]:
+                return None
+            rate = capacities.refill_per_second(window)
+            if rate <= 0:
+                return None
+            at = now + timedelta(seconds=float(shortfall / rate))
+            latest = at if latest is None or at > latest else latest
+        return latest
+
+
+@dataclass(frozen=True, slots=True)
+class SpendResult:
+    """The outcome of one check-and-deduct, with everything §18.8 asks a refusal to
+    carry."""
+
+    outcome: Outcome
+    pool: Pool
+    state: PoolState
+    overage_remaining: Decimal
+
+    @property
+    def allowed(self) -> bool:
+        return self.outcome in (Outcome.ALLOWED_FROM_WINDOW, Outcome.ALLOWED_FROM_OVERAGE)
+
+    @property
+    def from_overage(self) -> bool:
+        """Whether purchased credits paid for this, which is what a refund must know."""
+        return self.outcome is Outcome.ALLOWED_FROM_OVERAGE
+
+
+def _bucket_key(user_id: uuid.UUID, pool: Pool, window: Window) -> str:
+    return namespaced_key(KeyRole.CREDIT_BUCKET, str(user_id), pool.value, window.value)
+
+
+def _overage_key(user_id: uuid.UUID) -> str:
+    return namespaced_key(KeyRole.CREDIT_BUCKET, str(user_id), OVERAGE_SEGMENT)
+
+
+@dataclass(frozen=True, slots=True)
+class _Seed:
+    """A pool's persisted state, read from Postgres when Redis has none."""
+
+    balance: dict[Window, Decimal]
+    instant: dict[Window, datetime]
+    overage: Decimal
+
+
+class BucketEngine:
+    """The check-and-deduct path, over the process's shared Redis connection.
+
+    Holds no per-user state. One instance per process, built beside the other runtime
+    collaborators, so the Lua scripts are registered once rather than on every request.
+    """
+
+    def __init__(self, connection: RedisConnection) -> None:
+        self._connection = connection
+        self._spend_script: AsyncScript | None = None
+        self._refund_script: AsyncScript | None = None
+
+    def _spend_lua(self) -> AsyncScript:
+        if self._spend_script is None:
+            self._spend_script = self._connection.client.register_script(_SPEND)
+        return self._spend_script
+
+    def _refund_lua(self) -> AsyncScript:
+        if self._refund_script is None:
+            self._refund_script = self._connection.client.register_script(_REFUND)
+        return self._refund_script
+
+    async def spend(
+        self,
+        session: AsyncSession,
+        user_id: uuid.UUID,
+        *,
+        pool: Pool,
+        cost: Decimal,
+        capacities: Capacities,
+        now: datetime,
+    ) -> SpendResult:
+        """Check `cost` against both of `pool`'s windows and deduct, or refuse (§18.4).
+
+        Two phases, and only a cold key pays for the second: the script is attempted
+        without seeds, and a missing key comes back as `UNINITIALISED` rather than as a
+        full bucket. Only then is Postgres read — or the mirror rows created, for an
+        account that has never spent anything — and the script attempted again.
+        """
+        result = await self._invoke(user_id, pool, cost, capacities, now, seed=None)
+        if result.outcome is not Outcome.UNINITIALISED:
+            return result
+
+        seed = await self._load_seed(session, user_id, pool, capacities, now)
+        result = await self._invoke(user_id, pool, cost, capacities, now, seed=seed)
+        if result.outcome is Outcome.UNINITIALISED:  # pragma: no cover — seeded call
+            raise RuntimeError("A seeded bucket call still reported uninitialised state.")
+        return result
+
+    async def _invoke(
+        self,
+        user_id: uuid.UUID,
+        pool: Pool,
+        cost: Decimal,
+        capacities: Capacities,
+        now: datetime,
+        *,
+        seed: _Seed | None,
+    ) -> SpendResult:
+        now_ms = int(now.timestamp() * 1000)
+        arguments: list[str] = [
+            str(now_ms),
+            str(cost),
+            "1" if seed is not None else "0",
+            str(int(KEY_TTL.total_seconds() * 1000)),
+        ]
+        for window in (Window.FIVE_HOURS, Window.FIVE_DAYS):
+            seed_balance = seed.balance[window] if seed is not None else Decimal(0)
+            seed_instant = seed.instant[window] if seed is not None else now
+            arguments.extend(
+                [
+                    str(capacities.capacity(window)),
+                    str(capacities.refill_per_second(window)),
+                    str(seed_balance),
+                    str(int(seed_instant.timestamp() * 1000)),
+                ]
+            )
+        arguments.append(str(seed.overage if seed is not None else Decimal(0)))
+
+        raw = await self._spend_lua()(
+            keys=[
+                _bucket_key(user_id, pool, Window.FIVE_HOURS),
+                _bucket_key(user_id, pool, Window.FIVE_DAYS),
+                _overage_key(user_id),
+            ],
+            args=arguments,
+        )
+        status, five_hour, five_day, overage = raw
+        return SpendResult(
+            outcome=_STATUS_TO_OUTCOME[int(status)],
+            pool=pool,
+            state=PoolState(
+                pool=pool,
+                remaining={
+                    Window.FIVE_HOURS: Decimal(str(five_hour)),
+                    Window.FIVE_DAYS: Decimal(str(five_day)),
+                },
+                capacity={
+                    Window.FIVE_HOURS: capacities.five_hour,
+                    Window.FIVE_DAYS: capacities.five_day,
+                },
+            ),
+            overage_remaining=Decimal(str(overage)),
+        )
+
+    async def refund(
+        self,
+        user_id: uuid.UUID,
+        *,
+        pool: Pool,
+        amount: Decimal,
+        capacities: Capacities,
+        to_overage: bool,
+    ) -> None:
+        """Return `amount` to whichever ledger it was taken from (§18.5, §18.6).
+
+        A non-positive amount is a no-op rather than an error: §18.6's asymmetry means a
+        settlement above the reservation produces a negative difference, and that
+        difference is **absorbed, never charged back**, so the arithmetic simply yields
+        nothing to return.
+        """
+        if amount <= 0:
+            return
+        await self._refund_lua()(
+            keys=[
+                _bucket_key(user_id, pool, Window.FIVE_HOURS),
+                _bucket_key(user_id, pool, Window.FIVE_DAYS),
+                _overage_key(user_id),
+            ],
+            args=[
+                str(int(KEY_TTL.total_seconds() * 1000)),
+                str(amount),
+                str(capacities.five_hour),
+                str(capacities.five_day),
+                "1" if to_overage else "0",
+            ],
+        )
+
+    async def read(
+        self,
+        session: AsyncSession,
+        user_id: uuid.UUID,
+        *,
+        pool: Pool,
+        capacities: Capacities,
+        now: datetime,
+    ) -> SpendResult:
+        """Current balances without spending anything (§18.8's first obligation).
+
+        Implemented as a spend of zero rather than as a second code path. Remaining
+        budget has to be queryable at any time and is returned on every generation
+        response, so it is read constantly — and a separate read that computed refill
+        its own way is a second answer to the same question, which would eventually
+        disagree with the one enforcement uses.
+        """
+        return await self.spend(
+            session, user_id, pool=pool, cost=Decimal(0), capacities=capacities, now=now
+        )
+
+    async def _load_seed(
+        self,
+        session: AsyncSession,
+        user_id: uuid.UUID,
+        pool: Pool,
+        capacities: Capacities,
+        now: datetime,
+    ) -> _Seed:
+        """Read the Postgres mirror, creating full buckets for an account with none.
+
+        A first-time account starts full at `now`, which is the only defensible initial
+        state: a token bucket that started empty would refuse a student's first message
+        for five hours.
+        """
+        stored = {row.window: row for row in await _stored(session, pool, user_id)}
+
+        balance: dict[Window, Decimal] = {}
+        instant: dict[Window, datetime] = {}
+        for window in (Window.FIVE_HOURS, Window.FIVE_DAYS):
+            row = stored.get(window)
+            if row is None:
+                row = _new_row(
+                    pool,
+                    user_id=user_id,
+                    window=window,
+                    balance=capacities.capacity(window),
+                    last_refill_at=now,
+                    capacities=capacities,
+                )
+                session.add(row)
+            balance[window] = row.balance
+            instant[window] = row.last_refill_at
+
+        overage = (
+            (await session.execute(select(OverageBalance).where(OverageBalance.user_id == user_id)))
+            .scalars()
+            .first()
+        )
+        if overage is None:
+            overage = OverageBalance(user_id=user_id, balance=Decimal(0))
+            session.add(overage)
+
+        await session.flush()
+        return _Seed(balance=balance, instant=instant, overage=overage.balance)
+
+    async def mirror(
+        self,
+        session: AsyncSession,
+        user_id: uuid.UUID,
+        *,
+        pool: Pool,
+        state: PoolState,
+        overage: Decimal,
+        capacities: Capacities,
+        now: datetime,
+    ) -> None:
+        """Write the current balances back to Postgres (§18.4, §4.4).
+
+        Called on settle rather than on every check. §18.4 asks for the mirror so that a
+        Redis flush "degrades to a Postgres re-read rather than granting unlimited
+        usage", and settle-time is the point at which the number being mirrored is a
+        real one — mirroring at reservation time would persist a balance that the very
+        next operation is about to correct.
+        """
+        stored = {row.window: row for row in await _stored(session, pool, user_id)}
+
+        for window in (Window.FIVE_HOURS, Window.FIVE_DAYS):
+            row = stored.get(window)
+            if row is None:
+                session.add(
+                    _new_row(
+                        pool,
+                        user_id=user_id,
+                        window=window,
+                        balance=state.remaining[window],
+                        last_refill_at=now,
+                        capacities=capacities,
+                    )
+                )
+                continue
+            row.balance = state.remaining[window]
+            row.last_refill_at = now
+            row.capacity = capacities.capacity(window)
+            row.refill_per_second = capacities.refill_per_second(window)
+
+        balance_row = (
+            (await session.execute(select(OverageBalance).where(OverageBalance.user_id == user_id)))
+            .scalars()
+            .first()
+        )
+        if balance_row is None:
+            session.add(OverageBalance(user_id=user_id, balance=overage))
+        else:
+            balance_row.balance = overage
+        await session.flush()

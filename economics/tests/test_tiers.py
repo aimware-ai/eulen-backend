@@ -75,3 +75,95 @@ def test_with_tier_update_produces_independent_copy():
     assert updated.tiers["mach"].allow_deep_research is False
     # everything else on the tier is preserved
     assert updated.tiers["mach"].monthly_price_usd == config.tiers["mach"].monthly_price_usd
+
+
+# ---------------------------------------------------------------------------
+# The separate web-search quota (EULEN_BACKEND_ARCHITECTURE.md Sec 18.2)
+# ---------------------------------------------------------------------------
+
+
+def test_web_search_budget_is_a_share_of_the_same_cogs_ceiling():
+    config = default_config()
+    for tier_name in ("idle", "mach", "escape"):
+        caps = derive_bucket_capacities(config, tier_name)
+        tier = config.tiers[tier_name]
+        expected = (
+            tier.target_monthly_cogs_ceiling_usd
+            * tier.web_search_budget_fraction_of_monthly_cogs
+        )
+        assert math.isclose(caps.web_search_budget_usd, expected, rel_tol=1e-9)
+
+
+def test_web_search_pool_reuses_the_same_window_split_fractions():
+    # Sec 18.2: "the same token-bucket mechanism ... over the same 5-hour and
+    # 5-day windows -- a third and fourth bucket ..., not a different
+    # algorithm." A second pair of split fractions would be a different
+    # algorithm wearing the same name.
+    config = default_config()
+    for tier_name in ("idle", "mach", "escape"):
+        caps = derive_bucket_capacities(config, tier_name)
+        ratio = caps.web_search_5d_credits / caps.web_search_5h_credits
+        assert math.isclose(ratio, 3.25, rel_tol=1e-6)
+        general_ratio = caps.bucket_5d_credits / caps.bucket_5h_credits
+        assert math.isclose(ratio, general_ratio, rel_tol=1e-9)
+
+
+def test_the_general_pool_is_untouched_by_the_web_search_budget():
+    # Sec 18.1's general capacities are [DECIDED] and unchanged. Adding the
+    # separate quota must not move them, whatever share it is given.
+    config = default_config()
+    baseline = {
+        name: derive_bucket_capacities(config, name)
+        for name in ("idle", "mach", "escape")
+    }
+    widened = config
+    for tier_name in config.tiers:
+        widened = widened.with_tier_update(
+            tier_name, web_search_budget_fraction_of_monthly_cogs=0.9
+        )
+    for tier_name, before in baseline.items():
+        after = derive_bucket_capacities(widened, tier_name)
+        assert math.isclose(after.bucket_5h_credits, before.bucket_5h_credits, rel_tol=1e-12)
+        assert math.isclose(after.bucket_5d_credits, before.bucket_5d_credits, rel_tol=1e-12)
+        assert after.web_search_5h_credits > before.web_search_5h_credits
+
+
+def test_web_search_call_counts_follow_the_action_weight():
+    config = default_config()
+    caps = derive_bucket_capacities(config, "idle")
+    assert math.isclose(
+        caps.web_search_calls_per_month,
+        caps.web_search_monthly_credit_budget / caps.web_search_credits_per_call,
+        rel_tol=1e-9,
+    )
+    # The real, unpadded dollar figure a full allowance costs -- lower than the
+    # padded budget by exactly the safety margin, as the general pool is.
+    assert math.isclose(
+        caps.web_search_monthly_cost_at_full_use_usd,
+        caps.web_search_budget_usd / (1 + config.safety_margin.padding_fraction),
+        rel_tol=1e-9,
+    )
+
+
+def test_one_budget_share_reproduces_the_capped_higher_highest_ladder():
+    # EULEN_UX_BLUEPRINT.md Sec 10.2: "Included, capped / Higher cap / Highest
+    # cap". One fraction across three ceilings produces that ordering as a
+    # consequence rather than as three separate judgments.
+    config = default_config()
+    idle = derive_bucket_capacities(config, "idle")
+    mach = derive_bucket_capacities(config, "mach")
+    escape = derive_bucket_capacities(config, "escape")
+    assert idle.web_search_calls_per_month < mach.web_search_calls_per_month
+    assert mach.web_search_calls_per_month < escape.web_search_calls_per_month
+
+
+def test_a_web_search_share_outside_zero_to_one_is_rejected():
+    config = default_config()
+    for invalid in (-0.1, 1.0, 1.5):
+        try:
+            config.with_tier_update(
+                "idle", web_search_budget_fraction_of_monthly_cogs=invalid
+            )
+            assert False, f"expected ValueError for {invalid!r}"
+        except ValueError:
+            pass

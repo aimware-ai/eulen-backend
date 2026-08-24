@@ -1,0 +1,310 @@
+"""`GET /v1/capabilities` and `GET /v1/usage` — so no client hardcodes a tier rule
+(§18.8, §19.3, §26.2).
+
+**Every tier rule a client needs is served, not compiled in.** §26.2's capabilities
+endpoint exists precisely so that a client never carries its own copy of the entitlement
+matrix — the version that goes stale the first time a tier changes and then renders a
+button that the server refuses. What is published here is the same `MATRIX` the server
+gates on, so the two cannot disagree.
+
+**Being told is not being granted** (§5.3). Nothing in this response is an
+authorization. Every capability is re-checked where it is used, and a client that
+ignored this endpoint entirely would find exactly the same doors closed.
+
+**Prices are computed from Stripe, never hardcoded** (§19.3), and reach this module
+through a small protocol rather than through an import. `accounts` owns entitlement and
+`billing` owns the processor; `billing` already depends on `accounts`, so an import the
+other way would make the two mutually dependent for the sake of three numbers. The
+protocol is what keeps the dependency one-way.
+
+**`GET /v1/usage` is §18.8's first obligation, standing on its own.** Remaining budget
+in both windows is queryable at any time — not only when something is about to be
+refused — because the composer surfaces a lighter signal once a window is more than
+roughly three-quarters spent. The single sharpest complaint across the whole competitive
+research was an undisclosed mid-task cliff, and a budget you can only learn about by
+hitting it is that cliff with extra steps.
+
+**Two budgets, never one bar** (§18.2). The general pool and the web-search quota are
+returned as separate objects with separate windows, so a student who is out of web
+search but not out of messages is never told they are "out".
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import UTC, datetime
+from decimal import Decimal
+
+from fastapi import APIRouter, Request
+from pydantic import BaseModel, ConfigDict
+
+from eulen.accounts.credits import Budget, Usage
+from eulen.accounts.dependencies import PrincipalDep, runtime_of
+from eulen.accounts.entitlements import (
+    MATRIX,
+    DashboardAccess,
+    DeepResearchAccess,
+    QueuePriority,
+    ReasoningCeiling,
+    SkillAccess,
+    TierEntitlements,
+    WriterAccess,
+    capacities_for,
+)
+from eulen.accounts.metering import ACTION_POOL, Action, Pool
+from eulen.accounts.subscriptions import BillingInterval, SubscriptionStatus, Tier
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/v1", tags=["capabilities"])
+
+DEFAULT_BILLING_INTERVAL = BillingInterval.YEAR
+"""The billing interval the toggle opens on (§19.3, `EULEN_UX_BLUEPRINT.md` §10.1).
+
+Annual, with monthly demoted to secondary. Published by the server rather than assumed
+by the client, for the same reason every other tier rule is: it is a product decision,
+and a client that hardcoded it would have to ship a release to change it.
+
+It is a **default, not a restriction**. Both intervals are offered and either can be
+chosen; what this decides is which one is already selected when the page opens.
+"""
+
+
+class PoolLimits(BaseModel):
+    """One pool's capacities, as caps a client may render (§18.1, §18.2)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    pool: Pool
+    capacity_5h: Decimal
+    capacity_5d: Decimal
+
+
+class ActionWeight(BaseModel):
+    """What one metered action costs (§18.3).
+
+    Published so §18.8's second obligation can be met client-side as well as server-side:
+    "any costly action names its cost before committing". Deep Research's confirmation is
+    a **server-enforced precondition** (§12.2) rather than client courtesy, and this is
+    what lets the client show the number in the confirmation it is about to send.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    action: Action
+    pool: Pool
+    credits: Decimal
+    """Includes `w_aux` where the action is a user-initiated turn (§18.3), because that
+    is what will actually be reserved — publishing the base weight would understate every
+    turn by the auxiliary overhead."""
+
+
+class CapabilityMatrix(BaseModel):
+    """§10.2's entitlement matrix for one tier."""
+
+    model_config = ConfigDict(frozen=True)
+
+    reasoning_ceiling: ReasoningCeiling
+    queue_priority: QueuePriority
+    deep_research: DeepResearchAccess
+    council: bool
+    agent_tasks: bool
+    scheduled_tasks: bool
+    study_groups: bool
+    weekly_recap: bool
+    dashboard: DashboardAccess
+    skills: SkillAccess
+    writer: WriterAccess
+    export: bool
+    reference_manager_import: bool
+    grounded_retrieval: bool
+
+
+class PlanResponse(BaseModel):
+    """One priced plan (§19.3)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    tier: Tier
+    interval: BillingInterval
+    amount: Decimal
+    currency: str
+    daily_equivalent: Decimal
+
+
+class CapabilitiesResponse(BaseModel):
+    """`GET /v1/capabilities` (§26.2)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    tier: Tier
+    """The tier whose entitlements currently apply. Idle for a paused subscriber
+    (§19.5)."""
+
+    held_tier: Tier
+    """The tier the account holds. Differs from `tier` exactly when `dormant` is true,
+    and it is what a resume restores — nothing was deleted to make them differ
+    (§32.58)."""
+
+    status: SubscriptionStatus
+    dormant: bool
+    """Whether entitlements are paused rather than absent (§19.5). What lets a client say
+    "your tasks are paused, not gone" instead of showing an Escape subscriber an empty
+    room."""
+
+    capabilities: CapabilityMatrix
+    limits: tuple[PoolLimits, ...]
+    weights: tuple[ActionWeight, ...]
+    tiers: dict[Tier, CapabilityMatrix]
+    """The whole matrix, not only this account's row.
+
+    §10.1 of the blueprint shows all three tiers together with Mach visually central, so
+    a client rendering the comparison needs every row — and serving them is what stops it
+    keeping its own copy, which is the failure this endpoint exists to prevent.
+    """
+
+    plans: tuple[PlanResponse, ...]
+    default_interval: BillingInterval
+
+
+class BudgetResponse(BaseModel):
+    """One pool's remaining budget in both windows (§18.1, §18.2, §18.8)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    pool: Pool
+    remaining_5h: Decimal
+    remaining_5d: Decimal
+    capacity_5h: Decimal
+    capacity_5d: Decimal
+    fraction_remaining: Decimal
+    """The tighter of the two windows as a fraction of its capacity — what the composer's
+    lighter signal is driven by once a window is more than roughly three-quarters spent
+    (§18.8)."""
+
+
+class UsageResponse(BaseModel):
+    """`GET /v1/usage` (§26.2), and the shape §18.8 requires on every generation
+    response."""
+
+    model_config = ConfigDict(frozen=True)
+
+    general: BudgetResponse
+    web_search: BudgetResponse
+    """Separate from `general` and never summed with it (§18.2)."""
+
+    overage_credits: Decimal
+    """Purchased credits remaining (§18.7). Reported plainly and never used as a prompt:
+    overage is presented at the moment of a block, not pre-sold."""
+
+
+def _matrix(entitlements: TierEntitlements) -> CapabilityMatrix:
+    return CapabilityMatrix(
+        reasoning_ceiling=entitlements.reasoning_ceiling,
+        queue_priority=entitlements.queue_priority,
+        deep_research=entitlements.deep_research,
+        council=entitlements.council,
+        agent_tasks=entitlements.agent_tasks,
+        scheduled_tasks=entitlements.scheduled_tasks,
+        study_groups=entitlements.study_groups,
+        weekly_recap=entitlements.weekly_recap,
+        dashboard=entitlements.dashboard,
+        skills=entitlements.skills,
+        writer=entitlements.writer,
+        export=entitlements.export,
+        reference_manager_import=entitlements.reference_manager_import,
+        grounded_retrieval=entitlements.grounded_retrieval,
+    )
+
+
+def _budget(budget: Budget) -> BudgetResponse:
+    return BudgetResponse(
+        pool=budget.pool,
+        remaining_5h=budget.remaining_5h,
+        remaining_5d=budget.remaining_5d,
+        capacity_5h=budget.capacity_5h,
+        capacity_5d=budget.capacity_5d,
+        fraction_remaining=budget.fraction_remaining,
+    )
+
+
+def _usage(usage: Usage) -> UsageResponse:
+    return UsageResponse(
+        general=_budget(usage.general),
+        web_search=_budget(usage.web_search),
+        overage_credits=usage.overage_credits,
+    )
+
+
+@router.get("/capabilities", summary="Entitlements, caps and limits")
+async def read_capabilities(request: Request, principal: PrincipalDep) -> CapabilitiesResponse:
+    """§26.2's capabilities endpoint.
+
+    Static per tier, so it does not read the buckets: what a plan *permits* and what a
+    student has *left* are different questions, and folding them together would make
+    every capability read a Redis round trip. `GET /v1/usage` answers the second.
+    """
+    runtime = runtime_of(request)
+    entitlements = principal.entitlements
+    tier = entitlements.tier
+
+    limits: list[PoolLimits] = []
+    for pool in (Pool.GENERAL, Pool.WEB_SEARCH):
+        capacities = capacities_for(runtime.settings, tier, pool)
+        limits.append(
+            PoolLimits(
+                pool=pool,
+                capacity_5h=capacities.five_hour,
+                capacity_5d=capacities.five_day,
+            )
+        )
+
+    weights = runtime.credits.weights
+    published = tuple(
+        ActionWeight(
+            action=action,
+            pool=ACTION_POOL[action],
+            credits=weights.credits_for(action),
+        )
+        for action in Action
+    )
+
+    offers = await runtime.plans.offers() if runtime.plans is not None else ()
+    return CapabilitiesResponse(
+        tier=tier,
+        held_tier=entitlements.held_tier,
+        status=entitlements.subscription.status,
+        dormant=entitlements.dormant,
+        capabilities=_matrix(entitlements.capabilities),
+        limits=tuple(limits),
+        weights=published,
+        tiers={name: _matrix(row) for name, row in MATRIX.items()},
+        plans=tuple(
+            PlanResponse(
+                tier=offer.tier,
+                interval=offer.interval,
+                amount=offer.amount_usd,
+                currency=offer.currency,
+                daily_equivalent=offer.daily_equivalent_usd,
+            )
+            for offer in offers
+        ),
+        default_interval=DEFAULT_BILLING_INTERVAL,
+    )
+
+
+@router.get("/usage", summary="Remaining budget in both windows")
+async def read_usage(request: Request, principal: PrincipalDep) -> UsageResponse:
+    """§18.8's first obligation, as its own route (§26.2).
+
+    Reads both pools without spending anything. A read is implemented as a spend of zero
+    against the same script enforcement uses, so the number a student is shown is the
+    number that will actually be checked — not a second computation of refill that can
+    drift from the first.
+    """
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        usage = await runtime.credits.usage(
+            session, principal.entitlements.subscription, datetime.now(UTC)
+        )
+    return _usage(usage)

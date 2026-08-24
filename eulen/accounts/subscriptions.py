@@ -1,0 +1,462 @@
+"""Plan state: `subscriptions`, `entitlement_snapshots`, and the pause that is not a
+delete (§4.2, §19.2, §19.5, §32.58).
+
+**Nothing here records money.** Stripe is the sole processor and the sole source of
+truth for money (§19.1, §19.2), so these tables carry *entitlement* state and the two
+Stripe identifiers needed to talk to it — never a price, never an amount, never a
+revenue figure. A parallel revenue number in this schema would be a second source of
+truth that can disagree with the first, and §23.2 deliberately gives the Track A event
+vocabulary no revenue type for exactly the same reason.
+
+**Downgrade and payment failure are the same thing, on purpose** (§19.5). A lapsed card
+and a deliberate downgrade both produce `status = 'paused'`, because the same graceful
+pause serves both and the product does not need to distinguish them. Re-upgrading picks
+everything back up exactly where it was.
+
+**Dormancy is computed at use time, never materialised** (§32.58). No job here deletes
+or rewrites a student's scheduled tasks, skills or Council access on downgrade. A paused
+Escape subscriber's agent tasks stay in the database untouched; what changes is that
+`entitlements.py` resolves them as dormant when something asks. That is what makes a
+resume exact rather than approximately restored, and it is why `pause` below writes one
+column and one append-only row and nothing else.
+
+**Every transition writes an `entitlement_snapshots` row in the same transaction.**
+§19.5 makes the pause/resume auditable, and an audit trail written by a separate step is
+an audit trail with holes in it exactly where something went wrong.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
+from enum import StrEnum
+from typing import Protocol
+
+from sqlalchemy import Enum, ForeignKeyConstraint, UniqueConstraint, inspect, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Mapped, mapped_column
+
+from eulen.analytics.outbox import EventType, Outbox
+from eulen.data.base import Base, UserScopedMixin
+
+logger = logging.getLogger(__name__)
+
+
+class Tier(StrEnum):
+    """§19.2's three plans.
+
+    **Compare tiers with `rank` or `at_least`, never with `<` and `>`.** This is a
+    `StrEnum`, so the inherited comparison operators compare the *strings* — and
+    alphabetically `escape < idle < mach`, which is the tier ladder in neither direction
+    and would silently entitle an Idle account above an Escape one. The operators are
+    deliberately not overridden: overriding `__lt__` alone leaves `>` inherited and
+    wrong, and a comparison that is correct in one direction is worse than one that is
+    obviously absent in both.
+    """
+
+    IDLE = "idle"
+    MACH = "mach"
+    ESCAPE = "escape"
+
+    @property
+    def rank(self) -> int:
+        """Position in the tier ladder, least entitled first."""
+        return _TIER_ORDER.index(self)
+
+    def at_least(self, required: Tier) -> bool:
+        """Whether this tier entitles everything `required` does.
+
+        The one question every tier gate actually asks, named so the gate reads as the
+        rule rather than as arithmetic on an index.
+        """
+        return self.rank >= required.rank
+
+
+_TIER_ORDER: tuple[Tier, ...] = (Tier.IDLE, Tier.MACH, Tier.ESCAPE)
+"""The ladder, least entitled first. Declared after the enum because `rank` reads it."""
+
+DEFAULT_TIER = Tier.IDLE
+"""The tier of an account that has never paid.
+
+Idle is a real tier with real entitlements, not an absence of one (§3.2 of
+`EULEN_UX_BLUEPRINT.md`): baseline grounded retrieval is universal across every tier
+including this one (§10.1). A student with no `subscriptions` row is on Idle, which is
+why `resolve` below returns a synthetic Idle subscription rather than `None` — a caller
+that had to handle "no plan" would be a caller that can forget to.
+"""
+
+
+class BillingInterval(StrEnum):
+    """§19.2's two billing periods. Annual ships at launch and is the default toggle
+    position; monthly is demoted to secondary (`EULEN_UX_BLUEPRINT.md` §10.1)."""
+
+    MONTH = "month"
+    YEAR = "year"
+
+
+class SubscriptionStatus(StrEnum):
+    """§4.2's four statuses.
+
+    `paused` is §19.5's single answer to both a deliberate downgrade and a failed
+    payment. `institutional` marks a seat covered by an institution's invoice rather
+    than by the student's own card (§19.6) — the entitlement is identical to any other
+    student's on that tier, and the status exists only so the billing surface knows who
+    is paying.
+    """
+
+    ACTIVE = "active"
+    PAST_DUE = "past_due"
+    PAUSED = "paused"
+    INSTITUTIONAL = "institutional"
+
+
+class TransitionReason(StrEnum):
+    """Why a tier moved, recorded on the audit row (§19.5).
+
+    A closed enum rather than free text: these rows are what a support conversation and
+    a margin investigation both read, and a free-text reason is a column nobody can
+    group by.
+    """
+
+    CHECKOUT = "checkout"
+    """A completed Stripe Checkout raised the tier (§19.2)."""
+
+    RENEWAL = "renewal"
+    """A subscription renewed at the same tier."""
+
+    UPGRADE = "upgrade"
+    """A plan change through the Stripe billing portal, upward."""
+
+    DOWNGRADE = "downgrade"
+    """A plan change through the portal, downward — §19.5's graceful pause."""
+
+    PAYMENT_FAILED = "payment_failed"
+    """A payment failed. Deliberately not distinguished from a downgrade in *effect*
+    (§19.5); it is distinguished here only so the audit trail says what happened."""
+
+    CANCELLED = "cancelled"
+    """The subscription ended, at Stripe or at the end of its period."""
+
+    SEAT_REDEEMED = "seat_redeemed"
+    """An institutional activation key was redeemed (§19.6)."""
+
+    SEAT_LAPSED = "seat_lapsed"
+    """An institution's renewal lapsed and no personal card was on file (§19.6)."""
+
+
+def _enum(python_type: type[StrEnum], name: str) -> Enum:
+    """A native Postgres enum storing the members' values, not their names.
+
+    The same helper `models.py` carries, and for the same reason: without
+    `values_callable` SQLAlchemy stores `IDLE` where §4.2 says `idle`, and the
+    difference is invisible until something reads the column with anything other than
+    this ORM.
+    """
+    return Enum(
+        python_type,
+        name=name,
+        native_enum=True,
+        values_callable=lambda enum_type: [member.value for member in enum_type],
+    )
+
+
+class Subscription(Base, UserScopedMixin):
+    """§4.2's `subscriptions`: one row per account, holding current plan state.
+
+    Created on the first transition, not at signup. An account with no row is on
+    `DEFAULT_TIER`, which is what `resolve` below returns — so a free student who never
+    opens the billing page costs one row less and the read path has one shape.
+    """
+
+    __tablename__ = "subscriptions"
+    __table_args__ = (
+        # One plan per account. §19.6's institutional seat is a plan like any other, not
+        # a second concurrent subscription, so there is no case where a student holds
+        # two — and a unique constraint is what stops a duplicated webhook from
+        # inventing one.
+        UniqueConstraint("user_id"),
+        ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_subscriptions_user_id_users"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    tier: Mapped[Tier] = mapped_column(_enum(Tier, "subscription_tier"), nullable=False)
+    """The plan this account is on."""
+
+    billing_interval: Mapped[BillingInterval | None] = mapped_column(
+        _enum(BillingInterval, "billing_interval"), default=None
+    )
+    """Monthly or annual, or null on a plan that is not billed (§4.2)."""
+
+    status: Mapped[SubscriptionStatus] = mapped_column(
+        _enum(SubscriptionStatus, "subscription_status"), nullable=False
+    )
+
+    stripe_customer_id: Mapped[str | None] = mapped_column(default=None)
+    """Stripe's customer identifier, or null before the student has ever transacted.
+
+    Retained across a downgrade to Idle. Clearing it would mean a returning student
+    becomes a second Stripe customer, and their payment history would split across two
+    records that nothing in Stripe rejoins.
+    """
+
+    stripe_subscription_id: Mapped[str | None] = mapped_column(default=None)
+    """Stripe's subscription identifier, or null on Idle and on an institutional seat —
+    an institutional seat is covered by the institution's invoice, so no per-student
+    Stripe subscription exists for it (§19.6)."""
+
+    institution_seat_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The seat this subscription came from, or null (§4.2, §19.6).
+
+    Deliberately **not** a foreign key, and this is the one place in this schema where
+    that is a decision rather than an oversight: `institution_seats` also references the
+    redeeming user, so a foreign key in both directions makes the two tables mutually
+    dependent — an insert order problem at creation and a delete order problem at
+    teardown, for a link `institution_seats.redeemed_by_user_id` already carries
+    authoritatively. This column is the convenience direction of that same link.
+    """
+
+    current_period_end: Mapped[datetime | None] = mapped_column(default=None)
+    """When the paid period ends, as Stripe reports it (§4.2).
+
+    Read for display and for the institutional lapse path (§19.6). It is **not** an
+    enforcement input: entitlement follows `status`, which Stripe's webhooks move, so a
+    clock skew or a missed webhook can never silently un-entitle a paying student.
+    """
+
+
+class EntitlementSnapshot(Base, UserScopedMixin):
+    """§4.2's `entitlement_snapshots`: append-only, one row per tier transition.
+
+    §19.5 requires the pause and the resume to be auditable, which means the record has
+    to survive the thing it records. Nothing updates or deletes a row here.
+    """
+
+    __tablename__ = "entitlement_snapshots"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["user_id"], ["users.id"], name="fk_entitlement_snapshots_user_id_users"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    from_tier: Mapped[Tier] = mapped_column(_enum(Tier, "subscription_tier"), nullable=False)
+    to_tier: Mapped[Tier] = mapped_column(_enum(Tier, "subscription_tier"), nullable=False)
+
+    from_status: Mapped[SubscriptionStatus] = mapped_column(
+        _enum(SubscriptionStatus, "subscription_status"), nullable=False
+    )
+    to_status: Mapped[SubscriptionStatus] = mapped_column(
+        _enum(SubscriptionStatus, "subscription_status"), nullable=False
+    )
+    """Not in §4.2's column list, and not an addition to the model either: §19.5's pause
+    is a *status* change that frequently leaves the tier alone — a past-due Mach
+    subscriber is still on Mach — so a snapshot recording only tiers would show nothing
+    happened on the transition the section is actually about."""
+
+    reason: Mapped[TransitionReason] = mapped_column(
+        _enum(TransitionReason, "entitlement_transition_reason"), nullable=False
+    )
+
+    at: Mapped[datetime] = mapped_column(nullable=False)
+    """When the transition happened at Stripe — not when this row was written.
+
+    Distinct from `created_at` because webhook delivery is at-least-once and can be
+    delayed: a row written five minutes late must still say when the plan actually
+    changed, or the audit trail is a record of Eulen's processing rather than of the
+    student's account.
+    """
+
+
+async def resolve(session: AsyncSession, user_id: uuid.UUID) -> Subscription:
+    """The account's current plan, or a synthetic Idle one if it has never had a row.
+
+    Returns a *transient* `Subscription` for an account with no row rather than `None`.
+    An optional return here would push "what does no plan mean" to every caller, and the
+    answer is the same everywhere and already decided: no plan is Idle (§19.2). The
+    synthetic instance is deliberately never added to the session — a `GET /v1/me` must
+    not create a billing row as a side effect of being read.
+    """
+    found = await session.execute(select(Subscription).where(Subscription.user_id == user_id))
+    existing = found.scalars().first()
+    if existing is not None:
+        return existing
+    return Subscription(
+        user_id=user_id,
+        tier=DEFAULT_TIER,
+        status=SubscriptionStatus.ACTIVE,
+    )
+
+
+async def transition(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    *,
+    tier: Tier,
+    status: SubscriptionStatus,
+    reason: TransitionReason,
+    at: datetime,
+    billing_interval: BillingInterval | None = None,
+    stripe_customer_id: str | None = None,
+    stripe_subscription_id: str | None = None,
+    institution_seat_id: uuid.UUID | None = None,
+    current_period_end: datetime | None = None,
+) -> Subscription:
+    """Move an account to `(tier, status)`, recording the snapshot and the Track A event.
+
+    One transaction, caller-owned. The snapshot row and the outbox event are written
+    beside the state change because §19.5 makes the transition auditable and §23.3
+    requires the event to be written in the transaction that caused it — an event that
+    survived a rolled-back plan change would tell Track A about a plan the student is
+    not on.
+
+    **Idempotent on the resulting state.** A webhook delivered twice arrives here twice
+    (§19.2 assumes at-least-once), and the second call must not write a second snapshot
+    saying the plan changed from Mach to Mach. The comparison is on the pair, not on the
+    tier alone, so a status-only move — which is exactly what §19.5's pause is — still
+    records.
+
+    **Identifiers are carried forward, never cleared by omission.** A `None` argument
+    means "this call knows nothing about that field", not "unset it": a downgrade
+    webhook that omitted the customer id would otherwise orphan the student's Stripe
+    history on the way to Idle.
+    """
+    subscription = await resolve(session, user_id)
+    # `resolve` returns a transient instance for an account that has never had a
+    # row, so this is the one question that decides whether to INSERT. Asked of the
+    # mapper rather than of the primary key, because the key's Python-side default
+    # is applied at flush and a `None` id would be indistinguishable from a bug.
+    is_new = inspect(subscription).transient
+
+    previous_tier = subscription.tier
+    previous_status = subscription.status
+    unchanged = not is_new and previous_tier is tier and previous_status is status
+
+    subscription.tier = tier
+    subscription.status = status
+    if billing_interval is not None:
+        subscription.billing_interval = billing_interval
+    if stripe_customer_id is not None:
+        subscription.stripe_customer_id = stripe_customer_id
+    if stripe_subscription_id is not None:
+        subscription.stripe_subscription_id = stripe_subscription_id
+    if institution_seat_id is not None:
+        subscription.institution_seat_id = institution_seat_id
+    if current_period_end is not None:
+        subscription.current_period_end = current_period_end
+
+    if is_new:
+        session.add(subscription)
+    await session.flush()
+
+    if unchanged:
+        # A redelivered webhook. The identifiers above are still carried forward — a
+        # retry may legitimately be the delivery that first names the subscription id —
+        # but the account did not transition, so nothing is appended and nothing is
+        # announced.
+        return subscription
+
+    session.add(
+        EntitlementSnapshot(
+            user_id=user_id,
+            from_tier=previous_tier,
+            to_tier=tier,
+            from_status=previous_status,
+            to_status=status,
+            reason=reason,
+            at=at,
+        )
+    )
+    await session.flush()
+
+    await Outbox(session).record(
+        EventType.USER_PLAN_CHANGED,
+        at,
+        {
+            "user_id": str(user_id),
+            "from_tier": previous_tier.value,
+            "to_tier": tier.value,
+            "from_status": previous_status.value,
+            "to_status": status.value,
+            "reason": reason.value,
+        },
+    )
+    logger.info(
+        "Plan changed",
+        extra={
+            "user_id": str(user_id),
+            "from_tier": previous_tier.value,
+            "to_tier": tier.value,
+            "transition_reason": reason.value,
+        },
+    )
+    return subscription
+
+
+async def pause(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    *,
+    reason: TransitionReason,
+    at: datetime,
+) -> Subscription:
+    """§19.5's graceful pause: everything goes dormant, nothing is lost.
+
+    The tier is **kept**, not reset to Idle. That is the whole mechanism behind "resume
+    picks everything back up exactly where it was": the row still says which plan the
+    student had, so re-activating is a status change rather than a reconstruction from
+    an audit log. What a paused subscriber may actually do is resolved from the status
+    at use time (§32.58), never by rewriting their data.
+    """
+    current = await resolve(session, user_id)
+    return await transition(
+        session,
+        user_id,
+        tier=current.tier,
+        status=SubscriptionStatus.PAUSED,
+        reason=reason,
+        at=at,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class PlanOffer:
+    """One purchasable plan, priced (§19.3)."""
+
+    tier: Tier
+    interval: BillingInterval
+    amount_usd: Decimal
+    currency: str
+    daily_equivalent_usd: Decimal
+    """The sticker price restated per day — **an honest unit conversion, not a discount
+    framing** (`EULEN_UX_BLUEPRINT.md` §10.1). Computed from the amount Stripe reports,
+    so it cannot drift from the price it describes."""
+
+
+class PlanSource(Protocol):
+    """Where priced plans come from, without `accounts` importing `billing`.
+
+    Declared here rather than beside the capabilities route that consumes it, because
+    the authorization runtime carries it and that route imports the runtime — a protocol
+    declared next to its consumer would close `dependencies` and `capabilities` into a
+    cycle. It sits with `Tier` and `BillingInterval`, which are the only two types it
+    speaks in.
+
+    `billing` implements it. `accounts` never imports `billing`, which is what keeps the
+    dependency between the two one-way (§19.2's processor boundary is a package boundary
+    as well as a conceptual one).
+    """
+
+    async def offers(self) -> tuple[PlanOffer, ...]:
+        """Every plan this deployment can actually sell, priced.
+
+        An empty tuple is a legitimate answer, and the honest one when Stripe is
+        unconfigured or unreachable (§32.44): a pricing surface with no prices is a
+        capability that is absent, and inventing an amount to fill it would be worse
+        than showing nothing.
+        """
+        ...

@@ -14,13 +14,15 @@ application's own tests never run through. The consequence is that every user-sc
 query filters in application code and is tested per endpoint, and the consequence of
 *that* is that this module has to be right.
 
-**What is resolved here, and what arrives in Phase 4.** §5.3 describes one dependency
-resolving `(user, subscription, entitlements)`. Subscriptions, tiers and the credit
-system are §18 and §19, which the plan sequences to Phase 4; what exists to resolve at
-this phase is the user and the entitlement facts this phase owns — §6.2's
-email-verification gate and §4.6's account soft delete. Phase 4 extends `Principal` with
-the subscription and the tier rather than introducing a second dependency, because two
-resolvers would be two answers to "what may this request do".
+**One resolver, resolving all three.** §5.3 describes one dependency resolving
+`(user, subscription, entitlements)`, and that is now exactly what this is: the account,
+its plan, and what that plan currently permits. It is deliberately not two dependencies.
+Two resolvers would be two answers to "what may this request do", and the day they
+disagree is the day one of them is the security boundary and nobody knows which.
+
+**Dormancy is resolved here and materialised nowhere** (§32.58, §19.5). A paused Escape
+subscriber's row still says Escape; `entitlements_for` answers Idle. Nothing is rewritten
+on downgrade, which is what makes a resume exact.
 
 **Order of operations, and why it is that order.** Verify the token, then rate-limit on
 the verified subject, then touch the database. Rate limiting before any query means a
@@ -46,7 +48,10 @@ from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.exc import IntegrityError
 
+from config.base import AppSettings
 from eulen.accounts import errors
+from eulen.accounts.credits import CreditService
+from eulen.accounts.entitlements import TierEntitlements, entitlements_for, is_dormant
 from eulen.accounts.identity import (
     IdentityProvider,
     IdentityVerificationError,
@@ -54,6 +59,8 @@ from eulen.accounts.identity import (
 )
 from eulen.accounts.models import User
 from eulen.accounts.service import create_account, find_by_identity, record_blocked_signup
+from eulen.accounts.subscriptions import PlanSource, Subscription, Tier
+from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.data.engine import Database
 from eulen.security.abuse import (
     AbuseSignal,
@@ -74,17 +81,28 @@ PUBLIC_PATHS: Final[frozenset[str]] = frozenset(
         "/health",
         "/health/ready",
         "/webhooks/stripe",
+        "/internal/v1/admin/institutions",
+        "/internal/v1/admin/institutions/quote",
         "/docs",
         "/openapi.json",
     }
 )
 """Every path that may be reached without a principal.
 
+**Exempt from this dependency is not exempt from authentication.** Every entry below is
+either a platform probe or a machine surface that authenticates by *signature* instead
+of by bearer token — which is a different mechanism, not a weaker one, and in both cases
+the verification happens before anything else the route does.
+
 §5.3 names two: `/health` — here as the two paths §25.5 actually mounts — and the Stripe
-webhook, which is authenticated by signature rather than by bearer token and is
-therefore exempt from this dependency but not from authentication (§19.2). It is listed
-before the route exists so that the exemption is a reviewed decision in this file rather
-than a line someone adds to a test in Phase 4.
+webhook, which `stripe.Webhook.construct_event` authenticates over the raw request bytes
+(§19.2).
+
+The two `/internal/v1/admin` paths are the machine-only administrative surface §19.6's
+sales-assisted provisioning reaches this backend through. They take no bearer token
+because their caller is an operator's tooling rather than a student, they sit outside
+`/v1` and outside the published schema, and they are refused outright when no
+`ADMIN_API_SECRET` is configured — absent means unavailable, never open (§32.44).
 
 `/docs` and `/openapi.json` are FastAPI's own schema surface, not product API. They
 disclose the *shape* of the API, which a client already knows, and never its internals —
@@ -118,24 +136,54 @@ well-formed body.
 
 @dataclass(frozen=True, slots=True)
 class Entitlements:
-    """What this request is allowed to do.
+    """What this request is allowed to do (§5.3).
 
-    One field at this phase, because one entitlement fact exists at this phase. Phase 4
-    adds the tier, the two credit pools and the window state; the shape is a value
-    object precisely so that adding them changes this class and no call site that only
-    asks `may_consume_credits`.
+    A value object rather than a bag of flags on `Principal`, so that the answer to
+    "what may this request do" has one shape and one place to be extended — which is
+    what let Phase 4 add the plan, the tier and the capability matrix without touching a
+    single call site that only asks `may_consume_credits`.
     """
 
     email_verified: bool
     """§6.2. An unverified account may sign in and see the product shell."""
 
+    subscription: Subscription
+    """The account's plan row, or a transient Idle one where it has never had a plan
+    (§19.2). Never `None`: no plan *is* Idle, and a caller that had to handle an absent
+    subscription would be a caller that can forget to."""
+
+    capabilities: TierEntitlements
+    """§10.2's matrix row for the tier that currently applies — which is Idle's for a
+    paused subscriber, computed rather than stored (§32.58)."""
+
+    dormant: bool
+    """Whether the account holds a tier it is not currently drawing on (§19.5).
+
+    True for a paused Mach or Escape subscriber, false for a genuine Idle student. It is
+    the distinction that lets a client say "your tasks are paused, not gone" to the first
+    and stay quiet for the second — and it exists because nothing was deleted to make it
+    true.
+    """
+
+    @property
+    def tier(self) -> Tier:
+        """The tier whose entitlements apply right now, not the one on the row."""
+        return self.capabilities.tier
+
+    @property
+    def held_tier(self) -> Tier:
+        """The tier the account holds, dormant or not — what a resume restores."""
+        return self.subscription.tier
+
     @property
     def may_consume_credits(self) -> bool:
         """§6.2's hard block, expressed as the question callers actually ask.
 
-        Callers ask this rather than reading `email_verified` directly, so that Phase
-        4's window exhaustion and tier gates join the answer in one place instead of at
-        every consumption site.
+        Deliberately still only about email verification. A tier gate and a window block
+        are also reasons a specific action is refused, but they are *per-action* facts
+        with their own honest responses (§18.8) — folding them in here would turn every
+        refusal into the same one, which is the opposite of §26.3's requirement that
+        errors be typed and distinct.
         """
         return self.email_verified
 
@@ -173,6 +221,31 @@ class AccountsRuntime:
     limiter: RateLimiter
     thresholds: CorrelationThresholds
     rate_limit_per_minute: int
+    credits: CreditService
+    """§18's metering, built once per process.
+
+    Here rather than constructed per request because it registers two Lua scripts and
+    resolves every weight from configuration; rebuilding it per request would mean a
+    `SCRIPT LOAD` on the hot path of every metered action."""
+
+    settings: AppSettings
+    """The configuration this application was built from.
+
+    Carried so routes can read the capacities and weights §26.2's capabilities endpoint
+    publishes without reaching for a process-global settings object — which is what lets
+    a test build an application against a different `w_aux` and have the endpoint agree."""
+
+    plans: PlanSource | None = None
+    """Where §19.3's priced plans come from, or `None` where none can be priced.
+
+    A protocol rather than the Stripe gateway itself. `billing` already depends on
+    `accounts`; importing the gateway here would close that into a cycle for the sake of
+    three numbers, and the protocol keeps the dependency one-way while letting the
+    capabilities endpoint publish real, Stripe-sourced prices.
+
+    `None` is the honest state for a deployment with no processor configured (§32.44) —
+    the pricing surface is then empty rather than invented.
+    """
 
 
 STATE_ATTRIBUTE: Final = "accounts"
@@ -335,9 +408,23 @@ async def require_principal(
     if user.deleted_at is not None:
         raise errors.account_deleted()
 
+    # §5.3's third element. One indexed read, on a table most accounts have no row in —
+    # a free student who has never opened the billing page resolves to a transient Idle
+    # subscription without one, which is why this is cheap enough to do per request and
+    # why doing it per request is what keeps a plan change effective immediately rather
+    # than on the next sign-in.
+    async with runtime.database.session() as session:
+        subscription = await resolve_subscription(session, user.id)
+        session.expunge_all()
+
     return Principal(
         user=user,
-        entitlements=Entitlements(email_verified=user.email_verified_at is not None),
+        entitlements=Entitlements(
+            email_verified=user.email_verified_at is not None,
+            subscription=subscription,
+            capabilities=entitlements_for(subscription),
+            dormant=is_dormant(subscription),
+        ),
     )
 
 
@@ -354,10 +441,12 @@ async def require_credit_consumption(principal: PrincipalDep) -> Principal:
     the resolver would lock an unverified student out of their own settings, which is
     both wrong and the opposite of what an email-verification nudge is for.
 
-    No route at this phase consumes credits — the first is Phase 5's generation. The
-    gate exists now because §0.3's second ordering rule puts the resolver before
-    anything user-facing, and because a gate written alongside its first caller is a
-    gate written by someone in a hurry.
+    Still only §6.2's gate, and deliberately. Phase 4 added the tier matrix and the
+    credit windows, and neither belongs here: an unverified email blocks *all* credit
+    consumption, while a tier gate and an exhausted window block one action and are
+    answered by `CreditService.reserve` with the specific, honest refusal §18.8 requires.
+    A dependency that refused everything for any of the three reasons would collapse
+    three distinct facts into one error, which is what §26.3 exists to prevent.
     """
     if not principal.entitlements.may_consume_credits:
         raise errors.email_unverified()

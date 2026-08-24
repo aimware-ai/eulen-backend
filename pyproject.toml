@@ -34,6 +34,13 @@ dependencies = [
     # specifies; `[crypto]` pulls `cryptography`, which is what verifies the RS256/ES256
     # signatures a JWKS endpoint publishes. Licence: MIT (§28's standing check).
     "pyjwt[crypto]>=2.10",
+    # Billing (§19, §27). Stripe is the sole processor and the sole source of truth for
+    # money (§19.1, §19.2). The SDK is used for exactly three things -- verifying a
+    # webhook signature over raw bytes, reading price objects, and creating Checkout and
+    # billing-portal sessions -- and its synchronous calls are run off the event loop
+    # rather than awaited, because the library has no async client. Licence: MIT
+    # (§28's standing check).
+    "stripe>=11.4",
 ]
 
 [dependency-groups]
@@ -77,14 +84,16 @@ extend-exclude = [
 
 [tool.ruff.lint]
 # The repository's prose uses real typography -- en dashes in section ranges such as
-# "§12–§15", and em dashes in sentences -- matching the architecture documents these
-# modules cite. Flagging them as ASCII look-alikes would mean rewriting the citations.
+# "§12–§15", em dashes in sentences, and the multiplication sign in the arithmetic these
+# modules cite verbatim ("1.4× the cost per credit", "credits × cost_per_credit") --
+# matching the architecture documents they cite. Flagging them as ASCII look-alikes would
+# mean rewriting the citations.
 #
 # The Arabic letters are here for the same reason one layer down: §22.1 makes MSA an
 # equal language, so authored Arabic strings and the letter-folding table that
 # normalises them (`eulen/accounts/reference.py`) are ordinary source. Ruff reads alef
 # as a possible `l` and heh as a possible `o`; in this codebase they are neither.
-allowed-confusables = ["–", "—", "’", "ا", "آ", "أ", "إ", "ٱ", "ى", "ي", "ة", "ه"]
+allowed-confusables = ["–", "—", "’", "×", "ا", "آ", "أ", "إ", "ٱ", "ى", "ي", "ة", "ه"]
 select = [
     "E",     # pycodestyle errors
     "W",     # pycodestyle warnings

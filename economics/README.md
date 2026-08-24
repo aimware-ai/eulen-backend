@@ -64,7 +64,9 @@ economics/
     config.py       Pydantic schema for every configurable parameter
     providers.py     Research-cited default values (DeepInfra, RunPod, tiers, actions)
     actions.py        Cost computation per action type (chat, web search, attachments, Deep Research, Council)
-    buckets.py          The actual dual-window token-bucket enforcement algorithm
+    buckets.py          The actual dual-window token-bucket enforcement algorithm,
+                        across both pools: the general pool and the separate
+                        web-search quota (EULEN_BACKEND_ARCHITECTURE.md Sec 18.2)
     tiers.py              Derives bucket capacities from tier budgets + active pricing
     usage_model.py          Usage distribution (log-normal, calibrated P95:P50), seasonal exam-period ramp, action mix
     aggregate.py               Peak-concurrency / capacity estimation (Erlang-flavored)

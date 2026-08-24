@@ -42,6 +42,7 @@ from arq.connections import ArqRedis
 
 from config import get_settings
 from config.base import AppSettings, ServiceRole
+from eulen.billing.jobs import ensure_billing_schedules
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWork, DueWorkRepository
 from eulen.observability import configure_observability
@@ -209,7 +210,12 @@ async def serve(settings: AppSettings) -> None:
     retries comes back on the next restart rather than staying gone.
     """
     database = Database(settings)
-    await ensure_system_schedules(database, datetime.now(UTC))
+    seeded_at = datetime.now(UTC)
+    await ensure_system_schedules(database, seeded_at)
+    # §19.2's webhook sweeper. Seeded here rather than by the worker that runs it,
+    # because the schedule has to exist before anything is due — a sweeper that only
+    # scheduled its own successor would never have a first run.
+    await ensure_billing_schedules(database, seeded_at)
     queue = await create_pool(redis_settings(settings))
     dispatcher = Dispatcher(database, queue, dispatcher_identity())
 

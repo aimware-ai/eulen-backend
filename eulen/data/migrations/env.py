@@ -28,8 +28,17 @@ from sqlalchemy import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from config import get_settings
+from eulen.accounts.institutions import Institution, InstitutionSeat
+from eulen.accounts.metering import (
+    CreditBucket,
+    CreditLedgerEntry,
+    OverageBalance,
+    WebSearchQuota,
+)
 from eulen.accounts.models import Major, University, User, UserIdentity
+from eulen.accounts.subscriptions import EntitlementSnapshot, Subscription
 from eulen.analytics.outbox import OutboundEvent
+from eulen.billing.models import OveragePurchase, StripeEvent
 from eulen.data.base import Base
 from eulen.data.engine import DatabaseNotConfiguredError, normalise_database_url
 from eulen.data.scheduling import DueWork
@@ -37,14 +46,24 @@ from eulen.security.abuse import DeviceSignal
 from eulen.security.email_domains import DisposableDomain
 
 MAPPED_MODELS = (
+    CreditBucket,
+    CreditLedgerEntry,
     DeviceSignal,
     DisposableDomain,
     DueWork,
+    EntitlementSnapshot,
+    Institution,
+    InstitutionSeat,
     Major,
     OutboundEvent,
+    OverageBalance,
+    OveragePurchase,
+    StripeEvent,
+    Subscription,
     University,
     User,
     UserIdentity,
+    WebSearchQuota,
 )
 """Every mapped model, listed so importing this module registers all of their tables.
 

@@ -18,9 +18,10 @@ command was run, not configuration a deployment can get wrong silently.
 registry. That is asserted in `tests/eulen/test_worker.py` rather than described, and it
 is why the `Procfile` carries an entry per queue that has jobs and nothing for the ones
 that do not: an entry pointing at something that cannot start is a crash loop, and on
-Railway it is a crash loop in a service that bills for it. Phase 3 registers the first
-job — §5.1's disposable-domain list refresh, on the scheduled queue — so exactly one
-worker entry goes live in this phase.
+Railway it is a crash loop in a service that bills for it. Phase 3 registered the first
+job — §5.1's disposable-domain list refresh, on the scheduled queue. Phase 4 adds
+§19.2's webhook processing to the post-turn queue and its sweeper to the scheduled one,
+so a second worker entry goes live.
 
 **Collaborators are built in `on_startup` and disposed in `on_shutdown`.** ARQ hands
 every job one `ctx` dict and constructs it itself, so there is no constructor to inject
@@ -43,8 +44,16 @@ from arq.typing import WorkerSettingsBase
 
 from config import get_settings
 from config.base import AppSettings, ServiceRole
+from eulen.billing.factories import build_overage_rate, build_stripe_gateway
+from eulen.billing.jobs import (
+    CONTEXT_BILLING,
+    process_stripe_event,
+    sweep_stripe_events,
+)
+from eulen.billing.runtime import BillingRuntime
+from eulen.billing.service import EventProcessor
 from eulen.data.engine import Database
-from eulen.data.redis import KeyRole, RedisNotConfiguredError, namespaced_key
+from eulen.data.redis import KeyRole, RedisConnection, RedisNotConfiguredError, namespaced_key
 from eulen.observability import configure_observability
 from eulen.security.jobs import (
     CONTEXT_DATABASE,
@@ -102,6 +111,13 @@ for the common case. A job that exceeds it is not slow, it is stuck, and the hon
 failure state §14.1 requires is only reachable if something eventually declares it so.
 """
 
+_CONTEXT_REDIS: Final = "redis"
+"""Key under which this process's Redis connection lives.
+
+Private to the worker: it exists so `on_shutdown` can release the pool, and jobs
+reach Redis through the collaborators built on top of it rather than through the raw
+connection."""
+
 KEEP_RESULT_SECONDS: Final = 3600
 """How long a job's result stays in Redis after it finishes.
 
@@ -124,9 +140,9 @@ def redis_settings(settings: AppSettings) -> RedisSettings:
 
 
 QUEUE_FUNCTIONS: Final[dict[JobQueue, tuple[Any, ...]]] = {
-    JobQueue.POST_TURN: (),
+    JobQueue.POST_TURN: (process_stripe_event,),
     JobQueue.LONG_RUNNING: (),
-    JobQueue.SCHEDULED: (refresh_disposable_domains,),
+    JobQueue.SCHEDULED: (refresh_disposable_domains, sweep_stripe_events),
     JobQueue.BATCH: (),
 }
 """Which jobs each queue serves.
@@ -165,11 +181,26 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     One database pool and one HTTP client per process, exactly as the `api` role does.
     Built here rather than at import so that a module import opens no sockets, and so
     that both live on the loop ARQ actually runs jobs on.
+
+    The billing runtime is built from the same factories the API uses, so a plan change
+    applied by a worker and one applied on a request are the same code reading the same
+    configuration. Its `queue` is `None`: a worker processing an event has no reason to
+    dispatch another one, and handing a job the means to enqueue itself is how a retry
+    loop gets written by accident.
     """
     settings = worker_settings()
     ctx[CONTEXT_SETTINGS] = settings
     ctx[CONTEXT_DATABASE] = Database(settings)
     ctx[CONTEXT_HTTP] = httpx2.AsyncClient()
+
+    redis = RedisConnection(settings)
+    ctx[_CONTEXT_REDIS] = redis
+    gateway = build_stripe_gateway(settings, redis)
+    ctx[CONTEXT_BILLING] = BillingRuntime(
+        gateway=gateway,
+        processor=EventProcessor(gateway, build_overage_rate(settings)),
+        queue=None,
+    )
 
 
 async def on_shutdown(ctx: dict[str, Any]) -> None:
@@ -180,6 +211,9 @@ async def on_shutdown(ctx: dict[str, Any]) -> None:
     client = ctx.get(CONTEXT_HTTP)
     if isinstance(client, httpx2.AsyncClient):
         await client.aclose()
+    redis = ctx.get(_CONTEXT_REDIS)
+    if isinstance(redis, RedisConnection):
+        await redis.close()
 
 
 class UnknownQueueError(ValueError):

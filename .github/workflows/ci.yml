@@ -177,7 +177,13 @@ jobs:
           from config import Environment, load_settings
           app = create_app(load_settings(Environment.LOCAL))
           paths = sorted(app.openapi()['paths'])
-          assert paths == ['/health', '/health/ready'], paths
+          # The health probes plus a product surface: enough to prove the wheel
+          # assembles a real application, and no more. The exact published surface is
+          # asserted in tests/eulen/test_main.py, which is the one place a route
+          # appearing or disappearing should have to be acknowledged -- a second copy
+          # of that list here would be a list that goes stale every phase.
+          assert {'/health', '/health/ready'} <= set(paths), paths
+          assert any(path.startswith('/v1/') for path in paths), paths
           print(paths)
           "
 

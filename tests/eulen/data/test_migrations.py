@@ -158,7 +158,22 @@ async def test_migrations_apply_to_an_empty_database_and_roll_back(
     # The enum types go with their tables. A downgrade that left them behind would
     # succeed here and break the second upgrade above, which is the run an operator does
     # under pressure after rolling something back.
-    assert migrated_types == {"user_role", "user_language"}
+    assert migrated_types == {
+        # Phase 3 — §4.2's `accounts` domain.
+        "user_role",
+        "user_language",
+        # Phase 4 — §19's plans and seats, §18's metering (§4.2).
+        "subscription_tier",
+        "billing_interval",
+        "subscription_status",
+        "entitlement_transition_reason",
+        "institution_status",
+        "institution_seat_status",
+        "credit_window",
+        "credit_pool",
+        "credit_action",
+        "credit_ledger_status",
+    }
     assert after_types == set()
 
 
@@ -192,6 +207,18 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "device_signals",
         "disposable_domains",
         "outbound_events",
+        # Phase 4 — §19.2's plans and their audit trail, §19.6's institutional seats,
+        # §18's two pools and the reserve-then-settle ledger, §25.2's cost record.
+        "subscriptions",
+        "entitlement_snapshots",
+        "institutions",
+        "institution_seats",
+        "credit_buckets",
+        "web_search_quota",
+        "overage_balances",
+        "credit_ledger",
+        "overage_purchases",
+        "stripe_events",
     }
 
 

@@ -220,6 +220,12 @@ async def test_a_presigned_url_stops_working_once_it_has_expired(
     refuses the URL as malformed, which is a different refusal for a different reason --
     and waiting out the real 300-second default would be a test nobody runs. Configuring
     the expiry rather than passing it exercises the same path production uses.
+
+    The wait is several times the expiry rather than a second past it, because a
+    presigned URL's window is measured from the **signing** clock: a developer machine
+    running a few seconds ahead of the storage provider extends the window by exactly
+    that much, and a one-second margin here would make this a detector of local clock
+    skew rather than of server-side enforcement.
     """
     key = await storage.put(StoragePrefix.ATTACHMENT, _unique_bytes(), content_type=TEXT_PLAIN)
     written.append(key)
@@ -228,7 +234,7 @@ async def test_a_presigned_url_stops_working_once_it_has_expired(
         storage_settings.model_copy(update={"object_storage_presigned_ttl_seconds": 1})
     )
     url = await brief.presigned_read_url(key)
-    await asyncio.sleep(2)
+    await asyncio.sleep(8)
 
     async with httpx2.AsyncClient() as http:
         response = await http.get(url)

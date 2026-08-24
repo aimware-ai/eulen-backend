@@ -17,7 +17,12 @@ cannot be lost between the change and the telling.
 
 Owns `outbound_events` (§4.2).
 
-**Phase 3 ships the write half only.** The events this backend owes Track A are caused
+**Phase 4 adds the Tinybird half.** §25.2's cost-ledger stream is this package's other
+sink (§4.5, §23.1) and arrives with the ledger that feeds it, because a ledger written
+before its sink existed would be a measurement nobody can sum by `purpose`. Signing and
+delivery of the *Track A* feed remain Phase 12's; the two sinks are independent.
+
+**Phase 3 ships the outbox write half only.** The events this backend owes Track A are caused
 by the phases that change the state -- `user.registered` and `abuse.flag_raised` are
 caused in Phase 3 -- and §23.3 requires the row to be written in the transaction that
 caused it, so the table and `Outbox.record` arrive with the first cause rather than with
@@ -36,9 +41,13 @@ from eulen.analytics.outbox import (
     OutboundEvent,
     Outbox,
 )
+from eulen.analytics.tinybird import CostEvent, CostLedgerStream, DailyTotals
 
 __all__ = [
     "SCHEMA_VERSION",
+    "CostEvent",
+    "CostLedgerStream",
+    "DailyTotals",
     "DeliveryStatus",
     "EventType",
     "OutboundEvent",

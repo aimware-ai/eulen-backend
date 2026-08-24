@@ -39,6 +39,8 @@ def render_markdown(suite: FullScenarioSuite) -> str:
     # --- Tier capacities ---
     w("## 2. Derived token-bucket capacities per tier")
     w("")
+    w("### 2a. General pool (text, attachments, Council, Deep Research)")
+    w("")
     w("| Tier | Cost/credit (incl. safety margin) | Monthly credit budget | 5-day bucket | 5-hour bucket |")
     w("|---|---|---|---|---|")
     for name, cap in suite.baseline.tier_capacities.items():
@@ -47,6 +49,41 @@ def render_markdown(suite: FullScenarioSuite) -> str:
             f"{cap.monthly_credit_budget:,.0f} | {cap.bucket_5d_credits:,.0f} | "
             f"{cap.bucket_5h_credits:,.0f} |"
         )
+    w("")
+    w("### 2b. Web-search quota -- the separate pool")
+    w("")
+    w(
+        "`EULEN_BACKEND_ARCHITECTURE.md` Sec 18.2 makes web search a separate, "
+        "distinct budget enforced by the same token-bucket mechanism over the "
+        "same two windows. These are the third and fourth buckets. They are "
+        "**additive to** the general pool above, not carved out of it -- Sec "
+        "18.1's general capacities are `[DECIDED]` and unchanged -- so the "
+        "rightmost column is the real, unpadded monthly cost a student adds by "
+        "spending the whole allowance."
+    )
+    w("")
+    w(
+        "| Tier | Budget share of COGS ceiling | 5-hour bucket | 5-day bucket | "
+        "Calls / 5h | Calls / 5d | Calls / month | Added $/user/mo at full use |"
+    )
+    w("|---|---|---|---|---|---|---|---|")
+    for name, cap in suite.baseline.tier_capacities.items():
+        share = suite.web_search_cap_sweep.active_fraction_by_tier[name]
+        w(
+            f"| {name} | {_fmt_pct(share)} | {cap.web_search_5h_credits:,.0f} | "
+            f"{cap.web_search_5d_credits:,.0f} | {cap.web_search_calls_per_5h:,.1f} | "
+            f"{cap.web_search_calls_per_5d:,.1f} | {cap.web_search_calls_per_month:,.0f} | "
+            f"{_fmt_usd(cap.web_search_monthly_cost_at_full_use_usd)} |"
+        )
+    w("")
+    w(
+        f"One web-search call weighs "
+        f"{suite.baseline.tier_capacities['idle'].web_search_credits_per_call:,.1f} "
+        f"credits at "
+        f"{_fmt_usd(suite.baseline.tier_capacities['idle'].web_search_dollar_cost_per_call)}"
+        " per call, so the 5-hour bucket -- not the monthly budget -- is what "
+        "actually binds a student mid-session. That is the column to read first."
+    )
     w("")
 
     # --- Provider switch ---
@@ -89,19 +126,37 @@ def render_markdown(suite: FullScenarioSuite) -> str:
         w(f"### {profile_name}")
         w("")
         w(
-            "| Tier | Mean cost/user/mo | P95 cost/user/mo | Exhaustion rate | "
+            "| Tier | Mean cost/user/mo | P95 cost/user/mo | General-pool "
+            "refusal | Web-search quota exhausted | "
             "Overage purchase rate | Margin (naive, ignores overage revenue) | "
             "Margin (true, includes overage revenue) |"
         )
-        w("|---|---|---|---|---|---|---|")
+        w("|---|---|---|---|---|---|---|---|")
         for name, r in results.items():
             w(
                 f"| {name} | {_fmt_usd(r.mean_cost_per_user_usd)} | "
                 f"{_fmt_usd(r.p95_cost_per_user_usd)} | {_fmt_pct(r.exhaustion_rate)} | "
+                f"{_fmt_pct(r.web_search_window_exhaustion_rate)} | "
                 f"{_fmt_pct(r.overage_purchase_rate)} | "
                 f"{_fmt_pct(r.implied_margin_excluding_overage_revenue)} | "
                 f"**{_fmt_pct(r.implied_margin)}** |"
             )
+        w("")
+        w(
+            "The two exhaustion columns measure different things and are "
+            "deliberately not summed. **General-pool refusal** counts calls "
+            "refused outright, and reads 0% by construction: this simulation "
+            "grants unlimited overage headroom on purpose, so it can measure "
+            "true unconstrained cost pressure rather than hide it behind a "
+            "smaller ledger -- nothing is ever refused, and that column says "
+            "nothing about whether a limit binds. **Web-search quota "
+            "exhausted** counts the moment the separate quota ran out, "
+            "*before* the overage fallback, which is the figure that actually "
+            "sizes the cap. They are also kept apart because the pools are two "
+            "independent budgets: a student out of web search is not out of "
+            "messages, and one combined number would hide exactly the case the "
+            "two-pool model exists to keep visible."
+        )
         w("")
         w(
             "The naive column is what a subscription-price-vs-total-cost "
@@ -157,6 +212,49 @@ def render_markdown(suite: FullScenarioSuite) -> str:
     for mult in suite.overage_markup_sweep.price_multipliers:
         r = suite.overage_markup_sweep.results_by_multiplier[mult]
         w(f"| {mult:.1f}x | {_fmt_pct(r['mach'].implied_margin)} | {_fmt_pct(r['escape'].implied_margin)} |")
+    w("")
+
+    # --- Web-search cap sweep ---
+    w("## 6b. Web-search cap sizing -- what each candidate budget share buys")
+    w("")
+    w(
+        "`EULEN_BACKEND_ARCHITECTURE.md` Sec 33.2 item 8 states that sizing "
+        "this quota \"is a real budget call, not arithmetic\". This table does "
+        "not make that call; it renders the consequences of each candidate so "
+        "the call can be made against something. Calls per 5 hours is the "
+        "column that decides whether the free tier can run two searches on one "
+        "question; added $/user/mo is the column that decides what it costs."
+    )
+    w("")
+    w(
+        "| Budget share | Idle calls/5h | Idle calls/mo | Idle added $/mo | "
+        "Mach calls/5h | Mach calls/mo | Mach added $/mo | "
+        "Escape calls/5h | Escape calls/mo | Escape added $/mo |"
+    )
+    w("|---|---|---|---|---|---|---|---|---|---|")
+    for fraction in suite.web_search_cap_sweep.budget_fractions:
+        caps = suite.web_search_cap_sweep.capacities_by_fraction[fraction]
+        cells = [_fmt_pct(fraction)]
+        for tier_name in ("idle", "mach", "escape"):
+            cap = caps[tier_name]
+            cells.extend(
+                [
+                    f"{cap.web_search_calls_per_5h:,.1f}",
+                    f"{cap.web_search_calls_per_month:,.0f}",
+                    _fmt_usd(cap.web_search_monthly_cost_at_full_use_usd),
+                ]
+            )
+        w("| " + " | ".join(cells) + " |")
+    w("")
+    active = sorted(set(suite.web_search_cap_sweep.active_fraction_by_tier.values()))
+    w(
+        "Active default: "
+        + ", ".join(_fmt_pct(f) for f in active)
+        + " (see `providers.py`'s `default_tiers()` for the reasoning). "
+        "Sec 33.2 item 8's own reference point -- ~120 calls/month at ~$0.72 "
+        "against Idle's entire $1.00 ceiling -- is named there as the figure "
+        "that is too much for the free tier; read this table against it."
+    )
     w("")
 
     # --- Safety margin sweep ---

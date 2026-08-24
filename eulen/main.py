@@ -17,12 +17,17 @@ time and each phase mounts its own router; the health routes sit outside `/v1` b
 they are platform probes rather than product API.
 
 **The authorization boundary is assembled here, once per process** (§5.3). The identity
-provider, the Turnstile verifier and the rate limiter are built in the lifespan and
-handed to the accounts package as one runtime object, so a request-scoped dependency
-never rebuilds a JWKS cache, a Redis script or an HTTP connection pool. Deny-by-default
-is a property of the routes themselves rather than of a middleware: every route outside
-`PUBLIC_PATHS` declares the dependency, and a test walks this application's real route
-table to prove it.
+provider, the Turnstile verifier, the rate limiter and the credit engine are built in the
+lifespan and handed to the accounts package as one runtime object, so a request-scoped
+dependency never rebuilds a JWKS cache, a Redis script or an HTTP connection pool.
+Deny-by-default is a property of the routes themselves rather than of a middleware: every
+route outside `PUBLIC_PATHS` declares the dependency, and a test walks this application's
+real route table to prove it.
+
+**The billing runtime is a second object, and the split is the package boundary** (§19.2).
+`billing` depends on `accounts` and never the reverse, so the Stripe gateway lives in its
+own runtime and reaches the capabilities endpoint through the `PlanSource` protocol rather
+than through an import. Assembling both here is the one place that knows about both.
 """
 
 from __future__ import annotations
@@ -33,18 +38,32 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import timedelta
 
 import httpx2
+from arq import ArqRedis, create_pool
 from fastapi import FastAPI
 
 from config import get_settings
 from config.base import AppSettings
 from eulen.accounts import router as session_router
+from eulen.accounts.buckets import BucketEngine
+from eulen.accounts.capabilities import router as capabilities_router
+from eulen.accounts.credits import CreditService
 from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
 from eulen.accounts.errors import ApiError, handle_api_error
 from eulen.accounts.identity import LAUNCH_PROVIDER, OidcIdentityProvider
+from eulen.accounts.institution_admin import router as institution_router
+from eulen.analytics.tinybird import CostLedgerStream
+from eulen.billing.admin import router as admin_router
+from eulen.billing.catalogue import StripeCatalogue
+from eulen.billing.factories import build_overage_rate, build_stripe_gateway
+from eulen.billing.router import router as billing_router
+from eulen.billing.runtime import STATE_ATTRIBUTE as BILLING_STATE_ATTRIBUTE
+from eulen.billing.runtime import BillingRuntime
+from eulen.billing.service import EventProcessor
 from eulen.data import Database, ObjectStorage, RedisConnection, register_dependencies
 from eulen.observability import CorrelationIdMiddleware, configure_observability
 from eulen.observability.router import router as health_router
 from eulen.security import CorrelationThresholds, RateLimiter, TurnstileVerifier
+from eulen.worker import redis_settings
 
 logger = logging.getLogger(__name__)
 
@@ -79,7 +98,35 @@ def _build_lifespan(
         register_dependencies(settings, database, redis, storage)
 
         http = httpx2.AsyncClient()
-        setattr(app.state, STATE_ATTRIBUTE, build_accounts_runtime(settings, database, redis, http))
+        gateway = build_stripe_gateway(settings, redis)
+        stream = build_cost_ledger_stream(settings, http)
+        engine = BucketEngine(redis)
+        metering = CreditService(
+            settings,
+            engine,
+            stream,
+            # §18.7's block may only offer overage where overage can actually be bought.
+            overage_purchasable=gateway.overage_price_id is not None and gateway.can_checkout,
+        )
+
+        setattr(
+            app.state,
+            STATE_ATTRIBUTE,
+            build_accounts_runtime(
+                settings, database, redis, http, metering, StripeCatalogue(gateway)
+            ),
+        )
+
+        queue = await _open_queue(settings)
+        setattr(
+            app.state,
+            BILLING_STATE_ATTRIBUTE,
+            BillingRuntime(
+                gateway=gateway,
+                processor=EventProcessor(gateway, build_overage_rate(settings)),
+                queue=queue,
+            ),
+        )
 
         app.state.database = database
         app.state.redis = redis
@@ -88,6 +135,8 @@ def _build_lifespan(
         try:
             yield
         finally:
+            if queue is not None:
+                await queue.aclose()
             await http.aclose()
             await database.dispose()
             await redis.close()
@@ -95,11 +144,44 @@ def _build_lifespan(
     return lifespan
 
 
+async def _open_queue(settings: AppSettings) -> ArqRedis | None:
+    """The ARQ connection webhook processing is dispatched onto, or `None`.
+
+    Optional deliberately. §19.2's ordering makes the durable `stripe_events` row the
+    real queue and the dispatch an optimisation on top of it, so an unreachable Redis
+    costs latency on a plan change rather than the plan change itself — the scheduled
+    sweeper collects whatever was never dispatched. Failing startup here would convert a
+    broker outage into a service outage for no gain.
+    """
+    if settings.redis_url is None:
+        return None
+    try:
+        return await create_pool(redis_settings(settings))
+    except OSError as error:
+        logger.warning(
+            "Webhook dispatch queue unavailable; the sweeper will process events",
+            extra={"queue_error": type(error).__name__},
+        )
+        return None
+
+
+def build_cost_ledger_stream(settings: AppSettings, http: httpx2.AsyncClient) -> CostLedgerStream:
+    """§25.2's Tinybird sink. Unconfigured is a skipped sink, never a failed request."""
+    return CostLedgerStream(
+        http,
+        api_url=settings.analytics_api_url,
+        token=settings.analytics_token,
+        datasource=settings.analytics_cost_ledger_datasource,
+    )
+
+
 def build_accounts_runtime(
     settings: AppSettings,
     database: Database,
     redis: RedisConnection,
     http: httpx2.AsyncClient,
+    metering: CreditService,
+    plans: StripeCatalogue | None = None,
 ) -> AccountsRuntime:
     """Assemble §5.3's authorization boundary from the settings surface.
 
@@ -129,6 +211,9 @@ def build_accounts_runtime(
             asn_block=settings.abuse_asn_account_block_threshold,
         ),
         rate_limit_per_minute=settings.rate_limit_per_user_per_minute,
+        credits=metering,
+        settings=settings,
+        plans=plans,
     )
 
 
@@ -149,6 +234,12 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     app.add_exception_handler(ApiError, handle_api_error)
     app.include_router(health_router)
     app.include_router(session_router)
+    app.include_router(capabilities_router)
+    app.include_router(institution_router)
+    app.include_router(billing_router)
+    # Outside `/v1` and out of the published schema: machine-only administrative
+    # operations, authenticated by signed request rather than by bearer token (§19.6).
+    app.include_router(admin_router)
 
     logger.info(
         "Application configured",

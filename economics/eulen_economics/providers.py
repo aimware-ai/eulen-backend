@@ -161,6 +161,49 @@ def default_tiers() -> dict[str, TierEconomics]:
     _BUCKET_5D_FRACTION_OF_MONTHLY = 0.24375
     _BUCKET_5H_FRACTION_OF_5D = 1.0 / 3.25
 
+    # The separate web-search quota (EULEN_BACKEND_ARCHITECTURE.md Sec 18.2),
+    # closing that document's Sec 33.2 item 8 -- "per-tier web-search caps ...
+    # a separate quota needs per-tier numbers that no document supplies" --
+    # and its item 9, "economics/ models one pool, the product has two".
+    #
+    # ONE fraction, applied to every tier, rather than three independent
+    # numbers. The tiers already differ by their monthly COGS ceilings
+    # ($1.00 / $2.50 / $6.00), so a single share reproduces the entitlement
+    # matrix's "Included, capped / Higher cap / Highest cap" ladder
+    # (EULEN_UX_BLUEPRINT.md Sec 10.2) as a consequence rather than as three
+    # separate judgments to defend. It is also one number to revisit when
+    # real web-search invocation rates exist, not three.
+    #
+    # Sized at 0.25 by the following reasoning, all of it visible in the
+    # regenerated report's web-search section:
+    #
+    #  * The binding constraint is the 5-HOUR bucket, not the monthly
+    #    budget. Web search is a coarse action -- one call is ~31.6 credits
+    #    against a ~1-credit baseline message -- so a fraction that looks
+    #    generous monthly can still leave the free tier unable to run two
+    #    searches in one sitting. At 0.25, Idle's 5-hour bucket holds ~2.3
+    #    calls, so two consecutive searches on one research question fit;
+    #    at 0.20 it holds ~1.85 and the second search blocks. That is the
+    #    difference this number is actually buying.
+    #  * Monthly, it lands Idle at ~31 calls, Mach ~77, Escape ~185.
+    #    EULEN_BACKEND_ARCHITECTURE.md Sec 33.2 item 8's own reference point
+    #    -- "~120 calls/month is ~$0.72 against Idle's entire $1.00 ceiling"
+    #    -- is named there as the figure that is too much for Idle; this is
+    #    roughly a quarter of it.
+    #  * The cost, stated plainly rather than buried: because the quota is
+    #    additive to the general pool rather than carved out of it (Sec 18.1's
+    #    capacities are [DECIDED] and unchanged), a student who spends the
+    #    whole allowance adds ~18.5% to their tier's monthly COGS ceiling --
+    #    $0.185 on Idle, $0.463 on Mach, $1.11 on Escape. That is the real
+    #    budget decision, and `scenario_web_search_cap_sweep` measures what
+    #    every other candidate fraction would cost instead.
+    #
+    # ASSUMED, and explicitly so: no real Eulen web-search invocation rate
+    # exists. The recalibration trigger for this number is the same one Sec
+    # 18.1 sets for the bucket capacities -- the first 30 days of production
+    # traffic or the first 1,000 active users.
+    _WEB_SEARCH_BUDGET_FRACTION = 0.25
+
     return {
         "idle": TierEconomics(
             name="Idle",
@@ -170,6 +213,7 @@ def default_tiers() -> dict[str, TierEconomics]:
             target_monthly_cogs_ceiling_usd=1.00,
             bucket_5d_fraction_of_monthly=_BUCKET_5D_FRACTION_OF_MONTHLY,
             bucket_5h_fraction_of_5d=_BUCKET_5H_FRACTION_OF_5D,
+            web_search_budget_fraction_of_monthly_cogs=_WEB_SEARCH_BUDGET_FRACTION,
             allow_deep_research=False,
             allow_council=False,
             reasoning_ceiling="medium",
@@ -181,6 +225,7 @@ def default_tiers() -> dict[str, TierEconomics]:
             target_monthly_cogs_ceiling_usd=10.0 * (1 - 0.75),
             bucket_5d_fraction_of_monthly=_BUCKET_5D_FRACTION_OF_MONTHLY,
             bucket_5h_fraction_of_5d=_BUCKET_5H_FRACTION_OF_5D,
+            web_search_budget_fraction_of_monthly_cogs=_WEB_SEARCH_BUDGET_FRACTION,
             allow_deep_research=True,  # "limited" per AIMWARE_CONCEPT.md Sec 4.9.2 tier matrix
             allow_council=False,  # Escape-exclusive per EULEN_UX_BLUEPRINT.md Sec 7.6
             reasoning_ceiling="high",
@@ -192,6 +237,7 @@ def default_tiers() -> dict[str, TierEconomics]:
             target_monthly_cogs_ceiling_usd=30.0 * (1 - 0.80),
             bucket_5d_fraction_of_monthly=_BUCKET_5D_FRACTION_OF_MONTHLY,
             bucket_5h_fraction_of_5d=_BUCKET_5H_FRACTION_OF_5D,
+            web_search_budget_fraction_of_monthly_cogs=_WEB_SEARCH_BUDGET_FRACTION,
             allow_deep_research=True,  # "full" access
             allow_council=True,
             reasoning_ceiling="high",

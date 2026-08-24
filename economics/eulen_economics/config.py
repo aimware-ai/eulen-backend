@@ -165,6 +165,14 @@ class TierEconomics(BaseModel):
     from a target gross-margin percentage (see providers.py) and stored
     here as a resolved dollar figure so downstream code never has to know
     which derivation path produced it.
+
+    `web_search_budget_fraction_of_monthly_cogs` is the share of that same
+    ceiling budgeted for the SEPARATE web-search quota
+    (EULEN_BACKEND_ARCHITECTURE.md Sec 18.2). It is the one number that
+    closes that document's Sec 33.2 item 8, and it is a budget decision
+    rather than arithmetic -- see `default_tiers()` in providers.py for the
+    reasoning behind the default, and `scenario_web_search_cap_sweep` for
+    the sweep that measures what other values would buy.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -174,9 +182,21 @@ class TierEconomics(BaseModel):
     target_monthly_cogs_ceiling_usd: float
     bucket_5d_fraction_of_monthly: float
     bucket_5h_fraction_of_5d: float
+    web_search_budget_fraction_of_monthly_cogs: float
     allow_deep_research: bool
     allow_council: bool
     reasoning_ceiling: Literal["medium", "high"]
+
+    @model_validator(mode="after")
+    def _web_search_fraction_is_a_share(self) -> "TierEconomics":
+        fraction = self.web_search_budget_fraction_of_monthly_cogs
+        if not 0.0 <= fraction < 1.0:
+            raise ValueError(
+                "web_search_budget_fraction_of_monthly_cogs is a share of the "
+                f"tier's monthly COGS ceiling and must be in [0, 1); got "
+                f"{fraction!r}"
+            )
+        return self
 
 
 class OveragePricing(BaseModel):
@@ -263,9 +283,19 @@ class EulenEconomicConfig(BaseModel):
     def with_tier_update(self, tier_name: str, **updates: object) -> "EulenEconomicConfig":
         """Return a copy of this config with one tier's economics/entitlements
         changed -- e.g. `.with_tier_update("mach", allow_deep_research=True)`
-        to test moving Deep Research eligibility onto Mach."""
+        to test moving Deep Research eligibility onto Mach.
+
+        The updated tier is **reconstructed, not `model_copy`d**. Pydantic's
+        `model_copy(update=...)` skips validation by design, which for a
+        package whose entire purpose is validated economic parameters means a
+        sweep could quietly install a nonsensical value -- a negative budget
+        share, a reasoning ceiling that is not one of the two -- and every
+        number downstream of it would look like arithmetic rather than like a
+        mistake. Reconstruction runs the field and model validators on the
+        result, so a bad sweep parameter fails where it is written.
+        """
         tier = self.tiers[tier_name]
-        new_tier = tier.model_copy(update=updates)
+        new_tier = TierEconomics(**{**tier.model_dump(), **updates})
         new_tiers = dict(self.tiers)
         new_tiers[tier_name] = new_tier
         return self.model_copy(update={"tiers": new_tiers})

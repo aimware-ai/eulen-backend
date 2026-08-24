@@ -17,7 +17,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .actions import ALL_ACTION_TYPES, ActionType, credit_cost, dollar_cost
-from .buckets import make_account
+from .buckets import Pool, make_account
 from .config import EulenEconomicConfig
 from .tiers import derive_bucket_capacities
 from .usage_model import ActionMix, UsageDistributionParams
@@ -38,6 +38,21 @@ class SimulationResult:
     p95_cost_per_user_usd: float
     p99_cost_per_user_usd: float
     exhaustion_rate: float
+    web_search_window_exhaustion_rate: float
+    """Share of attempted web-search calls the separate quota's two rolling
+    windows could not cover (EULEN_BACKEND_ARCHITECTURE.md Sec 18.2).
+
+    Measured **before** the overage fallback, and that is the whole point of
+    it. `exhaustion_rate` above counts outright refusals, which under this
+    function's deliberately unlimited `overage_headroom_credits` can never
+    occur -- so it reads 0% by construction and says nothing about whether a
+    limit binds. This column counts the moment the *quota* ran out, which is
+    the number that actually sizes the cap.
+
+    Reported apart from the general pool rather than folded into it, because
+    the two pools are two independent budgets and a combined figure would
+    hide exactly the case the two-pool model exists to distinguish: a student
+    out of web search who is not out of messages."""
     overage_purchase_rate: float
     mean_overage_cost_usd: float  # real $ cost of overage-covered actions (COGS)
     mean_overage_revenue_usd: float  # $ collected from selling those overage credits
@@ -106,6 +121,8 @@ def run_population_simulation(
     per_user_overage_credits = np.zeros(n_users)  # credits drawn from the overage ledger
     exhaustion_events = 0
     total_attempts = 0
+    web_search_window_exhaustion_events = 0
+    web_search_attempts = 0
     overage_users = 0
 
     window_seconds = simulated_days * 24 * 3600.0
@@ -114,6 +131,8 @@ def run_population_simulation(
         account = make_account(
             bucket_5h_credits=capacities.bucket_5h_credits,
             bucket_5d_credits=capacities.bucket_5d_credits,
+            web_search_5h_credits=capacities.web_search_5h_credits,
+            web_search_5d_credits=capacities.web_search_5d_credits,
         )
         account.overage.top_up(overage_headroom_credits)
 
@@ -130,10 +149,23 @@ def run_population_simulation(
             credit_amount = action_credit_costs[action]
             dollar_amount = action_dollar_costs[action]
 
-            result = account.try_spend(float(t), credit_amount)
-            total_attempts += 1
+            pool = (
+                Pool.WEB_SEARCH if action is ActionType.WEB_SEARCH else Pool.GENERAL
+            )
+            result = account.try_spend(float(t), credit_amount, pool)
+            if pool is Pool.WEB_SEARCH:
+                web_search_attempts += 1
+                if result.source != "rolling_window":
+                    # The quota itself ran out, whether or not overage caught
+                    # the call. Counting only outright refusals here would
+                    # report 0% for every candidate cap, since this function
+                    # grants unlimited overage headroom on purpose.
+                    web_search_window_exhaustion_events += 1
+            else:
+                total_attempts += 1
             if not result.allowed:
-                exhaustion_events += 1
+                if pool is Pool.GENERAL:
+                    exhaustion_events += 1
                 continue
             per_user_cost[u] += dollar_amount
             if result.source == "overage":
@@ -166,6 +198,9 @@ def run_population_simulation(
         p95_cost_per_user_usd=float(np.percentile(per_user_cost, 95)),
         p99_cost_per_user_usd=float(np.percentile(per_user_cost, 99)),
         exhaustion_rate=exhaustion_events / max(total_attempts, 1),
+        web_search_window_exhaustion_rate=(
+            web_search_window_exhaustion_events / max(web_search_attempts, 1)
+        ),
         overage_purchase_rate=overage_users / n_users,
         mean_overage_cost_usd=mean_overage_cost,
         mean_overage_revenue_usd=mean_overage_revenue,

@@ -169,3 +169,126 @@ def context_changed(
     if major:
         return CONTEXT_CHANGED_MAJOR.resolve(language).format(major=major)
     return None
+
+
+# --------------------------------------------------------- metering & billing (§18) ---
+#
+# §18.8's third obligation: "a hard block is a distinct, honest response carrying the
+# window that bound, the reset instant, and whether overage is available — never a
+# generic error." The strings below are the *authored* half of that; the window, the
+# exact reset instant and the overage flag ride in the error's typed details, because
+# they are facts a client branches on rather than words a student reads.
+#
+# **The reset instant is deliberately not in the copy.** `EULEN_UX_BLUEPRINT.md` §10.4's
+# own example reads "Back at 4:20pm", and a local time is exactly what this backend
+# cannot honestly produce: `users.timezone` arrives with Phase 10's scheduler (§14.2),
+# and until it does, formatting an instant server-side would render a student's block in
+# the wrong timezone. The instant is carried exactly, and the client — which knows the
+# device's timezone — renders it. That split is what keeps the promise precise instead
+# of approximately right.
+#
+# **Two pools mean two exhaustion messages, and that is the point** (§18.2). "The UI
+# reflects two independent budgets, not one combined bar, so a student who is out of web
+# search but not out of messages is never told they are 'out.'" A single string here
+# would undo that at the last step.
+#
+# **Overage is named only where it exists.** §18.7 presents overage plainly at the moment
+# of the block and never pre-sells it, so the clause appears in the blocked message and
+# nowhere else — and only in the variant used when a deployment can actually sell it.
+# Offering a remedy that does not exist is the same failure as hiding one that does.
+
+WINDOW_EXHAUSTED_GENERAL: Final = LocalisedText(
+    en="You're out of messages for now. Back when your window refills.",
+    ar="لقد استنفدت رسائلك في الوقت الحالي. سأعود حالما تتجدد حصتك.",
+)
+"""§18.8's hard block on the general pool, where overage cannot be bought."""
+
+WINDOW_EXHAUSTED_GENERAL_WITH_OVERAGE: Final = LocalisedText(
+    en=(
+        "You're out of messages for now. Back when your window refills — "
+        "or add credits if you can't wait that long."
+    ),
+    ar=(
+        "لقد استنفدت رسائلك في الوقت الحالي. سأعود حالما تتجدد حصتك — "
+        "أو يمكنك إضافة رصيد إن لم تستطع الانتظار."
+    ),
+)
+"""The same block where overage is for sale. `EULEN_UX_BLUEPRINT.md` §10.4's own wording,
+minus the local time the client renders."""
+
+WINDOW_EXHAUSTED_WEB_SEARCH: Final = LocalisedText(
+    en=(
+        "You're out of web searches for now. Everything else still works — "
+        "I just can't search the web until that budget refills."
+    ),
+    ar=(
+        "لقد استنفدت عمليات البحث في الويب في الوقت الحالي. كل شيء آخر ما زال يعمل — "
+        "لكنني لن أتمكن من البحث في الويب حتى تتجدد تلك الحصة."
+    ),
+)
+"""§18.2's separate quota, exhausted.
+
+The second sentence is the whole reason this string exists: a student out of web search
+is **not** out of messages, and saying so is what stops a capped budget reading as a
+dead product.
+"""
+
+WINDOW_EXHAUSTED_WEB_SEARCH_WITH_OVERAGE: Final = LocalisedText(
+    en=(
+        "You're out of web searches for now. Everything else still works — "
+        "I just can't search the web until that budget refills, or you add credits."
+    ),
+    ar=(
+        "لقد استنفدت عمليات البحث في الويب في الوقت الحالي. كل شيء آخر ما زال يعمل — "
+        "لكنني لن أتمكن من البحث في الويب حتى تتجدد تلك الحصة أو تضيف رصيدًا."
+    ),
+)
+"""The same, where overage is for sale."""
+
+NOT_ENTITLED: Final = LocalisedText(
+    en="Your plan doesn't include this one. Everything else is still open to you.",
+    ar="خطتك الحالية لا تشمل هذه الميزة. وكل ما عداها ما زال متاحًا لك.",
+)
+"""§5.3's tier gate, and deliberately **not** worded like an exhaustion block.
+
+The two are different facts with different remedies — one is waiting, the other is
+upgrading — and copy that blurred them would send a student to wait for a window that
+was never going to open. It names no tier and no price: what a plan costs belongs on the
+pricing surface, not inside a refusal.
+"""
+
+BILLING_UNAVAILABLE: Final = LocalisedText(
+    en="Billing isn't available right now. Nothing was charged — try again shortly.",
+    ar="خدمة الدفع غير متاحة في الوقت الحالي. لم يُخصم أي مبلغ — حاول مرة أخرى بعد قليل.",
+)
+"""The processor is unconfigured or unreachable (§32.44).
+
+"Nothing was charged" is the sentence that matters. A student who tried to pay and saw
+an error needs to know whether their card was touched before they try again, and the
+honest answer here is always no: this refusal happens before Stripe is called.
+"""
+
+ACTIVATION_KEY_INVALID: Final = LocalisedText(
+    en=(
+        "That activation key didn't work. Check it with whoever gave it to you — "
+        "it may already have been used."
+    ),
+    ar=("لم ينجح مفتاح التفعيل هذا. راجِعه مع الجهة التي زوّدتك به، فقد يكون استُخدم من قبل."),
+)
+"""§19.6's redeem refusal — one message for every cause.
+
+Unknown, already redeemed, and belonging to a lapsed institution are three different
+facts and one response, on the same reasoning §5.3's sign-in refusal gives: telling
+someone probing keys which of their guesses was closer is telling them how to keep going
+(§21.2). The copy still helps the student who has a real key, because the likely honest
+cause — someone else already used it — is the one it names.
+"""
+
+NO_BILLING_ACCOUNT: Final = LocalisedText(
+    en="There's nothing to manage yet — you're on the free plan and haven't been charged.",
+    ar="لا يوجد ما يمكن إدارته بعد — أنت على الخطة المجانية ولم يُخصم منك أي مبلغ.",
+)
+"""A billing-portal request from an account that has never transacted.
+
+Not an error the student caused, and worded so it does not read like one.
+"""

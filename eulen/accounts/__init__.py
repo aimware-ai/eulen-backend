@@ -13,13 +13,22 @@ rather than a lock-in (§32.4, §32.67): migrating providers is one interface
 implementation plus a `user_identities` backfill, not a re-keying of the database.
 
 Owns `users`, `user_identities`, `universities`, `majors`, `subscriptions`,
-`entitlement_snapshots`, `institutions`, `institution_seats` (§4.2). `device_signals` is
-§6.3's abuse-correlation table and belongs to `security`, which produces and reads it.
+`entitlement_snapshots`, `institutions`, `institution_seats` (§4.2), and §18's metering
+tables — `credit_buckets`, `web_search_quota`, `credit_ledger` and `overage_balances`.
+`device_signals` is §6.3's abuse-correlation table and belongs to `security`, which
+produces and reads it.
 
-**Phase 3 ships identity, the profile, the resolver and the soft delete.** Subscriptions,
-tiers, the two credit pools, institutional seats and the capabilities endpoint are §18
-and §19, which the plan sequences to Phase 4; Phase 4 extends `Principal` and
-`Entitlements` rather than introducing a second resolver.
+**Metering is here because §1 assigns §18 to this area**, and because the entitlement
+resolver and the credit check answer the same question at two levels of detail. The
+overage *balance* is here for the same reason: §18.7 puts it inside the enforcement check
+order, so it is read on every refused request. The overage *purchase* is `billing`'s.
+
+**Phase 3 shipped identity, the profile, the resolver and the soft delete. Phase 4 adds
+what a plan permits and what it costs**: the tier matrix (§10.2 of the blueprint), the
+two token-bucket pools (§18.2, §18.4), reserve-then-settle and the cost ledger (§18.5,
+§18.6, §25.2), institutional seats (§19.6), and §26.2's capabilities and usage endpoints.
+`Principal` and `Entitlements` were extended rather than joined by a second resolver —
+two answers to "what may this request do" is one answer too many.
 
 **This package holds every authored user-visible string this phase emits** (`copy.py`),
 in both languages (§22.1). That is deliberate: it is the package that owns
@@ -30,6 +39,8 @@ mutually dependent.
 
 from __future__ import annotations
 
+from eulen.accounts.buckets import BucketEngine, Capacities, Outcome, PoolState, SpendResult
+from eulen.accounts.credits import Admission, Budget, CreditService, Refusal, Usage
 from eulen.accounts.dependencies import (
     PUBLIC_PATHS,
     AccountsRuntime,
@@ -41,6 +52,21 @@ from eulen.accounts.dependencies import (
     require_principal,
     runtime_of,
 )
+from eulen.accounts.entitlements import (
+    MATRIX,
+    DashboardAccess,
+    DeepResearchAccess,
+    QueuePriority,
+    ReasoningCeiling,
+    SkillAccess,
+    TierEntitlements,
+    WriterAccess,
+    capacities_for,
+    effective_tier,
+    entitlements_for,
+    is_dormant,
+    permits,
+)
 from eulen.accounts.errors import ApiError, ErrorCode, ErrorResponse, handle_api_error
 from eulen.accounts.identity import (
     LAUNCH_PROVIDER,
@@ -49,6 +75,31 @@ from eulen.accounts.identity import (
     IdentityVerificationError,
     OidcIdentityProvider,
     VerifiedIdentity,
+)
+from eulen.accounts.institutions import (
+    VOLUME_SCHEDULE,
+    Institution,
+    InstitutionSeat,
+    InstitutionStatus,
+    SeatStatus,
+    discount_for,
+    hash_key,
+    mint_key,
+    normalise_key,
+    provision,
+    redeem,
+)
+from eulen.accounts.ledger import ModelCall, Purpose, Reservation, TokenRates, Weights
+from eulen.accounts.metering import (
+    ACTION_POOL,
+    Action,
+    CreditBucket,
+    CreditLedgerEntry,
+    LedgerStatus,
+    OverageBalance,
+    Pool,
+    WebSearchQuota,
+    Window,
 )
 from eulen.accounts.models import (
     DEFAULT_LANGUAGE,
@@ -60,31 +111,97 @@ from eulen.accounts.models import (
     UserIdentity,
 )
 from eulen.accounts.router import router
+from eulen.accounts.subscriptions import (
+    BillingInterval,
+    EntitlementSnapshot,
+    PlanOffer,
+    PlanSource,
+    Subscription,
+    SubscriptionStatus,
+    Tier,
+    TransitionReason,
+)
 
 __all__ = [
+    "ACTION_POOL",
     "DEFAULT_LANGUAGE",
     "LAUNCH_PROVIDER",
+    "MATRIX",
     "PUBLIC_PATHS",
+    "VOLUME_SCHEDULE",
     "AccountsRuntime",
+    "Action",
+    "Admission",
     "ApiError",
+    "BillingInterval",
+    "BucketEngine",
+    "Budget",
+    "Capacities",
     "ConsumingPrincipalDep",
+    "CreditBucket",
+    "CreditLedgerEntry",
+    "CreditService",
+    "DashboardAccess",
+    "DeepResearchAccess",
+    "EntitlementSnapshot",
     "Entitlements",
     "ErrorCode",
     "ErrorResponse",
     "IdentityProvider",
     "IdentityProviderNotConfiguredError",
     "IdentityVerificationError",
+    "Institution",
+    "InstitutionSeat",
+    "InstitutionStatus",
     "Language",
+    "LedgerStatus",
     "Major",
+    "ModelCall",
     "OidcIdentityProvider",
+    "Outcome",
+    "OverageBalance",
+    "PlanOffer",
+    "PlanSource",
+    "Pool",
+    "PoolState",
     "Principal",
     "PrincipalDep",
+    "Purpose",
+    "QueuePriority",
+    "ReasoningCeiling",
+    "Refusal",
+    "Reservation",
     "Role",
+    "SeatStatus",
+    "SkillAccess",
+    "SpendResult",
+    "Subscription",
+    "SubscriptionStatus",
+    "Tier",
+    "TierEntitlements",
+    "TokenRates",
+    "TransitionReason",
     "University",
+    "Usage",
     "User",
     "UserIdentity",
     "VerifiedIdentity",
+    "WebSearchQuota",
+    "Weights",
+    "Window",
+    "WriterAccess",
+    "capacities_for",
+    "discount_for",
+    "effective_tier",
+    "entitlements_for",
     "handle_api_error",
+    "hash_key",
+    "is_dormant",
+    "mint_key",
+    "normalise_key",
+    "permits",
+    "provision",
+    "redeem",
     "require_credit_consumption",
     "require_principal",
     "router",

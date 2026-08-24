@@ -20,19 +20,28 @@ would only be useful to someone probing the boundary.
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from enum import StrEnum
 from typing import Final
 
 from fastapi import Request, status
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, JsonValue
 
 from eulen.accounts.copy import (
     ACCOUNT_DELETED,
     ACCOUNT_RESTRICTED,
+    ACTIVATION_KEY_INVALID,
+    BILLING_UNAVAILABLE,
     CAPTCHA_REQUIRED,
     EMAIL_UNVERIFIED,
+    NO_BILLING_ACCOUNT,
+    NOT_ENTITLED,
     UNAUTHENTICATED,
+    WINDOW_EXHAUSTED_GENERAL,
+    WINDOW_EXHAUSTED_GENERAL_WITH_OVERAGE,
+    WINDOW_EXHAUSTED_WEB_SEARCH,
+    WINDOW_EXHAUSTED_WEB_SEARCH_WITH_OVERAGE,
     LocalisedText,
     language_from_accept,
 )
@@ -68,6 +77,33 @@ class ErrorCode(StrEnum):
     RATE_LIMITED = "rate_limited"
     """§6.4's infrastructure control. Carries no message — see `ApiError.message`."""
 
+    NOT_ENTITLED = "not_entitled"
+    """§5.3's tier gate: the plan does not include this capability at all.
+
+    **Distinct from `window_exhausted` by decision, not by accident** (§26.3). One is
+    fixed by upgrading and the other by waiting, and a client that could not tell them
+    apart could not offer the right next step."""
+
+    WINDOW_EXHAUSTED = "window_exhausted"
+    """§18.8's hard block, carrying the binding window and the exact reset instant in
+    `details`.
+
+    The single sharpest complaint found across the entire competitive research was an
+    undisclosed mid-task cliff (`EULEN_COMPETITIVE_LANDSCAPE.md` point 5). This code
+    exists so that a limit is never a generic error, and its `details` exist so the
+    client can say when, not merely that."""
+
+    BILLING_UNAVAILABLE = "billing_unavailable"
+    """The payment processor is unconfigured or unreachable (§32.44). Nothing was
+    charged, and the copy says so."""
+
+    NO_BILLING_ACCOUNT = "no_billing_account"
+    """A billing-portal request from an account that has never transacted (§19.2)."""
+
+    ACTIVATION_KEY_INVALID = "activation_key_invalid"
+    """§19.6's redeem refusal. One code for unknown, already-redeemed and lapsed, so a
+    prober learns nothing from which one they got (§21.2)."""
+
 
 class ErrorBody(BaseModel):
     """The `error` object every failure carries."""
@@ -79,6 +115,17 @@ class ErrorBody(BaseModel):
     """Authored copy in the caller's language, or `null` where there is deliberately
     none — §6.4 specifies a **bare** `429`, because a limit a real student cannot reach
     has nothing honest to say to the student who somehow did."""
+
+    details: dict[str, JsonValue] | None = None
+    """Machine-readable facts about this refusal, or `null` where there are none.
+
+    §18.8 requires a hard block to carry "the window that bound, the reset instant, and
+    whether overage is available", and none of those three is copy: a client branches on
+    them, renders the instant in the device's own timezone, and shows the overage option
+    only where it exists. Putting them here rather than inside `message` is what stops a
+    client parsing prose to find them — the failure mode §26.3's split between a stable
+    `code` and an authored `message` exists to prevent, arriving one layer down.
+    """
 
 
 class ErrorResponse(BaseModel):
@@ -103,11 +150,13 @@ class ApiError(Exception):
         *,
         copy: LocalisedText | None = None,
         headers: dict[str, str] | None = None,
+        details: dict[str, JsonValue] | None = None,
     ) -> None:
         self.code = code
         self.status_code = status_code
         self.copy = copy
         self.headers = headers
+        self.details = details
         super().__init__(code.value)
 
     def render(self, language: Language) -> ErrorResponse:
@@ -116,6 +165,7 @@ class ApiError(Exception):
             error=ErrorBody(
                 code=self.code,
                 message=self.copy.resolve(language) if self.copy is not None else None,
+                details=self.details,
             )
         )
 
@@ -230,3 +280,99 @@ def rate_limited() -> ApiError:
     step toward a student reading an infrastructure hiccup as a billing wall.
     """
     return ApiError(ErrorCode.RATE_LIMITED, status.HTTP_429_TOO_MANY_REQUESTS)
+
+
+def not_entitled() -> ApiError:
+    """§5.3's tier gate.
+
+    `403` rather than `402 Payment Required`: the request is understood and refused on
+    authorization grounds, and `402` would frame every locked capability as a bill
+    waiting to be paid — which is both wrong for an institutional seat holder and the
+    pushy version of §19.4's "never a manufactured upgrade prompt".
+    """
+    return ApiError(
+        ErrorCode.NOT_ENTITLED,
+        status.HTTP_403_FORBIDDEN,
+        copy=NOT_ENTITLED,
+    )
+
+
+def window_exhausted(
+    *,
+    pool: str,
+    binding_window: str,
+    reset_at: datetime | None,
+    overage_available: bool,
+    remaining_5h: str,
+    remaining_5d: str,
+) -> ApiError:
+    """§18.8's hard block: distinct, honest, and carrying everything it must.
+
+    `429` because this is a rate outcome rather than an authorization one, and
+    deliberately the same status as §6.4's infrastructure limiter but never the same
+    *code* — the two are told apart by `code`, which is what a client branches on, and
+    they carry entirely different bodies: this one has honest copy and typed details,
+    that one has neither by decision.
+
+    The copy varies on two axes and both matter. **Which pool** ran out, because a
+    student out of web search is not out of messages (§18.2). **Whether overage exists**,
+    because offering a remedy a deployment cannot sell is as dishonest as hiding one it
+    can (§18.7).
+    """
+    if pool == "web_search":
+        message = (
+            WINDOW_EXHAUSTED_WEB_SEARCH_WITH_OVERAGE
+            if overage_available
+            else WINDOW_EXHAUSTED_WEB_SEARCH
+        )
+    else:
+        message = (
+            WINDOW_EXHAUSTED_GENERAL_WITH_OVERAGE if overage_available else WINDOW_EXHAUSTED_GENERAL
+        )
+    return ApiError(
+        ErrorCode.WINDOW_EXHAUSTED,
+        status.HTTP_429_TOO_MANY_REQUESTS,
+        copy=message,
+        details={
+            "pool": pool,
+            "binding_window": binding_window,
+            # ISO-8601 with an offset, never a local time or a bare wall clock. The
+            # client renders it in the device's timezone; this backend does not yet know
+            # the student's (§14.2 brings `users.timezone` with the scheduler).
+            "reset_at": reset_at.isoformat() if reset_at is not None else None,
+            "overage_available": overage_available,
+            "remaining_5h": remaining_5h,
+            "remaining_5d": remaining_5d,
+        },
+    )
+
+
+def billing_unavailable() -> ApiError:
+    """The processor is unconfigured or unreachable (§32.44).
+
+    `503` rather than `500`: nothing is broken about the request, and the honest shape
+    of "try again shortly" is a service-unavailable, not an internal error.
+    """
+    return ApiError(
+        ErrorCode.BILLING_UNAVAILABLE,
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        copy=BILLING_UNAVAILABLE,
+    )
+
+
+def no_billing_account() -> ApiError:
+    """A portal request from an account with no Stripe customer (§19.2)."""
+    return ApiError(
+        ErrorCode.NO_BILLING_ACCOUNT,
+        status.HTTP_409_CONFLICT,
+        copy=NO_BILLING_ACCOUNT,
+    )
+
+
+def activation_key_invalid() -> ApiError:
+    """§19.6's redeem refusal, with one outcome for every cause."""
+    return ApiError(
+        ErrorCode.ACTIVATION_KEY_INVALID,
+        status.HTTP_400_BAD_REQUEST,
+        copy=ACTIVATION_KEY_INVALID,
+    )

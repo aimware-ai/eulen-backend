@@ -264,6 +264,53 @@ def scenario_overage_markup_sweep(
 
 
 # ---------------------------------------------------------------------------
+# Scenario 5c: web-search cap sweep -- the separate quota's sizing decision
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class WebSearchCapSweep:
+    """What each candidate web-search budget fraction actually buys.
+
+    This scenario exists to close EULEN_BACKEND_ARCHITECTURE.md Sec 33.2
+    item 8. That item is explicit that the sizing "is a real budget call,
+    not arithmetic", so this does not pick a number -- it renders the
+    consequences of each candidate side by side so the call can be made
+    against something. The active default lives in providers.py.
+    """
+
+    budget_fractions: list[float]
+    capacities_by_fraction: dict[float, dict[str, TierBucketCapacities]]
+    active_fraction_by_tier: dict[str, float]
+
+
+def scenario_web_search_cap_sweep(
+    config: EulenEconomicConfig,
+    budget_fractions: list[float] | None = None,
+) -> WebSearchCapSweep:
+    if not budget_fractions:
+        budget_fractions = [0.10, 0.15, 0.20, 0.25, 0.30, 0.40]
+
+    results: dict[float, dict[str, TierBucketCapacities]] = {}
+    for fraction in budget_fractions:
+        swept = config
+        for tier_name in config.tiers:
+            swept = swept.with_tier_update(
+                tier_name, web_search_budget_fraction_of_monthly_cogs=fraction
+            )
+        results[fraction] = all_tier_capacities(swept)
+
+    return WebSearchCapSweep(
+        budget_fractions=list(budget_fractions),
+        capacities_by_fraction=results,
+        active_fraction_by_tier={
+            name: tier.web_search_budget_fraction_of_monthly_cogs
+            for name, tier in config.tiers.items()
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
 # Scenario 6: exam-period aggregate concurrency check
 # ---------------------------------------------------------------------------
 
@@ -369,6 +416,7 @@ class FullScenarioSuite:
     council_on_escape: TierEligibilityScenario
     safety_margin_sweep: SafetyMarginSweepScenario
     overage_markup_sweep: OverageMarkupScenario
+    web_search_cap_sweep: WebSearchCapSweep
     exam_period_concurrency: ConcurrencyScenario
     growth_capacity: GrowthCapacityScenario
     institutional_discounts: InstitutionalDiscountScenario
@@ -389,6 +437,7 @@ def run_all_scenarios(config: EulenEconomicConfig | None = None) -> FullScenario
     council_on_escape = scenario_feature_eligibility(cfg, "council", "escape")
     safety_margin_sweep = scenario_safety_margin_sweep(cfg)
     overage_markup_sweep = scenario_overage_markup_sweep(cfg)
+    web_search_cap_sweep = scenario_web_search_cap_sweep(cfg)
     exam_period_concurrency = scenario_exam_period_concurrency(cfg)
     growth_capacity = scenario_growth_capacity(cfg)
     institutional_discounts = scenario_institutional_discounts(cfg)
@@ -402,6 +451,7 @@ def run_all_scenarios(config: EulenEconomicConfig | None = None) -> FullScenario
         council_on_escape=council_on_escape,
         safety_margin_sweep=safety_margin_sweep,
         overage_markup_sweep=overage_markup_sweep,
+        web_search_cap_sweep=web_search_cap_sweep,
         exam_period_concurrency=exam_period_concurrency,
         growth_capacity=growth_capacity,
         institutional_discounts=institutional_discounts,

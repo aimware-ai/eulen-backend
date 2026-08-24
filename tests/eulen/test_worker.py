@@ -25,6 +25,7 @@ from arq.worker import Worker
 
 from config import Environment, get_settings, load_settings
 from config.base import AppSettings, ServiceRole
+from eulen.billing.jobs import process_stripe_event, sweep_stripe_events
 from eulen.data.engine import Database
 from eulen.data.redis import NAMESPACE, KeyRole, RedisNotConfiguredError
 from eulen.security.jobs import (
@@ -83,13 +84,28 @@ def test_every_queue_has_a_registry_entry() -> None:
     assert set(QUEUE_FUNCTIONS) == set(JobQueue)
 
 
-def test_the_scheduled_queue_carries_this_phase_first_job() -> None:
-    """§24.1 puts the disposable-domain list refresh in the scheduled class, and §24.4
-    gives the system one scheduling mechanism to dispatch it through."""
-    assert QUEUE_FUNCTIONS[JobQueue.SCHEDULED] == (refresh_disposable_domains,)
+def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
+    """§24.1 puts list refreshes and outbox-style retries in the scheduled class, and
+    §24.4 gives the system one mechanism to dispatch them through.
+
+    Phase 3's disposable-domain refresh (§5.1) and Phase 4's Stripe-event sweeper
+    (§19.2) — the second is what makes the webhook's dispatch an optimisation rather
+    than a single point of loss.
+    """
+    assert QUEUE_FUNCTIONS[JobQueue.SCHEDULED] == (
+        refresh_disposable_domains,
+        sweep_stripe_events,
+    )
 
 
-@pytest.mark.parametrize("queue", [JobQueue.POST_TURN, JobQueue.LONG_RUNNING, JobQueue.BATCH])
+def test_the_post_turn_queue_carries_webhook_processing() -> None:
+    """§24.1's post-turn class is "seconds, must not block the response", which is the
+    latency contract a payment that has already been acknowledged needs on its way to a
+    student's entitlements (§19.2)."""
+    assert QUEUE_FUNCTIONS[JobQueue.POST_TURN] == (process_stripe_event,)
+
+
+@pytest.mark.parametrize("queue", [JobQueue.LONG_RUNNING, JobQueue.BATCH])
 def test_the_queues_no_phase_has_reached_are_honestly_empty(queue: JobQueue) -> None:
     """An empty tuple is a statement, not an omission — and it is what stops the
     corresponding process from starting."""
@@ -125,7 +141,7 @@ def test_the_entry_point_requires_exactly_one_queue(argv: list[str]) -> None:
         main(argv)
 
 
-@pytest.mark.parametrize("queue", [JobQueue.POST_TURN, JobQueue.LONG_RUNNING, JobQueue.BATCH])
+@pytest.mark.parametrize("queue", [JobQueue.LONG_RUNNING, JobQueue.BATCH])
 def test_starting_a_worker_for_an_empty_queue_says_why(queue: JobQueue) -> None:
     """Raised here rather than left to ARQ, so the message names the queue and the
     reason instead of surfacing as a generic complaint from inside a library."""
@@ -143,7 +159,7 @@ def test_arq_refuses_a_worker_with_no_functions() -> None:
     something about a library is a comment that rots; this does not.
     """
     with pytest.raises(RuntimeError, match="at least one function"):
-        Worker(functions=[], queue_name=JobQueue.POST_TURN.value)
+        Worker(functions=[], queue_name=JobQueue.LONG_RUNNING.value)
 
 
 def _procfile_entries() -> dict[str, str]:

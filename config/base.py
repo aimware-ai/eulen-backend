@@ -348,6 +348,215 @@ class AppSettings(BaseSettings):
     stripe_price_overage_credits: str | None = None
     """Stripe price id for an overage credit purchase (§18.7)."""
 
+    # ------------------------------------- entitlements & metering (§18) — P4 ---
+    #
+    # §18.1: "These values are configuration, read from a single source, never
+    # scattered as literals." This block is that source, and §18.3 puts `w_aux` in it
+    # explicitly -- "a coefficient, held in the same configuration source as the bucket
+    # capacities, not a constant in code".
+    #
+    # Every value here is re-derivable by running `economics/run.py`, and the
+    # recalibration trigger §18.1 sets is the first 30 days of production traffic or the
+    # first 1,000 active users, whichever comes first. That is why they are environment
+    # variables with documented defaults rather than constants: a recalibration is a
+    # configuration change, not a release.
+
+    credit_cost_usd: float = Field(default=0.000257, gt=0.0)
+    """Safety-margin-inclusive cost of one credit, in USD (§18.1).
+
+    $0.000257 -- a 35% padding on the $0.00019 raw figure, which is the dollar cost of
+    one Low-reasoning message at DeepInfra's observed pricing. This is the number the
+    whole credit abstraction is pegged to, and the one from which overage pricing is
+    derived (§18.7)."""
+
+    overage_price_multiplier: float = Field(default=1.4, ge=1.0)
+    """Markup on `credit_cost_usd` at which overage credits are sold (§18.7).
+
+    1.4x -- a modest markup, not sold at cost, simulated to close most of the
+    Deep-Research-on-Mach heavy-usage margin gap without being punitive. It is the
+    divisor that turns a Stripe purchase amount into a credit grant, which is why it
+    lives here rather than being re-derived at the call site."""
+
+    # -- General pool: text, attachments, Council, Deep Research (§18.1, §18.2) --------
+
+    credits_idle_5h: float = Field(default=292.0, ge=0.0)
+    """Idle's 5-hour general-pool capacity, in credits (§18.1). [DECIDED]"""
+
+    credits_idle_5d: float = Field(default=950.0, ge=0.0)
+    """Idle's 5-day general-pool capacity (§18.1). [DECIDED]"""
+
+    credits_mach_5h: float = Field(default=731.0, ge=0.0)
+    """Mach's 5-hour general-pool capacity (§18.1). [DECIDED]"""
+
+    credits_mach_5d: float = Field(default=2376.0, ge=0.0)
+    """Mach's 5-day general-pool capacity (§18.1). [DECIDED]"""
+
+    credits_escape_5h: float = Field(default=1754.0, ge=0.0)
+    """Escape's 5-hour general-pool capacity (§18.1). [DECIDED]"""
+
+    credits_escape_5d: float = Field(default=5702.0, ge=0.0)
+    """Escape's 5-day general-pool capacity (§18.1). [DECIDED]
+
+    The 5-day:5-hour ratio is 3.25x across every tier, deliberately widened from a
+    first-pass 2.222x so a realistic multi-day exam-period pattern fits without granting
+    five independent maximal days (`EULEN_UNIT_ECONOMICS.md` §10.3)."""
+
+    # -- Web-search quota: the separate pool (§18.2) -----------------------------------
+    #
+    # §33.2 item 8 recorded these as genuinely undecided -- "a separate quota needs
+    # per-tier numbers that no document supplies" -- and the implementation plan's §15
+    # named it the one item on the critical path. They are derived rather than invented:
+    # `economics/` now models the third and fourth buckets, and these are its output at a
+    # web-search budget share of 25% of each tier's monthly COGS ceiling, approved by the
+    # founder on 2026-08-23.
+    #
+    # One budget share across all three tiers, so the entitlement matrix's "Included,
+    # capped / Higher cap / Highest cap" ladder (`EULEN_UX_BLUEPRINT.md` §10.2) falls out
+    # of the ceilings ($1.00 / $2.50 / $6.00) rather than being three separate judgments.
+    #
+    # The 5-hour bucket is what binds in practice, not the monthly budget: one call
+    # weighs ~31.6 credits against a ~1-credit baseline message, so Idle's 73 credits is
+    # 2.3 calls -- enough for two consecutive searches on one question, which a 20% share
+    # would not have been. Full-allowance cost is +$0.19/user/month on Idle, +$0.46 on
+    # Mach, +$1.11 on Escape, and the general-pool capacities above are unchanged by it.
+
+    web_search_credits_idle_5h: float = Field(default=73.0, ge=0.0)
+    """Idle's 5-hour web-search capacity, in credits (§18.2). ~2.3 calls."""
+
+    web_search_credits_idle_5d: float = Field(default=238.0, ge=0.0)
+    """Idle's 5-day web-search capacity (§18.2). ~7.5 calls."""
+
+    web_search_credits_mach_5h: float = Field(default=183.0, ge=0.0)
+    """Mach's 5-hour web-search capacity (§18.2). ~5.8 calls."""
+
+    web_search_credits_mach_5d: float = Field(default=594.0, ge=0.0)
+    """Mach's 5-day web-search capacity (§18.2). ~18.8 calls."""
+
+    web_search_credits_escape_5h: float = Field(default=439.0, ge=0.0)
+    """Escape's 5-hour web-search capacity (§18.2). ~13.9 calls."""
+
+    web_search_credits_escape_5d: float = Field(default=1425.0, ge=0.0)
+    """Escape's 5-day web-search capacity (§18.2). ~45.1 calls."""
+
+    # -- Action weights (§18.3) --------------------------------------------------------
+    #
+    # `EULEN_UNIT_ECONOMICS.md` §2.2's table, as regenerated by `economics/run.py`. The
+    # unrounded figures are used rather than the architecture's "~" shorthand, because
+    # rounding 31.58 to 32 would silently change what a tier's allowance buys.
+
+    credit_weight_low: float = Field(default=1.0, gt=0.0)
+    """A Low-reasoning message. The peg: 1 credit is this, by definition (§18.3)."""
+
+    credit_weight_medium: float = Field(default=2.5, gt=0.0)
+    """A Medium-reasoning message (§18.3)."""
+
+    credit_weight_high: float = Field(default=6.0, gt=0.0)
+    """A High-reasoning message (§18.3)."""
+
+    credit_weight_council: float = Field(default=30.0, gt=0.0)
+    """One Council deliberation -- four panelists plus a synthesis pass (§18.3)."""
+
+    credit_weight_attachment: float = Field(default=84.21, gt=0.0)
+    """Processing one attachment, at an assumed five pages (§18.3)."""
+
+    credit_weight_deep_research: float = Field(default=2578.95, gt=0.0)
+    """One Deep Research run (§18.3).
+
+    The single largest weight in the model, and the least certain: it amortizes a
+    $49/month Elicit seat over an assumed 100 calls a month, and §33.2 item 1 records
+    that the divisor is arbitrary because Elicit's real terms have never been
+    established. It is configuration precisely so that a commercial conversation moves a
+    variable rather than a release."""
+
+    credit_weight_web_search: float = Field(default=31.58, gt=0.0)
+    """One web-search call, drawn from the separate quota rather than the general pool
+    (§18.2, §18.3)."""
+
+    credit_weight_auxiliary: float = Field(default=0.4, ge=0.0)
+    """`w_aux` -- the additive per-turn auxiliary weight (§18.3, §32.68).
+
+    Covers the model calls a user turn causes but did not request: the router on every
+    turn, the memory lifecycle judge, compaction when it fires, title generation on a
+    thread's first turn, and skill suggestion.
+
+    **Additive, never a multiplier.** The auxiliary work does not scale with reasoning
+    tier -- the router runs at `off` effort whether the turn is Low or High -- so a
+    multiplier would overcharge High-reasoning turns for work that costs the same on
+    every turn.
+
+    0.4 is an order-of-magnitude estimate, and §33.1 item 2 is explicit that "the real
+    value could plausibly land anywhere between 0.2 and 0.8, and nothing but measurement
+    will settle it". §25.2's ledger is what settles it; if the measured value moves
+    effective headroom far from §4.8.1's generosity principle, that returns to the
+    founders as a bucket-sizing question rather than a coefficient one."""
+
+    # -- Provider token pricing, for the cost ledger (§25.2) ---------------------------
+
+    inference_input_price_per_million: float = Field(default=0.08, ge=0.0)
+    """USD per million input tokens (§9.1). DeepInfra's observed rate."""
+
+    inference_output_price_per_million: float = Field(default=0.18, ge=0.0)
+    """USD per million output tokens (§9.1). DeepInfra's observed rate."""
+
+    inference_cached_input_price_per_million: float | None = None
+    """USD per million cached input tokens, or absent (§9.1, §33.1 item 4).
+
+    Absent by default, and deliberately: DeepInfra's cache-read rate is **not broken out
+    in the sourced pricing**, so §33.1 item 4 lists establishing whether cached input is
+    priced differently at all as an experiment. Until it is run, cached input is billed
+    at the ordinary input rate -- which assumes no discount and therefore never
+    understates a cost. Setting this variable is how that experiment's answer lands."""
+
+    # --------------------------------------------------------- billing (§19) — P4 ---
+
+    billing_checkout_success_url: str | None = None
+    """Where Stripe Checkout returns a student after a completed purchase (§19.2).
+
+    Server-side configuration rather than a field on the request body. A client-supplied
+    return URL is an open redirect wearing a checkout flow's clothes, and handing one to
+    a payment processor is the worst available place to have it."""
+
+    billing_checkout_cancel_url: str | None = None
+    """Where Stripe Checkout returns a student who abandoned the purchase (§19.2)."""
+
+    billing_portal_return_url: str | None = None
+    """Where the Stripe billing portal returns a student when they are done (§19.2)."""
+
+    billing_price_cache_seconds: int = Field(default=3600, gt=0)
+    """How long a price fetched from Stripe is reused before it is fetched again.
+
+    §19.3 requires prices, intervals and the daily-equivalent to be **computed values**
+    so a price change never needs a client release, and §19.2 makes Stripe the sole
+    source of truth for money -- so the amounts are read from Stripe rather than
+    configured here, and this is the staleness bound on that read. An hour: long enough
+    that a pricing page is not a Stripe round trip per view, short enough that a price
+    change is live the same morning it is made."""
+
+    admin_api_secret: str | None = None
+    """Shared secret authenticating the machine-only administrative surface (§19.6).
+
+    Institutional signup is **sales-assisted only**, and no self-serve institutional
+    checkout endpoint exists -- so seat provisioning reaches this backend through a
+    signed, machine-only endpoint outside `/v1` rather than through the product API.
+    This is one capability of that administrative surface, not the whole of it.
+
+    **Absent means the surface is unavailable, not open** -- every request to it is
+    refused, which is the same "configuration is not availability" honesty §32.44 applies
+    everywhere else (§21.1). It is deliberately not narrowed to required in production: a
+    deployment that performs no administrative operations should not have to carry a
+    credential that mints paid subscriptions."""
+
+    # ---------------------------------------------------- cost ledger (§25.2) — P4 ---
+
+    analytics_cost_ledger_datasource: str = "eulen_cost_ledger"
+    """Tinybird datasource receiving §25.2's cost-ledger stream.
+
+    A default rather than a required variable: the name is part of the schema Eulen
+    owns, not a per-deployment fact, and a deployment that renames it has one variable to
+    set. Ingestion is skipped entirely when `ANALYTICS_API_URL` is absent, which is the
+    correct local behaviour -- the Postgres ledger is the transactional record either
+    way, and Tinybird is the aggregate sink beside it."""
+
     # ----------------------------------------------- external retrieval (§10) — P8 ---
 
     elicit_api_key: str | None = None

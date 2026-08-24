@@ -1,0 +1,391 @@
+"""§26.2's billing routes, and the Stripe webhook receiver (§19.2, §19.6).
+
+**The webhook follows the Track A discipline exactly** (§19.2), and the order is the
+whole point:
+
+    verify → persist the raw envelope synchronously (one indexed insert) → 200 → dispatch
+
+Assigning all storage to the worker would lose an event outright if Redis were
+unavailable at the moment of receipt, and would remove the unique constraint that makes
+duplicate delivery safe. Acknowledging before persisting would lose it if the process
+died. So the insert happens on the request, and it is one insert against a primary key.
+
+**Unknown event types are stored and acknowledged, never rejected.** Refusing an
+unrecognised type converts a delivery into an infinite retry — Stripe would redeliver
+forever, and the backlog would eventually delay the events that do matter.
+
+**The webhook is the one route outside the authorization boundary** (§5.3). It is
+authenticated by signature rather than by bearer token, which is why it is in
+`PUBLIC_PATHS` — exempt from that dependency, and not from authentication.
+
+**There is no institutional checkout endpoint here, and that is a decision** (§19.6).
+Institutional signup is sales-assisted only. The only institutional surface a student
+touches is `POST /v1/billing/redeem-key`, and the only one an operator touches is the
+machine-only administrative endpoint outside `/v1`.
+
+**Idempotency keys are accepted on the cost-incurring routes** (§26.3) and passed
+through to Stripe, which dedupes them natively. Storing a second copy of that mechanism
+here would be a second answer to "has this already happened" that can disagree with the
+processor's own.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from datetime import UTC, datetime, timedelta
+from typing import Annotated, Final
+
+import stripe
+from arq import ArqRedis
+from fastapi import APIRouter, Header, Request, Response, status
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.exc import IntegrityError
+
+from eulen.accounts import errors
+from eulen.accounts.dependencies import PrincipalDep, runtime_of
+from eulen.accounts.institutions import institution_of, redeem
+from eulen.accounts.subscriptions import (
+    BillingInterval,
+    SubscriptionStatus,
+    Tier,
+    TransitionReason,
+    transition,
+)
+from eulen.analytics.outbox import EventType, Outbox
+from eulen.billing.jobs import PROCESS_STRIPE_EVENT
+from eulen.billing.models import StripeEvent
+from eulen.billing.runtime import billing_runtime
+from eulen.billing.service import (
+    METADATA_INTERVAL,
+    METADATA_PURPOSE,
+    METADATA_TIER,
+    METADATA_USER_ID,
+    PURPOSE_OVERAGE,
+    PURPOSE_SUBSCRIPTION,
+)
+from eulen.billing.stripe_gateway import SIGNATURE_HEADER
+from eulen.security.abuse import client_address
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(tags=["billing"])
+
+REDEEM_LIMIT_PER_HOUR: Final = 10
+REDEEM_WINDOW: Final = timedelta(hours=1)
+"""§19.6's per-IP limit on activation-key redemption.
+
+An activation key is a bearer credential, so an unlimited redeem endpoint is an offline
+guessing attack given an online oracle. Ten an hour is far above what a student with a
+real key needs — they have one, and they type it once — and far below what a search
+needs to be worth attempting. It is deliberately much tighter than §6.4's general
+per-user limit, because this endpoint has a completely different threat model: the
+general limiter stops scripted enumeration of the API, and this one stops enumeration of
+a secret.
+
+The key's own 150 bits of entropy is what actually makes guessing hopeless; this is the
+control that stops an attacker spending Eulen's database on finding that out.
+"""
+
+
+class CheckoutRequest(BaseModel):
+    """`POST /v1/billing/checkout` (§26.2)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tier: Tier
+    interval: BillingInterval = BillingInterval.YEAR
+    """Annual by default, matching the toggle's own default position (§19.3). A client
+    that sends nothing gets the plan the pricing page had selected."""
+
+
+class RedeemRequest(BaseModel):
+    """`POST /v1/billing/redeem-key` (§19.6, §26.2)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = Field(min_length=1, max_length=64)
+    """The activation key as the student typed it. Case and dashes are presentation and
+    are normalised server-side, so a key copied out of an email still works."""
+
+
+class CheckoutResponse(BaseModel):
+    """Where to send the student to pay."""
+
+    model_config = ConfigDict(frozen=True)
+
+    checkout_url: str
+
+
+class PortalResponse(BaseModel):
+    """Where to send the student to manage their billing."""
+
+    model_config = ConfigDict(frozen=True)
+
+    portal_url: str
+
+
+class RedeemResponse(BaseModel):
+    """The plan an activation key put the student on (§19.6)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    tier: Tier
+    institution_name: str
+
+
+@router.post("/v1/billing/checkout", summary="Start a subscription purchase")
+async def start_checkout(
+    request: Request,
+    principal: PrincipalDep,
+    body: CheckoutRequest,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+) -> CheckoutResponse:
+    """Open a Stripe Checkout session for a plan (§19.2).
+
+    Idle is refused rather than treated as a downgrade: there is nothing to buy, and a
+    checkout that charged nothing would be a confusing way to say so. Moving *down* a
+    tier is the portal's job, because that is where Stripe puts it and because a
+    downgrade must produce the webhook that records it (§19.5).
+    """
+    runtime = billing_runtime(request)
+    if body.tier is Tier.IDLE:
+        raise errors.not_entitled()
+    if not runtime.gateway.can_checkout:
+        raise errors.billing_unavailable()
+
+    reference = runtime.gateway.price_ref_for(body.tier, body.interval)
+    if reference is None:
+        raise errors.billing_unavailable()
+
+    subscription = principal.entitlements.subscription
+    url = await runtime.gateway.checkout_session(
+        price_id=reference.price_id,
+        mode="subscription",
+        client_reference_id=str(principal.user_id),
+        customer_id=subscription.stripe_customer_id,
+        customer_email=principal.user.email,
+        metadata={
+            METADATA_USER_ID: str(principal.user_id),
+            METADATA_PURPOSE: PURPOSE_SUBSCRIPTION,
+            METADATA_TIER: body.tier.value,
+            METADATA_INTERVAL: body.interval.value,
+        },
+        idempotency_key=idempotency_key,
+    )
+    if url is None:
+        raise errors.billing_unavailable()
+    return CheckoutResponse(checkout_url=url)
+
+
+@router.post("/v1/billing/portal", summary="Manage billing")
+async def open_portal(request: Request, principal: PrincipalDep) -> PortalResponse:
+    """Open the Stripe billing portal (§19.2, §19.6).
+
+    Reachable by **every** student who has a Stripe customer, including one on an
+    institutional seat: §19.6 requires that a student on a seat can still add a personal
+    payment method, purely as a standing fallback, "even while fully covered by the
+    institution. The billing settings surface is therefore identical for institutional
+    and individual students." There is no institutional branch in this handler, and that
+    absence is the requirement.
+    """
+    runtime = billing_runtime(request)
+    if not runtime.gateway.can_open_portal:
+        raise errors.billing_unavailable()
+
+    customer_id = principal.entitlements.subscription.stripe_customer_id
+    if customer_id is None:
+        raise errors.no_billing_account()
+
+    url = await runtime.gateway.portal_session(customer_id)
+    if url is None:
+        raise errors.billing_unavailable()
+    return PortalResponse(portal_url=url)
+
+
+@router.post("/v1/billing/overage", summary="Buy overage credits")
+async def buy_overage(
+    request: Request,
+    principal: PrincipalDep,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+) -> CheckoutResponse:
+    """Open a Checkout session for overage credits (§18.7).
+
+    **Offered at the moment of a block, never pre-sold** (§18.7,
+    `EULEN_UX_BLUEPRINT.md` §10.5). This route exists because the block's response says
+    overage is available; nothing in this backend pushes a student toward it, and there
+    is no endpoint that asks whether one should be prompted.
+
+    Quantity is adjustable, so a student who needs two packs buys two in one session
+    rather than repeating the flow — and the grant is computed from what Stripe actually
+    charged, so buying two grants twice the credits with no second number anywhere.
+    """
+    runtime = billing_runtime(request)
+    price_id = runtime.gateway.overage_price_id
+    if price_id is None or not runtime.gateway.can_checkout:
+        raise errors.billing_unavailable()
+
+    subscription = principal.entitlements.subscription
+    url = await runtime.gateway.checkout_session(
+        price_id=price_id,
+        mode="payment",
+        client_reference_id=str(principal.user_id),
+        customer_id=subscription.stripe_customer_id,
+        customer_email=principal.user.email,
+        metadata={
+            METADATA_USER_ID: str(principal.user_id),
+            METADATA_PURPOSE: PURPOSE_OVERAGE,
+        },
+        allow_quantity=True,
+        idempotency_key=idempotency_key,
+    )
+    if url is None:
+        raise errors.billing_unavailable()
+    return CheckoutResponse(checkout_url=url)
+
+
+@router.post("/v1/billing/redeem-key", summary="Redeem an institutional activation key")
+async def redeem_key(
+    request: Request, principal: PrincipalDep, body: RedeemRequest
+) -> RedeemResponse:
+    """Claim an institutional seat (§19.6).
+
+    **Possessing a valid key is the proof of eligibility** — there is no separate
+    university-email verification layered on top, by founder decision. The key is
+    redeemed atomically and is single-use; the seat becomes a full annual Mach or Escape
+    subscription with exactly the entitlements any other student on that tier has.
+
+    Rate-limited per IP before anything is read, because the limit exists to stop
+    guessing rather than to stop a student — and a limiter that ran after the database
+    lookup would be a limiter that still costs a lookup per guess.
+    """
+    # No billing runtime here on purpose: redeeming a seat charges nothing and calls
+    # Stripe not at all. §19.6 makes possessing a valid key the whole proof of
+    # eligibility, and the seat is already paid for by the institution's invoice.
+    accounts = runtime_of(request)
+
+    address = client_address(dict(request.headers), request.client.host if request.client else None)
+    decision = await accounts.limiter.check(
+        "redeem", address, limit=REDEEM_LIMIT_PER_HOUR, window=REDEEM_WINDOW
+    )
+    if not decision.allowed:
+        raise errors.rate_limited()
+
+    now = datetime.now(UTC)
+    async with accounts.database.session() as session:
+        seat = await redeem(session, key=body.key, user_id=principal.user_id, now=now)
+        if seat is None:
+            raise errors.activation_key_invalid()
+
+        institution = await institution_of(session, seat)
+        await transition(
+            session,
+            principal.user_id,
+            tier=institution.tier,
+            # §19.6: the seat is covered by the institution's invoice, not the student's
+            # card. The status says who is paying; it changes no entitlement.
+            status=SubscriptionStatus.INSTITUTIONAL,
+            reason=TransitionReason.SEAT_REDEEMED,
+            at=now,
+            billing_interval=institution.billing_interval,
+            institution_seat_id=seat.id,
+        )
+        await Outbox(session).record(
+            EventType.INSTITUTION_LICENSE_ACTIVATED,
+            now,
+            {
+                "institution_id": str(institution.id),
+                "user_id": str(principal.user_id),
+                "tier": institution.tier.value,
+            },
+        )
+        name = institution.name
+        tier = institution.tier
+
+    return RedeemResponse(tier=tier, institution_name=name)
+
+
+@router.post(
+    "/webhooks/stripe",
+    summary="Stripe webhook receiver",
+    include_in_schema=False,
+)
+async def receive_webhook(request: Request) -> Response:
+    """Verify, persist, acknowledge, dispatch (§19.2).
+
+    `include_in_schema=False` because this is Stripe's endpoint, not a client's: it takes
+    no bearer token, its body shape is Stripe's, and publishing it in the API schema
+    would advertise a route no client should ever call.
+
+    **A bad signature is a `400` and nothing else happens** — no row, no dispatch. §19.2
+    makes an unverified webhook an unauthenticated write to entitlement state, so this
+    check is the authentication for this route and it comes first, over the raw bytes.
+
+    **A duplicate delivery is a `200`**, because it is not an error: at-least-once
+    delivery is assumed, the primary key refuses the second insert, and telling Stripe
+    anything other than "received" would make it keep trying.
+    """
+    runtime = billing_runtime(request)
+    if not runtime.gateway.can_verify_webhooks:
+        # No signing secret means nothing here can be trusted. Refusing is the only
+        # honest answer: accepting unverified writes to entitlement state would be worse
+        # than being unavailable (§32.44, §21.1).
+        logger.error("Stripe webhook received with no signing secret configured")
+        return Response(status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
+
+    payload = await request.body()
+    signature = request.headers.get(SIGNATURE_HEADER)
+    if signature is None:
+        return Response(status_code=status.HTTP_400_BAD_REQUEST)
+
+    try:
+        event = runtime.gateway.construct_event(payload, signature)
+    except (stripe.SignatureVerificationError, ValueError):
+        # One response for a forged signature and for a malformed body. Neither came
+        # from Stripe, and distinguishing them would only help whoever sent them.
+        logger.warning("Stripe webhook signature verification failed")
+        return Response(status_code=status.HTTP_400_BAD_REQUEST)
+
+    accounts = runtime_of(request)
+    stored = True
+    try:
+        async with accounts.database.session() as session:
+            session.add(
+                StripeEvent(
+                    stripe_event_id=event.id,
+                    event_type=event.type,
+                    # The raw verified bytes, parsed once. Not `dict(event)`: the SDK
+                    # wraps nested objects in its own types, which do not serialise to
+                    # JSONB cleanly and would store the SDK's shape rather than Stripe's.
+                    # §19.2 asks for the envelope as sent, and this is it.
+                    payload=json.loads(payload),
+                )
+            )
+    except IntegrityError:
+        # The primary key did its job: this is a redelivery. Acknowledged, not retried.
+        stored = False
+        logger.info("Stripe event redelivered", extra={"stripe_event_id": event.id})
+
+    if stored:
+        await _dispatch(runtime.queue, event.id)
+    return Response(status_code=status.HTTP_200_OK)
+
+
+async def _dispatch(queue: ArqRedis | None, event_id: str) -> None:
+    """Hand a persisted event to a worker (§19.2).
+
+    **A failed dispatch is logged and swallowed, never surfaced.** The row is already
+    durable and `processed_at IS NULL` is the real queue — the scheduled sweeper picks up
+    anything a dispatch dropped. Returning an error to Stripe here would ask it to
+    redeliver an event that is safely stored, which is the opposite of what persisting
+    first bought.
+    """
+    if queue is None:
+        return
+    try:
+        await queue.enqueue_job(PROCESS_STRIPE_EVENT, event_id, _job_id=f"stripe:{event_id}")
+    except Exception:
+        logger.warning(
+            "Stripe event dispatch failed; the sweeper will collect it",
+            extra={"stripe_event_id": event_id},
+        )

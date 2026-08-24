@@ -1,11 +1,15 @@
 # The four process roles one codebase runs as (§30.1), declared from the first deploy so
 # the process split is legible in the deployment manifest rather than discovered later.
 #
-# `api`, `scheduler` and the scheduled-queue worker are live. The rest are written out
-# with the commands they will take and the phase that activates them, because a Procfile
-# entry pointing at code that does not exist -- or at code that cannot start -- is not a
-# placeholder for a process; it is a crash loop, and on Railway it is a crash loop in a
-# service that bills for it.
+# `api`, `scheduler` and the scheduled- and post-turn-queue workers are live. The rest
+# are written out with the commands they will take and the phase that activates them,
+# because a Procfile entry pointing at code that does not exist -- or at code that cannot
+# start -- is not a placeholder for a process; it is a crash loop, and on Railway it is a
+# crash loop in a service that bills for it.
+#
+# `worker-post-turn` went live in Phase 4: it processes verified Stripe webhooks (§19.2),
+# which is the post-turn class's "seconds, must not block the response" contract applied
+# to a payment that has already been acknowledged (§24.1).
 #
 # There is one worker entry per queue class, not one worker (§24.2). The classes are
 # separated so they can be scaled against each other, and a process draining all four
@@ -22,10 +26,8 @@ scheduler: python -m eulen.scheduler
 
 worker-scheduled: python -m eulen.worker scheduled
 
-# worker-post-turn:    python -m eulen.worker post_turn
-#            Memory lifecycle, streak and recap counters, analytics and ledger writes
-#            (§24.1). Seconds, and must not block the response. No job registered yet;
-#            Phase 4's ledger writes and Phase 6's memory lifecycle are the first.
+worker-post-turn: python -m eulen.worker post_turn
+
 #
 # worker-long-running: python -m eulen.worker long_running
 #            Deep Research, Council, agent tasks, attachment ingestion, exports (§24.1).

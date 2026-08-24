@@ -1,0 +1,483 @@
+"""The metering service: admission, settlement, release, and disclosure (§18).
+
+This is the one entry point every later phase uses to spend a student's credits. It
+composes four things that are deliberately separate underneath — the tier matrix
+(`entitlements`), the atomic buckets (`buckets`), the ledger (`ledger`), and the
+Tinybird cost stream (`analytics.tinybird`) — so that no caller assembles the sequence
+itself and gets one of the steps wrong.
+
+**A tier gate and a usage block are different facts, and this module never conflates
+them** (§18.8, §26.3). An Idle student asking for Deep Research is *not entitled*; a
+Mach student who has spent their window is *blocked until an exact instant*. They have
+different error codes, different copy, and different remedies — upgrading versus
+waiting or buying overage — and telling a student they are "out of credits" when the
+capability was never theirs is the dishonest version of both.
+
+**Disclosure comes before the block, always** (§18.8). Remaining budget in both windows
+is queryable at any time and is returned alongside every admission, so a client can
+surface a lighter signal once a window is more than roughly three-quarters spent. The
+single sharpest complaint found across the entire competitive research was an
+undisclosed mid-task cliff; this is the mechanism that makes that impossible rather than
+unlikely.
+
+**Order of operations on admission, and why it is that order.** Check the tier gate,
+then check-and-deduct atomically, then write the ledger row, then start the work. The
+gate first because a refusal that costs no Redis round trip is the cheapest correct
+answer. The deduct before the ledger row because the deduct is the thing that must be
+atomic and the row is the thing that must be recoverable — a row written first and a
+deduct that then failed would be a charge with no spend behind it.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
+from enum import StrEnum
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from config.base import AppSettings
+from eulen.accounts.buckets import BucketEngine, Capacities, Outcome, PoolState
+from eulen.accounts.entitlements import (
+    TierEntitlements,
+    capacities_for,
+    effective_tier,
+    entitlements_for,
+    permits,
+)
+from eulen.accounts.ledger import (
+    ModelCall,
+    Purpose,
+    Reservation,
+    Settlement,
+    TokenRates,
+    Weights,
+    open_reservation,
+    release,
+    settle,
+)
+from eulen.accounts.metering import ACTION_POOL, Action, Pool, Window
+from eulen.accounts.subscriptions import Subscription
+from eulen.analytics.tinybird import CostEvent, CostLedgerStream
+
+logger = logging.getLogger(__name__)
+
+
+class Refusal(StrEnum):
+    """Why an action was not admitted. Never `None`, and never a generic error."""
+
+    NOT_ENTITLED = "not_entitled"
+    """The tier does not include this capability at all (§5.3). Waiting does not help;
+    upgrading does."""
+
+    WINDOW_EXHAUSTED = "window_exhausted"
+    """§18.8's hard block. Waiting helps, and the response says exactly how long for."""
+
+
+@dataclass(frozen=True, slots=True)
+class Budget:
+    """One pool's remaining budget, as §18.8 requires it disclosed.
+
+    Both windows, always. §18.2 shows **two independent budgets, not one combined bar**,
+    and §18.1's dual windows mean each budget is itself two numbers — a student out of
+    their 5-hour window but not their 5-day one is in a genuinely different position
+    from one who is out of both, and a single "remaining" figure cannot say which.
+    """
+
+    pool: Pool
+    remaining_5h: Decimal
+    remaining_5d: Decimal
+    capacity_5h: Decimal
+    capacity_5d: Decimal
+
+    @property
+    def fraction_remaining(self) -> Decimal:
+        """The tighter of the two windows as a fraction of its capacity.
+
+        What a composer renders its lighter signal from once a window is more than
+        roughly three-quarters spent (§18.8). Expressed as the *tighter* fraction
+        because that is the one that will actually stop the next turn.
+        """
+        fractions = [
+            self.remaining_5h / self.capacity_5h if self.capacity_5h > 0 else Decimal(0),
+            self.remaining_5d / self.capacity_5d if self.capacity_5d > 0 else Decimal(0),
+        ]
+        return min(fractions)
+
+
+@dataclass(frozen=True, slots=True)
+class Usage:
+    """Everything §18.8's first obligation asks be queryable at any time."""
+
+    general: Budget
+    web_search: Budget
+    overage_credits: Decimal
+
+    def budget(self, pool: Pool) -> Budget:
+        return self.general if pool is Pool.GENERAL else self.web_search
+
+
+@dataclass(frozen=True, slots=True)
+class Admission:
+    """The outcome of asking to spend.
+
+    Carries the budget on **both** the admitted and the refused path, because §18.8's
+    disclosure obligation does not pause when a request is refused — a client that has
+    just been blocked is exactly the client that needs to render the remaining budget
+    and the reset instant.
+    """
+
+    reservation: Reservation | None
+    refusal: Refusal | None
+    usage: Usage
+    binding_window: Window | None = None
+    """Which window bound, on a `WINDOW_EXHAUSTED` refusal (§18.8)."""
+
+    reset_at: datetime | None = None
+    """The exact instant the request would become affordable (§18.8).
+
+    Computable because a token bucket's refill rate is known. `None` on a refusal means
+    waiting will never make this affordable — the action costs more than the tier's
+    entire window — which is a different sentence for the client to say.
+    """
+
+    overage_available: bool = False
+    """Whether purchased credits can be bought to continue right now (§18.7).
+
+    Overage is **presented plainly at the moment of the block, never pre-sold or pushed
+    proactively** — so this flag is populated only on a refusal, and the client shows the
+    option there rather than anywhere earlier.
+    """
+
+    @property
+    def allowed(self) -> bool:
+        return self.reservation is not None
+
+
+class CreditService:
+    """§18's metering, assembled from configuration once per process."""
+
+    def __init__(
+        self,
+        settings: AppSettings,
+        engine: BucketEngine,
+        stream: CostLedgerStream,
+        *,
+        overage_purchasable: bool,
+    ) -> None:
+        self._settings = settings
+        self._engine = engine
+        self._stream = stream
+        self._overage_purchasable = overage_purchasable
+        """Whether §18.7's overage can actually be bought in this deployment.
+
+        Resolved once at wiring time from whether Stripe and an overage price are
+        configured, rather than asked of the gateway per refusal: `accounts` owns
+        metering and `billing` owns the processor, and a metering module that reached
+        into the payment gateway to answer a block would invert that. It is a single
+        boolean because it answers a single question -- whether the block may honestly
+        offer a way past itself."""
+        self._weights = Weights(
+            per_action={
+                Action.LOW_REASONING_MESSAGE: Decimal(str(settings.credit_weight_low)),
+                Action.MEDIUM_REASONING_MESSAGE: Decimal(str(settings.credit_weight_medium)),
+                Action.HIGH_REASONING_MESSAGE: Decimal(str(settings.credit_weight_high)),
+                Action.COUNCIL_DELIBERATION: Decimal(str(settings.credit_weight_council)),
+                Action.ATTACHMENT_PROCESSING: Decimal(str(settings.credit_weight_attachment)),
+                Action.DEEP_RESEARCH: Decimal(str(settings.credit_weight_deep_research)),
+                Action.WEB_SEARCH_CALL: Decimal(str(settings.credit_weight_web_search)),
+            },
+            auxiliary=Decimal(str(settings.credit_weight_auxiliary)),
+        )
+        self._rates = TokenRates(
+            input_per_million=Decimal(str(settings.inference_input_price_per_million)),
+            output_per_million=Decimal(str(settings.inference_output_price_per_million)),
+            cached_input_per_million=(
+                None
+                if settings.inference_cached_input_price_per_million is None
+                else Decimal(str(settings.inference_cached_input_price_per_million))
+            ),
+        )
+
+    @property
+    def weights(self) -> Weights:
+        """§18.3's weights, so a client can be told what an action will cost before it
+        commits to it (§18.8's second obligation)."""
+        return self._weights
+
+    def _capacities(self, subscription: Subscription, pool: Pool) -> Capacities:
+        return capacities_for(self._settings, effective_tier(subscription), pool)
+
+    async def usage(
+        self, session: AsyncSession, subscription: Subscription, now: datetime
+    ) -> Usage:
+        """Both pools' remaining budget, without spending anything (§18.8)."""
+        general = await self._engine.read(
+            session,
+            subscription.user_id,
+            pool=Pool.GENERAL,
+            capacities=self._capacities(subscription, Pool.GENERAL),
+            now=now,
+        )
+        web_search = await self._engine.read(
+            session,
+            subscription.user_id,
+            pool=Pool.WEB_SEARCH,
+            capacities=self._capacities(subscription, Pool.WEB_SEARCH),
+            now=now,
+        )
+        return Usage(
+            general=_budget(general.state),
+            web_search=_budget(web_search.state),
+            overage_credits=general.overage_remaining,
+        )
+
+    async def reserve(
+        self,
+        session: AsyncSession,
+        subscription: Subscription,
+        *,
+        action: Action,
+        now: datetime,
+        reservation_id: uuid.UUID | None = None,
+    ) -> Admission:
+        """Admit or refuse one metered action (§18.5).
+
+        The reservation carries the action's weight **plus `w_aux`** where the action is
+        a user turn, so the auxiliary calls the turn is about to cause are covered by
+        this same admission check rather than discovered at settle time.
+        """
+        entitlements: TierEntitlements = entitlements_for(subscription)
+        pool = ACTION_POOL[action]
+
+        if not permits(entitlements, action):
+            return Admission(
+                reservation=None,
+                refusal=Refusal.NOT_ENTITLED,
+                usage=await self.usage(session, subscription, now),
+            )
+
+        cost = self._weights.credits_for(action)
+        capacities = self._capacities(subscription, pool)
+        result = await self._engine.spend(
+            session,
+            subscription.user_id,
+            pool=pool,
+            cost=cost,
+            capacities=capacities,
+            now=now,
+        )
+
+        if result.outcome is Outcome.BLOCKED:
+            usage = await self.usage(session, subscription, now)
+            return Admission(
+                reservation=None,
+                refusal=Refusal.WINDOW_EXHAUSTED,
+                usage=usage,
+                binding_window=result.state.binding_window,
+                reset_at=result.state.reset_at(cost, capacities, now),
+                # §18.7: overage is offered **only at the moment of the block**, never
+                # pre-sold or pushed proactively. A student whose purchased balance
+                # already covered this would have been admitted against it, so what this
+                # flag says is "buying more would unblock you" -- which is exactly what
+                # the block is entitled to say, and only where it is true.
+                overage_available=self._overage_purchasable,
+            )
+
+        reservation = await open_reservation(
+            session,
+            reservation_id=reservation_id if reservation_id is not None else uuid.uuid4(),
+            user_id=subscription.user_id,
+            action=action,
+            reserved_credits=cost,
+            from_overage=result.from_overage,
+        )
+        other = await self._other_budget(session, subscription, pool, now)
+        return Admission(
+            reservation=reservation,
+            refusal=None,
+            usage=_usage_from(pool, _budget(result.state), other, result.overage_remaining),
+        )
+
+    async def _other_budget(
+        self,
+        session: AsyncSession,
+        subscription: Subscription,
+        spent: Pool,
+        now: datetime,
+    ) -> Budget:
+        """The pool this action did not touch, read for the disclosure payload.
+
+        Read rather than inferred: §18.2 shows two independent budgets, and a response
+        that reported only the pool it just debited would leave a client unable to render
+        the other bar without a second request on every turn.
+        """
+        other = Pool.WEB_SEARCH if spent is Pool.GENERAL else Pool.GENERAL
+        result = await self._engine.read(
+            session,
+            subscription.user_id,
+            pool=other,
+            capacities=self._capacities(subscription, other),
+            now=now,
+        )
+        return _budget(result.state)
+
+    async def settle(
+        self,
+        session: AsyncSession,
+        subscription: Subscription,
+        *,
+        reservation: Reservation,
+        calls: tuple[ModelCall, ...],
+        at: datetime,
+    ) -> Settlement | None:
+        """Reconcile a reservation against real usage, and return the difference (§18.6).
+
+        Three things happen here in one transaction, and the order is deliberate: the
+        ledger row is settled, the unused difference is returned to the bucket it came
+        from, and the balances are mirrored to Postgres. Mirroring last means the row
+        that Redis will be re-seeded from reflects the refund as well as the spend.
+
+        The Tinybird append happens **after** the ledger write and cannot fail it: §25.2
+        exists to measure the cost of work, not to gate it, and a student's turn must
+        never depend on an analytics endpoint being reachable.
+        """
+        settlement = await settle(
+            session, reservation=reservation, calls=calls, rates=self._rates, at=at
+        )
+        if settlement is None:
+            return None
+
+        capacities = self._capacities(subscription, reservation.pool)
+        await self._engine.refund(
+            reservation.user_id,
+            pool=reservation.pool,
+            amount=settlement.returned_credits,
+            capacities=capacities,
+            to_overage=reservation.from_overage,
+        )
+        await self._mirror(session, subscription, reservation.pool, at)
+        await self._stream.record(
+            *(
+                CostEvent(
+                    occurred_at=at,
+                    purpose=call.purpose.value,
+                    user_id=str(reservation.user_id),
+                    reservation_id=str(reservation.id),
+                    action=reservation.action.value,
+                    input_tokens=call.input_tokens,
+                    cached_input_tokens=call.cached_input_tokens,
+                    output_tokens=call.output_tokens,
+                    real_cost_usd=self._rates.cost_usd(
+                        input_tokens=call.input_tokens,
+                        cached_input_tokens=call.cached_input_tokens,
+                        output_tokens=call.output_tokens,
+                    ),
+                )
+                for call in calls
+            )
+        )
+        return settlement
+
+    async def release(
+        self,
+        session: AsyncSession,
+        subscription: Subscription,
+        *,
+        reservation: Reservation,
+        performed_credits: Decimal,
+        at: datetime,
+    ) -> Decimal:
+        """Return an unused reservation after a failure or cancellation (§18.5, §20.5).
+
+        The one guarantee this method exists for: **a failed or cancelled operation
+        never leaves a student charged** for work that did not happen. §29.2 lists that
+        as a test that is not optional, and the release is idempotent so a retried
+        failure handler cannot refund twice.
+        """
+        returned = await release(
+            session, reservation=reservation, performed_credits=performed_credits, at=at
+        )
+        if returned <= 0:
+            return Decimal(0)
+        await self._engine.refund(
+            reservation.user_id,
+            pool=reservation.pool,
+            amount=returned,
+            capacities=self._capacities(subscription, reservation.pool),
+            to_overage=reservation.from_overage,
+        )
+        await self._mirror(session, subscription, reservation.pool, at)
+        return returned
+
+    async def record_platform_call(
+        self, *, purpose: Purpose, call: ModelCall, at: datetime
+    ) -> None:
+        """Record a model call with no triggering turn (§18.9).
+
+        §18.9's register is the complete list of these: a weekly recap generation, a
+        readiness probe against the inference endpoint, a citation-enforcement
+        regeneration, a structured-output retry. Each is real cost Aimware absorbs, and
+        each is `purpose`-tagged so it can be summed independently — which is what turns
+        that register from an inventory into a number.
+
+        It reaches the Tinybird stream and **no bucket**: there is no student to charge,
+        and inventing one would be the opposite of the founder attribution rule.
+        """
+        await self._stream.record(
+            CostEvent(
+                occurred_at=at,
+                purpose=purpose.value,
+                user_id=None,
+                reservation_id=None,
+                action=None,
+                input_tokens=call.input_tokens,
+                cached_input_tokens=call.cached_input_tokens,
+                output_tokens=call.output_tokens,
+                real_cost_usd=self._rates.cost_usd(
+                    input_tokens=call.input_tokens,
+                    cached_input_tokens=call.cached_input_tokens,
+                    output_tokens=call.output_tokens,
+                ),
+            )
+        )
+
+    async def _mirror(
+        self, session: AsyncSession, subscription: Subscription, pool: Pool, at: datetime
+    ) -> None:
+        """Write the pool's current balances back to Postgres (§18.4, §4.4)."""
+        result = await self._engine.read(
+            session,
+            subscription.user_id,
+            pool=pool,
+            capacities=self._capacities(subscription, pool),
+            now=at,
+        )
+        await self._engine.mirror(
+            session,
+            subscription.user_id,
+            pool=pool,
+            state=result.state,
+            overage=result.overage_remaining,
+            capacities=self._capacities(subscription, pool),
+            now=at,
+        )
+
+
+def _budget(state: PoolState) -> Budget:
+    return Budget(
+        pool=state.pool,
+        remaining_5h=state.remaining[Window.FIVE_HOURS],
+        remaining_5d=state.remaining[Window.FIVE_DAYS],
+        capacity_5h=state.capacity[Window.FIVE_HOURS],
+        capacity_5d=state.capacity[Window.FIVE_DAYS],
+    )
+
+
+def _usage_from(spent: Pool, spent_budget: Budget, other_budget: Budget, overage: Decimal) -> Usage:
+    if spent is Pool.GENERAL:
+        return Usage(general=spent_budget, web_search=other_budget, overage_credits=overage)
+    return Usage(general=other_budget, web_search=spent_budget, overage_credits=overage)

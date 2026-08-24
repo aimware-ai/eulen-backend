@@ -1,0 +1,499 @@
+"""The token-bucket enforcement algorithm, against real Redis and real Postgres
+(§18.4, §18.7, §18.8, §29.2).
+
+**§29.2 lists the concurrency test as one that is not optional**, and it is the reason
+this module needs a real broker rather than a fake: the property under test is that
+refill, check and deduct happen atomically, and an in-memory double would be testing the
+double's atomicity rather than the Lua script's. Two concurrent requests both reading a
+balance of 5, both deciding 4 is affordable, and both deducting is the one real objection
+to a token bucket — so it is asserted, not reasoned about.
+
+The Postgres mirror is exercised for the property §4.4 actually asks of it: a Redis flush
+must degrade to a re-read, **never** to granted usage.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+
+import pytest
+from sqlalchemy import select
+
+from eulen.accounts.buckets import BucketEngine, Capacities, Outcome
+from eulen.accounts.metering import CreditBucket, OverageBalance, Pool, WebSearchQuota, Window
+from eulen.accounts.models import User
+from eulen.data.engine import Database
+from eulen.data.redis import KeyRole, RedisConnection, namespaced_key
+
+pytestmark = pytest.mark.usefixtures("database", "redis")
+
+
+@pytest.fixture
+def engine(redis: RedisConnection) -> BucketEngine:
+    return BucketEngine(redis)
+
+
+@pytest.fixture
+async def account(database: Database) -> uuid.UUID:
+    """A fresh account, so every test owns its own Redis keys.
+
+    Keys are namespaced by user id, so distinct accounts cannot collide — which is what
+    lets this suite run against the shared development Redis without flushing it. Nothing
+    here issues `FLUSHDB`; the instance is shared with Track A.
+    """
+    async with database.session() as session:
+        user = User(email=f"{uuid.uuid4().hex}@example.edu.jo")
+        session.add(user)
+        await session.flush()
+        return user.id
+
+
+def capacities(five_hour: str, five_day: str) -> Capacities:
+    return Capacities(five_hour=Decimal(five_hour), five_day=Decimal(five_day))
+
+
+async def _forget(redis: RedisConnection, user_id: uuid.UUID) -> None:
+    """Drop this account's Redis keys — a targeted stand-in for a flush."""
+    keys = [
+        namespaced_key(KeyRole.CREDIT_BUCKET, str(user_id), pool.value, window.value)
+        for pool in Pool
+        for window in Window
+    ]
+    keys.append(namespaced_key(KeyRole.CREDIT_BUCKET, str(user_id), "overage"))
+    await redis.client.delete(*keys)
+
+
+# ------------------------------------------------------------------- admission ---
+
+
+async def test_a_fresh_account_starts_with_a_full_bucket(
+    engine: BucketEngine, database: Database, account: uuid.UUID
+) -> None:
+    """A token bucket that started empty would refuse a student's first message for five
+    hours."""
+    now = datetime.now(UTC)
+    async with database.session() as session:
+        state = await engine.read(
+            session, account, pool=Pool.GENERAL, capacities=capacities("100", "325"), now=now
+        )
+    assert state.state.remaining[Window.FIVE_HOURS] == Decimal("100")
+    assert state.state.remaining[Window.FIVE_DAYS] == Decimal("325")
+
+
+async def test_a_spend_debits_both_windows(
+    engine: BucketEngine, database: Database, account: uuid.UUID
+) -> None:
+    """§18.4: a request's credit-weighted cost is checked against **both** windows and
+    deducted from both on success."""
+    now = datetime.now(UTC)
+    async with database.session() as session:
+        result = await engine.spend(
+            session,
+            account,
+            pool=Pool.GENERAL,
+            cost=Decimal("10"),
+            capacities=capacities("100", "325"),
+            now=now,
+        )
+    assert result.outcome is Outcome.ALLOWED_FROM_WINDOW
+    assert result.state.remaining[Window.FIVE_HOURS] == Decimal("90")
+    assert result.state.remaining[Window.FIVE_DAYS] == Decimal("315")
+
+
+# --------------------------------------------------- §29.2's concurrency test ---
+
+
+async def test_concurrent_requests_cannot_overdraw_a_bucket(
+    engine: BucketEngine, database: Database, account: uuid.UUID
+) -> None:
+    """§29.2's non-optional test, and the whole reason the deduct is a Lua script.
+
+    Twenty concurrent spends of 10 credits against a 100-credit window: exactly ten may
+    be admitted, and the balance must land on exactly zero. A read-then-write
+    implementation passes this intermittently and fails it under load, which is why it
+    is asserted with genuine concurrency rather than in sequence.
+
+    The bucket is warmed with a zero-cost read first, so the burst exercises the deduct
+    rather than twenty simultaneous cold seeds racing to insert the same mirror row —
+    a real request path always reads or spends once before it can be concurrent with
+    itself.
+    """
+    limits = capacities("100", "100")
+    now = datetime.now(UTC)
+    async with database.session() as session:
+        await engine.read(session, account, pool=Pool.GENERAL, capacities=limits, now=now)
+
+    async def attempt() -> Outcome:
+        async with database.session() as session:
+            result = await engine.spend(
+                session,
+                account,
+                pool=Pool.GENERAL,
+                cost=Decimal("10"),
+                capacities=limits,
+                now=now,
+            )
+            return result.outcome
+
+    outcomes = await asyncio.gather(*(attempt() for _ in range(20)))
+
+    admitted = sum(1 for outcome in outcomes if outcome is Outcome.ALLOWED_FROM_WINDOW)
+    blocked = sum(1 for outcome in outcomes if outcome is Outcome.BLOCKED)
+    assert admitted == 10
+    assert blocked == 10
+
+    async with database.session() as session:
+        final = await engine.read(session, account, pool=Pool.GENERAL, capacities=limits, now=now)
+    assert final.state.remaining[Window.FIVE_HOURS] == Decimal("0")
+    assert final.state.remaining[Window.FIVE_DAYS] == Decimal("0")
+
+
+# ------------------------------------------------------- most-restrictive-wins ---
+
+
+async def test_the_five_hour_window_can_bind_first(
+    engine: BucketEngine, database: Database, account: uuid.UUID
+) -> None:
+    now = datetime.now(UTC)
+    async with database.session() as session:
+        result = await engine.spend(
+            session,
+            account,
+            pool=Pool.GENERAL,
+            cost=Decimal("50"),
+            capacities=capacities("10", "1000"),
+            now=now,
+        )
+    assert result.outcome is Outcome.BLOCKED
+    assert result.state.binding_window is Window.FIVE_HOURS
+
+
+async def test_the_five_day_window_can_bind_first(
+    engine: BucketEngine, database: Database, account: uuid.UUID
+) -> None:
+    """The case an absolute comparison would miss: the 5-day bucket is 3.25x the 5-hour
+    one, so "least remaining credits" is almost always the 5-hour window even when the
+    5-day budget is the one about to run out. The comparison is by fraction of
+    capacity."""
+    now = datetime.now(UTC)
+    limits = capacities("100", "325")
+    async with database.session() as session:
+        # Spend the 5-day budget down while the 5-hour window keeps refilling.
+        for step in range(3):
+            await engine.spend(
+                session,
+                account,
+                pool=Pool.GENERAL,
+                cost=Decimal("100"),
+                capacities=limits,
+                now=now + timedelta(hours=5 * (step + 1)),
+            )
+        later = now + timedelta(hours=20)
+        result = await engine.spend(
+            session, account, pool=Pool.GENERAL, cost=Decimal("100"), capacities=limits, now=later
+        )
+
+    assert result.outcome is Outcome.BLOCKED
+    assert result.state.binding_window is Window.FIVE_DAYS
+
+
+async def test_both_windows_must_afford_a_request(
+    engine: BucketEngine, database: Database, account: uuid.UUID
+) -> None:
+    """§18.4: admitted only if both have sufficient balance."""
+    now = datetime.now(UTC)
+    async with database.session() as session:
+        result = await engine.spend(
+            session,
+            account,
+            pool=Pool.GENERAL,
+            cost=Decimal("500"),
+            capacities=capacities("1000", "100"),
+            now=now,
+        )
+    assert result.outcome is Outcome.BLOCKED
+
+
+# ----------------------------------------------------------------- two pools ---
+
+
+async def test_the_pools_are_independent_budgets(
+    engine: BucketEngine, database: Database, account: uuid.UUID
+) -> None:
+    """§18.2: two independent budgets, not one combined bar — so a student who is out of
+    web search is never told they are out of messages."""
+    now = datetime.now(UTC)
+    general = capacities("100", "325")
+    search = capacities("32", "104")
+
+    async with database.session() as session:
+        exhausted = await engine.spend(
+            session, account, pool=Pool.WEB_SEARCH, cost=Decimal("32"), capacities=search, now=now
+        )
+        blocked = await engine.spend(
+            session, account, pool=Pool.WEB_SEARCH, cost=Decimal("32"), capacities=search, now=now
+        )
+        unaffected = await engine.read(
+            session, account, pool=Pool.GENERAL, capacities=general, now=now
+        )
+
+    assert exhausted.outcome is Outcome.ALLOWED_FROM_WINDOW
+    assert blocked.outcome is Outcome.BLOCKED
+    assert unaffected.state.remaining[Window.FIVE_HOURS] == Decimal("100")
+
+
+async def test_spending_the_general_pool_leaves_the_search_quota_alone(
+    engine: BucketEngine, database: Database, account: uuid.UUID
+) -> None:
+    now = datetime.now(UTC)
+    async with database.session() as session:
+        await engine.spend(
+            session,
+            account,
+            pool=Pool.GENERAL,
+            cost=Decimal("100"),
+            capacities=capacities("100", "325"),
+            now=now,
+        )
+        search = await engine.read(
+            session, account, pool=Pool.WEB_SEARCH, capacities=capacities("32", "104"), now=now
+        )
+    assert search.state.remaining[Window.FIVE_HOURS] == Decimal("32")
+
+
+# ------------------------------------------------------------------ refill ---
+
+
+async def test_refill_is_continuous_rather_than_a_reset(
+    engine: BucketEngine, database: Database, account: uuid.UUID
+) -> None:
+    """§18.4: capacity regenerates continuously, not in a lump at a reset instant. That
+    is what "rolling window" actually means, and what gives the structure zero boundary
+    effect by construction."""
+    now = datetime.now(UTC)
+    limits = capacities("100", "1000")
+    async with database.session() as session:
+        await engine.spend(
+            session, account, pool=Pool.GENERAL, cost=Decimal("100"), capacities=limits, now=now
+        )
+        halfway = await engine.read(
+            session,
+            account,
+            pool=Pool.GENERAL,
+            capacities=limits,
+            now=now + timedelta(hours=2, minutes=30),
+        )
+        full = await engine.read(
+            session, account, pool=Pool.GENERAL, capacities=limits, now=now + timedelta(hours=10)
+        )
+
+    assert Decimal("45") < halfway.state.remaining[Window.FIVE_HOURS] < Decimal("55")
+    assert full.state.remaining[Window.FIVE_HOURS] == Decimal("100")
+
+
+async def test_the_reset_instant_is_exact(
+    engine: BucketEngine, database: Database, account: uuid.UUID
+) -> None:
+    """§18.8: the reset instant is computable exactly, because a token bucket's refill
+    rate is known. This is what lets a block say *when* rather than "try again later" —
+    the single sharpest complaint across the whole competitive research."""
+    now = datetime.now(UTC)
+    limits = capacities("100", "1000")
+    async with database.session() as session:
+        await engine.spend(
+            session, account, pool=Pool.GENERAL, cost=Decimal("100"), capacities=limits, now=now
+        )
+        blocked = await engine.spend(
+            session, account, pool=Pool.GENERAL, cost=Decimal("50"), capacities=limits, now=now
+        )
+
+    reset = blocked.state.reset_at(Decimal("50"), limits, now)
+    assert reset is not None
+    # Half the 5-hour capacity refills in half the window, to the second.
+    assert abs((reset - (now + timedelta(hours=2, minutes=30))).total_seconds()) < 2
+
+
+async def test_an_action_larger_than_the_window_has_no_reset_instant(
+    engine: BucketEngine, database: Database, account: uuid.UUID
+) -> None:
+    """A Deep Research run against an Idle allowance never becomes affordable by waiting.
+    Reporting a reset instant for it would be a promise the refill cannot keep — that
+    case is a tier gate, not a usage block, and the caller says so."""
+    now = datetime.now(UTC)
+    limits = capacities("100", "1000")
+    async with database.session() as session:
+        blocked = await engine.spend(
+            session, account, pool=Pool.GENERAL, cost=Decimal("5000"), capacities=limits, now=now
+        )
+    assert blocked.outcome is Outcome.BLOCKED
+    assert blocked.state.reset_at(Decimal("5000"), limits, now) is None
+
+
+# ------------------------------------------------------------------ overage ---
+
+
+async def test_overage_is_drawn_only_after_both_windows_are_exhausted(
+    engine: BucketEngine, database: Database, redis: RedisConnection, account: uuid.UUID
+) -> None:
+    """§18.7's check order: 5h bucket → 5d bucket → overage ledger."""
+    now = datetime.now(UTC)
+    limits = capacities("100", "100")
+
+    async with database.session() as session:
+        await engine.read(session, account, pool=Pool.GENERAL, capacities=limits, now=now)
+        balance = (
+            (await session.execute(select(OverageBalance).where(OverageBalance.user_id == account)))
+            .scalars()
+            .one()
+        )
+        balance.balance = Decimal("500")
+    await _forget(redis, account)
+
+    async with database.session() as session:
+        from_window = await engine.spend(
+            session, account, pool=Pool.GENERAL, cost=Decimal("100"), capacities=limits, now=now
+        )
+        from_overage = await engine.spend(
+            session, account, pool=Pool.GENERAL, cost=Decimal("100"), capacities=limits, now=now
+        )
+
+    assert from_window.outcome is Outcome.ALLOWED_FROM_WINDOW
+    assert from_overage.outcome is Outcome.ALLOWED_FROM_OVERAGE
+    assert from_overage.overage_remaining == Decimal("400")
+    # The exhausted window is left untouched: spending purchased credits must not push a
+    # bucket negative and delay its own refill.
+    assert from_overage.state.remaining[Window.FIVE_HOURS] == Decimal("0")
+
+
+async def test_the_overage_ledger_is_shared_by_both_pools(
+    engine: BucketEngine, database: Database, redis: RedisConnection, account: uuid.UUID
+) -> None:
+    """§18.7 describes one ledger and nothing splits it per pool: a student who has
+    bought credits keeps searching against them exactly as they keep messaging."""
+    now = datetime.now(UTC)
+    search = capacities("0", "0")
+
+    async with database.session() as session:
+        await engine.read(session, account, pool=Pool.WEB_SEARCH, capacities=search, now=now)
+        balance = (
+            (await session.execute(select(OverageBalance).where(OverageBalance.user_id == account)))
+            .scalars()
+            .one()
+        )
+        balance.balance = Decimal("100")
+    await _forget(redis, account)
+
+    async with database.session() as session:
+        result = await engine.spend(
+            session, account, pool=Pool.WEB_SEARCH, cost=Decimal("32"), capacities=search, now=now
+        )
+    assert result.outcome is Outcome.ALLOWED_FROM_OVERAGE
+
+
+# ------------------------------------------------------- the Postgres mirror ---
+
+
+async def test_a_lost_redis_key_re_reads_from_postgres_rather_than_granting_usage(
+    engine: BucketEngine, database: Database, redis: RedisConnection, account: uuid.UUID
+) -> None:
+    """§4.4's rule, and the direction that matters: **a Redis flush must degrade to a
+    re-read, never to granted usage.**
+
+    A bucket is spent to zero, mirrored, and its Redis keys are dropped. The re-seeded
+    balance must come back from Postgres at zero — not full.
+    """
+    now = datetime.now(UTC)
+    limits = capacities("100", "1000")
+    async with database.session() as session:
+        spent = await engine.spend(
+            session, account, pool=Pool.GENERAL, cost=Decimal("100"), capacities=limits, now=now
+        )
+        await engine.mirror(
+            session,
+            account,
+            pool=Pool.GENERAL,
+            state=spent.state,
+            overage=spent.overage_remaining,
+            capacities=limits,
+            now=now,
+        )
+
+    await _forget(redis, account)
+
+    async with database.session() as session:
+        recovered = await engine.read(
+            session, account, pool=Pool.GENERAL, capacities=limits, now=now
+        )
+    assert recovered.state.remaining[Window.FIVE_HOURS] == Decimal("0")
+
+
+async def test_the_mirror_writes_both_pools_to_their_own_tables(
+    engine: BucketEngine, database: Database, account: uuid.UUID
+) -> None:
+    """§4.2 gives the two pools two tables, which is what makes the budgets independent
+    at the storage layer rather than by convention."""
+    now = datetime.now(UTC)
+    general = capacities("100", "325")
+    search = capacities("32", "104")
+
+    async with database.session() as session:
+        for pool, limits in ((Pool.GENERAL, general), (Pool.WEB_SEARCH, search)):
+            state = await engine.read(session, account, pool=pool, capacities=limits, now=now)
+            await engine.mirror(
+                session,
+                account,
+                pool=pool,
+                state=state.state,
+                overage=state.overage_remaining,
+                capacities=limits,
+                now=now,
+            )
+
+    async with database.session() as session:
+        buckets = (
+            (await session.execute(select(CreditBucket).where(CreditBucket.user_id == account)))
+            .scalars()
+            .all()
+        )
+        quota = (
+            (await session.execute(select(WebSearchQuota).where(WebSearchQuota.user_id == account)))
+            .scalars()
+            .all()
+        )
+
+    assert {row.window for row in buckets} == set(Window)
+    assert {row.window for row in quota} == set(Window)
+    assert {row.capacity for row in buckets} == {Decimal("100"), Decimal("325")}
+    assert {row.capacity for row in quota} == {Decimal("32"), Decimal("104")}
+
+
+async def test_a_tier_change_clamps_the_balance_rather_than_re_granting_it(
+    engine: BucketEngine, database: Database, account: uuid.UUID
+) -> None:
+    """Granting a fresh full bucket on every upgrade would make upgrade-then-downgrade a
+    way to mint credits. Clamping means an upgrade gives a higher ceiling and a faster
+    refill, which is what a higher tier actually is."""
+    now = datetime.now(UTC)
+    async with database.session() as session:
+        await engine.spend(
+            session,
+            account,
+            pool=Pool.GENERAL,
+            cost=Decimal("100"),
+            capacities=capacities("1000", "3250"),
+            now=now,
+        )
+        # Upgrading raises the ceiling; the balance carried forward is what was left.
+        upgraded = await engine.read(
+            session, account, pool=Pool.GENERAL, capacities=capacities("2000", "6500"), now=now
+        )
+        # Downgrading clamps it to the new, smaller ceiling.
+        downgraded = await engine.read(
+            session, account, pool=Pool.GENERAL, capacities=capacities("50", "160"), now=now
+        )
+
+    assert upgraded.state.remaining[Window.FIVE_HOURS] == Decimal("900")
+    assert downgraded.state.remaining[Window.FIVE_HOURS] == Decimal("50")

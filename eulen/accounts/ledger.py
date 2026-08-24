@@ -1,0 +1,401 @@
+"""Reserve-then-settle, and the cost ledger that will prove whether the credit model is
+real (§18.5, §18.6, §18.9, §25.2).
+
+**Credits are reserved before any expensive work begins, not debited after** (§18.5).
+That is what makes the per-user worst case in any window a closed-form number —
+`credits_allowed(window) × cost_per_credit` — rather than a probabilistic estimate, and
+there is no adversarial path around it short of a bug in the mechanism itself. A
+reservation carries the action's weight **plus `w_aux`**, so the auxiliary calls a turn
+is about to cause are covered by the same admission check rather than discovered at
+settle time.
+
+**Settlement has one deliberate asymmetry** (§18.6). A settled cost *below* the
+reservation returns the difference. A settled cost *above* it is **absorbed, never
+charged retroactively** — a student is admitted on the reservation, and discovering
+afterwards that a turn cost more corrects the coefficient for the next turn instead of
+reaching back into their balance. The measured figure is still recorded in full, because
+the gap between estimated and settled is the monitored metric that tells you `w_aux` or
+a weight has stopped describing reality (§25.3).
+
+**A failed or cancelled operation never leaves a student charged** (§18.5, §20.5). The
+release path returns the reservation minus work actually performed, and §29.2 lists that
+as a test that is not optional.
+
+**The founder attribution rule of §18.9 is implemented here.** Work serving a user's
+request — *memory included* — is attributed to that user's buckets and never classified
+as platform cost. Concretely: every auxiliary call carries the triggering turn's
+`reservation_id` and settles against that turn, which is what makes `w_aux` measurable
+rather than merely assumed. A model call with **no** triggering turn is platform cost;
+it reaches the Tinybird stream with its `purpose` and no student, and never touches a
+bucket.
+
+**The ledger's two sinks are not redundant** (§25.2). Postgres holds one row per metered
+action, transactional and per student. Tinybird holds one row per model call, aggregate
+and per `purpose` — which is what makes §18.9's register summable item by item. They are
+reconciled nightly, and the reconciliation compares the user-attributed subset, because
+platform-borne calls exist only in the second.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
+from enum import StrEnum
+from typing import Final
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from eulen.accounts.metering import (
+    ACTION_POOL,
+    COST_SCALE,
+    CREDIT_SCALE,
+    USER_TURN_ACTIONS,
+    Action,
+    CreditLedgerEntry,
+    LedgerStatus,
+    Pool,
+)
+
+logger = logging.getLogger(__name__)
+
+_BASELINE_INPUT_TOKENS: Final = 800
+_BASELINE_OUTPUT_TOKENS: Final = 700
+"""The token shape of the Low-reasoning message one credit is pegged to (§18.3).
+
+`EULEN_UNIT_ECONOMICS.md` §1.2's assumed baseline, and it is labelled ASSUMED there
+because no real Eulen traffic exists yet. It appears here rather than in configuration
+because it is not a tunable coefficient: it is the *definition* of the unit, and
+changing it silently would reprice every historical ledger row against a different
+credit. Recalibrating it is a deliberate act that re-derives every weight in §18.3
+alongside it, which is what `economics/run.py` does.
+"""
+
+
+_CREDIT_QUANTUM: Final = Decimal(1).scaleb(-CREDIT_SCALE)
+_COST_QUANTUM: Final = Decimal(1).scaleb(-COST_SCALE)
+"""Rounding quanta matching the ledger columns' scales.
+
+Quantising before the write rather than letting the database truncate: a value that
+rounds on its way into a column is a value the application never saw, and the ledger's
+whole purpose is that its numbers can be reasoned about after the fact.
+"""
+
+
+class Purpose(StrEnum):
+    """§9.4's closed enum. Every model call declares one.
+
+    Declared here in full rather than growing phase by phase, because §25.2's ledger is
+    only useful if internal traffic is separable from student traffic *from the first
+    row* — a purpose added later leaves every earlier row unclassifiable. Phase 5 onward
+    supplies them at the call site; this phase records whichever it is given.
+    """
+
+    CHAT = "chat"
+    ROUTER = "router"
+    DEEP_RESEARCH_PLAN = "deep_research_plan"
+    DEEP_RESEARCH_SYNTHESIS = "deep_research_synthesis"
+    COUNCIL_TAKE = "council_take"
+    COUNCIL_REVIEW = "council_review"
+    COUNCIL_SYNTHESIS = "council_synthesis"
+    MEMORY_LIFECYCLE = "memory_lifecycle"
+    COMPACTION = "compaction"
+    TITLE = "title"
+    AGENT_TASK = "agent_task"
+    SKILL_SUGGESTION = "skill_suggestion"
+
+
+@dataclass(frozen=True, slots=True)
+class Weights:
+    """§18.3's action weights and the auxiliary coefficient, resolved from configuration.
+
+    A value object rather than direct settings reads, so the one place that decides what
+    an action costs is `credits_for` below — and so a test can exercise a different
+    `w_aux` without reconstructing the application's settings.
+    """
+
+    per_action: dict[Action, Decimal]
+    auxiliary: Decimal
+    """`w_aux` (§18.3). **Additive, never a multiplier**, because the auxiliary work does
+    not scale with reasoning tier: the router runs at `off` effort whether the turn is
+    Low or High. A multiplier would overcharge High-reasoning turns for work that costs
+    the same on every turn."""
+
+    def credits_for(self, action: Action) -> Decimal:
+        """What `action` costs, including `w_aux` where the action is a user turn.
+
+        The auxiliary weight is added for the actions in `USER_TURN_ACTIONS` and no
+        others (§18.3: "every user-initiated turn additionally debits an auxiliary
+        weight"). Attachment processing and a web-search call are work a turn contains
+        rather than turns themselves, so a message that uploads a file pays the
+        auxiliary overhead once, for the one router call it caused.
+        """
+        base = self.per_action[action]
+        if action in USER_TURN_ACTIONS:
+            return (base + self.auxiliary).quantize(_CREDIT_QUANTUM)
+        return base.quantize(_CREDIT_QUANTUM)
+
+
+@dataclass(frozen=True, slots=True)
+class TokenRates:
+    """Provider token pricing, for turning a `usage` block into real dollars (§25.2)."""
+
+    input_per_million: Decimal
+    output_per_million: Decimal
+    cached_input_per_million: Decimal | None
+    """Absent means cached input is billed at the ordinary input rate.
+
+    §33.1 item 4 records that DeepInfra's cache-read rate is not broken out in the
+    sourced pricing, so whether cached input is priced differently *at all* is an open
+    experiment. Falling back to the full input rate assumes no discount, which can
+    overstate a cost but can never understate one — the correct direction for a figure
+    the margin math depends on.
+    """
+
+    def cost_usd(
+        self, *, input_tokens: int, cached_input_tokens: int, output_tokens: int
+    ) -> Decimal:
+        """Real dollar cost of one model call's `usage` block.
+
+        `input_tokens` is the uncached remainder: providers report cached input
+        separately, and adding the two would bill the cached portion twice.
+        """
+        cached_rate = (
+            self.cached_input_per_million
+            if self.cached_input_per_million is not None
+            else self.input_per_million
+        )
+        million = Decimal(1_000_000)
+        total = (
+            Decimal(input_tokens) / million * self.input_per_million
+            + Decimal(cached_input_tokens) / million * cached_rate
+            + Decimal(output_tokens) / million * self.output_per_million
+        )
+        return total.quantize(_COST_QUANTUM)
+
+
+@dataclass(frozen=True, slots=True)
+class ModelCall:
+    """One model call's contribution to a settlement (§9.3's `usage` block, §25.2).
+
+    A turn produces several of these — the generation itself plus the router, the memory
+    lifecycle judge, compaction, the title — and every one carries the triggering turn's
+    `reservation_id` (§18.6). They sum into one `credit_ledger` row and reach Tinybird
+    individually, which is exactly §25.2's "per student" versus "per purpose" split.
+    """
+
+    purpose: Purpose
+    input_tokens: int = 0
+    cached_input_tokens: int = 0
+    output_tokens: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class Reservation:
+    """A held reservation, returned before any expensive work begins (§18.5)."""
+
+    id: uuid.UUID
+    user_id: uuid.UUID
+    action: Action
+    pool: Pool
+    credits: Decimal
+    from_overage: bool
+    """Whether purchased credits paid for this, which is what a release has to know: a
+    refund must return credits to the ledger they came from, and an overage credit
+    returned to a rolling window would be a purchase silently converted into an
+    allowance."""
+
+
+@dataclass(frozen=True, slots=True)
+class Settlement:
+    """What a settled action actually cost."""
+
+    reservation_id: uuid.UUID
+    settled_credits: Decimal
+    real_cost_usd: Decimal
+    returned_credits: Decimal
+    """The difference returned to the bucket. Zero when the settlement met or exceeded
+    the reservation — §18.6 absorbs an overrun rather than charging it back."""
+
+    absorbed_credits: Decimal
+    """How much the settlement exceeded the reservation by, absorbed rather than
+    charged. Recorded because a persistently non-zero value is the signal that `w_aux`
+    or a weight has stopped describing reality (§25.3)."""
+
+
+async def open_reservation(
+    session: AsyncSession,
+    *,
+    reservation_id: uuid.UUID,
+    user_id: uuid.UUID,
+    action: Action,
+    reserved_credits: Decimal,
+    from_overage: bool,
+) -> Reservation:
+    """Record the held reservation. Does not commit; the caller owns the transaction.
+
+    The row is written **after** the bucket has been debited and before the work starts,
+    so a process that dies mid-turn leaves a `reserved` row naming exactly what is owed
+    back rather than a debited bucket with no record of why.
+    """
+    pool = ACTION_POOL[action]
+    session.add(
+        CreditLedgerEntry(
+            user_id=user_id,
+            reservation_id=reservation_id,
+            action=action,
+            pool=pool,
+            status=LedgerStatus.RESERVED,
+            estimated_credits=reserved_credits.quantize(_CREDIT_QUANTUM),
+        )
+    )
+    await session.flush()
+    return Reservation(
+        id=reservation_id,
+        user_id=user_id,
+        action=action,
+        pool=pool,
+        credits=reserved_credits,
+        from_overage=from_overage,
+    )
+
+
+async def _entry(session: AsyncSession, reservation_id: uuid.UUID) -> CreditLedgerEntry | None:
+    found = await session.execute(
+        select(CreditLedgerEntry).where(CreditLedgerEntry.reservation_id == reservation_id)
+    )
+    return found.scalars().first()
+
+
+async def settle(
+    session: AsyncSession,
+    *,
+    reservation: Reservation,
+    calls: tuple[ModelCall, ...],
+    rates: TokenRates,
+    at: datetime,
+) -> Settlement | None:
+    """Reconcile a reservation against what the work really cost (§18.6).
+
+    `calls` is every model call the action caused — the generation and each auxiliary
+    call, each carrying this reservation's id (§18.6). Their token counts sum onto the
+    one ledger row, and their per-`purpose` detail is what the Tinybird stream carries
+    separately.
+
+    **Settled credits are derived from real dollars, not re-estimated from weights.**
+    The credit is defined as the cost of one Low-reasoning message (§18.3), so dividing
+    the measured dollar cost by that baseline is what makes `settled_credits` a
+    measurement rather than a second guess. That division is the whole reason the ledger
+    can later say whether the weights were right.
+
+    Returns `None` when the reservation is not open — a settlement delivered twice, or
+    delivered after a release. Idempotent rather than an error, because §24.3 assumes
+    at-least-once execution for the jobs that will call this.
+    """
+    entry = await _entry(session, reservation.id)
+    if entry is None or entry.status is not LedgerStatus.RESERVED:
+        logger.info(
+            "Settlement ignored for a reservation that is not open",
+            extra={"reservation_id": str(reservation.id)},
+        )
+        return None
+
+    input_tokens = sum(call.input_tokens for call in calls)
+    cached_tokens = sum(call.cached_input_tokens for call in calls)
+    output_tokens = sum(call.output_tokens for call in calls)
+    real_cost = rates.cost_usd(
+        input_tokens=input_tokens,
+        cached_input_tokens=cached_tokens,
+        output_tokens=output_tokens,
+    )
+
+    baseline = rates.cost_usd(
+        input_tokens=_BASELINE_INPUT_TOKENS,
+        cached_input_tokens=0,
+        output_tokens=_BASELINE_OUTPUT_TOKENS,
+    )
+    settled = (
+        (real_cost / baseline).quantize(_CREDIT_QUANTUM) if baseline > 0 else reservation.credits
+    )
+
+    returned = reservation.credits - settled
+    absorbed = Decimal(0)
+    if returned < 0:
+        # §18.6's asymmetry: an overrun is absorbed, never charged back.
+        absorbed = -returned
+        returned = Decimal(0)
+
+    entry.status = LedgerStatus.SETTLED
+    entry.settled_credits = settled
+    entry.real_cost_usd = real_cost
+    entry.usage_input_tokens = input_tokens
+    entry.usage_cached_input_tokens = cached_tokens
+    entry.usage_output_tokens = output_tokens
+    entry.settled_at = at
+    await session.flush()
+
+    if absorbed > 0:
+        logger.info(
+            "Settled cost exceeded the reservation and was absorbed",
+            extra={
+                "reservation_id": str(reservation.id),
+                "absorbed_credits": str(absorbed),
+                "credit_action": reservation.action.value,
+            },
+        )
+
+    return Settlement(
+        reservation_id=reservation.id,
+        settled_credits=settled,
+        real_cost_usd=real_cost,
+        returned_credits=returned,
+        absorbed_credits=absorbed,
+    )
+
+
+async def release(
+    session: AsyncSession,
+    *,
+    reservation: Reservation,
+    performed_credits: Decimal,
+    at: datetime,
+) -> Decimal:
+    """Return an unused reservation after a failure or a cancellation (§18.5, §20.5).
+
+    "A cancelled or failed generation releases its reservation minus work actually
+    performed" — so `performed_credits` is what really happened before the failure, and
+    the remainder goes back. A cancelled Deep Research run that had already spent a
+    third of its budget returns the other two thirds; a provider failure before the
+    first token returns everything.
+
+    Returns the amount to hand back to the bucket, and `Decimal(0)` when the reservation
+    is not open — a release delivered twice must not refund twice, which matters more
+    here than anywhere else in the metering path.
+    """
+    entry = await _entry(session, reservation.id)
+    if entry is None or entry.status is not LedgerStatus.RESERVED:
+        logger.info(
+            "Release ignored for a reservation that is not open",
+            extra={"reservation_id": str(reservation.id)},
+        )
+        return Decimal(0)
+
+    performed = max(Decimal(0), min(performed_credits, reservation.credits))
+    entry.status = LedgerStatus.RELEASED
+    entry.settled_credits = performed.quantize(_CREDIT_QUANTUM)
+    entry.settled_at = at
+    await session.flush()
+
+    returned = reservation.credits - performed
+    logger.info(
+        "Reservation released",
+        extra={
+            "reservation_id": str(reservation.id),
+            "returned_credits": str(returned),
+            "credit_action": reservation.action.value,
+        },
+    )
+    return returned
