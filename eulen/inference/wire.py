@@ -1,0 +1,328 @@
+"""The wire contract: message shapes, and the rules no library implements for us (§9.3,
+§32.9).
+
+## Model Experience
+
+**Model-visible text:** every message's `content`, verbatim; each attachment rendered
+into the user message that carries it as a delimited block (`ATTACHMENT_OPEN` /
+`ATTACHMENT_CLOSE` below); and, for an attachment displaced by the byte budget, the
+`ATTACHMENT_OMITTED` placeholder in its place. This module authors exactly three short
+fixed strings — the two delimiters and the placeholder — and copies everything else
+through unchanged.
+
+**Token effect:** roughly twelve tokens per attachment for the delimiters, and about
+twenty for a placeholder that replaces a payload of any size. The delimiters are the
+cheapest available way to tell the model where a student's own words end and an uploaded
+document begins, which is a distinction the retrieval-side security boundary (§21.4)
+depends on the model being able to make. The budget itself is what stops accumulated
+attachment payload growing without bound (§9.3).
+
+**KV cache effect:** neutral while a thread's attachments are stable, because every
+attachment is rendered in place inside the message that carried it and nothing is
+prepended. It is **negative on the turn where the budget first displaces an attachment**:
+replacing an older attachment's payload rewrites the prefix at that point, so every
+message after it re-enters as uncached input once. That is the deliberate trade §9.3
+names — a long thread degrades and keeps working rather than hard-failing — and it costs
+one turn's prefix, not every turn's.
+
+---
+
+**There is no first-party SDK for this model, so these rules are Eulen's to implement**
+(§9.2, §32.9). Each one below has a named failure mode from the provider's own published
+integration, and each is enforced here in a type or a function rather than remembered at
+a call site:
+
+- **Assistant `content` is `""`, never `null`** — `Message.content` is typed `str`, and
+  `assistant_from_provider` is the only path by which a provider's `None` enters the
+  type.
+- **`reasoning_content` round-trips on every reasoning-carrying turn** —
+  `Message.reasoning_content`, serialized back wherever it is present.
+- **Tool results are `role: 'tool'` messages, never folded into user turns** —
+  `Message.tool_result`, and `__post_init__` refusing a tool message with no call id.
+- **Accumulated attachment payload has a byte budget, degrading oldest-first** —
+  `serialise`'s newest-first walk and `ATTACHMENT_OMITTED`.
+
+The `null`-content rule is the one worth stating twice, because it is the one that is
+trivially shipped by accident and discovered only downstream: a `null` written into a
+durable session log **bricks every later turn of that thread**. `messages.content` is
+`not null` at the schema level too (§4.2), and this module is why nothing ever reaches
+that column with a `None` to reject.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from enum import StrEnum
+from typing import Any, Final
+
+ATTACHMENT_OPEN: Final = "[attachment: {label}]"
+ATTACHMENT_CLOSE: Final = "[end of attachment: {label}]"
+"""Delimiters around an attachment's extracted text, inside the message that carried it.
+
+Named delimiters rather than bare separators, because the model has to be able to tell a
+student's own words from a document's — that distinction is what §21.4's injection
+posture rests on, and an unlabelled blob of text does not carry it.
+"""
+
+ATTACHMENT_OMITTED: Final = (
+    "[attachment: {label} — content not included; this thread's attachments exceed "
+    "what one turn can carry]"
+)
+"""§9.3's placeholder for an attachment displaced by the byte budget.
+
+**Explicit rather than silent, and a degradation rather than a failure.** The model is
+told the document exists and that its text is absent, so it can say so instead of
+answering as though the file had never been mentioned — which is the same
+capability-state honesty §10.11 requires of retrieval, applied to a payload budget.
+English, like every other model-visible string: §22.1 governs what a *student* reads,
+and this is not that.
+"""
+
+
+class WireRole(StrEnum):
+    """The four roles the provider accepts (§9.3, §4.2).
+
+    `system_note` from §4.2's `messages.role` is deliberately absent: it is a
+    conversation-layer concept for content Eulen displays, and Phase 6 decides how one
+    reaches the wire. A role here is a role the provider understands.
+    """
+
+    SYSTEM = "system"
+    USER = "user"
+    ASSISTANT = "assistant"
+    TOOL = "tool"
+
+
+@dataclass(frozen=True, slots=True)
+class Attachment:
+    """One attachment's extracted text, as the model will see it.
+
+    Text rather than bytes: what reaches a model is what ingestion extracted (§7.7), and
+    the byte budget below is measured on that text for the same reason — a 40 MB scanned
+    PDF and its two pages of extracted words cost the model nothing alike.
+    """
+
+    id: str
+    label: str
+    """What the student called the file. Model-visible, inside the delimiters."""
+
+    text: str
+
+    @property
+    def payload_bytes(self) -> int:
+        """The attachment's contribution to §9.3's budget, in bytes of UTF-8."""
+        return len(self.text.encode("utf-8"))
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCall:
+    """One tool invocation the model asked for.
+
+    Round-tripped on the assistant turn that requested it, because a `role: 'tool'`
+    result is addressed by `tool_call_id` — an assistant message that dropped its calls
+    would leave every result it caused unaddressable, which is exactly how "tool-call
+    semantics degrade" (§9.3).
+    """
+
+    id: str
+    name: str
+    arguments: str
+    """The model's arguments, as the raw JSON string the provider sent. Kept unparsed on
+    the round trip: re-serializing a parsed object can reorder keys, and what goes back
+    on the wire should be what came off it."""
+
+
+class WireContractError(ValueError):
+    """A message was constructed in a shape the wire contract forbids.
+
+    A programming error, raised at construction rather than at send time so the stack
+    names the code that built the message rather than the code that shipped it.
+    """
+
+
+@dataclass(frozen=True, slots=True)
+class Message:
+    """One message, in a shape that cannot violate §9.3.
+
+    `content` is `str` and not `str | None`. That single annotation is the whole of the
+    `null`-content rule: there is no way to construct an assistant message carrying a
+    `None`, and `assistant_from_provider` below is the one place a provider's `None` is
+    converted — once, at the boundary, into `""`.
+    """
+
+    role: WireRole
+    content: str
+    reasoning_content: str | None = None
+    """The model's reasoning trace, passed back on every reasoning-carrying turn (§9.3).
+
+    Absent on turns that carried none. `None` and `""` are different facts here — one is
+    a turn with no reasoning, the other is a turn whose reasoning was empty — and only
+    the first is omitted from the wire.
+    """
+
+    tool_calls: tuple[ToolCall, ...] = ()
+    tool_call_id: str | None = None
+    attachments: tuple[Attachment, ...] = field(default_factory=tuple)
+
+    def __post_init__(self) -> None:
+        if self.role is WireRole.TOOL and not self.tool_call_id:
+            raise WireContractError(
+                "A tool result must name the tool call it answers; without it the "
+                "provider cannot match the result to its request (§9.3)."
+            )
+        if self.tool_calls and self.role is not WireRole.ASSISTANT:
+            raise WireContractError(
+                f"Only an assistant message may carry tool calls, not {self.role.value!r}."
+            )
+        if self.attachments and self.role is not WireRole.USER:
+            raise WireContractError(
+                f"Attachments belong to the student's own turn, not {self.role.value!r}. "
+                "Placing them elsewhere would present uploaded content as Eulen's own."
+            )
+
+    @classmethod
+    def system(cls, content: str) -> Message:
+        """The stable prefix (§8.2's region A). Never evictable, and never generated."""
+        return cls(role=WireRole.SYSTEM, content=content)
+
+    @classmethod
+    def user(cls, content: str, attachments: Sequence[Attachment] = ()) -> Message:
+        """A student's turn, with whatever they attached to it."""
+        return cls(role=WireRole.USER, content=content, attachments=tuple(attachments))
+
+    @classmethod
+    def assistant(
+        cls,
+        content: str,
+        *,
+        reasoning_content: str | None = None,
+        tool_calls: Sequence[ToolCall] = (),
+    ) -> Message:
+        """A completed assistant turn, replayed on the next request."""
+        return cls(
+            role=WireRole.ASSISTANT,
+            content=content,
+            reasoning_content=reasoning_content,
+            tool_calls=tuple(tool_calls),
+        )
+
+    @classmethod
+    def assistant_from_provider(
+        cls,
+        content: str | None,
+        *,
+        reasoning_content: str | None = None,
+        tool_calls: Sequence[ToolCall] = (),
+    ) -> Message:
+        """Build an assistant turn from what the provider actually returned (§9.3).
+
+        **The one place a `None` becomes `""`.** The provider returns `null` content on
+        any turn that produced only tool calls or only reasoning, and a `null` that
+        reaches a durable session log bricks every later turn of that thread. Converting
+        here rather than at each call site means the conversion happens exactly once and
+        cannot be forgotten on the path somebody adds next.
+        """
+        return cls.assistant(
+            content if content is not None else "",
+            reasoning_content=reasoning_content,
+            tool_calls=tool_calls,
+        )
+
+    @classmethod
+    def tool_result(cls, *, tool_call_id: str, content: str) -> Message:
+        """A tool's output, as its own wire message (§9.3).
+
+        Never folded into a user turn. Beyond the provider's own semantics, folding would
+        present a tool's output as something the student said — and for the retrieval
+        tools of §10, that output is externally fetched text (§21.4). The role boundary
+        is the first thing keeping stranger text from being read as the student's.
+        """
+        return cls(role=WireRole.TOOL, content=content, tool_call_id=tool_call_id)
+
+
+def render_attachments(message: Message, *, omitted: frozenset[str]) -> str:
+    """The message's content with its attachments rendered after it.
+
+    Attachments follow the student's words rather than preceding them: the question is
+    what the turn is about, and a model that reads it first reads the document with the
+    question already in hand.
+    """
+    if not message.attachments:
+        return message.content
+
+    blocks: list[str] = [message.content] if message.content else []
+    for attachment in message.attachments:
+        if attachment.id in omitted:
+            blocks.append(ATTACHMENT_OMITTED.format(label=attachment.label))
+            continue
+        blocks.append(
+            "\n".join(
+                (
+                    ATTACHMENT_OPEN.format(label=attachment.label),
+                    attachment.text,
+                    ATTACHMENT_CLOSE.format(label=attachment.label),
+                )
+            )
+        )
+    return "\n\n".join(blocks)
+
+
+def displaced_attachments(messages: Sequence[Message], *, byte_budget: int) -> frozenset[str]:
+    """Which attachments the byte budget cannot carry, oldest first (§9.3).
+
+    Walked newest-first and kept while the running total fits, which is what makes the
+    displacement *oldest*-first: the attachment a student just uploaded is the one their
+    question is about, and a budget that dropped it in favour of a file from three days
+    ago would be answering the wrong turn.
+
+    An attachment larger than the whole budget is displaced on its own rather than
+    emptying the budget for everything after it — the placeholder says so, and the rest
+    of the thread survives.
+    """
+    displaced: set[str] = set()
+    remaining = byte_budget
+    for message in reversed(messages):
+        for attachment in reversed(message.attachments):
+            size = attachment.payload_bytes
+            if size <= remaining:
+                remaining -= size
+            else:
+                displaced.add(attachment.id)
+    return frozenset(displaced)
+
+
+def serialise(messages: Sequence[Message], *, attachment_byte_budget: int) -> list[dict[str, Any]]:
+    """The request's `messages` array, in the provider's shape (§9.3).
+
+    Every rule this module exists for lands here: content is always a string, reasoning
+    is carried back where it exists, tool results are their own role, and attachment
+    payload is bounded with the overflow named rather than dropped.
+
+    Keys are omitted rather than sent as `null`. A `reasoning_content: null` on a turn
+    that had none is not the same message as one without the key, and sending the first
+    where the second is meant is precisely the class of difference that "no library
+    implements this model's rules for you" (§9.2) is about.
+    """
+    omitted = displaced_attachments(messages, byte_budget=attachment_byte_budget)
+    payload: list[dict[str, Any]] = []
+    for message in messages:
+        wire: dict[str, Any] = {
+            "role": message.role.value,
+            "content": render_attachments(message, omitted=omitted),
+        }
+        if message.reasoning_content is not None:
+            wire["reasoning_content"] = message.reasoning_content
+        if message.tool_calls:
+            wire["tool_calls"] = [
+                {
+                    "id": call.id,
+                    "type": "function",
+                    "function": {"name": call.name, "arguments": call.arguments},
+                }
+                for call in message.tool_calls
+            ]
+        if message.tool_call_id is not None:
+            wire["tool_call_id"] = message.tool_call_id
+        payload.append(wire)
+    return payload

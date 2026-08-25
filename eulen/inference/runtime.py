@@ -1,0 +1,143 @@
+"""Assembling the inference layer once per process, and registering it with readiness
+(§9.1, §20.2, §25.5).
+
+**One place that knows the whole shape.** The client, the structured-output stack, the
+admission controller and the metered path are separate because they answer separate
+questions; nothing outside this module builds one of them, so a route or a job receives
+`MeteredInference` and cannot reach past it to an unmetered client.
+
+**Everything is built here rather than per request**, for the same reasons the accounts
+runtime is: the SDK client owns a connection pool, the admission controller registers four
+Lua scripts, and `instructor` patches a client. Rebuilding any of them per request would
+put a connection or a `SCRIPT LOAD` on the hot path of every model call.
+
+**Configuration is not availability** (§32.44, §25.5). An unconfigured provider produces
+a client whose `capability()` is `absent`, and readiness reports `not_configured` rather
+than `failing` — a development machine with no provider key is not a fault. A configured
+one reports `ok` only after a probe has actually answered; §25.5's standing rule is that
+nothing claims availability on the strength of configuration alone.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Final
+
+from config.base import AppSettings
+from eulen.accounts.credits import CreditService
+from eulen.data.engine import Database
+from eulen.data.redis import RedisConnection
+from eulen.inference.admission import DEFAULT_NAMESPACE, LEASE_MARGIN, AdmissionController
+from eulen.inference.client import CredentialReference, InferenceClient
+from eulen.inference.metered import MeteredInference
+from eulen.inference.structured import StructuredOutput
+from eulen.inference.tools import ToolRegistry
+from eulen.observability.health import Dependency, DependencyRegistry
+from eulen.observability.health import registry as health_registry
+
+INFERENCE: Final = "inference"
+"""Readiness name for the provider.
+
+Named for the capability rather than for the vendor, exactly as the configuration surface
+is (§30.3): the answer to "can this service generate" must not change wording when the
+provider does. It is also what an unauthenticated `/health/ready` response carries, and a
+vendor name there would be the internal disclosure §21.2 forbids.
+"""
+
+CREDENTIAL_ENTRY_POINT: Final = "INFERENCE_API_KEY"
+"""The variable a credential failure is allowed to name (§9.3, §21.1)."""
+
+STATE_ATTRIBUTE: Final = "inference"
+"""Where the runtime lives on `app.state`."""
+
+
+@dataclass(frozen=True, slots=True)
+class InferenceRuntime:
+    """The per-process inference collaborators.
+
+    `tools` is here and empty. Phase 7 registers retrieval into it, Phase 8 the source
+    stack, Phase 10 the agentic surface — and every one of them registers into the
+    registry `select_tools` reads, which is the registry that cannot see the reasoning
+    dial (§32.33).
+    """
+
+    metered: MeteredInference
+    admission: AdmissionController
+    tools: ToolRegistry
+
+
+def build_inference_runtime(
+    settings: AppSettings,
+    database: Database,
+    redis: RedisConnection,
+    metering: CreditService,
+    *,
+    namespace: str = DEFAULT_NAMESPACE,
+) -> InferenceRuntime:
+    """Assemble §9's client and §20's admission layer from the settings surface.
+
+    The credential is passed as a **reference over the settings object**, not as the
+    value read out of it: the client resolves it on every request, so a rotated key takes
+    effect on the next call rather than the next deploy, and no key is stored on any
+    object built here (§9.3, §21.1).
+
+    `namespace` is the slice of §4.4's admission keyspace this deployment contends in. One
+    value means one provider bound across every replica, which is the point; a second
+    value is what keeps a staging environment — or the suite — from drawing on a bound it
+    was not sized for.
+    """
+    client = InferenceClient(
+        base_url=settings.inference_base_url,
+        model=settings.inference_model,
+        credential=CredentialReference(
+            entry_point=CREDENTIAL_ENTRY_POINT,
+            read=lambda: settings.inference_api_key,
+        ),
+        timeout_seconds=settings.inference_request_timeout_seconds,
+        max_retries=settings.inference_max_retries,
+        attachment_byte_budget=settings.inference_attachment_byte_budget,
+    )
+    admission = AdmissionController(
+        redis,
+        capacity=settings.inference_max_concurrency,
+        aging=timedelta(seconds=settings.inference_admission_aging_seconds),
+        # A lease must outlive the longest call the client itself allows, or a slow but
+        # healthy request would have its slot reclaimed while it was still using it.
+        lease=timedelta(seconds=settings.inference_request_timeout_seconds) + LEASE_MARGIN,
+        namespace=namespace,
+    )
+    return InferenceRuntime(
+        metered=MeteredInference(
+            database=database,
+            metering=metering,
+            admission=admission,
+            client=client,
+            structured=StructuredOutput(client),
+        ),
+        admission=admission,
+        tools=ToolRegistry(),
+    )
+
+
+def register_inference_dependency(
+    runtime: InferenceRuntime, registry: DependencyRegistry | None = None
+) -> None:
+    """Register provider reachability with `/health/ready` (§25.5).
+
+    The probe reads the configured model's description rather than generating anything:
+    it touches the endpoint with the real credential, confirms the *configured model*
+    exists rather than only that the host answers, and consumes no tokens. §18.9's Group A
+    carries readiness probing as platform-borne model cost, and on this implementation
+    that line sums to nothing — which is a property of the probe, not a reason to drop the
+    line.
+    """
+    client = runtime.metered.client
+    target = registry if registry is not None else health_registry
+    target.register(
+        Dependency(
+            name=INFERENCE,
+            is_configured=lambda: client.is_configured,
+            probe=client.probe,
+        )
+    )

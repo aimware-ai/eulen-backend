@@ -79,7 +79,7 @@ def test_work_a_turn_contains_does_not_carry_it_again(action: Action) -> None:
 
 def test_the_auxiliary_weight_is_additive_not_a_multiplier() -> None:
     """§18.3: the auxiliary work does not scale with reasoning tier — the router runs at
-    `off` effort whether the turn is Low or High — so a multiplier would overcharge
+    the internal rung whether the turn is Low or High — so a multiplier would overcharge
     High-reasoning turns for work that costs the same on every turn.
 
     The signature of that difference: the gap between a Low turn and a High turn is

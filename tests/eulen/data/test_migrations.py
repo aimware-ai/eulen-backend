@@ -173,6 +173,8 @@ async def test_migrations_apply_to_an_empty_database_and_roll_back(
         "credit_pool",
         "credit_action",
         "credit_ledger_status",
+        # Phase 5 — §9.5's dial, on `users` (§4.2).
+        "reasoning_temperature",
     }
     assert after_types == set()
 

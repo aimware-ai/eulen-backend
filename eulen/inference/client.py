@@ -1,0 +1,666 @@
+"""The provider client: a thin Eulen-owned serialization layer over `openai` (§9.1,
+§9.2, §32.9).
+
+**Thin, and owned.** There is no first-party Python SDK for the served model, so no
+library implements its wire rules — the `null`-content bug, `reasoning_content`
+round-tripping, `include_usage`, the effort vocabulary, purpose tagging. `wire.py` holds
+the message rules; this module holds the request rules, the response rules and the
+failure taxonomy. `litellm` is deliberately not the only layer (§32.9): if provider
+fallback routing is ever added, this layer stays underneath it, because a wire-contract
+detail lost inside an abstraction is a detail nobody notices losing.
+
+**The endpoint and the model identifier are configuration, never hardcoded** (§9.1). No
+vendor name appears in this module, and the model identifier is never disclosed through
+the API (§1, §26.3) — it goes on the wire and into nothing a client can read.
+
+**Order of operations, and why §9.3 fixes it.** Capability, then credential, then
+payload, then network. A request to an unconfigured provider must cost no credential
+resolution, no attachment assembly and no socket: doing the cheap refusal last is how a
+rejected request produces wasted spend and a confusing error instead of an honest one.
+`capability()` is therefore the first line of every entry point below.
+
+**Credentials resolve per request from a reference, never a literal** (§9.3, §21.1). The
+client holds a `CredentialReference`, not a key. It is resolved and format-checked before
+the payload is built, and resolved again by the SDK at send time from the same reference
+— so a rotated key takes effect on the next request rather than the next deploy, and no
+key is ever stored on this object. **Every error names the failing entry point and never
+the key**, which is why `CredentialError` carries a variable name and nothing else.
+
+**`usage` precedes `finish`, operationally** (§9.3). The provider's own stream places the
+usage chunk after the chunk carrying `finish_reason`; what the rule protects is the
+consumer, so this client never signals completion before the token counts are in hand. It
+consumes the stream to its end, emits `UsageReported` and only then emits `Finished`. A
+stream that ends with no usage at all is a contract violation and is raised as one — with
+no settle-time token counts, §18.6's reconciliation and §25.2's ledger have nothing to
+reconcile against, and absorbing that silently would mean a turn that was free by
+accident.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Any, Final
+
+import httpx
+import openai
+from openai import AsyncOpenAI
+from openai.types.chat import ChatCompletion, ChatCompletionChunk
+from openai.types.completion_usage import CompletionUsage
+
+from eulen.accounts.ledger import ModelCall, Purpose
+from eulen.inference.reasoning import ReasoningEffort
+from eulen.inference.tools import ToolDefinition
+from eulen.inference.wire import Message, ToolCall, serialise
+
+logger = logging.getLogger(__name__)
+
+PURPOSE_HEADER: Final = "X-Eulen-Purpose"
+"""§9.3's distinguishing transport header.
+
+Every request carries its `purpose` twice, by design and not by redundancy: once here, so
+the provider's own telemetry can separate Eulen's internal traffic from user-visible
+generation, and once in `ModelCall` on the way to §25.2's ledger, which is where the
+credit model's verification mechanism actually lives. Without the header, a discrepancy
+between the two sides has no second account to be checked against.
+"""
+
+_CREDENTIAL_SHAPE: Final = re.compile(r"\A[\x21-\x7e]{16,}\Z")
+"""A well-formed credential's shape: printable ASCII, no whitespace, at least 16 bytes.
+
+Shape, not vendor pattern. §30.3 keeps this configuration surface provider-agnostic, so a
+check that recognised one vendor's prefix would be a rename waiting to happen and would
+reject a valid key the day the provider changes its format. What this catches is the
+failure that actually happens: a variable that picked up a trailing newline from a secret
+store, or a placeholder somebody never replaced.
+"""
+
+
+class InferenceError(RuntimeError):
+    """Anything that stopped a model call from producing an answer."""
+
+
+class InferenceNotConfiguredError(InferenceError):
+    """A model call was attempted with no provider configured (§32.44).
+
+    Reachable only in `local` and `test`; production narrows the provider key to required
+    and exits during settings construction (§30.3). Callers check `capability()` and
+    refuse honestly before reaching this — "configuration is not availability" read in
+    the other direction.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The inference provider is not configured, so there is no endpoint to "
+            "reach. Set INFERENCE_BASE_URL, INFERENCE_API_KEY and INFERENCE_MODEL, or "
+            "run only the paths that do not need one."
+        )
+
+
+class CredentialError(InferenceError):
+    """A credential reference did not resolve to a well-formed key (§9.3, §21.1).
+
+    **Names the entry point and never the key.** The message carries the variable that
+    failed, because that is what an operator needs and what a log may safely keep
+    forever (§4.6 retains everything). The value is not interpolated anywhere, not even
+    partially — a prefix is still a disclosure, and `observability/redaction.py` scrubs
+    configured secrets from free text precisely because nothing should rely on call
+    sites getting this right.
+    """
+
+    def __init__(self, entry_point: str, reason: str) -> None:
+        self.entry_point = entry_point
+        super().__init__(f"{entry_point} {reason}.")
+
+
+class ProviderRejectedRequestError(InferenceError):
+    """The provider refused the request itself — a 4xx that retrying cannot fix.
+
+    Deliberately **not** a `ProviderError`: a malformed request, an unsupported
+    parameter or a rejected credential is Eulen's fault or its configuration's, and
+    counting it toward §20.5's circuit breaker would trip the whole admission layer into
+    a queued posture over a bug that queuing cannot resolve.
+    """
+
+    def __init__(self, status_code: int | None, message: str) -> None:
+        self.status_code = status_code
+        super().__init__(message)
+
+
+class ProviderError(InferenceError):
+    """A transient provider failure or timeout (§20.5).
+
+    The turn fails honestly with a retryable state, **the credit reservation is
+    released** — a student is never charged for a failure — and the occurrence counts
+    toward the circuit breaker, which shifts admission into a queued posture rather than
+    failing every request individually.
+    """
+
+
+class ProviderTimeoutError(ProviderError):
+    """The provider did not answer inside the configured timeout."""
+
+
+class WireContractViolationError(ProviderError):
+    """The provider's response broke a rule §9.3 requires it to keep.
+
+    Treated as a transient provider failure rather than as a bug in Eulen, because that
+    is what it is: the request was well-formed and the response was not. It counts toward
+    the breaker for the same reason a 5xx does — a provider that has stopped returning
+    `usage` has stopped being usable, and every turn against it is a turn whose cost
+    cannot be settled.
+    """
+
+
+class CapabilityState(StrEnum):
+    """§32.44's vocabulary, applied to the provider itself.
+
+    Two of the five states are reachable here. `absent` means no configuration exists;
+    `ok` means configuration exists — and, per §10.11's standing rule, that is a claim
+    about configuration and not about availability. Whether the endpoint actually answers
+    is `/health/ready`'s question, and it reports `not_checked` until it has asked.
+    """
+
+    OK = "ok"
+    ABSENT = "absent"
+
+
+@dataclass(frozen=True, slots=True)
+class CredentialReference:
+    """A credential named rather than held (§9.3, §21.1).
+
+    `read` is a callable over the settings surface rather than a captured string, so this
+    object can be built once per process and still resolve the *current* value on every
+    request. That is what makes "resolved per request from a reference" true rather than
+    decorative.
+    """
+
+    entry_point: str
+    """The configuration variable this credential comes from — the only thing an error
+    is allowed to name."""
+
+    read: Callable[[], str | None]
+
+    def resolve(self) -> str:
+        """The current credential, format-checked (§9.3)."""
+        value = self.read()
+        if value is None:
+            raise CredentialError(self.entry_point, "is not set")
+        if _CREDENTIAL_SHAPE.fullmatch(value) is None:
+            raise CredentialError(
+                self.entry_point,
+                "is not a well-formed credential — it must be at least 16 printable "
+                "characters with no whitespace",
+            )
+        return value
+
+
+@dataclass(frozen=True, slots=True)
+class Usage:
+    """One call's token counts, as §9.3's `usage` block reports them.
+
+    `input_tokens` is the **uncached remainder**. The provider reports cached input
+    inside the prompt total, so carrying the total here would bill the cached portion
+    twice at §25.2's rates — and would flatten the cached-versus-uncached ratio §25.3
+    watches for prefix-cache regressions into a number that never moves.
+    """
+
+    input_tokens: int
+    cached_input_tokens: int
+    output_tokens: int
+
+    def as_model_call(self, purpose: Purpose) -> ModelCall:
+        """This call's contribution to the ledger (§25.2)."""
+        return ModelCall(
+            purpose=purpose,
+            input_tokens=self.input_tokens,
+            cached_input_tokens=self.cached_input_tokens,
+            output_tokens=self.output_tokens,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class InferenceRequest:
+    """One model call, before serialization.
+
+    `purpose` is required and has no default. §9.4 makes it a closed enum every call
+    declares, and a default would mean the one call somebody forgot to classify is
+    silently filed as whichever purpose seemed most ordinary — which is exactly the
+    condition §25.2 exists to prevent.
+    """
+
+    messages: tuple[Message, ...]
+    purpose: Purpose
+    effort: ReasoningEffort
+    """The wire effort, already mapped from the dial by `reasoning.effort_for`.
+
+    A wire value rather than a dial position, so this type cannot be constructed with a
+    student-facing setting the provider has never heard of — and so the asymmetric
+    mapping (§32.34) happens exactly once, where it is documented.
+    """
+
+    tools: tuple[ToolDefinition, ...] = ()
+    response_format: Mapping[str, Any] | None = None
+    """The provider's `response_format`, set only by `structured.py`.
+
+    Present here rather than as a keyword on `complete` because it is part of what the
+    request *is*: the structured-output fallback of §9.6 differs from its primary path in
+    this field and in one appended message, and a request object that could not express
+    the difference would push the fallback into a second code path.
+    """
+
+
+@dataclass(frozen=True, slots=True)
+class Completion:
+    """A finished, non-streamed call."""
+
+    message: Message
+    """The assistant turn, with `content` guaranteed to be a string (§9.3)."""
+
+    usage: Usage
+    finish_reason: str | None
+    provider_request_id: str | None
+    """The provider's own identifier for this call.
+
+    Carried so a support question about one turn can be traced on both sides, and so
+    §4.2's `generations.provider_request_id` has something to store when Phase 6 adds it.
+    """
+
+
+@dataclass(frozen=True, slots=True)
+class ContentDelta:
+    """A fragment of the answer."""
+
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class ReasoningDelta:
+    """A fragment of the reasoning trace (§9.3's `reasoning_content`)."""
+
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class UsageReported:
+    """The call's token counts, always emitted **before** `Finished` (§9.3)."""
+
+    usage: Usage
+
+
+@dataclass(frozen=True, slots=True)
+class Finished:
+    """The assembled assistant turn, emitted last."""
+
+    message: Message
+    finish_reason: str | None
+    provider_request_id: str | None
+
+
+StreamEvent = ContentDelta | ReasoningDelta | UsageReported | Finished
+"""What a streamed call emits, in the order §9.3 requires."""
+
+
+@dataclass(slots=True)
+class _ToolCallAccumulator:
+    """One tool call being assembled from its deltas.
+
+    The provider streams a tool call's name and arguments in fragments addressed by
+    index, so an accumulator per index is the only way to rebuild them. Written out
+    rather than skipped because a stream path that silently dropped tool calls would
+    work perfectly until the first tool is registered in Phase 7 — the "discovered
+    through production incidents" failure §9.2 exists to avoid.
+    """
+
+    id: str = ""
+    name: str = ""
+    arguments: str = ""
+
+    def as_tool_call(self) -> ToolCall:
+        return ToolCall(id=self.id, name=self.name, arguments=self.arguments)
+
+
+def usage_from(usage: CompletionUsage | None) -> Usage | None:
+    """Read §9.3's `usage` block, splitting cached input out of the prompt total."""
+    if usage is None:
+        return None
+    details = usage.prompt_tokens_details
+    cached = details.cached_tokens if details is not None and details.cached_tokens else 0
+    return Usage(
+        input_tokens=max(usage.prompt_tokens - cached, 0),
+        cached_input_tokens=cached,
+        output_tokens=usage.completion_tokens,
+    )
+
+
+def _reasoning_of(payload: Any) -> str | None:
+    """Read `reasoning_content`, which is a provider extension the SDK does not model.
+
+    The SDK's response models allow extra fields, so the value arrives intact in
+    `model_extra` — reading it there rather than re-parsing the raw body keeps this
+    module thin, which is the whole point of the layer (§9.2).
+    """
+    extra = getattr(payload, "model_extra", None)
+    if not isinstance(extra, dict):
+        return None
+    value = extra.get("reasoning_content")
+    return value if isinstance(value, str) else None
+
+
+def translate(error: Exception) -> InferenceError:
+    """Classify a provider failure into Eulen's taxonomy (§20.5).
+
+    The split that matters is transient versus not. A timeout, a connection failure, a
+    rate limit and a 5xx are all "the provider did not answer", which §20.5 absorbs by
+    queueing; a 4xx is "the provider understood and refused", which queueing cannot fix
+    and which must not trip the breaker.
+
+    A rejected credential is deliberately in the second group and deliberately reworded:
+    the provider's own message for a bad key sometimes echoes part of it back, so what
+    propagates from here names the entry point instead.
+    """
+    if isinstance(error, openai.APITimeoutError):
+        return ProviderTimeoutError("The provider did not answer within the request timeout.")
+    if isinstance(error, openai.APIConnectionError):
+        return ProviderError("The provider endpoint could not be reached.")
+    if isinstance(error, openai.APIStatusError):
+        status = error.status_code
+        if status in (401, 403):
+            return ProviderRejectedRequestError(
+                status,
+                "The provider rejected the credential resolved from INFERENCE_API_KEY.",
+            )
+        if 400 <= status < 500 and status != 429:
+            return ProviderRejectedRequestError(
+                status, f"The provider refused the request with status {status}."
+            )
+        return ProviderError(f"The provider returned status {status}.")
+    if isinstance(error, openai.APIError):
+        return ProviderError("The provider call failed.")
+    return ProviderError("The provider call failed.")
+
+
+class InferenceClient:
+    """Everything this backend does with the inference provider, and nothing more.
+
+    One instance per process. The underlying SDK client owns a connection pool, so
+    rebuilding it per request would open a new pool per request; the credential is
+    nonetheless resolved per request, which is the property §9.3 actually asks for.
+    """
+
+    def __init__(
+        self,
+        *,
+        base_url: str | None,
+        model: str | None,
+        credential: CredentialReference,
+        timeout_seconds: float,
+        max_retries: int,
+        attachment_byte_budget: int,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> None:
+        """`http_client` is the seam §29.3's recorded fixtures reach this client through.
+
+        §29.3 exercises the inference provider against recorded fixtures in CI and against
+        a live sandbox in staging, and the only honest way to record a fixture for a
+        serialization layer is at the transport: a stub one layer up would verify the stub
+        rather than the bytes. Left unset, the SDK builds and owns its own pool, which is
+        what every deployment does.
+        """
+        self._base_url = base_url
+        self._model = model
+        self._credential = credential
+        self._timeout = timeout_seconds
+        self._attachment_byte_budget = attachment_byte_budget
+        self._client: AsyncOpenAI | None = None
+        if base_url is not None and model is not None:
+            self._client = AsyncOpenAI(
+                base_url=base_url,
+                # The SDK resolves this on every request (§9.3). Handing it the same
+                # reference the explicit check below uses means one credential path, not
+                # two that can disagree -- and means the key is never a value this object
+                # holds.
+                api_key=self._resolve_async,
+                timeout=timeout_seconds,
+                max_retries=max_retries,
+                http_client=http_client,
+            )
+
+    async def _resolve_async(self) -> str:
+        """The SDK's per-request credential hook, over the same reference."""
+        return self._credential.resolve()
+
+    @property
+    def sdk(self) -> AsyncOpenAI:
+        """The underlying SDK client, for `structured.py`'s `instructor` wrapper.
+
+        Exposed to exactly one collaborator and deliberately not to callers: §9.6 puts
+        `instructor` over this same client so that structured calls carry the same
+        endpoint, the same credential reference and the same retry policy as every other
+        call. A second client would be a second configuration to keep in step.
+        """
+        if self._client is None:
+            raise InferenceNotConfiguredError
+        return self._client
+
+    @property
+    def model(self) -> str:
+        """The configured model identifier. Never disclosed through the API (§26.3)."""
+        if self._model is None:
+            raise InferenceNotConfiguredError
+        return self._model
+
+    def capability(self) -> CapabilityState:
+        """Whether a provider is configured at all (§32.44). Costs no I/O."""
+        return CapabilityState.OK if self._client is not None else CapabilityState.ABSENT
+
+    @property
+    def is_configured(self) -> bool:
+        """Readiness's configuration predicate (§25.5)."""
+        return self.capability() is CapabilityState.OK
+
+    def request_headers(self, purpose: Purpose) -> dict[str, str]:
+        """§9.3's per-request transport header."""
+        return {PURPOSE_HEADER: purpose.value}
+
+    def payload(self, request: InferenceRequest) -> dict[str, Any]:
+        """The request body, with every §9.3 rule applied.
+
+        Built only after the capability check and the credential resolution, in that
+        order: assembling a payload — which means reading every attachment in the thread
+        — for a request that cannot be sent is the wasted work §9.3's ordering rule
+        exists to prevent.
+        """
+        body: dict[str, Any] = {
+            "model": self.model,
+            "messages": serialise(
+                request.messages, attachment_byte_budget=self._attachment_byte_budget
+            ),
+            # The parameter goes through `extra_body` because the SDK types it as its
+            # own literal, which is neither this route's vocabulary nor Eulen's ladder.
+            # The wire vocabulary is this backend's responsibility, not the SDK's (§9.2).
+            "extra_body": {"reasoning_effort": request.effort.value},
+            "extra_headers": self.request_headers(request.purpose),
+        }
+        if request.tools:
+            body["tools"] = [tool.as_wire() for tool in request.tools]
+        if request.response_format is not None:
+            body["response_format"] = dict(request.response_format)
+        return body
+
+    def prepare(self, request: InferenceRequest) -> dict[str, Any]:
+        """§9.3's ordering: capability, then credential, then payload."""
+        if self._client is None:
+            raise InferenceNotConfiguredError
+        self._credential.resolve()
+        return self.payload(request)
+
+    async def complete(self, request: InferenceRequest) -> Completion:
+        """One non-streamed call.
+
+        Used by every auxiliary and structured call — the router, the memory-lifecycle
+        judge, titling, compaction — where there is no student watching tokens arrive and
+        a stream would be machinery for nobody. The student-visible generation streams.
+        """
+        body = self.prepare(request)
+        try:
+            response: ChatCompletion = await self.sdk.chat.completions.create(stream=False, **body)
+        except openai.OpenAIError as error:
+            raise translate(error) from error
+
+        usage = usage_from(response.usage)
+        if usage is None:
+            raise WireContractViolationError(
+                "The provider returned no usage block, so this call cannot be settled "
+                "against real token counts (§9.3, §18.6)."
+            )
+        if not response.choices:
+            raise WireContractViolationError("The provider returned no choices.")
+
+        choice = response.choices[0]
+        tool_calls = tuple(
+            ToolCall(id=call.id, name=call.function.name, arguments=call.function.arguments)
+            for call in (choice.message.tool_calls or ())
+            if call.type == "function"
+        )
+        return Completion(
+            message=Message.assistant_from_provider(
+                choice.message.content,
+                reasoning_content=_reasoning_of(choice.message),
+                tool_calls=tool_calls,
+            ),
+            usage=usage,
+            finish_reason=choice.finish_reason,
+            provider_request_id=response.id,
+        )
+
+    async def stream(self, request: InferenceRequest) -> AsyncIterator[StreamEvent]:
+        """One streamed call, emitting `usage` before completion (§9.3).
+
+        `stream_options.include_usage` is **always on** and is set here rather than by a
+        caller, because a caller that could omit it is a caller that will: a stream
+        without usage settles against nothing, and §18.6 and §25.2 both depend on it.
+        """
+        body = self.prepare(request)
+        content: list[str] = []
+        reasoning: list[str] = []
+        accumulated: dict[int, _ToolCallAccumulator] = {}
+        usage: Usage | None = None
+        finish_reason: str | None = None
+        provider_request_id: str | None = None
+
+        try:
+            chunks = await self.sdk.chat.completions.create(
+                stream=True, stream_options={"include_usage": True}, **body
+            )
+            async for chunk in chunks:
+                provider_request_id = provider_request_id or chunk.id
+                chunk_usage = usage_from(chunk.usage)
+                if chunk_usage is not None:
+                    usage = chunk_usage
+                for event in self._consume(chunk, content, reasoning, accumulated):
+                    yield event
+                if chunk.choices and chunk.choices[0].finish_reason is not None:
+                    finish_reason = chunk.choices[0].finish_reason
+        except openai.OpenAIError as error:
+            raise translate(error) from error
+
+        if usage is None:
+            raise WireContractViolationError(
+                "The stream ended without a usage block, so this call cannot be settled "
+                "against real token counts (§9.3, §18.6)."
+            )
+
+        # The rule, operationally: nothing downstream learns the call is finished before
+        # the token counts are in hand.
+        yield UsageReported(usage=usage)
+        yield Finished(
+            message=Message.assistant_from_provider(
+                "".join(content),
+                reasoning_content="".join(reasoning) if reasoning else None,
+                tool_calls=tuple(
+                    accumulated[index].as_tool_call() for index in sorted(accumulated)
+                ),
+            ),
+            finish_reason=finish_reason,
+            provider_request_id=provider_request_id,
+        )
+
+    @staticmethod
+    def _consume(
+        chunk: ChatCompletionChunk,
+        content: list[str],
+        reasoning: list[str],
+        accumulated: dict[int, _ToolCallAccumulator],
+    ) -> Sequence[StreamEvent]:
+        """Fold one chunk into the assembled turn, returning what it emits."""
+        if not chunk.choices:
+            return ()
+        delta = chunk.choices[0].delta
+        events: list[StreamEvent] = []
+
+        trace = _reasoning_of(delta)
+        if trace:
+            reasoning.append(trace)
+            events.append(ReasoningDelta(text=trace))
+        if delta.content:
+            content.append(delta.content)
+            events.append(ContentDelta(text=delta.content))
+
+        for call in delta.tool_calls or ():
+            state = accumulated.setdefault(call.index, _ToolCallAccumulator())
+            if call.id:
+                state.id = call.id
+            if call.function is not None:
+                if call.function.name:
+                    state.name = call.function.name
+                if call.function.arguments:
+                    state.arguments += call.function.arguments
+        return events
+
+    async def probe(self) -> None:
+        """Readiness's provider probe (§25.5, §18.9).
+
+        Reads the configured model's description rather than generating anything. It
+        touches the inference endpoint with the real credential — which is what
+        "provider reachability" means — and it confirms the *configured model* exists
+        rather than only that the host answers. It consumes **no tokens**, so §18.9's
+        Group A entry for readiness probing sums to nothing on this implementation; the
+        register keeps the line because a probe that did generate would not.
+        """
+        if self._client is None:
+            raise InferenceNotConfiguredError
+        await self.sdk.models.retrieve(self.model)
+
+    async def aclose(self) -> None:
+        """Release the SDK's connection pool at shutdown."""
+        if self._client is not None:
+            await self._client.close()
+
+
+__all__ = [
+    "PURPOSE_HEADER",
+    "CapabilityState",
+    "Completion",
+    "ContentDelta",
+    "CredentialError",
+    "CredentialReference",
+    "Finished",
+    "InferenceClient",
+    "InferenceError",
+    "InferenceNotConfiguredError",
+    "InferenceRequest",
+    "ProviderError",
+    "ProviderRejectedRequestError",
+    "ProviderTimeoutError",
+    "ReasoningDelta",
+    "StreamEvent",
+    "Usage",
+    "UsageReported",
+    "WireContractViolationError",
+    "translate",
+    "usage_from",
+]

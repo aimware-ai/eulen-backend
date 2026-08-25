@@ -37,6 +37,7 @@ from eulen.accounts.copy import (
     EMAIL_UNVERIFIED,
     NO_BILLING_ACCOUNT,
     NOT_ENTITLED,
+    PROVIDER_UNAVAILABLE,
     UNAUTHENTICATED,
     WINDOW_EXHAUSTED_GENERAL,
     WINDOW_EXHAUSTED_GENERAL_WITH_OVERAGE,
@@ -99,6 +100,18 @@ class ErrorCode(StrEnum):
 
     NO_BILLING_ACCOUNT = "no_billing_account"
     """A billing-portal request from an account that has never transacted (§19.2)."""
+
+    PROVIDER_UNAVAILABLE = "provider_unavailable"
+    """§20.5's honest, retryable provider failure, and §26.3's "provider failure" code.
+
+    **Distinct from saturation, which is not an error.** Load beyond capacity is absorbed
+    by queueing (§20.1) and reaches a client as §20.3's `queued` status event on the
+    stream, never as a failure — so there is deliberately no error code for it. This code
+    means the call was admitted and did not produce an answer.
+
+    Carries `retryable` in `details` because the two facts a client needs are different
+    ones: whether to offer "try again" and whether anything was spent. The reservation is
+    released before this is raised, so the answer to the second is always no."""
 
     ACTIVATION_KEY_INVALID = "activation_key_invalid"
     """§19.6's redeem refusal. One code for unknown, already-redeemed and lapsed, so a
@@ -344,6 +357,25 @@ def window_exhausted(
             "remaining_5h": remaining_5h,
             "remaining_5d": remaining_5d,
         },
+    )
+
+
+def provider_unavailable() -> ApiError:
+    """§20.5's provider failure, after the reservation has been released.
+
+    `503` rather than `500`: nothing is wrong with the request, and the honest shape of
+    "this did not work, try again" is a service-unavailable. A `500` would additionally
+    be a claim about *where* the fault is that this backend cannot make — the call may
+    have timed out, been refused, or answered in a shape the wire contract rejects.
+
+    It discloses none of that (§21.2, §26.3). What reaches the client is that the turn
+    failed, that retrying is reasonable, and that nothing was charged.
+    """
+    return ApiError(
+        ErrorCode.PROVIDER_UNAVAILABLE,
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        copy=PROVIDER_UNAVAILABLE,
+        details={"retryable": True},
     )
 
 

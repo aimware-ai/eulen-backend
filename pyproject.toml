@@ -41,6 +41,19 @@ dependencies = [
     # rather than awaited, because the library has no async client. Licence: MIT
     # (§28's standing check).
     "stripe>=11.4",
+    # Inference (§9, §27). `openai` pointed at the served endpoint, because there is no
+    # first-party SDK for this model -- which is exactly why §32.9 puts an Eulen-owned
+    # serialization layer over it rather than trusting the client to implement rules it
+    # has never heard of. It brings its own `httpx` for its own transport; that is the
+    # SDK's connection pool, separate from the `httpx2` client every other outbound call
+    # uses, and neither is a substitute for the other.
+    "openai>=2.54",
+    # Structured output (§9.6, §32.10). `instructor` for native `json_schema` mode and
+    # its validation, `json-repair` for the JSON-object retry beneath it. `outlines` and
+    # `guidance` are ruled out by architecture, not preference: both need logit access a
+    # managed provider does not expose. Licences: MIT (§28's standing check).
+    "instructor>=1.15",
+    "json-repair>=0.63",
 ]
 
 [dependency-groups]
@@ -154,9 +167,14 @@ exclude_also = [
 # point of the convention: the token and prefix-cache cost of a feature surfaces in
 # the pull request that introduces it.
 #
-# The list is empty at Phase 1 because no module in this phase puts text in front of
-# the model. Phase 5 onward populates it. The checker is nonetheless active and does
-# two things today: it fails an empty match for any declared glob (so a rename cannot
-# silently disarm the rule), and it fails a malformed block wherever one appears.
+# Phase 5's three entries are the first modules that put text in front of the model:
+# the wire layer's attachment delimiters and its overflow placeholder (§9.3), the tool
+# declarations every request carries (§9.3), and the structured-output retry's inlined
+# schema instruction (§9.6). Everything else in the inference package moves text through
+# without authoring any.
 [tool.eulen.model_experience]
-paths = []
+paths = [
+    "eulen/inference/wire.py",
+    "eulen/inference/tools.py",
+    "eulen/inference/structured.py",
+]

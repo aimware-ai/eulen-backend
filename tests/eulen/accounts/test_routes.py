@@ -356,19 +356,23 @@ async def test_the_language_preference_round_trips(
     assert stored.preferred_language is Language.AR
 
 
-async def test_the_gated_preferences_are_not_settable_yet(
+async def test_a_preference_with_no_gate_yet_is_still_not_settable(
     api: httpx2.AsyncClient, identity: StubIdentityProvider
 ) -> None:
-    """The reasoning dial and web search are tier-gated (§9.5, §10.2), and a setter
-    shipped before its gate is a setting the server cannot refuse. They arrive with the
-    phases that own the gate; until then the endpoint refuses the key rather than
-    accepting and ignoring it."""
+    """A setter shipped before its gate is a setting the server cannot refuse.
+
+    Each tier-gated preference arrives with the phase that owns its gate — the reasoning
+    dial with Phase 5 (§9.5), web search with Phase 8 (§10.9) — and until then the
+    endpoint refuses the key rather than accepting and ignoring it. `reasoning_default`
+    has since arrived, and `tests/eulen/accounts/test_preferences.py` covers both halves
+    of its gate; `web_search_enabled` has not, so it is what holds this rule now.
+    """
     await _signed_in(api, identity)
 
     response = await api.patch(
         "/v1/me/preferences",
         headers=bearer("token"),
-        json={"preferred_language": "en", "reasoning_default": "high"},
+        json={"preferred_language": "en", "web_search_enabled": True},
     )
 
     assert response.status_code == 422

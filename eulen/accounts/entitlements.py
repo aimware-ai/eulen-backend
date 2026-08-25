@@ -36,6 +36,7 @@ from typing import Final
 from config.base import AppSettings
 from eulen.accounts.buckets import Capacities
 from eulen.accounts.metering import Action, Pool
+from eulen.accounts.models import ReasoningTemperature
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 
 
@@ -284,6 +285,40 @@ def capacities_for(settings: AppSettings, tier: Tier, pool: Pool) -> Capacities:
         five_hour=Decimal(str(getattr(settings, five_hour))),
         five_day=Decimal(str(getattr(settings, five_day))),
     )
+
+
+_REASONING_CEILING: Final[dict[ReasoningCeiling, frozenset[ReasoningTemperature]]] = {
+    ReasoningCeiling.MEDIUM: frozenset({ReasoningTemperature.LOW, ReasoningTemperature.MEDIUM}),
+    ReasoningCeiling.HIGH: frozenset(
+        {ReasoningTemperature.LOW, ReasoningTemperature.MEDIUM, ReasoningTemperature.HIGH}
+    ),
+}
+"""Which dial positions each ceiling admits (§9.5).
+
+A table rather than an ordering comparison. The three positions have a natural order and
+a `>=` would read fine today, but the gate is about *which settings a plan includes*
+rather than about how intense they are — and a table is what keeps a future fourth
+position from silently becoming available to Idle because it sorted low.
+"""
+
+
+def permits_reasoning(entitlements: TierEntitlements, temperature: ReasoningTemperature) -> bool:
+    """Whether this tier may select `temperature` (§9.5's tier gate).
+
+    Idle gets Low and Medium; Mach and Escape get the full range. On Idle, High is
+    **visible but locked, never hidden** — the capabilities endpoint returns the ceiling
+    so a client can render the lock honestly, and the server refuses the parameter if it
+    is sent anyway. Both halves are required: publishing the lock without enforcing it
+    would make the gate client-trusted (§5.3), and enforcing it without publishing it
+    would make a locked option look like a bug.
+
+    Deliberately separate from `permits` above. That one answers "may this tier perform
+    this metered action"; this one answers "may this tier select this intensity of the
+    action it is already entitled to". Folding them together would make an Idle student's
+    attempt at High reasoning indistinguishable from an Idle student's attempt at Deep
+    Research, and the two are different refusals with different remedies.
+    """
+    return temperature in _REASONING_CEILING[entitlements.reasoning_ceiling]
 
 
 def permits(entitlements: TierEntitlements, action: Action) -> bool:

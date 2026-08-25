@@ -1,0 +1,566 @@
+"""The client's half of §9.3, against recorded provider fixtures (§29.3, §29.2).
+
+Every case here is a rule with a named failure mode. The ordering rule and the credential
+rules are asserted by observing what the client did *not* do — no credential read, no
+payload assembly, no socket — because "capability checks precede any credential,
+attachment or network I/O" is a statement about order, and only order can falsify it.
+"""
+
+from __future__ import annotations
+
+import httpx
+import openai
+import pytest
+
+from eulen.accounts.ledger import Purpose
+from eulen.inference.client import (
+    PURPOSE_HEADER,
+    CapabilityState,
+    ContentDelta,
+    CredentialError,
+    Finished,
+    InferenceNotConfiguredError,
+    InferenceRequest,
+    ProviderError,
+    ProviderRejectedRequestError,
+    ProviderTimeoutError,
+    ReasoningDelta,
+    UsageReported,
+    WireContractViolationError,
+    translate,
+)
+from eulen.inference.reasoning import ReasoningEffort
+from eulen.inference.wire import Attachment, Message, ToolCall
+from tests.eulen.inference.conftest import (
+    API_KEY,
+    MODEL,
+    Recorder,
+    build_client,
+    chunk_payload,
+    completion_payload,
+    stream_response,
+    usage_payload,
+)
+
+
+def chat(
+    *messages: Message,
+    purpose: Purpose = Purpose.CHAT,
+    effort: ReasoningEffort = ReasoningEffort.HIGH,
+) -> InferenceRequest:
+    return InferenceRequest(
+        messages=messages or (Message.user("question"),), purpose=purpose, effort=effort
+    )
+
+
+# --------------------------------------------------------------- the null-content rule ---
+
+
+async def test_a_null_content_response_becomes_an_empty_string() -> None:
+    """§9.3's session-bricking case, end to end from the provider's own bytes.
+
+    The plan's verification names this one specifically, because it is the one that fails
+    silently: nothing about the response looks wrong until a later turn of the same thread
+    replays it.
+    """
+    client = build_client(lambda _: httpx.Response(200, json=completion_payload(content=None)))
+
+    completion = await client.complete(chat())
+
+    assert completion.message.content == ""
+
+
+async def test_a_null_content_stream_ends_with_an_empty_string() -> None:
+    """The same rule on the streamed path, where content arrives as nothing at all."""
+    client = build_client(
+        lambda _: stream_response(
+            [
+                chunk_payload(delta={"role": "assistant"}),
+                chunk_payload(delta={}, finish_reason="stop"),
+                chunk_payload(usage=usage_payload()),
+            ]
+        )
+    )
+
+    events = [event async for event in client.stream(chat())]
+    finished = events[-1]
+
+    assert isinstance(finished, Finished)
+    assert finished.message.content == ""
+
+
+# --------------------------------------------------------------- reasoning_content ---
+
+
+async def test_reasoning_content_is_captured_from_a_completion() -> None:
+    client = build_client(
+        lambda _: httpx.Response(200, json=completion_payload(reasoning_content="step by step"))
+    )
+
+    completion = await client.complete(chat())
+
+    assert completion.message.reasoning_content == "step by step"
+
+
+async def test_a_turn_with_no_reasoning_replays_without_the_key() -> None:
+    """Absent and null are different messages, and only one of them is meant (§9.3)."""
+    recorder = Recorder()
+    client = build_client(
+        lambda _: httpx.Response(200, json=completion_payload()), recorder=recorder
+    )
+    first = await client.complete(chat())
+
+    await client.complete(chat(Message.user("question"), first.message))
+
+    replayed = recorder.body()["messages"][-1]
+    assert replayed["role"] == "assistant"
+    assert "reasoning_content" not in replayed
+
+
+async def test_a_reasoning_carrying_turn_is_replayed_with_its_trace() -> None:
+    recorder = Recorder()
+    client = build_client(
+        lambda _: httpx.Response(200, json=completion_payload(reasoning_content="why")),
+        recorder=recorder,
+    )
+    first = await client.complete(chat())
+
+    await client.complete(chat(Message.user("question"), first.message))
+
+    assert recorder.body()["messages"][-1]["reasoning_content"] == "why"
+
+
+async def test_reasoning_deltas_are_emitted_and_assembled() -> None:
+    client = build_client(
+        lambda _: stream_response(
+            [
+                chunk_payload(delta={"reasoning_content": "think"}),
+                chunk_payload(delta={"reasoning_content": "ing"}),
+                chunk_payload(delta={"content": "answer"}, finish_reason="stop"),
+                chunk_payload(usage=usage_payload()),
+            ]
+        )
+    )
+
+    events = [event async for event in client.stream(chat())]
+
+    assert [event.text for event in events if isinstance(event, ReasoningDelta)] == [
+        "think",
+        "ing",
+    ]
+    finished = events[-1]
+    assert isinstance(finished, Finished)
+    assert finished.message.reasoning_content == "thinking"
+    assert finished.message.content == "answer"
+
+
+# ------------------------------------------------------------ include_usage and order ---
+
+
+async def test_include_usage_is_always_set_on_a_streamed_request() -> None:
+    """§9.3: without it there are no settle-time token counts to reconcile against.
+
+    Set by the client rather than by a caller, because a caller that could omit it is a
+    caller that eventually will — and the turn it forgot on would settle against nothing.
+    """
+    recorder = Recorder()
+    client = build_client(
+        lambda _: stream_response(
+            [
+                chunk_payload(delta={"content": "a"}, finish_reason="stop"),
+                chunk_payload(usage=usage_payload()),
+            ]
+        ),
+        recorder=recorder,
+    )
+
+    async for _ in client.stream(chat()):
+        pass
+
+    body = recorder.body()
+    assert body["stream"] is True
+    assert body["stream_options"] == {"include_usage": True}
+
+
+async def test_usage_is_emitted_before_completion() -> None:
+    """§9.3's ordering rule, as the property it actually protects.
+
+    The provider puts the usage chunk *after* the one carrying `finish_reason` — the
+    fixture does exactly that — so this asserts the client's own guarantee: nothing
+    downstream learns the call finished before the token counts are in hand.
+    """
+    client = build_client(
+        lambda _: stream_response(
+            [
+                chunk_payload(delta={"content": "answer"}),
+                chunk_payload(delta={}, finish_reason="stop"),
+                chunk_payload(usage=usage_payload(prompt_tokens=900, completion_tokens=100)),
+            ]
+        )
+    )
+
+    events = [event async for event in client.stream(chat())]
+    kinds = [type(event) for event in events]
+
+    assert kinds.index(UsageReported) < kinds.index(Finished)
+    reported = events[kinds.index(UsageReported)]
+    assert isinstance(reported, UsageReported)
+    assert reported.usage.input_tokens == 900
+    assert reported.usage.output_tokens == 100
+
+
+async def test_a_stream_that_ends_without_usage_is_a_contract_violation() -> None:
+    """Absorbing this silently would make a turn free by accident (§18.6, §25.2)."""
+    client = build_client(
+        lambda _: stream_response(
+            [chunk_payload(delta={"content": "answer"}, finish_reason="stop")]
+        )
+    )
+
+    with pytest.raises(WireContractViolationError):
+        async for _ in client.stream(chat()):
+            pass
+
+
+async def test_a_completion_without_usage_is_a_contract_violation() -> None:
+    client = build_client(
+        lambda _: httpx.Response(200, json=completion_payload(include_usage=False))
+    )
+
+    with pytest.raises(WireContractViolationError):
+        await client.complete(chat())
+
+
+async def test_cached_input_is_reported_apart_from_the_uncached_remainder() -> None:
+    """§25.3 watches the cached-versus-uncached ratio for prefix-cache regressions.
+
+    Folding the two together would bill the cached portion at the full rate and flatten
+    the one metric that detects a silent cost increase.
+    """
+    client = build_client(
+        lambda _: httpx.Response(
+            200,
+            json=completion_payload(prompt_tokens=1000, cached_tokens=600, completion_tokens=50),
+        )
+    )
+
+    completion = await client.complete(chat())
+
+    assert completion.usage.input_tokens == 400
+    assert completion.usage.cached_input_tokens == 600
+    assert completion.usage.output_tokens == 50
+
+
+# ------------------------------------------------------------- purpose and the wire ---
+
+
+@pytest.mark.parametrize("purpose", [Purpose.CHAT, Purpose.ROUTER, Purpose.COUNCIL_TAKE])
+async def test_every_request_carries_its_purpose_as_a_transport_header(
+    purpose: Purpose,
+) -> None:
+    """§9.3: without it internal traffic is inseparable from student generation."""
+    recorder = Recorder()
+    client = build_client(
+        lambda _: httpx.Response(200, json=completion_payload()), recorder=recorder
+    )
+
+    await client.complete(chat(purpose=purpose))
+
+    assert recorder.header(PURPOSE_HEADER) == purpose.value
+
+
+async def test_the_reasoning_effort_reaches_the_wire_in_the_providers_vocabulary() -> None:
+    recorder = Recorder()
+    client = build_client(
+        lambda _: httpx.Response(200, json=completion_payload()), recorder=recorder
+    )
+
+    await client.complete(chat(effort=ReasoningEffort.MAX))
+
+    assert recorder.body()["reasoning_effort"] == "max"
+
+
+async def test_the_configured_model_is_what_goes_on_the_wire() -> None:
+    """§9.1: the model identifier is configuration, never hardcoded."""
+    recorder = Recorder()
+    client = build_client(
+        lambda _: httpx.Response(200, json=completion_payload()), recorder=recorder
+    )
+
+    await client.complete(chat())
+
+    assert recorder.body()["model"] == MODEL
+
+
+async def test_tool_results_reach_the_wire_as_their_own_role() -> None:
+    recorder = Recorder()
+    client = build_client(
+        lambda _: httpx.Response(200, json=completion_payload()), recorder=recorder
+    )
+
+    await client.complete(
+        chat(
+            Message.user("question"),
+            Message.assistant_from_provider(
+                None, tool_calls=(ToolCall(id="c1", name="search", arguments="{}"),)
+            ),
+            Message.tool_result(tool_call_id="c1", content="result"),
+        )
+    )
+
+    roles = [entry["role"] for entry in recorder.body()["messages"]]
+    assert roles == ["user", "assistant", "tool"]
+
+
+async def test_tool_calls_are_read_back_from_a_completion() -> None:
+    """An assistant turn that dropped its calls would leave every result unaddressable."""
+    client = build_client(
+        lambda _: httpx.Response(
+            200,
+            json=completion_payload(
+                content=None,
+                tool_calls=[
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {"name": "search", "arguments": '{"q":"x"}'},
+                    }
+                ],
+                finish_reason="tool_calls",
+            ),
+        )
+    )
+
+    completion = await client.complete(chat())
+
+    assert completion.message.tool_calls == (
+        ToolCall(id="c1", name="search", arguments='{"q":"x"}'),
+    )
+
+
+async def test_streamed_tool_calls_are_accumulated_by_index() -> None:
+    """The provider streams a call's name and arguments in fragments addressed by index."""
+    client = build_client(
+        lambda _: stream_response(
+            [
+                chunk_payload(
+                    delta={
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "c1",
+                                "type": "function",
+                                "function": {"name": "search", "arguments": '{"q":'},
+                            }
+                        ]
+                    }
+                ),
+                chunk_payload(
+                    delta={"tool_calls": [{"index": 0, "function": {"arguments": '"biology"}'}}]},
+                    finish_reason="tool_calls",
+                ),
+                chunk_payload(usage=usage_payload()),
+            ]
+        )
+    )
+
+    events = [event async for event in client.stream(chat())]
+    finished = events[-1]
+
+    assert isinstance(finished, Finished)
+    assert finished.message.tool_calls == (
+        ToolCall(id="c1", name="search", arguments='{"q":"biology"}'),
+    )
+
+
+async def test_content_deltas_are_emitted_as_they_arrive() -> None:
+    client = build_client(
+        lambda _: stream_response(
+            [
+                chunk_payload(delta={"content": "an"}),
+                chunk_payload(delta={"content": "swer"}, finish_reason="stop"),
+                chunk_payload(usage=usage_payload()),
+            ]
+        )
+    )
+
+    events = [event async for event in client.stream(chat())]
+
+    assert [event.text for event in events if isinstance(event, ContentDelta)] == [
+        "an",
+        "swer",
+    ]
+
+
+# --------------------------------------------------------- capability, then credential ---
+
+
+def test_an_unconfigured_provider_reports_absent_rather_than_ok() -> None:
+    """§32.44: configuration is not availability, read in the other direction."""
+    client = build_client(base_url=None, model=None)
+
+    assert client.capability() is CapabilityState.ABSENT
+    assert not client.is_configured
+
+
+async def test_the_capability_check_precedes_any_credential_read() -> None:
+    """§9.3's ordering rule, falsifiable only by observing what did not happen.
+
+    A rejected request must cost no credential resolution and no attachment assembly —
+    "wasted spend and confusing errors on a rejected request" is the failure it names.
+    """
+    reads: list[str] = []
+
+    def read() -> str:
+        reads.append("resolved")
+        return API_KEY
+
+    client = build_client(base_url=None, model=None, reader=read)
+
+    with pytest.raises(InferenceNotConfiguredError):
+        await client.complete(
+            chat(Message.user("q", (Attachment(id="a", label="f.pdf", text="body"),)))
+        )
+    assert reads == []
+
+
+async def test_the_credential_is_resolved_before_the_payload_is_assembled() -> None:
+    """The rest of the ordering rule: no attachment is read for a request that cannot go.
+
+    A malformed credential fails before serialization, which is what keeps a thread with
+    forty attachments from being assembled for a request the provider will never see.
+    """
+    client = build_client(api_key="  ")
+
+    with pytest.raises(CredentialError):
+        await client.complete(
+            chat(Message.user("q", (Attachment(id="a", label="f.pdf", text="body"),)))
+        )
+
+
+@pytest.mark.parametrize(
+    "value",
+    [None, "", "   ", "short", "has whitespace inside the key", f"{API_KEY}\n"],
+)
+async def test_a_malformed_credential_is_refused_with_the_entry_point_named(
+    value: str | None,
+) -> None:
+    """§9.3, §21.1: the error names the failing entry point and never the key."""
+    client = build_client(api_key=value)
+
+    with pytest.raises(CredentialError) as raised:
+        await client.complete(chat())
+
+    assert "INFERENCE_API_KEY" in str(raised.value)
+    if value and value.strip():
+        assert value.strip() not in str(raised.value)
+
+
+async def test_a_well_formed_credential_reaches_the_provider() -> None:
+    recorder = Recorder()
+    client = build_client(
+        lambda _: httpx.Response(200, json=completion_payload()), recorder=recorder
+    )
+
+    await client.complete(chat())
+
+    assert recorder.header("authorization") == f"Bearer {API_KEY}"
+
+
+async def test_the_credential_is_resolved_on_every_request_not_captured_once() -> None:
+    """§9.3: resolved per request from a reference, so a rotation needs no deploy."""
+    stored = [API_KEY]
+    recorder = Recorder()
+    client = build_client(
+        lambda _: httpx.Response(200, json=completion_payload()),
+        recorder=recorder,
+        reader=lambda: stored[0],
+    )
+
+    await client.complete(chat())
+    stored[0] = f"{API_KEY}-rotated"
+    await client.complete(chat())
+
+    assert recorder.header("authorization", 0) == f"Bearer {API_KEY}"
+    assert recorder.header("authorization", -1) == f"Bearer {API_KEY}-rotated"
+
+
+# ------------------------------------------------------------- the failure taxonomy ---
+
+
+async def test_a_provider_five_hundred_is_a_transient_failure() -> None:
+    """§20.5: retryable, reservation released, and it counts toward the breaker."""
+    client = build_client(lambda _: httpx.Response(503, json={"error": "unavailable"}))
+
+    with pytest.raises(ProviderError):
+        await client.complete(chat())
+
+
+async def test_a_four_hundred_is_not_a_transient_failure() -> None:
+    """A malformed request is Eulen's bug, and queueing cannot resolve it.
+
+    Counting it toward §20.5's breaker would trip the whole admission layer into a queued
+    posture over something waiting will never fix.
+    """
+    client = build_client(lambda _: httpx.Response(400, json={"error": "bad request"}))
+
+    with pytest.raises(ProviderRejectedRequestError) as raised:
+        await client.complete(chat())
+    assert not isinstance(raised.value, ProviderError)
+
+
+async def test_a_rejected_credential_never_echoes_the_key_back() -> None:
+    """§21.1: a provider that echoes a key inside its error must not propagate it."""
+    client = build_client(
+        lambda _: httpx.Response(401, json={"error": {"message": f"bad key {API_KEY}"}})
+    )
+
+    with pytest.raises(ProviderRejectedRequestError) as raised:
+        await client.complete(chat())
+
+    assert API_KEY not in str(raised.value)
+    assert "INFERENCE_API_KEY" in str(raised.value)
+
+
+def test_a_timeout_is_classified_as_a_transient_failure() -> None:
+    assert isinstance(
+        translate(openai.APITimeoutError(httpx.Request("POST", "http://x"))), ProviderTimeoutError
+    )
+
+
+def test_a_rate_limit_is_transient_rather_than_a_rejected_request() -> None:
+    """429 is saturation on the provider's side, which §20.5 absorbs by queueing."""
+    error = openai.RateLimitError(
+        "rate limited",
+        response=httpx.Response(429, request=httpx.Request("POST", "http://x")),
+        body=None,
+    )
+
+    translated = translate(error)
+
+    assert isinstance(translated, ProviderError)
+    assert not isinstance(translated, ProviderRejectedRequestError)
+
+
+# --------------------------------------------------------------------- the probe ---
+
+
+async def test_the_readiness_probe_reads_the_model_rather_than_generating() -> None:
+    """§25.5 and §18.9 Group A: reachability, at no token cost."""
+    recorder = Recorder()
+    client = build_client(
+        lambda _: httpx.Response(200, json={"id": MODEL, "object": "model"}),
+        recorder=recorder,
+    )
+
+    await client.probe()
+
+    assert recorder.last.method == "GET"
+    assert recorder.last.url.path.endswith(f"/models/{MODEL}")
+
+
+async def test_the_probe_refuses_when_no_provider_is_configured() -> None:
+    client = build_client(base_url=None, model=None)
+
+    with pytest.raises(InferenceNotConfiguredError):
+        await client.probe()

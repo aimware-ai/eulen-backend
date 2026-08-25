@@ -200,14 +200,20 @@ def bare_client(client: TestClient) -> TestClient:
     return client
 
 
-def test_readiness_reports_the_three_dependencies_of_phase_two(client: TestClient) -> None:
-    """The application registers Postgres, Redis and object storage, and says so.
+def test_readiness_reports_every_dependency_the_application_registers(
+    client: TestClient,
+) -> None:
+    """Postgres, Redis and object storage from Phase 2, the provider from Phase 5.
 
-    In the `test` profile none of the three is configured, and §25.5 is explicit that a
+    In the `test` profile none of the four is configured, and §25.5 is explicit that a
     not-configured dependency is not a fault outside production — so the honest report is
-    three dependencies, all `not_configured`, and an aggregate of `ready`. Production
+    four dependencies, all `not_configured`, and an aggregate of `ready`. Production
     cannot reach this state at all: `config/production.py` narrows the required variables,
     so a process missing one exits during settings construction.
+
+    The provider is here because §25.5 lists "provider reachability" alongside the three
+    stores, and a readiness endpoint that answered for everything except the thing that
+    generates would be reporting on the easy half.
     """
     response = client.get("/health/ready")
 
@@ -218,6 +224,7 @@ def test_readiness_reports_the_three_dependencies_of_phase_two(client: TestClien
             "postgres": "not_configured",
             "redis": "not_configured",
             "object_storage": "not_configured",
+            "inference": "not_configured",
         },
     }
 

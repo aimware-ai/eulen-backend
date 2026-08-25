@@ -322,6 +322,68 @@ class AppSettings(BaseSettings):
     embedding_model: str | None = None
     """Provider-served embedding model, dimension ceiling 2000 (§32.14)."""
 
+    inference_request_timeout_seconds: float = Field(default=120.0, gt=0.0)
+    """How long one provider call may take before it is a timeout (§20.5).
+
+    A timeout is a provider failure: the turn fails honestly with a retryable state and
+    the credit reservation is released, never a student charged for a call that did not
+    answer. 120 seconds is deliberately generous rather than tight — a High-reasoning
+    turn at a RAG-loaded prompt length is a long call, and cutting one off at the
+    latency of an ordinary turn would convert Eulen's most expensive successful answers
+    into failures. §33.1 item 3's load test against the real 256K operating point is
+    what replaces this estimate with a measurement."""
+
+    inference_max_retries: int = Field(default=2, ge=0)
+    """Provider-side retries on a transient failure, before the turn fails (§20.5).
+
+    §18.9's Group B classifies the retry as **platform cost**: a student is not charged
+    for Eulen retrying its own provider. A rejected or dropped attempt returns no
+    `usage` block, so there is nothing to record against it — the cost is real on the
+    provider's side and unmeasurable on this one, which is why the register lists it
+    rather than the ledger."""
+
+    inference_max_concurrency: int = Field(default=200, ge=1)
+    """§20.2's bounded concurrency semaphore, sized to confirmed provider capacity.
+
+    200, which is DeepInfra's documented default of **200 concurrent requests per
+    model**; Eulen serves one model with no selector (§1), so the per-model figure is
+    the account figure here. **[DECIDED — founder, 2026-08-24, from DeepInfra's
+    published rate limits; §20.4 records the capacity as founder-confirmed but no figure
+    reached `doc/INFERENCE_PROVIDER_COMPARISON.md`]**
+
+    Enforced in Redis rather than per process, because the bound belongs to the provider
+    and `api` scales horizontally (§30.1): a per-process semaphore under N replicas is
+    an N-times-larger bound that changes whenever the platform scales, which is not a
+    bound. Load beyond it is **absorbed by queueing, never a hard failure** (§20.1)."""
+
+    inference_admission_aging_seconds: float = Field(default=30.0, gt=0.0)
+    """§32.59's wait-time aging, as the one number the mechanism needs.
+
+    Admission orders waiting requests by a **virtual deadline** — arrival instant plus a
+    per-class offset — so a Standard-class request's effective priority rises with wait
+    time by construction rather than by a timer that could be forgotten. This value is
+    Standard's offset and the ceiling it buys: an Idle request outranks any Escape
+    request arriving more than 30 seconds after it, and any Mach request arriving more
+    than 15 seconds after it (Mach takes half the offset, Escape none).
+
+    **[DECIDED — founder, 2026-08-24]** Without aging, "priority queue" degrades into
+    "Idle does not work during exam week", which is a different product from the one
+    that was decided (§32.59). Priority still affects **queue position only** — never
+    capability, never reasoning quality, never tool availability (§20.2)."""
+
+    inference_attachment_byte_budget: int = Field(default=262_144, ge=1)
+    """§9.3's byte budget on accumulated attachment payload, in bytes of UTF-8.
+
+    When a thread's attachments exceed it, the **oldest are replaced by an explicit
+    model-visible placeholder rather than the request hard-failing** — a long thread with
+    many attachments degrades, it does not stop working.
+
+    256 KiB, which is roughly 64K tokens of English prose against the model's 256K
+    ceiling (§8.1): large enough that no realistic single question is truncated, small
+    enough that attachments cannot crowd out the message surface on their own. It is a
+    **wire-layer guard, not the context budget** — Phase 6's assembler applies §8.4's
+    priority-ordered truncation over the whole request on top of this."""
+
     # --------------------------------------------------------- billing (§19) — P4 ---
 
     stripe_secret_key: str | None = None

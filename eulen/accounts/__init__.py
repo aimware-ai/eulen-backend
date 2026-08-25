@@ -40,7 +40,14 @@ mutually dependent.
 from __future__ import annotations
 
 from eulen.accounts.buckets import BucketEngine, Capacities, Outcome, PoolState, SpendResult
-from eulen.accounts.credits import Admission, Budget, CreditService, Refusal, Usage
+from eulen.accounts.credits import (
+    Admission,
+    Budget,
+    CreditService,
+    Refusal,
+    Usage,
+    refusal_error,
+)
 from eulen.accounts.dependencies import (
     PUBLIC_PATHS,
     AccountsRuntime,
@@ -66,6 +73,7 @@ from eulen.accounts.entitlements import (
     entitlements_for,
     is_dormant,
     permits,
+    permits_reasoning,
 )
 from eulen.accounts.errors import ApiError, ErrorCode, ErrorResponse, handle_api_error
 from eulen.accounts.identity import (
@@ -92,6 +100,7 @@ from eulen.accounts.institutions import (
 from eulen.accounts.ledger import ModelCall, Purpose, Reservation, TokenRates, Weights
 from eulen.accounts.metering import (
     ACTION_POOL,
+    MESSAGE_ACTION,
     Action,
     CreditBucket,
     CreditLedgerEntry,
@@ -103,8 +112,10 @@ from eulen.accounts.metering import (
 )
 from eulen.accounts.models import (
     DEFAULT_LANGUAGE,
+    DEFAULT_REASONING_TEMPERATURE,
     Language,
     Major,
+    ReasoningTemperature,
     Role,
     University,
     User,
@@ -125,8 +136,10 @@ from eulen.accounts.subscriptions import (
 __all__ = [
     "ACTION_POOL",
     "DEFAULT_LANGUAGE",
+    "DEFAULT_REASONING_TEMPERATURE",
     "LAUNCH_PROVIDER",
     "MATRIX",
+    "MESSAGE_ACTION",
     "PUBLIC_PATHS",
     "VOLUME_SCHEDULE",
     "AccountsRuntime",
@@ -169,6 +182,7 @@ __all__ = [
     "Purpose",
     "QueuePriority",
     "ReasoningCeiling",
+    "ReasoningTemperature",
     "Refusal",
     "Reservation",
     "Role",
@@ -200,8 +214,10 @@ __all__ = [
     "mint_key",
     "normalise_key",
     "permits",
+    "permits_reasoning",
     "provision",
     "redeem",
+    "refusal_error",
     "require_credit_consumption",
     "require_principal",
     "router",

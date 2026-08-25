@@ -40,6 +40,7 @@ from typing import Final
 from sqlalchemy import Enum, ForeignKeyConstraint, Index, Numeric, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
+from eulen.accounts.models import ReasoningTemperature
 from eulen.data.base import Base, UserScopedMixin
 
 CREDIT_PRECISION: Final = 18
@@ -137,6 +138,20 @@ ACTION_POOL: Final[dict[Action, Pool]] = {
 dedicated allowance** — a table rather than a rule with exceptions, so the one action
 that differs is visible on its own line instead of inside an `if`.
 """
+
+MESSAGE_ACTION: Final[dict[ReasoningTemperature, Action]] = {
+    ReasoningTemperature.LOW: Action.LOW_REASONING_MESSAGE,
+    ReasoningTemperature.MEDIUM: Action.MEDIUM_REASONING_MESSAGE,
+    ReasoningTemperature.HIGH: Action.HIGH_REASONING_MESSAGE,
+}
+"""Which metered action one chat message is, at each position of §9.5's dial.
+
+§18.3 prices the three positions separately — 1, 2.5 and 6 credits — so the dial is not
+a modifier on one action but a selector among three, and this is the only place that
+knows which is which. Phase 5's inference path reads it; nothing invents an action at a
+call site.
+"""
+
 
 USER_TURN_ACTIONS: Final[frozenset[Action]] = frozenset(
     {

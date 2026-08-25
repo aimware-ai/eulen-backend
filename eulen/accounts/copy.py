@@ -284,6 +284,32 @@ someone probing keys which of their guesses was closer is telling them how to ke
 cause — someone else already used it — is the one it names.
 """
 
+# -------------------------------------------------------------- inference (§20) ---
+
+PROVIDER_UNAVAILABLE: Final = LocalisedText(
+    en=(
+        "Something went wrong on my end and I couldn't finish that. "
+        "Nothing was charged — try again."
+    ),
+    ar="حدث خطأ من جهتي ولم أتمكن من إكمال ذلك. لم يُخصم من رصيدك شيء — حاول مرة أخرى.",
+)
+"""§20.5's honest, retryable provider failure.
+
+**"Nothing was charged" is the load-bearing half**, and it is true rather than
+reassuring: §20.5 releases the reservation on a failed generation, so a student who tries
+again is spending the credits they still have. Without the sentence, a student watching a
+turn fail has to guess whether it cost them anything, and the safe guess is the wrong one.
+
+**It blames nobody and explains nothing.** Not the provider, which §26.3 and §21.2 keep
+out of every response — no vendor, no model name, no internal mechanic — and not the
+student, who did nothing. "Something went wrong on my end" is the whole of what can
+honestly be said.
+
+**Distinct from a queued turn, which is not an error at all.** Saturation is absorbed by
+queueing (§20.1) and surfaces as §20.3's status event; this string is only for a turn
+that genuinely failed.
+"""
+
 NO_BILLING_ACCOUNT: Final = LocalisedText(
     en="There's nothing to manage yet — you're on the free plan and haven't been charged.",
     ar="لا يوجد ما يمكن إدارته بعد — أنت على الخطة المجانية ولم يُخصم منك أي مبلغ.",

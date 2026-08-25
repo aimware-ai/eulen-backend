@@ -123,7 +123,7 @@ This is the single most important control flow in the product; most other sectio
 3.  Persist the user message                  §7.2 — durable before anything expensive
 4.  Route the turn                            §10.2 — structured classification: does this
                                               need grounded retrieval? does it cross the
-                                              deep-research threshold? (an `off`-effort
+                                              deep-research threshold? (an internal-rung
                                               model call, purpose-tagged, §9.4)
 5.  Retrieve, if step 4 said so               §10.5–§10.9 — silo-scoped RAG, plus Elicit and
                                               Firecrawl where the router selected them; each
@@ -603,7 +603,7 @@ Each of these is a verified requirement from DeepSeek's own published integratio
 | **`reasoning_content` is passed back on every reasoning-carrying turn.** | Reasoning continuity breaks silently. |
 | **Tool results are `role: 'tool'` wire messages**, never folded into user turns. | Tool-call semantics degrade. |
 | **`stream_options.include_usage: true` is always on**, and `usage` precedes `finish`. | No settle-time token counts, so §18.6's reconciliation and §25.2's ledger have nothing to reconcile against. |
-| **Reasoning effort is `off \| low \| high \| max`** on the wire. | See §9.5 for the mapping — it is not symmetric with Eulen's user-facing dial, and assuming symmetry is a real bug. |
+| **Reasoning effort is one of `none \| minimal \| low \| medium \| high \| xhigh \| max`** on the wire — verified against the served route, which rejects anything else with a `422` **before** the balance check. | See §9.5 for the mapping — it is not symmetric with Eulen's user-facing dial, and assuming symmetry is a real bug. An earlier reading of this document recorded the vocabulary as `off \| low \| high \| max` from DeepSeek's published integration; the served route accepts neither `off` nor that set. **[EVIDENCE — measured against `deepseek-ai/DeepSeek-V4-Flash-0731` on DeepInfra, 2026-08-25]** |
 | **Every request carries a `purpose` tag and a distinguishing transport header.** | Internal traffic becomes inseparable from user-visible generation in the cost ledger, and the credit model has no verification mechanism (§25.2). |
 | **Credentials resolve per request from a reference, never a literal**, are format-checked, and errors name the failing entry point and never the key. | §21.1's key-exposure requirement. |
 | **Capability checks precede any credential, attachment or network I/O.** | Wasted spend and confusing errors on a rejected request. |
@@ -628,14 +628,23 @@ Eulen exposes a user-facing **Low / Medium / High** control, persisted as a per-
 
 Enforcement is structural, not documentary: the tool-selection function's signature **does not receive the reasoning parameter at all**, and a test asserts that the set of tools offered for a given turn is identical across all three settings holding every other input fixed. **[DERIVED + ARCHITECTURE — §32.33]**
 
-**Mapping to the wire.** DeepSeek's effort vocabulary is `off | low | high | max`, which is four states against Eulen's three, so a mapping decision is unavoidable:
+**Mapping to the wire — the ladder sits one step above its own names.** The served route's vocabulary is `none | minimal | low | medium | high | xhigh | max`. Eulen has **four rungs**: the three the dial exposes, plus one internal rung beneath them. Every rung maps to the wire state **one step above** the state of the same name:
 
-| Eulen dial | Wire effort | Rationale |
-|---|---|---|
-| Low | `low` | Direct |
-| Medium | `high` | The middle of a four-state scale that starts at `off`; `low` is the floor, so Medium cannot map there without collapsing Low and Medium |
-| High | `max` | The ceiling maps to the ceiling |
-| *(no dial position)* | `off` | Used by internal `purpose` classes only — router, memory lifecycle, title generation — where reasoning is pure waste |
+| Eulen rung | Wire effort | Exposed to users? | Rationale |
+|---|---|---|---|
+| *(internal rung)* | `low` | **No** | Used by internal `purpose` classes only — router, memory lifecycle, title generation. It is the rung below the cheapest a student can select, which is what "reasoning is waste on a classifier" buys once `none` is excluded |
+| Low | `medium` | Yes | One step above its namesake, like every other rung |
+| Medium | `high` | Yes | " |
+| High | `max` | Yes | The ceiling maps to the ceiling |
+
+**Eulen never sends `none`, and has no user-facing level meaning "do not think"** — not under that name, under "off", or under any equivalent. **[DECIDED — founder, 2026-08-25]**
+
+Two consequences follow from the shift, and both are why it is a shift rather than four separate choices:
+
+- **Aligning the names would collapse the ladder.** If Low mapped to `low`, a student's cheapest paid turn would run at the same setting as an internal classifier, and the internal rung would have nowhere left to go but `none` — the one state the product does not want at all.
+- **The internal rung stays strictly cheaper than anything a student selects**, which is what keeps `w_aux` small (§18.3).
+
+`minimal` and `xhigh` are real states on the route that sit between Eulen's rungs; they are unused, deliberately, so that four rungs mean four distinct behaviours.
 
 **[ARCHITECTURE — §32.34]**
 
@@ -648,6 +657,8 @@ Enforcement is structural, not documentary: the tool-selection function's signat
 At least four subsystems need reliable structured output from a model that cannot be fine-tuned: the grounding-need router (§10.2), the Deep Research escalation threshold (§12.2), the memory ADD/UPDATE/DELETE/NOOP judge (§11.3), and Council's cross-review pass (§13.3).
 
 **Stack: `instructor` + `json-repair`, validating into Pydantic models.** A verified failure mode must be handled and must be reproduced before the stack is trusted: **some LiteLLM/OpenAI-compatible routes, DeepSeek included, reject `response_format={"type":"json_schema"}` outright at request time.** The documented working fallback is a single retry in JSON-object mode with the schema inlined into the instructions, then local Pydantic validation. **`instructor`'s own mode selection must be verified against the real DeepInfra endpoint before being relied on** rather than assumed to handle this silently. **[EVIDENCE + ARCHITECTURE — synthesis §2.14; §32.10]**
+
+**Measured, 2026-08-25: this route does *not* reject `json_schema`.** Native mode is accepted and returns a valid instance, so the fallback does not fire in ordinary operation (`tests/eulen/inference/test_live_provider.py` reports which path answered). It stays in place as insurance rather than as the expected path: the failure is documented for OpenAI-compatible routes generally, the route can change under Eulen without notice, and the retry costs nothing while it is not needed. **One consequence worth stating:** the fallback is therefore exercised in CI against recorded fixtures rather than by live traffic, so it is only as correct as those fixtures keep it.
 
 `outlines` and `guidance` are ruled out by architecture, not preference: both require logit access a managed provider does not expose. **[EVIDENCE — synthesis §4.1]**
 
@@ -720,13 +731,13 @@ A **routing/classification step ahead of generation** determines whether a turn 
 
 Implementation:
 
-- One structured-output call (§9.6) at `purpose = router`, wire effort `off`, returning a Pydantic model: `needs_retrieval: bool`, `sources: list[SourceKind]`, `scope_hint`, `is_course_specific: bool`, `deep_research_score: float`, `detected_language`, `detected_dialect`.
+- One structured-output call (§9.6) at `purpose = router`, on the internal reasoning rung (§9.5), returning a Pydantic model: `needs_retrieval: bool`, `sources: list[SourceKind]`, `scope_hint`, `is_course_specific: bool`, `deep_research_score: float`, `detected_language`, `detected_dialect`.
 - **`deep_research_score` is the same classification's second threshold**, not a separate call: deep-research escalation extends the same classification rather than duplicating it. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §6.3]**
 - Results are cached briefly per (thread, normalised turn) so a resend or a regenerate does not re-pay for classification.
 - **The router never fires the escalation prompt for a tier that cannot act on it.** For an Idle student, the second threshold is moot regardless of what the turn needs (§12.4).
 - `is_course_specific` is the single fact that lets the client decide whether to resurface the onboarding nudge (§5.4).
 
-**The router runs on every turn**, so it is the highest-volume model call in the product. It is `off`-effort, small-output, and prefix-cache-friendly by construction (§9.4), and it is the first target for the `dspy`-compiled artifact in §9.7.
+**The router runs on every turn**, so it is the highest-volume model call in the product. It runs on the internal rung (§9.5), is small-output, and is prefix-cache-friendly by construction (§9.4), and it is the first target for the `dspy`-compiled artifact in §9.7.
 
 ### 10.3 Book library ingestion
 
@@ -1010,7 +1021,7 @@ The embedding lives on the row here (unlike corpus chunks, §4.2, which separate
 
 ### 11.3 Lifecycle
 
-After a turn completes — **never blocking the response** — an LLM call (`purpose = memory_lifecycle`, wire effort `off`) compares any candidate new fact against existing similar memories and chooses **ADD / UPDATE / DELETE / NOOP**. **[DECIDED — `EULEN_MEMORY_ARCHITECTURE.md` §2.3]**
+After a turn completes — **never blocking the response** — an LLM call (`purpose = memory_lifecycle`, on the internal reasoning rung — §9.5) compares any candidate new fact against existing similar memories and chooses **ADD / UPDATE / DELETE / NOOP**. **[DECIDED — `EULEN_MEMORY_ARCHITECTURE.md` §2.3]**
 
 - A **user-initiated** delete from the panel is always a real, immediate `DELETE`.
 - A **system-initiated** staleness resolution sets `status = 'superseded'`, preserving an audit trail for exactly the question a student might later raise ("why does it think I'm still in my old major").
@@ -1457,9 +1468,9 @@ Base action weights (`EULEN_UNIT_ECONOMICS.md` §2.2):
 
 **Every user-initiated turn additionally debits an auxiliary weight `w_aux`**, covering the model calls the turn causes but did not explicitly request — the router (every turn), the memory lifecycle judge, compaction when it fires, title generation on a thread's first turn, and skill suggestion. **[DECIDED — founder, 2026-08-21]**
 
-`w_aux` is **additive, not a multiplier**, because the auxiliary work does not scale with reasoning tier: the router runs at `off` effort whether the turn is Low or High, and the memory lifecycle judge examines the turn's content, not its reasoning depth. A multiplier would overcharge High-reasoning turns for work that costs the same on every turn.
+`w_aux` is **additive, not a multiplier**, because the auxiliary work does not scale with reasoning tier: the router runs on the internal rung whether the turn is Low or High, and the memory lifecycle judge examines the turn's content, not its reasoning depth. A multiplier would overcharge High-reasoning turns for work that costs the same on every turn.
 
-**Initial value: `w_aux = 0.4` credits per user turn**, then measured and recalibrated from the ledger (§25.2) at the first opportunity — this is a coefficient, held in the same configuration source as the bucket capacities, not a constant in code. The initial figure is an order-of-magnitude estimate: a router call at `off` effort against a warm prefix costs roughly $0.00003, and a memory-lifecycle judgement roughly $0.0001 when it fires, against a $0.00019 baseline message; title and compaction amortize to near-nothing per turn. **The real value could plausibly land anywhere between 0.2 and 0.8, and nothing but measurement will settle it.** **[ARCHITECTURE — §32.68]**
+**Initial value: `w_aux = 0.4` credits per user turn**, then measured and recalibrated from the ledger (§25.2) at the first opportunity — this is a coefficient, held in the same configuration source as the bucket capacities, not a constant in code. The initial figure is an order-of-magnitude estimate: a router call on the internal rung against a warm prefix costs roughly $0.00003, and a memory-lifecycle judgement roughly $0.0001 when it fires, against a $0.00019 baseline message; title and compaction amortize to near-nothing per turn. **The real value could plausibly land anywhere between 0.2 and 0.8, and nothing but measurement will settle it.** **[ARCHITECTURE — §32.68]**
 
 **The consequence, stated plainly because it reduces disclosed generosity.** The bucket capacities in §18.1 are `[DECIDED]` and unchanged, so folding auxiliary cost in means **fewer messages per window**, not a bigger window. At `w_aux = 0.4`, a Low-reasoning turn costs 1.4 credits, so Idle's 292-credit 5-hour window buys roughly **208 messages instead of 292** — a ~29% reduction in effective headroom. If that is unacceptable against `AIMWARE_CONCEPT.md` §4.8.1's "more generous than typical market limits" calibration principle, the correct response is to revisit the bucket capacities, which is a founder decision this document does not make. **[DERIVED — flagged, not resolved]**
 
@@ -2171,7 +2182,7 @@ Every architectural decision this document makes or carries, in one place. **Bas
 | 13 | Context ceiling & budgeting | 256K, one shared budget, three structural regions, priority truncation, safety never evictable | DECIDED §4.2.3 / ARCHITECTURE §32.29 |
 | 14 | Prefix-cache discipline | Auxiliary calls append, never prepend; Council roles as trailing messages | ARCHITECTURE §32.32 |
 | 15 | Compaction | Merge, never copy-forward | ARCHITECTURE §32.31 |
-| 16 | Reasoning temperature | Low/Medium/High, per-user default, structurally decoupled from tools; mapped `low`/`high`/`max`, with `off` for internal calls | DECIDED §4.2.4 / ARCHITECTURE §32.33, §32.34 |
+| 16 | Reasoning temperature | Low/Medium/High, per-user default, structurally decoupled from tools; mapped one step above their namesakes — `medium`/`high`/`max`, with `low` for internal calls and `none` never sent | DECIDED §4.2.4, founder 2026-08-25 / ARCHITECTURE §32.33, §32.34 |
 | 17 | Structured output | `instructor` + `json-repair`, with the DeepSeek `json_schema`-rejection fallback verified before reliance | ARCHITECTURE §32.10 |
 | 18 | Prompt optimization | `dspy` offline only, frozen artifact, never on the request path | ARCHITECTURE §32.35 |
 | 19 | Model-visible content | Mandatory `Model Experience` block, lint-enforced | ARCHITECTURE §32.36 |
@@ -2306,6 +2317,7 @@ Each record states the decision, the constraint that determines it, the alternat
 
 ### 32.10 Structured output — `instructor` + `json-repair`, with a verified fallback
 **Decision.** Adopt the pair; reproduce the documented `json_schema`-rejection failure against the real DeepInfra route before relying on default mode selection.
+**Outcome, 2026-08-25.** Reproduced as required, and **the failure does not occur on this route** — native `json_schema` is accepted. The fallback is retained as insurance and is exercised against recorded fixtures; `instructor`'s mode selection is therefore relied on knowingly rather than by assumption, which is what this record asked for. Eulen owns the retry rather than using the library's, because `instructor`'s JSON mode rewrites the **system** message and §32.32 forbids exactly that.
 **Constraint.** Four core subsystems depend on reliable structured output from a model that cannot be fine-tuned. A verified failure exists where some OpenAI-compatible routes reject `response_format={"type":"json_schema"}` outright at request time, and the working fallback is a JSON-object-mode retry with the schema inlined, then local validation.
 **Ruled out.** A hand-rolled implementation (`instructor` already implements mode selection and validation-retry); `outlines`/`guidance` (require logit access a managed provider does not expose).
 **Governs.** §3, §9.6.
@@ -2436,7 +2448,7 @@ Each record states the decision, the constraint that determines it, the alternat
 ### 32.32 Auxiliary calls append; Council roles are trailing messages
 **Decision.** Every auxiliary call replays the unchanged prefix and appends one trailing message; Council panelists differ by trailing role message, never by system prompt.
 **Constraint.** A per-panelist system prompt places divergence *before* the shared question, so every panelist pays full uncached input price. Council is the most token-hungry surface in the product, so this is potentially its largest single cost lever. The same rule applies to compaction, memory extraction, titling and Deep Research planning.
-**Verification required.** Measure cached-vs-uncached input tokens on the actual DeepInfra route under both layouts before treating the saving as banked (§33).
+**Verification required.** Measure cached-vs-uncached input tokens on the actual DeepInfra route under both layouts before treating the saving as banked (§33). **Precondition met 2026-08-25:** the route reports cached input separately in 1,024-token blocks, so the comparison is possible; the layout comparison itself waits for Council (Phase 10).
 **Governs.** §8.6, §9.4, §13.3.
 
 ### 32.33 Reasoning is structurally decoupled from tools
@@ -2445,9 +2457,10 @@ Each record states the decision, the constraint that determines it, the alternat
 **Governs.** §9.5, §15.2, §29.2.
 
 ### 32.34 Reasoning-effort mapping
-**Decision.** Low→`low`, Medium→`high`, High→`max`; `off` reserved for internal purposes.
-**Constraint.** The wire vocabulary is `off | low | high | max` — four states against Eulen's three, with `off` being a real state Eulen's user-facing vocabulary has no name for. Mapping Medium to `low` would collapse Low and Medium into one behaviour.
-**Effect.** Internal classifiers, memory lifecycle and title generation use `off`, which is both cheaper and correct — reasoning is waste on those calls.
+**Decision.** Four rungs, each one wire state above its namesake: internal rung→`low`, Low→`medium`, Medium→`high`, High→`max`. **Eulen sends `none` on no call whatsoever, and exposes no user-facing level meaning "do not think"** under any name. **[DECIDED — founder, 2026-08-25; supersedes this record's original `low`/`high`/`max` mapping with `off` for internal calls]**
+**Constraint.** The served route's vocabulary is `none | minimal | low | medium | high | xhigh | max`, measured directly — it rejects `off` with a `422`, and does so before the balance check, so this is the route's contract rather than an artefact of an unfunded account. The original mapping was derived from DeepSeek's published integration, which describes a different set. Aligning Eulen's names with the route's would put a student's cheapest paid turn on the same setting as an internal classifier and leave the internal rung nowhere to sit but `none`.
+**Effect.** Internal classifiers, memory lifecycle and title generation run one rung below the cheapest a student can select, which is both cheaper and correct — reasoning is waste on those calls — without ever reaching a no-reasoning state.
+**Enforcement.** The offset is asserted as *uniform* in `tests/eulen/inference/test_reasoning.py`, so moving one rung without the others fails; a separate assertion holds that no value Eulen can send is `none` or any equivalent.
 **Governs.** §9.5, §10.2, §11.3.
 
 ### 32.35 `dspy` is an offline compiler, never a runtime dependency
@@ -2644,7 +2657,7 @@ Each record states the decision, the constraint that determines it, the alternat
 ### 32.68 The auxiliary overhead is an additive, measured coefficient
 **Decision.** Auxiliary model calls are billed to their triggering turn (founder, 2026-08-21) through an **additive per-turn weight `w_aux`, initialised at 0.4 credits** and recalibrated from the ledger. Bucket capacities are unchanged. Supersedes §32.57, which is retained as a record of the reversal.
 **Constraint.** The founder decision fixes *that* auxiliary cost is billed; it does not fix *how*. Three mechanisms were available and they are not equivalent.
-**Ruled out.** (a) **Redefining 1 credit to mean a complete turn including overhead** — arithmetically identical, but it changes the credit values in `AIMWARE_CONCEPT.md` §4.8.1, which are `[DECIDED]`, so it would have this document silently editing a founder decision. (b) **A multiplier on each action weight** — overcharges High-reasoning turns, because the router runs at `off` effort and the memory judge examines content rather than reasoning depth, so the auxiliary cost does not scale with the tier. (c) **Metering each auxiliary call as its own student-visible action** — accurate and unusable: a student would watch their balance move for work they did not ask for and cannot see.
+**Ruled out.** (a) **Redefining 1 credit to mean a complete turn including overhead** — arithmetically identical, but it changes the credit values in `AIMWARE_CONCEPT.md` §4.8.1, which are `[DECIDED]`, so it would have this document silently editing a founder decision. (b) **A multiplier on each action weight** — overcharges High-reasoning turns, because the router runs on the internal rung and the memory judge examines content rather than reasoning depth, so the auxiliary cost does not scale with the tier. (c) **Metering each auxiliary call as its own student-visible action** — accurate and unusable: a student would watch their balance move for work they did not ask for and cannot see.
 **Why additive wins.** It preserves the decided bucket capacities, prices the work correctly across all three reasoning tiers, and is a single number the ledger can measure and correct.
 **Accepted consequence, flagged not hidden.** Effective messages per window fall by the overhead ratio — roughly 29% at the initial coefficient. Whether that is acceptable against §4.8.1's generosity principle is a founder question about bucket sizing, not an implementation detail.
 **Governs.** §9.4, §18.3, §18.5, §18.6, §18.9.
@@ -2681,7 +2694,7 @@ The founder decision round of **2026-08-21** closed nine of the sixteen items th
 | 1 | **Arabic OCR / parsing acceptance gate** | The ingestion engine (§10.3.4) | KITAB-Bench + Misraj-DocOCR + 20–30 real scanned Jordanian pages including phone captures + ~10 digital Arabic PDFs, scored on reading order, text fidelity and table structure with `pdfplumber` as the measurement harness, then re-scored through §10.13's Tier 1. **Must now also cover handwriting**, since §7.6 accepts handwritten notes from day one. ~3–4 days. **Still the highest-priority experiment in the program.** Bounded downside: page images are retained (§4.3), so a wrong engine costs re-OCR compute, not re-scanning — **the genuinely irreversible variable is scan capture quality, which should be standardised before the first university is scanned** |
 | 2 | **`w_aux`, the auxiliary overhead coefficient** | Effective messages per window (§18.3) | Measured directly from §25.2's ledger as soon as real traffic exists; initialised at 0.4. **If the measured value moves effective headroom far from §4.8.1's generosity principle, that returns to the founders** — it becomes a bucket-sizing question, not a coefficient question |
 | 3 | **Throughput and latency at the real 256K operating point** | The §20.2 concurrency semaphore, and whether 256K is practical at all | Direct load test against the DeepInfra endpoint at realistic RAG-loaded prompt lengths. Safe default until then: assemble at a lower practical budget — the 256K figure is a ceiling, so operating below it contradicts nothing |
-| 4 | **Prefix-cache behaviour and pricing on the real route** | The size of Council's cost saving (§32.32) | Measure cached-vs-uncached input tokens for a multi-panelist Council run under both prompt layouts. First establish whether DeepInfra prices cached input differently at all — its cache-read rate is not broken out in the sourced pricing. The discipline costs nothing either way, so this blocks nothing |
+| 4 | **Prefix-cache behaviour and pricing on the real route** | The size of Council's cost saving (§32.32) | **Precondition settled 2026-08-25: the route does report cached input separately, in whole 1,024-token blocks** — an identical 1,332-token prefix replayed came back as 308 uncached + 1,024 cached, so §32.32's saving is measurable and §25.3's cached-versus-uncached ratio is a live metric rather than a constant zero. A prefix *below* one block reports zero however often it is replayed, which is a threshold rather than an absence — a measurement taken under it answers nothing. **Still open:** whether DeepInfra *prices* cached input differently (`INFERENCE_CACHED_INPUT_PRICE_PER_MILLION` is unset, so it is billed at the full input rate, which can overstate a cost but never understate one), and the Council-layout comparison itself, which needs Council (Phase 10) |
 | 5 | **Pixel-space retrieval as a ranking signal** | Whether OCR-then-chunk is the right pipeline (§32.13's documented non-comparison) | A bounded experiment on ~50 books in both languages: visual embeddings for ranking, OCR text for quoting. **The one bounded case:** the served model is text-only, so an outcome requiring a vision-capable model would touch the `[DECIDED]` provider/model pairing (§4.2.1) and returns to the founders rather than being adopted |
 | 6 | **Firecrawl `read_paper` / `search_papers` recall vs. Elicit, bilingually** | Whether it is a complement, a fallback, or unused (§10.9) | An afternoon against realistic Jordanian-curriculum queries in both languages. **Bears directly on §33.2 item 1** — coverage here reduces Elicit exposure |
 | 7 | **Web-search provider, Arabic side** | Tavily vs. Brave (§32.11) | Both providers against Arabic and English query sets, scored on the same measure |

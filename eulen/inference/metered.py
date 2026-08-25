@@ -1,0 +1,295 @@
+"""The metered path: reserve, admit, call, settle — or release (§18.5, §18.6, §9.4,
+§20).
+
+**Nothing calls the provider except through here**, which is the whole point of the
+module. §0.3 of the implementation plan makes metering precede inference so that no model
+call is ever made on an unmetered path, and a composition every caller assembles by hand
+is a composition somebody eventually assembles with a step missing. The steps, in order:
+
+1. **Reserve before any expensive work** (§18.5). The tier gate and the token buckets
+   answer first, and a refusal is the typed, honest response §18.8 requires rather than a
+   generic error.
+2. **Pass through admission** (§20.2). Every request, auxiliary calls included. A request
+   that has to wait emits §20.3's `queued` event and no number.
+3. **Call the provider**, recording each call's `purpose` and token counts.
+4. **Settle against real `usage`** (§18.6), or **release** (§18.5, §20.5).
+
+**Every auxiliary call is attributed to the turn that triggered it** (§9.4 rule 2, §18.6,
+§18.9). A `Turn` accumulates every call made under one reservation — the generation, the
+router, the memory-lifecycle judge, compaction, the title — and settles them as one
+metered action. That is what makes `w_aux` a measurement rather than an assumption
+(§32.68), and it is why `complete` and `stream` take a `purpose` on the request rather
+than opening a second reservation.
+
+**A failed or cancelled turn never leaves a student charged** (§18.5, §20.5, §29.2). The
+release is in a `finally`-shaped path around the whole turn, so it covers a provider
+failure, a validation error, a cancelled client and an exception nobody predicted alike.
+§29.2 lists that as a test that is not optional.
+
+**No database transaction is open across a provider call.** Reserve and settle each take
+their own short session; the model call happens between them with no connection held. A
+turn that held a Postgres transaction for the length of a High-reasoning generation would
+take a connection out of the pool for the duration of every turn, which is how a
+connection pool becomes the concurrency limit instead of §20.2's semaphore.
+
+**Platform-borne calls never touch a bucket** (§18.9). A structured-output retry whose
+output was discarded reaches the Tinybird stream with its `purpose` and no student — the
+founder attribution rule works in both directions, and inventing a student to charge for
+Eulen's own retry would break it as surely as classifying a student's memory work as
+platform cost.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from decimal import Decimal
+
+from pydantic import BaseModel
+
+from eulen.accounts.credits import CreditService, refusal_error
+from eulen.accounts.entitlements import entitlements_for
+from eulen.accounts.ledger import ModelCall, Purpose, Reservation
+from eulen.accounts.metering import Action
+from eulen.accounts.subscriptions import Subscription
+from eulen.data.engine import Database
+from eulen.inference.admission import AdmissionController, QueuedCallback
+from eulen.inference.client import (
+    Completion,
+    InferenceClient,
+    InferenceRequest,
+    ProviderError,
+    StreamEvent,
+    Usage,
+    UsageReported,
+)
+from eulen.inference.structured import StructuredOutput, StructuredResult
+
+logger = logging.getLogger(__name__)
+
+
+class Turn:
+    """One reservation's model calls, settled together (§18.6, §9.4).
+
+    Not constructed directly — `MeteredInference.turn` opens one against an admitted
+    reservation, and closing that block is what settles or releases it. A `Turn` that
+    could be built on its own would be a reservation nobody is obliged to close.
+    """
+
+    def __init__(
+        self,
+        *,
+        client: InferenceClient,
+        structured: StructuredOutput,
+        admission: AdmissionController,
+        subscription: Subscription,
+        reservation: Reservation,
+    ) -> None:
+        self._client = client
+        self._structured = structured
+        self._admission = admission
+        self._subscription = subscription
+        self._reservation = reservation
+        self._calls: list[ModelCall] = []
+        self._platform: list[tuple[Purpose, ModelCall]] = []
+
+    @property
+    def reservation(self) -> Reservation:
+        """The held reservation every call under this turn is attributed to (§18.6)."""
+        return self._reservation
+
+    @property
+    def calls(self) -> tuple[ModelCall, ...]:
+        """Every call made under this reservation, in the order they were made.
+
+        What settlement sums. A turn that made a router call, a generation and a title
+        produces three entries here, one `credit_ledger` row, and three Tinybird rows —
+        which is exactly §25.2's "per student" versus "per purpose" split.
+        """
+        return tuple(self._calls)
+
+    @property
+    def platform_calls(self) -> tuple[tuple[Purpose, ModelCall], ...]:
+        """Calls this turn caused that the student is not charged for (§18.9 Group B)."""
+        return tuple(self._platform)
+
+    async def complete(
+        self, request: InferenceRequest, *, on_queued: QueuedCallback | None = None
+    ) -> Completion:
+        """One non-streamed call, admitted, recorded and attributed to this turn."""
+        priority = entitlements_for(self._subscription).queue_priority
+        async with self._admission.admit(priority, on_queued=on_queued):
+            try:
+                completion = await self._client.complete(request)
+            except ProviderError:
+                await self._admission.record_failure()
+                raise
+            await self._admission.record_success()
+        self._record(request.purpose, completion.usage)
+        return completion
+
+    async def stream(
+        self, request: InferenceRequest, *, on_queued: QueuedCallback | None = None
+    ) -> AsyncIterator[StreamEvent]:
+        """One streamed call, admitted and recorded as its usage arrives.
+
+        The lease is held for the whole stream, which is what makes §20.2's semaphore a
+        bound on *concurrent generations* rather than on concurrent request starts. A
+        consumer that abandons the iterator releases it through the generator's own
+        unwinding, so a disconnected client returns its slot rather than holding it until
+        the lease lapses.
+        """
+        priority = entitlements_for(self._subscription).queue_priority
+        async with self._admission.admit(priority, on_queued=on_queued):
+            try:
+                async for event in self._client.stream(request):
+                    if isinstance(event, UsageReported):
+                        self._record(request.purpose, event.usage)
+                    yield event
+            except ProviderError:
+                await self._admission.record_failure()
+                raise
+            await self._admission.record_success()
+
+    async def parse[T: BaseModel](
+        self,
+        request: InferenceRequest,
+        response_model: type[T],
+        *,
+        on_queued: QueuedCallback | None = None,
+    ) -> StructuredResult[T]:
+        """One structured call (§9.6), with its discarded attempts kept off the student.
+
+        The accepted call is attributed to this turn; anything thrown away on the way to
+        it is held as platform cost and streamed to Tinybird when the turn settles
+        (§18.9 Group B).
+        """
+        priority = entitlements_for(self._subscription).queue_priority
+        async with self._admission.admit(priority, on_queued=on_queued):
+            try:
+                result = await self._structured.parse(request, response_model)
+            except ProviderError:
+                await self._admission.record_failure()
+                raise
+            await self._admission.record_success()
+
+        self._record(request.purpose, result.usage)
+        for discarded in result.discarded:
+            self._platform.append((request.purpose, discarded.as_model_call(request.purpose)))
+        return result
+
+    def _record(self, purpose: Purpose, usage: Usage) -> None:
+        self._calls.append(usage.as_model_call(purpose))
+
+
+class MeteredInference:
+    """§18's metering and §20's admission, composed around the provider client.
+
+    One instance per process, built beside the other runtime collaborators. It owns no
+    per-request state; a `Turn` does, and a `Turn` lives exactly as long as the block
+    that opened it.
+    """
+
+    def __init__(
+        self,
+        *,
+        database: Database,
+        metering: CreditService,
+        admission: AdmissionController,
+        client: InferenceClient,
+        structured: StructuredOutput,
+    ) -> None:
+        self._database = database
+        self._credits = metering
+        self._admission = admission
+        self._client = client
+        self._structured = structured
+
+    @property
+    def client(self) -> InferenceClient:
+        """The provider client, for readiness registration and capability checks."""
+        return self._client
+
+    @asynccontextmanager
+    async def turn(
+        self,
+        subscription: Subscription,
+        *,
+        action: Action,
+        at: datetime | None = None,
+    ) -> AsyncIterator[Turn]:
+        """Reserve, run, and settle one metered action (§18.5, §18.6).
+
+        Refuses before the block is entered — an unentitled or blocked student never
+        reaches a provider call, and the refusal they get is the specific one §18.8
+        requires rather than a generic failure.
+
+        On any exception, including cancellation, the reservation is released and the
+        student is charged for nothing. On a clean exit it settles against the real
+        `usage` of every call made inside, and §18.6's asymmetry applies: an overrun is
+        absorbed rather than charged back.
+        """
+        moment = at if at is not None else datetime.now(UTC)
+        async with self._database.session() as session:
+            admission = await self._credits.reserve(
+                session, subscription, action=action, now=moment
+            )
+        if admission.reservation is None:
+            raise refusal_error(admission)
+
+        turn = Turn(
+            client=self._client,
+            structured=self._structured,
+            admission=self._admission,
+            subscription=subscription,
+            reservation=admission.reservation,
+        )
+        try:
+            yield turn
+        except BaseException:
+            # `BaseException` rather than `Exception`, deliberately: a cancelled turn — a
+            # student who closed the tab, a worker shutting down — is exactly the case
+            # §18.5 means by "a cancelled or failed generation releases its reservation".
+            await self._release(subscription, turn)
+            raise
+        await self._settle(subscription, turn)
+
+    async def _settle(self, subscription: Subscription, turn: Turn) -> None:
+        settled_at = datetime.now(UTC)
+        async with self._database.session() as session:
+            await self._credits.settle(
+                session,
+                subscription,
+                reservation=turn.reservation,
+                calls=turn.calls,
+                at=settled_at,
+            )
+        for purpose, call in turn.platform_calls:
+            await self._credits.record_platform_call(purpose=purpose, call=call, at=settled_at)
+
+    async def _release(self, subscription: Subscription, turn: Turn) -> None:
+        """Return the reservation, minus work actually performed (§18.5).
+
+        "Minus work actually performed" is `Decimal(0)` for a chat turn that failed:
+        settlement is what converts real tokens into credits, and a turn that did not
+        finish has no settled figure to keep back. A partially-completed Deep Research
+        run is the case §12.3 settles against work performed, and Phase 10 passes that
+        figure when it has one.
+        """
+        released_at = datetime.now(UTC)
+        async with self._database.session() as session:
+            await self._credits.release(
+                session,
+                subscription,
+                reservation=turn.reservation,
+                performed_credits=Decimal(0),
+                at=released_at,
+            )
+        for purpose, call in turn.platform_calls:
+            await self._credits.record_platform_call(purpose=purpose, call=call, at=released_at)
+        logger.info(
+            "Turn released after a failure; nothing was charged",
+            extra={"reservation_id": str(turn.reservation.id)},
+        )

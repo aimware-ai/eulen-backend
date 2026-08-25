@@ -197,9 +197,21 @@ def test_the_repository_passes_its_own_rule() -> None:
     assert check(REPOSITORY_ROOT) == []
 
 
-def test_the_rule_is_declared_even_though_it_matches_nothing_yet() -> None:
-    """Phase 1 contributes no model-visible content; Phase 5 onward populates this."""
-    assert load_declared_globs(REPOSITORY_ROOT / "pyproject.toml") == ()
+def test_every_declared_glob_matches_a_real_module() -> None:
+    """The declaration is a reviewed list, and a glob that matches nothing disarms it.
+
+    Phase 1 declared none — it contributes no model-visible content — and Phase 5
+    populated it with the wire layer, the tool declarations and the structured-output
+    retry. What must stay true through every later phase is not the list's contents but
+    that adding to it is deliberate and that nothing in it is stale: `check` already
+    fails an empty match, and this asserts the same property directly so a failure names
+    the glob rather than the rule.
+    """
+    declared = load_declared_globs(REPOSITORY_ROOT / "pyproject.toml")
+
+    for pattern in declared:
+        matched = [path for path in REPOSITORY_ROOT.glob(pattern) if path.suffix == ".py"]
+        assert matched, f"{pattern!r} matches no module"
 
 
 def test_the_entry_point_reports_failure_by_exit_code(tmp_path: Path) -> None:

@@ -40,7 +40,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.copy import context_changed
-from eulen.accounts.models import Language, Major, Role, University, User, UserIdentity
+from eulen.accounts.models import (
+    Language,
+    Major,
+    ReasoningTemperature,
+    Role,
+    University,
+    User,
+    UserIdentity,
+)
 from eulen.accounts.reference import ReferenceResolver, display_name
 from eulen.analytics.outbox import EventType, Outbox
 from eulen.security.abuse import (
@@ -270,9 +278,29 @@ async def apply_profile_edit(session: AsyncSession, user: User, edit: ProfileEdi
     )
 
 
-async def set_preferred_language(session: AsyncSession, user: User, language: Language) -> User:
-    """Set the language every user-visible string is resolved by (§22.1)."""
-    user.preferred_language = language
+async def apply_preference_edit(
+    session: AsyncSession,
+    user: User,
+    *,
+    language: Language | None,
+    reasoning_default: ReasoningTemperature | None,
+) -> User:
+    """Apply whichever preferences the request actually carried (§22.1, §9.5).
+
+    `None` means absent, not cleared. Neither preference has an unset state — every
+    string is emitted in some language and every turn is generated at some intensity — so
+    there is nothing for a `null` to mean, and a body that omits a field is a body that
+    is not talking about it.
+
+    **The reasoning tier gate is checked before this is called**, in the route, where the
+    refusal can be the typed entitlement error §26.3 requires. Doing it here would put the
+    check inside the transaction that writes the value, which is one place too late to
+    refuse and one place too early to explain.
+    """
+    if language is not None:
+        user.preferred_language = language
+    if reasoning_default is not None:
+        user.reasoning_default = reasoning_default
     await session.flush()
     return user
 

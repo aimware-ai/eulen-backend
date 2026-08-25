@@ -40,6 +40,7 @@ from enum import StrEnum
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.base import AppSettings
+from eulen.accounts import errors
 from eulen.accounts.buckets import BucketEngine, Capacities, Outcome, PoolState
 from eulen.accounts.entitlements import (
     TierEntitlements,
@@ -133,6 +134,14 @@ class Admission:
     reservation: Reservation | None
     refusal: Refusal | None
     usage: Usage
+    pool: Pool | None = None
+    """Which budget the action drew, on a refusal (§18.2).
+
+    Carried rather than re-derived, because §18.2's two pools have two exhaustion
+    messages and picking the wrong one tells a student who is out of web searches that
+    they are out of messages. `None` on a tier-gate refusal, where no pool was consulted.
+    """
+
     binding_window: Window | None = None
     """Which window bound, on a `WINDOW_EXHAUSTED` refusal (§18.8)."""
 
@@ -258,7 +267,7 @@ class CreditService:
                 reservation=None,
                 refusal=Refusal.NOT_ENTITLED,
                 usage=await self.usage(session, subscription, now),
-            )
+            )  # No pool: the capability was never this tier's, so nothing was consulted.
 
         cost = self._weights.credits_for(action)
         capacities = self._capacities(subscription, pool)
@@ -277,6 +286,7 @@ class CreditService:
                 reservation=None,
                 refusal=Refusal.WINDOW_EXHAUSTED,
                 usage=usage,
+                pool=pool,
                 binding_window=result.state.binding_window,
                 reset_at=result.state.reset_at(cost, capacities, now),
                 # §18.7: overage is offered **only at the moment of the block**, never
@@ -465,6 +475,36 @@ class CreditService:
             capacities=self._capacities(subscription, pool),
             now=at,
         )
+
+
+def refusal_error(admission: Admission) -> errors.ApiError:
+    """Turn a refusal into the typed, honest response §18.8 and §26.3 require.
+
+    One function, so the two refusals cannot drift into looking alike at a call site.
+    **A tier gate and a usage block are different facts with different remedies** — one
+    is fixed by upgrading, the other by waiting or buying overage — and the whole reason
+    `Refusal` has two members is that a client has to be able to offer the right next
+    step.
+
+    The window block carries everything §18.8 asks it to: the pool that ran out, the
+    window that bound, the exact reset instant, whether overage can be bought, and both
+    remaining balances. None of it is prose — the client renders the instant in the
+    device's timezone and shows overage only where it exists.
+    """
+    if admission.refusal is Refusal.NOT_ENTITLED:
+        return errors.not_entitled()
+
+    pool = admission.pool if admission.pool is not None else Pool.GENERAL
+    budget = admission.usage.budget(pool)
+    window = admission.binding_window if admission.binding_window is not None else Window.FIVE_HOURS
+    return errors.window_exhausted(
+        pool=pool.value,
+        binding_window=window.value,
+        reset_at=admission.reset_at,
+        overage_available=admission.overage_available,
+        remaining_5h=str(budget.remaining_5h),
+        remaining_5d=str(budget.remaining_5d),
+    )
 
 
 def _budget(state: PoolState) -> Budget:

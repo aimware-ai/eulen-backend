@@ -4,7 +4,7 @@ Seed repository for **Eulen**, the Track B backend project of Aimware Labs.
 
 ## Status
 
-**Phases 1, 2 and 3 of `EULEN_BACKEND_IMPLEMENTATION_PLAN.md` are
+**Phases 1 through 5 of `EULEN_BACKEND_IMPLEMENTATION_PLAN.md` are
 implemented.** Phase 1 built the foundation, toolchain and deployable skeleton —
 a typed, tested, observable FastAPI service. Phase 2 added the persistence
 spine: Postgres with pgvector through SQLAlchemy 2.x async and Alembic, Redis
@@ -36,13 +36,66 @@ depends on:
 - **§4.6's account soft delete**, and §5.6's fixed, bilingual
   `profile.context_changed` acknowledgement — never a model call.
 
-Two things ride along because the phases that cause them are here: the
-`outbound_events` outbox (§23.3) receives `user.registered` and
-`abuse.flag_raised` in the transaction that causes each, and the first worker
-job — §5.1's list refresh — puts the `scheduled` queue into service.
+Phase 4 added what a student may do, what it costs, and who pays — the layer
+that had to exist before anything called a model (§0.3):
 
-There is still no model call and no subscription state; those arrive with
-Phases 5 and 4.
+- **Subscriptions and billing** (§19) — Stripe as sole processor, Idle/Mach/
+  Escape, annual and monthly with annual defaulted, prices read from Stripe
+  rather than configured, and a webhook receiver that verifies, persists the
+  raw envelope, answers 200 and only then dispatches.
+- **Two credit pools over four token buckets** (§18.2, §18.4) — the general
+  pool and the separate web-search quota, each across a 5-hour and a 5-day
+  rolling window, most-restrictive-wins, with check-and-deduct atomic inside a
+  Redis Lua script and mirrored to Postgres so a Redis flush degrades to a
+  re-read rather than to granted usage.
+- **Reserve-then-settle and the cost ledger** (§18.5, §18.6, §25.2) — credits
+  held before any expensive work, settled against real token counts, with an
+  overrun absorbed rather than charged back and every model call recorded with
+  its `purpose` and its real dollar cost.
+- **Honest exhaustion** (§18.8) — remaining budget queryable at any time, and a
+  hard block that names the window that bound, the exact reset instant and
+  whether overage can be bought.
+- **Institutional licensing** (§19.6) and **computed dormancy** (§32.58) — a
+  paused plan rewrites nothing, so a resume is exact.
+
+Phase 5 added the first real model call — metered, queued, purpose-tagged and
+wire-correct:
+
+- **The provider client** (§9.1, §9.2, §32.9) — a thin Eulen-owned
+  serialization layer over the `openai` SDK, with the endpoint and model
+  identifier as configuration and the model name disclosed nowhere.
+- **The wire contract, implemented on day one** (§9.3) — assistant `content` is
+  `""` and never `null`, `reasoning_content` round-trips, tool results are
+  their own role, `stream_options.include_usage` is always on and usage reaches
+  a consumer before completion, every request carries its `purpose` as a
+  transport header, credentials resolve per request from a reference and errors
+  name the entry point rather than the key, capability checks precede any
+  credential or payload work, and accumulated attachment payload degrades
+  oldest-first behind an explicit placeholder instead of hard-failing.
+- **Reasoning temperature** (§9.5, §32.34) — Low/Medium/High persisted per user
+  on a four-rung ladder whose fourth rung is internal and never exposed. Each
+  rung maps **one step above the wire state of the same name** — internal→`low`,
+  Low→`medium`, Medium→`high`, High→`max` — so Eulen has no reasoning level at
+  which the model does not think, and the internal rung stays strictly cheaper
+  than anything a student can select. Tier-gated with a server-side refusal, and
+  **structurally decoupled from tools**: the tool-selection function cannot
+  receive the reasoning parameter, held by a test against the source tree.
+- **Structured output** (§9.6, §32.10) — `instructor` in native `json_schema`
+  mode, with Eulen's own JSON-object retry beneath it that appends the schema
+  as a trailing message rather than rewriting the system prompt, because the
+  library's own fallback would invalidate the prefix cache in front of the
+  whole conversation (§32.32).
+- **Admission control and saturation** (§20, §32.59) — a Redis-held concurrency
+  semaphore sized to the provider's capacity, fronted by a three-class priority
+  queue whose wait-time aging is structural rather than a timer, so the
+  Standard class can never be starved. Load queues; it never hard-fails, and a
+  queued turn carries no ETA and no position because neither is ever computed.
+- **Provider failure** (§20.5) — an honest retryable error, the reservation
+  released, and a circuit breaker that shifts admission into a queued posture
+  rather than failing every request individually.
+
+There is still no conversation, no retrieval and no memory; those arrive with
+Phases 6 and 7.
 
 Alongside the service, the repository holds the decision and specification
 documents that define Eulen — competitive research, the product/UX blueprint,
@@ -94,6 +147,34 @@ The worker takes its queue as an argument rather than from the environment: one
 process consumes one queue (§24.2), and which one is a fact about the command
 that ran rather than configuration a deployment can get wrong silently. A queue
 no phase has put jobs on refuses to start and says so.
+
+### The local database
+
+The test suite needs a real Postgres carrying `pgvector` — §29.3 exercises Postgres
+and Redis as real services rather than stubs, and `tests/eulen/data/test_portability.py`
+asserts the migration set needs **only** `plpgsql` and `vector`, which is what makes
+"portable to Railway Postgres, or to any managed Postgres offering pgvector" a fact
+rather than a claim.
+
+Any such instance works. The one this checkout is configured against is a
+self-contained PostgreSQL 16 with pgvector, installed from conda-forge and living
+entirely under its own directory:
+
+```bash
+conda create -y -p <prefix> -c conda-forge postgresql pgvector
+initdb -D <data> -U eulen --pwfile=<file> -A scram-sha-256 -E UTF8 --locale=C
+# then set `port = 55433` and `listen_addresses = '127.0.0.1'` in postgresql.conf
+pg_ctl -D <data> -l <log> start
+```
+
+Port 55433 rather than 5432 so it never collides with a system PostgreSQL, and
+loopback only: it holds development data and has no business on a network. The
+suite never touches the database `DATABASE_URL` names — it creates a throwaway
+database per session and drops it — so the migration set is proved to build a
+schema from nothing on every run.
+
+`.env` records the exact paths and the restart command for the configured
+instance.
 
 ### The authorization boundary
 

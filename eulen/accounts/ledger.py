@@ -120,7 +120,7 @@ class Weights:
     per_action: dict[Action, Decimal]
     auxiliary: Decimal
     """`w_aux` (§18.3). **Additive, never a multiplier**, because the auxiliary work does
-    not scale with reasoning tier: the router runs at `off` effort whether the turn is
+    not scale with reasoning tier: the router runs on the internal rung whether the turn is
     Low or High. A multiplier would overcharge High-reasoning turns for work that costs
     the same on every turn."""
 

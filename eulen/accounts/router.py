@@ -26,8 +26,10 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, Request, Response, status
 
+from eulen.accounts import errors
 from eulen.accounts.copy import CONTEXT_CHANGED_SIGNAL
 from eulen.accounts.dependencies import PrincipalDep, runtime_of
+from eulen.accounts.entitlements import permits_reasoning
 from eulen.accounts.models import Language, Role, User
 from eulen.accounts.schemas import (
     MeResponse,
@@ -40,9 +42,9 @@ from eulen.accounts.schemas import (
 from eulen.accounts.service import (
     UNSET,
     ProfileEdit,
+    apply_preference_edit,
     apply_profile_edit,
     load_reference_names,
-    set_preferred_language,
     soft_delete,
 )
 from eulen.data.engine import Database
@@ -78,6 +80,7 @@ async def _me(database: Database, user: User) -> MeResponse:
         ),
         major=(ReferenceEntityResponse(id=major[0], name=major[1]) if major is not None else None),
         preferred_language=user.preferred_language,
+        reasoning_default=user.reasoning_default,
         created_at=user.created_at,
     )
 
@@ -143,11 +146,31 @@ async def update_profile(
 async def update_preferences(
     request: Request, principal: PrincipalDep, patch: PreferencesPatch
 ) -> MeResponse:
-    """Set the language every user-visible string is resolved by (§22.1)."""
+    """Set the language strings are resolved by (§22.1) and §9.5's reasoning dial.
+
+    **The reasoning gate is enforced here, not rendered here.** On Idle, High is visible
+    but locked (§9.5): `GET /v1/capabilities` publishes the ceiling so a client can show
+    the lock honestly, and this route refuses the parameter if it arrives anyway —
+    because a gate a client is trusted to apply is not a gate (§5.3).
+
+    Refused rather than silently downgraded to Medium. A student who asked for High and
+    was quietly given something else would have a setting that lies to them, which is a
+    worse outcome than a refusal that names the reason.
+    """
+    if patch.reasoning_default is not None and not permits_reasoning(
+        principal.entitlements.capabilities, patch.reasoning_default
+    ):
+        raise errors.not_entitled()
+
     database = runtime_of(request).database
     async with database.session() as session:
         merged = await session.merge(principal.user)
-        await set_preferred_language(session, merged, patch.preferred_language)
+        await apply_preference_edit(
+            session,
+            merged,
+            language=patch.preferred_language,
+            reasoning_default=patch.reasoning_default,
+        )
         session.expunge(merged)
 
     return await _me(database, merged)

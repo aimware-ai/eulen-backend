@@ -24,6 +24,11 @@ Deny-by-default is a property of the routes themselves rather than of a middlewa
 route outside `PUBLIC_PATHS` declares the dependency, and a test walks this application's
 real route table to prove it.
 
+**The inference runtime is assembled after metering, and that ordering is load-bearing**
+(§0.3). Nothing may call the provider on an unmetered path, so the credit service is built
+first and handed in — `MeteredInference` is the only object with a provider client, and
+nothing outside the inference package can reach past it to an unmetered one.
+
 **The billing runtime is a second object, and the split is the package boundary** (§19.2).
 `billing` depends on `accounts` and never the reverse, so the Stripe gateway lives in its
 own runtime and reaches the capabilities endpoint through the `PlanSource` protocol rather
@@ -60,6 +65,8 @@ from eulen.billing.runtime import STATE_ATTRIBUTE as BILLING_STATE_ATTRIBUTE
 from eulen.billing.runtime import BillingRuntime
 from eulen.billing.service import EventProcessor
 from eulen.data import Database, ObjectStorage, RedisConnection, register_dependencies
+from eulen.inference.runtime import STATE_ATTRIBUTE as INFERENCE_STATE_ATTRIBUTE
+from eulen.inference.runtime import build_inference_runtime, register_inference_dependency
 from eulen.observability import CorrelationIdMiddleware, configure_observability
 from eulen.observability.router import router as health_router
 from eulen.security import CorrelationThresholds, RateLimiter, TurnstileVerifier
@@ -117,6 +124,14 @@ def _build_lifespan(
             ),
         )
 
+        # §9 and §20, built after metering because nothing calls the provider except
+        # through it (§0.3). The readiness registration is what makes `/health/ready`
+        # answer for provider reachability rather than reporting three dependencies and
+        # staying quiet about the one that generates (§25.5).
+        inference = build_inference_runtime(settings, database, redis, metering)
+        register_inference_dependency(inference)
+        setattr(app.state, INFERENCE_STATE_ATTRIBUTE, inference)
+
         queue = await _open_queue(settings)
         setattr(
             app.state,
@@ -137,6 +152,7 @@ def _build_lifespan(
         finally:
             if queue is not None:
                 await queue.aclose()
+            await inference.metered.client.aclose()
             await http.aclose()
             await database.dispose()
             await redis.close()

@@ -7,16 +7,15 @@ one small table rather than a re-keying of the database. Binding the primary key
 provider's subject is convenient, and it is precisely what makes an identity provider
 unswappable.
 
-**Which columns of §4.2's `users` are here, and why the rest are not.** This phase
-creates the columns it reads and writes: identity, the email gate, the optional profile
-of §5.4, and the language every user-visible string is resolved by (§22.1).
-`reasoning_default`, `council_reasoning_default`, `web_search_enabled` and `timezone` are
-§4.2 columns too, but each is a *gated* preference whose default, its tier rule and its
-server-side refusal belong to the phase that owns the capability — the reasoning dial to
-Phase 5 (§9.5), web search to Phase 8 (§10.9), the scheduling timezone to Phase 10
-(§14.2). Adding a column with an invented default that nothing reads would be a decision
-made by the phase least equipped to make it; adding it later is an ordinary additive
-migration under expand-migrate-contract (§30.4).
+**Which columns of §4.2's `users` are here, and why the rest are not.** Each column
+arrives with the phase that owns the capability it gates, because a preference's default,
+its tier rule and its server-side refusal are one decision and belong to whoever is
+equipped to make it. Phase 3 created identity, the email gate, the optional profile of
+§5.4 and the language every user-visible string is resolved by (§22.1); Phase 5 adds
+`reasoning_default` alongside §9.5's tier gate and its refusal. `council_reasoning_default`
+waits for Council (§13.4), `web_search_enabled` for Phase 8 (§10.9) and `timezone` for
+Phase 10's scheduler (§14.2). Adding each later is an ordinary additive migration under
+expand-migrate-contract (§30.4).
 
 **Enumerated columns are native Postgres enums with explicit names.** Standard
 PostgreSQL, so §32.67 is unaffected, and a named type is one Alembic can create and drop
@@ -70,6 +69,48 @@ class Language(StrEnum):
     EN = "en"
     AR = "ar"
 
+
+class ReasoningTemperature(StrEnum):
+    """§9.5's user-facing dial: how much the model should think about a turn.
+
+    Three positions, and the vocabulary is deliberately the student's rather than the
+    provider's — `EULEN_UX_BLUEPRINT.md` §6.5 places it beside the composer as "how much
+    should I think about this?", not as an effort parameter. These three are the
+    user-facing subset of a four-rung ladder whose fourth rung is internal and never
+    exposed (§9.5); the ladder and the wire vocabulary it maps onto are
+    `eulen/inference/reasoning.py`'s concern, and the mapping is **not symmetric**
+    (§32.34) — every rung sits one step above the wire state of the same name — which is
+    exactly why the vocabularies are separate enums rather than one.
+
+    **This setting adjusts reasoning intensity and nothing else** (§9.5). It never
+    disables, removes or degrades a surrounding tool or capability — web search, Elicit,
+    memory, attachments — and the decoupling is structural rather than documentary: the
+    tool-selection function does not receive it (§32.33).
+
+    Stored on `users` because §4.2 puts it there and because §9.5 makes it a per-user
+    default carried across sessions rather than a per-request choice with no memory.
+    """
+
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+
+
+DEFAULT_REASONING_TEMPERATURE: Final = ReasoningTemperature.MEDIUM
+"""Where the dial sits for an account that has never moved it.
+
+**[DECIDED — founder, 2026-08-24]** No upstream document fixed the starting position, and
+it is a user-visible product decision rather than an implementation detail: it decides
+what a student's first turn feels like, and — at §18.3's weights — what a tier's window
+actually buys, since a Medium message costs 2.5 credits against a Low message's 1.
+
+Recorded here rather than assumed, because `economics/`'s illustrative action mix assumes
+Low-dominant traffic (80% Low in the baseline scenario) and the bucket capacities were
+derived on that basis. Whether a Medium default moves real traffic far enough from that
+mix to matter is a measurement §25.2's ledger takes, not a question this default answers
+— and §33.1 item 2 already routes a large enough divergence back to the founders as a
+bucket-sizing question.
+"""
 
 DEFAULT_LANGUAGE: Final = Language.EN
 """The language for a user who has not chosen one, and for an unauthenticated caller
@@ -235,6 +276,24 @@ class User(Base):
 
     Not optional, unlike the profile fields: there is no such thing as emitting a string
     in no language, so this carries a default rather than a null.
+    """
+
+    reasoning_default: Mapped[ReasoningTemperature] = mapped_column(
+        _enum(ReasoningTemperature, "reasoning_temperature"),
+        server_default=text(f"'{DEFAULT_REASONING_TEMPERATURE.value}'"),
+        nullable=False,
+    )
+    """§9.5's dial, persisted as a per-user default and carried across sessions.
+
+    Not null, for the same reason `preferred_language` is not: every turn is generated at
+    some reasoning intensity, so "unset" would mean a default chosen somewhere else and
+    a student's stored preference silently disagreeing with what they were served.
+
+    **The tier gate lives in `entitlements.py`, not here.** Idle gets Low and Medium;
+    High is *visible but locked* and refused server-side if sent (§9.5). A column
+    constraint would make the refusal a database error rather than the typed, honest
+    entitlement refusal §26.3 requires — and would leave a Mach subscriber's stored
+    `high` unreadable the moment they paused.
     """
 
     deleted_at: Mapped[datetime | None] = mapped_column(default=None)
