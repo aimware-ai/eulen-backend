@@ -331,6 +331,10 @@ async def test_a_provider_failure_is_reported_and_charges_nothing(
     async with runtime.database.session() as session:
         generation = (await session.execute(select(Generation))).scalars().one()
     assert generation.status is GenerationStatus.FAILED
+    # §26.3's typed vocabulary, and the same code the client was told two lines above.
+    # A Python class name here would disclose an internal wherever the column is ever
+    # surfaced (§21.2), and would change meaning under an ordinary rename (§25.3).
+    assert generation.error_code == "provider_unavailable"
 
 
 async def test_a_thread_that_is_not_yours_is_not_found(

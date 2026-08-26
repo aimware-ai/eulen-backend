@@ -415,8 +415,13 @@ class TurnRunner:
                     for produced in translate(event, record):
                         yield await self._publish(generation_id, produced)
         except InferenceError as failure:
-            await self._fail(prepared, type(failure).__name__)
-            yield await self._publish(generation_id, streaming.error("provider_unavailable"))
+            # One symbol reaches both the durable column and the client, so the record and
+            # what the student was told cannot drift apart. The exception's own type is
+            # operational detail and travels in the log instead (§21.2, §26.3).
+            await self._fail(prepared, ErrorCode.PROVIDER_UNAVAILABLE, cause=type(failure).__name__)
+            yield await self._publish(
+                generation_id, streaming.error(ErrorCode.PROVIDER_UNAVAILABLE.value)
+            )
             return
 
         await self._finish(prepared, record)
@@ -465,16 +470,31 @@ class TurnRunner:
                 actual=record.usage_input + record.usage_cached,
             )
 
-    async def _fail(self, prepared: Prepared, error_code: str) -> None:
+    async def _fail(self, prepared: Prepared, code: ErrorCode, *, cause: str) -> None:
+        """Record a generation that ended on a failure, after admission (§20.5, §26.3).
+
+        **`code` is §26.3's typed vocabulary — the same code the client is told.** This
+        column is read as a product-level outcome (§25.3's monitoring), so a Python class
+        name would be wrong in three ways at once: it discloses an internal wherever the
+        value is ever surfaced (§21.2), it changes meaning under an ordinary rename with
+        nothing failing to say so, and it cannot be compared against the typed codes the
+        rest of the column holds. The parameter is `ErrorCode` rather than `str` so that
+        is enforced at the type level rather than remembered.
+
+        `cause` is the operational detail that would otherwise be lost — which
+        `InferenceError` it actually was. It belongs in the structured log, where a
+        timeout and a credential failure need telling apart, and not in a column a student
+        could one day read.
+        """
         async with self._database.session() as session:
             generation = await session.get(Generation, prepared.generation_id)
             if generation is not None:
                 generation.status = GenerationStatus.FAILED
-                generation.error_code = error_code
+                generation.error_code = code.value
                 await session.flush()
         logger.info(
             "Generation failed; the reservation was released",
-            extra={"generation_id": str(prepared.generation_id)},
+            extra={"generation_id": str(prepared.generation_id), "cause": cause},
         )
 
     async def cancel(self, generation_id: uuid.UUID) -> None:
