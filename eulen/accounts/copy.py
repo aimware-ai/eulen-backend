@@ -310,6 +310,46 @@ queueing (§20.1) and surfaces as §20.3's status event; this string is only for
 that genuinely failed.
 """
 
+# ------------------------------------------------------ conversation (§7, §8) ---
+
+NOT_FOUND: Final = LocalisedText(
+    en="I can't find that.",
+    ar="لا أستطيع العثور على ذلك.",
+)
+"""A thread, message or generation that is not this student's, or does not exist.
+
+**One message for both**, deliberately. Telling a caller that a resource exists but is
+not theirs is telling them it exists, and §21.2 keeps the boundary from confirming
+anything to someone probing it. Short, because there is nothing else honest to say.
+"""
+
+NOT_EDITABLE: Final = LocalisedText(
+    en="You can only edit your own messages.",
+    ar="يمكنك تعديل رسائلك أنت فقط.",
+)
+"""§7.3's edit applies to a student's own turn.
+
+Editing an assistant message would be rewriting what Eulen said rather than forking the
+conversation, and the product has no such operation — asking for another answer does
+(§7.3's alternative response), which is a different route.
+"""
+
+CONTEXT_TOO_LARGE: Final = LocalisedText(
+    en=(
+        "That message is too long for me to work with, even on its own. "
+        "Try breaking it into smaller pieces."
+    ),
+    ar=("هذه الرسالة أطول من أن أتعامل معها، حتى وحدها. جرّب تقسيمها إلى أجزاء أصغر."),
+)
+"""§8.4's explicit refusal, in the student's words.
+
+The turn is refused because region A plus this message will not fit — which means no
+amount of clearing history helps, so the copy names the message rather than the
+conversation. It never mentions a budget, a token, or a context window: those are
+internal mechanics (§26.3, `EULEN_VOICE.md` §2.1), and the actionable fact is that the
+message is too long.
+"""
+
 NO_BILLING_ACCOUNT: Final = LocalisedText(
     en="There's nothing to manage yet — you're on the free plan and haven't been charged.",
     ar="لا يوجد ما يمكن إدارته بعد — أنت على الخطة المجانية ولم يُخصم منك أي مبلغ.",

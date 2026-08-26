@@ -371,6 +371,26 @@ class AppSettings(BaseSettings):
     that was decided (§32.59). Priority still affects **queue position only** — never
     capability, never reasoning quality, never tool availability (§20.2)."""
 
+    context_budget_tokens: int = Field(default=262_144, ge=1)
+    """§8.1's shared context budget, in tokens — what the assembler allocates against.
+
+    **262,144 — the full 256K ceiling. [DECIDED — founder, 2026-08-25]** §8.1 fixes the
+    effective window at exactly 256K as a deliberate conservative floor beneath the served
+    model's own 1,048,576-token window, and §33.1 item 3 names *a lower practical budget*
+    as the safe default until the load test measures throughput and latency at that
+    operating point. The decision was to operate at the ceiling rather than beneath it.
+
+    Recorded here rather than assumed, because the concern §33.1 item 3 raises is real and
+    unmeasured: **no throughput or latency benchmark exists at Eulen's actual 256K
+    operating point, for any provider** (§20.4), and every sourced figure was measured at
+    short prompt lengths. It is a variable so that Phase 12's load test moves it with a
+    configuration change rather than a release, in whichever direction the measurement
+    points.
+
+    One shared total, never per-layer allocations (§8.1). What happens when it binds is
+    §8.4's strict priority order, and region A is never what gives.
+    """
+
     inference_attachment_byte_budget: int = Field(default=262_144, ge=1)
     """§9.3's byte budget on accumulated attachment payload, in bytes of UTF-8.
 

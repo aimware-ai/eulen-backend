@@ -423,6 +423,52 @@ class CreditService:
         await self._mirror(session, subscription, reservation.pool, at)
         return returned
 
+    async def record_attributed_call(
+        self,
+        *,
+        user_id: uuid.UUID,
+        reservation_id: uuid.UUID,
+        action: Action,
+        purpose: Purpose,
+        call: ModelCall,
+        at: datetime,
+    ) -> None:
+        """Record an auxiliary call that reached the provider after its turn settled.
+
+        **[DECIDED — founder, 2026-08-26]** §11.3 runs the memory judge asynchronously off
+        the response path, and §18.3 folds auxiliary calls into the weight of the turn
+        that triggered them — but a turn's reservation closes when its answer finishes, so
+        a job running afterwards has no open reservation to settle against.
+
+        §25.2 already splits the two sinks along exactly this line: Postgres holds **one
+        row per metered action**, Tinybird **one row per model call**. So the call reaches
+        the per-call stream carrying its user, its `purpose` and the reservation of the
+        turn that caused it, and **no bucket moves** — `w_aux` already charged for it at
+        admission (§18.5), and debiting again would charge a student twice for one piece
+        of work.
+
+        What this preserves is the measurement §33.1 item 2 depends on: `w_aux` is
+        settled from the ledger against real auxiliary calls, and a call that reached no
+        sink at all would make the coefficient permanently unfalsifiable.
+        """
+        await self._stream.record(
+            CostEvent(
+                occurred_at=at,
+                purpose=purpose.value,
+                user_id=str(user_id),
+                reservation_id=str(reservation_id),
+                action=action.value,
+                input_tokens=call.input_tokens,
+                cached_input_tokens=call.cached_input_tokens,
+                output_tokens=call.output_tokens,
+                real_cost_usd=self._rates.cost_usd(
+                    input_tokens=call.input_tokens,
+                    cached_input_tokens=call.cached_input_tokens,
+                    output_tokens=call.output_tokens,
+                ),
+            )
+        )
+
     async def record_platform_call(
         self, *, purpose: Purpose, call: ModelCall, at: datetime
     ) -> None:

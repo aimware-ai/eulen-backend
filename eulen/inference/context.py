@@ -1,0 +1,431 @@
+"""Context assembly against one shared budget — the three regions of §8 (§8.1–§8.7,
+§32.29).
+
+## Model Experience
+
+**Model-visible text:** region B's framing. This module authors `CONTEXT_OPEN`,
+`CONTEXT_CLOSE`, the `ABOUT_THE_STUDENT` and `REMEMBERED` headings, and
+`COMPACTED_HISTORY` — the label a compaction summary is carried under. Everything else it
+places was authored elsewhere: region A by `prompt.py`, the student's own words by the
+student, memory content by the memory layer.
+
+**Token effect:** about 30 tokens of framing per turn, plus whatever region B's contents
+cost — a bounded profile line and up to `MEMORY_TOP_K` remembered facts, so on the order
+of 150 tokens in total for a student Eulen knows well, and near zero for a new one. The
+framing earns its cost by making the boundary between Eulen's knowledge of the student
+and the student's own words unambiguous, which is what §21.3's trust separation needs to
+be true structurally rather than by tone.
+
+**KV cache effect:** region B sits **after** region A and is byte-identical between turns
+whose inputs have not changed, so an unchanged profile and an unchanged memory selection
+re-read free. It is **not** in the system prompt, and that placement is the whole of
+§32.29: putting per-turn-varying content before the shared content would invalidate the
+prefix on every single turn. When region B does change, everything after it re-enters as
+uncached input once — which is why memory selection is capped and stable-ordered rather
+than re-ranked freely.
+
+---
+
+**One shared budget, not per-layer allocations** (§8.1). Every region competes for the
+same total and §8.4's strict priority order decides what is dropped:
+
+| Priority | Content | Under pressure |
+|---|---|---|
+| 1 | Region A — safety and identity | **Never dropped.** The request fails first |
+| 2 | The current user turn | Never dropped |
+| 3 | The user-specific prompt | Never dropped; it is small and bounded |
+| 4 | Retrieved passages | Phase 7. Capped by rank, lowest first |
+| 5 | Memory output | Capped top-k before it reaches here (§11.5) |
+| 6 | Conversation history | Oldest-first, with a verbatim-retained tail |
+
+**The safety-preservation guarantee is the reason this module has a property test rather
+than only unit tests** (§8.4, §29.2). No input — however long a history, however many
+passages — may produce an assembled context missing region-A content. Where region A plus
+the current turn will not fit, `ContextTooLargeError` is raised: an explicit failure, not
+a truncated safety layer. That is the one branch here that must never be "improved" into
+a fallback.
+
+**Deleted messages never reach the model** (§7.4, §4.6). The filter is in `history()`
+below rather than in the caller, because a deleted message that kept influencing answers
+is exactly the failure soft delete exists to prevent, and a rule enforced at one call site
+is a rule the second call site will miss.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from typing import Any, Final
+
+from eulen.accounts.models import Language
+from eulen.inference.prompt import region_a
+from eulen.inference.tokens import count_message, count_messages
+from eulen.inference.wire import Attachment, Message, serialise
+
+logger = logging.getLogger(__name__)
+
+CONTEXT_OPEN: Final = "[what I know about this student]"
+CONTEXT_CLOSE: Final = "[end of what I know about this student]"
+"""Delimiters around region B (§8.2).
+
+Named rather than bare, for the reason `wire.py`'s attachment delimiters are: the model
+has to be able to tell Eulen's own accumulated knowledge from the student's words, and
+§21.3's trust separation rests on that boundary being visible in the text rather than
+implied by position.
+"""
+
+ABOUT_THE_STUDENT: Final = "About them:"
+REMEMBERED: Final = "Things they've told me before:"
+"""Headings inside region B (§8.3, §11.5).
+
+Two, because the two halves have different standing. The profile is what the student
+entered about themselves; the remembered facts are what Eulen concluded from
+conversation, and a model that treats the second as firmly as the first will state an
+inference as a fact.
+"""
+
+COMPACTED_HISTORY: Final = "[earlier in this conversation]"
+"""The label a compaction summary is carried under (§8.6).
+
+Marked as a summary rather than passed off as verbatim history, so the model does not
+quote it back as though the student had said those exact words.
+"""
+
+MEMORY_TOP_K: Final = 8
+"""How many remembered facts may enter region B on one turn (§11.5, §8.4 priority 5).
+
+**Capped before the assembler ever sees them**, which is what §11.5 means by "never
+inject everything stored about this student" — the cap is a property of the selection,
+not a consequence of the budget running out. Eight is a working figure: enough that a
+student who has told Eulen a dozen things is recognised, small enough that the selection
+changes rarely between turns, which is what keeps region B cacheable.
+
+§11.5 delegates this explicitly — the cap, the ranking weights and the per-user ceiling
+are "implementation-phase engineering, explicitly not product decisions" — and §10.13's
+harness is where it gets tuned against evidence rather than judgement.
+"""
+
+VERBATIM_TAIL: Final = 6
+"""How many of the most recent messages are never summarised away (§8.4 priority 6).
+
+The tail a student can see on screen while they type. Truncation is recency-weighted with
+"a verbatim-retained tail", and this is that tail: the immediate back-and-forth stays
+word-for-word even when everything older has become a compaction summary, because a
+model that paraphrased the last exchange would visibly lose the thread.
+"""
+
+
+class ContextTooLargeError(RuntimeError):
+    """Region A plus the current turn will not fit in the budget (§8.4 priority 1).
+
+    **The explicit failure the architecture requires**, and the reason it is an exception
+    rather than a degraded assembly: the alternative is shipping a truncated safety layer,
+    which §4.2.3 rules out and §8.4 names as the thing this branch prevents. It carries
+    the numbers so the refusal can say what was too large rather than only that something
+    was.
+    """
+
+    def __init__(self, *, required: int, budget: int) -> None:
+        self.required = required
+        self.budget = budget
+        super().__init__(
+            f"Region A and the current turn need {required} tokens against a budget of "
+            f"{budget}. The turn cannot be assembled without dropping safety content, "
+            "which is never done."
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Profile:
+    """The profile half of §8.3's user-specific prompt.
+
+    Every field absence-tolerant, because §5.4 makes every profile field independently
+    optional and non-blocking. A student who entered nothing produces no region B at all,
+    which is the correct output rather than a degraded one.
+    """
+
+    display_name: str | None = None
+    role: str | None = None
+    university: str | None = None
+    major: str | None = None
+    residence: str | None = None
+
+    def lines(self) -> tuple[str, ...]:
+        """The profile as sentences, in a fixed order.
+
+        Fixed rather than natural, because the order is part of the bytes and a stable
+        order is what lets an unchanged profile produce an unchanged region B.
+        """
+        stated: list[str] = []
+        if self.display_name:
+            stated.append(f"Name: {self.display_name}.")
+        if self.role:
+            stated.append(f"They are a {self.role}.")
+        if self.major and self.university:
+            stated.append(f"Studying {self.major} at {self.university}.")
+        elif self.major:
+            stated.append(f"Studying {self.major}.")
+        elif self.university:
+            stated.append(f"At {self.university}.")
+        if self.residence:
+            stated.append(f"Based in {self.residence}.")
+        return tuple(stated)
+
+
+@dataclass(frozen=True, slots=True)
+class Turn:
+    """The student's current message, and whatever they attached to it."""
+
+    content: str
+    attachments: tuple[Attachment, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class Assembly:
+    """One assembled context, and everything §8.4 requires recorded about it."""
+
+    messages: tuple[Message, ...]
+    estimated_tokens: int
+    context_hash: str
+    """A digest of region B as emitted, or of the empty string where there is none.
+
+    What makes "was this turn's region B byte-identical to the last one's" answerable
+    after the fact, which is the property the provider's prefix cache actually turns on.
+    Recorded on the generation row (§8.2, §8.4).
+    """
+
+    dropped_history_messages: int = 0
+    dropped_memories: int = 0
+    """What priority-ordered truncation removed, recorded as §8.4 requires."""
+
+    def payload(self, *, attachment_byte_budget: int) -> list[dict[str, Any]]:
+        """The wire payload this assembly produces."""
+        return serialise(self.messages, attachment_byte_budget=attachment_byte_budget)
+
+
+def region_b(profile: Profile, memories: Sequence[str]) -> Message | None:
+    """The dynamic context snapshot, as a user-role message (§8.2, §8.3).
+
+    **A user-role message placed after region A, never part of the system prompt.** That
+    placement is §32.29's decision and the reason is economic: Eulen's stated stack reads
+    naturally as four system-prompt layers, and building it that way would put per-turn
+    content before the shared content and destroy prefix-cache reuse on every turn.
+
+    **Assembled, never generated** (§32.30). A model call to write a prompt for a model
+    call costs money, produces no accuracy benefit at this scale, and makes the prompt
+    non-reproducible — which would break both the cache discipline and any later
+    investigation of an answer.
+
+    Returns `None` when there is nothing to say. An empty region B would be framing around
+    no content, paid for on every turn of a new student's first conversation.
+    """
+    lines = profile.lines()
+    if not lines and not memories:
+        return None
+
+    parts: list[str] = [CONTEXT_OPEN]
+    if lines:
+        parts.append(ABOUT_THE_STUDENT)
+        parts.extend(lines)
+    if memories:
+        parts.append(REMEMBERED)
+        parts.extend(f"- {memory}" for memory in memories)
+    parts.append(CONTEXT_CLOSE)
+    return Message.user("\n".join(parts))
+
+
+def history(messages: Sequence[Message], summary: str | None = None) -> tuple[Message, ...]:
+    """Region C: the message surface along the active path (§8.2).
+
+    `summary` is a compaction summary standing in for spans already replaced (§8.6). It
+    leads, because it describes what came before whatever is still verbatim.
+    """
+    if summary is None:
+        return tuple(messages)
+    return (Message.user(f"{COMPACTED_HISTORY}\n{summary}"), *messages)
+
+
+@dataclass(slots=True)
+class _Budget:
+    """Working state for one assembly. Not part of the module's surface."""
+
+    limit: int
+    spent: int = 0
+    dropped_history: int = 0
+    dropped_memories: int = 0
+    kept: list[Message] = field(default_factory=list)
+
+    @property
+    def remaining(self) -> int:
+        return self.limit - self.spent
+
+
+def assemble(
+    *,
+    language: Language,
+    profile: Profile,
+    memories: Sequence[str],
+    history_messages: Sequence[Message],
+    turn: Turn,
+    budget: int,
+    summary: str | None = None,
+) -> Assembly:
+    """Build one turn's context under §8.4's strict priority order.
+
+    The order below is the priority table, executed. Region A and the current turn are
+    reserved first and together decide whether the turn is possible at all; the
+    user-specific prompt is next and is never dropped because it is small and bounded;
+    history is last and is evicted oldest-first with a verbatim tail.
+
+    Raises `ContextTooLargeError` where priorities 1 and 2 do not fit. That is the whole
+    of §8.4's safety-preservation guarantee, and `tests/eulen/inference/test_context.py`
+    holds it against adversarial inputs as §29.2 requires.
+    """
+    prefix = region_a(language)
+    current = Message.user(turn.content, turn.attachments)
+
+    # Priorities 1 and 2, reserved together: neither is ever dropped, so if they do not
+    # fit there is no assembly to attempt.
+    floor = _tokens((prefix, current))
+    if floor > budget:
+        raise ContextTooLargeError(required=floor, budget=budget)
+
+    state = _Budget(limit=budget, spent=floor)
+
+    # Priority 3 and 5. The user-specific prompt is never dropped; memory is already
+    # capped at top-k before it arrives (§11.5), and is trimmed here only where region B
+    # as a whole cannot fit — in which case the profile survives and the facts do not,
+    # which is the priority order those two sit at.
+    snapshot, dropped_memories = _fit_region_b(profile, memories, state.remaining)
+    state.dropped_memories = dropped_memories
+    if snapshot is not None:
+        state.spent += count_message(_wire(snapshot))
+
+    # Priority 6. Oldest-first, with the most recent `VERBATIM_TAIL` messages kept
+    # whatever else goes.
+    kept, dropped_history = _fit_history(history(history_messages, summary), state.remaining)
+    state.dropped_history = dropped_history
+
+    assembled: list[Message] = [prefix]
+    if snapshot is not None:
+        assembled.append(snapshot)
+    assembled.extend(kept)
+    assembled.append(current)
+
+    estimated = _tokens(assembled)
+    if state.dropped_history or state.dropped_memories:
+        logger.info(
+            "Context truncated under budget",
+            extra={
+                "dropped_history_messages": state.dropped_history,
+                "dropped_memories": state.dropped_memories,
+                "estimated_input_tokens": estimated,
+            },
+        )
+    return Assembly(
+        messages=tuple(assembled),
+        estimated_tokens=estimated,
+        context_hash=_digest(snapshot),
+        dropped_history_messages=state.dropped_history,
+        dropped_memories=state.dropped_memories,
+    )
+
+
+def _fit_region_b(
+    profile: Profile, memories: Sequence[str], remaining: int
+) -> tuple[Message | None, int]:
+    """Region B, trimmed from the memory end until it fits.
+
+    The profile is priority 3 and the facts are priority 5, so the facts go first. Both
+    are small enough that this loop almost never runs — it exists because "almost never"
+    is not "never", and the alternative is an assembly that silently exceeded the budget.
+    """
+    selected = list(memories)
+    while True:
+        snapshot = region_b(profile, selected)
+        if snapshot is None:
+            return None, len(memories) - len(selected)
+        if count_message(_wire(snapshot)) <= remaining:
+            return snapshot, len(memories) - len(selected)
+        if not selected:
+            # The profile alone will not fit. It is priority 3 and never dropped, so
+            # what gives is region B entirely rather than a half-stated profile.
+            return None, len(memories)
+        selected.pop()
+
+
+def _fit_history(messages: Sequence[Message], remaining: int) -> tuple[list[Message], int]:
+    """Region C, evicted oldest-first with a verbatim-retained tail (§8.4).
+
+    Walked newest-first so the tail is what survives: the immediate exchange is what the
+    student is looking at, and a budget that dropped it in favour of something from last
+    week would be answering a conversation nobody is having.
+    """
+    kept: list[Message] = []
+    spent = 0
+    for message in reversed(messages):
+        cost = count_message(_wire(message))
+        if spent + cost > remaining and len(kept) >= VERBATIM_TAIL:
+            break
+        if spent + cost > remaining:
+            # Inside the verbatim tail and out of room. Stopping here is correct: the
+            # current turn and region A are already reserved, so what cannot fit is
+            # history, and §8.4 evicts history rather than anything above it.
+            break
+        kept.append(message)
+        spent += cost
+    kept.reverse()
+    return kept, len(messages) - len(kept)
+
+
+def _wire(message: Message) -> dict[str, Any]:
+    """One message as the counter sees it.
+
+    Serialised with an effectively unbounded attachment budget, because §9.3's byte
+    budget is the wire layer's own guard and applying it twice with different numbers
+    would give two answers to what a turn costs.
+    """
+    return serialise((message,), attachment_byte_budget=1 << 62)[0]
+
+
+def _tokens(messages: Sequence[Message]) -> int:
+    return count_messages(serialise(messages, attachment_byte_budget=1 << 62))
+
+
+def _digest(snapshot: Message | None) -> str:
+    """A stable digest of region B, for the generation row (§8.2)."""
+    content = snapshot.content if snapshot is not None else ""
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def strip_deleted(messages: Sequence[Message], deleted: Sequence[bool]) -> tuple[Message, ...]:
+    """Drop soft-deleted messages before they can reach the assembler (§7.4, §4.6).
+
+    Takes the flags alongside rather than reading a database row, so the rule is testable
+    without one and so this module keeps knowing nothing about persistence. The caller
+    that loads a thread pairs them; `chat/service.py` is the only one that does.
+    """
+    return tuple(
+        message for message, is_deleted in zip(messages, deleted, strict=True) if not is_deleted
+    )
+
+
+__all__ = [
+    "ABOUT_THE_STUDENT",
+    "COMPACTED_HISTORY",
+    "CONTEXT_CLOSE",
+    "CONTEXT_OPEN",
+    "MEMORY_TOP_K",
+    "REMEMBERED",
+    "VERBATIM_TAIL",
+    "Assembly",
+    "ContextTooLargeError",
+    "Profile",
+    "Turn",
+    "assemble",
+    "history",
+    "region_b",
+    "strip_deleted",
+]

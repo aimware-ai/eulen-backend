@@ -243,6 +243,22 @@ class InferenceRequest:
     """
 
     tools: tuple[ToolDefinition, ...] = ()
+
+    temperature: float | None = None
+    """Sampling variation for §7.3's alternative responses, or the provider's default.
+
+    **No user-facing setting is involved, and none is required** (§7.3): the backend
+    varies sampling itself when a student asks for another answer to the same question.
+    It is on the request rather than on the client because it varies per call, and it is
+    optional because a first answer takes the provider's own default — a value Eulen does
+    not need to have an opinion about.
+
+    Deliberately not exposed through any API body or response. It is not the reasoning
+    dial and must never read as one: §9.5's decoupling and `EULEN_VOICE.md` §2.7 both turn
+    on the dial meaning exactly one thing, and a second sampling control on the same
+    surface would be the coupling they rule out arriving under a different name.
+    """
+
     response_format: Mapping[str, Any] | None = None
     """The provider's `response_format`, set only by `structured.py`.
 
@@ -487,6 +503,8 @@ class InferenceClient:
         }
         if request.tools:
             body["tools"] = [tool.as_wire() for tool in request.tools]
+        if request.temperature is not None:
+            body["temperature"] = request.temperature
         if request.response_format is not None:
             body["response_format"] = dict(request.response_format)
         return body
@@ -620,6 +638,33 @@ class InferenceClient:
                 if call.function.arguments:
                     state.arguments += call.function.arguments
         return events
+
+    async def embed(self, texts: Sequence[str], *, model: str) -> tuple[list[float], ...]:
+        """Embed one or more strings (§11.2's secondary ranking arm, §32.14).
+
+        On this client rather than in the memory layer, because everything §9.3 requires
+        of a provider call is required of this one too: the capability check precedes the
+        credential, the credential resolves per request from the reference, and the model
+        identifier is configuration. A second client for embeddings would be a second
+        place those rules have to hold.
+
+        `model` is passed per call rather than held on the client: the generation model
+        and the embedding model are two separate configuration values (§30.3), and a
+        client that carried one would invite the other to be hardcoded beside it.
+
+        No `usage` requirement here, unlike a chat call. An embedding is not a metered
+        student action — memory work is billed to its triggering turn through `w_aux`
+        (§18.3, §18.9) — so there is no settle to reconcile against and nothing to raise
+        a wire-contract violation over.
+        """
+        if self._client is None:
+            raise InferenceNotConfiguredError
+        self._credential.resolve()
+        try:
+            response = await self.sdk.embeddings.create(model=model, input=list(texts))
+        except openai.OpenAIError as error:
+            raise translate(error) from error
+        return tuple(item.embedding for item in response.data)
 
     async def probe(self) -> None:
         """Readiness's provider probe (§25.5, §18.9).

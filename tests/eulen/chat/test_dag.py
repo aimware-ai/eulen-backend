@@ -1,0 +1,326 @@
+"""§7's message DAG: forking, the active path, branch counts and soft delete.
+
+Two of §29.2's non-optional tests land here in their Phase 6 form:
+
+- **Fork semantics** — a fork inherits no scheduled work and shares rather than copies
+  attachment objects. The scheduled-work half is asserted again in Phase 10 when tasks
+  exist; what is assertable now is the half that is already true, that a fork copies
+  *nothing* and leaves both subtrees standing.
+- **Retention semantics** — message soft-delete behaves exactly as §4.6 specifies: hidden
+  from the view **and** from context assembly, retained in storage, with no endpoint
+  returning it.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime
+
+import pytest
+from sqlalchemy import select
+
+from eulen.accounts.models import User
+from eulen.chat import service
+from eulen.chat.models import Message, MessageRole, Thread
+from eulen.chat.turn import wire_history
+from eulen.data.engine import Database
+
+pytestmark = pytest.mark.usefixtures("database")
+
+
+@pytest.fixture
+async def student(database: Database) -> uuid.UUID:
+    async with database.session() as session:
+        user = User(email=f"{uuid.uuid4().hex}@example.edu.jo")
+        session.add(user)
+        await session.flush()
+        return user.id
+
+
+async def _thread(database: Database, student: uuid.UUID) -> Thread:
+    async with database.session() as session:
+        thread = await service.create_thread(session, student)
+        session.expunge(thread)
+        return thread
+
+
+async def _exchange(database: Database, thread: Thread, *pairs: tuple[str, str]) -> list[Message]:
+    """Append alternating user and assistant turns down one path."""
+    created: list[Message] = []
+    async with database.session() as session:
+        parent: Message | None = None
+        for question, answer in pairs:
+            parent = await service.append(
+                session, thread, role=MessageRole.USER, content=question, parent=parent
+            )
+            created.append(parent)
+            parent = await service.append(
+                session, thread, role=MessageRole.ASSISTANT, content=answer, parent=parent
+            )
+            created.append(parent)
+        session.expunge_all()
+    return created
+
+
+# ------------------------------------------------------------------- the active path ---
+
+
+async def test_a_thread_reads_back_as_one_root_to_leaf_path(
+    database: Database, student: uuid.UUID
+) -> None:
+    """§7.1: a thread's current view is one path through the DAG."""
+    thread = await _thread(database, student)
+    await _exchange(database, thread, ("first", "answer one"), ("second", "answer two"))
+
+    async with database.session() as session:
+        path = await service.active_path(session, thread.id)
+
+    assert [message.content for message in path] == [
+        "first",
+        "answer one",
+        "second",
+        "answer two",
+    ]
+
+
+async def test_sequence_is_depth_so_siblings_share_it(
+    database: Database, student: uuid.UUID
+) -> None:
+    """Two alternatives are at the same depth, which is what makes them alternatives."""
+    thread = await _thread(database, student)
+    messages = await _exchange(database, thread, ("first", "answer"))
+
+    async with database.session() as session:
+        forked = await service.fork(session, thread, messages[0], content="first, reworded")
+        session.expunge_all()
+
+    assert forked.sequence == messages[0].sequence
+
+
+# ------------------------------------------------------------- forking (§7.3, §29.2) ---
+
+
+async def test_an_edit_forks_rather_than_overwriting(
+    database: Database, student: uuid.UUID
+) -> None:
+    """§7.3: nothing is overwritten and nothing is truncated.
+
+    Both subtrees survive. That single property is what makes an edit non-destructive and
+    what the client's "2 / 3" indicator counts.
+    """
+    thread = await _thread(database, student)
+    messages = await _exchange(database, thread, ("original question", "original answer"))
+
+    async with database.session() as session:
+        await service.fork(session, thread, messages[0], content="edited question")
+
+    async with database.session() as session:
+        stored = (
+            (await session.execute(select(Message).where(Message.thread_id == thread.id)))
+            .scalars()
+            .all()
+        )
+
+    contents = {message.content for message in stored}
+    assert "original question" in contents, "the original survives the edit"
+    assert "edited question" in contents
+    assert "original answer" in contents, "the original subtree is not truncated"
+
+
+async def test_the_newest_sibling_becomes_the_active_path(
+    database: Database, student: uuid.UUID
+) -> None:
+    """§7.3: "the new subtree becomes the active path", with no stored branch pointer."""
+    thread = await _thread(database, student)
+    messages = await _exchange(database, thread, ("original question", "original answer"))
+
+    async with database.session() as session:
+        await service.fork(session, thread, messages[0], content="edited question")
+
+    async with database.session() as session:
+        path = await service.active_path(session, thread.id)
+
+    assert path[0].content == "edited question"
+
+
+async def test_a_fork_copies_nothing_from_the_message_it_stands_beside(
+    database: Database, student: uuid.UUID
+) -> None:
+    """§29.2's fork-semantics test, in the form Phase 6 can assert.
+
+    A fork is a *new row sharing a parent* — it inherits no identity, no children and no
+    attached state. §32.26's rule that a fork inherits no scheduled work is the same
+    property one layer up, and Phase 10 asserts that half once tasks exist; §4.3's rule
+    that a fork shares rather than copies attachment objects is Phase 9's, and rests on
+    the same thing: forking creates a message, never a copy of anything a message points
+    at.
+    """
+    thread = await _thread(database, student)
+    messages = await _exchange(database, thread, ("original", "answer"))
+    original = messages[0]
+
+    async with database.session() as session:
+        forked = await service.fork(session, thread, original, content="edited")
+        session.expunge_all()
+
+    assert forked.id != original.id
+    assert forked.parent_message_id == original.parent_message_id
+    assert forked.branch_root_id != original.branch_root_id
+
+    async with database.session() as session:
+        children = (
+            (await session.execute(select(Message).where(Message.parent_message_id == forked.id)))
+            .scalars()
+            .all()
+        )
+    assert children == [], "a fork inherits none of the original's children"
+
+
+async def test_the_branch_indicator_counts_siblings(database: Database, student: uuid.UUID) -> None:
+    """§7.3: the client's "2 / 3" renders from sibling counts the API returns."""
+    thread = await _thread(database, student)
+    messages = await _exchange(database, thread, ("original", "answer"))
+
+    async with database.session() as session:
+        second = await service.fork(session, thread, messages[0], content="second try")
+        third = await service.fork(session, thread, messages[0], content="third try")
+        first_branch = await service.branch_of(session, messages[0])
+        third_branch = await service.branch_of(session, third)
+        session.expunge_all()
+
+    assert first_branch.total == 3
+    assert first_branch.position == 1
+    assert third_branch.position == 3
+    assert second.id != third.id
+
+
+# --------------------------------------------- soft delete: §7.4, §4.6, §29.2 ---
+
+
+async def test_a_deleted_message_is_retained_but_hidden(
+    database: Database, student: uuid.UUID
+) -> None:
+    """§4.6: soft — hidden from the UI, retained in storage for audit.
+
+    There is no purge job anywhere in this backend, so "retained" means the row is still
+    there and still readable by anything that queries for it directly.
+    """
+    thread = await _thread(database, student)
+    messages = await _exchange(database, thread, ("first", "answer one"), ("second", "answer two"))
+
+    async with database.session() as session:
+        stored = await session.get(Message, messages[0].id)
+        assert stored is not None
+        await service.soft_delete(session, stored, datetime.now(UTC))
+
+    async with database.session() as session:
+        path = await service.active_path(session, thread.id)
+        retained = await session.get(Message, messages[0].id)
+
+    assert "first" not in [message.content for message in path], "hidden from the view"
+    assert retained is not None, "retained in storage"
+    assert retained.deleted_at is not None
+
+
+async def test_a_deleted_message_never_reaches_context_assembly(
+    database: Database, student: uuid.UUID
+) -> None:
+    """§7.4's other half, and the plan's named verification.
+
+    "A deleted message must not keep influencing answers." The exclusion is in
+    `active_path`, which is the one function every reader goes through — so a caller
+    cannot forget it.
+    """
+    thread = await _thread(database, student)
+    messages = await _exchange(database, thread, ("secret", "answer one"), ("kept", "answer two"))
+
+    async with database.session() as session:
+        stored = await session.get(Message, messages[0].id)
+        assert stored is not None
+        await service.soft_delete(session, stored, datetime.now(UTC))
+
+    async with database.session() as session:
+        path = await service.active_path(session, thread.id)
+
+    assembled = wire_history(path)
+    assert all("secret" not in message.content for message in assembled)
+    assert any("kept" in message.content for message in assembled)
+
+
+async def test_deleting_a_message_leaves_the_rest_of_the_thread(
+    database: Database, student: uuid.UUID
+) -> None:
+    """§7.4 hides the message, not everything after it."""
+    thread = await _thread(database, student)
+    messages = await _exchange(database, thread, ("first", "answer one"), ("second", "answer two"))
+
+    async with database.session() as session:
+        stored = await session.get(Message, messages[0].id)
+        assert stored is not None
+        await service.soft_delete(session, stored, datetime.now(UTC))
+
+    async with database.session() as session:
+        path = await service.active_path(session, thread.id)
+
+    assert [message.content for message in path] == ["answer one", "second", "answer two"]
+
+
+async def test_soft_delete_is_idempotent(database: Database, student: uuid.UUID) -> None:
+    """A retry is the same request, not a second decision — so it does not move the instant."""
+    thread = await _thread(database, student)
+    messages = await _exchange(database, thread, ("first", "answer"))
+
+    async with database.session() as session:
+        stored = await session.get(Message, messages[0].id)
+        assert stored is not None
+        await service.soft_delete(session, stored, datetime.now(UTC))
+        first_instant = stored.deleted_at
+
+    async with database.session() as session:
+        stored = await session.get(Message, messages[0].id)
+        assert stored is not None
+        await service.soft_delete(session, stored, datetime.now(UTC))
+        assert stored.deleted_at == first_instant
+
+
+# ---------------------------------------------------------------------- ownership ---
+
+
+async def test_a_thread_is_only_readable_by_its_owner(
+    database: Database, student: uuid.UUID
+) -> None:
+    """§32.21: the tenant filter is in the query, not in a check somebody remembers."""
+    thread = await _thread(database, student)
+
+    async with database.session() as session:
+        assert await service.thread_for(session, thread.id, student) is not None
+        assert await service.thread_for(session, thread.id, uuid.uuid4()) is None
+
+
+async def test_a_message_is_only_reachable_through_its_owner(
+    database: Database, student: uuid.UUID
+) -> None:
+    thread = await _thread(database, student)
+    messages = await _exchange(database, thread, ("first", "answer"))
+
+    async with database.session() as session:
+        assert await service.message_for(session, messages[0].id, student) is not None
+        assert await service.message_for(session, messages[0].id, uuid.uuid4()) is None
+
+
+async def test_threads_paginate_by_cursor_newest_first(
+    database: Database, student: uuid.UUID
+) -> None:
+    """§26.3: cursor-based, because offset pagination over a head-growing list skips rows."""
+    for _ in range(5):
+        await _thread(database, student)
+
+    async with database.session() as session:
+        first_page = await service.threads_for(session, student, limit=2)
+        second_page = await service.threads_for(
+            session, student, limit=2, before=first_page[-1].created_at
+        )
+
+    assert len(first_page) == 2
+    assert len(second_page) == 2
+    assert {thread.id for thread in first_page}.isdisjoint({thread.id for thread in second_page})

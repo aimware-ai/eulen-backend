@@ -175,6 +175,12 @@ async def test_migrations_apply_to_an_empty_database_and_roll_back(
         "credit_ledger_status",
         # Phase 5 — §9.5's dial, on `users` (§4.2).
         "reasoning_temperature",
+        # Phase 6 — §7's conversation model and §11.2's memory rows.
+        "message_role",
+        "generation_status",
+        "model_purpose",
+        "memory_category",
+        "memory_status",
     }
     assert after_types == set()
 
@@ -221,6 +227,13 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "credit_ledger",
         "overage_purchases",
         "stripe_events",
+        # Phase 6 — §4.2's `chat` domain as far as §7 owns it, and §11.2's one memory
+        # table. `message_citations`, `attachments` and `message_attachments` wait for
+        # the phases that populate them (7 and 9).
+        "threads",
+        "messages",
+        "generations",
+        "user_memories",
     }
 
 
@@ -371,3 +384,33 @@ def test_migrations_refuse_to_run_with_no_database_configured(
             command.upgrade(_config(), "head")
     finally:
         get_settings.cache_clear()
+
+
+def test_the_migration_and_the_model_agree_on_the_embedding_dimension() -> None:
+    """The one constant a migration deliberately duplicates rather than imports.
+
+    `eulen/data/` may not import a functional area (§1), and a migration must describe the
+    schema as it was on the day it ran — so the number is written out in both places. This
+    is what stops the duplication becoming a drift: a `vector(N)` column fixes N at
+    migration time, and a model that disagreed with it would fail only on the first insert.
+    """
+    import importlib.util
+
+    from eulen.memory.models import EMBEDDING_DIMENSIONS
+
+    path = (
+        REPOSITORY_ROOT
+        / "eulen"
+        / "data"
+        / "migrations"
+        / "versions"
+        / "0005_conversation_and_memory.py"
+    )
+    # Loaded by path because a migration's module name starts with a digit — which is
+    # also why nothing else in the codebase imports one.
+    spec = importlib.util.spec_from_file_location("migration_0005", path)
+    assert spec is not None and spec.loader is not None
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    assert migration.EMBEDDING_DIMENSIONS == EMBEDDING_DIMENSIONS

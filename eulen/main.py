@@ -56,7 +56,7 @@ from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
 from eulen.accounts.errors import ApiError, handle_api_error
 from eulen.accounts.identity import LAUNCH_PROVIDER, OidcIdentityProvider
 from eulen.accounts.institution_admin import router as institution_router
-from eulen.analytics.tinybird import CostLedgerStream
+from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.billing.admin import router as admin_router
 from eulen.billing.catalogue import StripeCatalogue
 from eulen.billing.factories import build_overage_rate, build_stripe_gateway
@@ -64,9 +64,16 @@ from eulen.billing.router import router as billing_router
 from eulen.billing.runtime import STATE_ATTRIBUTE as BILLING_STATE_ATTRIBUTE
 from eulen.billing.runtime import BillingRuntime
 from eulen.billing.service import EventProcessor
+from eulen.chat.router import router as chat_router
+from eulen.chat.runtime import STATE_ATTRIBUTE as CHAT_STATE_ATTRIBUTE
+from eulen.chat.runtime import build_chat_runtime
 from eulen.data import Database, ObjectStorage, RedisConnection, register_dependencies
 from eulen.inference.runtime import STATE_ATTRIBUTE as INFERENCE_STATE_ATTRIBUTE
-from eulen.inference.runtime import build_inference_runtime, register_inference_dependency
+from eulen.inference.runtime import (
+    build_inference_runtime,
+    register_inference_dependency,
+)
+from eulen.memory.router import router as memory_router
 from eulen.observability import CorrelationIdMiddleware, configure_observability
 from eulen.observability.router import router as health_router
 from eulen.security import CorrelationThresholds, RateLimiter, TurnstileVerifier
@@ -133,6 +140,14 @@ def _build_lifespan(
         setattr(app.state, INFERENCE_STATE_ATTRIBUTE, inference)
 
         queue = await _open_queue(settings)
+
+        # §7, §8 and §11, built after inference because every turn goes through the
+        # metered path and nothing may reach the provider around it (§0.3).
+        setattr(
+            app.state,
+            CHAT_STATE_ATTRIBUTE,
+            build_chat_runtime(settings, database, redis, inference, queue),
+        )
         setattr(
             app.state,
             BILLING_STATE_ATTRIBUTE,
@@ -179,16 +194,6 @@ async def _open_queue(settings: AppSettings) -> ArqRedis | None:
             extra={"queue_error": type(error).__name__},
         )
         return None
-
-
-def build_cost_ledger_stream(settings: AppSettings, http: httpx2.AsyncClient) -> CostLedgerStream:
-    """§25.2's Tinybird sink. Unconfigured is a skipped sink, never a failed request."""
-    return CostLedgerStream(
-        http,
-        api_url=settings.analytics_api_url,
-        token=settings.analytics_token,
-        datasource=settings.analytics_cost_ledger_datasource,
-    )
 
 
 def build_accounts_runtime(
@@ -252,6 +257,8 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     app.include_router(session_router)
     app.include_router(capabilities_router)
     app.include_router(institution_router)
+    app.include_router(chat_router)
+    app.include_router(memory_router)
     app.include_router(billing_router)
     # Outside `/v1` and out of the published schema: machine-only administrative
     # operations, authenticated by signed request rather than by bearer token (§19.6).

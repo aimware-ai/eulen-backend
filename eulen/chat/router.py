@@ -1,0 +1,470 @@
+"""§26.2's Threads, Messages, Generations and Events routes (§7, §26.2, §26.3).
+
+**Every cost-incurring route goes through `ConsumingPrincipalDep`**, which is §6.2's gate:
+an unverified account may sign in and see the product shell but may not consume credits.
+The read routes take the ordinary principal, because reading a conversation you already
+paid for is not consumption.
+
+**Each handler owns its transaction explicitly**, following the session routes: FastAPI
+closes a `yield` dependency *after* the response has been produced, so a commit that
+failed there would fail after the client had already been told it succeeded.
+
+**Streaming responses do not hold a transaction.** `TurnRunner` opens short sessions
+around each persistence step and none across the provider call, so a long generation
+occupies a connection for microseconds rather than for its duration.
+
+**`Last-Event-ID` is honoured on both SSE routes** (§7.5, §32.27). A browser returns the
+last id it saw automatically, so reattachment is a reconnect rather than an API call a
+client has to know to make.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from typing import Annotated, Final
+
+from fastapi import APIRouter, Header, Query, Request, Response, status
+from fastapi.responses import StreamingResponse
+
+from eulen.accounts import errors
+from eulen.accounts.dependencies import ConsumingPrincipalDep, PrincipalDep
+from eulen.accounts.service import load_reference_names
+from eulen.chat import service
+from eulen.chat.models import Message, MessageRole, Thread
+from eulen.chat.runtime import runtime_of
+from eulen.chat.schemas import (
+    GenerationResponse,
+    MessagePatch,
+    MessageResponse,
+    ThreadDetail,
+    ThreadPage,
+    ThreadPatch,
+    ThreadResponse,
+    TurnRequest,
+)
+from eulen.chat.turn import Prepared
+from eulen.data.engine import Database
+from eulen.inference.context import ContextTooLargeError
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/v1", tags=["chat"])
+
+SSE_MEDIA_TYPE: Final = "text/event-stream"
+SSE_HEADERS: Final[dict[str, str]] = {
+    "Cache-Control": "no-cache",
+    # Proxies that buffer an SSE response defeat the whole point of one, and this is the
+    # header the common ones honour. A generation that arrived all at once at the end
+    # would be indistinguishable from a very slow non-streaming request.
+    "X-Accel-Buffering": "no",
+}
+
+THREAD_PAGE_SIZE: Final = 30
+MAX_PAGE_SIZE: Final = 100
+
+
+def _thread(thread: Thread) -> ThreadResponse:
+    return ThreadResponse(
+        id=thread.id,
+        title=thread.title,
+        archived_at=thread.archived_at,
+        created_at=thread.created_at,
+    )
+
+
+def _message(message: Message, *, position: int, total: int) -> MessageResponse:
+    return MessageResponse(
+        id=message.id,
+        parent_message_id=message.parent_message_id,
+        role=message.role,
+        content=message.content,
+        reasoning_content=message.reasoning_content,
+        branch_position=position,
+        branch_total=total,
+        created_at=message.created_at,
+    )
+
+
+# ------------------------------------------------------------------------- threads ---
+
+
+@router.post("/threads", summary="Open a thread", status_code=status.HTTP_201_CREATED)
+async def create_thread(request: Request, principal: PrincipalDep) -> ThreadResponse:
+    """Open an empty thread (§7.1). Untitled until its first turn names it."""
+    async with runtime_of(request).database.session() as session:
+        thread = await service.create_thread(session, principal.user_id)
+        session.expunge_all()
+    return _thread(thread)
+
+
+@router.get("/threads", summary="The student's threads, newest first")
+async def list_threads(
+    request: Request,
+    principal: PrincipalDep,
+    limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = THREAD_PAGE_SIZE,
+    cursor: datetime | None = None,
+) -> ThreadPage:
+    """A cursor-paginated page (§26.3).
+
+    Offset pagination over a list that grows at the head skips rows whenever a thread is
+    created between two page loads, which on this surface means a student scrolling their
+    own history sees gaps.
+    """
+    async with runtime_of(request).database.session() as session:
+        threads = await service.threads_for(session, principal.user_id, limit=limit, before=cursor)
+        session.expunge_all()
+    return ThreadPage(
+        threads=tuple(_thread(thread) for thread in threads),
+        next_cursor=threads[-1].created_at if len(threads) == limit else None,
+    )
+
+
+@router.get("/threads/{thread_id}", summary="A thread and its active path")
+async def read_thread(
+    request: Request, principal: PrincipalDep, thread_id: uuid.UUID
+) -> ThreadDetail:
+    """One root-to-leaf path, with deleted messages already excluded (§7.1, §7.4)."""
+    async with runtime_of(request).database.session() as session:
+        thread = await service.thread_for(session, thread_id, principal.user_id)
+        if thread is None:
+            raise errors.not_found()
+        path = await service.active_path(session, thread.id)
+        branches = [await service.branch_of(session, message) for message in path]
+        session.expunge_all()
+    return ThreadDetail(
+        thread=_thread(thread),
+        messages=tuple(
+            _message(message, position=branch.position, total=branch.total)
+            for message, branch in zip(path, branches, strict=True)
+        ),
+    )
+
+
+@router.patch("/threads/{thread_id}", summary="Rename a thread")
+async def rename_thread(
+    request: Request, principal: PrincipalDep, thread_id: uuid.UUID, patch: ThreadPatch
+) -> ThreadResponse:
+    """Set a title the student chose.
+
+    Marks the thread as titled, so the automatic pass never overwrites a name a student
+    typed (§18.3's title call runs once per thread and asks exactly that question).
+    """
+    async with runtime_of(request).database.session() as session:
+        thread = await service.thread_for(session, thread_id, principal.user_id)
+        if thread is None:
+            raise errors.not_found()
+        await service.rename(session, thread, patch.title)
+        session.expunge_all()
+    return _thread(thread)
+
+
+@router.delete(
+    "/threads/{thread_id}", summary="Archive a thread", status_code=status.HTTP_204_NO_CONTENT
+)
+async def archive_thread(
+    request: Request, principal: PrincipalDep, thread_id: uuid.UUID
+) -> Response:
+    """Hide a thread from the student's list, retaining it (§4.6).
+
+    **Archive rather than delete**, which is what `threads.archived_at` is for (§4.2).
+    §4.6 gives three deletion semantics and a thread is none of them: retention is
+    indefinite and there is no purge job anywhere in this backend, so removing the row
+    would be the one destructive operation in a schema that has none. Idempotent, for the
+    reason account deletion is — a retry is the same request, not a second decision.
+    """
+    async with runtime_of(request).database.session() as session:
+        thread = await service.thread_for(session, thread_id, principal.user_id)
+        if thread is None:
+            raise errors.not_found()
+        if thread.archived_at is None:
+            thread.archived_at = datetime.now(UTC)
+            await session.flush()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# ------------------------------------------------------------------------ messages ---
+
+
+async def _profile_names(
+    database: Database, principal: PrincipalDep
+) -> tuple[str | None, str | None]:
+    """The student's university and major, in their own language (§8.3, §22.1)."""
+    async with database.session() as session:
+        university, major = await load_reference_names(
+            session, principal.user, arabic=principal.user.preferred_language.value == "ar"
+        )
+    return (
+        university[1] if university is not None else None,
+        major[1] if major is not None else None,
+    )
+
+
+async def _prepare(
+    request: Request,
+    principal: ConsumingPrincipalDep,
+    thread: Thread,
+    content: str,
+    parent: Message | None,
+    idempotency_key: str | None,
+    *,
+    alternative: bool = False,
+) -> Prepared:
+    """Persist the turn and assemble its context (§7.2, §8)."""
+    runtime = runtime_of(request)
+    university, major = await _profile_names(runtime.database, principal)
+    try:
+        return await runtime.runner.prepare(
+            user=principal.user,
+            thread=thread,
+            content=content,
+            university=university,
+            major=major,
+            parent=parent,
+            idempotency_key=idempotency_key,
+            alternative=alternative,
+        )
+    except ContextTooLargeError as too_large:
+        # §8.4 priority 1: the explicit failure, never a truncated safety layer.
+        logger.warning(
+            "Turn refused: region A and the current turn exceed the budget",
+            extra={"required_tokens": too_large.required, "context_budget": too_large.budget},
+        )
+        raise errors.context_too_large() from too_large
+
+
+def _stream(
+    runtime_request: Request, prepared: Prepared, principal: ConsumingPrincipalDep
+) -> StreamingResponse:
+    runtime = runtime_of(runtime_request)
+
+    async def frames() -> AsyncIterator[str]:
+        async for event in runtime.runner.run(prepared, principal.entitlements.subscription):
+            yield event.sse()
+        await _dispatch_post_turn(runtime_request, prepared)
+
+    return StreamingResponse(frames(), media_type=SSE_MEDIA_TYPE, headers=SSE_HEADERS)
+
+
+async def _dispatch_post_turn(request: Request, prepared: Prepared) -> None:
+    """Enqueue what happens after the answer (§11.3, §18.3).
+
+    Never inside the turn, and never able to fail it: an unreachable broker costs a fact
+    or a thread's name, which is the degradation §11.6 already takes as its posture.
+    """
+    runtime = runtime_of(request)
+    if runtime.queue is None:
+        logger.info("Post-turn queue unavailable; memory and titling skipped for this turn")
+        return
+    try:
+        await runtime.queue.enqueue_job("extract_memory", str(prepared.user_message_id))
+        await runtime.queue.enqueue_job("generate_title", str(prepared.thread.id))
+    except OSError:
+        logger.warning("Post-turn work could not be enqueued", exc_info=True)
+
+
+@router.post("/threads/{thread_id}/messages", summary="Send a turn (SSE)")
+async def send_message(
+    request: Request,
+    principal: ConsumingPrincipalDep,
+    thread_id: uuid.UUID,
+    body: TurnRequest,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+) -> StreamingResponse:
+    """One student turn, streamed (§7.2, §7.5, §26.2).
+
+    A repeated `Idempotency-Key` reattaches to the generation the first request opened
+    rather than opening a second (§26.3) — so a flaky connection costs a reattachment,
+    never a second reservation against the student's window (§18.5).
+    """
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        thread = await service.thread_for(session, thread_id, principal.user_id)
+        if thread is None:
+            raise errors.not_found()
+        if idempotency_key is not None:
+            existing = await service.existing_generation(
+                session, principal.user_id, idempotency_key
+            )
+            if existing is not None:
+                session.expunge_all()
+                return _reattach(request, existing.id, None)
+        path = await service.active_path(session, thread.id)
+        parent = path[-1] if path else None
+        session.expunge_all()
+
+    prepared = await _prepare(request, principal, thread, body.content, parent, idempotency_key)
+    return _stream(request, prepared, principal)
+
+
+@router.patch("/messages/{message_id}", summary="Edit a message (forks the thread)")
+async def edit_message(
+    request: Request,
+    principal: ConsumingPrincipalDep,
+    message_id: uuid.UUID,
+    patch: MessagePatch,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+) -> StreamingResponse:
+    """§7.3's edit: a new message beside the old one, and a new answer (SSE).
+
+    **Nothing is overwritten and nothing is truncated.** Both subtrees survive and the new
+    one becomes the active path, which is what makes the client's branch arrows possible.
+    """
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        found = await service.message_for(session, message_id, principal.user_id)
+        if found is None:
+            raise errors.not_found()
+        message, thread = found
+        if message.role is not MessageRole.USER:
+            raise errors.not_editable()
+        # §7.3's edit *is* an append under the same parent — so the fork happens inside
+        # `prepare`, which persists the turn before any work (§7.2). Forking here as well
+        # would put two user messages under one parent for one edit.
+        parent_id = message.parent_message_id
+        parent = await session.get(Message, parent_id) if parent_id is not None else None
+        session.expunge_all()
+
+    prepared = await _prepare(request, principal, thread, patch.content, parent, idempotency_key)
+    return _stream(request, prepared, principal)
+
+
+@router.post("/messages/{message_id}/regenerate", summary="Another answer (SSE)")
+async def regenerate(
+    request: Request,
+    principal: ConsumingPrincipalDep,
+    message_id: uuid.UUID,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+) -> StreamingResponse:
+    """§7.3's alternative response: a new sibling, generated with sampling varied.
+
+    The variation is the backend's own and no setting is involved (§7.3) — nothing in the
+    request body or the response mentions it.
+    """
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        found = await service.message_for(session, message_id, principal.user_id)
+        if found is None:
+            raise errors.not_found()
+        message, thread = found
+        if message.role is not MessageRole.USER:
+            raise errors.not_editable()
+        content = message.content
+        parent_id = message.parent_message_id
+        parent = await session.get(Message, parent_id) if parent_id is not None else None
+        session.expunge_all()
+
+    prepared = await _prepare(
+        request, principal, thread, content, parent, idempotency_key, alternative=True
+    )
+    return _stream(request, prepared, principal)
+
+
+@router.delete(
+    "/messages/{message_id}",
+    summary="Delete a message",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def delete_message(
+    request: Request, principal: PrincipalDep, message_id: uuid.UUID
+) -> Response:
+    """§7.4's soft delete: hidden from the view **and** from context assembly (§4.6)."""
+    async with runtime_of(request).database.session() as session:
+        found = await service.message_for(session, message_id, principal.user_id)
+        if found is None:
+            raise errors.not_found()
+        await service.soft_delete(session, found[0], datetime.now(UTC))
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --------------------------------------------------------------------- generations ---
+
+
+def _reattach(
+    request: Request, generation_id: uuid.UUID, last_event_id: str | None
+) -> StreamingResponse:
+    runtime = runtime_of(request)
+
+    async def frames() -> AsyncIterator[str]:
+        for event in await runtime.stream.replay(str(generation_id), after=last_event_id):
+            yield event.sse()
+
+    return StreamingResponse(frames(), media_type=SSE_MEDIA_TYPE, headers=SSE_HEADERS)
+
+
+@router.get("/generations/{generation_id}/stream", summary="Reattach to a generation")
+async def reattach(
+    request: Request,
+    principal: PrincipalDep,
+    generation_id: uuid.UUID,
+    last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
+) -> StreamingResponse:
+    """§7.5's reattachment: resume exactly where the connection dropped.
+
+    Exclusive of `Last-Event-ID`, so a client receives what it missed and nothing it
+    already has — the property that makes a reconnect invisible in the rendered answer.
+    """
+    async with runtime_of(request).database.session() as session:
+        generation = await service.generation_for(session, generation_id, principal.user_id)
+        if generation is None:
+            raise errors.not_found()
+    return _reattach(request, generation_id, last_event_id)
+
+
+@router.post("/generations/{generation_id}/cancel", summary="Cancel a generation")
+async def cancel(
+    request: Request, principal: PrincipalDep, generation_id: uuid.UUID
+) -> GenerationResponse:
+    """Stop a generation in flight (§26.2).
+
+    Idempotent, and it never resurrects a finished one: a cancel that arrived after the
+    answer did is a cancel with nothing to do, not an error.
+    """
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        generation = await service.generation_for(session, generation_id, principal.user_id)
+        if generation is None:
+            raise errors.not_found()
+    await runtime.runner.cancel(generation_id)
+    async with runtime.database.session() as session:
+        refreshed = await service.generation_for(session, generation_id, principal.user_id)
+        if refreshed is None:  # pragma: no cover — read moments earlier
+            raise errors.not_found()
+        session.expunge_all()
+    return GenerationResponse(
+        id=refreshed.id,
+        message_id=refreshed.message_id,
+        status=refreshed.status,
+        created_at=refreshed.created_at,
+    )
+
+
+# -------------------------------------------------------------------------- events ---
+
+
+@router.get("/events", summary="Asynchronous notifications (SSE)")
+async def events(
+    request: Request,
+    principal: PrincipalDep,
+    last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
+) -> StreamingResponse:
+    """§7.5's single authenticated notification stream.
+
+    One stream carries every asynchronous notification — agent-task results, Council
+    progress, recap ready, usage-window warnings (§17.4). **SSE, never WebSocket**
+    (§32.27): all of it is server→client, and a second connection lifecycle would buy
+    nothing.
+
+    Phase 6 ships the channel and its reattachment; the notifications themselves arrive
+    with the phases that produce them, each publishing here rather than opening a stream
+    of its own.
+    """
+    runtime = runtime_of(request)
+
+    async def frames() -> AsyncIterator[str]:
+        for event in await runtime.notifications.since(str(principal.user_id), after=last_event_id):
+            yield event.sse()
+
+    return StreamingResponse(frames(), media_type=SSE_MEDIA_TYPE, headers=SSE_HEADERS)

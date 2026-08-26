@@ -1,0 +1,326 @@
+"""The conversation tables of §4.2's `chat` domain: threads, the message DAG, and
+generations (§7.1–§7.5).
+
+**A thread is a DAG, not a list** (§7.1). Editing a past message forks the conversation
+(`AIMWARE_CONCEPT.md` §4.7.2), so every message carries `parent_message_id`, a thread's
+current view is one root-to-leaf path, and siblings under a shared parent are branches.
+Nothing is ever overwritten and nothing is ever truncated — an edit inserts a new message
+beside the old one, which is why "2 / 3" arrows can exist at all.
+
+**`messages.content` is `not null`, and that is §9.3 enforced at the schema level.** A
+`null` written into a durable session log bricks every later turn of that thread, and the
+wire layer converts a provider's `None` to `""` exactly once so nothing ever reaches this
+column with one to reject. The constraint is here as well as there because a schema
+constraint survives a refactor of the code that currently protects it.
+
+**Soft delete hides a message from the client *and* from context assembly** (§7.4, §4.6).
+`deleted_at` is the only mechanism; the row itself is retained indefinitely for abuse
+investigation, and no endpoint returns it. A deleted message that kept influencing
+answers would be the failure the rule exists to prevent, so §8's assembler filters on
+this column rather than trusting the caller to.
+
+**Which §4.2 columns are here, and which wait.** `threads.shared_thread_id` belongs to
+study groups (§16.5, Phase 11) and `messages.detected_language` to the router that
+detects it (§7.8, §10.2, Phase 7) — each arrives with the phase that can populate it,
+following the practice `users` already set. Adding a column nothing writes would be a
+decision made by the phase least equipped to make it.
+
+**`generations` carries a `user_id` and `messages` does not**, and the asymmetry is
+deliberate. §4.2's convention puts an indexed `user_id` on every user-scoped table, and
+both qualify — but a message is only ever read as "the messages of this thread", whose
+ownership is checked once at the thread, while a generation is read by its own id on the
+reattachment route (§7.5) and must be authorized there without a three-table walk. §32.21
+puts every tenant filter in application code, so the cheapest correct filter on a
+security-critical path is the one that is a single indexed predicate.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from enum import StrEnum
+
+from sqlalchemy import (
+    Boolean,
+    Enum,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from eulen.accounts.ledger import Purpose
+from eulen.data.base import Base, UserScopedMixin
+
+
+class MessageRole(StrEnum):
+    """§4.2's `messages.role`.
+
+    `system_note` is Eulen's own interjection in a thread — §5.6's context-change
+    acknowledgement is the one that exists today — and it is deliberately not a wire
+    role: `eulen/inference/wire.py` accepts the four the provider understands, and how a
+    note reaches the model, if at all, is the assembler's decision rather than the
+    schema's.
+    """
+
+    USER = "user"
+    ASSISTANT = "assistant"
+    TOOL = "tool"
+    SYSTEM_NOTE = "system_note"
+
+
+class GenerationStatus(StrEnum):
+    """§4.2's `generations.status`, and the lifecycle §7.5 streams over.
+
+    `queued` is §20.3's genuine queued state — distinct from latency and from a usage
+    block — and it is a status here rather than only an event because a client that
+    reattaches to a generation which is still waiting must be told the same truth the
+    stream told it.
+    """
+
+    QUEUED = "queued"
+    STREAMING = "streaming"
+    COMPLETE = "complete"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+def _enum(python_type: type[StrEnum], name: str) -> Enum:
+    """A native Postgres enum storing the members' values, not their names."""
+    return Enum(
+        python_type,
+        name=name,
+        native_enum=True,
+        values_callable=lambda enum_type: [member.value for member in enum_type],
+    )
+
+
+class Thread(Base, UserScopedMixin):
+    """§4.2's `threads`: one conversation."""
+
+    __tablename__ = "threads"
+    __table_args__ = (
+        ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_threads_user_id_users"),
+        # The thread list is "mine, newest first" and nothing else (§26.2), and cursor
+        # pagination walks it in exactly that order (§26.3).
+        Index("ix_threads_user_id_created_at", "user_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    title: Mapped[str | None] = mapped_column(default=None)
+    """What the thread is called, or null until the first turn names it.
+
+    Null is a real state rather than a placeholder: a thread exists from its first
+    message, and the title is generated afterwards off the response path. A client
+    renders the absence rather than a fabricated stand-in.
+    """
+
+    title_generated: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false"), nullable=False
+    )
+    """Whether Eulen has already titled this thread.
+
+    Separate from `title is not null` because a student may rename a thread themselves,
+    and a rename must not invite the generator to overwrite it on the next turn. This
+    flag says "the automatic pass has run", which is the question the generator asks.
+    """
+
+    archived_at: Mapped[datetime | None] = mapped_column(default=None)
+
+
+class Message(Base):
+    """§4.2's `messages`: an append-only node in the thread's DAG (§7.1).
+
+    Append-only in the sense that matters: no row is ever deleted and no row's `content`
+    is ever rewritten. An edit inserts a sibling (§7.3), a delete sets `deleted_at`
+    (§7.4), and both leave the original exactly where it was.
+    """
+
+    __tablename__ = "messages"
+    __table_args__ = (
+        ForeignKeyConstraint(["thread_id"], ["threads.id"], name="fk_messages_thread_id_threads"),
+        ForeignKeyConstraint(
+            ["parent_message_id"], ["messages.id"], name="fk_messages_parent_message_id_messages"
+        ),
+        # The active-path read walks a thread in order; the sibling count that renders
+        # "2 / 3" groups by parent. Both run on every turn.
+        Index("ix_messages_thread_id_sequence", "thread_id", "sequence"),
+        Index("ix_messages_parent_message_id", "parent_message_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    thread_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+
+    parent_message_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The message this one answers or replaces. Null on a thread's root.
+
+    The whole of §7.1's branching lives in this column. Siblings sharing a parent are
+    alternatives; the client's branch indicator is a count over them, and the backend
+    models no "branch" entity beyond this and `branch_root_id` (§7.3).
+    """
+
+    role: Mapped[MessageRole] = mapped_column(_enum(MessageRole, "message_role"), nullable=False)
+
+    content: Mapped[str] = mapped_column(nullable=False)
+    """The message text. **Never null** (§9.3, §4.2) — see this module's docstring."""
+
+    reasoning_content: Mapped[str | None] = mapped_column(default=None)
+    """The model's reasoning trace on an assistant turn, or null.
+
+    Persisted because §9.3 requires it round-tripped on every reasoning-carrying turn,
+    and a trace that only lived in the stream could not be replayed on the next one.
+    """
+
+    deleted_at: Mapped[datetime | None] = mapped_column(default=None)
+    """§7.4's soft delete: hidden from the client **and** from context assembly."""
+
+    branch_root_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    """The message that started this branch — the first sibling under its parent.
+
+    §4.2 names the column and §7.3 explains what it is for: the client renders branches
+    without the backend modelling one as an entity. Every alternative under a parent
+    shares the root, so "which branch is this" is a column read rather than a walk.
+    """
+
+    sequence: Mapped[int] = mapped_column(Integer, nullable=False)
+    """Position along this message's own path, from the thread's root.
+
+    Depth rather than a global counter: two siblings are at the same depth, which is what
+    makes them alternatives rather than an ordering. It is what the active-path read
+    orders by and what the assembler's oldest-first eviction walks (§8.4).
+    """
+
+    memory_extracted_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the memory lifecycle finished considering this turn, or null (§11.3).
+
+    **This column is what makes the lifecycle idempotent per `source_turn_id`.** The job
+    claims a turn by setting it in the same statement that tests it, so a retried job —
+    §24.3 assumes at-least-once execution — finds nothing to claim and does nothing.
+    Recording it here rather than in a table of its own keeps the provenance on the turn
+    that has it, and means a NOOP outcome is remembered as decisively as an ADD: without
+    it, the cheapest possible extraction result would be the one that re-ran forever.
+    """
+
+
+class Generation(Base, UserScopedMixin):
+    """§4.2's `generations`: one model invocation, reattachable (§7.5).
+
+    Created **before** the provider call (§7.2), so a client that dropped its connection
+    can find the generation it has already been charged a reservation for, and so a
+    process that died mid-turn leaves a row saying what was in flight.
+    """
+
+    __tablename__ = "generations"
+    __table_args__ = (
+        ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_generations_user_id_users"),
+        ForeignKeyConstraint(
+            ["message_id"], ["messages.id"], name="fk_generations_message_id_messages"
+        ),
+        # §26.3: idempotency keys are accepted on every mutating, cost-incurring
+        # endpoint. Billing delegates its own to Stripe, which dedupes natively; a turn
+        # has no external deduper, so the uniqueness is Eulen's to hold. Scoped by user
+        # because a key is a client's own string and two clients may pick the same one.
+        UniqueConstraint("user_id", "idempotency_key", name="uq_generations_user_id_idempotency"),
+        Index("ix_generations_message_id", "message_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    message_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    """The assistant message this generation produces.
+
+    Created alongside the row, empty, because §9.3 makes `content` non-null and §7.2
+    makes the row exist before the work: an assistant message with `""` is a turn that
+    has not answered yet, which is a state the schema can hold honestly.
+    """
+
+    status: Mapped[GenerationStatus] = mapped_column(
+        _enum(GenerationStatus, "generation_status"), nullable=False
+    )
+
+    purpose: Mapped[Purpose] = mapped_column(_enum(Purpose, "model_purpose"), nullable=False)
+    """§9.4's closed enum, stored so a generation is classifiable without the ledger.
+
+    The same value reaches §25.2's cost ledger through the reservation. Keeping it here
+    too is what lets "show me every Council take that failed" be a query over this table
+    rather than a join against a metering record that answers a different question.
+    """
+
+    reasoning_effort: Mapped[str] = mapped_column(nullable=False)
+    """The wire effort actually sent (§9.5), as the literal string.
+
+    Stored as text rather than as an enum on purpose: it records what went on the wire on
+    the day it went, and §32.34's ladder has already been corrected once against the
+    route's real vocabulary. A native enum would turn the next such correction into a
+    migration over historical rows that were accurate when written.
+    """
+
+    usage_input_tokens: Mapped[int | None] = mapped_column(default=None)
+    usage_cached_input_tokens: Mapped[int | None] = mapped_column(default=None)
+    usage_output_tokens: Mapped[int | None] = mapped_column(default=None)
+
+    estimated_input_tokens: Mapped[int | None] = mapped_column(default=None)
+    """What the assembler thought the prompt would cost, before it was sent (§8.7).
+
+    Kept beside the provider's own count so the two can be compared. §8.7 requires the
+    estimate be reconciled against the returned `usage` on **every** generation, because
+    a drifting estimator silently corrupts both the context budget and the credit model —
+    and a divergence nobody stored is a divergence nobody can notice.
+    """
+
+    context_hash: Mapped[str | None] = mapped_column(default=None)
+    """A digest of region B as this turn emitted it (§8.2).
+
+    Region B is recomputed per turn from deterministic inputs rather than stored, so this
+    is what makes "was it byte-identical to last turn" answerable after the fact — which
+    is the property the provider's prefix cache actually depends on. A change here
+    between consecutive turns of one thread explains an uncached input bill that would
+    otherwise look like a provider regression.
+    """
+
+    dropped_history_messages: Mapped[int] = mapped_column(
+        Integer, server_default=text("0"), nullable=False
+    )
+    dropped_memories: Mapped[int] = mapped_column(Integer, server_default=text("0"), nullable=False)
+    """What §8.4's truncation removed, recorded on the generation row as §8.4 requires.
+
+    Two counters rather than a blob, because the two answer different questions: history
+    dropped means the thread outgrew its budget, memory dropped means the top-k cap bound
+    before the budget did. A quality investigation asks which, and a `jsonb` column that
+    could hold anything would be a column nobody could query.
+    """
+
+    provider_request_id: Mapped[str | None] = mapped_column(default=None)
+    error_code: Mapped[str | None] = mapped_column(default=None)
+    """The typed failure this generation ended on, or null (§26.3, §20.5).
+
+    A code rather than a message: the copy a student reads is authored and bilingual
+    (§22.1), and a provider's own error text is exactly what §21.1 keeps out of durable
+    storage.
+    """
+
+    reservation_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The credit reservation this turn was admitted against (§18.5, §18.6).
+
+    **What lets an auxiliary call be attributed to the turn that triggered it after that
+    turn has settled** (§9.4 rule 2, §18.9). The memory judge and the titler run
+    asynchronously off the response path (§11.3), by which point the reservation is
+    closed — so they record their cost to §25.2's per-call stream carrying *this* id,
+    which is how `w_aux` stays measurable (§33.1 item 2) without a second debit against a
+    student who already paid for the turn through it.
+
+    Not a foreign key: `credit_ledger` is append-only and a generation must not become
+    undeletable because its metering record is enforced by a constraint.
+    """
+
+    idempotency_key: Mapped[str | None] = mapped_column(default=None)
+    """§26.3's key, as the client supplied it, or null where none was.
+
+    A retried `POST` carrying a key that already exists returns the existing generation
+    rather than opening a second one — so a flaky connection costs a reattachment, never
+    a second reservation against the student's window (§18.5).
+    """

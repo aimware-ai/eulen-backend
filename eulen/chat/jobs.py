@@ -1,0 +1,249 @@
+"""What happens after the answer: memory extraction, titling, and embedding (§11.3,
+§11.4, §18.3, §24.3).
+
+**Never blocking the response** (§11.3). Every job here runs after the turn has streamed,
+and a failure costs a fact or a thread's name rather than a student their answer. That is
+the whole reason these are jobs rather than steps in the turn.
+
+**Every job is idempotent, because §24.3 assumes at-least-once execution.** Memory
+extraction claims its turn with a conditional `UPDATE` (§11.3); titling checks
+`title_generated` before writing; embedding computes the same vector whichever run does
+it.
+
+**Auxiliary calls are attributed to the turn that triggered them, and debit nothing**
+(§9.4 rule 2, §18.3, §18.9). They run through `MeteredInference.attributed`, which takes
+§20.2's admission and records to §25.2's per-call stream against the turn's own
+`reservation_id` — because `w_aux` already charged for this work when the turn was
+admitted, and charging again would bill a student twice for one thing.
+**[DECIDED — founder, 2026-08-26]**
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from eulen.accounts.ledger import Purpose
+from eulen.accounts.metering import MESSAGE_ACTION
+from eulen.accounts.models import ReasoningTemperature
+from eulen.accounts.subscriptions import resolve as resolve_subscription
+from eulen.chat import service, titles
+from eulen.chat.models import Generation, Thread
+from eulen.chat.models import Message as MessageRow
+from eulen.chat.runtime import ChatRuntime
+from eulen.chat.turn import wire_history
+from eulen.inference.client import InferenceError, InferenceRequest
+from eulen.inference.reasoning import effort_for
+from eulen.inference.wire import Message as WireMessage
+from eulen.memory import lifecycle
+from eulen.memory import service as memory_service
+from eulen.memory.models import UserMemory
+
+logger = logging.getLogger(__name__)
+
+STATE_KEY = "chat"
+"""Where the worker's context carries the runtime these jobs need."""
+
+
+def _runtime(ctx: dict[str, Any]) -> ChatRuntime:
+    runtime = ctx[STATE_KEY]
+    if not isinstance(runtime, ChatRuntime):  # pragma: no cover — wiring defect
+        raise RuntimeError("The worker context carries no chat runtime.")
+    return runtime
+
+
+async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
+    """§11.3's ADD / UPDATE / DELETE / NOOP judge, for one turn.
+
+    **Claims the turn before spending anything.** The conditional `UPDATE` is the whole
+    idempotency guarantee: a retried job finds nothing to claim and returns, so neither a
+    duplicate fact nor a duplicated model call is possible.
+
+    **Only the student's own authored turn is a candidate** (§11.8). `candidate_from`
+    refuses every other role, which is what keeps externally fetched content — a document,
+    a tool result — out of the write path memory poisoning targets.
+    """
+    runtime = _runtime(ctx)
+    turn_id = uuid.UUID(message_id)
+
+    async with runtime.database.session() as session:
+        message = await session.get(MessageRow, turn_id)
+        if message is None:
+            return "missing"
+        if lifecycle.candidate_from(message) is None:
+            return "not_a_candidate"
+        thread = await session.get(Thread, message.thread_id)
+        if thread is None:  # pragma: no cover — a message always has its thread
+            return "missing"
+        user_id = thread.user_id
+        thread_id = thread.id
+        written_at = message.created_at
+        if not await lifecycle.claim(session, turn_id, lifecycle.now()):
+            return "already_extracted"
+
+    async with runtime.database.session() as session:
+        existing = lifecycle.comparison_set(await memory_service.active(session, user_id))
+        path = await service.active_path(session, thread_id)
+        subscription = await resolve_subscription(session, user_id)
+        reservation_id = await _reservation_for(session, turn_id)
+        session.expunge_all()
+
+    if reservation_id is None:
+        # No reservation means no turn paid for this work, so there is nothing to
+        # attribute it to. Declining is the honest outcome: §18.9's rule is that memory is
+        # billed to the student who caused it, and an unattributable call would be neither
+        # that nor platform cost.
+        logger.info("No reservation for this turn; memory extraction skipped")
+        return "unattributable"
+
+    request = InferenceRequest(
+        messages=(
+            *wire_history([row for row in path if row.created_at <= written_at]),
+            WireMessage.user(lifecycle.instruction_message(existing)),
+        ),
+        purpose=Purpose.MEMORY_LIFECYCLE,
+        effort=effort_for(Purpose.MEMORY_LIFECYCLE, None),
+    )
+
+    try:
+        async with runtime.metered.attributed(
+            subscription,
+            user_id=user_id,
+            reservation_id=reservation_id,
+            action=AUXILIARY_ACTION,
+        ) as attributed:
+            result = await attributed.parse(request, lifecycle.MemoryJudgement)
+    except InferenceError:
+        logger.warning("Memory extraction failed; nothing was remembered", exc_info=True)
+        return "failed"
+
+    async with runtime.database.session() as session:
+        outcome = await lifecycle.apply(
+            session, user_id, result.value, source_turn_id=turn_id, existing=existing
+        )
+        stored_id = outcome.memory.id if outcome.memory is not None else None
+
+    if stored_id is not None and runtime.queue is not None:
+        await runtime.queue.enqueue_job("embed_memory", str(stored_id))
+    logger.info("Memory lifecycle resolved", extra={"memory_action": outcome.action.value})
+    return outcome.action.value
+
+
+AUXILIARY_ACTION = MESSAGE_ACTION[ReasoningTemperature.LOW]
+"""The action an auxiliary call's cost event is filed under (§18.3).
+
+Auxiliary work carries no action of its own — §18.3 folds it into the weight of the turn
+that triggered it — but §25.2's per-call stream files every row against one, so it needs a
+label. The cheapest message action is the honest label precisely because this record moves
+no bucket: it is a note about what the work was, not a charge for it.
+"""
+
+
+async def _reservation_for(session: AsyncSession, message_id: uuid.UUID) -> uuid.UUID | None:
+    """The reservation of the turn this student message belongs to (§18.6).
+
+    Found through the assistant message that answers it, which is where the generation —
+    and therefore the reservation — actually hangs.
+    """
+    found = await session.execute(
+        select(Generation.reservation_id)
+        .join(MessageRow, MessageRow.id == Generation.message_id)
+        .where(MessageRow.parent_message_id == message_id)
+        .order_by(Generation.created_at.desc())
+        .limit(1)
+    )
+    reservation_id: uuid.UUID | None = found.scalars().first()
+    return reservation_id
+
+
+async def generate_title(ctx: dict[str, Any], thread_id: str) -> str:
+    """§18.3's title call: once per thread, never over a name the student chose."""
+    runtime = _runtime(ctx)
+    identifier = uuid.UUID(thread_id)
+
+    async with runtime.database.session() as session:
+        thread = await session.get(Thread, identifier)
+        if thread is None or thread.title_generated:
+            return "skipped"
+        user_id = thread.user_id
+        path = await service.active_path(session, identifier)
+        subscription = await resolve_subscription(session, user_id)
+        reservation_id = await _latest_reservation(session, identifier)
+        session.expunge_all()
+
+    if not path or reservation_id is None:
+        return "skipped"
+
+    request = InferenceRequest(
+        messages=titles.request_messages(wire_history(path)),
+        purpose=Purpose.TITLE,
+        effort=effort_for(Purpose.TITLE, None),
+    )
+    try:
+        async with runtime.metered.attributed(
+            subscription,
+            user_id=user_id,
+            reservation_id=reservation_id,
+            action=AUXILIARY_ACTION,
+        ) as attributed:
+            completion = await attributed.complete(request)
+    except InferenceError:
+        logger.warning("Title generation failed; the thread stays untitled", exc_info=True)
+        return "failed"
+
+    title = titles.clean(completion.message.content)
+    if title is None:
+        return "unusable"
+
+    async with runtime.database.session() as session:
+        stored = await session.get(Thread, identifier)
+        if stored is not None:
+            await service.record_generated_title(session, stored, title)
+    return "titled"
+
+
+async def _latest_reservation(session: AsyncSession, thread_id: uuid.UUID) -> uuid.UUID | None:
+    """The most recent reservation in this thread, for a call the thread caused."""
+    found = await session.execute(
+        select(Generation.reservation_id)
+        .join(MessageRow, MessageRow.id == Generation.message_id)
+        .where(MessageRow.thread_id == thread_id)
+        .order_by(Generation.created_at.desc())
+        .limit(1)
+    )
+    reservation_id: uuid.UUID | None = found.scalars().first()
+    return reservation_id
+
+
+async def embed_memory(ctx: dict[str, Any], memory_id: str) -> str:
+    """Attach a vector to a fact written or edited without one (§11.4).
+
+    Asynchronous by design: §11.4 says the row "remains readable and rankable with its
+    previous embedding in the interim", and this is what closes that interim. An
+    unconfigured or unreachable embedding model leaves the row rankable on its other two
+    arms (§11.5), which is degradation rather than failure (§11.6).
+    """
+    runtime = _runtime(ctx)
+    if runtime.embed is None:
+        return "not_configured"
+
+    identifier = uuid.UUID(memory_id)
+    async with runtime.database.session() as session:
+        memory = await session.get(UserMemory, identifier)
+        if memory is None:
+            return "missing"
+        content = memory.content
+
+    vector = await runtime.embed(content)
+    if vector is None:
+        return "unavailable"
+
+    async with runtime.database.session() as session:
+        stored = await session.get(UserMemory, identifier)
+        if stored is not None:
+            await memory_service.apply_embedding(session, stored, vector)
+    return "embedded"

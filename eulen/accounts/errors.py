@@ -34,9 +34,12 @@ from eulen.accounts.copy import (
     ACTIVATION_KEY_INVALID,
     BILLING_UNAVAILABLE,
     CAPTCHA_REQUIRED,
+    CONTEXT_TOO_LARGE,
     EMAIL_UNVERIFIED,
     NO_BILLING_ACCOUNT,
+    NOT_EDITABLE,
     NOT_ENTITLED,
+    NOT_FOUND,
     PROVIDER_UNAVAILABLE,
     UNAUTHENTICATED,
     WINDOW_EXHAUSTED_GENERAL,
@@ -112,6 +115,22 @@ class ErrorCode(StrEnum):
     Carries `retryable` in `details` because the two facts a client needs are different
     ones: whether to offer "try again" and whether anything was spent. The reservation is
     released before this is raised, so the answer to the second is always no."""
+
+    NOT_FOUND = "not_found"
+    """A resource that does not exist, or is not this student's (§21.2).
+
+    One code for both, so a prober learns nothing from which one they got — the same
+    reasoning §5.3's sign-in refusal and §19.6's activation-key refusal follow."""
+
+    NOT_EDITABLE = "not_editable"
+    """§7.3's edit was aimed at something other than the student's own turn."""
+
+    CONTEXT_TOO_LARGE = "context_too_large"
+    """§8.4 priority 1: region A plus the current turn will not fit.
+
+    **The explicit failure the architecture requires** rather than a silently truncated
+    safety layer. Distinct from `window_exhausted` by decision: waiting does not help and
+    neither does upgrading — the message itself is what has to change."""
 
     ACTIVATION_KEY_INVALID = "activation_key_invalid"
     """§19.6's redeem refusal. One code for unknown, already-redeemed and lapsed, so a
@@ -376,6 +395,34 @@ def provider_unavailable() -> ApiError:
         status.HTTP_503_SERVICE_UNAVAILABLE,
         copy=PROVIDER_UNAVAILABLE,
         details={"retryable": True},
+    )
+
+
+def not_found() -> ApiError:
+    """A resource that is not this student's, or does not exist (§21.2).
+
+    `404` for both. A `403` would confirm the resource exists, which is precisely what a
+    caller enumerating ids is trying to learn.
+    """
+    return ApiError(ErrorCode.NOT_FOUND, status.HTTP_404_NOT_FOUND, copy=NOT_FOUND)
+
+
+def not_editable() -> ApiError:
+    """§7.3's edit aimed at something other than a student's own turn."""
+    return ApiError(ErrorCode.NOT_EDITABLE, status.HTTP_409_CONFLICT, copy=NOT_EDITABLE)
+
+
+def context_too_large() -> ApiError:
+    """§8.4's refusal when region A plus the current turn will not fit.
+
+    `413` rather than `400`: the request is well-formed and its *size* is the problem,
+    which is the one thing that status code says precisely. Nothing was charged — the
+    refusal happens during assembly, before admission and before any provider call.
+    """
+    return ApiError(
+        ErrorCode.CONTEXT_TOO_LARGE,
+        status.HTTP_413_CONTENT_TOO_LARGE,
+        copy=CONTEXT_TOO_LARGE,
     )
 
 

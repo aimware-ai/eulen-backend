@@ -42,6 +42,7 @@ platform cost.
 from __future__ import annotations
 
 import logging
+import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -52,7 +53,7 @@ from pydantic import BaseModel
 from eulen.accounts.credits import CreditService, refusal_error
 from eulen.accounts.entitlements import entitlements_for
 from eulen.accounts.ledger import ModelCall, Purpose, Reservation
-from eulen.accounts.metering import Action
+from eulen.accounts.metering import ACTION_POOL, Action
 from eulen.accounts.subscriptions import Subscription
 from eulen.data.engine import Database
 from eulen.inference.admission import AdmissionController, QueuedCallback
@@ -212,6 +213,20 @@ class MeteredInference:
         """The provider client, for readiness registration and capability checks."""
         return self._client
 
+    @property
+    def credits(self) -> CreditService:
+        """§18's metering, for a caller assembling a second metered path over the same
+        buckets — the only one today is the suite, pointing this layer at a recorded
+        provider without rebuilding the service that holds a student's balance."""
+        return self._credits
+
+    @property
+    def admission(self) -> AdmissionController:
+        """§20.2's admission layer, shared for the same reason: the provider bound belongs
+        to the provider, so a second path over the same deployment contends in the same
+        semaphore rather than doubling it."""
+        return self._admission
+
     @asynccontextmanager
     async def turn(
         self,
@@ -255,6 +270,60 @@ class MeteredInference:
             await self._release(subscription, turn)
             raise
         await self._settle(subscription, turn)
+
+    @asynccontextmanager
+    async def attributed(
+        self,
+        subscription: Subscription,
+        *,
+        user_id: uuid.UUID,
+        reservation_id: uuid.UUID,
+        action: Action,
+    ) -> AsyncIterator[Turn]:
+        """Run auxiliary calls that belong to a turn which has already settled.
+
+        **[DECIDED — founder, 2026-08-26]** §11.3 runs the memory judge asynchronously off
+        the response path and §18.3 folds auxiliary work into the triggering turn's
+        weight — but that turn's reservation closed when its answer finished. So these
+        calls take **no new reservation and move no bucket**: `w_aux` charged for them at
+        admission, and debiting again would charge a student twice for one piece of work.
+        What they do take is §20.2's admission, because *every* inference request passes
+        through it, and §25.2's per-call stream, carrying the user and the reservation of
+        the turn that caused them.
+
+        The Postgres ledger row is untouched: §25.2 makes it one row per metered *action*,
+        and this is not a new action. Tinybird is one row per model *call*, and this is
+        one of those.
+        """
+        turn = Turn(
+            client=self._client,
+            structured=self._structured,
+            admission=self._admission,
+            subscription=subscription,
+            reservation=Reservation(
+                id=reservation_id,
+                user_id=user_id,
+                action=action,
+                pool=ACTION_POOL[action],
+                credits=Decimal(0),
+                from_overage=False,
+            ),
+        )
+        try:
+            yield turn
+        finally:
+            recorded_at = datetime.now(UTC)
+            for call in turn.calls:
+                await self._credits.record_attributed_call(
+                    user_id=user_id,
+                    reservation_id=reservation_id,
+                    action=action,
+                    purpose=call.purpose,
+                    call=call,
+                    at=recorded_at,
+                )
+            for purpose, call in turn.platform_calls:
+                await self._credits.record_platform_call(purpose=purpose, call=call, at=recorded_at)
 
     async def _settle(self, subscription: Subscription, turn: Turn) -> None:
         settled_at = datetime.now(UTC)

@@ -26,6 +26,7 @@ from arq.worker import Worker
 from config import Environment, get_settings, load_settings
 from config.base import AppSettings, ServiceRole
 from eulen.billing.jobs import process_stripe_event, sweep_stripe_events
+from eulen.chat.jobs import embed_memory, extract_memory, generate_title
 from eulen.data.engine import Database
 from eulen.data.redis import NAMESPACE, KeyRole, RedisNotConfiguredError
 from eulen.security.jobs import (
@@ -98,11 +99,21 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
     )
 
 
-def test_the_post_turn_queue_carries_webhook_processing() -> None:
-    """§24.1's post-turn class is "seconds, must not block the response", which is the
-    latency contract a payment that has already been acknowledged needs on its way to a
-    student's entitlements (§19.2)."""
-    assert QUEUE_FUNCTIONS[JobQueue.POST_TURN] == (process_stripe_event,)
+def test_the_post_turn_queue_carries_the_work_that_follows_an_answer() -> None:
+    """§24.1's post-turn class is "seconds, must not block the response".
+
+    That is the latency contract a payment already acknowledged needs on its way to a
+    student's entitlements (§19.2), and it is the same contract the three jobs Phase 6
+    adds are built around: §11.3 puts memory extraction "asynchronously, after the turn
+    completes — never in the response path", and a title and an embedding are both work a
+    student is already reading an answer while it happens.
+    """
+    assert QUEUE_FUNCTIONS[JobQueue.POST_TURN] == (
+        process_stripe_event,
+        extract_memory,
+        generate_title,
+        embed_memory,
+    )
 
 
 @pytest.mark.parametrize("queue", [JobQueue.LONG_RUNNING, JobQueue.BATCH])

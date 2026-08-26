@@ -58,6 +58,17 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/billing/redeem-key",
         "/v1/institution/seats",
         "/v1/institution/usage",
+        # Phase 6 — §26.2's Conversation and Memory areas (§7, §8, §11.4).
+        "/v1/threads",
+        "/v1/threads/{thread_id}",
+        "/v1/threads/{thread_id}/messages",
+        "/v1/messages/{message_id}",
+        "/v1/messages/{message_id}/regenerate",
+        "/v1/generations/{generation_id}/stream",
+        "/v1/generations/{generation_id}/cancel",
+        "/v1/events",
+        "/v1/memories",
+        "/v1/memories/{memory_id}",
     }
 
 

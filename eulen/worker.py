@@ -44,6 +44,9 @@ from arq.typing import WorkerSettingsBase
 
 from config import get_settings
 from config.base import AppSettings, ServiceRole
+from eulen.accounts.buckets import BucketEngine
+from eulen.accounts.credits import CreditService
+from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.billing.factories import build_overage_rate, build_stripe_gateway
 from eulen.billing.jobs import (
     CONTEXT_BILLING,
@@ -52,8 +55,12 @@ from eulen.billing.jobs import (
 )
 from eulen.billing.runtime import BillingRuntime
 from eulen.billing.service import EventProcessor
+from eulen.chat.jobs import STATE_KEY as CONTEXT_CHAT
+from eulen.chat.jobs import embed_memory, extract_memory, generate_title
+from eulen.chat.runtime import build_chat_runtime
 from eulen.data.engine import Database
 from eulen.data.redis import KeyRole, RedisConnection, RedisNotConfiguredError, namespaced_key
+from eulen.inference.runtime import build_inference_runtime
 from eulen.observability import configure_observability
 from eulen.security.jobs import (
     CONTEXT_DATABASE,
@@ -118,6 +125,9 @@ Private to the worker: it exists so `on_shutdown` can release the pool, and jobs
 reach Redis through the collaborators built on top of it rather than through the raw
 connection."""
 
+CONTEXT_INFERENCE: Final = "inference"
+"""Key under which this process's inference runtime lives, so shutdown can close it."""
+
 KEEP_RESULT_SECONDS: Final = 3600
 """How long a job's result stays in Redis after it finishes.
 
@@ -140,7 +150,12 @@ def redis_settings(settings: AppSettings) -> RedisSettings:
 
 
 QUEUE_FUNCTIONS: Final[dict[JobQueue, tuple[Any, ...]]] = {
-    JobQueue.POST_TURN: (process_stripe_event,),
+    JobQueue.POST_TURN: (
+        process_stripe_event,
+        extract_memory,
+        generate_title,
+        embed_memory,
+    ),
     JobQueue.LONG_RUNNING: (),
     JobQueue.SCHEDULED: (refresh_disposable_domains, sweep_stripe_events),
     JobQueue.BATCH: (),
@@ -202,6 +217,25 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         queue=None,
     )
 
+    # §11.3's memory judge and §18.3's titler run here, and both make model calls — so a
+    # worker needs the same metered path the API has, built from the same factories
+    # against the same configuration. Its `queue` is `None` for the reason the billing
+    # runtime's is: handing a job the means to enqueue itself is how a retry loop gets
+    # written by accident. The one exception is memory embedding, which the judge enqueues
+    # for a fact it just wrote — so that queue is passed deliberately below.
+    stream = build_cost_ledger_stream(settings, ctx[CONTEXT_HTTP])
+    metering = CreditService(
+        settings,
+        BucketEngine(redis),
+        stream,
+        overage_purchasable=gateway.overage_price_id is not None and gateway.can_checkout,
+    )
+    inference = build_inference_runtime(settings, ctx[CONTEXT_DATABASE], redis, metering)
+    ctx[CONTEXT_INFERENCE] = inference
+    ctx[CONTEXT_CHAT] = build_chat_runtime(
+        settings, ctx[CONTEXT_DATABASE], redis, inference, ctx.get("redis_pool")
+    )
+
 
 async def on_shutdown(ctx: dict[str, Any]) -> None:
     """Release what `on_startup` built."""
@@ -211,6 +245,9 @@ async def on_shutdown(ctx: dict[str, Any]) -> None:
     client = ctx.get(CONTEXT_HTTP)
     if isinstance(client, httpx2.AsyncClient):
         await client.aclose()
+    inference = ctx.get(CONTEXT_INFERENCE)
+    if inference is not None:
+        await inference.metered.client.aclose()
     redis = ctx.get(_CONTEXT_REDIS)
     if isinstance(redis, RedisConnection):
         await redis.close()

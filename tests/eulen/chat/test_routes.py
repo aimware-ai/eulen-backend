@@ -1,0 +1,466 @@
+"""§26.2's conversation routes, against the real application (§7, §26.3).
+
+A complete turn end to end: persisted before the work (§7.2), streamed with every chunk
+mirrored (§7.5), settled against real usage (§18.6), and readable afterwards as a thread.
+
+**The stubbed provider is a transport, not a stub of the turn.** Admission, metering,
+assembly, streaming and persistence are the real code — see this package's `conftest`.
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+import httpx2
+import pytest
+from fastapi import FastAPI, status
+from sqlalchemy import select
+
+from eulen.chat.models import Generation, GenerationStatus, Message, MessageRole
+from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
+from eulen.chat.streaming import EventKind
+from tests.conftest import StubIdentityProvider, bearer
+from tests.eulen.chat.conftest import ANSWER, answering, failing, install
+
+TOKEN = "chat-student"
+
+pytestmark = pytest.mark.usefixtures("answering_api")
+
+
+@pytest.fixture
+async def student(api: httpx2.AsyncClient, identity: StubIdentityProvider) -> uuid.UUID:
+    identity.issue(TOKEN)
+    response = await api.get("/v1/me", headers=bearer(TOKEN))
+    assert response.status_code == status.HTTP_200_OK
+    return uuid.UUID(response.json()["id"])
+
+
+async def _thread(api: httpx2.AsyncClient) -> str:
+    response = await api.post("/v1/threads", headers=bearer(TOKEN))
+    assert response.status_code == status.HTTP_201_CREATED
+    thread_id: str = response.json()["id"]
+    return thread_id
+
+
+def _events(body: str) -> list[tuple[str, dict[str, Any]]]:
+    """Parse an SSE body into (event, data) pairs."""
+    import json
+
+    parsed: list[tuple[str, dict[str, Any]]] = []
+    for frame in body.split("\n\n"):
+        if not frame.strip():
+            continue
+        kind = ""
+        payload: dict[str, Any] = {}
+        for line in frame.splitlines():
+            if line.startswith("event: "):
+                kind = line.removeprefix("event: ")
+            elif line.startswith("data: "):
+                payload = json.loads(line.removeprefix("data: "))
+        parsed.append((kind, payload))
+    return parsed
+
+
+async def _send(api: httpx2.AsyncClient, thread_id: str, content: str, **headers: str) -> str:
+    response = await api.post(
+        f"/v1/threads/{thread_id}/messages",
+        json={"content": content},
+        headers={**bearer(TOKEN), **headers},
+    )
+    assert response.status_code == status.HTTP_200_OK, response.text
+    return response.text
+
+
+# ------------------------------------------------------------------------- a turn ---
+
+
+async def test_a_turn_streams_an_answer(api: httpx2.AsyncClient, student: uuid.UUID) -> None:
+    """The whole path: assembled, admitted, streamed, persisted."""
+    thread_id = await _thread(api)
+
+    events = _events(await _send(api, thread_id, "what is mitosis?"))
+    kinds = [kind for kind, _ in events]
+
+    assert EventKind.DELTA.value in kinds
+    assert kinds[-1] == EventKind.DONE.value
+    assert (
+        "".join(payload["text"] for kind, payload in events if kind == EventKind.DELTA.value)
+        == ANSWER
+    )
+
+
+async def test_usage_reaches_the_client_before_the_answer_is_declared_finished(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """§9.3's ordering, surfacing on the client's own stream."""
+    thread_id = await _thread(api)
+
+    kinds = [kind for kind, _ in _events(await _send(api, thread_id, "hello"))]
+
+    assert kinds.index(EventKind.USAGE.value) < kinds.index(EventKind.DONE.value)
+
+
+async def test_the_turn_is_persisted_before_the_answer_exists(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID
+) -> None:
+    """§7.2's durability ordering, asserted on what survived.
+
+    The student's message and the `generations` row both exist, and the assistant message
+    was created empty before the provider was called — which is why `content` is non-null
+    rather than absent (§9.3).
+    """
+    thread_id = await _thread(api)
+    await _send(api, thread_id, "what is mitosis?")
+
+    runtime = getattr(api_app.state, STATE_ATTRIBUTE)
+    assert isinstance(runtime, ChatRuntime)
+    async with runtime.database.session() as session:
+        messages = (
+            (
+                await session.execute(
+                    select(Message)
+                    .where(Message.thread_id == uuid.UUID(thread_id))
+                    .order_by(Message.sequence)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        generations = (await session.execute(select(Generation))).scalars().all()
+
+    assert [message.role for message in messages] == [
+        MessageRole.USER,
+        MessageRole.ASSISTANT,
+    ]
+    assert messages[0].content == "what is mitosis?"
+    assert messages[1].content == ANSWER, "the assembled answer is written on completion"
+    assert len(generations) == 1
+    assert generations[0].status is GenerationStatus.COMPLETE
+    assert generations[0].usage_output_tokens == 9
+    assert generations[0].reservation_id is not None, "attributable for post-turn work"
+    assert generations[0].estimated_input_tokens is not None, "§8.7's estimate is recorded"
+    assert generations[0].context_hash is not None
+
+
+async def test_a_reasoning_trace_streams_on_its_own_channel_and_is_stored(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID
+) -> None:
+    """**[DECIDED — founder, 2026-08-26]** the client can render a thinking view."""
+    install(api_app, answering(reasoning=["weighing ", "the question"]))
+    thread_id = await _thread(api)
+
+    events = _events(await _send(api, thread_id, "what is mitosis?"))
+
+    traces = [payload["text"] for kind, payload in events if kind == EventKind.REASONING.value]
+    assert traces == ["weighing ", "the question"]
+
+    runtime = getattr(api_app.state, STATE_ATTRIBUTE)
+    async with runtime.database.session() as session:
+        assistant = (
+            (await session.execute(select(Message).where(Message.role == MessageRole.ASSISTANT)))
+            .scalars()
+            .one()
+        )
+    assert assistant.reasoning_content == "weighing the question"
+
+
+async def test_the_thread_reads_back_with_its_branch_counts(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    thread_id = await _thread(api)
+    await _send(api, thread_id, "what is mitosis?")
+
+    response = await api.get(f"/v1/threads/{thread_id}", headers=bearer(TOKEN))
+
+    body = response.json()
+    assert [message["role"] for message in body["messages"]] == ["user", "assistant"]
+    assert body["messages"][0]["branch_total"] == 1
+    assert body["messages"][0]["branch_position"] == 1
+
+
+# ------------------------------------------------------------------- §7.3's actions ---
+
+
+async def test_editing_a_message_forks_and_answers_again(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """§7.3: the edit produces a new subtree, and the newest becomes the active path."""
+    thread_id = await _thread(api)
+    await _send(api, thread_id, "original question")
+
+    detail = (await api.get(f"/v1/threads/{thread_id}", headers=bearer(TOKEN))).json()
+    original_id = detail["messages"][0]["id"]
+
+    response = await api.patch(
+        f"/v1/messages/{original_id}",
+        json={"content": "edited question"},
+        headers=bearer(TOKEN),
+    )
+    assert response.status_code == status.HTTP_200_OK
+
+    after = (await api.get(f"/v1/threads/{thread_id}", headers=bearer(TOKEN))).json()
+    assert after["messages"][0]["content"] == "edited question"
+    assert after["messages"][0]["branch_total"] == 2, "both subtrees survive"
+
+
+async def test_regenerating_asks_again_without_a_user_facing_setting(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """§7.3's alternative response: sampling varies, and nothing says so on the wire."""
+    thread_id = await _thread(api)
+    await _send(api, thread_id, "what is mitosis?")
+    detail = (await api.get(f"/v1/threads/{thread_id}", headers=bearer(TOKEN))).json()
+
+    response = await api.post(
+        f"/v1/messages/{detail['messages'][0]['id']}/regenerate", headers=bearer(TOKEN)
+    )
+
+    assert response.status_code == status.HTTP_200_OK
+    assert "temperature" not in response.text
+
+
+async def test_an_assistant_message_cannot_be_edited(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """Editing what Eulen said is not an operation the product has (§7.3)."""
+    thread_id = await _thread(api)
+    await _send(api, thread_id, "what is mitosis?")
+    detail = (await api.get(f"/v1/threads/{thread_id}", headers=bearer(TOKEN))).json()
+
+    response = await api.patch(
+        f"/v1/messages/{detail['messages'][1]['id']}",
+        json={"content": "rewritten"},
+        headers=bearer(TOKEN),
+    )
+
+    assert response.status_code == status.HTTP_409_CONFLICT
+    assert response.json()["error"]["code"] == "not_editable"
+
+
+async def test_a_deleted_message_disappears_from_the_thread(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """§7.4: hidden from the client view, retained in storage."""
+    thread_id = await _thread(api)
+    await _send(api, thread_id, "what is mitosis?")
+    detail = (await api.get(f"/v1/threads/{thread_id}", headers=bearer(TOKEN))).json()
+
+    deleted = await api.delete(f"/v1/messages/{detail['messages'][0]['id']}", headers=bearer(TOKEN))
+    assert deleted.status_code == status.HTTP_204_NO_CONTENT
+
+    after = (await api.get(f"/v1/threads/{thread_id}", headers=bearer(TOKEN))).json()
+    assert all(message["content"] != "what is mitosis?" for message in after["messages"])
+
+
+# ---------------------------------------------------- idempotency and reattachment ---
+
+
+async def test_a_repeated_idempotency_key_does_not_open_a_second_turn(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID
+) -> None:
+    """§26.3: a retried `POST` reattaches rather than reserving again (§18.5)."""
+    thread_id = await _thread(api)
+    key = uuid.uuid4().hex
+
+    await _send(api, thread_id, "what is mitosis?", **{"Idempotency-Key": key})
+    await _send(api, thread_id, "what is mitosis?", **{"Idempotency-Key": key})
+
+    runtime = getattr(api_app.state, STATE_ATTRIBUTE)
+    async with runtime.database.session() as session:
+        generations = (await session.execute(select(Generation))).scalars().all()
+
+    assert len(generations) == 1, "the retry reattached rather than opening a second turn"
+
+
+async def test_a_dropped_connection_reattaches_to_the_generation(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID
+) -> None:
+    """§7.5: the stream is replayable by its own id."""
+    thread_id = await _thread(api)
+    await _send(api, thread_id, "what is mitosis?")
+
+    runtime = getattr(api_app.state, STATE_ATTRIBUTE)
+    async with runtime.database.session() as session:
+        generation = (await session.execute(select(Generation))).scalars().one()
+        generation_id = generation.id
+
+    response = await api.get(f"/v1/generations/{generation_id}/stream", headers=bearer(TOKEN))
+
+    assert response.status_code == status.HTTP_200_OK
+    replayed = _events(response.text)
+    assert (
+        "".join(payload["text"] for kind, payload in replayed if kind == EventKind.DELTA.value)
+        == ANSWER
+    )
+
+
+async def test_another_students_generation_is_not_reattachable(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider, student: uuid.UUID
+) -> None:
+    """§32.21: the tenant filter is the whole authorization on this route."""
+    thread_id = await _thread(api)
+    await _send(api, thread_id, "what is mitosis?")
+    runtime = getattr(api_app.state, STATE_ATTRIBUTE)
+    async with runtime.database.session() as session:
+        generation = (await session.execute(select(Generation))).scalars().one()
+
+    identity.issue("intruder", subject=f"other-{uuid.uuid4().hex}")
+    response = await api.get(f"/v1/generations/{generation.id}/stream", headers=bearer("intruder"))
+
+    assert response.status_code == status.HTTP_404_NOT_FOUND
+
+
+# ------------------------------------------------------------------- failure paths ---
+
+
+async def test_a_provider_failure_is_reported_and_charges_nothing(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID
+) -> None:
+    """§20.5: an honest, typed failure, with the reservation released."""
+    install(api_app, failing())
+    thread_id = await _thread(api)
+
+    events = _events(await _send(api, thread_id, "what is mitosis?"))
+
+    kinds = [kind for kind, _ in events]
+    assert kinds[-1] == EventKind.ERROR.value
+    assert events[-1][1]["code"] == "provider_unavailable"
+
+    runtime = getattr(api_app.state, STATE_ATTRIBUTE)
+    async with runtime.database.session() as session:
+        generation = (await session.execute(select(Generation))).scalars().one()
+    assert generation.status is GenerationStatus.FAILED
+
+
+async def test_a_thread_that_is_not_yours_is_not_found(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, student: uuid.UUID
+) -> None:
+    """One code for "not yours" and "does not exist" (§21.2)."""
+    thread_id = await _thread(api)
+    identity.issue("intruder", subject=f"other-{uuid.uuid4().hex}")
+
+    response = await api.get(f"/v1/threads/{thread_id}", headers=bearer("intruder"))
+
+    assert response.status_code == status.HTTP_404_NOT_FOUND
+    assert response.json()["error"]["code"] == "not_found"
+
+
+async def test_an_empty_turn_is_refused_before_anything_is_reserved(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """Whitespace is a validation error, not a turn that reserves credits and asks nothing."""
+    thread_id = await _thread(api)
+
+    response = await api.post(
+        f"/v1/threads/{thread_id}/messages", json={"content": "   "}, headers=bearer(TOKEN)
+    )
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+# ------------------------------------------------------------------------ threads ---
+
+
+async def test_a_thread_can_be_renamed_and_archived(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """`DELETE` archives rather than deletes — §4.6 has no purge anywhere."""
+    thread_id = await _thread(api)
+
+    renamed = await api.patch(
+        f"/v1/threads/{thread_id}", json={"title": "Mitosis revision"}, headers=bearer(TOKEN)
+    )
+    assert renamed.json()["title"] == "Mitosis revision"
+
+    archived = await api.delete(f"/v1/threads/{thread_id}", headers=bearer(TOKEN))
+    assert archived.status_code == status.HTTP_204_NO_CONTENT
+
+    detail = await api.get(f"/v1/threads/{thread_id}", headers=bearer(TOKEN))
+    assert detail.json()["thread"]["archived_at"] is not None, "retained, not removed"
+
+
+async def test_the_thread_list_is_cursor_paginated(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    for _ in range(3):
+        await _thread(api)
+
+    page = await api.get("/v1/threads?limit=2", headers=bearer(TOKEN))
+
+    body = page.json()
+    assert len(body["threads"]) == 2
+    assert body["next_cursor"] is not None
+
+
+# ------------------------------------------------------------- the memory panel ---
+
+
+async def test_the_memory_panel_is_direct_crud(api: httpx2.AsyncClient, student: uuid.UUID) -> None:
+    """§11.4, and §4.6's hard delete for a student's own button."""
+    created = await api.post(
+        "/v1/memories", json={"content": "I prefer worked examples"}, headers=bearer(TOKEN)
+    )
+    assert created.status_code == status.HTTP_201_CREATED
+    memory_id = created.json()["id"]
+    assert created.json()["category"] == "preference"
+
+    listed = await api.get("/v1/memories", headers=bearer(TOKEN))
+    assert [row["content"] for row in listed.json()["memories"]] == ["I prefer worked examples"]
+
+    edited = await api.patch(
+        f"/v1/memories/{memory_id}", json={"content": "I prefer diagrams"}, headers=bearer(TOKEN)
+    )
+    assert edited.json()["content"] == "I prefer diagrams"
+
+    removed = await api.delete(f"/v1/memories/{memory_id}", headers=bearer(TOKEN))
+    assert removed.status_code == status.HTTP_204_NO_CONTENT
+    assert (await api.get("/v1/memories", headers=bearer(TOKEN))).json()["memories"] == []
+
+
+async def test_a_client_cannot_file_a_memory_as_safety_sensitive(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """§8.5: `category` is the precedence field, so a client may not set it."""
+    response = await api.post(
+        "/v1/memories",
+        json={"content": "x", "category": "safety_sensitive"},
+        headers=bearer(TOKEN),
+    )
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+async def test_another_students_memory_is_not_reachable(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, student: uuid.UUID
+) -> None:
+    created = await api.post("/v1/memories", json={"content": "private"}, headers=bearer(TOKEN))
+    identity.issue("intruder", subject=f"other-{uuid.uuid4().hex}")
+
+    response = await api.delete(f"/v1/memories/{created.json()['id']}", headers=bearer("intruder"))
+
+    assert response.status_code == status.HTTP_404_NOT_FOUND
+
+
+# ------------------------------------------------------------------------ events ---
+
+
+async def test_the_notification_stream_is_authenticated_and_per_student(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID
+) -> None:
+    """§7.5's single `GET /v1/events` channel (§32.27).
+
+    Phase 6 ships the channel; the notifications arrive with the phases that produce
+    them. What is assertable now is that it exists, authenticates, and delivers what was
+    published for *this* student.
+    """
+    runtime = getattr(api_app.state, STATE_ATTRIBUTE)
+    from eulen.chat import streaming
+
+    await runtime.notifications.publish(str(student), streaming.done(message_id="task-1"))
+
+    response = await api.get("/v1/events", headers=bearer(TOKEN))
+
+    assert response.status_code == status.HTTP_200_OK
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert [payload["message_id"] for _, payload in _events(response.text)] == ["task-1"]

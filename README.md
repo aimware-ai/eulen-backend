@@ -4,7 +4,7 @@ Seed repository for **Eulen**, the Track B backend project of Aimware Labs.
 
 ## Status
 
-**Phases 1 through 5 of `EULEN_BACKEND_IMPLEMENTATION_PLAN.md` are
+**Phases 1 through 6 of `EULEN_BACKEND_IMPLEMENTATION_PLAN.md` are
 implemented.** Phase 1 built the foundation, toolchain and deployable skeleton —
 a typed, tested, observable FastAPI service. Phase 2 added the persistence
 spine: Postgres with pgvector through SQLAlchemy 2.x async and Alembic, Redis
@@ -94,8 +94,42 @@ wire-correct:
   released, and a circuit breaker that shifts admission into a queued posture
   rather than failing every request individually.
 
-There is still no conversation, no retrieval and no memory; those arrive with
-Phases 6 and 7.
+Phase 6 added a complete chat turn — persisted, assembled, streamed, remembered —
+ungrounded, because retrieval arrives in Phase 7:
+
+- **The conversation model** (§7.1–§7.4) — `threads`, `messages` as an append-only
+  **DAG** with `parent_message_id`, and `generations`. An edit forks rather than
+  overwrites, a resend is the same mechanism, an alternative response varies
+  sampling with no user-facing setting, and a soft-deleted message is excluded
+  from the client view **and** from context assembly.
+- **Durability ordering** (§7.2) — the student's message and the `generations` row
+  are committed before any expensive work, so a dropped connection reattaches to a
+  turn that already exists.
+- **Streaming and reattachment** (§7.5, §32.27) — SSE, every chunk mirrored to a
+  Redis Stream keyed by `generation_id` and resumable via `Last-Event-ID`, with a
+  single authenticated `GET /v1/events` for asynchronous notifications. No
+  WebSocket layer anywhere.
+- **Context assembly** (§8) — the three structural regions, one shared budget, and
+  §8.4's strict priority order. Region B sits *after* the stable prefix rather than
+  inside the system prompt, because putting per-turn content before shared content
+  would destroy prefix-cache reuse on every turn (§32.29). **The
+  safety-preservation property test** holds region A intact against adversarial
+  inputs, and a turn that cannot fit region A plus the current message fails
+  explicitly rather than shipping a truncated safety layer.
+- **The memory layer** (§11) — `user_memories` with hybrid keyword/vector ranking
+  capped at top-k, an LLM-mediated ADD/UPDATE/DELETE/NOOP lifecycle run
+  asynchronously off the response path and idempotent per turn, panel CRUD where a
+  student's delete is a real `DELETE` and a system supersession is not, precedence
+  enforced deterministically where memory is applied, and graceful degradation: a
+  memory-store failure answers the turn without memory rather than failing it.
+- **The memory write path as a security boundary** (§11.8) — only the student's own
+  authored turns are extraction candidates; an assistant turn or a tool result
+  never is.
+- **Compaction** (§8.6, §32.31) — merge, never copy-forward, made structural: no
+  function in the module accepts a previous summary, so a summary of a summary is
+  inexpressible rather than merely avoided.
+
+There is still no retrieval and no grounding; those arrive with Phase 7.
 
 Alongside the service, the repository holds the decision and specification
 documents that define Eulen — competitive research, the product/UX blueprint,

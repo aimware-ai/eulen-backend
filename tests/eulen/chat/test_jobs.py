@@ -1,0 +1,407 @@
+"""§24.3's post-turn jobs, driven the way the worker drives them (§11.3, §11.4, §18.3).
+
+**These are the jobs, not a rebuilt copy of them.** Each test calls the exact coroutine
+`eulen/worker.py` registers, with the exact `ctx` shape it populates, against a turn that
+really went through the API — so the message row, the generation and the reservation the
+jobs navigate between are the ones a turn actually leaves behind.
+
+Two properties carry the module, and both are invisible until they fail in production:
+
+- **Every job is idempotent**, because §24.3 assumes at-least-once execution. A retry that
+  duplicated a fact or re-billed a call is a defect no single run can reveal.
+- **Auxiliary calls debit nothing** (§18.3, §18.9). `w_aux` already charged for this work
+  when the turn was admitted, so a second debit would bill a student twice for one thing.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import Callable
+from dataclasses import replace
+from typing import Any, cast
+
+import httpx
+import httpx2
+import pytest
+from arq import ArqRedis
+from fastapi import FastAPI, status
+from sqlalchemy import func, select
+
+from eulen.accounts.metering import CreditLedgerEntry
+from eulen.chat import jobs
+from eulen.chat.models import Message as MessageRow
+from eulen.chat.models import MessageRole, Thread
+from eulen.chat.runtime import ChatRuntime
+from eulen.memory.lifecycle import MemoryAction
+from eulen.memory.models import EMBEDDING_DIMENSIONS, MemoryStatus, UserMemory
+from tests.conftest import StubIdentityProvider, bearer
+from tests.eulen.chat.conftest import install
+from tests.eulen.inference.conftest import (
+    chunk_payload,
+    completion_payload,
+    stream_response,
+    usage_payload,
+)
+
+TOKEN = "jobs-student"
+
+pytestmark = pytest.mark.usefixtures("api_app")
+
+
+# ---------------------------------------------------------------------- the provider ---
+
+
+def _transport(
+    non_streamed: str, *, non_streamed_status: int = 200
+) -> Callable[[httpx.Request], httpx.Response]:
+    """Streams an answer for a turn; returns `non_streamed` for an auxiliary call.
+
+    The two are told apart by the provider's own `stream` flag rather than by a call
+    counter, because that is what actually distinguishes them on the wire: a turn streams
+    and an auxiliary call does not (§9.4).
+    """
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        body: dict[str, Any] = json.loads(request.content)
+        if not body.get("stream"):
+            if non_streamed_status != 200:
+                return httpx.Response(non_streamed_status, json={"error": "unavailable"})
+            return httpx.Response(200, json=completion_payload(content=non_streamed))
+        return stream_response(
+            [
+                chunk_payload(delta={"content": "an answer"}),
+                chunk_payload(delta={}, finish_reason="stop"),
+                chunk_payload(usage=usage_payload(prompt_tokens=120, completion_tokens=9)),
+            ]
+        )
+
+    return respond
+
+
+def _judgement(action: MemoryAction, **fields: Any) -> str:
+    return json.dumps({"action": action.value, **fields})
+
+
+def _ctx(runtime: ChatRuntime) -> dict[str, Any]:
+    """Exactly what `eulen/worker.py` puts in a job's context."""
+    return {jobs.STATE_KEY: runtime}
+
+
+# ----------------------------------------------------------------------- a real turn ---
+
+
+async def _sign_in(api: httpx2.AsyncClient, identity: StubIdentityProvider) -> None:
+    identity.issue(TOKEN)
+    response = await api.get("/v1/me", headers=bearer(TOKEN))
+    assert response.status_code == status.HTTP_200_OK
+
+
+async def _turn(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, content: str
+) -> tuple[uuid.UUID, uuid.UUID]:
+    """One complete turn through the API, returning `(thread_id, user_message_id)`.
+
+    Going through the route rather than inserting rows is the point: these jobs navigate
+    from a student's message to the generation that answered it to the reservation that
+    paid for it, and only a real turn wires all three together.
+    """
+    await _sign_in(api, identity)
+
+    opened = await api.post("/v1/threads", headers=bearer(TOKEN))
+    assert opened.status_code == status.HTTP_201_CREATED
+    thread_id = uuid.UUID(opened.json()["id"])
+
+    sent = await api.post(
+        f"/v1/threads/{thread_id}/messages", json={"content": content}, headers=bearer(TOKEN)
+    )
+    assert sent.status_code == status.HTTP_200_OK, sent.text
+
+    read = await api.get(f"/v1/threads/{thread_id}", headers=bearer(TOKEN))
+    assert read.status_code == status.HTTP_200_OK
+    authored = next(
+        message for message in read.json()["messages"] if message["role"] == MessageRole.USER.value
+    )
+    return thread_id, uuid.UUID(authored["id"])
+
+
+# -------------------------------------------------------------- extract_memory (§11.3) ---
+
+
+async def test_a_students_turn_becomes_a_remembered_fact(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """§11.3's ADD, end to end: a turn, a judgement, a row in the panel."""
+    runtime = install(api_app, _transport(_judgement(MemoryAction.ADD, content="Studies biology")))
+    _, message_id = await _turn(api, identity, "I'm studying biology at JU")
+
+    outcome = await jobs.extract_memory(_ctx(runtime), str(message_id))
+
+    assert outcome == MemoryAction.ADD.value
+    async with runtime.database.session() as session:
+        found = await session.execute(select(UserMemory.content, UserMemory.source_turn_id))
+        stored = found.all()
+    assert [row.content for row in stored] == ["Studies biology"]
+    assert stored[0].source_turn_id == message_id, "§11.2's provenance names the turn"
+
+
+async def test_a_retried_job_remembers_nothing_twice(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """§11.3's idempotency, which is what makes §24.3's at-least-once delivery safe.
+
+    The claim is a conditional `UPDATE` taken *before* anything is spent, so the second
+    run costs neither a duplicate fact nor a duplicate model call.
+    """
+    runtime = install(api_app, _transport(_judgement(MemoryAction.ADD, content="Studies biology")))
+    _, message_id = await _turn(api, identity, "I'm studying biology at JU")
+
+    first = await jobs.extract_memory(_ctx(runtime), str(message_id))
+    second = await jobs.extract_memory(_ctx(runtime), str(message_id))
+
+    assert (first, second) == (MemoryAction.ADD.value, "already_extracted")
+    async with runtime.database.session() as session:
+        assert await session.scalar(select(func.count()).select_from(UserMemory)) == 1
+
+
+async def test_an_auxiliary_call_debits_nothing(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """§18.3 and §18.9's decided rule: `w_aux` already charged for this at admission.
+
+    The call is *recorded* — §25.2's per-call stream carries it, attributed to the turn's
+    own reservation — but it moves no bucket and writes no ledger row. A second debit here
+    would be a student billed twice for one thing, which surfaces as a support ticket
+    rather than as a failing test.
+    """
+    runtime = install(api_app, _transport(_judgement(MemoryAction.NOOP)))
+    _, message_id = await _turn(api, identity, "hello")
+
+    async with runtime.database.session() as session:
+        before = await session.scalar(select(func.count()).select_from(CreditLedgerEntry))
+
+    assert await jobs.extract_memory(_ctx(runtime), str(message_id)) == MemoryAction.NOOP.value
+
+    async with runtime.database.session() as session:
+        after = await session.scalar(select(func.count()).select_from(CreditLedgerEntry))
+    assert after == before, "an auxiliary call writes no second debit"
+
+
+async def test_an_assistants_words_are_never_a_candidate(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """§11.8's write-path boundary, at the job level.
+
+    `tests/eulen/memory` holds `candidate_from` itself; this holds the job that calls it,
+    because a boundary enforced in a helper nobody reaches is not a boundary.
+    """
+    runtime = install(api_app, _transport(_judgement(MemoryAction.ADD, content="never")))
+    thread_id, _ = await _turn(api, identity, "what is mitosis?")
+
+    async with runtime.database.session() as session:
+        answered = await session.execute(
+            select(MessageRow.id).where(
+                MessageRow.thread_id == thread_id, MessageRow.role == MessageRole.ASSISTANT
+            )
+        )
+        assistant_id = answered.scalars().one()
+
+    assert await jobs.extract_memory(_ctx(runtime), str(assistant_id)) == "not_a_candidate"
+    async with runtime.database.session() as session:
+        assert await session.scalar(select(func.count()).select_from(UserMemory)) == 0
+
+
+async def test_a_message_that_no_longer_exists_is_not_an_error(api_app: FastAPI) -> None:
+    """A turn deleted between enqueue and execution. §24.3's retries make that window
+    real, and a job that raised here would retry forever over a row never coming back."""
+    runtime = install(api_app, _transport(_judgement(MemoryAction.NOOP)))
+
+    assert await jobs.extract_memory(_ctx(runtime), str(uuid.uuid4())) == "missing"
+
+
+async def test_a_provider_failure_costs_a_fact_and_nothing_else(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """§11.6's graceful degradation. The answer was already delivered, so memory is the
+    only thing lost — and it is lost quietly rather than as a failing job."""
+    runtime = install(api_app, _transport("not json at all"))
+    _, message_id = await _turn(api, identity, "I'm studying biology")
+
+    assert await jobs.extract_memory(_ctx(runtime), str(message_id)) == "failed"
+
+
+async def test_a_stored_fact_is_queued_for_its_embedding(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """§11.4's asynchronous embedding: the row lands first and is vectorised after."""
+    installed = install(
+        api_app, _transport(_judgement(MemoryAction.ADD, content="Studies biology"))
+    )
+    enqueued: list[tuple[str, str]] = []
+
+    class _Queue:
+        async def enqueue_job(self, name: str, *args: str) -> None:
+            enqueued.append((name, args[0]))
+
+    runtime = replace(installed, queue=cast("ArqRedis", _Queue()))
+    _, message_id = await _turn(api, identity, "I'm studying biology")
+
+    await jobs.extract_memory(_ctx(runtime), str(message_id))
+
+    assert [name for name, _ in enqueued] == ["embed_memory"]
+
+
+# -------------------------------------------------------------- generate_title (§18.3) ---
+
+
+async def test_a_thread_is_titled_from_its_own_turn(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    runtime = install(api_app, _transport("Mitosis explained"))
+    thread_id, _ = await _turn(api, identity, "what is mitosis?")
+
+    assert await jobs.generate_title(_ctx(runtime), str(thread_id)) == "titled"
+
+    async with runtime.database.session() as session:
+        thread = await session.get(Thread, thread_id)
+        assert thread is not None
+        assert (thread.title, thread.title_generated) == ("Mitosis explained", True)
+
+
+async def test_a_thread_is_never_titled_twice(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """§18.3: once per thread. The second run is a retry, and a retry must not re-bill."""
+    runtime = install(api_app, _transport("Mitosis explained"))
+    thread_id, _ = await _turn(api, identity, "what is mitosis?")
+
+    first = await jobs.generate_title(_ctx(runtime), str(thread_id))
+    second = await jobs.generate_title(_ctx(runtime), str(thread_id))
+
+    assert (first, second) == ("titled", "skipped")
+
+
+async def test_a_name_the_student_chose_is_never_overwritten(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """A generated title losing to a student's own is the whole point of the flag."""
+    runtime = install(api_app, _transport("Something Else"))
+    thread_id, _ = await _turn(api, identity, "what is mitosis?")
+
+    renamed = await api.patch(
+        f"/v1/threads/{thread_id}", json={"title": "My revision"}, headers=bearer(TOKEN)
+    )
+    assert renamed.status_code == status.HTTP_200_OK
+
+    assert await jobs.generate_title(_ctx(runtime), str(thread_id)) == "skipped"
+    async with runtime.database.session() as session:
+        thread = await session.get(Thread, thread_id)
+        assert thread is not None and thread.title == "My revision"
+
+
+async def test_an_empty_title_leaves_the_thread_untitled(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """A model that returns whitespace has produced no name, and an empty string in the
+    student's sidebar is worse than the fallback the client already renders."""
+    runtime = install(api_app, _transport("   "))
+    thread_id, _ = await _turn(api, identity, "what is mitosis?")
+
+    assert await jobs.generate_title(_ctx(runtime), str(thread_id)) == "unusable"
+
+
+async def test_a_thread_that_no_longer_exists_is_not_an_error(api_app: FastAPI) -> None:
+    runtime = install(api_app, _transport("Mitosis explained"))
+
+    assert await jobs.generate_title(_ctx(runtime), str(uuid.uuid4())) == "skipped"
+
+
+async def test_a_provider_failure_leaves_the_thread_untitled(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """The turn streams; the title call refuses. A thread with no name is a cosmetic loss
+    and the student's answer already arrived (§11.6)."""
+    runtime = install(api_app, _transport("", non_streamed_status=503))
+    thread_id, _ = await _turn(api, identity, "what is mitosis?")
+
+    assert await jobs.generate_title(_ctx(runtime), str(thread_id)) == "failed"
+
+
+# ---------------------------------------------------------------- embed_memory (§11.4) ---
+
+
+async def _remembered(api: httpx2.AsyncClient) -> uuid.UUID:
+    written = await api.post(
+        "/v1/memories", json={"content": "Prefers worked examples"}, headers=bearer(TOKEN)
+    )
+    assert written.status_code == status.HTTP_201_CREATED
+    return uuid.UUID(written.json()["id"])
+
+
+async def test_a_fact_written_without_a_vector_receives_one(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """A student's own panel entry is written with no embedding and vectorised after."""
+    runtime = install(api_app, _transport("unused"))
+    await _sign_in(api, identity)
+    memory_id = await _remembered(api)
+
+    async def embed(_text: str) -> list[float] | None:
+        return [0.1] * EMBEDDING_DIMENSIONS
+
+    outcome = await jobs.embed_memory(_ctx(replace(runtime, embed=embed)), str(memory_id))
+
+    assert outcome == "embedded"
+    async with runtime.database.session() as session:
+        stored = await session.get(UserMemory, memory_id)
+        assert stored is not None and stored.embedding is not None
+
+
+async def test_an_unconfigured_embedding_model_is_not_a_failure(api_app: FastAPI) -> None:
+    """§11.5's three ranking arms and §11.6's degradation: no vector still ranks."""
+    runtime = install(api_app, _transport("unused"))
+
+    assert await jobs.embed_memory(_ctx(runtime), str(uuid.uuid4())) == "not_configured"
+
+
+async def test_an_unreachable_embedding_model_leaves_the_row_rankable(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """§11.4's interim, made explicit: the row stays active and rankable without a vector."""
+    runtime = install(api_app, _transport("unused"))
+    await _sign_in(api, identity)
+    memory_id = await _remembered(api)
+
+    async def unavailable(_text: str) -> list[float] | None:
+        return None
+
+    outcome = await jobs.embed_memory(_ctx(replace(runtime, embed=unavailable)), str(memory_id))
+
+    assert outcome == "unavailable"
+    async with runtime.database.session() as session:
+        stored = await session.get(UserMemory, memory_id)
+        assert stored is not None
+        assert stored.embedding is None
+        assert stored.status is MemoryStatus.ACTIVE, "still readable, still rankable"
+
+
+async def test_a_fact_deleted_before_the_job_ran_is_not_an_error(api_app: FastAPI) -> None:
+    """A student pressing delete between enqueue and execution (§4.6's hard delete)."""
+    runtime = install(api_app, _transport("unused"))
+
+    async def embed(_text: str) -> list[float] | None:
+        return [0.1] * EMBEDDING_DIMENSIONS
+
+    outcome = await jobs.embed_memory(_ctx(replace(runtime, embed=embed)), str(uuid.uuid4()))
+
+    assert outcome == "missing"
+
+
+# -------------------------------------------------------------------------- the wiring ---
+
+
+def test_a_worker_without_a_chat_runtime_fails_loudly() -> None:
+    """A wiring defect surfaced where it happens, rather than as an attribute error three
+    frames deeper inside a job that has already spent something."""
+    with pytest.raises(RuntimeError, match="chat runtime"):
+        jobs._runtime({jobs.STATE_KEY: object()})

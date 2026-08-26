@@ -54,6 +54,8 @@ dependencies = [
     # managed provider does not expose. Licences: MIT (§28's standing check).
     "instructor>=1.15",
     "json-repair>=0.63",
+    "pgvector>=0.5.0",
+    "tiktoken>=0.14.0",
 ]
 
 [dependency-groups]
@@ -146,6 +148,16 @@ addopts = "--strict-markers --strict-config"
 [tool.coverage.run]
 source = ["config", "eulen", "tools"]
 branch = true
+# SQLAlchemy's async layer runs its work in a greenlet, and a tracer that does not know
+# about greenlet switches silently loses the line events that follow one. The effect is
+# not random: it drops the line *immediately after* every `await` into the database, which
+# in this codebase is the `if row is None` guard after almost every query — so the
+# not-found path of a route reads as untested when it is covered, and the measurement
+# understates exactly the code that matters most. Measured, not assumed: without this,
+# `eulen/chat/router.py` reports 62% and claims line 132 never ran while line 134 did,
+# which its bytecode makes impossible. `thread` is listed alongside because the default is
+# thread tracing and naming any concurrency replaces rather than extends it.
+concurrency = ["thread", "greenlet"]
 
 [tool.coverage.report]
 show_missing = true
@@ -177,4 +189,7 @@ paths = [
     "eulen/inference/wire.py",
     "eulen/inference/tools.py",
     "eulen/inference/structured.py",
+    "eulen/inference/prompt.py",
+    "eulen/inference/context.py",
+    "eulen/memory/lifecycle.py",
 ]

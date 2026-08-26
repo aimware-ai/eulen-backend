@@ -39,6 +39,8 @@ from typing import Any, Final
 
 import httpx2
 
+from config.base import AppSettings
+
 logger = logging.getLogger(__name__)
 
 EVENTS_PATH: Final = "/v0/events"
@@ -244,3 +246,13 @@ class CostLedgerStream:
             output_tokens=int(row.get("output_tokens") or 0),
             real_cost_usd=Decimal(str(row.get("real_cost_usd") or "0")),
         )
+
+
+def build_cost_ledger_stream(settings: AppSettings, http: httpx2.AsyncClient) -> CostLedgerStream:
+    """§25.2's Tinybird sink. Unconfigured is a skipped sink, never a failed request."""
+    return CostLedgerStream(
+        http,
+        api_url=settings.analytics_api_url,
+        token=settings.analytics_token,
+        datasource=settings.analytics_cost_ledger_datasource,
+    )
