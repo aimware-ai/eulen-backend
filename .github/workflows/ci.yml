@@ -140,6 +140,16 @@ jobs:
           uv run --frozen coverage report
           uv run --frozen coverage xml
 
+      # §10.13's Tier 1, wired as a merge gate. Deterministic, zero inference, and it runs
+      # here rather than in its own job because it needs the Postgres this job already has
+      # as a real service (§29.3) — a second job would be a second database container to
+      # measure the same thing. It exits 1 on a threshold breach and 2 when it could not
+      # run at all, and the two are kept apart deliberately: a broken gate is a different
+      # problem from a quality regression, and a CI job that silently stopped measuring
+      # would otherwise look exactly like one that measured and passed.
+      - name: Retrieval evaluation (Tier 1)
+        run: uv run --frozen python -m tools.retrieval_eval --tier 1
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:

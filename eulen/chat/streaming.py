@@ -73,8 +73,29 @@ class EventKind(StrEnum):
     claims anything specific.
     """
 
+    GROUNDING = "grounding"
+    """Retrieval finished and the answer will be grounded in what it found (§10.12, §7.5).
+
+    Emitted once, before generation, on a turn that retrieved something. It exists because
+    §10.12's guarantee changes the shape of a grounded turn: a fabricated citation must
+    never reach a student, so the answer is verified before any of it is released, and the
+    student would otherwise watch an unexplained pause where an ungrounded turn starts
+    typing immediately. The single sharpest complaint in this product category is a stop
+    with no explanation (`EULEN_COMPETITIVE_LANDSCAPE.md`), and a silent wait is the same
+    failure in a smaller size.
+
+    **Carries a count and nothing else.** §26.3 forbids disclosing a retrieval tier, a silo
+    identity or a tool name, and the count is none of those — it is the number of sources
+    the citations beneath the answer will name, which the student is about to see anyway.
+    """
+
     DELTA = "delta"
-    """A fragment of the answer."""
+    """A fragment of the answer.
+
+    On an ungrounded turn these arrive as the provider produces them. On a grounded one
+    they arrive after §10.12's verification has passed, because a citation that is stripped
+    and regenerated cannot be un-read — see `chat/turn.py`.
+    """
 
     REASONING = "reasoning"
     """A fragment of the reasoning trace.
@@ -86,6 +107,22 @@ class EventKind(StrEnum):
     from describing the architecture. The clause in `prompt.py` that forbids naming
     internals is what keeps the trace itself inside that line — it is an instruction, not
     a filter, so a trace is model-generated text like any other.
+    """
+
+    COURSE_CONTEXT_MISSING = "course_context_missing"
+    """This turn was about a specific course, and Eulen does not know which (§10.2, §5.4).
+
+    §10.2 names `is_course_specific` "the single fact that lets the client decide whether to
+    resurface the onboarding nudge", and this is that fact reaching the client. Emitted at
+    most once per turn, and **only when it is actionable**: the turn is course-specific
+    *and* the account has no university or major on file. A student who filled their profile
+    in has nothing to be nudged about, and a student asking a general question is not who the
+    nudge is for — sending it to either would be the blocking onboarding §4.6.2 rules out,
+    arriving as a suggestion.
+
+    Carries an empty payload. What to say and whether to say it now is the client's
+    (§5.4's nudge is never a block), and a field naming the missing profile keys would be
+    Eulen deciding the copy from the wrong side of the API.
     """
 
     USAGE = "usage"
@@ -251,6 +288,19 @@ def queued() -> Event:
 
 def delta(text: str) -> Event:
     return Event(kind=EventKind.DELTA, data={"text": text})
+
+
+def course_context_missing() -> Event:
+    """§10.2's onboarding-nudge signal. See `EventKind.COURSE_CONTEXT_MISSING`."""
+    return Event(kind=EventKind.COURSE_CONTEXT_MISSING, data={})
+
+
+def grounding(*, passage_count: int) -> Event:
+    """Retrieval found material and the answer is being written against it (§10.12).
+
+    A count, never a source. See `EventKind.GROUNDING`.
+    """
+    return Event(kind=EventKind.GROUNDING, data={"passage_count": passage_count})
 
 
 def reasoning(text: str) -> Event:

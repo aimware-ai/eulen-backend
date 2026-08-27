@@ -1,0 +1,429 @@
+"""The routing layer: one structured classification ahead of generation (§10.2, §9.5,
+§9.6, §32.32).
+
+## Model Experience
+
+**Model-visible text:** `ROUTING_INSTRUCTION` below, appended as one trailing user message
+after the turn it classifies, plus `ESCALATION_CLAUSE` for an account whose tier can act
+on it and `SOURCE_MENU`, which lists the sources actually registered in this deployment.
+The response schema itself travels in `response_format`, outside the message array
+(§9.6).
+
+**Token effect:** about 300 tokens of instruction plus the short menu, and a handful of
+output. **This is the highest-volume model call in the product** — it runs on every turn —
+so the number matters more here than anywhere else in this backend: it is paid once per
+turn, for every student, forever. It runs on the internal reasoning rung (§9.5) because
+classification is not reasoning, it is billed to the triggering turn through `w_aux`
+(§18.3), and a cached classification re-pays none of it (§10.2).
+
+**KV cache effect:** neutral, by construction. §9.4 rule 1 is that auxiliary calls
+**append, never prepend** — this replays the turn's unchanged system prompt and history and
+adds one trailing message. Two consequences worth stating separately, because they are
+different: it shares only region A with the *generation* call that follows it, since that
+call carries region B between the prompt and the history; and it shares a **growing,
+byte-stable prefix with the previous turn's router call in the same thread**, which is
+where the reuse actually comes from. That second property is why the instruction is
+appended rather than prepended, and it is also why it is the first target for §9.7's
+`dspy`-compiled artifact — a compile-time substitution of this string and nothing else.
+
+---
+
+**A routing step ahead of generation decides whether a turn needs grounded retrieval at
+all.** Purely conversational turns — greetings, casual exchange, a clarifying question
+about the last answer — do not trigger it, and paying for retrieval on those is the cost
+this call exists to avoid.
+
+**`deep_research_score` is the same classification's second threshold, not a second
+call** (§10.2, `EULEN_UX_BLUEPRINT.md` §6.3). Deep-research escalation extends this
+classification rather than duplicating it, and the extension is a field plus one clause —
+which is also why **the router never fires the escalation prompt for a tier that cannot
+act on it**: for an Idle student the second threshold is moot regardless of what the turn
+needs (§12.4), so the clause is omitted and the score is not asked for.
+
+**Classification degrades, it never fails a turn.** A provider failure, a malformed
+answer, or an unreachable cache produces `RoutingDecision.unavailable()` — grounding
+needed, every registered source eligible, no escalation, no detected language. That is the
+honest fallback rather than the cheap one: §10.1's baseline grounded retrieval is
+universal across every tier and cannot be tier-gated, so a router that failed closed would
+silently convert a classifier outage into an ungrounded product.
+
+**The cache is keyed by (thread, normalised turn), and briefly** (§10.2). A resend or a
+regenerate must not re-pay for classification — those are the same words in the same
+thread — while five minutes expires long before the same words could mean something
+different later in the same conversation.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import re
+import unicodedata
+from collections.abc import Sequence
+from datetime import timedelta
+from typing import Final
+
+from pydantic import BaseModel, Field, ValidationError
+
+from eulen.accounts.entitlements import DeepResearchAccess
+from eulen.accounts.ledger import Purpose
+from eulen.data.redis import Cache
+from eulen.inference.admission import QueuedCallback
+from eulen.inference.client import InferenceError, InferenceRequest
+from eulen.inference.metered import Turn
+from eulen.inference.reasoning import effort_for
+from eulen.inference.wire import Message
+from eulen.knowledge.sources import SourceKind
+
+logger = logging.getLogger(__name__)
+
+CACHE_ROLE: Final = "router"
+"""The key segment §4.4's cache role is subdivided by. `eulen:cache:router:<digest>`."""
+
+ROUTING_INSTRUCTION: Final = (
+    "Classify the student's most recent message. Do not answer it.\n\n"
+    "Decide first whether answering it well needs material retrieved from sources, or "
+    "whether it is ordinary conversation — a greeting, a thank-you, a follow-up about "
+    "something you already said, a request to rephrase or shorten. Ordinary conversation "
+    "needs no retrieval, and saying it does is the expensive mistake here.\n\n"
+    "If it does need retrieval, name the sources worth consulting from the list above, "
+    "most promising first, and leave out the ones that plainly do not fit. Say whether "
+    "the question is about a specific course the student is taking, as opposed to a "
+    "general academic or factual question. If the message names a topic narrow enough to "
+    "search for, give it as a short scope hint in the student's own words.\n\n"
+    "Report the language the message is written in as a two-letter code, and the dialect "
+    "if one is recognisable — for Arabic, name the regional dialect rather than the "
+    "country."
+)
+"""§10.2's classification, as the instruction that produces it.
+
+The order is deliberate. The retrieval question comes first and carries its own worked
+examples, because the failure mode of a router is not choosing badly among five sources —
+it is answering "yes, retrieve" to *every* turn, which makes the classifier a tax rather
+than a saving and puts a retrieval round trip in front of "thanks, that helped".
+
+"Do not answer it" is the second-cheapest clause in this module and prevents the most
+expensive output: a model handed a question and a schema will sometimes write the answer
+into a string field.
+"""
+
+ESCALATION_CLAUSE: Final = (
+    "Finally, score from 0 to 1 how much this question would benefit from a long, "
+    "multi-source research pass rather than a direct answer — a question that needs many "
+    "sources reconciled, a literature landscape, or a comparison across studies scores "
+    "high; a question with one correct answer scores low."
+)
+"""The second threshold on the same classification (§10.2, §12.4).
+
+**Omitted entirely for a tier that cannot act on it.** §12.4 makes Deep Research
+unavailable on Idle, and asking a classifier to score an escalation nothing can escalate
+to is paying tokens on the highest-volume call in the product for a number that is
+discarded. The field is then absent from the answer and defaults to zero, which is the
+same thing the tier gate would have concluded.
+"""
+
+SOURCE_MENU_HEADING: Final = "Sources available for this question:"
+
+SOURCE_DESCRIPTIONS: Final[dict[SourceKind, str]] = {
+    SourceKind.BOOK_LIBRARY: (
+        "course_material — textbooks and course material from the student's university and subject"
+    ),
+    SourceKind.PERSONAL_MATERIAL: (
+        "own_material — files and saved items the student uploaded themselves"
+    ),
+    SourceKind.ACADEMIC: (
+        "academic_literature — peer-reviewed papers, preprints and open-access journals"
+    ),
+    SourceKind.PAPER_PASSAGES: (
+        "paper_passages — specific passages inside academic papers, for a precise question"
+    ),
+    SourceKind.WEB_SEARCH: (
+        "web — general web pages, for current events and things no academic source covers"
+    ),
+}
+"""How each rung is described to the classifier.
+
+**Described by what it holds, never by its position in the hierarchy.** §10.1.1 makes the
+ordering configuration and §26.3 keeps the tier out of anything disclosed; a menu that
+said "rung 1" would leak the mechanism into the one place a compiled prompt artifact would
+then bake it (§9.7). The names are the enum's own values so that the answer maps back
+without a translation table nobody maintains.
+
+Only registered sources appear. A deployment without Firecrawl offers no `paper_passages`,
+so the classifier cannot select something the descent would immediately skip — which is
+the same "configuration is not availability" honesty §32.44 states, applied to what the
+model is told exists.
+"""
+
+
+class RoutingDecision(BaseModel):
+    """§10.2's structured answer, validated by §9.6's stack.
+
+    Every field has a default, and that is not laxity: §9.6's fallback path asks a model
+    for JSON in prose mode, and a schema whose every field is required turns one omitted
+    key into a failed classification and therefore a re-paid call. The defaults are the
+    conservative reading in each case — grounding needed, no escalation, no narrowing.
+    """
+
+    needs_retrieval: bool = True
+    """Whether answering this turn well needs material retrieved (§10.2).
+
+    Defaults to `True` because the two mistakes are not symmetric: retrieving for a
+    greeting costs a few hundred milliseconds and some CPU, while skipping retrieval for a
+    coursework question produces the ungrounded-confidence answer §6.2 forbids.
+    """
+
+    sources: list[SourceKind] = Field(default_factory=list)
+    """Which sources to consult, most promising first.
+
+    Advisory rather than binding: the descent walks §10.1.1's priority order, and this
+    narrows *which* rungs are eligible rather than reordering them. An empty list from a
+    turn that needs retrieval means the classifier declined to narrow, which
+    `sources.selected` reads as every registered source rather than as none.
+    """
+
+    scope_hint: str | None = None
+    """The topic worth searching for, in the student's own words, or null.
+
+    Used to sharpen the lexical arm on a turn whose full text is mostly preamble. Never
+    used to *replace* the turn: a hint is a second query, not a substitute for the first,
+    and a student's own phrasing is what the vector arm was embedded against.
+    """
+
+    is_course_specific: bool = False
+    """Whether this is a question about a course the student is taking (§10.2, §5.4).
+
+    §10.2: this is "the single fact that lets the client decide whether to resurface the
+    onboarding nudge". A student asking course questions with no university on file is
+    exactly who the nudge is for; a student asking general questions is not, and nudging
+    them would be the blocking onboarding §4.6.2 rules out arriving as a suggestion.
+    """
+
+    deep_research_score: float = Field(default=0.0, ge=0.0, le=1.0)
+    """The second threshold on this same classification (§10.2, §6.3 of the blueprint).
+
+    Zero for a tier that cannot escalate, because the clause that asks for it is not sent
+    (§12.4) — the value and its absence agree.
+    """
+
+    detected_language: str | None = None
+    """The language the message was written in, as a two-letter code, or null.
+
+    Stored on `messages.detected_language` and read by exactly two things (§7.8): dialect
+    mirroring in the system prompt (§22.2) and the language-specific retrieval behaviour
+    of §10.5. It never restricts input and never switches the UI language.
+    """
+
+    detected_dialect: str | None = None
+    """The regional dialect, where one is recognisable (§22.2).
+
+    §22.2 steers Eulen toward Jordanian Arabic while **mirroring the dialect present in
+    the student's input** rather than defaulting to Jordanian regardless — so a Gulf
+    speaker needs their dialect named before region A's clause can mirror it.
+    """
+
+    @classmethod
+    def unavailable(cls) -> RoutingDecision:
+        """What a turn classifies as when the classifier could not answer.
+
+        Grounding needed, no source narrowed, nothing detected, no escalation. §10.1 makes
+        baseline grounded retrieval universal and non-tier-gatable, so the fallback that
+        preserves the product is the one that retrieves — a router outage must degrade
+        latency, never the thing Eulen is.
+        """
+        return cls(needs_retrieval=True, sources=[], deep_research_score=0.0)
+
+
+_WHITESPACE: Final = re.compile(r"\s+")
+
+
+def normalise(turn: str) -> str:
+    """The turn as the cache key sees it (§10.2's "normalised turn").
+
+    NFKC, case-folded, whitespace collapsed. Enough that a resend of the same message with
+    a trailing newline hits the same entry, and not so much that two genuinely different
+    questions collide — this key decides whether a turn re-pays for classification, so a
+    normalisation that merged distinct turns would serve one turn's routing to another.
+
+    NFKC rather than NFC because this string is never read back: Arabic presentation forms
+    and full-width Latin are the same question typed on a different keyboard, and folding
+    them together is correct for a key and wrong for anything displayed.
+    """
+    folded = unicodedata.normalize("NFKC", turn).casefold()
+    return _WHITESPACE.sub(" ", folded).strip()
+
+
+def cache_key(thread_id: str, turn: str, *, registered: frozenset[SourceKind]) -> str:
+    """A digest of (thread, normalised turn, source menu).
+
+    The menu is in the key because it is in the prompt: a deployment that gains Firecrawl
+    mid-cache would otherwise keep serving classifications made when `paper_passages` did
+    not exist, and the entry would look valid for its whole TTL.
+
+    Hashed rather than concatenated because the turn is arbitrary user text, and a Redis
+    key built from one is a key containing whatever the student typed — including the
+    separator (§4.4's `namespaced_key` rejects an empty segment and cannot police a
+    colon inside one).
+    """
+    menu = ",".join(sorted(kind.value for kind in registered))
+    material = "\x1f".join((thread_id, normalise(turn), menu))
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+def source_menu(registered: Sequence[SourceKind]) -> str:
+    """The sources this deployment actually has, as the classifier reads them."""
+    lines = [f"- {SOURCE_DESCRIPTIONS[kind]}" for kind in registered]
+    return "\n".join((SOURCE_MENU_HEADING, *lines))
+
+
+def instruction(registered: Sequence[SourceKind], *, escalation: bool) -> str:
+    """The single trailing user message the classifier is asked with (§9.4, §32.32).
+
+    One message, appended. The turn's own system prompt and history are replayed unchanged
+    in front of it, which is what keeps the prefix cached — see this module's
+    `Model Experience` block.
+    """
+    parts = [source_menu(registered), ROUTING_INSTRUCTION]
+    if escalation:
+        parts.append(ESCALATION_CLAUSE)
+    return "\n\n".join(parts)
+
+
+def escalation_applies(access: DeepResearchAccess) -> bool:
+    """Whether this account's tier can act on the second threshold (§12.4).
+
+    `NONE` is Idle, where the auto-suggested prompt never fires and the manual button is
+    visible but locked. Asking for a score nothing can use is the one avoidable cost on
+    the busiest call in the product.
+    """
+    return access is not DeepResearchAccess.NONE
+
+
+class Router:
+    """§10.2's classification step, with its brief cache in front of it.
+
+    One instance per process. It holds the cache and the configuration and no per-turn
+    state, so the same object classifies every turn on every replica against one Redis
+    keyspace — which is what makes a resend on a *different* replica still a cache hit.
+    """
+
+    def __init__(self, cache: Cache, *, ttl: timedelta) -> None:
+        self._cache = cache
+        self._ttl = ttl
+
+    async def cached(self, key: str) -> RoutingDecision | None:
+        """A previous classification of these words in this thread, or `None`.
+
+        Every failure path here returns `None` and logs. A cache that cannot be read is a
+        classification that gets made again — slower and more expensive, never wrong —
+        while an exception raised out of a cache read would fail a turn over an
+        optimisation.
+        """
+        try:
+            stored = await self._cache.get(CACHE_ROLE, key)
+        except Exception:
+            logger.warning("Routing cache unavailable; classifying again", exc_info=True)
+            return None
+        if stored is None:
+            return None
+        try:
+            return RoutingDecision.model_validate_json(stored)
+        except ValidationError:
+            # A cached value that no longer validates is a schema that changed under a
+            # live cache. Dropping it silently is correct: the entry expires in minutes
+            # and re-classifying costs one call, while trusting a partially-decoded
+            # decision would route a turn on fields that mean something else now.
+            logger.info("Cached routing decision no longer validates; classifying again")
+            return None
+
+    async def remember(self, key: str, decision: RoutingDecision) -> None:
+        """Cache one classification for `ttl` (§10.2, §4.4's mandatory-TTL rule)."""
+        try:
+            await self._cache.set(CACHE_ROLE, key, value=decision.model_dump_json(), ttl=self._ttl)
+        except Exception:
+            logger.warning("Routing decision could not be cached", exc_info=True)
+
+    async def classify(
+        self,
+        turn: Turn,
+        *,
+        replay: Sequence[Message],
+        registered: Sequence[SourceKind],
+        escalation: bool,
+        thread_id: str,
+        content: str,
+        on_queued: QueuedCallback | None = None,
+    ) -> RoutingDecision:
+        """Classify one turn, at `purpose = router` on the internal rung (§10.2, §9.5).
+
+        `replay` is the turn's own unchanged prefix — region A, the history, and the
+        student's current message — which this appends one trailing instruction to (§9.4
+        rule 1). It is passed in rather than assembled here because region A belongs to
+        `inference/prompt.py` and the history to the conversation layer; a classifier that
+        built its own prompt would be a second place the shared prefix is defined, and the
+        day the two disagree is the day every router call misses the cache.
+
+        The call goes through the turn's own `MeteredInference.Turn`, so it passes §20.2's
+        admission like every other request and is attributed to the reservation the turn
+        was admitted against — which is what makes `w_aux` a measurement of the router's
+        real cost rather than an assumption about it (§18.3, §32.68). `on_queued` is
+        forwarded for the same reason it is on every other admitted call: a turn that waits
+        at the router waits, and §20.3's status must reach the client from wherever the
+        wait actually happened.
+
+        Returns `RoutingDecision.unavailable()` on any provider or validation failure. See
+        this module's docstring: the fallback that preserves the product is the one that
+        retrieves.
+        """
+        key = cache_key(thread_id, content, registered=frozenset(registered))
+        remembered = await self.cached(key)
+        if remembered is not None:
+            return remembered
+
+        request = InferenceRequest(
+            messages=(*replay, Message.user(instruction(registered, escalation=escalation))),
+            purpose=Purpose.ROUTER,
+            effort=effort_for(Purpose.ROUTER, None),
+        )
+        try:
+            result = await turn.parse(request, RoutingDecision, on_queued=on_queued)
+        except InferenceError:
+            logger.warning(
+                "Routing classification unavailable; retrieving without it", exc_info=True
+            )
+            return RoutingDecision.unavailable()
+
+        decision = result.value
+        if not escalation and decision.deep_research_score:
+            # The clause was not sent, so any score is the model inventing one. Discarding
+            # it keeps §12.4's rule true at the point it is read rather than at the point
+            # it is asked for.
+            decision = decision.model_copy(update={"deep_research_score": 0.0})
+        decision = decision.model_copy(
+            update={"sources": [kind for kind in decision.sources if kind in set(registered)]}
+        )
+        await self.remember(key, decision)
+        return decision
+
+
+def as_json(decision: RoutingDecision) -> str:
+    """One classification, for a log line. Never for storage."""
+    return json.dumps(decision.model_dump(mode="json"), ensure_ascii=False, separators=(",", ":"))
+
+
+__all__ = [
+    "CACHE_ROLE",
+    "ESCALATION_CLAUSE",
+    "ROUTING_INSTRUCTION",
+    "SOURCE_DESCRIPTIONS",
+    "SOURCE_MENU_HEADING",
+    "Router",
+    "RoutingDecision",
+    "as_json",
+    "cache_key",
+    "escalation_applies",
+    "instruction",
+    "normalise",
+    "source_menu",
+]

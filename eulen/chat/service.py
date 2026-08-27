@@ -42,7 +42,15 @@ from datetime import datetime
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.chat.models import Generation, GenerationStatus, Message, MessageRole, Thread
+from eulen.chat.models import (
+    Generation,
+    GenerationStatus,
+    Message,
+    MessageCitation,
+    MessageRole,
+    Thread,
+)
+from eulen.knowledge.models import CorpusChunk, CorpusDocument
 
 logger = logging.getLogger(__name__)
 
@@ -376,6 +384,76 @@ async def count_turns(session: AsyncSession, thread_id: uuid.UUID) -> int:
         .where(Message.thread_id == thread_id, Message.role == MessageRole.USER)
     )
     return int(found.scalar_one())
+
+
+@dataclass(frozen=True, slots=True)
+class CitedPassage:
+    """One verified citation, joined to the passage it names (§10.12, §6.2).
+
+    A read model rather than the ORM row, because rendering a citation needs three tables
+    — the citation, its chunk, and the chunk's document — and handing a route a detached
+    `MessageCitation` would make the document's title a lazy load on a closed session.
+    """
+
+    id: uuid.UUID
+    message_id: uuid.UUID
+    quote: str
+    document_title: str
+    page: int | None
+    bbox: dict[str, float] | None
+    char_start: int
+    char_end: int
+
+
+async def citations_for(
+    session: AsyncSession, message_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, tuple[CitedPassage, ...]]:
+    """Every **verified** citation on these messages, grouped by message (§10.12).
+
+    **Verified only.** `message_citations` holds failures too, because §25.3 monitors the
+    rate — but a span that failed verification was stripped from the answer before the
+    student saw it, and returning it here would put back exactly what §10.12 removed.
+
+    One query for a whole thread rather than one per message: the thread read renders every
+    message's sources at once, and a per-message query would be a page of round trips on
+    the most-read endpoint in the product.
+    """
+    if not message_ids:
+        return {}
+    found = await session.execute(
+        select(
+            MessageCitation.id,
+            MessageCitation.message_id,
+            MessageCitation.quote,
+            MessageCitation.char_start,
+            MessageCitation.char_end,
+            MessageCitation.page,
+            CorpusChunk.bbox,
+            CorpusDocument.title,
+        )
+        .join(CorpusChunk, CorpusChunk.id == MessageCitation.chunk_id)
+        .join(CorpusDocument, CorpusDocument.id == CorpusChunk.document_id)
+        .where(
+            MessageCitation.message_id.in_(tuple(message_ids)),
+            MessageCitation.verified.is_(True),
+        )
+        .order_by(MessageCitation.created_at, MessageCitation.id)
+    )
+    grouped: dict[uuid.UUID, list[CitedPassage]] = {}
+    for row in found:
+        grouped.setdefault(row.message_id, []).append(
+            CitedPassage(
+                id=row.id,
+                message_id=row.message_id,
+                quote=row.quote,
+                document_title=row.title,
+                page=row.page,
+                bbox=dict(row.bbox) if row.bbox is not None else None,
+                char_start=row.char_start,
+                char_end=row.char_end,
+            )
+        )
+    return {message_id: tuple(rows) for message_id, rows in grouped.items()}
 
 
 def latest_of(path: Sequence[Message], role: MessageRole) -> Message | None:

@@ -7,14 +7,15 @@
 `CONTEXT_CLOSE`, the `ABOUT_THE_STUDENT` and `REMEMBERED` headings, and
 `COMPACTED_HISTORY` — the label a compaction summary is carried under. Everything else it
 places was authored elsewhere: region A by `prompt.py`, the student's own words by the
-student, memory content by the memory layer.
+student, memory content by the memory layer, and the retrieved-passage block by
+`knowledge/passages.py`, which this module positions but does not write.
 
 **Token effect:** about 30 tokens of framing per turn, plus whatever region B's contents
 cost — a bounded profile line and up to `MEMORY_TOP_K` remembered facts, so on the order
-of 150 tokens in total for a student Eulen knows well, and near zero for a new one. The
-framing earns its cost by making the boundary between Eulen's knowledge of the student
-and the student's own words unambiguous, which is what §21.3's trust separation needs to
-be true structurally rather than by tone.
+of 150 tokens in total for a student Eulen knows well, and near zero for a new one. A
+grounded turn adds the passage block on top of that, which is the largest single item in
+an assembled context and is bounded by `retrieval_top_k` and by priority-4 truncation
+below.
 
 **KV cache effect:** region B sits **after** region A and is byte-identical between turns
 whose inputs have not changed, so an unchanged profile and an unchanged memory selection
@@ -23,6 +24,14 @@ re-read free. It is **not** in the system prompt, and that placement is the whol
 prefix on every single turn. When region B does change, everything after it re-enters as
 uncached input once — which is why memory selection is capped and stable-ordered rather
 than re-ranked freely.
+
+**Region B is two messages, and the order of the two is a cache decision.** The
+student-knowledge snapshot comes first and the retrieved-passage block second, because the
+snapshot is stable across turns and the passages change on every grounded one: putting the
+passages first would push the stable half behind the cache boundary and re-pay for a
+profile and a memory selection that had not changed. It also keeps
+`generations.context_hash` answering the question it was added for — whether the snapshot
+was byte-identical to last turn's — which a digest including per-turn passages could not.
 
 ---
 
@@ -34,7 +43,7 @@ same total and §8.4's strict priority order decides what is dropped:
 | 1 | Region A — safety and identity | **Never dropped.** The request fails first |
 | 2 | The current user turn | Never dropped |
 | 3 | The user-specific prompt | Never dropped; it is small and bounded |
-| 4 | Retrieved passages | Phase 7. Capped by rank, lowest first |
+| 4 | Retrieved passages | Capped by rank, lowest first |
 | 5 | Memory output | Capped top-k before it reaches here (§11.5) |
 | 6 | Conversation history | Oldest-first, with a verbatim-retained tail |
 
@@ -55,7 +64,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
 
@@ -106,6 +115,22 @@ changes rarely between turns, which is what keeps region B cacheable.
 are "implementation-phase engineering, explicitly not product decisions" — and §10.13's
 harness is where it gets tuned against evidence rather than judgement.
 """
+
+GroundingFn = Callable[[int], str | None]
+"""How the assembler obtains region B's second message at a given passage count (§8.4).
+
+A callable rather than a list of passages, and for the same reason `chat/turn.py` takes an
+embedding function rather than a client: **this module owns the budget and the knowledge
+layer owns what a passage looks like in front of a model.** Handing the assembler passages
+would mean `inference` importing `knowledge` to know how to render one, and handing the
+knowledge layer a budget would mean it counting tokens against a ceiling it does not hold.
+
+It is called with the number of passages to include, highest-ranked first, and returns the
+rendered block or `None` where there is nothing to say. Priority-4 truncation is therefore
+"ask for one fewer" rather than "cut a string", which is what keeps a trimmed block a
+well-formed block rather than a delimiter with no closing.
+"""
+
 
 VERBATIM_TAIL: Final = 6
 """How many of the most recent messages are never summarised away (§8.4 priority 6).
@@ -198,7 +223,15 @@ class Assembly:
 
     dropped_history_messages: int = 0
     dropped_memories: int = 0
-    """What priority-ordered truncation removed, recorded as §8.4 requires."""
+    dropped_passages: int = 0
+    """What priority-ordered truncation removed, recorded as §8.4 requires.
+
+    Three counters rather than one, because they answer three different questions. History
+    dropped means the thread outgrew its budget; memory dropped means the top-k cap bound
+    before the budget did; **passages dropped means retrieval found more than the turn
+    could afford to read**, which is the one of the three that changes what a student was
+    told rather than only how much context the model had.
+    """
 
     def payload(self, *, attachment_byte_budget: int) -> list[dict[str, Any]]:
         """The wire payload this assembly produces."""
@@ -255,6 +288,7 @@ class _Budget:
     spent: int = 0
     dropped_history: int = 0
     dropped_memories: int = 0
+    dropped_passages: int = 0
     kept: list[Message] = field(default_factory=list)
 
     @property
@@ -271,13 +305,28 @@ def assemble(
     turn: Turn,
     budget: int,
     summary: str | None = None,
+    grounding: GroundingFn | None = None,
+    passage_count: int = 0,
 ) -> Assembly:
     """Build one turn's context under §8.4's strict priority order.
 
-    The order below is the priority table, executed. Region A and the current turn are
-    reserved first and together decide whether the turn is possible at all; the
-    user-specific prompt is next and is never dropped because it is small and bounded;
-    history is last and is evicted oldest-first with a verbatim tail.
+    The order below is the priority table, executed:
+
+    1. **Region A and the current turn** are reserved together and neither is ever
+       dropped, so if they do not fit there is no assembly to attempt.
+    2. **The profile** (priority 3) is reserved next. It is never dropped and it is small
+       and bounded, so reserving it costs almost nothing and guarantees a student is
+       recognised on a turn where everything else had to give.
+    3. **Retrieved passages** (priority 4) take what is left, trimmed from the
+       lowest-ranked end.
+    4. **Memory** (priority 5) grows the reserved profile back into a full snapshot.
+    5. **History** (priority 6) is evicted oldest-first, with a verbatim-retained tail.
+
+    **The fitting order is the priority order; the emission order is not.** Passages are
+    fitted before memory because §8.4 ranks them above it, and emitted after the whole
+    snapshot because the snapshot is the byte-stable half of region B and putting a
+    per-turn block in front of it would re-pay for a profile that had not changed. Those
+    are two different questions and this function answers both.
 
     Raises `ContextTooLargeError` where priorities 1 and 2 do not fit. That is the whole
     of §8.4's safety-preservation guarantee, and `tests/eulen/inference/test_context.py`
@@ -288,16 +337,29 @@ def assemble(
 
     # Priorities 1 and 2, reserved together: neither is ever dropped, so if they do not
     # fit there is no assembly to attempt.
-    floor = _tokens((prefix, current))
-    if floor > budget:
-        raise ContextTooLargeError(required=floor, budget=budget)
-
+    floor = ensure_floor_fits(language=language, turn=turn, budget=budget)
     state = _Budget(limit=budget, spent=floor)
 
-    # Priority 3 and 5. The user-specific prompt is never dropped; memory is already
-    # capped at top-k before it arrives (§11.5), and is trimmed here only where region B
-    # as a whole cannot fit — in which case the profile survives and the facts do not,
-    # which is the priority order those two sit at.
+    # Priority 3, reserved before anything evictable competes for it. The profile is
+    # never dropped; region B gives way entirely only where even the profile alone will
+    # not fit, which is the one case where a half-stated profile would be worse than none.
+    profile_only = region_b(profile, ())
+    profile_cost = count_message(_wire(profile_only)) if profile_only is not None else 0
+    if profile_cost > state.remaining:
+        profile_cost = 0
+    state.spent += profile_cost
+
+    # Priority 4. Trimmed from the lowest-ranked end, because the passages arrive ranked
+    # and the one earning its tokens least is the one at the bottom.
+    passages, dropped_passages = _fit_grounding(grounding, passage_count, state.remaining)
+    state.dropped_passages = dropped_passages
+    if passages is not None:
+        state.spent += count_message(_wire(passages))
+
+    # Priority 5. Memory is already capped at top-k before it arrives (§11.5); this grows
+    # the reserved profile back into a full snapshot with whatever room is left, which is
+    # why the profile's own reservation is handed back to the budget it came from.
+    state.spent -= profile_cost
     snapshot, dropped_memories = _fit_region_b(profile, memories, state.remaining)
     state.dropped_memories = dropped_memories
     if snapshot is not None:
@@ -311,16 +373,19 @@ def assemble(
     assembled: list[Message] = [prefix]
     if snapshot is not None:
         assembled.append(snapshot)
+    if passages is not None:
+        assembled.append(passages)
     assembled.extend(kept)
     assembled.append(current)
 
     estimated = _tokens(assembled)
-    if state.dropped_history or state.dropped_memories:
+    if state.dropped_history or state.dropped_memories or state.dropped_passages:
         logger.info(
             "Context truncated under budget",
             extra={
                 "dropped_history_messages": state.dropped_history,
                 "dropped_memories": state.dropped_memories,
+                "dropped_passages": state.dropped_passages,
                 "estimated_input_tokens": estimated,
             },
         )
@@ -330,7 +395,57 @@ def assemble(
         context_hash=_digest(snapshot),
         dropped_history_messages=state.dropped_history,
         dropped_memories=state.dropped_memories,
+        dropped_passages=state.dropped_passages,
     )
+
+
+def ensure_floor_fits(*, language: Language, turn: Turn, budget: int) -> int:
+    """§8.4's priorities 1 and 2, checked on their own. Returns what they cost.
+
+    **The only part of assembly that can refuse, isolated so it can be asked early.**
+    Region A and the current turn are the two things never dropped, so if they do not fit
+    there is no assembly to attempt — and nothing added later can change that answer,
+    because everything above them in the message list is evictable by construction. A turn
+    is therefore refused before the reservation that would pay for retrieval and a model
+    call (§18.5), which is the difference between a student being told their message is too
+    long and a student being charged to be told it.
+
+    `assemble` calls the same function rather than repeating the arithmetic, so the two can
+    never disagree about what "fits" means.
+    """
+    floor = _tokens((region_a(language), Message.user(turn.content, turn.attachments)))
+    if floor > budget:
+        raise ContextTooLargeError(required=floor, budget=budget)
+    return floor
+
+
+def _fit_grounding(
+    grounding: GroundingFn | None, available: int, remaining: int
+) -> tuple[Message | None, int]:
+    """Region B's second message, trimmed from the lowest-ranked passage down (§8.4).
+
+    Asks for fewer passages until the block fits, which is what "capped by rank, lowest
+    first" means when the unit of truncation is a rendered block rather than a list this
+    module holds. The renderer is a callable rather than a passage list for the reason
+    `chat/turn.py` passes an embedding function rather than a client: the assembler owns
+    the budget and the knowledge layer owns what a passage looks like in front of a model,
+    and neither has to import the other to agree on a number.
+
+    **Zero passages still calls the renderer.** A turn that consulted every rung and found
+    nothing produces §10.11's capability-state notice rather than no block at all — that
+    notice is what stops `error` being answered as `empty`, it is a few dozen tokens, and
+    dropping it would save nothing and cost the distinction.
+    """
+    if grounding is None:
+        return None, 0
+    for count in range(available, -1, -1):
+        rendered = grounding(count)
+        if rendered is None:
+            return None, available - count
+        message = Message.user(rendered)
+        if count_message(_wire(message)) <= remaining:
+            return message, available - count
+    return None, available
 
 
 def _fit_region_b(
@@ -422,9 +537,11 @@ __all__ = [
     "VERBATIM_TAIL",
     "Assembly",
     "ContextTooLargeError",
+    "GroundingFn",
     "Profile",
     "Turn",
     "assemble",
+    "ensure_floor_fits",
     "history",
     "region_b",
     "strip_deleted",

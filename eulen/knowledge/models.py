@@ -1,0 +1,520 @@
+"""The retrieval tables of §4.2's `knowledge` domain: documents, chunks, their
+embeddings, and the per-turn record of what was consulted (§10.4, §10.11, §32.38).
+
+**`(document_id, page, bbox)` is the addressing primitive, and it is why this schema
+exists in this shape rather than a simpler one** (§10.4, §32.38). `EULEN_UX_BLUEPRINT.md`
+§6.2 promises "the passage, not just a title — exactly where the claim came from", and
+that promise silently depends on the parse stage emitting coordinates. Adding the columns
+after ingestion means re-ingesting the entire corpus, so they are here from the first
+migration that creates the table rather than from the phase that first renders a
+highlight.
+
+**`page` and `bbox` are nullable together, never apart.** §4.2 declares both nullable
+because not every source is paginated — a cached web page has no page 3 — while §10.4
+makes them mandatory on every chunk that *has* a page. The check constraint below is that
+distinction expressed once: a bbox without a page addresses nothing, and a page whose
+rectangle was lost cannot satisfy §10.12's second verification. Ingestion (Phase 9)
+enforces presence for the paginated kinds; the schema enforces coherence for all of them.
+
+**`corpus_chunk_embeddings` is a separate table so re-embedding never rewrites chunk
+rows** (§4.2). The opposite choice is the one `user_memories` makes, and both are right
+for their own read pattern: a student's memories are few and read whole, so the vector
+lives on the row (§11.2); a corpus is millions of chunks re-embedded in bulk whenever the
+embedding model changes (§18.9 Group C), and rewriting `corpus_chunks` to do it would
+touch every quality flag, bbox and page in the corpus to change a number none of them
+depend on. The primary key is `(chunk_id, model)`, which is what lets a re-embedding run
+alongside the model it replaces rather than after it.
+
+**`licence_cleared_at` is a schema-enforced correctness mechanism, not a project
+dependency** (§10.3.1, plan §0.5). It is `null` until clearance is recorded and **the
+retrieval query filters on it unconditionally**: an uncleared document may be ingested and
+indexed for internal evaluation and can never be returned to a student. `§29.2`'s
+licence-gate test holds that against the query rather than against this paragraph.
+
+**`search_vector` carries the lexical arm** (§10.5). §4.2's column list does not name it
+because §4.2 names what a table is *for*; §10.5 requires "Postgres full-text/BM25"
+candidate generation with "an Arabic-aware text-search configuration", and a `tsvector`
+computed per query rather than stored is a sequential scan of the corpus on every turn.
+It is written by whatever inserts the chunk, against the configuration its document's
+language selects — see `eulen/knowledge/text.py`, which owns that choice.
+
+**`owner_user_id` exists because §32.21 puts every tenant filter in application code.**
+§4.2's `kind` includes `user_upload`, and a user-owned document with no owner column
+cannot be filtered — the personal-material rung of §10.1.1 would return every student's
+uploads to every student. It is nullable because the book library, papers and cached
+pages have no owner, and indexed because the rung's every query filters on it.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from enum import StrEnum
+from typing import Any, Final
+
+from pgvector.sqlalchemy import Vector
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Enum,
+    Float,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    PrimaryKeyConstraint,
+    Text,
+)
+from sqlalchemy import text as sql_text
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TSVECTOR
+from sqlalchemy.orm import Mapped, mapped_column
+
+from eulen.data.base import Base
+
+EMBEDDING_DIMENSIONS: Final = 1024
+"""The dimensionality of `corpus_chunk_embeddings.embedding` (§10.4's `vector(N)`,
+§32.14).
+
+**The same 1024 `user_memories` uses, and deliberately the same number.** §32.14 caps the
+dimension at 2000 so a pgvector index remains possible; what fixes it at 1024 is that
+every multilingual embedding model the provisioned inference account serves returns
+exactly that — `BAAI/bge-m3`, `intfloat/multilingual-e5-large`,
+`Qwen/Qwen3-Embedding-0.6B` — and §22.1 makes an English-only embedding unusable by
+definition. Choosing the dimension every viable candidate shares means a model change
+stays a configuration change (§30.3) rather than a migration plus a re-embedding of the
+entire corpus.
+
+Two vectors of the same dimension are not interchangeable, which is why `model` is part
+of this table's primary key rather than a note about it: a query embedded with one model
+and ranked against another's vectors returns confident nonsense.
+"""
+
+
+class DocumentKind(StrEnum):
+    """§4.2's `corpus_documents.kind` — what sort of thing this document is.
+
+    The four §4.2 names, and the value is what decides which rung of §10.1.1's hierarchy
+    a chunk of it can answer from. It is **not** a retrieval tier and never reaches a
+    client (§10.6, §26.3): it says what the document is, not where it sits in a ranking.
+    """
+
+    BOOK = "book"
+    """A scanned or born-digital textbook from the book library (§10.3)."""
+
+    USER_UPLOAD = "user_upload"
+    """A student's own attachment or Library item — theirs, and scoped to them."""
+
+    PAPER = "paper"
+    """An academic paper retrieved through the source stack (§10.7, §10.8)."""
+
+    WEB = "web"
+    """A fetched page, extracted and cached (§10.9, §10.10)."""
+
+
+class CapabilityState(StrEnum):
+    """§10.11's four-plus-one states, returned by every source and recorded per turn.
+
+    **`error` is never presented as `empty`, and that is the whole reason this enum has
+    five members rather than a boolean** (§32.44). "No such silo exists for this
+    university", "the silo exists but is empty", "the silo has content but nothing
+    matched", and "the retrieval service errored" are four different truths, and telling
+    a student their coursework lacks something when a provider timed out is a false
+    statement about their coursework.
+
+    These are **fallback triggers, not terminal conditions** (§10.1.1): every one of them
+    means the descent continues to the next rung, and none of them is a failed turn.
+    """
+
+    OK = "ok"
+    """Consulted, returned results."""
+
+    EMPTY = "empty"
+    """Consulted, and genuinely nothing matched."""
+
+    ABSENT = "absent"
+    """The scope does not exist — no silo for this university or major, no personal
+    material at all."""
+
+    ERROR = "error"
+    """The source failed or timed out. Never reported as `empty`."""
+
+    NOT_CHECKED = "not_checked"
+    """Deliberately not consulted this turn.
+
+    **A configured-but-unprobed source reports this, never `ok`** (§10.11's standing
+    rule). Why it was not consulted is `RetrievalEvent.not_checked_reason`, because
+    §10.1.1 requires the rungs that were *skipped* recorded alongside the ones that were
+    walked — without that, a quality regression caused by a silently unavailable source
+    is indistinguishable from a model regression.
+    """
+
+
+class NotCheckedReason(StrEnum):
+    """Why a rung was skipped, for the `not_checked` rows of `retrieval_events`.
+
+    §10.1.1's third implementation requirement — "what was actually consulted is recorded
+    per turn... including rungs skipped and why" — as a closed enum rather than free text,
+    because the question this column answers is a `GROUP BY`: which rung stopped being
+    consulted, and starting when.
+    """
+
+    ROUTER_DID_NOT_SELECT = "router_did_not_select"
+    """§10.2's classification did not name this source for this turn."""
+
+    SOURCE_UNAVAILABLE = "source_unavailable"
+    """The source is not available in this deployment — unconfigured, contractually
+    absent, or its health state says so (§10.1.1, §0.5's Elicit case). A skipped rung,
+    never a failed process."""
+
+    RUNG_CEILING_REACHED = "rung_ceiling_reached"
+    """§10.1.1's per-turn rung ceiling bound before this rung's turn came."""
+
+    BUDGET_EXHAUSTED = "budget_exhausted"
+    """The descent's shared deadline passed before this rung's turn came."""
+
+    SATISFIED_HIGHER = "satisfied_higher"
+    """A higher rung already satisfied the turn. §10.1.1: "Descent stops at the first
+    rung that satisfies the turn." """
+
+    SCOPE_EXCLUDED = "scope_excluded"
+    """§10.6's explicit per-turn scope narrowed the turn to something this rung does not
+    hold."""
+
+    NOT_ENTITLED = "not_entitled"
+    """The account's tier does not include this source. Baseline grounded retrieval is
+    universal (§10.1) — this covers the toggleable and tier-gated rungs above it."""
+
+
+def _enum(python_type: type[StrEnum], name: str) -> Enum:
+    """A native Postgres enum storing the members' values, not their names."""
+    return Enum(
+        python_type,
+        name=name,
+        native_enum=True,
+        values_callable=lambda enum_type: [member.value for member in enum_type],
+    )
+
+
+class CorpusDocument(Base):
+    """§4.2's `corpus_documents`: one source document, whatever produced it."""
+
+    __tablename__ = "corpus_documents"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["university_id"],
+            ["universities.id"],
+            name="fk_corpus_documents_university_id_universities",
+        ),
+        ForeignKeyConstraint(
+            ["major_id"], ["majors.id"], name="fk_corpus_documents_major_id_majors"
+        ),
+        ForeignKeyConstraint(
+            ["owner_user_id"], ["users.id"], name="fk_corpus_documents_owner_user_id_users"
+        ),
+        # §10.5's silo predicate, in the order the query filters: the kind first because
+        # every rung names one, then the two scope columns the boost is derived from.
+        Index(
+            "ix_corpus_documents_kind_university_id_major_id",
+            "kind",
+            "university_id",
+            "major_id",
+        ),
+        # The personal-material rung's whole read (§10.1.1 rung 2), and the tenant filter
+        # §32.21 puts in application code — which makes this the most-used predicate on
+        # the table for that rung.
+        Index("ix_corpus_documents_owner_user_id", "owner_user_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    kind: Mapped[DocumentKind] = mapped_column(_enum(DocumentKind, "document_kind"), nullable=False)
+
+    title: Mapped[str] = mapped_column(nullable=False)
+    """What a citation names. Non-null because a passage a student cannot attribute is a
+    passage that fails §6.2's promise — an untitled document is given a title at
+    ingestion, never left for the citation renderer to invent."""
+
+    language: Mapped[str] = mapped_column(nullable=False)
+    """The document's declared language, as a BCP-47 primary subtag (`en`, `ar`).
+
+    Text rather than the `Language` enum of `accounts`: that enum is the two languages
+    Eulen's *interface* exists in (§22.1), and a corpus holds documents in languages no
+    interface is written for. It selects the text-search configuration for this document's
+    chunks (§10.5) and is what §10.3.3's script check compares against.
+    """
+
+    owner_user_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The student this document belongs to, or null where it belongs to no one.
+
+    Non-null exactly for `user_upload`. See this module's docstring: §32.21 puts every
+    tenant filter in application code, so the column the filter needs has to exist.
+    """
+
+    university_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    major_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """§10.5's silo scoping — **metadata predicates on one index, not three indexes**
+    (§32.39).
+
+    Both nullable, and the nulls are the global layer: a document scoped to neither is
+    the fallback covering everything, which is what makes §4.4.4's graceful degradation a
+    ranking property rather than a multi-query orchestration.
+    """
+
+    licence_cleared_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When this document was cleared for commercial use, or null (§10.3.1).
+
+    **The retrieval query filters on it unconditionally.** §4.3.2's sourcing principle is
+    enforced in the schema rather than by process discipline: an uncleared document can be
+    ingested and indexed for internal evaluation and can never be returned to a student.
+    The clearance record itself is outside this backend; the flag it sets is not.
+    """
+
+    born_digital: Mapped[bool] = mapped_column(
+        Boolean, server_default=sql_text("true"), nullable=False
+    )
+    """Whether the source carried a usable text layer, so no OCR was spent on it
+    (§10.3.2). Recorded because it is the branch the ingestion cost model turns on."""
+
+    parse_engine: Mapped[str | None] = mapped_column(default=None)
+    """Which engine produced this document's chunks (§10.3.4).
+
+    Text rather than an enum, and null until something parses: the engine choice is
+    `[OPEN]` pending the Arabic acceptance gate, the pipeline is built engine-agnostic
+    behind one `DocumentParser` protocol, and a native enum would turn the bake-off's
+    outcome into a migration over rows that were accurate when written.
+    """
+
+    parse_confidence: Mapped[float | None] = mapped_column(Float, default=None)
+    """§10.3.3's per-page extraction confidence, averaged over the document.
+
+    Null where nothing has measured it. It is a ranking input rather than a gate —
+    §10.3.3's standing discipline is **flag rather than delete**, resolved at the
+    retrieval boundary where context exists.
+    """
+
+
+class CorpusChunk(Base):
+    """§4.2's `corpus_chunks`: the retrieval unit, rectangle-addressed (§10.4)."""
+
+    __tablename__ = "corpus_chunks"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["document_id"],
+            ["corpus_documents.id"],
+            name="fk_corpus_chunks_document_id_corpus_documents",
+        ),
+        # A bbox without a page addresses nothing, and a page whose rectangle was lost
+        # cannot satisfy §10.12's page-span check. They travel together or not at all.
+        CheckConstraint(
+            "(page IS NULL) = (bbox IS NULL)",
+            name="page_and_bbox_together",
+        ),
+        # Reading a document back in order — what a citation renderer and the ingestion
+        # pipeline's own idempotency both do.
+        Index("ix_corpus_chunks_document_id_order_index", "document_id", "order_index"),
+        # §10.5's lexical arm. GIN over the stored vector, because computing
+        # `to_tsvector` per query is a sequential scan of the corpus on every turn.
+        Index("ix_corpus_chunks_search_vector", "search_vector", postgresql_using="gin"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    document_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+
+    page: Mapped[int | None] = mapped_column(Integer, default=None)
+    """The 1-based page this chunk was taken from, or null where the source has no pages.
+
+    §10.12's second verification reads it: a quoted span citing page 14 must come from a
+    chunk whose own span contains page 14. A citation to a chunk with no page carries no
+    page either, which is the honest shape for a web page rather than a fabricated one.
+    """
+
+    bbox: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True), default=None)
+    """The rectangle on `page` this chunk occupies (§10.4, §32.38).
+
+    `{"top","left","width","height"}` as **fractions of the visible, rotated page**, with
+    a top-left origin — the output of `eulen/knowledge/geometry.py`'s `normalise`, and the
+    shape `@anaralabs/lector`'s `HighlightRect` consumes. Page rotation (`/Rotate`),
+    `CropBox` versus `MediaBox`, and the OCR-versus-native coordinate space are all
+    reconciled there, so everything downstream reads one space and no consumer has to know
+    which parser produced a chunk.
+
+    Fractions rather than points, because a point value is only meaningful beside the page
+    dimensions that produced it: a client rendering at a different zoom or DPI would need
+    those dimensions to use it, and a fraction survives every re-render.
+
+    `jsonb` rather than four columns because the frontend counterpart consumes it as an
+    object and because a chunk spanning a column break will eventually carry more than one
+    rectangle without a migration.
+
+    **`none_as_null=True`, and it is load-bearing rather than tidy.** SQLAlchemy's default
+    stores a Python `None` in a JSON column as the JSON value `null`, which is not SQL
+    `NULL`: the check constraint pairing this column with `page` would reject an
+    unpaginated chunk, and `bbox IS NULL` would be false for every row that has no
+    rectangle. Both failures are silent in Python and visible only in Postgres.
+    """
+
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    """The chunk's own words, verbatim.
+
+    **This is the string §10.12's substring check runs against**, which is why nothing
+    normalises it on the way in: a quote is verified against what the document actually
+    says, and a chunk rewritten at ingestion is a chunk no quotation can match.
+    """
+
+    token_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    """What including this chunk costs the context budget (§8.1, §8.7).
+
+    Measured at ingestion rather than at retrieval, because §8.4's truncation runs on
+    every grounded turn and counting a corpus's tokens per turn would be paying the
+    ingestion cost again on the request path.
+    """
+
+    order_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    """This chunk's position within its document, from zero."""
+
+    quality_flags: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), server_default=sql_text("'{}'"), nullable=False
+    )
+    """§10.3.3's three quality gates, as flags rather than as deletions.
+
+    The standing discipline is **flag rather than delete**: suspect content is marked and
+    resolved at the retrieval boundary where context exists, never dropped silently at
+    parse time. An empty array is a chunk nothing objected to.
+    """
+
+    search_vector: Mapped[str | None] = mapped_column(TSVECTOR, default=None)
+    """`text`, lexed under the text-search configuration its document's language selects.
+
+    See this module's docstring. Nullable because a chunk is written the moment it is
+    known and its vector is computed in the same statement — a null here means something
+    inserted a chunk without going through `eulen/knowledge/text.py`, which the lexical
+    arm then cannot rank, exactly as a null embedding drops the vector arm.
+    """
+
+
+class CorpusChunkEmbedding(Base):
+    """§4.2's `corpus_chunk_embeddings`: pgvector, in its own table (§10.4)."""
+
+    __tablename__ = "corpus_chunk_embeddings"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["chunk_id"],
+            ["corpus_chunks.id"],
+            name="fk_corpus_chunk_embeddings_chunk_id_corpus_chunks",
+        ),
+        # `(chunk_id, model)` rather than a surrogate key: a chunk has exactly one vector
+        # per model, and a re-embedding run writes the new model's rows alongside the old
+        # model's rather than after them (§18.9 Group C).
+        PrimaryKeyConstraint("chunk_id", "model", name="pk_corpus_chunk_embeddings"),
+        Index(
+            "ix_corpus_chunk_embeddings_embedding",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
+    )
+
+    chunk_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+
+    model: Mapped[str] = mapped_column(nullable=False)
+    """Which embedding model produced this vector.
+
+    Part of the key, not a note: two vectors of the same dimension from two models are
+    not interchangeable, and a query embedded with one and ranked against the other's
+    rows returns confident nonsense (§32.14).
+    """
+
+    embedding: Mapped[list[float]] = mapped_column(Vector(EMBEDDING_DIMENSIONS), nullable=False)
+    """Non-null, unlike `user_memories.embedding`.
+
+    The asymmetry is the two tables' reliability stories, and both are right. A memory row
+    is the record of truth and its vector is a ranking aid that may lag (§11.2); an
+    embedding row *is* the vector, so a null one would be a row that exists to say
+    nothing. A chunk not yet embedded has no row here, which the vector arm reads as "not
+    rankable yet" without a null to interpret.
+    """
+
+
+class RetrievalEvent(Base):
+    """§4.2's `retrieval_events`: what one turn consulted, and what each source said
+    (§10.11, §10.1.1).
+
+    **One row per rung, consulted or skipped.** §10.1.1's third implementation
+    requirement is that the skipped rungs are recorded alongside the walked ones, because
+    without them a quality regression caused by a silently unavailable source is
+    indistinguishable from a model regression. §25.3 monitors the distribution of these
+    states for exactly that reason.
+
+    **No `user_id`, for the reason `messages` has none.** §4.2's convention puts an
+    indexed `user_id` on every user-scoped table, and the exception it already tolerates
+    is a table only ever read through its parent: these rows are read as "the events of
+    this generation", whose ownership is checked once at the generation (§32.21), and
+    aggregated per source for §25.3 across all students at once. Neither read filters by
+    student.
+    """
+
+    __tablename__ = "retrieval_events"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["generation_id"],
+            ["generations.id"],
+            name="fk_retrieval_events_generation_id_generations",
+        ),
+        Index("ix_retrieval_events_generation_id", "generation_id"),
+        # §25.3's capability-state distribution, which is a scan by source over time.
+        Index("ix_retrieval_events_source_created_at", "source", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    generation_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+
+    source: Mapped[str] = mapped_column(nullable=False)
+    """Which rung this row is about, as `SourceKind`'s value.
+
+    Text rather than a native enum, deliberately. §10.1.1 requires the hierarchy be
+    **configuration, not control flow** — "adding one when a contract lands, or removing
+    one when it lapses, is a configuration change" — and a native enum would make
+    registering a source an `ALTER TYPE` on the path of that configuration change. The
+    application-side enum is `eulen/knowledge/sources.py`'s `SourceKind`.
+    """
+
+    rung: Mapped[int] = mapped_column(Integer, nullable=False)
+    """This source's priority at the moment the turn ran (§10.1.1).
+
+    Stored rather than joined, because the ordering is configuration and can change: a
+    row recording that the book library was rung 1 on the day it ran keeps meaning that
+    after the ordering is retuned against §10.13's harness.
+    """
+
+    state: Mapped[CapabilityState] = mapped_column(
+        _enum(CapabilityState, "capability_state"), nullable=False
+    )
+
+    not_checked_reason: Mapped[NotCheckedReason | None] = mapped_column(
+        _enum(NotCheckedReason, "not_checked_reason"), default=None
+    )
+    """Why the rung was skipped. Non-null exactly when `state` is `not_checked`."""
+
+    latency_ms: Mapped[int] = mapped_column(Integer, server_default=sql_text("0"), nullable=False)
+    """How long this rung took. Zero for a skipped rung, which cost nothing."""
+
+    result_count: Mapped[int] = mapped_column(Integer, server_default=sql_text("0"), nullable=False)
+    """How many passages this rung contributed after the relevance floor (§10.11).
+
+    The count that reached the turn, not the count the index returned: a rung whose every
+    candidate fell beneath the floor is `empty`, and recording its pre-floor candidate
+    count here would make `empty` look like `ok` in the one metric watching for it.
+    """
+
+
+__all__ = [
+    "EMBEDDING_DIMENSIONS",
+    "CapabilityState",
+    "CorpusChunk",
+    "CorpusChunkEmbedding",
+    "CorpusDocument",
+    "DocumentKind",
+    "NotCheckedReason",
+    "RetrievalEvent",
+]

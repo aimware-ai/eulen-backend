@@ -107,6 +107,7 @@ def install(app: FastAPI, handler: Callable[[httpx.Request], httpx.Response]) ->
             database=runtime.database,
             metered=metered,
             stream=runtime.stream,
+            knowledge=runtime.knowledge,
             context_budget=262_144,
             attachment_byte_budget=65_536,
             embed=None,

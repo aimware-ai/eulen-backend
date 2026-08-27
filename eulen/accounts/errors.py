@@ -136,6 +136,16 @@ class ErrorCode(StrEnum):
     """§19.6's redeem refusal. One code for unknown, already-redeemed and lapsed, so a
     prober learns nothing from which one they got (§21.2)."""
 
+    INVALID_SCOPE = "invalid_scope"
+    """§10.6's per-turn scope names a kind that addresses objects and named none, or names
+    `course_context` and named some.
+
+    A client mistake rather than a refusal of the student: both cases mean the parameter
+    was misunderstood, and silently reinterpreting either would leave a student believing
+    they had narrowed a turn to something. Distinct from `not_found` on purpose — the ids
+    are not being looked up here, the *shape* of the request is wrong, and a `404` would
+    send a client hunting for a missing object that may well exist."""
+
 
 class ErrorBody(BaseModel):
     """The `error` object every failure carries."""
@@ -410,6 +420,27 @@ def not_found() -> ApiError:
 def not_editable() -> ApiError:
     """§7.3's edit aimed at something other than a student's own turn."""
     return ApiError(ErrorCode.NOT_EDITABLE, status.HTTP_409_CONFLICT, copy=NOT_EDITABLE)
+
+
+def invalid_scope(reason: str) -> ApiError:
+    """§10.6's scope was well-typed and internally inconsistent.
+
+    `422` rather than `400`, matching FastAPI's own validation status for a body whose
+    values do not cohere — a client that gets one from its own schema layer and one from
+    here should not have to tell them apart.
+
+    **`reason` goes in `details`, never in `message`.** §26.3 splits a stable machine code
+    from authored, bilingual copy (§22.1), and this reason is neither: it is a developer's
+    explanation of a request shape, so it belongs where a client reads facts rather than
+    where a student reads prose. The `message` stays `None` for the same reason §6.4's
+    bare `429` does — there is no honest thing to say to a *student* about a request their
+    client built wrongly.
+    """
+    return ApiError(
+        ErrorCode.INVALID_SCOPE,
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        details={"reason": reason},
+    )
 
 
 def context_too_large() -> ApiError:

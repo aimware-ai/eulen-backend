@@ -81,7 +81,7 @@ Two things this backend depends on are produced outside it. Neither is a phase, 
 | 9 | Ingestion — attachments, and consuming the book library | Documents becoming retrievable chunks |
 | 10 | Agentic capability — Deep Research, Council, agent tasks, skills | The Escape-tier layer |
 | 11 | Workspace — Library, Writer, artifacts & export | What a student produces and takes away |
-| 12 | Retention surfaces, analytics & launch readiness | Dashboard, the Track A feed, and the gates that permit go-live |
+| 12 | Retention surfaces, analytics & launch readiness | Dashboard, the Track A feed, §32.72's cost `activity` dimension, and the gates that permit go-live |
 
 ---
 
@@ -431,6 +431,12 @@ Two things this backend depends on are produced outside it. Neither is a phase, 
 
 **Scope — analytics and the Track A feed.**
 - **Tinybird** streams (§4.5): cost ledger, memory event log, retrieval telemetry, usage rollups.
+- **The `activity` cost dimension** (§32.72, §18.9 Group D). **[DECIDED — founder, 2026-08-27: the cost of every Group D activity is tracked separately.]** Assigned here because Phase 12 owns the ledger surface and is the first phase from which all eight activities are visible at once; Phase 7 recorded the decision and deliberately did not implement it, because a dimension added by the phase that needs one member is a dimension shaped by one member.
+  - **Scope.** A closed `activity` enum in full — Group D's eight values plus `product` — declared once, for the reason §9.4 declares `purpose` once: a value added later leaves every earlier row unclassifiable. `activity` on every cost-ledger row. Two recording paths: the in-application path for activities that drive the configured provider (Tier 2), and a **development-spend recorder** for the offline scripts that never open a request (`ocr_bakeoff`, `load_test`, `prefix_cache_measurement`, `dspy_compilation`, and the two Phase 8 comparisons). A per-activity rollup so §18.9's register reads as a number.
+  - **Acceptance criteria.** Every cost-ledger row carries both `purpose` and `activity`. A request-path call carries `activity = product` and **no student turn can carry any other value**. Each of the eight Group D activities is summable on its own and against the others. Product cost and development cost are one `GROUP BY` apart on one stream, not two systems. §18.9's register is reproducible from the ledger without a spreadsheet.
+  - **Migration requirements.** **None expected, and that is a property of the design rather than an assumption** (§32.72): Group D spend has no student, no metered action and no bucket, so it never reaches `credit_ledger`, and `activity` lives only on the Tinybird stream. `generations.purpose` and the `model_purpose` Postgres enum are **not** touched. Should a durable Postgres record of development spend later be wanted, that is a new table rather than a column on an existing one — a Group D activity creates no `generations` row to hang one from.
+  - **Ledger integration.** The in-application path extends §25.2's existing platform-call recording, which already carries a `purpose` and no student. The offline recorder writes the same row shape to the same datasource, so a reader cannot tell which path produced a row and no aggregate has to union two sources. **Tier 2's usage must be measured rather than estimated**: its calls are made by `ragas` rather than by Eulen's metered path, so the provider client it is handed is wrapped to accumulate the returned `usage` blocks.
+  - **Tests.** The enum is closed and covers Group D exactly — asserted against §18.9's register rather than against a copy of it. A request-path call cannot be recorded with a non-`product` activity. Each activity is independently summable over a seeded stream. The offline recorder and the in-application path produce byte-identical row shapes. Tier 2's recorded token counts equal the provider's own reported usage for the same run, so the figure is a measurement and not an estimate. An unconfigured Tinybird skips the sink without failing the activity, exactly as it does for product spend.
 - **The Track A outbox** (§23.3, §32.63): `outbound_events` written **in the same transaction as the state change that caused it**; `event_id` globally unique and **reused verbatim on retry**; exponential backoff; a `400` is terminal and alerts, because the contract states retrying it fails identically.
 - **The v1 contract implemented exactly as published** (§23.2): envelope, `X-Aimware-Signature` with HMAC-SHA256 over `f"{t}."` + **raw body bytes** (never a re-serialization), 300-second tolerance, and the six-type vocabulary. **Revenue is never emitted** — Stripe is Track A's own feed and the sole source of truth for money.
 - **The reconciliation counterpart** (§23.4, §32.64): `GET /internal/v1/events?since&until&cursor`, signed with the same shared secret, returning **outbox envelopes verbatim** — a reshaped summary cannot be reconciled against.
@@ -453,6 +459,7 @@ Two things this backend depends on are produced outside it. Neither is a phase, 
 - A week with nothing to report generates no recap and no notification.
 - The full non-optional test list of §29.2 passes in aggregate.
 - Load test complete, semaphore sized on measured numbers rather than a conservative guess.
+- **§18.9's register reproduced from the ledger**: every Group D activity summable on its own, product and development cost summable together, and Tier 2's recorded usage equal to the provider's own for the same run.
 
 ---
 
@@ -525,6 +532,13 @@ Every section of `EULEN_BACKEND_ARCHITECTURE.md` maps to at least one phase. Thi
 | 33.2/7 No-result monitoring run billing | **10** | Ships billed; one line to change |
 | 33.2/8 Per-tier web-search caps | **4** | **Needs a number before Phase 4 can enforce the quota.** Blocked on 33.2/9 |
 | 33.2/9 `economics/` models one pool | **Before Phase 4** | Add a third bucket and re-run `run.py`. **The only open item on this plan's critical path** |
+
+One item that is **not** from §33 is scheduled the same way, because it was found during
+implementation rather than by the decision round and would otherwise have no home:
+
+| Item | Phase | Note |
+|---|---|---|
+| §18.9 Group D `activity` tracking (§32.72) | **12** | §18.9 required every Group D item "tagged so it can be summed independently" and §9.4's closed `purpose` enum provided no mechanism. Resolved as a second dimension by founder decision (2026-08-27) and scheduled in Phase 12 with scope, acceptance criteria, migration requirements, ledger integration and tests stated there. **Blocks no earlier phase**; Phase 8's own costs are marginal per-request costs, user-attributed under §18.9's rule and already carried by `purpose` |
 
 ## 15. The one thing on the critical path
 

@@ -73,6 +73,8 @@ from eulen.inference.runtime import (
     build_inference_runtime,
     register_inference_dependency,
 )
+from eulen.knowledge.runtime import STATE_ATTRIBUTE as KNOWLEDGE_STATE_ATTRIBUTE
+from eulen.knowledge.runtime import build_knowledge_runtime
 from eulen.memory.router import router as memory_router
 from eulen.observability import CorrelationIdMiddleware, configure_observability
 from eulen.observability.router import router as health_router
@@ -141,12 +143,19 @@ def _build_lifespan(
 
         queue = await _open_queue(settings)
 
+        # §10, built before the conversation layer because a turn's first act after
+        # admission is to classify and retrieve (§10.2, §10.1.1). Which sources exist and
+        # whether each is available is decided here and nowhere else, which is what makes
+        # §10.1.1's hierarchy configuration rather than control flow.
+        knowledge = build_knowledge_runtime(settings, database, redis)
+        setattr(app.state, KNOWLEDGE_STATE_ATTRIBUTE, knowledge)
+
         # §7, §8 and §11, built after inference because every turn goes through the
         # metered path and nothing may reach the provider around it (§0.3).
         setattr(
             app.state,
             CHAT_STATE_ATTRIBUTE,
-            build_chat_runtime(settings, database, redis, inference, queue),
+            build_chat_runtime(settings, database, redis, inference, knowledge, queue),
         )
         setattr(
             app.state,

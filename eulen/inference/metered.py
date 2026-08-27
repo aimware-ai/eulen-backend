@@ -37,6 +37,15 @@ output was discarded reaches the Tinybird stream with its `purpose` and no stude
 founder attribution rule works in both directions, and inventing a student to charge for
 Eulen's own retry would break it as surely as classifying a student's memory work as
 platform cost.
+
+**Some calls a turn makes deliberately are platform cost too**, which is what
+`Attribution` expresses. §18.9's Group B lists the citation-enforcement corrective
+regeneration (§10.12) among the work "a student caused that must not be charged to them":
+it occurs on the request path and it does not *fulfil* the request — it corrects Eulen's
+own error. Such a call still passes §20.2's admission, because every inference request
+does, and still reaches §25.2's per-call stream, because that is what makes the register
+summable; what it does not do is enter the settlement the student's reservation is
+measured against.
 """
 
 from __future__ import annotations
@@ -47,6 +56,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
+from enum import StrEnum
 
 from pydantic import BaseModel
 
@@ -69,6 +79,28 @@ from eulen.inference.client import (
 from eulen.inference.structured import StructuredOutput, StructuredResult
 
 logger = logging.getLogger(__name__)
+
+
+class Attribution(StrEnum):
+    """Who a call inside a turn is charged to (§18.9).
+
+    Two members and no default at the type level — every call site names one, because the
+    question "is this the student's or ours" has no answer that is safe to guess. The
+    *parameter* defaults to `STUDENT`, which is the founder attribution rule's own default:
+    work serving a user's request belongs to that user's buckets unless it is one of
+    Group B's named exceptions.
+    """
+
+    STUDENT = "student"
+    """Work that fulfils the request. Settles against the turn's reservation (§18.6)."""
+
+    PLATFORM = "platform"
+    """Work the student caused that must not be charged to them (§18.9 Group B).
+
+    Reaches Tinybird with its `purpose` and no student, and moves no bucket. The named
+    cases are the citation-enforcement regeneration (§10.12), structured-output retries
+    (§9.6), and the tokens a failed generation still spent (§20.5).
+    """
 
 
 class Turn:
@@ -117,9 +149,20 @@ class Turn:
         return tuple(self._platform)
 
     async def complete(
-        self, request: InferenceRequest, *, on_queued: QueuedCallback | None = None
+        self,
+        request: InferenceRequest,
+        *,
+        on_queued: QueuedCallback | None = None,
+        attribution: Attribution = Attribution.STUDENT,
     ) -> Completion:
-        """One non-streamed call, admitted, recorded and attributed to this turn."""
+        """One non-streamed call, admitted, recorded and attributed (§18.6, §18.9).
+
+        `attribution` defaults to the founder rule's own default — work serving a request
+        belongs to the student — and is set to `PLATFORM` only for §18.9 Group B's named
+        cases. The parameter exists rather than a second method because everything else
+        about the call is identical: same admission, same breaker, same stream. Only the
+        ledger it lands in differs.
+        """
         priority = entitlements_for(self._subscription).queue_priority
         async with self._admission.admit(priority, on_queued=on_queued):
             try:
@@ -128,11 +171,15 @@ class Turn:
                 await self._admission.record_failure()
                 raise
             await self._admission.record_success()
-        self._record(request.purpose, completion.usage)
+        self._record(request.purpose, completion.usage, attribution)
         return completion
 
     async def stream(
-        self, request: InferenceRequest, *, on_queued: QueuedCallback | None = None
+        self,
+        request: InferenceRequest,
+        *,
+        on_queued: QueuedCallback | None = None,
+        attribution: Attribution = Attribution.STUDENT,
     ) -> AsyncIterator[StreamEvent]:
         """One streamed call, admitted and recorded as its usage arrives.
 
@@ -147,7 +194,7 @@ class Turn:
             try:
                 async for event in self._client.stream(request):
                     if isinstance(event, UsageReported):
-                        self._record(request.purpose, event.usage)
+                        self._record(request.purpose, event.usage, attribution)
                     yield event
             except ProviderError:
                 await self._admission.record_failure()
@@ -181,8 +228,21 @@ class Turn:
             self._platform.append((request.purpose, discarded.as_model_call(request.purpose)))
         return result
 
-    def _record(self, purpose: Purpose, usage: Usage) -> None:
-        self._calls.append(usage.as_model_call(purpose))
+    def _record(
+        self, purpose: Purpose, usage: Usage, attribution: Attribution = Attribution.STUDENT
+    ) -> None:
+        """File one call's tokens against the student or against the platform (§18.9).
+
+        The two lists are not two views of one thing: `calls` is what settlement sums
+        against the reservation, and `platform_calls` is what reaches Tinybird with no
+        student attached. A call in the wrong list is either a student charged for Eulen's
+        error or a cost the register cannot see.
+        """
+        call = usage.as_model_call(purpose)
+        if attribution is Attribution.PLATFORM:
+            self._platform.append((purpose, call))
+            return
+        self._calls.append(call)
 
 
 class MeteredInference:

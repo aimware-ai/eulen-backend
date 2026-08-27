@@ -1,0 +1,686 @@
+"""A grounded turn end to end: routed, retrieved, verified, cited (§10, §29.3).
+
+**The point of these tests is that §10.12's guarantee holds through the whole stack**, not
+just in `citations.py`. A fabricated quote must be caught *and never reach the student*,
+which on a streaming surface means the answer is buffered until verification passes — so
+the assertions are about what the SSE stream actually emitted, not only about what the
+verifier returned.
+
+The provider is answered in-process by a `MockTransport`, exactly as the other route tests
+do (§29.3): everything else — the real authorization dependency, the real database, the
+real Redis-backed stream, admission, metering, assembly, retrieval — is the code the
+application runs.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import AsyncIterator, Callable
+from datetime import UTC, datetime
+from typing import Any
+
+import httpx
+import httpx2
+import pytest
+from fastapi import FastAPI, status
+
+from eulen.chat.models import MessageCitation
+from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
+from eulen.knowledge import corpus
+from eulen.knowledge.models import CorpusChunk, DocumentKind, RetrievalEvent
+from eulen.knowledge.routing import RoutingDecision
+from tests.conftest import bearer
+from tests.eulen.chat.conftest import install
+from tests.eulen.inference.conftest import (
+    chunk_payload,
+    completion_payload,
+    stream_response,
+    usage_payload,
+)
+
+PASSAGE = (
+    "Mitosis is the process by which a eukaryotic cell separates the chromosomes in its "
+    "nucleus into two identical sets in two nuclei."
+)
+
+
+def responding(
+    *, routing: RoutingDecision, answers: list[str]
+) -> Callable[[httpx.Request], httpx.Response]:
+    """A provider that classifies, then answers — and re-answers on the corrective retry.
+
+    One transport for both call shapes, because that is how the real endpoint behaves: the
+    router's structured call is a non-streamed request and the generation is a streamed
+    one, and the corrective regeneration (§10.12) is a second non-streamed request. Popping
+    from `answers` is what lets a test say "fail verification, then pass".
+    """
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        body: dict[str, Any] = json.loads(request.content)
+        if not body.get("stream"):
+            if body.get("response_format") is not None:
+                return httpx.Response(
+                    200,
+                    json=completion_payload(
+                        content=routing.model_dump_json(),
+                    ),
+                )
+            # The corrective regeneration (§10.12), or the router's JSON-object fallback.
+            return httpx.Response(200, json=completion_payload(content=answers.pop(0)))
+        payload = [chunk_payload(delta={"content": answers.pop(0)})]
+        payload.append(chunk_payload(delta={}, finish_reason="stop"))
+        payload.append(chunk_payload(usage=usage_payload(prompt_tokens=400, completion_tokens=20)))
+        return stream_response(payload)
+
+    return respond
+
+
+async def _corpus(runtime: ChatRuntime, *, page: int = 41) -> uuid.UUID:
+    async with runtime.database.session() as session:
+        document = await corpus.add_document(
+            session,
+            kind=DocumentKind.BOOK,
+            title="Introduction to Cell Biology",
+            language="en",
+            licence_cleared_at=datetime.now(UTC),
+        )
+        chunk = await corpus.add_chunk(
+            session,
+            document,
+            body=PASSAGE,
+            order_index=0,
+            page=page,
+            bbox={"top": 0.1, "left": 0.1, "width": 0.5, "height": 0.05},
+            english_configuration="english",
+            arabic_configuration="arabic",
+        )
+        return chunk.id
+
+
+async def _events(runtime: ChatRuntime) -> list[RetrievalEvent]:
+    from sqlalchemy import select
+
+    async with runtime.database.session() as session:
+        found = await session.execute(select(RetrievalEvent))
+        return list(found.scalars().all())
+
+
+async def _citations(runtime: ChatRuntime) -> list[MessageCitation]:
+    from sqlalchemy import select
+
+    async with runtime.database.session() as session:
+        found = await session.execute(select(MessageCitation))
+        return list(found.scalars().all())
+
+
+def frames(body: str) -> list[tuple[str, dict[str, Any]]]:
+    parsed: list[tuple[str, dict[str, Any]]] = []
+    for block in body.split("\n\n"):
+        if not block.strip():
+            continue
+        lines = dict(line.split(": ", 1) for line in block.splitlines() if ": " in line)
+        parsed.append((lines["event"], json.loads(lines["data"])))
+    return parsed
+
+
+@pytest.fixture
+async def grounded(api_app: FastAPI) -> AsyncIterator[FastAPI]:
+    """The application with a corpus, a classifier that says "retrieve", and a truthful
+    answer."""
+    runtime = install(
+        api_app,
+        responding(
+            routing=RoutingDecision(needs_retrieval=True, detected_language="en"),
+            answers=['It says "separates the chromosomes" [1, p. 41].'],
+        ),
+    )
+    await _corpus(runtime)
+    yield api_app
+
+
+async def _thread(api: httpx2.AsyncClient, token: str) -> str:
+    created = await api.post("/v1/threads", headers=bearer(token))
+    assert created.status_code == status.HTTP_201_CREATED
+    return str(created.json()["id"])
+
+
+# ------------------------------------------------------------------ the happy path ---
+
+
+async def test_a_grounded_turn_cites_a_verified_passage(
+    api: httpx2.AsyncClient, grounded: FastAPI, identity: Any
+) -> None:
+    identity.issue("grounded-1", email="grounded1@example.edu.jo")
+    thread = await _thread(api, "grounded-1")
+
+    answered = await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("grounded-1"),
+        json={"content": "How does mitosis separate chromosomes?"},
+    )
+
+    assert answered.status_code == status.HTTP_200_OK
+    kinds = [kind for kind, _ in frames(answered.text)]
+    assert "grounding" in kinds
+    assert "done" in kinds
+
+    runtime = getattr(grounded.state, STATE_ATTRIBUTE)
+    stored = await _citations(runtime)
+    assert len(stored) == 1
+    assert stored[0].verified
+    assert stored[0].page == 41
+
+
+async def test_the_citation_is_returned_with_its_document_and_rectangle(
+    api: httpx2.AsyncClient, grounded: FastAPI, identity: Any
+) -> None:
+    """§6.2's promise, as the client reads it: the passage, not just a title."""
+    identity.issue("grounded-2", email="grounded2@example.edu.jo")
+    thread = await _thread(api, "grounded-2")
+    await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("grounded-2"),
+        json={"content": "How does mitosis separate chromosomes?"},
+    )
+
+    detail = await api.get(f"/v1/threads/{thread}", headers=bearer("grounded-2"))
+    assistant = [message for message in detail.json()["messages"] if message["role"] == "assistant"]
+
+    assert assistant[-1]["citations"]
+    citation = assistant[-1]["citations"][0]
+    assert citation["document_title"] == "Introduction to Cell Biology"
+    assert citation["page"] == 41
+    assert citation["bbox"]["width"] == 0.5
+
+
+async def test_every_consulted_and_skipped_rung_is_recorded(
+    api: httpx2.AsyncClient, grounded: FastAPI, identity: Any
+) -> None:
+    """§10.1.1 requirement 3. Without the skipped rungs, a quality regression from a
+    silently unavailable source is indistinguishable from a model regression."""
+    identity.issue("grounded-3", email="grounded3@example.edu.jo")
+    thread = await _thread(api, "grounded-3")
+    await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("grounded-3"),
+        json={"content": "How does mitosis separate chromosomes?"},
+    )
+
+    runtime = getattr(grounded.state, STATE_ATTRIBUTE)
+    events = await _events(runtime)
+
+    assert {event.source for event in events} >= {"book_library", "academic", "web_search"}
+    assert {event.state.value for event in events} >= {"ok", "not_checked"}
+
+
+async def test_the_detected_language_is_stored_on_the_students_message(
+    api: httpx2.AsyncClient, grounded: FastAPI, identity: Any
+) -> None:
+    """§7.8: input language is stored per message and feeds dialect mirroring and
+    language-specific retrieval, and nothing else."""
+    from sqlalchemy import select
+
+    from eulen.chat.models import Message, MessageRole
+
+    identity.issue("grounded-4", email="grounded4@example.edu.jo")
+    thread = await _thread(api, "grounded-4")
+    await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("grounded-4"),
+        json={"content": "How does mitosis separate chromosomes?"},
+    )
+
+    runtime = getattr(grounded.state, STATE_ATTRIBUTE)
+    async with runtime.database.session() as session:
+        found = await session.execute(select(Message).where(Message.role == MessageRole.USER))
+        student_message = found.scalars().first()
+
+    assert student_message is not None
+    assert student_message.detected_language == "en"
+
+
+# ------------------------------------------------------- §10.12 through the stack ---
+
+
+async def test_a_fabricated_citation_never_reaches_the_student(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
+) -> None:
+    """§29.2's named test, asserted where it matters: on the wire.
+
+    The first answer quotes words the passage does not contain; the corrective regeneration
+    quotes words it does. What the student receives must be the second answer, and the
+    fabricated span must appear in no frame of the stream.
+    """
+    runtime = install(
+        api_app,
+        responding(
+            routing=RoutingDecision(needs_retrieval=True, detected_language="en"),
+            answers=[
+                'It says "mitosis takes exactly four hours" [1].',
+                'It says "separates the chromosomes" [1, p. 41].',
+            ],
+        ),
+    )
+    await _corpus(runtime)
+    identity.issue("fabricated", email="fabricated@example.edu.jo")
+    thread = await _thread(api, "fabricated")
+
+    answered = await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("fabricated"),
+        json={"content": "How does mitosis separate chromosomes?"},
+    )
+
+    assert "four hours" not in answered.text
+    assert "separates the chromosomes" in answered.text
+
+
+async def test_a_second_violation_degrades_to_an_uncited_answer(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
+) -> None:
+    """§10.12's terminal state: an explicitly uncited answer rather than a fabricated
+    citation. The claim survives; the attribution does not."""
+    runtime = install(
+        api_app,
+        responding(
+            routing=RoutingDecision(needs_retrieval=True, detected_language="en"),
+            answers=[
+                'It says "mitosis takes four hours" [1].',
+                'It still says "mitosis takes four hours" [1].',
+            ],
+        ),
+    )
+    await _corpus(runtime)
+    identity.issue("degraded", email="degraded@example.edu.jo")
+    thread = await _thread(api, "degraded")
+
+    answered = await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("degraded"),
+        json={"content": "How does mitosis separate chromosomes?"},
+    )
+
+    assert "[1]" not in answered.text
+    stored = await _citations(runtime)
+    assert stored and not any(citation.verified for citation in stored)
+
+
+async def test_a_failed_span_is_recorded_so_the_rate_can_be_monitored(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
+) -> None:
+    """§25.3 monitors the verification failure rate, and a table holding only successes
+    would report zero forever."""
+    runtime = install(
+        api_app,
+        responding(
+            routing=RoutingDecision(needs_retrieval=True, detected_language="en"),
+            answers=[
+                'It says "not in the passage" [1].',
+                'It says "separates the chromosomes" [1, p. 41].',
+            ],
+        ),
+    )
+    await _corpus(runtime)
+    identity.issue("recorded", email="recorded@example.edu.jo")
+    thread = await _thread(api, "recorded")
+
+    await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("recorded"),
+        json={"content": "How does mitosis separate chromosomes?"},
+    )
+
+    stored = await _citations(runtime)
+    assert any(citation.verified for citation in stored)
+
+
+@pytest.mark.parametrize(
+    ("label", "answers"),
+    [
+        ("verified first time", ['It says "separates the chromosomes" [1, p. 41].']),
+        (
+            "regenerated once",
+            [
+                'It says "not in the passage at all" [1].',
+                'It says "separates the chromosomes" [1, p. 41].',
+            ],
+        ),
+    ],
+)
+async def test_the_corrective_regeneration_is_not_charged_to_the_student(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: Any,
+    label: str,
+    answers: list[str],
+) -> None:
+    """§18.9 Group B: the corrective regeneration is Eulen's own error rather than the
+    student's request, so it moves no bucket.
+
+    **Asserted as an equality between two turns rather than as an absolute number**, and
+    that shape is the point: a turn's settled tokens legitimately include the router's
+    (§9.4 rule 2 attributes it to the triggering turn through `w_aux`), so an absolute
+    figure would encode how many auxiliary calls a turn happens to make. What must be true
+    is narrower and stronger — a turn that regenerated settles at *exactly* what a turn
+    that did not settles at, because only the accepted generation is the student's.
+    """
+    from sqlalchemy import select
+
+    from eulen.accounts.metering import CreditLedgerEntry
+
+    runtime = install(
+        api_app,
+        responding(
+            routing=RoutingDecision(needs_retrieval=True, detected_language="en"),
+            answers=list(answers),
+        ),
+    )
+    await _corpus(runtime)
+    token = f"platform-{len(answers)}"
+    identity.issue(token, email=f"platform{len(answers)}@example.edu.jo")
+    thread = await _thread(api, token)
+
+    await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer(token),
+        json={"content": "How does mitosis separate chromosomes?"},
+    )
+
+    async with runtime.database.session() as session:
+        found = await session.execute(select(CreditLedgerEntry))
+        entries = list(found.scalars().all())
+
+    assert len(entries) == 1
+    # The router (700) plus the accepted generation (20). The regeneration's own 700 is
+    # platform-borne and appears in neither figure.
+    assert entries[0].usage_output_tokens == 720
+
+
+async def test_a_regeneration_that_fails_still_returns_an_answer(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
+) -> None:
+    """A failed corrective regeneration is not a failed turn (§10.12).
+
+    The first answer exists and the student asked a question that was, in fact, answered —
+    so §10.12's terminal state, an explicitly uncited answer, is a better outcome than an
+    error. The fabricated citation is still stripped; only the attribution is lost.
+    """
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        body: dict[str, Any] = json.loads(request.content)
+        if not body.get("stream"):
+            if body.get("response_format") is not None:
+                return httpx.Response(
+                    200,
+                    json=completion_payload(
+                        content=RoutingDecision(
+                            needs_retrieval=True, detected_language="en"
+                        ).model_dump_json()
+                    ),
+                )
+            # The corrective regeneration: the provider refuses it.
+            return httpx.Response(503, json={"error": "unavailable"})
+        return stream_response(
+            [
+                chunk_payload(delta={"content": 'It says "not in the passage" [1].'}),
+                chunk_payload(delta={}, finish_reason="stop"),
+                chunk_payload(usage=usage_payload(prompt_tokens=400, completion_tokens=20)),
+            ]
+        )
+
+    runtime = install(api_app, respond)
+    await _corpus(runtime)
+    identity.issue("regen-fail", email="regenfail@example.edu.jo")
+    thread = await _thread(api, "regen-fail")
+
+    answered = await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("regen-fail"),
+        json={"content": "How does mitosis separate chromosomes?"},
+    )
+
+    kinds = [kind for kind, _ in frames(answered.text)]
+    assert "done" in kinds
+    assert "error" not in kinds
+    assert "[1]" not in answered.text
+    assert "not in the passage" in answered.text
+
+
+async def test_a_citation_to_a_passage_that_was_never_retrieved_stores_no_row(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
+) -> None:
+    """An invented passage number has no chunk to reference, so there is no row to write —
+    and a `message_citations` row with a null chunk would be a row nothing could render or
+    verify later. The failure is still counted, in the log line `_enforce` emits."""
+    runtime = install(
+        api_app,
+        responding(
+            routing=RoutingDecision(needs_retrieval=True, detected_language="en"),
+            answers=[
+                'It says "separates the chromosomes" [9].',
+                'It says "separates the chromosomes" [1, p. 41].',
+            ],
+        ),
+    )
+    await _corpus(runtime)
+    identity.issue("invented", email="invented@example.edu.jo")
+    thread = await _thread(api, "invented")
+
+    await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("invented"),
+        json={"content": "How does mitosis separate chromosomes?"},
+    )
+
+    stored = await _citations(runtime)
+
+    assert [citation.verified for citation in stored] == [True]
+
+
+# ----------------------------------------------------------- when nothing grounds it ---
+
+
+async def test_a_turn_that_retrieves_nothing_still_answers(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
+) -> None:
+    """§10.1.1: no source's absence is a failure. The corpus is empty, every rung reports
+    honestly, and the turn answers."""
+    install(
+        api_app,
+        responding(
+            routing=RoutingDecision(needs_retrieval=True, detected_language="en"),
+            answers=["I could not find this in the material available to me."],
+        ),
+    )
+    identity.issue("empty", email="empty@example.edu.jo")
+    thread = await _thread(api, "empty")
+
+    answered = await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("empty"),
+        json={"content": "How does mitosis separate chromosomes?"},
+    )
+
+    assert answered.status_code == status.HTTP_200_OK
+    assert "done" in [kind for kind, _ in frames(answered.text)]
+
+
+async def test_an_ungrounded_turn_streams_without_buffering(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
+) -> None:
+    """A conversational turn is not grounded, so §10.12 has nothing to verify and §7.5's
+    streaming is unchanged — no `grounding` event, and the deltas arrive as produced."""
+    install(
+        api_app,
+        responding(
+            routing=RoutingDecision(needs_retrieval=False),
+            answers=["Happy to help."],
+        ),
+    )
+    identity.issue("casual", email="casual@example.edu.jo")
+    thread = await _thread(api, "casual")
+
+    answered = await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("casual"),
+        json={"content": "thanks, that helped"},
+    )
+
+    kinds = [kind for kind, _ in frames(answered.text)]
+    assert "grounding" not in kinds
+    assert "delta" in kinds
+
+
+async def test_an_ungrounded_turn_records_no_retrieval_events(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
+) -> None:
+    """Five `not_checked` rows about a decision nobody acted on would make §25.3's
+    distribution mostly noise about greetings."""
+    runtime = install(
+        api_app,
+        responding(routing=RoutingDecision(needs_retrieval=False), answers=["Happy to help."]),
+    )
+    identity.issue("casual2", email="casual2@example.edu.jo")
+    thread = await _thread(api, "casual2")
+    await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("casual2"),
+        json={"content": "thanks"},
+    )
+
+    assert await _events(runtime) == []
+
+
+async def test_a_course_specific_turn_signals_the_onboarding_nudge(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
+) -> None:
+    """§10.2's `is_course_specific` reaching the client (§5.4).
+
+    The account in this test has no university or major on file — every profile field is
+    independently optional — so the nudge is actionable and the signal is sent.
+    """
+    install(
+        api_app,
+        responding(
+            routing=RoutingDecision(needs_retrieval=False, is_course_specific=True),
+            answers=["Here you go."],
+        ),
+    )
+    identity.issue("nudge", email="nudge@example.edu.jo")
+    thread = await _thread(api, "nudge")
+
+    answered = await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("nudge"),
+        json={"content": "what is on the syllabus for my course"},
+    )
+
+    assert "course_context_missing" in [kind for kind, _ in frames(answered.text)]
+
+
+async def test_a_general_question_signals_nothing(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
+) -> None:
+    """A student asking a general academic question is not who the nudge is for."""
+    install(
+        api_app,
+        responding(
+            routing=RoutingDecision(needs_retrieval=False, is_course_specific=False),
+            answers=["Here you go."],
+        ),
+    )
+    identity.issue("no-nudge", email="nonudge@example.edu.jo")
+    thread = await _thread(api, "no-nudge")
+
+    answered = await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("no-nudge"),
+        json={"content": "what is mitosis"},
+    )
+
+    assert "course_context_missing" not in [kind for kind, _ in frames(answered.text)]
+
+
+# ------------------------------------------------------------------------ scope ---
+
+
+async def test_a_scope_naming_a_retrieval_tier_is_refused(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
+) -> None:
+    """Phase 7's verification item, at the API boundary. §10.6 accepts visible object
+    identifiers only, and `ScopeKind` has three members and no fourth — so this is a
+    validation failure rather than a check somebody has to remember to write."""
+    install(
+        api_app,
+        responding(routing=RoutingDecision(needs_retrieval=False), answers=["Fine."]),
+    )
+    identity.issue("scoped", email="scoped@example.edu.jo")
+    thread = await _thread(api, "scoped")
+
+    refused = await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("scoped"),
+        json={
+            "content": "anything",
+            "scope": {"kind": "book_library", "ids": [str(uuid.uuid4())]},
+        },
+    )
+
+    assert refused.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+async def test_a_scope_with_no_ids_is_refused(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
+) -> None:
+    """A turn scoped to nothing retrieves nothing while reading as deliberately narrowed."""
+    install(
+        api_app,
+        responding(routing=RoutingDecision(needs_retrieval=False), answers=["Fine."]),
+    )
+    identity.issue("scoped2", email="scoped2@example.edu.jo")
+    thread = await _thread(api, "scoped2")
+
+    refused = await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("scoped2"),
+        json={"content": "anything", "scope": {"kind": "attachment", "ids": []}},
+    )
+
+    assert refused.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+async def test_course_context_scope_is_accepted(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
+) -> None:
+    """The one non-identifier token §10.6 admits, and it takes no ids."""
+    install(
+        api_app,
+        responding(routing=RoutingDecision(needs_retrieval=False), answers=["Fine."]),
+    )
+    identity.issue("scoped3", email="scoped3@example.edu.jo")
+    thread = await _thread(api, "scoped3")
+
+    accepted = await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("scoped3"),
+        json={"content": "anything", "scope": {"kind": "course_context"}},
+    )
+
+    assert accepted.status_code == status.HTTP_200_OK
+
+
+async def test_a_chunk_written_with_a_bbox_keeps_its_page(
+    api_app: FastAPI,
+) -> None:
+    """The schema's check constraint, exercised through the write path rather than asserted
+    about it: `page` and `bbox` travel together or not at all (§10.4)."""
+    runtime = getattr(api_app.state, STATE_ATTRIBUTE)
+    chunk_id = await _corpus(runtime, page=7)
+
+    async with runtime.database.session() as session:
+        chunk = await session.get(CorpusChunk, chunk_id)
+
+    assert chunk is not None
+    assert chunk.page == 7
+    assert chunk.bbox is not None

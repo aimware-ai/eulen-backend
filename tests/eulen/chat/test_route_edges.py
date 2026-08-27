@@ -154,6 +154,7 @@ def _cramped(runtime: ChatRuntime) -> ChatRuntime:
             database=runtime.database,
             metered=runtime.metered,
             stream=runtime.stream,
+            knowledge=runtime.knowledge,
             context_budget=32,
             attachment_byte_budget=65_536,
             embed=None,

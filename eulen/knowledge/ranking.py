@@ -1,0 +1,409 @@
+"""§10.5's ranking pipeline, in the order §10.5 fixes it (§10.3.1, §10.3.3, §10.5,
+§32.39).
+
+```
+hybrid candidate generation  (pgvector ANN + Postgres full-text/BM25)
+        ↓
+silo boost                   (university+major > major > global)
+        ↓
+credibility adjustment       (§10.7 — academic sources only)
+        ↓
+cross-encoder rerank         (`rerankers`, CPU, top ~50 → top k)
+        ↓
+capability state recorded    (§10.11)
+```
+
+Every stage is here except the last, which belongs to the descent that consults this one.
+
+**The licence gate is unconditional and is the first predicate in both arms** (§10.3.1,
+§29.2). `licence_cleared_at IS NOT NULL` is not a filter a caller can pass — there is no
+parameter for it and no code path around it — because §4.3.2's sourcing principle is
+enforced in the schema and the query rather than by process discipline. An uncleared
+document may be ingested and indexed for internal evaluation and can never be returned to
+a student.
+
+**The tenant filter is the second, and it is in application code by decision** (§32.21).
+A `user_upload` document belongs to exactly one student; a query that omitted the owner
+predicate would return one student's uploads to another, and RLS is explicitly not the
+enforcement boundary here.
+
+**Two arms, two statements, and deliberately not one.** A shared CTE would be materialised
+by Postgres — it is referenced twice — which turns each arm's indexed lookup into a scan of
+the whole corpus. Repeating the predicates in each arm is more text and lets the GIN index
+serve the lexical arm and the HNSW index serve the vector arm, which is the only shape
+that stays fast as the book library grows.
+
+**The vector arm degrades rather than gating** (§11.6's posture, one layer out). No query
+embedding, or no embeddings written for this corpus yet, drops the arm and keeps the
+lexical one: less precise ranking, never absent ranking. The reverse also holds — a chunk
+whose `search_vector` was never written still ranks on the vector arm.
+
+**§10.3.3's quality flags are resolved here, which is what "at the retrieval boundary"
+means.** Ingestion's standing discipline is *flag rather than delete*: a page that failed
+its repetition check or its script check is marked and kept, because the context needed to
+decide what to do with it exists at retrieval and not at parse time. A flagged chunk is
+down-weighted rather than hidden — it is still the only passage in the corpus that covers
+some topics, and the alternative to a suspect passage is frequently no passage at all.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from typing import Any, Final
+
+from sqlalchemy import ColumnElement, Select, and_, func, literal, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from eulen.knowledge import text as text_tools
+from eulen.knowledge.models import CorpusChunk, CorpusChunkEmbedding, CorpusDocument, DocumentKind
+from eulen.knowledge.passages import Passage
+from eulen.knowledge.rerank import Reranker
+from eulen.knowledge.silos import Silo
+
+logger = logging.getLogger(__name__)
+
+LEXICAL_WEIGHT: Final = 0.45
+VECTOR_WEIGHT: Final = 0.55
+"""How the two arms combine, as weights summing to one (§10.5).
+
+Vector leads, and by a small margin. The corpus is prose from textbooks and papers, where
+the question a student asks and the sentence that answers it rarely share vocabulary — the
+paraphrase case the vector arm exists for. Lexical is close behind rather than a tiebreaker
+because it is the arm that finds a named theorem, a drug name or a citation key exactly,
+and those are the queries where being approximately right is being wrong.
+
+Delegated engineering, tuned against §10.13's harness, and **scored separately per
+language** (§10.5, §22.1): Arabic morphology changes what the lexical arm can do, so a
+single pair of weights validated only in English would be a pair of weights validated for
+half the product.
+"""
+
+QUALITY_FLAG_PENALTY: Final = 0.08
+"""What each of §10.3.3's flags costs a chunk's score.
+
+Per flag rather than per flagged chunk, so a page that failed its extraction-confidence
+check *and* its repetition check ranks below one that failed only the first — which is the
+information the flags carry and a boolean would discard.
+
+Small on purpose. The flags mark *suspect* content, not wrong content, and §10.3.3's whole
+discipline is that suspicion is resolved where context exists rather than by deletion at
+parse time. A penalty large enough to hide a flagged chunk would be a deletion with extra
+steps, and the passage it hid is often the only one in the corpus on its topic.
+"""
+
+LOW_CONFIDENCE_PARSE: Final = 0.5
+LOW_CONFIDENCE_PENALTY: Final = 0.05
+"""§10.3.3's per-page extraction confidence, applied at the retrieval boundary.
+
+A document the parser was not confident about is a document whose chunks may not say what
+they appear to say — which matters more here than anywhere else, because §10.12 verifies a
+quotation against exactly these bytes. A chunk from a badly-extracted page can still be
+quoted correctly; it is simply less likely to be worth quoting.
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class Candidate:
+    """One chunk as the hybrid arms produced it, before any adjustment.
+
+    Carries the document metadata the later stages need — the two silo columns, the
+    quality flags, the parse confidence — so the pipeline runs entirely in memory after
+    the two queries rather than reaching back to the database once per stage.
+    """
+
+    chunk_id: uuid.UUID
+    document_id: uuid.UUID
+    document_title: str
+    text: str
+    page: int | None
+    bbox: dict[str, Any] | None
+    token_count: int
+    quality_flags: tuple[str, ...]
+    university_id: uuid.UUID | None
+    major_id: uuid.UUID | None
+    parse_confidence: float | None
+    lexical_score: float = 0.0
+    vector_score: float = 0.0
+
+
+def _columns() -> tuple[Any, ...]:
+    """The chunk-and-document payload both arms select.
+
+    One tuple rather than two lists, because the two arms differ only in how they *find*
+    rows and must not differ in what they return — a column present in one arm and absent
+    from the other would make a passage's page depend on which arm surfaced it.
+    """
+    return (
+        CorpusChunk.id,
+        CorpusChunk.document_id,
+        CorpusChunk.text,
+        CorpusChunk.page,
+        CorpusChunk.bbox,
+        CorpusChunk.token_count,
+        CorpusChunk.quality_flags,
+        CorpusDocument.title,
+        CorpusDocument.university_id,
+        CorpusDocument.major_id,
+        CorpusDocument.parse_confidence,
+    )
+
+
+def eligible(
+    statement: Select[Any],
+    *,
+    kinds: Sequence[DocumentKind],
+    user_id: uuid.UUID | None,
+    document_ids: Sequence[uuid.UUID] | None,
+) -> Select[Any]:
+    """Every predicate that decides whether a chunk may be returned at all.
+
+    **`licence_cleared_at IS NOT NULL` first, unconditionally** (§10.3.1). It takes no
+    parameter and has no override: `tests/eulen/knowledge/test_licence_gate.py` is §29.2's
+    non-optional test and it asserts against this function, because a gate a caller can
+    pass an argument to is a gate a caller can pass the wrong argument to.
+
+    **Then the tenant filter** (§32.21). A document with an owner is readable only by that
+    owner; a document with none belongs to the corpus and is readable by everyone. Passing
+    `user_id=None` therefore restricts to ownerless documents rather than widening to all
+    of them — the safe direction, and the one a missing principal should produce.
+
+    `document_ids` is §10.6's explicit scope, already resolved from visible identifiers to
+    the documents they name.
+    """
+    owned: ColumnElement[bool] = CorpusDocument.owner_user_id.is_(None)
+    if user_id is not None:
+        owned = or_(owned, CorpusDocument.owner_user_id == user_id)
+
+    narrowed = statement.join(CorpusDocument, CorpusDocument.id == CorpusChunk.document_id).where(
+        CorpusDocument.licence_cleared_at.is_not(None),
+        CorpusDocument.kind.in_(tuple(kinds)),
+        owned,
+    )
+    if document_ids is not None:
+        narrowed = narrowed.where(CorpusDocument.id.in_(tuple(document_ids)))
+    return narrowed
+
+
+async def lexical_arm(
+    session: AsyncSession,
+    *,
+    query: str,
+    configuration: str,
+    kinds: Sequence[DocumentKind],
+    user_id: uuid.UUID | None,
+    document_ids: Sequence[uuid.UUID] | None,
+    limit: int,
+) -> list[Candidate]:
+    """Postgres full-text ranking over `corpus_chunks.search_vector` (§10.5).
+
+    `ts_rank_cd` rather than `ts_rank` because cover density accounts for how close the
+    matched lexemes are to each other, which is what distinguishes a passage *about* a topic
+    from one that mentions its words in three unrelated paragraphs. The query itself is
+    built by `text.to_tsquery`, which owns the configuration cast both arms depend on.
+
+    The configuration is chosen by the *query's* language (§10.5, `text.configuration`) and
+    the chunks were lexed by their *document's*. Matching them is what makes the arm work
+    per language and what makes an Arabic query miss English chunks — correctly, because
+    those are different documents.
+    """
+    tsquery = text_tools.to_tsquery(configuration, literal(query))
+    score = func.ts_rank_cd(CorpusChunk.search_vector, tsquery)
+    statement = eligible(
+        select(*_columns(), score.label("score")),
+        kinds=kinds,
+        user_id=user_id,
+        document_ids=document_ids,
+    ).where(CorpusChunk.search_vector.op("@@")(tsquery))
+    rows = await session.execute(statement.order_by(score.desc()).limit(limit))
+    return [_candidate(row, lexical=float(row.score)) for row in rows]
+
+
+async def vector_arm(
+    session: AsyncSession,
+    *,
+    embedding: Sequence[float],
+    model: str,
+    kinds: Sequence[DocumentKind],
+    user_id: uuid.UUID | None,
+    document_ids: Sequence[uuid.UUID] | None,
+    limit: int,
+) -> list[Candidate]:
+    """pgvector approximate nearest neighbours over `corpus_chunk_embeddings` (§10.5).
+
+    Cosine distance, matching the HNSW index's `vector_cosine_ops`: an index built for one
+    operator does not serve another, and a query that used a different distance would fall
+    back to a sequential scan while looking like it was using the index.
+
+    `model` is part of the predicate rather than an assumption. Two vectors of the same
+    dimension from two models are not interchangeable (§32.14), so a re-embedding run that
+    writes a new model's rows alongside the old ones must not have both answer one query.
+    """
+    distance = CorpusChunkEmbedding.embedding.cosine_distance(list(embedding))
+    similarity = (literal(1.0) - distance).label("score")
+    statement = eligible(
+        select(*_columns(), similarity),
+        kinds=kinds,
+        user_id=user_id,
+        document_ids=document_ids,
+    ).join(
+        CorpusChunkEmbedding,
+        and_(
+            CorpusChunkEmbedding.chunk_id == CorpusChunk.id,
+            CorpusChunkEmbedding.model == model,
+        ),
+    )
+    rows = await session.execute(statement.order_by(distance).limit(limit))
+    return [_candidate(row, vector=float(row.score)) for row in rows]
+
+
+def _candidate(row: Any, *, lexical: float = 0.0, vector: float = 0.0) -> Candidate:
+    return Candidate(
+        chunk_id=row.id,
+        document_id=row.document_id,
+        document_title=row.title,
+        text=row.text,
+        page=row.page,
+        bbox=row.bbox,
+        token_count=row.token_count,
+        quality_flags=tuple(row.quality_flags or ()),
+        university_id=row.university_id,
+        major_id=row.major_id,
+        parse_confidence=row.parse_confidence,
+        lexical_score=lexical,
+        vector_score=vector,
+    )
+
+
+def merge(lexical: Sequence[Candidate], vector: Sequence[Candidate]) -> list[Candidate]:
+    """The two arms' candidates, as one set carrying both scores.
+
+    A chunk found by both arms keeps both numbers rather than the better one, which is the
+    whole point of a hybrid: agreement between an exact-match signal and a semantic one is
+    itself evidence, and taking a maximum would discard it.
+    """
+    by_chunk: dict[uuid.UUID, Candidate] = {}
+    for candidate in (*lexical, *vector):
+        held = by_chunk.get(candidate.chunk_id)
+        if held is None:
+            by_chunk[candidate.chunk_id] = candidate
+            continue
+        by_chunk[candidate.chunk_id] = replace(
+            held,
+            lexical_score=max(held.lexical_score, candidate.lexical_score),
+            vector_score=max(held.vector_score, candidate.vector_score),
+        )
+    return list(by_chunk.values())
+
+
+def _normalised(values: Sequence[float]) -> float:
+    """The divisor that puts an arm's scores on `[0, 1]` within this candidate set.
+
+    Within the set rather than against an absolute scale, because `ts_rank_cd` has no
+    upper bound and its magnitude depends on document length and query length — so the
+    only meaningful statement it supports is "this passage matched better than that one".
+    Cosine similarity is already bounded and normalising it against its own maximum is
+    harmless: the ordering is unchanged and the two arms end up comparable, which is what
+    the weighted sum requires.
+    """
+    largest = max(values, default=0.0)
+    return largest if largest > 0.0 else 1.0
+
+
+def blend(candidates: Sequence[Candidate], *, silo: Silo) -> list[tuple[Candidate, float]]:
+    """Stages 2 and 3: the weighted arms, the silo boost, and the quality adjustment.
+
+    Additive throughout, on one `[0, 1]` scale. See `silos.py` for why the boost is
+    additive rather than multiplicative — the same reasoning governs the penalties, which
+    subtract a fixed amount of relevance rather than scaling a good match more than a bad
+    one.
+
+    **Stage 3 is §10.5's credibility adjustment, and in this phase its content is §10.3.3's
+    quality signals.** The credibility signals proper — DOAJ membership, retraction status,
+    citation count and recency (§10.7, §32.40) — describe *academic sources*, which arrive
+    with the source stack in Phase 8 and join this stage there. What exists now is the
+    corpus's own quality record, which is real, is populated by ingestion, and is exactly
+    the "resolved at the retrieval boundary" §10.3.3 asks for.
+    """
+    lexical_divisor = _normalised([candidate.lexical_score for candidate in candidates])
+    vector_divisor = _normalised([candidate.vector_score for candidate in candidates])
+
+    scored: list[tuple[Candidate, float]] = []
+    for candidate in candidates:
+        score = LEXICAL_WEIGHT * (candidate.lexical_score / lexical_divisor)
+        score += VECTOR_WEIGHT * (candidate.vector_score / vector_divisor)
+        score += silo.boost(university_id=candidate.university_id, major_id=candidate.major_id)
+        score -= QUALITY_FLAG_PENALTY * len(candidate.quality_flags)
+        if (
+            candidate.parse_confidence is not None
+            and candidate.parse_confidence < LOW_CONFIDENCE_PARSE
+        ):
+            score -= LOW_CONFIDENCE_PENALTY
+        scored.append((candidate, max(0.0, score)))
+    scored.sort(key=lambda entry: (-entry[1], str(entry[0].chunk_id)))
+    return scored
+
+
+def as_passage(candidate: Candidate, score: float, *, disclosure: str) -> Passage:
+    """One ranked candidate, as everything downstream of ranking sees it."""
+    return Passage(
+        chunk_id=candidate.chunk_id,
+        document_id=candidate.document_id,
+        document_title=candidate.document_title,
+        text=candidate.text,
+        disclosure=disclosure,
+        score=score,
+        page=candidate.page,
+        bbox=dict(candidate.bbox) if candidate.bbox is not None else None,
+        token_count=candidate.token_count,
+    )
+
+
+async def rank(
+    candidates: Sequence[Candidate],
+    *,
+    query: str,
+    silo: Silo,
+    reranker: Reranker,
+    disclosure: str,
+    top_k: int,
+    floor: float,
+) -> tuple[Passage, ...]:
+    """Stages 2 through 4, and the relevance floor beneath them (§10.5, §10.11).
+
+    **The floor is applied before the rerank, not after**, and the ordering is deliberate.
+    The floor exists so that `empty` is reachable at all — a vector index answers every
+    query with *something*, and a rung that always returned its worst matches would satisfy
+    §10.1.1's descent at the first rung and never fall through. Applying it first also keeps
+    the cross-encoder's input to material that is plausibly relevant, which is where its CPU
+    is worth spending.
+
+    The reranker sees at most whatever survived the floor and returns it reordered; `top_k`
+    then cuts. That is §10.5's "top ~50 → top k", with the candidate limit set by the
+    caller's query and the cut set here.
+    """
+    scored = [entry for entry in blend(candidates, silo=silo) if entry[1] >= floor]
+    if not scored:
+        return ()
+    passages = [as_passage(candidate, score, disclosure=disclosure) for candidate, score in scored]
+    reordered = await reranker.rerank(query, passages)
+    return tuple(reordered[:top_k])
+
+
+__all__ = [
+    "LEXICAL_WEIGHT",
+    "LOW_CONFIDENCE_PARSE",
+    "LOW_CONFIDENCE_PENALTY",
+    "QUALITY_FLAG_PENALTY",
+    "VECTOR_WEIGHT",
+    "Candidate",
+    "as_passage",
+    "blend",
+    "eligible",
+    "lexical_arm",
+    "merge",
+    "rank",
+    "vector_arm",
+]

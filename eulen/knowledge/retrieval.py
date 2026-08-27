@@ -1,0 +1,220 @@
+"""The descent: one walk down §10.1.1's hierarchy, and everything it recorded (§10.1.1,
+§10.11, §32.71).
+
+**This is the module §10.1.1's three implementation requirements meet in.** The hierarchy
+is read from the registry rather than written here; the walk stops at the first rung that
+satisfies the turn and is bounded by the rung ceiling and the deadline besides; and every
+rung produces an outcome — walked or skipped — so the record of what was consulted is
+complete rather than a record of what happened to succeed.
+
+**No rung's failure is the turn's failure.** `absent`, `empty` and `error` are fallback
+triggers rather than terminal conditions, and a rung that raises despite the protocol
+saying it will not is caught and recorded as `error`. A descent that consulted five rungs
+and got nothing from any of them returns an empty grounding, and §10.12's "when nothing
+grounds an answer" clause is what the turn does with that — not an exception.
+
+**Descent accumulates rather than replacing.** A thin rung is topped up by the next one,
+and each passage keeps its own source's disclosure, so an answer grounded half in course
+material and half in a web page says so passage by passage (§22.4). The turn is satisfied
+when it has `top_k` passages; every rung beneath that is recorded `not_checked` with
+`satisfied_higher`, which is §10.1.1's "descent stops at the first rung that satisfies the
+turn" made auditable.
+
+**The router narrows which rungs are eligible; it never reorders them.** §10.1.1 fixes the
+order and §32.71 makes it configuration. A classification that named `web_search` first
+does not promote it above the book library — it says the book library alone may not be
+enough, which is what falling through already handles.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
+from typing import Final
+
+from eulen.knowledge.models import CapabilityState, NotCheckedReason
+from eulen.knowledge.passages import Passage
+from eulen.knowledge.sources import (
+    Consultation,
+    DescentBudget,
+    Source,
+    SourceKind,
+    SourceOutcome,
+    SourceRegistry,
+    SourceRequest,
+    selected,
+)
+
+logger = logging.getLogger(__name__)
+
+MINIMUM_RUNG_SECONDS: Final = 0.25
+"""The least time a rung is given before it is skipped for budget.
+
+A rung handed forty milliseconds cannot answer and will report `error` on a timeout that
+says nothing about the source — so beneath this threshold the honest record is
+`not_checked` for budget, which is what actually happened. Without it, a descent that ran
+long would manufacture a run of spurious `error` rows and §25.3 would read a capacity
+problem as a provider outage.
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class Grounding:
+    """What one turn retrieved, and the complete record of how (§10.11).
+
+    Carried on the prepared turn, so the passages that went into region B and the outcomes
+    that go into `retrieval_events` are the same object — a turn cannot record having
+    consulted something it did not ground on, or ground on something it did not record.
+    """
+
+    passages: tuple[Passage, ...] = ()
+    consultation: Consultation = field(default_factory=Consultation)
+    needed: bool = False
+    """Whether §10.2's classification said this turn needed grounding at all.
+
+    `False` is an ordinary conversational turn — a greeting, a follow-up, a request to
+    rephrase — and it is why an ungrounded turn has no outcomes to record rather than five
+    `not_checked` rows about a decision nothing acted on.
+    """
+
+    @property
+    def is_grounded(self) -> bool:
+        return bool(self.passages)
+
+    def states(self) -> tuple[tuple[str, CapabilityState], ...]:
+        """What to tell the model when nothing was found (§10.11, §32.44).
+
+        Only the rungs that were actually consulted — a skipped rung has nothing to say
+        about whether the material exists, and listing five of them would spend tokens
+        describing Eulen's own plumbing to a model that must not mention it (§26.3).
+
+        The description is the source's plain-language disclosure rather than its name, for
+        the same reason the passages carry one: `book_library` is where Eulen keeps course
+        material, and "course material" is what a student's coursework actually is.
+        """
+        return tuple(
+            (outcome.source.disclosure, outcome.state)
+            for outcome in self.consultation.outcomes
+            if outcome.state is not CapabilityState.NOT_CHECKED
+        )
+
+
+async def descend(
+    registry: SourceRegistry,
+    *,
+    request: SourceRequest,
+    budget: DescentBudget,
+    eligible: Sequence[SourceKind] | None,
+    top_k: int,
+) -> Grounding:
+    """Walk the hierarchy until the turn is satisfied or the budget binds (§10.1.1).
+
+    `eligible` is §10.2's source selection — `None` where the classifier did not answer,
+    which `sources.selected` reads as every registered source rather than as none.
+
+    The order of the checks inside the loop is the order of the reasons, and it is not
+    arbitrary: satisfaction first, because a turn that has what it needs should record the
+    remaining rungs as satisfied rather than as unaffordable; then the budget, which is a
+    fact about this turn; then eligibility and availability, which are facts about the
+    source. A rung skipped for two reasons is recorded under the one that actually stopped
+    it.
+    """
+    ordered = registry.ordered()
+    allowed = selected(eligible, registry.kinds())
+    descent = budget.start()
+    outcomes: list[SourceOutcome] = []
+    gathered: list[Passage] = []
+
+    for registration in ordered:
+        kind = registration.kind
+        if len(gathered) >= top_k:
+            outcomes.append(_skipped(kind, registration.rung, NotCheckedReason.SATISFIED_HIGHER))
+            continue
+        exhausted = descent.exhausted()
+        if exhausted is not None:
+            outcomes.append(_skipped(kind, registration.rung, exhausted))
+            continue
+        if kind not in allowed:
+            outcomes.append(
+                _skipped(kind, registration.rung, NotCheckedReason.ROUTER_DID_NOT_SELECT)
+            )
+            continue
+        if not registration.source.available():
+            outcomes.append(_skipped(kind, registration.rung, NotCheckedReason.SOURCE_UNAVAILABLE))
+            continue
+
+        remaining = descent.remaining_seconds()
+        if remaining < MINIMUM_RUNG_SECONDS:
+            outcomes.append(_skipped(kind, registration.rung, NotCheckedReason.BUDGET_EXHAUSTED))
+            continue
+
+        outcome = await _consult(
+            registration.source,
+            replace(
+                request,
+                wanted=max(1, top_k - len(gathered)),
+                deadline_seconds=remaining,
+            ),
+        )
+        descent.record_consultation()
+        outcome = replace(outcome, rung=registration.rung)
+        outcomes.append(outcome)
+        gathered.extend(outcome.passages)
+
+    consultation = Consultation(outcomes=tuple(outcomes))
+    _log(consultation, gathered)
+    return Grounding(passages=tuple(gathered[:top_k]), consultation=consultation, needed=True)
+
+
+async def _consult(source: Source, request: SourceRequest) -> SourceOutcome:
+    """One rung, with the protocol's promise not to raise backed by an actual guard.
+
+    A rung is contracted to report `error` rather than raise (`sources.Source`), and this
+    catches the case where one does anyway. It is not defensive padding: a descent is a
+    loop over independently-implemented sources, several of which will be third-party
+    clients in Phase 8, and one of them raising must cost the turn that rung rather than
+    the answer.
+    """
+    try:
+        return await source.search(request)
+    except Exception:
+        logger.warning(
+            "Retrieval source raised; recorded as error and the descent continues",
+            exc_info=True,
+            extra={"retrieval_source": source.kind.value},
+        )
+        return SourceOutcome(source=source.kind, rung=0, state=CapabilityState.ERROR)
+
+
+def _skipped(kind: SourceKind, rung: int, reason: NotCheckedReason) -> SourceOutcome:
+    return SourceOutcome(
+        source=kind,
+        rung=rung,
+        state=CapabilityState.NOT_CHECKED,
+        not_checked_reason=reason,
+    )
+
+
+def _log(consultation: Consultation, gathered: Sequence[Passage]) -> None:
+    """One line per turn describing the whole descent.
+
+    Structured rather than prose, because §25.3 monitors the capability-state distribution
+    and a log line nobody can group by is a metric nobody has. It carries no passage text
+    and no query: §25.1 redacts at the logging boundary, and a retrieval log that quoted a
+    student's coursework would be the one place their material left the database.
+    """
+    errored = consultation.errored()
+    logger.info(
+        "Retrieval descent complete",
+        extra={
+            "retrieval_states": {
+                outcome.source.value: outcome.state.value for outcome in consultation.outcomes
+            },
+            "retrieval_passage_count": len(gathered),
+            "retrieval_errored_sources": [kind.value for kind in errored],
+        },
+    )
+
+
+__all__ = ["MINIMUM_RUNG_SECONDS", "Grounding", "descend"]

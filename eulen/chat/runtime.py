@@ -30,6 +30,7 @@ from eulen.data.redis import Cache, RedisConnection
 from eulen.inference.client import InferenceError
 from eulen.inference.metered import MeteredInference
 from eulen.inference.runtime import InferenceRuntime
+from eulen.knowledge.runtime import KnowledgeRuntime
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +50,14 @@ class ChatRuntime:
     stream: GenerationStream
     notifications: NotificationStream
     summaries: SummaryCache
+    knowledge: KnowledgeRuntime
+    """§10's retrieval layer, for the routes that need to describe it and for the runner.
+
+    Held here as well as inside `TurnRunner` because the two use it for different things:
+    the runner walks the hierarchy, and a route reads the registry to answer what a
+    deployment can consult. Sharing one instance is what keeps those two answers the same.
+    """
+
     embed: EmbedFn | None = None
     """How a fact or a query becomes a vector, or `None` where no model is configured.
 
@@ -76,6 +85,7 @@ def build_chat_runtime(
     database: Database,
     redis: RedisConnection,
     inference: InferenceRuntime,
+    knowledge: KnowledgeRuntime,
     queue: ArqRedis | None,
 ) -> ChatRuntime:
     """Assemble §7's conversation layer, §8's assembler and §11's memory reads.
@@ -86,24 +96,34 @@ def build_chat_runtime(
     ceiling instead; it is configuration, so the load test can move it without a release.
 
     **The embedding function is `None` where no model is configured** (§32.44). §11.5's
-    ranking keeps its keyword and recency arms without it, which is §11.6's degradation
-    rather than a disabled layer — a deployment with no embedding model still has memory.
+    ranking keeps its keyword and recency arms without it, and §10.5's retrieval keeps its
+    lexical arm — which is §11.6's degradation rather than a disabled layer. A deployment
+    with no embedding model still has memory and still has grounding.
+
+    **One `GenerationStream` and one embedder, shared.** Two of each would be two
+    connections and two provider calls per turn to answer one question; the runner and the
+    routes mirror to the same Redis stream because a client reattaching after a reconnect
+    must find the chunks the runner wrote.
     """
+    embed = build_embedder(settings, inference)
+    stream = GenerationStream(redis)
     return ChatRuntime(
         database=database,
         runner=TurnRunner(
             database=database,
             metered=inference.metered,
-            stream=GenerationStream(redis),
+            stream=stream,
+            knowledge=knowledge,
             context_budget=settings.context_budget_tokens,
             attachment_byte_budget=settings.inference_attachment_byte_budget,
-            embed=build_embedder(settings, inference),
+            embed=embed,
         ),
         metered=inference.metered,
-        stream=GenerationStream(redis),
+        stream=stream,
         notifications=NotificationStream(redis),
         summaries=SummaryCache(Cache(redis)),
-        embed=build_embedder(settings, inference),
+        knowledge=knowledge,
+        embed=embed,
         queue=queue,
     )
 

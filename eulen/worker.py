@@ -61,6 +61,7 @@ from eulen.chat.runtime import build_chat_runtime
 from eulen.data.engine import Database
 from eulen.data.redis import KeyRole, RedisConnection, RedisNotConfiguredError, namespaced_key
 from eulen.inference.runtime import build_inference_runtime
+from eulen.knowledge.runtime import build_knowledge_runtime
 from eulen.observability import configure_observability
 from eulen.security.jobs import (
     CONTEXT_DATABASE,
@@ -232,8 +233,9 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     )
     inference = build_inference_runtime(settings, ctx[CONTEXT_DATABASE], redis, metering)
     ctx[CONTEXT_INFERENCE] = inference
+    knowledge = build_knowledge_runtime(settings, ctx[CONTEXT_DATABASE], redis)
     ctx[CONTEXT_CHAT] = build_chat_runtime(
-        settings, ctx[CONTEXT_DATABASE], redis, inference, ctx.get("redis_pool")
+        settings, ctx[CONTEXT_DATABASE], redis, inference, knowledge, ctx.get("redis_pool")
     )
 
 

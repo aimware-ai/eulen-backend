@@ -1,0 +1,402 @@
+"""The corpus write path and the two candidate arms, against real Postgres (§10.4, §10.5,
+§29.3).
+
+**Both arms are exercised against the real indexes**, because both are SQL rather than
+Python and neither can be checked anywhere else. The lexical arm's `tsvector` is computed
+by Postgres under a per-language configuration; the vector arm is a pgvector cosine search
+against an HNSW index built for that operator. A test that stubbed either would prove that
+the stub works.
+
+The vector arm's vectors here are written directly rather than produced by an embedding
+model. That is deliberate and it is not a stub: what this file checks is the *query* —
+that cosine ordering is what comes back, that a model name partitions the rows, and that a
+chunk with no vector is simply absent from the arm — and none of those depend on where the
+numbers came from. Whether the embeddings are any *good* is §10.13's question, and it is
+asked with a real model on Tier 2's schedule.
+"""
+
+from __future__ import annotations
+
+import math
+import uuid
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from eulen.knowledge import corpus, events, ranking
+from eulen.knowledge.models import (
+    EMBEDDING_DIMENSIONS,
+    CapabilityState,
+    CorpusChunk,
+    CorpusDocument,
+    DocumentKind,
+    NotCheckedReason,
+    RetrievalEvent,
+)
+from eulen.knowledge.silos import Silo
+from eulen.knowledge.sources import Consultation, SourceKind, SourceOutcome
+
+ENGLISH = "Mitosis separates the chromosomes into two identical sets."
+ARABIC = "الانقسام المتساوي يفصل الكروموسومات إلى مجموعتين متطابقتين داخل النواة."
+
+
+def unit_vector(*, angle: float) -> list[float]:
+    """A 1024-dimension vector on the unit circle of its first two axes.
+
+    Two axes rather than random noise, so "closer" is arithmetic a reader can check: a
+    query at angle zero is nearest the chunk at angle zero and furthest from the one at a
+    right angle to it, and the assertion below says exactly that rather than trusting a
+    seed.
+    """
+    vector = [0.0] * EMBEDDING_DIMENSIONS
+    vector[0] = math.cos(angle)
+    vector[1] = math.sin(angle)
+    return vector
+
+
+async def _document(
+    session: AsyncSession, *, language: str = "en", **kwargs: Any
+) -> CorpusDocument:
+    return await corpus.add_document(
+        session,
+        kind=DocumentKind.BOOK,
+        title="A textbook",
+        language=language,
+        licence_cleared_at=datetime.now(UTC),
+        **kwargs,
+    )
+
+
+async def _chunk(
+    session: AsyncSession, document: CorpusDocument, body: str, **kwargs: Any
+) -> CorpusChunk:
+    return await corpus.add_chunk(
+        session,
+        document,
+        body=body,
+        order_index=0,
+        english_configuration="english",
+        arabic_configuration="arabic",
+        **kwargs,
+    )
+
+
+# ------------------------------------------------------------------ the write path ---
+
+
+async def test_a_chunk_is_lexed_on_the_way_in(session: AsyncSession) -> None:
+    """A null `search_vector` matches nothing rather than raising, so a chunk inserted
+    around `add_chunk` would be invisible to the lexical arm and silently so."""
+    document = await _document(session)
+    chunk = await _chunk(session, document, ENGLISH)
+
+    stored = await session.scalar(
+        select(CorpusChunk.search_vector).where(CorpusChunk.id == chunk.id)
+    )
+
+    assert stored
+    assert "mitosi" in str(stored)
+
+
+async def test_an_arabic_document_is_lexed_with_the_arabic_configuration(
+    session: AsyncSession,
+) -> None:
+    """§10.5: lexical scoring behaves differently under Arabic morphology, so the BM25 arm
+    uses an Arabic-aware configuration — which is the difference between an arm that ranks
+    and an arm that does not (§22.1)."""
+    document = await _document(session, language="ar")
+    chunk = await _chunk(session, document, ARABIC)
+
+    stored = await session.scalar(
+        select(CorpusChunk.search_vector).where(CorpusChunk.id == chunk.id)
+    )
+    found = await ranking.lexical_arm(
+        session,
+        query="الكروموسومات",
+        configuration="arabic",
+        kinds=(DocumentKind.BOOK,),
+        user_id=None,
+        document_ids=None,
+        limit=10,
+    )
+
+    assert stored
+    assert [candidate.chunk_id for candidate in found] == [chunk.id]
+
+
+async def test_a_token_count_is_measured_once_at_write_time(session: AsyncSession) -> None:
+    """§8.4's truncation reads it on every grounded turn, and counting a corpus's tokens
+    per turn would be paying the ingestion cost again on the request path."""
+    document = await _document(session)
+    chunk = await _chunk(session, document, ENGLISH)
+
+    assert chunk.token_count > 0
+
+
+async def test_a_page_without_a_rectangle_is_refused_by_the_schema(
+    session: AsyncSession,
+) -> None:
+    """§10.4's check constraint: a bbox without a page addresses nothing, and a page whose
+    rectangle was lost cannot satisfy §10.12's page-span check."""
+    from sqlalchemy.exc import IntegrityError
+
+    document = await _document(session)
+
+    # In a savepoint, so the deliberately-failing statement does not leave the enclosing
+    # transaction aborted for the fixture's own commit — the same mechanism
+    # `events.record_safely` uses, and for the same reason.
+    with pytest.raises(IntegrityError):
+        async with session.begin_nested():
+            await _chunk(session, document, ENGLISH, page=3)
+
+
+async def test_an_unpaginated_chunk_stores_sql_null_rather_than_json_null(
+    session: AsyncSession,
+) -> None:
+    """The failure this guards is silent in Python and visible only in Postgres: a JSON
+    `null` is not SQL `NULL`, so the check constraint would reject every web page and
+    `bbox IS NULL` would be false for every row that has no rectangle."""
+    document = await _document(session)
+    chunk = await _chunk(session, document, ENGLISH)
+
+    stored = await session.scalar(
+        select(CorpusChunk.id).where(CorpusChunk.id == chunk.id, CorpusChunk.bbox.is_(None))
+    )
+
+    assert stored == chunk.id
+
+
+# -------------------------------------------------------------------- the vector arm ---
+
+
+async def test_the_vector_arm_ranks_by_cosine_distance(session: AsyncSession) -> None:
+    """The pgvector half of §10.5's hybrid, against the operator its index was built for —
+    a query using a different distance falls back to a sequential scan while looking like
+    it is using the index."""
+    document = await _document(session)
+    near = await _chunk(session, document, "near")
+    far = await _chunk(session, document, "far")
+    await corpus.add_embedding(session, near, model="test-embed", embedding=unit_vector(angle=0.0))
+    await corpus.add_embedding(
+        session, far, model="test-embed", embedding=unit_vector(angle=math.pi / 2)
+    )
+
+    found = await ranking.vector_arm(
+        session,
+        embedding=unit_vector(angle=0.05),
+        model="test-embed",
+        kinds=(DocumentKind.BOOK,),
+        user_id=None,
+        document_ids=None,
+        limit=10,
+    )
+
+    assert [candidate.chunk_id for candidate in found] == [near.id, far.id]
+    assert found[0].vector_score > found[1].vector_score
+
+
+async def test_a_second_models_vectors_do_not_answer_the_first_models_query(
+    session: AsyncSession,
+) -> None:
+    """§32.14: two vectors of the same dimension from two models are not interchangeable,
+    so a re-embedding run writes the new model's rows *alongside* the old ones and the
+    model is part of the predicate rather than an assumption."""
+    document = await _document(session)
+    chunk = await _chunk(session, document, "only under the other model")
+    await corpus.add_embedding(session, chunk, model="other", embedding=unit_vector(angle=0.0))
+
+    found = await ranking.vector_arm(
+        session,
+        embedding=unit_vector(angle=0.0),
+        model="test-embed",
+        kinds=(DocumentKind.BOOK,),
+        user_id=None,
+        document_ids=None,
+        limit=10,
+    )
+
+    assert found == []
+
+
+async def test_a_chunk_with_no_vector_is_simply_absent_from_the_arm(
+    session: AsyncSession,
+) -> None:
+    """A chunk not yet embedded has no row here, which the vector arm reads as "not
+    rankable yet" without a null to interpret — and the lexical arm still ranks it."""
+    document = await _document(session)
+    unembedded = await _chunk(session, document, ENGLISH)
+
+    vector = await ranking.vector_arm(
+        session,
+        embedding=unit_vector(angle=0.0),
+        model="test-embed",
+        kinds=(DocumentKind.BOOK,),
+        user_id=None,
+        document_ids=None,
+        limit=10,
+    )
+    lexical = await ranking.lexical_arm(
+        session,
+        query="mitosis chromosomes",
+        configuration="english",
+        kinds=(DocumentKind.BOOK,),
+        user_id=None,
+        document_ids=None,
+        limit=10,
+    )
+
+    assert vector == []
+    assert [candidate.chunk_id for candidate in lexical] == [unembedded.id]
+
+
+async def test_re_embedding_a_chunk_under_one_model_replaces_its_vector(
+    session: AsyncSession,
+) -> None:
+    """`(chunk_id, model)` is the key, so a second write under the same model is an update
+    rather than a duplicate row the arm would return twice."""
+    from eulen.knowledge.models import CorpusChunkEmbedding
+
+    document = await _document(session)
+    chunk = await _chunk(session, document, ENGLISH)
+    await corpus.add_embedding(session, chunk, model="m", embedding=unit_vector(angle=0.0))
+    await corpus.add_embedding(session, chunk, model="m", embedding=unit_vector(angle=1.0))
+
+    rows = await session.execute(
+        select(CorpusChunkEmbedding).where(CorpusChunkEmbedding.chunk_id == chunk.id)
+    )
+
+    assert len(list(rows.scalars().all())) == 1
+
+
+# ------------------------------------------------------------------ scope narrowing ---
+
+
+async def test_an_explicit_document_scope_narrows_the_arms(session: AsyncSession) -> None:
+    """§10.6's scope, once resolved to the documents it names."""
+    wanted = await _document(session)
+    other = await _document(session)
+    inside = await _chunk(session, wanted, ENGLISH)
+    await _chunk(session, other, ENGLISH)
+
+    found = await ranking.lexical_arm(
+        session,
+        query="mitosis chromosomes",
+        configuration="english",
+        kinds=(DocumentKind.BOOK,),
+        user_id=None,
+        document_ids=[wanted.id],
+        limit=10,
+    )
+
+    assert [candidate.chunk_id for candidate in found] == [inside.id]
+
+
+# ---------------------------------------------------------------- coverage, honestly ---
+
+
+async def test_an_empty_corpus_reports_no_coverage(session: AsyncSession) -> None:
+    found = await corpus.coverage(
+        session, kinds=(DocumentKind.BOOK,), silo=Silo(), owner_user_id=None
+    )
+
+    assert not found.any_document
+
+
+async def test_coverage_distinguishes_the_scope_from_the_corpus(
+    session: AsyncSession,
+) -> None:
+    """The query that makes `absent` distinguishable from `empty`: documents exist, and
+    none is scoped where this student is looking."""
+    university = uuid.uuid4()
+    await _document(session)
+
+    found = await corpus.coverage(
+        session,
+        kinds=(DocumentKind.BOOK,),
+        silo=Silo(university_id=university),
+        owner_user_id=None,
+    )
+
+    assert found.any_document
+    assert not found.scoped_document
+
+
+# ------------------------------------------------------------------- the telemetry ---
+
+
+async def test_every_outcome_becomes_a_row(session: AsyncSession) -> None:
+    """One row per rung, walked or skipped (§10.1.1 requirement 3)."""
+    from eulen.accounts.models import User
+    from eulen.chat.models import Generation, GenerationStatus, Message, MessageRole, Thread
+
+    user = User(email="telemetry@example.edu.jo")
+    session.add(user)
+    await session.flush()
+    thread = Thread(user_id=user.id)
+    session.add(thread)
+    await session.flush()
+    message = Message(
+        thread_id=thread.id,
+        role=MessageRole.ASSISTANT,
+        content="",
+        branch_root_id=uuid.uuid4(),
+        sequence=0,
+    )
+    session.add(message)
+    await session.flush()
+    generation = Generation(
+        user_id=user.id,
+        message_id=message.id,
+        status=GenerationStatus.COMPLETE,
+        purpose="chat",
+        reasoning_effort="high",
+    )
+    session.add(generation)
+    await session.flush()
+
+    written = await events.record(
+        session,
+        generation.id,
+        Consultation(
+            outcomes=(
+                SourceOutcome(source=SourceKind.BOOK_LIBRARY, rung=1, state=CapabilityState.EMPTY),
+                SourceOutcome(
+                    source=SourceKind.ACADEMIC,
+                    rung=3,
+                    state=CapabilityState.NOT_CHECKED,
+                    not_checked_reason=NotCheckedReason.SOURCE_UNAVAILABLE,
+                ),
+            )
+        ),
+    )
+    rows = await session.execute(select(RetrievalEvent))
+    stored = list(rows.scalars().all())
+
+    assert written == 2
+    assert {row.source for row in stored} == {"book_library", "academic"}
+    assert {row.rung for row in stored} == {1, 3}
+
+
+async def test_an_ungrounded_turn_writes_nothing(session: AsyncSession) -> None:
+    assert await events.record(session, uuid.uuid4(), Consultation()) == 0
+
+
+async def test_telemetry_that_cannot_be_written_never_fails_the_turn(
+    session: AsyncSession,
+) -> None:
+    """The answer has already streamed by the time this runs; a `retrieval_events` insert
+    that raised would turn a measurement into an outage."""
+    written = await events.record_safely(
+        session,
+        uuid.uuid4(),  # no such generation — the foreign key refuses it
+        Consultation(
+            outcomes=(
+                SourceOutcome(source=SourceKind.BOOK_LIBRARY, rung=1, state=CapabilityState.OK),
+            )
+        ),
+    )
+
+    assert written == 0

@@ -1,0 +1,343 @@
+"""§10.1.1's descent, and §10.11's capability states (§32.44, §32.71).
+
+Phase 7's verification items, in order:
+
+- *Hierarchy descent: a forced `absent` on the top rung falls through and records why.*
+- *A forced `error` is not reported as `empty`.*
+
+Everything else here guards the same property from a different side: **no rung's failure is
+the turn's failure**, and every rung — walked or skipped — leaves a record saying what
+happened to it.
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass, field
+from typing import Any
+
+import pytest
+
+from eulen.knowledge import retrieval
+from eulen.knowledge.models import CapabilityState, NotCheckedReason
+from eulen.knowledge.passages import Passage
+from eulen.knowledge.sources import (
+    DEFAULT_HIERARCHY,
+    DescentBudget,
+    DuplicateSourceError,
+    SourceKind,
+    SourceOutcome,
+    SourceRegistry,
+    SourceRequest,
+    UnavailableSource,
+    UnknownSourceError,
+    default_rung,
+    selected,
+)
+
+
+def passage(label: str, kind: SourceKind) -> Passage:
+    return Passage(
+        chunk_id=uuid.uuid4(),
+        document_id=uuid.uuid4(),
+        document_title=label,
+        text=f"{label} body",
+        disclosure=kind.disclosure,
+        score=1.0,
+    )
+
+
+@dataclass
+class Stub:
+    """A rung that answers however a test needs it to."""
+
+    kind: SourceKind
+    state: CapabilityState = CapabilityState.OK
+    count: int = 1
+    raises: bool = False
+    consulted: list[SourceRequest] = field(default_factory=list)
+
+    def available(self) -> bool:
+        return True
+
+    async def search(self, request: SourceRequest) -> SourceOutcome:
+        self.consulted.append(request)
+        if self.raises:
+            raise RuntimeError("this rung is broken")
+        passages = (
+            tuple(passage(f"{self.kind.value}-{index}", self.kind) for index in range(self.count))
+            if self.state is CapabilityState.OK
+            else ()
+        )
+        return SourceOutcome(source=self.kind, rung=0, state=self.state, passages=passages)
+
+
+def request(**overrides: Any) -> SourceRequest:
+    base: dict[str, Any] = {
+        "query": "how does mitosis work",
+        "language": "en",
+        "embedding": None,
+        "wanted": 8,
+        "deadline_seconds": 5.0,
+    }
+    base.update(overrides)
+    return SourceRequest(**base)
+
+
+def budget(rungs: int = 5, seconds: float = 5.0) -> DescentBudget:
+    return DescentBudget(rung_ceiling=rungs, seconds=seconds)
+
+
+async def walk(registry: SourceRegistry, **kwargs: Any) -> retrieval.Grounding:
+    return await retrieval.descend(
+        registry,
+        request=request(),
+        budget=kwargs.pop("budget", budget()),
+        eligible=kwargs.pop("eligible", None),
+        top_k=kwargs.pop("top_k", 8),
+    )
+
+
+# ------------------------------------------------------------ the ordering itself ---
+
+
+def test_the_default_ordering_puts_the_book_library_first() -> None:
+    """The one rung §10.1.1 fixes by founder decision (2026-08-21); the rest is §32.71's
+    and is tunable against §10.13's harness."""
+    assert DEFAULT_HIERARCHY[0] == (SourceKind.BOOK_LIBRARY, 1)
+    assert default_rung(SourceKind.WEB_SEARCH) == 5
+
+
+def test_registration_order_does_not_decide_the_walk() -> None:
+    """§10.1.1 requirement 1: the hierarchy is configuration, not control flow — so a
+    registry filled backwards walks forwards."""
+    registry = SourceRegistry()
+    registry.register(Stub(SourceKind.WEB_SEARCH))
+    registry.register(Stub(SourceKind.BOOK_LIBRARY))
+
+    assert [entry.kind for entry in registry.ordered()] == [
+        SourceKind.BOOK_LIBRARY,
+        SourceKind.WEB_SEARCH,
+    ]
+
+
+def test_registering_one_kind_twice_is_a_programming_error() -> None:
+    registry = SourceRegistry()
+    registry.register(Stub(SourceKind.ACADEMIC))
+
+    with pytest.raises(DuplicateSourceError):
+        registry.register(Stub(SourceKind.ACADEMIC))
+
+
+def test_every_source_kind_has_a_decided_priority() -> None:
+    """The table and the enum are the same five, and adding a member without a rung is
+    what `UnknownSourceError` refuses — appending an unknown source to the bottom would be
+    the registry deciding a question §32.71 reserves for the hierarchy table."""
+    assert {kind for kind, _ in DEFAULT_HIERARCHY} == set(SourceKind)
+    assert sorted(rung for _, rung in DEFAULT_HIERARCHY) == [1, 2, 3, 4, 5]
+    assert UnknownSourceError(SourceKind.WEB_SEARCH).kind is SourceKind.WEB_SEARCH
+
+
+# --------------------------------------------------------------------- the descent ---
+
+
+async def test_an_absent_top_rung_falls_through_and_records_why() -> None:
+    """Phase 7's verification item. `absent` is a fallback trigger, not a terminal
+    condition (§10.1.1)."""
+    registry = SourceRegistry()
+    registry.register(Stub(SourceKind.BOOK_LIBRARY, state=CapabilityState.ABSENT))
+    registry.register(Stub(SourceKind.PERSONAL_MATERIAL, count=2))
+
+    grounding = await walk(registry)
+
+    assert grounding.consultation.state_of(SourceKind.BOOK_LIBRARY) is CapabilityState.ABSENT
+    assert grounding.consultation.answered_by == (SourceKind.PERSONAL_MATERIAL,)
+    assert len(grounding.passages) == 2
+
+
+async def test_a_forced_error_is_never_reported_as_empty() -> None:
+    """Phase 7's second verification item, and §32.44's whole reason for existing:
+    telling a student their coursework lacks something when a source timed out is a false
+    statement about their coursework."""
+    registry = SourceRegistry()
+    registry.register(Stub(SourceKind.BOOK_LIBRARY, raises=True))
+    registry.register(Stub(SourceKind.PERSONAL_MATERIAL, state=CapabilityState.EMPTY))
+
+    grounding = await walk(registry)
+
+    assert grounding.consultation.errored() == (SourceKind.BOOK_LIBRARY,)
+    assert grounding.consultation.state_of(SourceKind.BOOK_LIBRARY) is CapabilityState.ERROR
+    assert grounding.consultation.state_of(SourceKind.PERSONAL_MATERIAL) is CapabilityState.EMPTY
+
+
+async def test_a_rung_that_raises_does_not_fail_the_turn() -> None:
+    """Several rungs will be third-party clients in Phase 8, and one of them raising must
+    cost the turn that rung rather than the answer."""
+    registry = SourceRegistry()
+    registry.register(Stub(SourceKind.BOOK_LIBRARY, raises=True))
+    registry.register(Stub(SourceKind.PERSONAL_MATERIAL, count=3))
+
+    grounding = await walk(registry)
+
+    assert len(grounding.passages) == 3
+
+
+async def test_descent_stops_at_the_first_rung_that_satisfies_the_turn() -> None:
+    """§10.1.1: "descent stops at the first rung that satisfies the turn" — and the rungs
+    beneath it are recorded as satisfied rather than as unaffordable."""
+    below = Stub(SourceKind.PERSONAL_MATERIAL)
+    registry = SourceRegistry()
+    registry.register(Stub(SourceKind.BOOK_LIBRARY, count=8))
+    registry.register(below)
+
+    grounding = await walk(registry, top_k=8)
+
+    assert below.consulted == []
+    outcome = next(
+        entry
+        for entry in grounding.consultation.outcomes
+        if entry.source is SourceKind.PERSONAL_MATERIAL
+    )
+    assert outcome.not_checked_reason is NotCheckedReason.SATISFIED_HIGHER
+
+
+async def test_a_thin_rung_is_topped_up_by_the_next_one() -> None:
+    """Accumulation rather than replacement: an answer grounded half in course material and
+    half in a paper is an answer that says so passage by passage (§22.4)."""
+    registry = SourceRegistry()
+    registry.register(Stub(SourceKind.BOOK_LIBRARY, count=2))
+    registry.register(Stub(SourceKind.PERSONAL_MATERIAL, count=6))
+
+    grounding = await walk(registry, top_k=8)
+
+    assert len(grounding.passages) == 8
+    assert {passage.disclosure for passage in grounding.passages} == {
+        SourceKind.BOOK_LIBRARY.disclosure,
+        SourceKind.PERSONAL_MATERIAL.disclosure,
+    }
+
+
+async def test_the_rung_ceiling_bounds_the_descent(caplog: pytest.LogCaptureFixture) -> None:
+    """§10.1.1 requirement 2: walking every rung on every turn multiplies latency and cost
+    for diminishing returns, and the rungs beneath the third are the expensive ones."""
+    registry = SourceRegistry()
+    for kind, _ in DEFAULT_HIERARCHY:
+        registry.register(Stub(kind, state=CapabilityState.EMPTY))
+
+    grounding = await walk(registry, budget=budget(rungs=2))
+
+    reasons = [outcome.not_checked_reason for outcome in grounding.consultation.outcomes]
+    assert reasons.count(NotCheckedReason.RUNG_CEILING_REACHED) == 3
+
+
+async def test_an_exhausted_deadline_skips_the_remaining_rungs_for_budget() -> None:
+    """The other bound. A rung skipped for time is recorded as such rather than as an
+    `error`, so §25.3 reads a capacity problem as a capacity problem."""
+    registry = SourceRegistry()
+    for kind, _ in DEFAULT_HIERARCHY[:3]:
+        registry.register(Stub(kind, state=CapabilityState.EMPTY))
+
+    grounding = await retrieval.descend(
+        registry,
+        request=request(),
+        budget=DescentBudget(rung_ceiling=5, seconds=0.0),
+        eligible=None,
+        top_k=8,
+    )
+
+    assert {outcome.not_checked_reason for outcome in grounding.consultation.outcomes} == {
+        NotCheckedReason.BUDGET_EXHAUSTED
+    }
+
+
+# ---------------------------------------------------------------- what was skipped ---
+
+
+async def test_an_unavailable_rung_is_recorded_rather_than_omitted() -> None:
+    """§0.5's Elicit case. An absent registration produces no row, so nothing records that
+    Eulen has no academic source stack — which is the regression §10.1.1 requirement 3
+    exists to keep distinguishable from a model regression."""
+    registry = SourceRegistry()
+    registry.register(Stub(SourceKind.BOOK_LIBRARY, state=CapabilityState.EMPTY))
+    registry.register(UnavailableSource(kind=SourceKind.ACADEMIC))
+
+    grounding = await walk(registry)
+
+    outcome = next(
+        entry for entry in grounding.consultation.outcomes if entry.source is SourceKind.ACADEMIC
+    )
+    assert outcome.state is CapabilityState.NOT_CHECKED
+    assert outcome.not_checked_reason is NotCheckedReason.SOURCE_UNAVAILABLE
+
+
+async def test_an_unavailable_rung_is_never_searched() -> None:
+    """`UnavailableSource.search` raises rather than returning nothing, because a rung that
+    answered "nothing found" when it was never asked is `not_checked` reported as `empty`
+    one layer down."""
+    with pytest.raises(RuntimeError):
+        await UnavailableSource(kind=SourceKind.WEB_SEARCH).search(request())
+
+
+async def test_a_source_the_router_did_not_select_is_recorded_as_such() -> None:
+    registry = SourceRegistry()
+    registry.register(Stub(SourceKind.BOOK_LIBRARY, state=CapabilityState.EMPTY))
+    registry.register(Stub(SourceKind.WEB_SEARCH))
+
+    grounding = await walk(registry, eligible=[SourceKind.BOOK_LIBRARY])
+
+    outcome = next(
+        entry for entry in grounding.consultation.outcomes if entry.source is SourceKind.WEB_SEARCH
+    )
+    assert outcome.not_checked_reason is NotCheckedReason.ROUTER_DID_NOT_SELECT
+
+
+def test_a_classification_that_did_not_answer_means_every_source() -> None:
+    """§10.2's classifier decides whether a turn needs grounding at all; once it has said
+    yes and failed to narrow, narrowing to nothing would convert a lost optimisation into a
+    lost answer."""
+    registered = frozenset({SourceKind.BOOK_LIBRARY, SourceKind.ACADEMIC})
+
+    assert selected(None, registered) == registered
+    assert selected([], registered) == frozenset()
+
+
+def test_an_outcome_that_was_not_checked_must_say_why() -> None:
+    """A skipped rung with no reason is a rung whose absence nobody can explain."""
+    with pytest.raises(ValueError):
+        SourceOutcome(source=SourceKind.ACADEMIC, rung=3, state=CapabilityState.NOT_CHECKED)
+
+
+def test_a_consulted_outcome_may_not_carry_a_skip_reason() -> None:
+    """The mirror image, and the same defect: a row that looks informative and is not."""
+    with pytest.raises(ValueError):
+        SourceOutcome(
+            source=SourceKind.ACADEMIC,
+            rung=3,
+            state=CapabilityState.EMPTY,
+            not_checked_reason=NotCheckedReason.BUDGET_EXHAUSTED,
+        )
+
+
+# --------------------------------------------------------------- what the model sees ---
+
+
+async def test_only_consulted_rungs_are_described_to_the_model() -> None:
+    """A skipped rung has nothing to say about whether the material exists, and listing
+    five of them would spend tokens describing Eulen's own plumbing (§26.3)."""
+    registry = SourceRegistry()
+    registry.register(Stub(SourceKind.BOOK_LIBRARY, state=CapabilityState.EMPTY))
+    registry.register(UnavailableSource(kind=SourceKind.ACADEMIC))
+
+    grounding = await walk(registry)
+
+    assert grounding.states() == ((SourceKind.BOOK_LIBRARY.disclosure, CapabilityState.EMPTY),)
+
+
+async def test_an_ungrounded_turn_records_nothing() -> None:
+    """§10.2 said no retrieval was needed, so there are no rungs to report on — and five
+    `not_checked` rows about a decision nobody acted on would make §25.3's distribution
+    mostly noise about greetings."""
+    grounding = retrieval.Grounding(needed=False)
+
+    assert grounding.consultation.outcomes == ()
+    assert grounding.states() == ()

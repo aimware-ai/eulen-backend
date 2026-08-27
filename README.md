@@ -4,7 +4,7 @@ Seed repository for **Eulen**, the Track B backend project of Aimware Labs.
 
 ## Status
 
-**Phases 1 through 6 of `EULEN_BACKEND_IMPLEMENTATION_PLAN.md` are
+**Phases 1 through 7 of `EULEN_BACKEND_IMPLEMENTATION_PLAN.md` are
 implemented.** Phase 1 built the foundation, toolchain and deployable skeleton —
 a typed, tested, observable FastAPI service. Phase 2 added the persistence
 spine: Postgres with pgvector through SQLAlchemy 2.x async and Alembic, Redis
@@ -95,7 +95,7 @@ wire-correct:
   rather than failing every request individually.
 
 Phase 6 added a complete chat turn — persisted, assembled, streamed, remembered —
-ungrounded, because retrieval arrives in Phase 7:
+ungrounded, because retrieval arrived in Phase 7:
 
 - **The conversation model** (§7.1–§7.4) — `threads`, `messages` as an append-only
   **DAG** with `parent_message_id`, and `generations`. An edit forks rather than
@@ -129,7 +129,53 @@ ungrounded, because retrieval arrives in Phase 7:
   function in the module accepts a previous summary, so a summary of a summary is
   inexpressible rather than merely avoided.
 
-There is still no retrieval and no grounding; those arrive with Phase 7.
+Phase 7 added grounding, and the citation promise stopped being a prompt:
+
+- **The chunk and grounding schema** (§10.4, §32.38) — `corpus_documents`,
+  `corpus_chunks` carrying `(document_id, page, bbox)`, and
+  `corpus_chunk_embeddings` in a table of their own so re-embedding never
+  rewrites a chunk row. The coordinate transform behind the promised highlight
+  is implemented and round-trip tested, rotation and `CropBox` offset included.
+- **The citation guarantee** (§10.12) — every quoted span is verified **in
+  code** before an answer is finalised: a literal substring of the chunk it
+  cites, with the cited page inside that chunk's span. A violation strips the
+  citation and regenerates once at platform cost (§18.9 Group B); a second
+  degrades to an explicitly uncited answer. A grounded turn therefore buffers
+  its content until verification passes, because a fabricated citation that has
+  already been read cannot be un-read — the trade is stated where it is made.
+- **The source-priority hierarchy** (§10.1.1, §32.71) — sources registered with
+  a priority and a health state, book library highest, descent bounded by a
+  per-turn rung ceiling and a shared deadline. **The hierarchy is configuration,
+  not control flow**: an unsigned Elicit contract is a registration that reports
+  unavailable, not a branch anywhere in the descent.
+- **Capability states** (§10.11, §32.44) — `ok` / `empty` / `absent` / `error` /
+  `not_checked` from every rung, recorded per turn in `retrieval_events` along
+  with *why* a skipped rung was skipped. **`error` is never presented as
+  `empty`**, and the distinction survives into the text the answer is written
+  from.
+- **The routing layer** (§10.2) — one structured call per turn at
+  `purpose = router` on the internal rung, briefly cached per (thread,
+  normalised turn) so a resend does not re-pay, with the deep-research
+  escalation as a second threshold on the same classification and omitted
+  entirely for a tier that cannot act on it.
+- **Silos as metadata scoping** (§10.5, §32.39) — one index, metadata predicates
+  and a scope-derived boost rather than three physical indexes, with the lexical
+  arm lexed per language because Arabic morphology is not English morphology.
+- **Per-turn scope control** (§10.6) — visible object identifiers only; a
+  retrieval tier does not parse.
+- **The retrieval evaluation harness** (§10.13, §32.45) — Tier 1 deterministic,
+  zero-inference and **wired as a merge gate in CI**, reporting `recall@k`,
+  `nDCG@k`, silo-fallback correctness, citation verifiability and
+  capability-state correctness **separately per language**; Tier 2 the `ragas`
+  LLM judge, nightly and per release candidate, refusing to score Arabic until
+  the judge's agreement with human scoring is recorded. The versioned gold set
+  in `eval/gold/v1` holds 212 pairs over 216 real open-access documents, half
+  English and half Arabic, and `eval/gold/README.md` states plainly what it is
+  not yet.
+
+External sources and real corpus content arrive with Phases 8 and 9; the three
+rungs beneath the internal ones are registered today as unavailable, so their
+absence is recorded rather than invisible.
 
 Alongside the service, the repository holds the decision and specification
 documents that define Eulen — competitive research, the product/UX blueprint,
@@ -269,7 +315,14 @@ uv run ruff check . && uv run ruff format --check .
 uv run mypy                              # --strict
 uv run python -m tools.model_experience  # the §9.8 declaration rule
 uv run coverage run -m pytest && uv run coverage report
+uv run python -m tools.retrieval_eval --tier 1   # §10.13's merge gate
 ```
+
+The retrieval gate needs `DATABASE_URL`; it builds and drops a database of its
+own, so it never touches the one you are working in. It exits `1` on a
+threshold breach and `2` when it could not run at all — a quality regression
+and a broken gate are different problems, and a job that silently stopped
+measuring must not look like one that measured and passed.
 
 ## Deploying
 
@@ -334,11 +387,18 @@ The process roles that are not the API sit beside them as top-level modules:
 variable the backend reads, with provider-agnostic names and a blank value
 treated as an error rather than as an unset one.
 
-`tests/` mirrors the packages it covers. `tools/` holds checks that run
-against the repository rather than in the service — currently the
-`## Model Experience` lint rule, which requires any module contributing
-model-visible content to state what text it puts in front of the model, what
-that costs, and whether it invalidates prefix-cache reuse.
+`tests/` mirrors the packages it covers. `tools/` holds what runs against the
+repository rather than in the service: the `## Model Experience` lint rule,
+which requires any module contributing model-visible content to state what text
+it puts in front of the model, what that costs and whether it invalidates
+prefix-cache reuse; and `tools/retrieval_eval.py`, §10.13's two-tier retrieval
+evaluation harness, whose Tier 1 gates every merge.
+
+`eval/` holds the versioned gold set that harness scores against —
+`eval/gold/v1/` with its manifest, its corpus, its labelled pairs and its
+thresholds. Data rather than code, and versioned by directory: a change that
+alters what a metric *means* is `v2` beside it rather than an edit that makes
+yesterday's score incomparable with today's.
 
 ### `EULEN_UX_BLUEPRINT.md`
 

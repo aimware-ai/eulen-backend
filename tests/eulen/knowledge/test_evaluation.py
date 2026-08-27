@@ -1,0 +1,552 @@
+"""§29.2's non-optional bilingual retrieval evaluation, and the harness that produces it
+(§10.13, §32.45).
+
+*"Bilingual retrieval evaluation — per-language retrieval scores, reported separately."*
+That is the named test, and it has two halves: the gold set really is half Arabic and the
+harness really reports the two apart. Both are asserted here, because a set that drifted to
+English would satisfy every threshold while measuring half the product (§22.1).
+
+The metric functions are checked against hand-computable cases rather than against
+themselves — an evaluation harness whose own arithmetic is only verified by its own output
+is a harness that agrees with whatever it does.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import uuid
+from pathlib import Path
+
+import pytest
+
+from eulen.knowledge.evaluation import gold as gold_set
+from eulen.knowledge.evaluation import tier1, tier2
+from eulen.knowledge.evaluation.gold import (
+    GoldChunk,
+    GoldDocument,
+    GoldPair,
+    GoldSet,
+    GoldSetError,
+    Manifest,
+    SiloExpectation,
+)
+from tests.conftest import REPOSITORY_ROOT
+
+GOLD = gold_set.default_directory(REPOSITORY_ROOT)
+
+
+@pytest.fixture(scope="module")
+def loaded() -> GoldSet:
+    return gold_set.load(GOLD)
+
+
+# ------------------------------------------------------- the set that ships, as data ---
+
+
+def test_the_gold_set_loads_and_validates(loaded: GoldSet) -> None:
+    """`load` validates on the way out, so this failing means the committed set is one the
+    harness cannot score honestly — every check it runs corresponds to a way the *number*
+    could be wrong rather than the data merely being untidy."""
+    assert loaded.manifest.version == "v1"
+    assert loaded.pairs
+
+
+def test_the_set_is_half_english_and_half_arabic(loaded: GoldSet) -> None:
+    """§10.13's requirement, and §22.1's reason for it."""
+    counts = gold_set.counts(loaded)
+
+    assert counts["en"] == counts["ar"]
+    assert counts["en"] >= 100
+
+
+def test_the_set_is_at_the_size_section_ten_thirteen_asks_for(loaded: GoldSet) -> None:
+    """~200–300 pairs. Below that the per-language means move on a handful of queries, and
+    a threshold measured on them is noise with a decimal point."""
+    assert 200 <= len(loaded.pairs) <= 300
+
+
+def test_every_document_records_where_it_came_from(loaded: GoldSet) -> None:
+    """§32.45 rules out synthesised sets, and the only thing that makes that rule
+    enforceable rather than aspirational is that every document says where it came from."""
+    for document in loaded.documents:
+        assert document.source
+        assert document.licence
+
+
+def test_the_set_carries_an_uncleared_document(loaded: GoldSet) -> None:
+    """§10.3.1's gate needs a document that is indexed and can never be returned; a gate
+    exercised only by unit-test doubles is a gate the real query is not proved to apply."""
+    assert any(not document.licence_cleared for document in loaded.documents)
+
+
+def test_no_pair_depends_on_an_uncleared_document(loaded: GoldSet) -> None:
+    """Otherwise recall would score zero for a reason that is correct behaviour."""
+    uncleared = {
+        chunk.id
+        for document in loaded.documents
+        if not document.licence_cleared
+        for chunk in document.chunks
+    }
+    for pair in loaded.pairs:
+        assert not (set(pair.relevant_chunk_ids) & uncleared)
+
+
+def test_the_thresholds_ship_with_the_set(loaded: GoldSet) -> None:
+    """A floor is only meaningful beside the pairs it was measured over, so lowering one is
+    a visible edit to a data file rather than a constant somebody adjusted until the build
+    went green."""
+    assert set(loaded.manifest.thresholds) >= {
+        "recall_at_k",
+        "ndcg_at_k",
+        "silo_correctness",
+        "citation_verifiability",
+        "capability_correctness",
+    }
+
+
+def test_the_set_documents_what_it_is_not_yet() -> None:
+    """The gap between this set and §10.13's "drawn from real course material" is stated
+    where a reader will find it, rather than left as an assumption."""
+    readme = (GOLD.parent / "README.md").read_text(encoding="utf-8")
+
+    assert "What v1 is not yet" in readme
+    assert "title-as-query" in readme.replace("Title-as-query", "title-as-query")
+
+
+# --------------------------------------------------------------- what `validate` refuses ---
+
+
+def _minimal(**overrides: object) -> GoldSet:
+    chunk = GoldChunk(id="c1", text="Mitosis separates the chromosomes.")
+    document = GoldDocument(
+        id="d1",
+        title="A textbook",
+        language="en",
+        kind="book",
+        chunks=(chunk,),
+        source="a real journal",
+        licence="CC BY",
+    )
+    pairs = overrides.pop(
+        "pairs",
+        (
+            GoldPair(
+                id="en-1",
+                query="mitosis",
+                language="en",
+                relevant_chunk_ids=("c1",),
+                supporting_quote="separates the chromosomes",
+            ),
+            GoldPair(
+                id="ar-1",
+                query="الانقسام",
+                language="ar",
+                relevant_chunk_ids=("c1",),
+                supporting_quote="separates the chromosomes",
+            ),
+        ),
+    )
+    return GoldSet(
+        manifest=Manifest(version="test", description="test"),
+        documents=(document,),
+        pairs=pairs,  # type: ignore[arg-type]
+    )
+
+
+def test_a_valid_minimal_set_passes() -> None:
+    _minimal().validate()
+
+
+def test_a_pair_naming_an_unknown_chunk_is_refused() -> None:
+    """It would score zero recall forever, so the measurement degrades while looking like a
+    regression in the pipeline."""
+    with pytest.raises(GoldSetError):
+        _minimal(
+            pairs=(
+                GoldPair(
+                    id="en-1",
+                    query="q",
+                    language="en",
+                    relevant_chunk_ids=("nope",),
+                    supporting_quote="separates",
+                ),
+            )
+        ).validate()
+
+
+def test_a_quote_that_is_not_in_its_chunk_is_refused() -> None:
+    """Citation-verifiability would report a retrieval failure for a labelling one."""
+    with pytest.raises(GoldSetError):
+        _minimal(
+            pairs=(
+                GoldPair(
+                    id="en-1",
+                    query="q",
+                    language="en",
+                    relevant_chunk_ids=("c1",),
+                    supporting_quote="words the chunk does not contain",
+                ),
+                GoldPair(
+                    id="ar-1",
+                    query="q",
+                    language="ar",
+                    relevant_chunk_ids=("c1",),
+                    supporting_quote="separates the chromosomes",
+                ),
+            )
+        ).validate()
+
+
+def test_a_set_with_no_arabic_pairs_is_refused() -> None:
+    """The per-language split becomes an aggregate, which is exactly what §22.1 makes
+    insufficient."""
+    with pytest.raises(GoldSetError):
+        _minimal(
+            pairs=(
+                GoldPair(
+                    id="en-1",
+                    query="q",
+                    language="en",
+                    relevant_chunk_ids=("c1",),
+                    supporting_quote="separates",
+                ),
+            )
+        ).validate()
+
+
+def test_an_unrecognised_silo_expectation_is_refused() -> None:
+    """It would otherwise fall through to a default and score the wrong layer as correct."""
+    with pytest.raises(GoldSetError):
+        _minimal(
+            pairs=(
+                GoldPair(
+                    id="en-1",
+                    query="q",
+                    language="en",
+                    relevant_chunk_ids=("c1",),
+                    supporting_quote="separates",
+                    expected_silo="global_index",
+                ),
+                GoldPair(
+                    id="ar-1",
+                    query="q",
+                    language="ar",
+                    relevant_chunk_ids=("c1",),
+                    supporting_quote="separates",
+                ),
+            )
+        ).validate()
+
+
+# ------------------------------------------------------------------- the metrics ---
+
+
+def test_recall_counts_only_the_top_k() -> None:
+    relevant = frozenset({uuid.UUID(int=1), uuid.UUID(int=2)})
+    ranked = [uuid.UUID(int=1), uuid.UUID(int=9), uuid.UUID(int=2)]
+
+    assert tier1.recall(ranked, relevant, 3) == 1.0
+    assert tier1.recall(ranked, relevant, 2) == 0.5
+
+
+def test_ndcg_rewards_the_right_passage_ranked_higher() -> None:
+    """The failure `recall@k` alone cannot see: the passage came back and nothing will read
+    it, because five irrelevant ones sit above it."""
+    relevant = frozenset({uuid.UUID(int=1)})
+    first = tier1.ndcg([uuid.UUID(int=1), uuid.UUID(int=9)], relevant, 8)
+    second = tier1.ndcg([uuid.UUID(int=9), uuid.UUID(int=1)], relevant, 8)
+
+    assert first == 1.0
+    assert first > second > 0.0
+
+
+def test_a_pair_whose_labels_are_all_missing_scores_zero_not_one() -> None:
+    """Scoring it perfect would reward exactly the decay `GoldSet.validate` exists to
+    prevent."""
+    assert tier1.ndcg([uuid.UUID(int=1)], frozenset(), 8) == 0.0
+    assert tier1.recall([uuid.UUID(int=1)], frozenset(), 8) == 0.0
+
+
+def test_a_global_expectation_is_satisfied_by_anything(loaded: GoldSet) -> None:
+    """The global index is the fallback covering everything (§4.4.4), so nothing is wrongly
+    scoped relative to it."""
+    pair = GoldPair(
+        id="x",
+        query="q",
+        language="en",
+        relevant_chunk_ids=(),
+        supporting_quote="",
+        expected_silo=SiloExpectation.GLOBAL,
+    )
+
+    assert tier1.silo_correct(pair, loaded, [loaded.documents[0].id])
+
+
+def test_retrieving_nothing_is_never_silo_correct(loaded: GoldSet) -> None:
+    pair = GoldPair(id="x", query="q", language="en", relevant_chunk_ids=(), supporting_quote="")
+
+    assert not tier1.silo_correct(pair, loaded, [])
+
+
+def test_the_report_gates_per_language_rather_than_in_aggregate() -> None:
+    """A run whose English scores rose by more than its Arabic scores fell would pass an
+    aggregate gate while shipping an Arabic regression."""
+    from datetime import UTC, datetime
+
+    strong = tier1.Scores(
+        pairs=10,
+        recall_at_k=0.99,
+        ndcg_at_k=0.99,
+        silo_correctness=0.99,
+        citation_verifiability=0.99,
+    )
+    weak = tier1.Scores(
+        pairs=10,
+        recall_at_k=0.10,
+        ndcg_at_k=0.10,
+        silo_correctness=0.10,
+        citation_verifiability=0.10,
+    )
+    report = tier1.Report(
+        version="test",
+        at=datetime.now(UTC),
+        k=8,
+        per_language={"en": strong, "ar": weak},
+        overall=strong,
+        capability=(),
+    )
+
+    breaches = report.failures({"recall_at_k": 0.5})
+
+    assert any(breach.startswith("ar.") for breach in breaches)
+    assert not any(breach.startswith("en.") for breach in breaches)
+
+
+async def test_the_capability_fixtures_force_each_condition() -> None:
+    """§10.13's capability-state metric. A source that started reporting `empty` when it
+    means `error` retrieves exactly as well as it did, so no ranking metric can see it."""
+    checks = await tier1.check_capability_states(None)  # type: ignore[arg-type]
+
+    assert checks
+    assert all(check.correct for check in checks)
+
+
+# ------------------------------------------------------- Tier 2's standing obligation ---
+
+
+def test_an_arabic_run_is_refused_without_a_recorded_judge_agreement(tmp_path: Path) -> None:
+    """§32.45's obligation, refused rather than warned about: an unvalidated Arabic judge
+    produces numbers that look like evidence and are not."""
+    with pytest.raises(tier2.ArabicJudgeUnvalidatedError):
+        tier2.require_validated_judge(tmp_path, ["en", "ar"])
+
+
+def test_an_english_run_needs_no_agreement_file(tmp_path: Path) -> None:
+    """The asymmetry is the obligation's own: the judge prompts and the models behind them
+    are tuned and published in English."""
+    assert tier2.require_validated_judge(tmp_path, ["en"]) == {}
+
+
+def test_a_judge_below_the_floor_is_refused(tmp_path: Path) -> None:
+    (tmp_path / tier2.AGREEMENT_FILE).write_text(
+        json.dumps({"agreement": {"ar": 0.4}}), encoding="utf-8"
+    )
+
+    with pytest.raises(tier2.JudgeNotCalibratedError):
+        tier2.require_validated_judge(tmp_path, ["ar"])
+
+
+def test_a_validated_judge_is_accepted(tmp_path: Path) -> None:
+    (tmp_path / tier2.AGREEMENT_FILE).write_text(
+        json.dumps({"agreement": {"ar": 0.82}}), encoding="utf-8"
+    )
+
+    assert tier2.require_validated_judge(tmp_path, ["ar"]) == {"ar": 0.82}
+
+
+# ------------------------------------------------------------------ the judge itself ---
+
+
+class _Metric:
+    """A `ragas` metric that scores whatever it is handed, or refuses to."""
+
+    def __init__(self, value: float | None = 0.8, *, raises: bool = False) -> None:
+        self.value = value
+        self.raises = raises
+        self.calls = 0
+
+    async def ascore(self, **kwargs: object) -> object:
+        self.calls += 1
+        if self.raises:
+            raise RuntimeError("the judge could not answer")
+        return type("MetricResult", (), {"value": self.value})()
+
+
+def _sample(language: str, pair: str = "p1") -> tier2.Sample:
+    return tier2.Sample(
+        pair_id=pair,
+        language=language,
+        question="How does mitosis work?",
+        answer="It separates the chromosomes.",
+        retrieved_contexts=("Mitosis separates the chromosomes.",),
+        reference="separates the chromosomes",
+    )
+
+
+async def test_the_judge_reports_each_language_apart() -> None:
+    """§29.2's named test at the Tier-2 end: per-language scores, reported separately."""
+    report = await tier2.judge(
+        [_sample("en"), _sample("ar", "p2")],
+        metrics={tier2.FAITHFULNESS: _Metric(0.9)},
+        version="v1",
+        judge_model="a-model",
+        agreement={"ar": 0.8},
+    )
+
+    assert report.per_language["en"].samples == 1
+    assert report.per_language["ar"].samples == 1
+    assert report.per_language["en"].scores[tier2.FAITHFULNESS] == 0.9
+
+
+async def test_a_language_with_no_samples_reports_zero_rather_than_nothing() -> None:
+    """A missing key would read as "not measured"; a zero sample count reads as "nothing to
+    measure", which is the true statement."""
+    report = await tier2.judge(
+        [_sample("en")],
+        metrics={tier2.FAITHFULNESS: _Metric()},
+        version="v1",
+        judge_model="a-model",
+        agreement={},
+    )
+
+    assert report.per_language["ar"].samples == 0
+    assert report.per_language["ar"].scores == {}
+
+
+async def test_one_metric_failing_costs_a_sample_not_the_run() -> None:
+    """A nightly evaluation that aborted on the first provider hiccup would produce no
+    number at all, which is strictly worse than a number over slightly fewer samples — as
+    long as the sample count is reported, which it is."""
+    report = await tier2.judge(
+        [_sample("en"), _sample("ar")],
+        metrics={
+            tier2.FAITHFULNESS: _Metric(0.9),
+            tier2.CONTEXT_RECALL: _Metric(raises=True),
+        },
+        version="v1",
+        judge_model="a-model",
+        agreement={"ar": 0.9},
+    )
+
+    assert report.per_language["en"].scores == {tier2.FAITHFULNESS: 0.9}
+    assert report.per_language["en"].samples == 1
+
+
+async def test_each_metric_is_called_with_the_arguments_its_name_implies() -> None:
+    """`ragas`'s collections API is explicit about what each metric reads, and passing a
+    uniform bag would mean passing arguments a metric ignores — which is how a metric
+    silently scores something other than what its name says."""
+    seen: dict[str, set[str]] = {}
+
+    class _Recording(_Metric):
+        def __init__(self, name: str) -> None:
+            super().__init__(0.5)
+            self.name = name
+
+        async def ascore(self, **kwargs: object) -> object:
+            seen[self.name] = set(kwargs)
+            return await super().ascore(**kwargs)
+
+    await tier2.judge(
+        [_sample("en"), _sample("ar")],
+        metrics={name: _Recording(name) for name in tier2.METRICS},
+        version="v1",
+        judge_model="a-model",
+        agreement={"ar": 0.9},
+    )
+
+    assert seen[tier2.FAITHFULNESS] == {"user_input", "response", "retrieved_contexts"}
+    assert seen[tier2.ANSWER_RELEVANCY] == {"user_input", "response"}
+    assert seen[tier2.CONTEXT_PRECISION] == {"user_input", "reference", "retrieved_contexts"}
+    assert seen[tier2.CONTEXT_RECALL] == {"user_input", "retrieved_contexts", "reference"}
+
+
+async def test_the_report_states_what_the_run_cost() -> None:
+    """§18.9 Group D. §9.4's `purpose` enum is closed and has no member for evaluation, so
+    the spend is reported by the harness rather than tagged into §25.2's per-call stream —
+    surfaced here rather than resolved silently."""
+    report = await tier2.judge(
+        [_sample("en"), _sample("ar")],
+        metrics={name: _Metric() for name in tier2.METRICS},
+        version="v1",
+        judge_model="a-model",
+        agreement={"ar": 0.9},
+    )
+
+    assert report.as_json()["judge_calls"] == 2 * len(tier2.METRICS)
+
+
+async def test_a_tier_two_breach_is_reported_per_language() -> None:
+    report = await tier2.judge(
+        [_sample("en"), _sample("ar")],
+        metrics={tier2.FAITHFULNESS: _Metric(0.3)},
+        version="v1",
+        judge_model="a-model",
+        agreement={"ar": 0.9},
+    )
+
+    breaches = report.failures({f"tier2_{tier2.FAITHFULNESS}": 0.6})
+
+    assert len(breaches) == 2
+
+
+def test_the_judge_is_built_over_eulens_own_client() -> None:
+    """A second SDK client would be a second configuration to keep in step, and the one
+    that drifted would be the one nobody tested — and this is what puts the judge on the
+    endpoint the product actually runs on."""
+    from openai import AsyncOpenAI
+
+    client = AsyncOpenAI(api_key="x" * 32, base_url="https://inference.invalid/v1")
+
+    metrics = tier2.build_judge(client=client, model="a-model", embedding_model="an-embed")
+
+    assert set(metrics) == set(tier2.METRICS)
+
+
+def test_answer_relevancy_is_omitted_rather_than_faked_without_an_embedder() -> None:
+    """A relevancy score computed against an absent embedder would be a number with nothing
+    behind it."""
+    from openai import AsyncOpenAI
+
+    client = AsyncOpenAI(api_key="x" * 32, base_url="https://inference.invalid/v1")
+
+    metrics = tier2.build_judge(client=client, model="a-model", embedding_model=None)
+
+    assert tier2.ANSWER_RELEVANCY not in metrics
+    assert tier2.FAITHFULNESS in metrics
+
+
+# --------------------------------------------------------------- the dependency line ---
+
+
+def test_ragas_reaches_no_module_but_the_judge() -> None:
+    """§27 excludes the langchain family from the *application*, and `ragas` brings it
+    transitively. The exclusion is about what Eulen's request path is built on, so the
+    boundary is one module — asserted against the source tree rather than remembered.
+    """
+    offenders: list[str] = []
+    for path in sorted((REPOSITORY_ROOT / "eulen").rglob("*.py")):
+        if path.name == "tier2.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            names: list[str] = []
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module is not None:
+                names = [node.module]
+            if any(name.split(".")[0] in {"ragas", "langchain", "langgraph"} for name in names):
+                offenders.append(f"{path.name} imports {names}")
+
+    assert not offenders, offenders

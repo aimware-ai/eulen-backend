@@ -1,0 +1,234 @@
+"""§10.2's routing layer: what it asks, what it caches, and what it does when it cannot
+answer (§10.2, §12.4, §32.10).
+
+Three properties carry the section:
+
+- **The escalation clause is never sent to a tier that cannot act on it** (§12.4), and any
+  score that arrives anyway is discarded — so the rule holds at the point it is *read*
+  rather than only at the point it is asked for.
+- **A classification that fails degrades to "retrieve"**, because §10.1 makes baseline
+  grounded retrieval universal and non-tier-gatable: a router that failed closed would
+  convert a classifier outage into an ungrounded product.
+- **The cache key is (thread, normalised turn, source menu)**, so a resend does not re-pay
+  and a deployment that gained a source does not keep serving classifications made before
+  it existed.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+
+from eulen.accounts.entitlements import DeepResearchAccess
+from eulen.knowledge import routing
+from eulen.knowledge.routing import Router, RoutingDecision
+from eulen.knowledge.sources import SourceKind
+
+REGISTERED = (SourceKind.BOOK_LIBRARY, SourceKind.PERSONAL_MATERIAL, SourceKind.ACADEMIC)
+
+FULLWIDTH = "".join(chr(ord(letter) - 0x20 + 0xFF00) for letter in "MITOSIS")
+"""The same word typed on a full-width keyboard.
+
+Built rather than written out, so this file stays ASCII: NFKC folds these onto their
+ordinary Latin counterparts, which is correct for a cache key and would be wrong for
+anything displayed.
+"""
+
+
+# ------------------------------------------------------------- the escalation gate ---
+
+
+def test_the_escalation_clause_is_omitted_for_a_tier_that_cannot_escalate() -> None:
+    """§12.4 makes Deep Research unavailable on Idle, and asking a classifier to score an
+    escalation nothing can escalate to is paying tokens on the highest-volume call in the
+    product for a number that is discarded."""
+    assert not routing.escalation_applies(DeepResearchAccess.NONE)
+    assert routing.escalation_applies(DeepResearchAccess.LIMITED)
+    assert routing.escalation_applies(DeepResearchAccess.FULL)
+
+
+def test_the_instruction_carries_the_clause_only_when_it_applies() -> None:
+    assert routing.ESCALATION_CLAUSE in routing.instruction(REGISTERED, escalation=True)
+    assert routing.ESCALATION_CLAUSE not in routing.instruction(REGISTERED, escalation=False)
+
+
+def test_only_registered_sources_are_offered() -> None:
+    """ "Configuration is not availability" applied to what the model is told exists
+    (§32.44): a deployment without Firecrawl offers no `paper_passages`, so the classifier
+    cannot select something the descent would immediately skip."""
+    menu = routing.source_menu(REGISTERED)
+
+    assert "academic_literature" in menu
+    assert "paper_passages" not in menu
+    assert "web" not in menu.replace("web pages", "")
+
+
+# ----------------------------------------------------------------- the normalisation ---
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        ("How does mitosis work?", "how does   mitosis work?\n"),
+        # Full-width Latin: the same word typed on a different keyboard. NFKC folds it,
+        # which is correct for a cache key and would be wrong for anything displayed.
+        (FULLWIDTH, "mitosis"),
+    ],
+)
+def test_the_same_question_normalises_to_the_same_key(left: str, right: str) -> None:
+    """A resend of the same message with a trailing newline must hit the same entry, and a
+    question typed on a different keyboard is the same question."""
+    assert routing.cache_key("t", left, registered=frozenset(REGISTERED)) == routing.cache_key(
+        "t", right, registered=frozenset(REGISTERED)
+    )
+
+
+def test_two_different_questions_do_not_collide() -> None:
+    """This key decides whether a turn re-pays for classification, so a normalisation that
+    merged distinct turns would serve one turn's routing to another."""
+    assert routing.cache_key(
+        "t", "how does mitosis work", registered=frozenset(REGISTERED)
+    ) != routing.cache_key("t", "how does meiosis work", registered=frozenset(REGISTERED))
+
+
+def test_the_same_question_in_two_threads_does_not_collide() -> None:
+    assert routing.cache_key(
+        "one", "same words", registered=frozenset(REGISTERED)
+    ) != routing.cache_key("two", "same words", registered=frozenset(REGISTERED))
+
+
+def test_a_changed_source_menu_invalidates_the_key() -> None:
+    """The menu is in the prompt, so it is in the key: a deployment that gained Firecrawl
+    mid-cache would otherwise keep serving classifications made when it did not exist, and
+    the entry would look valid for its whole TTL."""
+    assert routing.cache_key("t", "q", registered=frozenset(REGISTERED)) != routing.cache_key(
+        "t", "q", registered=frozenset({*REGISTERED, SourceKind.WEB_SEARCH})
+    )
+
+
+def test_the_key_is_a_digest_rather_than_the_students_words() -> None:
+    """A Redis key built from arbitrary user text is a key containing whatever the student
+    typed — separators included, which `namespaced_key` cannot police once they are inside a
+    segment."""
+    key = routing.cache_key("t", "a: b: c", registered=frozenset(REGISTERED))
+
+    assert ":" not in key
+    assert len(key) == 64
+
+
+# --------------------------------------------------------------------- degradation ---
+
+
+def test_an_unavailable_classification_still_retrieves() -> None:
+    """§10.1 makes baseline grounded retrieval universal across every tier and says it
+    cannot be tier-gated — so the fallback that preserves the product is the one that
+    retrieves, and `sources.selected` reads the empty list as *every* registered source."""
+    decision = RoutingDecision.unavailable()
+
+    assert decision.needs_retrieval
+    assert decision.sources == []
+    assert decision.deep_research_score == 0.0
+    assert decision.detected_language is None
+
+
+def test_every_field_has_a_default() -> None:
+    """§9.6's fallback path asks a model for JSON in prose mode, and a schema whose every
+    field is required turns one omitted key into a failed classification and a re-paid
+    call."""
+    decision = RoutingDecision.model_validate({})
+
+    assert decision.needs_retrieval
+    assert not decision.is_course_specific
+
+
+def test_a_score_outside_the_range_is_refused() -> None:
+    with pytest.raises(ValueError):
+        RoutingDecision.model_validate({"deep_research_score": 1.4})
+
+
+# ------------------------------------------------------------- the onboarding nudge ---
+
+
+@pytest.mark.parametrize(
+    ("course_specific", "university", "major", "expected"),
+    [
+        (True, None, None, True),
+        (True, "University of Jordan", None, True),
+        (True, None, "Biology", True),
+        (True, "University of Jordan", "Biology", False),
+        (False, None, None, False),
+    ],
+)
+def test_the_nudge_fires_only_where_it_is_actionable(
+    course_specific: bool, university: str | None, major: str | None, expected: bool
+) -> None:
+    """§10.2 names `is_course_specific` the single fact that lets a client decide whether to
+    resurface §5.4's onboarding nudge — and both halves are required.
+
+    A student asking a general question is not who the nudge is for; a student who already
+    said where they study has nothing to be asked. Emitting it without either condition
+    would turn an optional, non-blocking profile (§4.6.2) into a recurring prompt.
+    """
+    from eulen.chat.turn import nudge_applies
+    from eulen.inference.context import Profile
+
+    decision = RoutingDecision(is_course_specific=course_specific)
+    profile = Profile(university=university, major=major)
+
+    assert nudge_applies(decision, profile) is expected
+
+
+# --------------------------------------------------------------------- the cache ---
+
+
+class _Cache:
+    """A `Cache` that answers from memory, or fails on demand."""
+
+    def __init__(self, *, broken: bool = False) -> None:
+        self.values: dict[str, str] = {}
+        self.broken = broken
+
+    async def get(self, *parts: str) -> str | None:
+        if self.broken:
+            raise RuntimeError("cache unreachable")
+        return self.values.get(":".join(parts))
+
+    async def set(self, *parts: str, value: str, ttl: timedelta) -> None:
+        if self.broken:
+            raise RuntimeError("cache unreachable")
+        assert ttl > timedelta(0)
+        self.values[":".join(parts)] = value
+
+
+def _router(cache: object) -> Router:
+    return Router(cache, ttl=timedelta(seconds=300))  # type: ignore[arg-type]
+
+
+async def test_a_cached_classification_is_returned() -> None:
+    cache = _Cache()
+    router = _router(cache)
+    await router.remember("key", RoutingDecision(needs_retrieval=False, detected_language="ar"))
+
+    remembered = await router.cached("key")
+
+    assert remembered is not None
+    assert remembered.detected_language == "ar"
+
+
+async def test_an_unreachable_cache_costs_a_classification_not_a_turn() -> None:
+    """A cache that cannot be read is a classification that gets made again — slower and
+    more expensive, never wrong."""
+    router = _router(_Cache(broken=True))
+
+    assert await router.cached("key") is None
+    await router.remember("key", RoutingDecision())  # must not raise
+
+
+async def test_a_cached_value_that_no_longer_validates_is_dropped() -> None:
+    """A schema that changed under a live cache. Trusting a partially-decoded decision would
+    route a turn on fields that mean something else now."""
+    cache = _Cache()
+    cache.values["router:key"] = '{"deep_research_score": "not a number"}'
+
+    assert await _router(cache).cached("key") is None

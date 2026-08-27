@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime
 from typing import Annotated, Final
 
@@ -36,9 +36,11 @@ from eulen.chat import service
 from eulen.chat.models import Message, MessageRole, Thread
 from eulen.chat.runtime import runtime_of
 from eulen.chat.schemas import (
+    CitationResponse,
     GenerationResponse,
     MessagePatch,
     MessageResponse,
+    ScopeRequest,
     ThreadDetail,
     ThreadPage,
     ThreadPatch,
@@ -48,6 +50,8 @@ from eulen.chat.schemas import (
 from eulen.chat.turn import Prepared
 from eulen.data.engine import Database
 from eulen.inference.context import ContextTooLargeError
+from eulen.knowledge import scope as scoping
+from eulen.knowledge.scope import Scope
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +79,13 @@ def _thread(thread: Thread) -> ThreadResponse:
     )
 
 
-def _message(message: Message, *, position: int, total: int) -> MessageResponse:
+def _message(
+    message: Message,
+    *,
+    position: int,
+    total: int,
+    citations: Sequence[service.CitedPassage] = (),
+) -> MessageResponse:
     return MessageResponse(
         id=message.id,
         parent_message_id=message.parent_message_id,
@@ -84,8 +94,44 @@ def _message(message: Message, *, position: int, total: int) -> MessageResponse:
         reasoning_content=message.reasoning_content,
         branch_position=position,
         branch_total=total,
+        citations=tuple(_citation(cited) for cited in citations),
         created_at=message.created_at,
     )
+
+
+def _citation(cited: service.CitedPassage) -> CitationResponse:
+    """One verified span, as §6.2's "exactly where the claim came from" (§10.12).
+
+    Nothing here names a source, a silo or a tier (§26.3) — the document's own title and
+    page are the provenance a student can actually check, and the rectangle is what turns
+    that into a highlight rather than a page number.
+    """
+    return CitationResponse(
+        id=cited.id,
+        quote=cited.quote,
+        document_title=cited.document_title,
+        page=cited.page,
+        bbox=cited.bbox,
+        char_start=cited.char_start,
+        char_end=cited.char_end,
+    )
+
+
+def _scope_of(requested: ScopeRequest | None) -> Scope | None:
+    """§10.6's scope, resolved once at the boundary.
+
+    The two refusals — an object-addressing kind with no ids, and `course_context` with
+    some — are `eulen/knowledge/scope.py`'s, and they arrive here as `ValueError`. A
+    client that sends either has misunderstood the parameter rather than sent a value the
+    server should silently reinterpret, so it is a `422` from FastAPI's own validation
+    path rather than a turn quietly widened back to automatic.
+    """
+    if requested is None:
+        return None
+    try:
+        return scoping.of(requested.kind.value, requested.ids)
+    except ValueError as invalid:
+        raise errors.invalid_scope(str(invalid)) from invalid
 
 
 # ------------------------------------------------------------------------- threads ---
@@ -133,11 +179,17 @@ async def read_thread(
             raise errors.not_found()
         path = await service.active_path(session, thread.id)
         branches = [await service.branch_of(session, message) for message in path]
+        cited = await service.citations_for(session, [message.id for message in path])
         session.expunge_all()
     return ThreadDetail(
         thread=_thread(thread),
         messages=tuple(
-            _message(message, position=branch.position, total=branch.total)
+            _message(
+                message,
+                position=branch.position,
+                total=branch.total,
+                citations=cited.get(message.id, ()),
+            )
             for message, branch in zip(path, branches, strict=True)
         ),
     )
@@ -211,8 +263,9 @@ async def _prepare(
     idempotency_key: str | None,
     *,
     alternative: bool = False,
+    scope: Scope | None = None,
 ) -> Prepared:
-    """Persist the turn and assemble its context (§7.2, §8)."""
+    """Persist the turn and check §8.4's floor (§7.2, §8, §10.6)."""
     runtime = runtime_of(request)
     university, major = await _profile_names(runtime.database, principal)
     try:
@@ -225,6 +278,7 @@ async def _prepare(
             parent=parent,
             idempotency_key=idempotency_key,
             alternative=alternative,
+            scope=scope,
         )
     except ContextTooLargeError as too_large:
         # §8.4 priority 1: the explicit failure, never a truncated safety layer.
@@ -278,6 +332,10 @@ async def send_message(
     A repeated `Idempotency-Key` reattaches to the generation the first request opened
     rather than opening a second (§26.3) — so a flaky connection costs a reattachment,
     never a second reservation against the student's window (§18.5).
+
+    `scope` narrows this one turn to a Library item, an attachment, or the student's
+    declared course context (§10.6). Absent means automatic scoping, which stays the
+    default — an explicit scope does not replace it.
     """
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
@@ -295,7 +353,15 @@ async def send_message(
         parent = path[-1] if path else None
         session.expunge_all()
 
-    prepared = await _prepare(request, principal, thread, body.content, parent, idempotency_key)
+    prepared = await _prepare(
+        request,
+        principal,
+        thread,
+        body.content,
+        parent,
+        idempotency_key,
+        scope=_scope_of(body.scope),
+    )
     return _stream(request, prepared, principal)
 
 

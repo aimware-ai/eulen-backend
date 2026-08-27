@@ -181,6 +181,14 @@ async def test_migrations_apply_to_an_empty_database_and_roll_back(
         "model_purpose",
         "memory_category",
         "memory_status",
+        # Phase 7 — §10's retrieval domain. `retrieval_events.source` is deliberately
+        # **not** here: §10.1.1 requires the source hierarchy be configuration rather than
+        # control flow, and a native enum would put an `ALTER TYPE` on the path of every
+        # contract that lands or lapses. What a source may *say* is architecture (§32.44
+        # fixes exactly five states), so that one is an enum.
+        "document_kind",
+        "capability_state",
+        "not_checked_reason",
     }
     assert after_types == set()
 
@@ -228,12 +236,20 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "overage_purchases",
         "stripe_events",
         # Phase 6 — §4.2's `chat` domain as far as §7 owns it, and §11.2's one memory
-        # table. `message_citations`, `attachments` and `message_attachments` wait for
-        # the phases that populate them (7 and 9).
+        # table. `attachments` and `message_attachments` wait for the phase that populates
+        # them (9).
         "threads",
         "messages",
         "generations",
         "user_memories",
+        # Phase 7 — §4.2's `knowledge` domain as far as §10 owns it, plus the citation
+        # table §4.2 groups with the conversation. `source_records` and `web_cache` wait
+        # for Phase 8, which is what populates them (§10.7, §10.10).
+        "corpus_documents",
+        "corpus_chunks",
+        "corpus_chunk_embeddings",
+        "retrieval_events",
+        "message_citations",
     }
 
 
@@ -386,31 +402,47 @@ def test_migrations_refuse_to_run_with_no_database_configured(
         get_settings.cache_clear()
 
 
-def test_the_migration_and_the_model_agree_on_the_embedding_dimension() -> None:
+def _migration(filename: str) -> object:
+    """One migration module, loaded by path.
+
+    By path because a migration's module name starts with a digit — which is also why
+    nothing else in the codebase imports one.
+    """
+    import importlib.util
+
+    path = REPOSITORY_ROOT / "eulen" / "data" / "migrations" / "versions" / filename
+    spec = importlib.util.spec_from_file_location(path.stem.replace(".", "_"), path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize(
+    ("filename", "module_path"),
+    [
+        ("0005_conversation_and_memory.py", "eulen.memory.models"),
+        ("0006_retrieval_grounding_and_citations.py", "eulen.knowledge.models"),
+    ],
+)
+def test_the_migration_and_the_model_agree_on_the_embedding_dimension(
+    filename: str, module_path: str
+) -> None:
     """The one constant a migration deliberately duplicates rather than imports.
 
     `eulen/data/` may not import a functional area (§1), and a migration must describe the
     schema as it was on the day it ran — so the number is written out in both places. This
     is what stops the duplication becoming a drift: a `vector(N)` column fixes N at
     migration time, and a model that disagreed with it would fail only on the first insert.
+
+    Both vector columns are checked, and they are two different commitments: `user_memories`
+    holds a student's facts and `corpus_chunk_embeddings` holds the corpus. They share the
+    number 1024 because §32.14's ceiling and the multilingual models the account serves
+    settle both the same way — not because one is derived from the other.
     """
-    import importlib.util
+    import importlib
 
-    from eulen.memory.models import EMBEDDING_DIMENSIONS
+    expected = importlib.import_module(module_path).EMBEDDING_DIMENSIONS
+    migration = _migration(filename)
 
-    path = (
-        REPOSITORY_ROOT
-        / "eulen"
-        / "data"
-        / "migrations"
-        / "versions"
-        / "0005_conversation_and_memory.py"
-    )
-    # Loaded by path because a migration's module name starts with a digit — which is
-    # also why nothing else in the codebase imports one.
-    spec = importlib.util.spec_from_file_location("migration_0005", path)
-    assert spec is not None and spec.loader is not None
-    migration = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(migration)
-
-    assert migration.EMBEDDING_DIMENSIONS == EMBEDDING_DIMENSIONS
+    assert expected == migration.EMBEDDING_DIMENSIONS  # type: ignore[attr-defined]

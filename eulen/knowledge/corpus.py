@@ -1,0 +1,247 @@
+"""Writing and describing the corpus: documents, chunks, their lexical vectors and their
+embeddings (§10.3.1, §10.4, §10.5, §10.11).
+
+**Every chunk is written through `add_chunk`, and that is what keeps `search_vector`
+truthful.** §10.5's lexical arm ranks over a stored `tsvector`, lexed under the
+configuration its *document's* language selects — a chunk inserted by a caller that built
+its own `INSERT` would be a chunk the lexical arm cannot rank, and it would fail silently
+because a null `tsvector` matches nothing rather than raising. The same is true of
+`token_count`, which §8.4's truncation reads on every grounded turn and which is measured
+here rather than recomputed per turn.
+
+**This module writes; Phase 9's pipeline decides what to write.** §10.3's ingestion — the
+born-digital/scanned branch, the three quality gates, the parser bake-off — is Phase 9's,
+and it will call these functions with what it produced. What is here is the schema-facing
+half that everything needs: the evaluation harness loads its gold corpus through it, the
+tests build their fixtures through it, and ingestion will too. Building two write paths so
+that one of them could be "the real one" is how the two diverge.
+
+**`licence_cleared_at` is a parameter with no default, and that is deliberate** (§10.3.1,
+§4.3.2). A default of "cleared" would make the gate opt-out; a default of "uncleared"
+would make a caller that forgot it wonder why its corpus is invisible. Requiring it makes
+clearance a decision taken at every write, which is what a standing sourcing principle
+enforced in the schema actually needs.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Mapping, Sequence
+from datetime import datetime
+
+from sqlalchemy import literal, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from eulen.inference.tokens import count_text
+from eulen.knowledge import text as text_config
+from eulen.knowledge.models import (
+    CorpusChunk,
+    CorpusChunkEmbedding,
+    CorpusDocument,
+    DocumentKind,
+)
+from eulen.knowledge.silos import Coverage, Silo
+
+
+async def add_document(
+    session: AsyncSession,
+    *,
+    kind: DocumentKind,
+    title: str,
+    language: str,
+    licence_cleared_at: datetime | None,
+    owner_user_id: uuid.UUID | None = None,
+    university_id: uuid.UUID | None = None,
+    major_id: uuid.UUID | None = None,
+    born_digital: bool = True,
+    parse_engine: str | None = None,
+    parse_confidence: float | None = None,
+    document_id: uuid.UUID | None = None,
+) -> CorpusDocument:
+    """Record one source document (§4.2, §10.3.1).
+
+    `owner_user_id` is what makes the personal-material rung tenant-safe (§32.21) and is
+    expected to be non-null exactly for `USER_UPLOAD`. It is not constrained to that in
+    the schema, because the honest constraint — "a user upload has an owner" — is the one
+    ingestion enforces when it knows whose upload it is, and a check constraint here would
+    also have to encode which future kinds may be owned.
+
+    `document_id` is supplied where the caller already holds the identity this row must
+    have — §10.13's harness labels documents in a JSON file that knows nothing about
+    Postgres, and re-ingesting a document that already exists has to land on the same row
+    rather than beside it. Absent, the id is generated as everywhere else (§32.67 keeps it
+    application-side).
+    """
+    document = CorpusDocument(
+        id=document_id if document_id is not None else uuid.uuid4(),
+        kind=kind,
+        title=title,
+        language=language,
+        licence_cleared_at=licence_cleared_at,
+        owner_user_id=owner_user_id,
+        university_id=university_id,
+        major_id=major_id,
+        born_digital=born_digital,
+        parse_engine=parse_engine,
+        parse_confidence=parse_confidence,
+    )
+    session.add(document)
+    await session.flush()
+    return document
+
+
+async def add_chunk(
+    session: AsyncSession,
+    document: CorpusDocument,
+    *,
+    body: str,
+    order_index: int,
+    page: int | None = None,
+    bbox: Mapping[str, float] | None = None,
+    quality_flags: Sequence[str] = (),
+    chunk_id: uuid.UUID | None = None,
+    english_configuration: str,
+    arabic_configuration: str,
+) -> CorpusChunk:
+    """Write one retrieval unit, lexed and measured (§10.4, §10.5).
+
+    **`page` and `bbox` travel together.** The schema's check constraint says so and this
+    is where a caller finds out: §10.4 makes `(document_id, page, bbox)` the addressing
+    primitive, a bbox without a page addresses nothing, and a page whose rectangle was lost
+    cannot satisfy §10.12's second check. Ingestion supplies both for a paginated source
+    and neither for a web page.
+
+    The `tsvector` is computed by Postgres rather than in Python, because the configuration
+    that lexes it at write time must be the same one that parses the query at read time —
+    the same dictionary, the same stop-word list, the same stemmer — and there is exactly
+    one implementation of that: the database's own.
+
+    `chunk_id` is supplied for the same reason `add_document` takes one: a labelled pair in
+    §10.13's gold set names a chunk by an identifier the file owns, and the row has to
+    answer to it.
+    """
+    configuration = text_config.configuration(
+        document.language,
+        english=english_configuration,
+        arabic=arabic_configuration,
+        sample=body,
+    )
+    chunk = CorpusChunk(
+        id=chunk_id if chunk_id is not None else uuid.uuid4(),
+        document_id=document.id,
+        page=page,
+        bbox=dict(bbox) if bbox is not None else None,
+        text=body,
+        token_count=count_text(body),
+        order_index=order_index,
+        quality_flags=list(quality_flags),
+    )
+    session.add(chunk)
+    await session.flush()
+    await session.execute(
+        update(CorpusChunk)
+        .where(CorpusChunk.id == chunk.id)
+        .values(search_vector=text_config.to_tsvector(configuration, literal(body)))
+    )
+    await session.refresh(chunk)
+    return chunk
+
+
+async def add_embedding(
+    session: AsyncSession,
+    chunk: CorpusChunk,
+    *,
+    model: str,
+    embedding: Sequence[float],
+) -> CorpusChunkEmbedding:
+    """Attach a vector to a chunk under a named model (§10.4, §32.14).
+
+    Upserted by hand rather than through a dialect-specific `ON CONFLICT`, because §32.67
+    keeps the schema to standard PostgreSQL and this is not a hot path — corpus embedding
+    is a bulk operation (§18.9 Group C), not something a turn does.
+    """
+    existing = await session.get(CorpusChunkEmbedding, (chunk.id, model))
+    if existing is not None:
+        existing.embedding = list(embedding)
+        await session.flush()
+        return existing
+    row = CorpusChunkEmbedding(chunk_id=chunk.id, model=model, embedding=list(embedding))
+    session.add(row)
+    await session.flush()
+    return row
+
+
+async def coverage(
+    session: AsyncSession,
+    *,
+    kinds: Sequence[DocumentKind],
+    silo: Silo,
+    owner_user_id: uuid.UUID | None,
+) -> Coverage:
+    """Whether this rung holds anything at all, and anything in this student's scope.
+
+    **The query that makes `absent` distinguishable from `empty`** (§10.11, §32.44). The
+    ranking query answers "did anything match"; this answers "was there anything to match",
+    and collapsing the two is the ungrounded-confidence failure §6.2 forbids relocated one
+    layer down. It runs only when ranking came back with nothing, which is the one case
+    where the distinction changes what a student is told.
+
+    Two bounded existence checks rather than counts: the number is never used, only whether
+    it is zero, and `EXISTS` stops at the first row while `count(*)` reads every one.
+    """
+    base = (
+        select(literal(1))
+        .select_from(CorpusDocument)
+        .where(
+            CorpusDocument.licence_cleared_at.is_not(None),
+            CorpusDocument.kind.in_(tuple(kinds)),
+        )
+    )
+    if owner_user_id is not None:
+        base = base.where(CorpusDocument.owner_user_id == owner_user_id)
+    else:
+        base = base.where(CorpusDocument.owner_user_id.is_(None))
+
+    any_document = bool(await session.scalar(select(base.exists())))
+
+    scoped = base
+    if silo.university_id is not None:
+        scoped = scoped.where(CorpusDocument.university_id == silo.university_id)
+    if silo.major_id is not None:
+        scoped = scoped.where(CorpusDocument.major_id == silo.major_id)
+    scoped_document = (
+        any_document
+        if not silo.is_specific
+        else bool(await session.scalar(select(scoped.exists())))
+    )
+    return Coverage(any_document=any_document, scoped_document=scoped_document)
+
+
+async def chunk_texts(
+    session: AsyncSession, chunk_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, tuple[str, int | None]]:
+    """The verbatim text and page of each named chunk, for §10.12's verification.
+
+    Read back from the corpus rather than taken from the passages the turn assembled, and
+    the difference is the whole guarantee. A quotation verified against the string that was
+    put in front of the model proves the model copied what it was given; verifying against
+    the corpus proves the *claim* is true of the document — which is what a citation
+    asserts and what a student clicking through to page 14 will see.
+    """
+    if not chunk_ids:
+        return {}
+    rows = await session.execute(
+        select(CorpusChunk.id, CorpusChunk.text, CorpusChunk.page).where(
+            CorpusChunk.id.in_(tuple(chunk_ids))
+        )
+    )
+    return {row.id: (row.text, row.page) for row in rows}
+
+
+__all__ = [
+    "add_chunk",
+    "add_document",
+    "add_embedding",
+    "chunk_texts",
+    "coverage",
+]

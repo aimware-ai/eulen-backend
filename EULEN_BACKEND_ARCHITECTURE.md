@@ -294,7 +294,7 @@ One Upstash Redis instance, TLS-only, serving five roles under separate key pref
 
 **Append-only event analytics.** Tinybird is committed infrastructure (`AIMWARE_CONCEPT.md` §4.4.3) and is architecturally suited to high-volume append, not single-row update (`EULEN_MEMORY_ARCHITECTURE.md` §2.8). Its role is exactly that:
 
-- The **cost ledger stream** (§25.2) — one row per model call, carrying `purpose`, token counts, cached-token counts and real dollar cost.
+- The **cost ledger stream** (§25.2) — one row per model call, carrying `purpose`, **`activity`** (§32.72), token counts, cached-token counts and real dollar cost.
 - The **memory event log** (§11.6) — fact created/edited/superseded/deleted, timestamped.
 - **Retrieval telemetry** (§10.11) — per-turn source states, latencies, result counts.
 - **Usage rollups** feeding §23's `usage.window_summary` events and §17's Dashboard widgets.
@@ -614,6 +614,11 @@ Each of these is a verified requirement from DeepSeek's own published integratio
 Every model call declares a `purpose` from a closed enum:
 
 `chat` · `router` · `deep_research_plan` · `deep_research_synthesis` · `council_take` · `council_review` · `council_synthesis` · `memory_lifecycle` · `compaction` · `title` · `agent_task` · `skill_suggestion`
+
+**The enum stays closed, and it classifies request-path calls only.** Development,
+evaluation and calibration spend (§18.9 Group D) is not a kind of request-path call and is
+tracked on a **separate `activity` dimension** rather than by adding members here — see
+§32.72, which also records why extending this enum would be the wrong instrument.
 
 Two rules attach to this and both are architectural, not conventional:
 
@@ -985,7 +990,7 @@ This tier runs in seconds, costs nothing per run, is fully deterministic, and is
 **Two disciplines that are easy to get wrong, stated so they are not.**
 
 - **Judging Arabic answers with an English-tuned judge model is not obviously sound.** Before any Arabic Tier-2 number is treated as meaningful, the judge configuration is validated against a human-scored sample and its agreement rate reported. An unvalidated Arabic judge produces numbers that look like evidence and are not.
-- **Tier 2's own spend is `purpose`-tagged and appears in the cost ledger** (§25.2, Group D of §18.9), so evaluation cost is visible rather than buried in a CI bill.
+- **Tier 2's own spend appears in the cost ledger under `activity = retrieval_eval_tier2`** (§25.2, §32.72, Group D of §18.9), so evaluation cost is visible rather than buried in a CI bill — and separable from every other development activity.
 
 **What the harness gates:** chunking parameters, silo boost weights, reranker inclusion, embedding-model changes, and any parser or OCR engine change from §10.3.4 — including the bake-off's own outcome, which is scored on this harness rather than on a vendor benchmark.
 
@@ -1561,16 +1566,20 @@ What remains here is the genuinely complete list of model-related cost Aimware a
 
 **Group D — development, evaluation and calibration spend**
 
-| Item | Where | In the tier COGS ceiling? |
-|---|---|---|
-| Retrieval evaluation harness, LLM-judge tier | §10.13, nightly and per release candidate | **No — recurring** |
-| Arabic OCR/parsing bake-off | §33 item 1 | **No — one-off** |
-| 256K latency/throughput load test | §33 item 6 | **No — one-off** |
-| Prefix-cache measurement | §33 item 7 | **No — one-off** |
-| Firecrawl `read_paper` vs Elicit comparison | §33 item 8 | **No — one-off** |
-| Web-search provider bilingual evaluation | §33 item 9 | **No — one-off** |
-| `dspy` offline prompt compilation | §9.7 | **No — periodic** |
-| Pixel-space retrieval experiment, if run | §33 item 10 | **No — one-off** |
+**Every activity in this group is tracked separately** (founder, 2026-08-27), through the
+`activity` dimension of §32.72 rather than through `purpose`. The `activity` column below
+is that value.
+
+| Item | `activity` | Where | In the tier COGS ceiling? |
+|---|---|---|---|
+| Retrieval evaluation harness, LLM-judge tier | `retrieval_eval_tier2` | §10.13, nightly and per release candidate | **No — recurring** |
+| Arabic OCR/parsing bake-off | `ocr_bakeoff` | §33 item 1 | **No — one-off** |
+| 256K latency/throughput load test | `load_test` | §33 item 6 | **No — one-off** |
+| Prefix-cache measurement | `prefix_cache_measurement` | §33 item 7 | **No — one-off** |
+| Firecrawl `read_paper` vs Elicit comparison | `paper_retrieval_comparison` | §33 item 8 | **No — one-off** |
+| Web-search provider bilingual evaluation | `web_search_evaluation` | §33 item 9 | **No — one-off** |
+| `dspy` offline prompt compilation | `dspy_compilation` | §9.7 | **No — periodic** |
+| Pixel-space retrieval experiment, if run | `pixel_retrieval_experiment` | §33 item 10 | **No — one-off** |
 
 **Group E — structurally unbilled populations**
 
@@ -1594,7 +1603,7 @@ Only the *fixed* component belongs here. Per-request cost against these same ven
 
 First, **the tier COGS ceilings cover Group E and the per-turn portion of nothing else.** Groups A–D and F's fixed components are above-the-line costs the margin simulation never counted, so the simulated 75–90% margins are gross margins on conversational inference, not company margins. That is not an error in the economics package — it was scoped to per-user conversational cost — but reading its output as total cost would be.
 
-Second, **most of these are currently unmeasured.** §25.2's `purpose`-tagged ledger is what converts this list from an inventory into a number, and every item above is tagged so it can be summed independently.
+Second, **most of these are currently unmeasured.** §25.2's ledger is what converts this list from an inventory into a number, and every item above is tagged so it can be summed independently. **Groups A, B, C, E and F are tagged by `purpose`** (§9.4), which classifies request-path calls. **Group D is tagged by `activity`** (§32.72) — a second, independent dimension on the same stream, because a development experiment is not a kind of request-path call and `purpose` is closed. Both dimensions are on every row, so product cost and development cost are one `GROUP BY` apart rather than two systems.
 
 **Two consequences of the attribution rule, surfaced rather than buried.**
 
@@ -2675,6 +2684,76 @@ Each record states the decision, the constraint that determines it, the alternat
 **Ruled out.** Image generation (new vendor, new cost, not inspectable, not editable, not diffable); audio summaries (TTS vendor, per-minute cost, and Arabic TTS quality materially weaker than English — a direct collision with §22.1's equal-languages standard).
 **Obligation.** The emitted specification is schema-validated server-side before it reaches a client, and Arabic diagram labels are covered by §16.4's export acceptance tests like every other surface.
 **Governs.** §16.4, §16.4.1.
+
+### 32.72 Development and evaluation spend is an `activity` dimension, never a `purpose`
+**Decision.** Every §18.9 Group D activity is tracked separately, and the mechanism is a
+**second, independent dimension on the cost-ledger stream — `activity` — not additional
+members of §9.4's closed `purpose` enum.** `purpose` continues to answer *what kind of
+model call is this on the request path*; `activity` answers *which piece of development,
+evaluation or calibration work incurred this spend*. The two are orthogonal and every
+cost-ledger row carries both. **[DECIDED — founder, 2026-08-27]**
+
+**Constraint.** §18.9 closes by stating that every item in its register "is tagged so it
+can be summed independently", and §9.4 declares the `purpose` enum **closed** at twelve
+members — none of which fits any of Group D's eight activities. Two parts of this document
+therefore assumed a mechanism neither provided. The founder requirement that resolved it is
+explicit: **the cost of every Group D activity is tracked separately**, Tier 2 and the
+one-off experiments alike.
+
+**Why a dimension rather than more purposes.** Four reasons, and the first is decisive:
+
+1. **`purpose` is a native Postgres enum on `generations.purpose`, and a Group D activity
+   creates no generation row.** Extending it would mean an `ALTER TYPE` migration adding
+   values to a column those values can never appear in — schema change for rows that cannot
+   exist.
+2. **One `evaluation` member would not satisfy the requirement anyway.** "Summed
+   independently" means telling the OCR bake-off apart from the load test. That needs eight
+   members on an axis that already means something else, or one axis of its own.
+3. **The two questions are genuinely orthogonal.** A Tier-2 judge call is `purpose = chat`-
+   shaped work performed for `activity = retrieval_eval_tier2`. Collapsing them onto one
+   axis loses the first fact to record the second.
+4. **`credit_ledger` is untouched.** Group D spend has no student, no metered action and no
+   bucket, so it never reaches the Postgres ledger — the dimension lives only on §25.2's
+   per-call stream, and adding it needs **no database migration at all**.
+
+**Shape.** `activity` is a closed enum declared in full from the outset, for the same
+reason `purpose` was (§9.4): a value added later leaves every earlier row unclassifiable.
+Its members are Group D's eight activities plus `product`, the value every request-path
+call carries — so "what did the product cost" and "what did developing it cost" are one
+`GROUP BY` apart rather than two systems.
+
+| `activity` | Covers |
+|---|---|
+| `product` | Every request-path call. The default, and the only value a student's turn can carry |
+| `retrieval_eval_tier2` | §10.13's LLM-judge tier, nightly and per release candidate |
+| `ocr_bakeoff` | §10.3.4's Arabic parsing acceptance gate (§33.1 item 1) |
+| `load_test` | §33.1 item 3's 256K latency and throughput run |
+| `prefix_cache_measurement` | §33.1 item 4 |
+| `paper_retrieval_comparison` | §33.1 item 6, Firecrawl `read_paper` against Elicit |
+| `web_search_evaluation` | §33.1 item 7's bilingual provider comparison |
+| `dspy_compilation` | §9.7's offline prompt compilation |
+| `pixel_retrieval_experiment` | §33.1 item 5, if it is ever run |
+
+**Two recording paths, because Group D has two shapes.** Activities that run *inside* the
+application (Tier 2 drives the configured provider) record through §25.2's existing
+platform-call path with an `activity` set. Activities that are *offline scripts* — the
+bake-off, the load test, `dspy` compilation — reach the same stream through a small
+development-spend recorder rather than through the application, because they never open a
+request. Both produce identical rows; only the caller differs.
+
+**Ruled out.** Extending `purpose` (reasons 1–3 above). A free-text label (a column nobody
+can `GROUP BY` reliably is the reason `purpose` is an enum). A separate datasource per
+activity (Group D and product cost would then be unsummable together, which is the specific
+thing §18.9's register exists to make possible). Leaving it untracked (the founder
+requirement forecloses it).
+
+**Obligation.** Until the mechanism ships, an activity that spends before it can be
+recorded is spend that cannot be reclassified afterwards — the same failure §9.4's
+up-front enum exists to prevent. Any Group D activity run before then records its own
+spend in its run report, and the implementation plan assigns the mechanism explicitly
+rather than leaving it to whichever phase notices.
+
+**Governs.** §9.4, §18.9, §25.2, §10.13.
 
 ---
 

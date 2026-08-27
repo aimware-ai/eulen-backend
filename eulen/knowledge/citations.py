@@ -1,0 +1,345 @@
+"""Citation enforcement — the guarantee, in code (§10.12, §32.38, §25.3).
+
+## Model Experience
+
+**Model-visible text:** `CORRECTIVE_INSTRUCTION`, appended as one trailing user message on
+the single regeneration a verification failure triggers. Nothing else in this module
+reaches the model — the citation *format* is authored in `passages.py`, which is where the
+passages it refers to are.
+
+**Token effect:** about 90 tokens, on the fraction of grounded turns whose first answer
+failed verification, plus the whole regenerated answer beside it. That regeneration is
+**platform cost, not the student's** (§18.9 Group B): it is Eulen's own error rather than
+the student's request, and it is recorded against no bucket.
+
+**KV cache effect:** none. The instruction is appended after the failed answer, so the
+system prompt, region B and the whole conversation in front of it are read from cache
+(§9.4, §32.32) — a regeneration re-pays for its own output and for nothing else.
+
+---
+
+**This is where `EULEN_UX_BLUEPRINT.md` §6.2's promise stops being a prompt and becomes a
+guarantee.** A prompt cannot guarantee a citation; a substring check can. Every quoted span
+in a generated answer is checked before the answer is finalised:
+
+1. The quote must be a **literal substring** of the chunk it cites.
+2. The **cited page** must fall within that chunk's recorded source span.
+3. A violation is caught **before the student ever sees it** — the offending citation is
+   stripped and the turn is regenerated once with a corrective trailing instruction; a
+   second violation degrades to an explicitly uncited answer rather than shipping a
+   fabricated citation.
+
+**The consequence for streaming, stated plainly because it is a real cost.** §7.5 streams
+every turn, and §10.12 requires that a fabricated citation never reach a student. Those two
+cannot both hold while a grounded answer is released token by token: a regeneration
+replaces an answer that has already been read. So a **grounded** turn buffers its content
+until verification has run, and an ungrounded turn streams exactly as it did before. The
+student on a grounded turn waits for the answer rather than watching it appear; what they
+get in exchange is that every citation in it is true.
+
+**Verification runs against the corpus, not against the passages that were assembled.**
+`corpus.chunk_texts` reads the chunk back, because a citation asserts something about a
+document — the student can click through to page 14 — and checking against the string that
+was put in front of the model would only prove the model copied it.
+
+**A failed span is recorded, not discarded** (§25.3). `message_citations.verified` is
+`False` for it, because the monitored metric is the *failure rate* and a table holding only
+successes would report zero forever.
+
+**`str.__contains__` plus metadata the parse stage already produced** — §10.12's own
+statement of the runtime cost, and it is accurate. The normalisation in
+`eulen/knowledge/text.py` is the narrowest one that keeps this a real check rather than a
+fuzzy match; widening it would be widening the guarantee.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import uuid
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Final
+
+from eulen.knowledge import text as text_tools
+from eulen.knowledge.passages import Passage
+
+logger = logging.getLogger(__name__)
+
+CORRECTIVE_INSTRUCTION: Final = (
+    "One or more citations in that answer did not check out: a quotation did not appear "
+    "in the passage it cited, or a page was cited that the passage did not come from. "
+    "Write the answer again. Quote only words that appear exactly in the passage you "
+    "cite, cite only the numbers listed in the retrieved material, and give a page only "
+    "where that passage shows one. If a claim has no passage that supports it word for "
+    "word, make the claim without a citation rather than attaching one that does not fit."
+)
+"""§10.12's "corrective trailing instruction", as the one retry Eulen pays for.
+
+The last sentence is the one that changes behaviour. A model told only "your citations were
+wrong" reliably produces the same answer with the citations moved, because it has no
+sanctioned way to state a claim it cannot source — so the instruction gives it one, which
+is also the honest outcome: an uncited sentence is better than a fabricated attribution,
+and §6.2 already requires Eulen to say when it is reasoning from general knowledge.
+
+Appended as a trailing user message after the failed answer, never prepended (§32.32).
+"""
+
+QUOTATION_MARKS: Final[tuple[tuple[str, str], ...]] = (
+    ('"', '"'),
+    ("“", "”"),
+    ("«", "»"),
+)
+"""The quotation marks a citation's span may be wrapped in.
+
+Three pairs because §22.1 makes Arabic an equal language and a model writing Arabic reaches
+for guillemets as naturally as an English one reaches for straight quotes — and curly
+quotes arrive from any model that has read enough typeset prose. A parser that recognised
+only `"` would read a correctly-cited Arabic answer as having no citations at all, which is
+the failure mode that looks like success: nothing to verify, so nothing fails.
+"""
+
+_MARK_PATTERN: Final = "|".join(
+    f"{re.escape(opening)}(?P<q{index}>[^{re.escape(closing)}]+){re.escape(closing)}"
+    for index, (opening, closing) in enumerate(QUOTATION_MARKS)
+)
+
+_PAGE_PREFIXES: Final = r"(?:p\.?|pp\.?|page|ص|صفحة)"
+
+CITATION_PATTERN: Final = re.compile(
+    rf"(?:{_MARK_PATTERN})\s*\[\s*(?P<index>\d+)\s*"
+    rf"(?:[,،]\s*{_PAGE_PREFIXES}\s*(?P<page>\d+)\s*)?\]",
+    re.IGNORECASE,
+)
+"""`"quote" [2]` and `"quote" [2, p. 14]`, in either language.
+
+The marker is deliberately ASCII in both languages — see `passages.CITATION_INSTRUCTION`
+for why — but the *separator* accepts the Arabic comma and the page prefix accepts `ص` and
+`صفحة`, because those are what a model writing Arabic produces inside the brackets even
+when the digits are Western. Accepting them costs one alternation and prevents a whole
+class of Arabic citations parsing as uncited prose.
+
+A quotation with no bracket after it is not a citation and is not checked: a student's own
+words quoted back, or a term in scare quotes, is not a claim about a source.
+"""
+
+
+class Verdict(StrEnum):
+    """Why one span passed or failed. Recorded so a failure rate is diagnosable."""
+
+    VERIFIED = "verified"
+    """Both checks passed."""
+
+    UNKNOWN_PASSAGE = "unknown_passage"
+    """The answer cited a number that was not in the retrieved material — an invented
+    reference, which is the failure a substring check alone would never catch because
+    there is nothing to check it against."""
+
+    QUOTE_NOT_FOUND = "quote_not_found"
+    """§10.12 check 1: the quoted words are not literally in the chunk. A paraphrase
+    presented as a quotation lands here, and so does a fabrication."""
+
+    PAGE_MISMATCH = "page_mismatch"
+    """§10.12 check 2: the cited page is not the one the chunk came from. The quote may be
+    real and the attribution is still wrong — a student following it lands on the wrong
+    page and finds nothing."""
+
+
+@dataclass(frozen=True, slots=True)
+class Citation:
+    """One quoted span, as the answer stated it and as verification found it."""
+
+    quote: str
+    index: int
+    """The one-based passage number the answer cited, as written."""
+
+    page: int | None
+    """The page the answer cited, or `None` where it cited none."""
+
+    span: tuple[int, int]
+    """Where the quote sits in the answer text — used to strip the marker (§10.12)."""
+
+    verdict: Verdict = Verdict.VERIFIED
+    chunk_id: uuid.UUID | None = None
+    char_start: int = -1
+    char_end: int = -1
+    """Where the quote sits inside the chunk, or `(-1, -1)` where it does not.
+
+    The sentinel rather than zero, for the reason `message_citations` records: a failed
+    citation has no position in the chunk, and a fabricated zero would read as the first
+    character of it.
+    """
+
+    @property
+    def verified(self) -> bool:
+        return self.verdict is Verdict.VERIFIED
+
+
+@dataclass(frozen=True, slots=True)
+class Verification:
+    """One answer's citations, checked (§10.12)."""
+
+    citations: tuple[Citation, ...] = ()
+
+    @property
+    def violations(self) -> tuple[Citation, ...]:
+        return tuple(citation for citation in self.citations if not citation.verified)
+
+    @property
+    def passed(self) -> bool:
+        """Whether every span in this answer checked out.
+
+        An answer with no citations passes. That is not a loophole: a turn that grounded
+        nothing has nothing to fabricate, and §10.12's degraded outcome — an explicitly
+        uncited answer — is *defined* as the acceptable end state, so treating "no
+        citations" as a failure would make the fallback unreachable.
+        """
+        return not self.violations
+
+
+def extract(answer: str) -> tuple[Citation, ...]:
+    """Every `"quote" [n]` span in an answer, in the order they appear."""
+    found: list[Citation] = []
+    for match in CITATION_PATTERN.finditer(answer):
+        quote = next(
+            (value for key, value in match.groupdict().items() if key.startswith("q") and value),
+            None,
+        )
+        if quote is None:  # pragma: no cover — the pattern requires one of the groups
+            continue
+        page = match.group("page")
+        found.append(
+            Citation(
+                quote=quote,
+                index=int(match.group("index")),
+                page=int(page) if page is not None else None,
+                span=(match.start(), match.end()),
+            )
+        )
+    return tuple(found)
+
+
+def verify(
+    answer: str,
+    passages: Sequence[Passage],
+    chunks: Mapping[uuid.UUID, tuple[str, int | None]],
+) -> Verification:
+    """Run §10.12's two checks over every span in `answer`.
+
+    `passages` maps the numbers the model cited onto chunks; `chunks` is those chunks read
+    back from the corpus. Both are needed and neither substitutes for the other: the first
+    is what "passage 2" *meant* on this turn, and the second is what the document actually
+    says.
+
+    A chunk missing from `chunks` — deleted between assembly and verification, or never
+    fetched — fails as `quote_not_found` rather than passing. An unverifiable citation is
+    not a verified one, and defaulting the other way would make a race condition into a
+    silent hole in the guarantee.
+    """
+    checked: list[Citation] = []
+    for citation in extract(answer):
+        if not 1 <= citation.index <= len(passages):
+            checked.append(_failed(citation, Verdict.UNKNOWN_PASSAGE))
+            continue
+        passage = passages[citation.index - 1]
+        body, page = chunks.get(passage.chunk_id, (None, None))
+        if body is None:
+            checked.append(_failed(citation, Verdict.QUOTE_NOT_FOUND, passage.chunk_id))
+            continue
+        offset = text_tools.contains(body, citation.quote)
+        if offset < 0:
+            checked.append(_failed(citation, Verdict.QUOTE_NOT_FOUND, passage.chunk_id))
+            continue
+        if citation.page is not None and citation.page != page:
+            checked.append(_failed(citation, Verdict.PAGE_MISMATCH, passage.chunk_id))
+            continue
+        checked.append(
+            Citation(
+                quote=citation.quote,
+                index=citation.index,
+                page=citation.page,
+                span=citation.span,
+                verdict=Verdict.VERIFIED,
+                chunk_id=passage.chunk_id,
+                char_start=offset,
+                char_end=offset + len(text_tools.comparable(citation.quote)),
+            )
+        )
+    return Verification(citations=tuple(checked))
+
+
+def _failed(citation: Citation, verdict: Verdict, chunk_id: uuid.UUID | None = None) -> Citation:
+    return Citation(
+        quote=citation.quote,
+        index=citation.index,
+        page=citation.page,
+        span=citation.span,
+        verdict=verdict,
+        chunk_id=chunk_id,
+    )
+
+
+def strip(answer: str, citations: Sequence[Citation]) -> str:
+    """Remove the `[n]` markers of `citations`, keeping the words around them (§10.12).
+
+    **The quotation stays and the attribution goes.** The offending citation is what
+    §10.12 strips, not the sentence: the model may well have written something true and
+    attributed it wrongly, and deleting the claim would be Eulen editing an answer rather
+    than correcting a reference.
+
+    Applied right to left, so each removal leaves the offsets of the ones before it intact
+    — the alternative is recomputing every span after every edit, which is the same
+    operation with a place for an off-by-one to hide.
+    """
+    edited = answer
+    for citation in sorted(citations, key=lambda entry: entry.span[0], reverse=True):
+        start, end = citation.span
+        marker = edited.rfind("[", start, end)
+        if marker < 0:  # pragma: no cover — every match contains its bracket
+            continue
+        edited = edited[:marker].rstrip() + edited[end:]
+    return edited
+
+
+def strip_all(answer: str) -> str:
+    """Remove every citation marker — §10.12's second-violation degradation.
+
+    "A second violation degrades to an explicitly uncited answer rather than shipping a
+    fabricated citation." This is the mechanical half of that; the honest half is that no
+    `message_citations` row survives as verified, so nothing downstream renders a source
+    for a claim that has none.
+    """
+    return strip(answer, extract(answer))
+
+
+def log_outcome(verification: Verification, *, attempt: int) -> None:
+    """One structured line per verification (§25.3).
+
+    Carries counts and verdicts, never the quote: §25.1 redacts at the logging boundary,
+    and the quoted span is a student's coursework by the time it reaches here.
+    """
+    logger.info(
+        "Citations verified",
+        extra={
+            "citation_attempt": attempt,
+            "citation_count": len(verification.citations),
+            "citation_violations": len(verification.violations),
+            "citation_verdicts": [citation.verdict.value for citation in verification.violations],
+        },
+    )
+
+
+__all__ = [
+    "CITATION_PATTERN",
+    "CORRECTIVE_INSTRUCTION",
+    "QUOTATION_MARKS",
+    "Citation",
+    "Verdict",
+    "Verification",
+    "extract",
+    "log_outcome",
+    "strip",
+    "strip_all",
+    "verify",
+]

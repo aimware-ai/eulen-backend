@@ -39,15 +39,24 @@ from eulen.accounts.models import Major, University, User, UserIdentity
 from eulen.accounts.subscriptions import EntitlementSnapshot, Subscription
 from eulen.analytics.outbox import OutboundEvent
 from eulen.billing.models import OveragePurchase, StripeEvent
-from eulen.chat.models import Generation, Message, Thread
+from eulen.chat.models import Generation, Message, MessageCitation, Thread
 from eulen.data.base import Base
 from eulen.data.engine import DatabaseNotConfiguredError, normalise_database_url
 from eulen.data.scheduling import DueWork
+from eulen.knowledge.models import (
+    CorpusChunk,
+    CorpusChunkEmbedding,
+    CorpusDocument,
+    RetrievalEvent,
+)
 from eulen.memory.models import UserMemory
 from eulen.security.abuse import DeviceSignal
 from eulen.security.email_domains import DisposableDomain
 
 MAPPED_MODELS = (
+    CorpusChunk,
+    CorpusChunkEmbedding,
+    CorpusDocument,
     CreditBucket,
     CreditLedgerEntry,
     DeviceSignal,
@@ -59,9 +68,11 @@ MAPPED_MODELS = (
     InstitutionSeat,
     Major,
     Message,
+    MessageCitation,
     OutboundEvent,
     OverageBalance,
     OveragePurchase,
+    RetrievalEvent,
     StripeEvent,
     Subscription,
     Thread,

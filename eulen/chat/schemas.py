@@ -28,6 +28,7 @@ from typing import Annotated
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from eulen.chat.models import GenerationStatus, MessageRole
+from eulen.knowledge.scope import ScopeKind
 
 TurnText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 """A message a student actually wrote.
@@ -37,6 +38,43 @@ that reserves credits and asks the model nothing.
 """
 
 ThreadTitle = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+
+
+class CitationResponse(BaseModel):
+    """One verified quoted span, as the client renders it beneath an answer (§10.12, §6.2).
+
+    **Only verified spans reach a client.** `message_citations` records failures too,
+    because §25.3 monitors the rate — but a span that failed verification was stripped from
+    the answer before the student saw it, and returning it here would put back exactly what
+    §10.12 exists to remove.
+
+    **No retrieval tier, no silo, no source name** (§26.3). What a citation carries is what
+    a student needs to check it: the document's title, the page, the rectangle on that page,
+    and where inside the passage the quote sits. `book_library` versus `web_search` is
+    Eulen's plumbing; "Introduction to Cell Biology, p. 41" is the claim's provenance.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    id: uuid.UUID
+    quote: str
+    """The span as the answer stated it, and as verification found it in the source."""
+
+    document_title: str
+    page: int | None
+    """The page the passage came from, or null for a source that has none."""
+
+    bbox: dict[str, float] | None
+    """The rectangle on that page, in PDF points (§10.4, §32.38).
+
+    What turns "the passage, not just a title" into a highlight the student can see. Null
+    where the source is not paginated, which is the same condition as a null `page`.
+    """
+
+    char_start: int
+    char_end: int
+    """Where the quote sits inside the passage, so the highlight is the sentence rather
+    than the page."""
 
 
 class MessageResponse(BaseModel):
@@ -58,6 +96,14 @@ class MessageResponse(BaseModel):
     branch_position: int
     branch_total: int
     """§7.3's "2 / 3" indicator, counted over siblings at read time."""
+
+    citations: tuple[CitationResponse, ...] = ()
+    """The verified sources beneath this answer (§10.12, §6.2).
+
+    Empty on every user turn, and on an assistant turn that grounded nothing — which is a
+    real state and not a missing one: §10.12 has Eulen say plainly when nothing grounds an
+    answer, and an empty list is the machine-readable half of that sentence.
+    """
 
     created_at: datetime
 
@@ -120,18 +166,45 @@ class MessagePatch(BaseModel):
     content: TurnText
 
 
+class ScopeRequest(BaseModel):
+    """§10.6's explicit per-turn narrowing — visible object identifiers only.
+
+    **`kind` is `ScopeKind`, which has three members and no fourth**, so a request naming a
+    retrieval tier does not reach a check that rejects it — it fails to parse (§10.6,
+    §26.3). That is the enforcement: a validation branch is something a later phase can
+    widen by accident, and an enum with three members is not.
+
+    Absent `scope` on a turn means automatic scoping, which stays the default. This does
+    not replace it (§10.6).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: ScopeKind
+    ids: tuple[uuid.UUID, ...] = ()
+    """The objects this turn is narrowed to.
+
+    Required for `library_item` and `attachment`, and refused for `course_context`, which
+    names the student's own declared university and major rather than an object. The two
+    refusals are `eulen/knowledge/scope.py`'s, applied once at this boundary.
+    """
+
+
 class TurnRequest(BaseModel):
     """`POST /v1/threads/{id}/messages` — one student turn (§26.2).
 
-    Carries the student's words and nothing about how to answer them. The reasoning dial
-    is a stored preference (§9.5), sampling variation is the backend's own (§7.3), and
-    neither is a field a client may set on a turn — a per-turn override would be a second
-    control on a surface §9.5 keeps to exactly one.
+    Carries the student's words, optionally what to narrow them to, and nothing about how
+    to answer them. The reasoning dial is a stored preference (§9.5), sampling variation is
+    the backend's own (§7.3), and neither is a field a client may set on a turn — a
+    per-turn override would be a second control on a surface §9.5 keeps to exactly one.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     content: TurnText
+
+    scope: ScopeRequest | None = None
+    """§10.6's per-turn scope, or null for automatic."""
 
 
 class GenerationResponse(BaseModel):

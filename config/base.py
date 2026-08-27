@@ -404,6 +404,92 @@ class AppSettings(BaseSettings):
     **wire-layer guard, not the context budget** — Phase 6's assembler applies §8.4's
     priority-ordered truncation over the whole request on top of this."""
 
+    # -------------------------------------------- retrieval & grounding (§10) — P7 ---
+
+    retrieval_top_k: int = Field(default=8, ge=1)
+    """How many passages may ground one turn (§10.5's `top k`, §8.4 priority 4).
+
+    A cap on the *selection*, not a consequence of the budget running out — the same
+    discipline §11.5 applies to memory, for the same reason: passages that arrive because
+    there was room are passages nothing decided to include. Eight is the working figure
+    §10.13's harness tunes; it is also the count at which descent through §10.1.1's
+    hierarchy stops, because a turn with eight relevant passages has been satisfied and
+    walking a further rung would spend latency for material nothing will read."""
+
+    retrieval_candidate_limit: int = Field(default=50, ge=1)
+    """How many candidates the hybrid arms produce before the cross-encoder (§10.5).
+
+    §10.5's pipeline names "top ~50 → top k" explicitly. The reranker is the stage that
+    earns its cost by *removing* passages, so the number in front of it is what decides
+    how much it has to work with — too few and the rerank cannot recover a passage the
+    lexical and vector arms ranked badly, too many and CPU milliseconds become CPU
+    seconds on every grounded turn."""
+
+    retrieval_rung_ceiling: int = Field(default=3, ge=1)
+    """How many of §10.1.1's rungs one turn may actually consult.
+
+    §10.1.1's second implementation requirement, as a number: "Descent is bounded by
+    budget, not just by exhaustion... capped by the turn's own budget (§18.5) and a
+    per-turn rung ceiling." Walking all five rungs on every turn multiplies latency and
+    external cost for diminishing returns, and the rungs beneath the third are the
+    expensive ones. Skipped rungs are recorded with their reason rather than silently
+    omitted (§10.11)."""
+
+    retrieval_descent_timeout_seconds: float = Field(default=8.0, gt=0.0)
+    """The wall-clock deadline the whole descent shares, in seconds.
+
+    The other half of §10.1.1's bounded descent. A rung that has not answered by the
+    deadline reports `error` — never `empty`, which would be a false statement about the
+    student's coursework (§10.11) — and the remaining rungs are recorded as skipped for
+    budget. Eight seconds sits under the provider call it precedes rather than doubling a
+    turn's latency."""
+
+    retrieval_relevance_floor: float = Field(default=0.05, ge=0.0, le=1.0)
+    """The score beneath which a candidate is not a result at all (§10.11).
+
+    Without a floor, `empty` becomes unreachable: a vector index answers every query with
+    *something*, and a rung that always returns its worst matches would satisfy the
+    descent at rung one and never fall through. The floor is what makes "consulted, and
+    genuinely nothing matched" a state the pipeline can reach."""
+
+    retrieval_reranker_model: str | None = None
+    """The cross-encoder §10.5's rerank stage runs, through `rerankers`, or absent.
+
+    **Absent means the stage does not run, and the turn records that it did not** — the
+    same "configuration is not availability" honesty §32.44 applies everywhere else. The
+    hybrid arms and the silo boost still rank, so an unconfigured reranker degrades
+    ordering rather than removing grounding. Reranking is CPU rather than tokens and is
+    platform-borne either way (§18.9 Group C)."""
+
+    retrieval_reranker_type: str | None = None
+    """Which `rerankers` backend loads `retrieval_reranker_model`, where the library
+    cannot infer it from the identifier alone. Absent lets the library choose."""
+
+    router_cache_seconds: int = Field(default=300, gt=0)
+    """How long one routing classification is reused, per (thread, normalised turn).
+
+    §10.2: "Results are cached briefly per (thread, normalised turn) so a resend or a
+    regenerate does not re-pay for classification." Brief rather than long, because the
+    thread the key names keeps moving: five minutes covers a student pressing regenerate
+    or editing a message, and expires long before the same words could mean something
+    different later in the same conversation."""
+
+    retrieval_text_search_config_en: str = "english"
+    """The Postgres text-search configuration the lexical arm lexes English with (§10.5).
+
+    Configuration rather than a literal in the query, so a deployment that installs a
+    better dictionary adopts it without a release. Ships with stock PostgreSQL, so it is
+    not an extension dependency (§32.67)."""
+
+    retrieval_text_search_config_ar: str = "arabic"
+    """The same, for Arabic — and a separate variable rather than a shared one (§10.5,
+    §22.1).
+
+    §10.5 is explicit that "lexical scoring behaves differently under Arabic morphology",
+    and §22.1 makes the two languages equal: a BM25 arm running English stemming over
+    Arabic text is an arm that does not rank. One variable for both would make an Arabic
+    regression invisible in exactly the way §10.13 scores per language to prevent."""
+
     # --------------------------------------------------------- billing (§19) — P4 ---
 
     stripe_secret_key: str | None = None

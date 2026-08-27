@@ -24,6 +24,7 @@ from eulen.inference.context import (
     VERBATIM_TAIL,
     Assembly,
     ContextTooLargeError,
+    GroundingFn,
     Profile,
     Turn,
     assemble,
@@ -264,3 +265,188 @@ def test_a_compaction_summary_leads_the_history_it_stands_for() -> None:
 
     assert "notes about earlier turns" in assembled[0].content
     assert assembled[1].content == "recent"
+
+
+# ------------------------------------------------ region B's second message (§8.4) ---
+
+
+def _passages(count: int, *, words: int = 40) -> GroundingFn:
+    """A renderer that produces `count` numbered passages, or `None` for none.
+
+    The shape `chat/turn.py` passes: a callable over a passage *count*, so priority-4
+    truncation is "ask for one fewer" rather than "cut a string" — which is what keeps a
+    trimmed block a well-formed block rather than a delimiter with no closing.
+    """
+
+    def render(wanted: int) -> str | None:
+        if wanted <= 0 and count == 0:
+            return None
+        body = "\n\n".join(
+            f"({index + 1}) course material — Document {index}\n"
+            + " ".join(f"passage-{index}-word-{word}" for word in range(words))
+            for index in range(min(wanted, count))
+        )
+        return f"[retrieved]\n{body}\n[end]" if body else None
+
+    return render
+
+
+def test_retrieved_passages_are_emitted_after_the_student_snapshot() -> None:
+    """The emission order is a cache decision (§32.29): the snapshot is the byte-stable
+    half of region B and the passages change on every grounded turn, so putting the
+    passages first would re-pay for a profile that had not changed."""
+    assembled = _assemble(
+        profile=Profile(display_name="Layla"),
+        memories=("They are revising for finals.",),
+        grounding=_passages(2),
+        passage_count=2,
+    )
+
+    roles = [message.role for message in assembled.messages]
+    snapshot = next(
+        index for index, m in enumerate(assembled.messages) if CONTEXT_OPEN in m.content
+    )
+    block = next(index for index, m in enumerate(assembled.messages) if "[retrieved]" in m.content)
+
+    assert roles[0] is WireRole.SYSTEM
+    assert snapshot < block
+    assert block < len(assembled.messages) - 1  # the current turn is still last
+
+
+def test_the_context_hash_still_describes_only_the_student_snapshot() -> None:
+    """`generations.context_hash` exists to answer "was region B byte-identical to last
+    turn's" for prefix-cache purposes — a digest that included per-turn passages could not
+    answer it, so the passages are a separate message rather than a second section."""
+    without = _assemble(profile=Profile(display_name="Layla"))
+    with_passages = _assemble(
+        profile=Profile(display_name="Layla"), grounding=_passages(3), passage_count=3
+    )
+
+    assert with_passages.context_hash == without.context_hash
+
+
+def test_passages_are_trimmed_from_the_lowest_ranked_end_under_pressure() -> None:
+    """§8.4 priority 4: "capped by rank, lowest first". The passages arrive ranked, so the
+    one that earns its tokens least is the one at the bottom."""
+    generous = _assemble(grounding=_passages(8), passage_count=8)
+    cramped = _assemble(
+        grounding=_passages(8), passage_count=8, budget=generous.estimated_tokens - 200
+    )
+
+    assert cramped.dropped_passages > 0
+    assert "(1)" in "".join(m.content for m in cramped.messages)
+    assert f"({8 - cramped.dropped_passages + 1})" not in "".join(
+        m.content for m in cramped.messages
+    )
+
+
+def test_memory_gives_way_before_a_passage_does() -> None:
+    """§8.4 ranks retrieved passages at 4 and memory at 5, so memory is what gives first.
+
+    The fitting order is the priority order even though the emission order is not — two
+    different questions, and this is the one §8.4 answers.
+
+    The shortfall is deliberately *smaller* than memory's whole allocation. A larger one
+    cannot distinguish the two priorities: if dropping every remembered fact still leaves
+    the turn over budget, a passage has to go regardless of how the two are ranked, and a
+    test using such a number would pass whatever the order was.
+    """
+    memories = tuple(f"They told Eulen fact number {index}." for index in range(MEMORY_TOP_K))
+    generous = _assemble(memories=memories, grounding=_passages(4), passage_count=4)
+    memory_only = _assemble(memories=memories)
+    memory_cost = memory_only.estimated_tokens - _assemble().estimated_tokens
+
+    cramped = _assemble(
+        memories=memories,
+        grounding=_passages(4),
+        passage_count=4,
+        budget=generous.estimated_tokens - memory_cost // 2,
+    )
+
+    assert cramped.dropped_memories > 0
+    assert cramped.dropped_passages == 0
+
+
+def test_a_passage_drops_only_once_memory_cannot_cover_the_shortfall() -> None:
+    """And when one does, the room it frees goes back to memory (§8.4).
+
+    A passage is large and a remembered fact is small, so dropping one passage frequently
+    over-recovers — which is correct rather than wasteful: priority decides *what gives
+    first*, not that the loser stays lost once there is room for it again. Pinned because
+    the alternative reading, "memory dropped once stays dropped", would quietly cost a
+    student their remembered context on every long grounded turn.
+    """
+    memories = tuple(f"They told Eulen fact number {index}." for index in range(MEMORY_TOP_K))
+    generous = _assemble(memories=memories, grounding=_passages(4), passage_count=4)
+    memory_only = _assemble(memories=memories)
+    memory_cost = memory_only.estimated_tokens - _assemble().estimated_tokens
+
+    cramped = _assemble(
+        memories=memories,
+        grounding=_passages(4),
+        passage_count=4,
+        budget=generous.estimated_tokens - memory_cost - 12,
+    )
+
+    assert cramped.dropped_passages == 1
+    assert cramped.dropped_memories == 0
+    assert cramped.estimated_tokens <= generous.estimated_tokens - memory_cost - 12
+
+
+def test_the_profile_survives_a_budget_that_drops_every_passage() -> None:
+    """Priority 3 is never dropped and is reserved before anything evictable competes for
+    it — a student is recognised on a turn where everything else had to give."""
+    profile = Profile(display_name="Layla", university="University of Jordan")
+    reference = _assemble(profile=profile, grounding=_passages(8), passage_count=8)
+    cramped = _assemble(
+        profile=profile,
+        grounding=_passages(8),
+        passage_count=8,
+        budget=reference.estimated_tokens - 900,
+    )
+
+    assert any(CONTEXT_OPEN in message.content for message in cramped.messages)
+    assert _region_a_intact(cramped)
+
+
+def test_a_capability_notice_survives_when_no_passage_can() -> None:
+    """A turn that consulted every rung and found nothing still carries §10.11's notice —
+    it is what stops `error` being answered as `empty`, it is a few dozen tokens, and
+    dropping it would save nothing and cost the distinction."""
+    notice = "[retrieved]\ncourse material: searched, and it had nothing.\n[end]"
+
+    assembled = _assemble(grounding=lambda count: notice, passage_count=0)
+
+    assert any(notice in message.content for message in assembled.messages)
+
+
+def test_an_ungrounded_turn_adds_no_second_message() -> None:
+    """No renderer at all is the ordinary conversational turn, and framing around no
+    content would be paid for on every one of them."""
+    assembled = _assemble(grounding=None)
+
+    assert not any("[retrieved]" in message.content for message in assembled.messages)
+    assert assembled.dropped_passages == 0
+
+
+def test_a_renderer_that_returns_nothing_produces_no_message() -> None:
+    """`None` from the renderer is "there is nothing to say", which is a real answer rather
+    than an empty block."""
+    assembled = _assemble(grounding=lambda count: None, passage_count=3)
+
+    assert assembled.dropped_passages == 0
+    assert len(assembled.messages) == 2  # region A and the current turn
+
+
+def test_region_a_survives_a_grounded_turn_that_will_not_fit() -> None:
+    """The safety-preservation property, with priority 4 in play: passages are evictable
+    and the prefix is not, so a budget that cannot hold both keeps the prefix."""
+    assembled = _assemble(
+        grounding=_passages(8, words=400),
+        passage_count=8,
+        history_messages=_long_history(200),
+        budget=3_000,
+    )
+
+    assert _region_a_intact(assembled)
+    assert assembled.estimated_tokens <= 3_000

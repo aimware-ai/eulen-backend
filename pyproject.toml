@@ -56,6 +56,14 @@ dependencies = [
     "json-repair>=0.63",
     "pgvector>=0.5.0",
     "tiktoken>=0.14.0",
+    # Retrieval (§10.5, §27). The cross-encoder rerank stage — "top ~50 → top k" — behind
+    # one library so the model identifier stays a configuration value rather than a
+    # dependency choice (§30.3). The base package is small; a transformer backend and its
+    # weights are a deployment concern, and an absent one is a stage that does not run
+    # rather than a retrieval layer that does not work (§32.44). Reranking is CPU rather
+    # than tokens and is platform-borne either way (§18.9 Group C). Licence: Apache-2.0
+    # (§28's standing check).
+    "rerankers>=0.10",
 ]
 
 [dependency-groups]
@@ -67,6 +75,14 @@ dev = [
     "factory-boy>=3.3",
     "coverage>=7.6",
     "pre-commit>=4.0",
+    # §10.13's Tier 2 (§27's "Testing & quality" list, §32.45). LLM-judge metrics —
+    # faithfulness, answer relevancy, context precision/recall — run nightly and per
+    # release candidate, never per pull request. It is a **development-only** dependency
+    # and it transitively brings the langchain family, which §27 excludes from the
+    # *application*: the exclusion is about what Eulen's request path is built on, and
+    # nothing here is importable from `eulen/`. `tests/eulen/knowledge/test_evaluation.py`
+    # holds that boundary against the source tree.
+    "ragas>=0.4",
     # `boto3` ships no type information, and `mypy --strict` reads an untyped client as
     # `Any` -- which is the one thing --strict exists to refuse (§32.2).
     "boto3-stubs[s3]>=1.35",
@@ -140,6 +156,15 @@ exclude = ['^economics/', '^\.claude/']
 warn_unreachable = true
 enable_error_code = ["redundant-expr", "possibly-undefined", "truthy-bool"]
 
+# `rerankers` ships no type information and no `py.typed` marker, so `mypy --strict`
+# cannot see through it. The override is narrowed to that one module rather than relaxed
+# globally, and the boundary is `eulen/knowledge/rerank.py`: the library's result objects
+# are read there and converted into `Passage` immediately, so no untyped value travels
+# further than the one function that produced it.
+[[tool.mypy.overrides]]
+module = ["rerankers.*"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
@@ -192,4 +217,12 @@ paths = [
     "eulen/inference/prompt.py",
     "eulen/inference/context.py",
     "eulen/memory/lifecycle.py",
+    # Phase 7's four. The routing instruction is the highest-volume model-visible text in
+    # the product — it is read on every turn — the passage block is the largest, and the
+    # corrective regeneration is the one paid for out of Eulen's own pocket (§18.9 Group
+    # B). Each declares what it costs in the pull request that introduces it, which is the
+    # whole point of the convention (§9.8, §32.36).
+    "eulen/knowledge/routing.py",
+    "eulen/knowledge/passages.py",
+    "eulen/knowledge/citations.py",
 ]

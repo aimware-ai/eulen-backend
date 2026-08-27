@@ -1,0 +1,231 @@
+"""§29.2's non-optional test: a fabricated quote is caught and never reaches a student
+(§10.12, §32.38).
+
+**A prompt cannot guarantee a citation; a substring check can.** Every assertion here is
+about that check being real — that it accepts what the document says, refuses what it does
+not, refuses a page the passage did not come from, and refuses an invented passage number.
+
+The one that matters most is `test_a_fabricated_quote_is_refused`. If it ever passes for
+the wrong reason — a normalisation widened into a fuzzy match, a regex that stopped
+matching so nothing was checked — the guarantee is gone while the code still looks like it
+holds one, which is why the same fixture is also asserted to *pass* on the true quote.
+"""
+
+from __future__ import annotations
+
+import uuid
+
+import pytest
+
+from eulen.knowledge import citations
+from eulen.knowledge.citations import Verdict
+from eulen.knowledge.passages import Passage
+
+CHUNK_ID = uuid.UUID("11111111-1111-5111-8111-111111111111")
+
+BODY = (
+    "Mitosis is the process by which a eukaryotic cell separates the chromosomes in its "
+    "nucleus into two identical sets in two nuclei. It is generally followed by "
+    "cytokinesis, which divides the cytoplasm."
+)
+
+ARABIC_BODY = "الانقسام المتساوي هو العملية التي تفصل بها الخلية الكروموسومات إلى مجموعتين."
+
+
+def passage(page: int | None = 41) -> Passage:
+    return Passage(
+        chunk_id=CHUNK_ID,
+        document_id=uuid.uuid4(),
+        document_title="Introduction to Cell Biology",
+        text=BODY,
+        disclosure="course material",
+        score=1.0,
+        page=page,
+    )
+
+
+def chunks(page: int | None = 41, body: str = BODY) -> dict[uuid.UUID, tuple[str, int | None]]:
+    return {CHUNK_ID: (body, page)}
+
+
+# --------------------------------------------------------------------- extraction ---
+
+
+def test_a_quotation_with_no_marker_is_not_a_citation() -> None:
+    """A term in scare quotes is not a claim about a source.
+
+    Checked because the alternative — treating every quoted string as a citation — would
+    fail verification on the student's own words quoted back to them, and send the turn
+    into a regeneration Eulen pays for (§18.9 Group B) over nothing.
+    """
+    assert citations.extract('She called it "mitosis" in the lecture.') == ()
+
+
+def test_both_bracket_forms_parse() -> None:
+    found = citations.extract(
+        'One "is generally followed by" [1] and "two identical sets" [1, p. 41].'
+    )
+
+    assert [entry.index for entry in found] == [1, 1]
+    assert [entry.page for entry in found] == [None, 41]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "It says “is generally followed by” [1].",
+        "It says «is generally followed by» [1].",
+        'It says "is generally followed by" [1، ص 41].',
+    ],
+)
+def test_arabic_and_typeset_quotation_marks_parse(answer: str) -> None:
+    """§22.1 makes Arabic equal, and a parser that only knew `"` would read a correctly
+    cited Arabic answer as having no citations at all — the failure that looks like
+    success, because nothing to verify means nothing fails."""
+    assert citations.extract(answer)
+
+
+# ------------------------------------------------------------------- verification ---
+
+
+def test_a_true_quote_verifies_with_its_page() -> None:
+    verification = citations.verify(
+        'The text says "is generally followed by" [1, p. 41].', [passage()], chunks()
+    )
+
+    assert verification.passed
+    assert verification.citations[0].chunk_id == CHUNK_ID
+    assert verification.citations[0].char_start >= 0
+
+
+def test_a_fabricated_quote_is_refused() -> None:
+    """§29.2's named test. The words are plausible and are not in the document."""
+    verification = citations.verify(
+        'The text says "mitosis requires exactly four hours" [1].', [passage()], chunks()
+    )
+
+    assert not verification.passed
+    assert verification.violations[0].verdict is Verdict.QUOTE_NOT_FOUND
+
+
+def test_a_paraphrase_presented_as_a_quotation_is_refused() -> None:
+    """The subtler half of the same failure: true in substance, not in words.
+
+    §10.12 specifies a **literal** substring, and this is what that costs and buys — a
+    correct paraphrase in quotation marks is refused, because a citation asserts the
+    document said these words.
+    """
+    verification = citations.verify(
+        'The text says "usually followed by" [1].', [passage()], chunks()
+    )
+
+    assert verification.violations[0].verdict is Verdict.QUOTE_NOT_FOUND
+
+
+def test_a_wrong_page_is_refused_even_when_the_quote_is_real() -> None:
+    """§10.12 check 2. A student following the citation lands on the wrong page."""
+    verification = citations.verify(
+        'The text says "is generally followed by" [1, p. 12].', [passage(page=41)], chunks(41)
+    )
+
+    assert verification.violations[0].verdict is Verdict.PAGE_MISMATCH
+
+
+def test_an_invented_passage_number_is_refused() -> None:
+    """The failure a substring check alone could never catch: there is nothing to check
+    against, so a citation to a passage that was never retrieved has to be refused by the
+    numbering rather than by the text."""
+    verification = citations.verify(
+        'The text says "is generally followed by" [7].', [passage()], chunks()
+    )
+
+    assert verification.violations[0].verdict is Verdict.UNKNOWN_PASSAGE
+
+
+def test_a_chunk_missing_from_the_corpus_is_refused_rather_than_assumed() -> None:
+    """Unverifiable is not verified.
+
+    A chunk deleted between assembly and verification would otherwise default to passing,
+    which is a silent hole in the guarantee that only opens under a race.
+    """
+    verification = citations.verify(
+        'The text says "is generally followed by" [1].', [passage()], {}
+    )
+
+    assert verification.violations[0].verdict is Verdict.QUOTE_NOT_FOUND
+
+
+def test_a_line_break_inside_the_source_does_not_defeat_a_true_quote() -> None:
+    """The one normalisation §10.12 permits, and why it is not a loophole.
+
+    Chunking replaces a line break inside a sentence with a space; a model quoting what it
+    read reproduces the space. Both are the same string by every standard except bytes, and
+    failing here would spend a whole regenerated answer on an encoding.
+    """
+    verification = citations.verify(
+        'The text says "separates the chromosomes" [1].',
+        [passage()],
+        {CHUNK_ID: (BODY.replace("separates the chromosomes", "separates the\n  chromosomes"), 41)},
+    )
+
+    assert verification.passed
+
+
+def test_an_arabic_quote_verifies_against_arabic_source() -> None:
+    """§22.1: the guarantee holds in both languages or it holds in neither."""
+    quote = "العملية التي تفصل بها الخلية"
+    verification = citations.verify(
+        f'النص يقول "{quote}" [1].',
+        [
+            Passage(
+                chunk_id=CHUNK_ID,
+                document_id=uuid.uuid4(),
+                document_title="مقدمة في علم الأحياء",
+                text=ARABIC_BODY,
+                disclosure="course material",
+                score=1.0,
+                page=7,
+            )
+        ],
+        chunks(7, ARABIC_BODY),
+    )
+
+    assert verification.passed
+
+
+def test_an_empty_quotation_never_verifies() -> None:
+    """`""` is a substring of every chunk in the corpus, which is the cheapest possible way
+    to defeat §10.12 — so the empty needle is refused before the search runs."""
+    from eulen.knowledge import text as text_tools
+
+    assert text_tools.contains(BODY, "") == -1
+
+
+# ---------------------------------------------------------------------- stripping ---
+
+
+def test_stripping_removes_the_marker_and_keeps_the_words() -> None:
+    """§10.12 strips the offending *citation*, not the sentence.
+
+    The model may well have written something true and attributed it wrongly; deleting the
+    claim would be Eulen editing an answer rather than correcting a reference.
+    """
+    answer = 'It says "a fabricated span" [1] and continues.'
+    stripped = citations.strip(answer, citations.extract(answer))
+
+    assert '"a fabricated span"' in stripped
+    assert "[1]" not in stripped
+
+
+def test_stripping_several_citations_leaves_the_earlier_ones_intact() -> None:
+    """Applied right to left, so each removal leaves the offsets before it valid."""
+    answer = 'First "one" [1], then "two" [2], then "three" [3].'
+
+    assert "[" not in citations.strip_all(answer)
+    assert '"one"' in citations.strip_all(answer)
+
+
+def test_an_answer_with_no_citations_passes() -> None:
+    """Not a loophole: §10.12's terminal degradation *is* an explicitly uncited answer, so
+    treating "no citations" as a failure would make the fallback unreachable."""
+    assert citations.verify("Nothing is quoted here.", [passage()], chunks()).passed

@@ -1,0 +1,511 @@
+"""The source-priority hierarchy, as configuration rather than control flow (§10.1.1,
+§32.71).
+
+**The single most consequential structural principle in §10, and the reason it is a
+registry rather than a sequence of `if` statements:** no source's absence, incompleteness
+or unavailability is a failure, a blocker, or a degradation of the process. An incomplete
+book library, an Elicit contract still under negotiation, a silo that errors — each means
+that source is unavailable and retrieval proceeds down the hierarchy.
+
+§10.1.1 states three implementation requirements and none of them is optional. Each is
+answered by something in this module:
+
+1. **The hierarchy is configuration, not control flow.** `DEFAULT_HIERARCHY` below is a
+   table of `(kind, priority)`; `SourceRegistry` holds whichever of them a deployment has
+   an implementation and a health state for. *Nothing about Elicit's contractual status is
+   reachable from a code path that would need editing to survive it* — an unavailable
+   source is a registration whose `available()` answers `False`, and the descent skips it
+   with a recorded reason.
+2. **Descent is bounded by budget, not just by exhaustion.** `DescentBudget` carries the
+   per-turn rung ceiling and the shared deadline, and it is passed to every rung so a
+   Phase 8 source that spends real money can consult the same object rather than inventing
+   its own bound.
+3. **What was actually consulted is recorded per turn.** `SourceOutcome` carries a
+   §10.11 capability state on *every* rung, walked or skipped, which is what
+   `retrieval_events` is written from.
+
+**Only "book library highest" is founder-decided.** The ordering beneath it is set here
+and is tunable against §10.13's harness rather than fixed by fiat — which is why the
+priorities are integers in a table a reader can edit and re-measure, not the order of
+statements in a function.
+
+**The honesty constraint travels with the hierarchy, unchanged.** Falling back is not the
+same as pretending. `SourceKind.disclosure` below is the plain-language description each
+rung's passages are labelled with in front of the model, so a general web result cannot
+be presented as peer-reviewed literature (§22.4) — §10.1.1's tolerance for a missing
+source is never tolerance for misrepresenting which one answered.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from enum import StrEnum
+from typing import Final, Protocol, runtime_checkable
+
+from eulen.knowledge.models import CapabilityState, NotCheckedReason
+from eulen.knowledge.passages import Passage
+
+
+class SourceKind(StrEnum):
+    """The five rungs of §10.1.1's default ordering.
+
+    A closed enum in the application and **text in the database** (`retrieval_events.source`)
+    — deliberately, and the asymmetry is requirement 1 above: registering a source when a
+    contract lands must be a configuration change, and a native Postgres enum would make
+    it an `ALTER TYPE` on the path of one.
+    """
+
+    BOOK_LIBRARY = "book_library"
+    """§10.5's university+major → major → global silos. Highest by founder decision."""
+
+    PERSONAL_MATERIAL = "personal_material"
+    """The student's own Library items and attachments (§16.1), scoped to them."""
+
+    ACADEMIC = "academic"
+    """Elicit, OpenAlex, DOAJ, PubMed/PMC, arXiv, Springer (§10.7, §10.8). Phase 8."""
+
+    PAPER_PASSAGES = "paper_passages"
+    """Firecrawl `read_paper` — passage-level, where coverage fits (§10.9). Phase 8."""
+
+    WEB_SEARCH = "web_search"
+    """Only if the student has enabled it (§4.10.1, §10.9). Phase 8."""
+
+    @property
+    def disclosure(self) -> str:
+        """How this rung's passages are described in front of the model (§22.4).
+
+        **A non-academic source is never presented as an academic one, in either
+        language** — the hard rule §22.4 states and §10.1.1 refuses to let the hierarchy
+        erode. The label is the mechanism: the model is told what each passage actually is
+        before it writes a sentence about it, so misrepresentation would require
+        contradicting the text in front of it rather than merely failing to know.
+
+        Plain description rather than the rung's name, because §26.3 forbids disclosing a
+        retrieval tier and "rung 3" is exactly that. "Course material" is what the thing
+        *is*; `book_library` is where Eulen keeps it.
+        """
+        return _DISCLOSURE[self]
+
+
+_DISCLOSURE: Final[dict[SourceKind, str]] = {
+    SourceKind.BOOK_LIBRARY: "course material",
+    SourceKind.PERSONAL_MATERIAL: "the student's own material",
+    SourceKind.ACADEMIC: "peer-reviewed or preprint literature",
+    SourceKind.PAPER_PASSAGES: "a passage from an academic paper",
+    SourceKind.WEB_SEARCH: "a general web page, not an academic source",
+}
+"""§22.4's rule, as the five strings the model actually reads.
+
+The last entry is the one the rule exists for, and it says what it says on purpose: a web
+result labelled neutrally would let a model reach for it as evidence in a sentence that
+implies peer review.
+"""
+
+
+DEFAULT_HIERARCHY: Final[tuple[tuple[SourceKind, int], ...]] = (
+    (SourceKind.BOOK_LIBRARY, 1),
+    (SourceKind.PERSONAL_MATERIAL, 2),
+    (SourceKind.ACADEMIC, 3),
+    (SourceKind.PAPER_PASSAGES, 4),
+    (SourceKind.WEB_SEARCH, 5),
+)
+"""§10.1.1's default ordering, verbatim.
+
+**Only rung 1 is founder-decided** (2026-08-21). Rungs 2 through 5 are set by §32.71 and
+are explicitly tunable against §10.13's harness — so this is a table that gets re-measured
+rather than a decision that gets re-argued.
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class DescentBudget:
+    """What bounds one turn's walk down the hierarchy (§10.1.1 requirement 2).
+
+    Two bounds rather than one, because they fail differently. The **rung ceiling** stops
+    a turn from spending money on the fourth and fifth rungs when the first three had
+    nothing; the **deadline** stops a single slow rung from doubling a turn's latency
+    while the others wait behind it. A rung skipped for either reason is recorded with
+    which (§10.11), so "we stopped early" and "we ran out of time" stay distinguishable in
+    the one place §25.3 looks.
+
+    `monotonic` is injected so the deadline is testable without sleeping. It defaults to
+    the clock that cannot go backwards, which is the only correct one for a deadline: a
+    wall clock stepped by NTP mid-turn would either abandon a descent that had time left
+    or let one run past its bound.
+    """
+
+    rung_ceiling: int
+    seconds: float
+    monotonic: Callable[[], float] = time.monotonic
+
+    def start(self) -> _Descent:
+        """Open a descent against this budget."""
+        return _Descent(budget=self, started_at=self.monotonic())
+
+
+@dataclass(slots=True)
+class _Descent:
+    """One walk's mutable state. Not part of the module's surface."""
+
+    budget: DescentBudget
+    started_at: float
+    consulted: int = 0
+
+    def remaining_seconds(self) -> float:
+        """How long a rung about to be consulted may take."""
+        spent = self.budget.monotonic() - self.started_at
+        return max(0.0, self.budget.seconds - spent)
+
+    def exhausted(self) -> NotCheckedReason | None:
+        """Why no further rung may be consulted, or `None` while the budget holds."""
+        if self.consulted >= self.budget.rung_ceiling:
+            return NotCheckedReason.RUNG_CEILING_REACHED
+        if self.remaining_seconds() <= 0.0:
+            return NotCheckedReason.BUDGET_EXHAUSTED
+        return None
+
+    def record_consultation(self) -> None:
+        self.consulted += 1
+
+
+@dataclass(frozen=True, slots=True)
+class SourceOutcome:
+    """What one rung said, and how long it took (§10.11).
+
+    Every rung produces one of these, **including the ones that were never asked** — a
+    skipped rung with no row is a rung whose absence nobody can notice, which is the
+    failure §10.1.1 requirement 3 names.
+    """
+
+    source: SourceKind
+    rung: int
+    state: CapabilityState
+    passages: tuple[Passage, ...] = ()
+    latency_ms: int = 0
+    not_checked_reason: NotCheckedReason | None = None
+
+    def __post_init__(self) -> None:
+        """The one invariant worth enforcing at construction (§32.44).
+
+        A `not_checked` outcome without a reason is a skipped rung nobody can explain, and
+        a reason on any other state would read as an explanation for a consultation that
+        actually happened. Both are the same defect — a row that looks informative and is
+        not — so both are refused where they are built rather than found later in a query.
+        """
+        expects_reason = self.state is CapabilityState.NOT_CHECKED
+        if expects_reason and self.not_checked_reason is None:
+            raise ValueError(
+                f"Source {self.source.value!r} was not checked and gave no reason. §10.1.1 "
+                "records skipped rungs with why they were skipped."
+            )
+        if not expects_reason and self.not_checked_reason is not None:
+            raise ValueError(
+                f"Source {self.source.value!r} reported {self.state.value!r} and a "
+                "not-checked reason. Only a skipped rung carries one."
+            )
+
+    @property
+    def result_count(self) -> int:
+        return len(self.passages)
+
+
+@runtime_checkable
+class Source(Protocol):
+    """One rung of the hierarchy, as the descent sees it.
+
+    Deliberately narrow. A rung answers one question — *what have you got for this
+    request, within this budget* — and everything else about it (which API it calls, what
+    it costs, whether it is free this month) is its own concern. That is what lets
+    Phase 8's external rungs register beside Phase 7's internal ones without the descent
+    learning anything new.
+
+    **A rung never raises to report unavailability.** It returns a `SourceOutcome` whose
+    state says what happened, because §10.11's states are fallback triggers rather than
+    terminal conditions and an exception is a terminal condition by construction. The
+    descent still catches exceptions — a rung with a bug must not fail a turn — and
+    records them as `error`.
+    """
+
+    @property
+    def kind(self) -> SourceKind: ...
+
+    def available(self) -> bool:
+        """Whether this deployment can consult this source at all.
+
+        **This is where an unsigned Elicit contract lives**, and why it is a method on a
+        registration rather than a branch in the descent: a source that becomes available
+        when a key is set is a configuration change, and one that lapses is the same
+        change backwards.
+        """
+        ...
+
+    async def search(self, request: SourceRequest) -> SourceOutcome: ...
+
+
+@dataclass(frozen=True, slots=True)
+class SourceRequest:
+    """What a rung is asked for.
+
+    Carries the *turn's* facts rather than a query string alone, because §10.5's silo
+    boost, §10.6's explicit scope and §10.2's classification all shape what a rung should
+    look for — and a rung handed only a string would have to guess at all three.
+    """
+
+    query: str
+    """The student's turn, as written. Not normalised: the lexical arm's own text-search
+    configuration does the normalising, and a query pre-stemmed by Eulen would be stemmed
+    twice."""
+
+    language: str
+    """The language to rank in, as a BCP-47 primary subtag — §10.2's detection where it
+    answered, the account's own preference where it did not (§7.8, §10.5)."""
+
+    embedding: tuple[float, ...] | None
+    """The query's vector, or `None` where none could be produced.
+
+    Absent drops the vector arm and keeps the lexical one, which is §11.6's degradation
+    posture applied one layer out: less precise ranking, never absent ranking.
+    """
+
+    wanted: int
+    """How many passages this rung should return at most — what is still missing from the
+    turn's `top_k`, so a rung reached after a thin one above it fills the gap rather than
+    re-filling the whole selection."""
+
+    deadline_seconds: float
+    """How long this rung may take before the descent's shared budget binds."""
+
+    university_id: object | None = None
+    major_id: object | None = None
+    """§10.5's silo scope, from the student's own onboarding — as far as they filled it
+    in. Sparser onboarding is a wider silo, never a refusal (§4.4.4)."""
+
+    user_id: object | None = None
+    """Whose material the personal rung may read (§32.21). Never a hint: the rung filters
+    on it, and a rung that ignored it would return another student's uploads."""
+
+    hint: str | None = None
+    """§10.2's `scope_hint` — the topic worth searching for, in the student's own words.
+
+    Widens the lexical arm's query and nothing else. A turn that is mostly preamble matches
+    badly on its full text, and the hint is what a classifier already produced for exactly
+    that case; the vector arm is unaffected because its embedding was taken of the turn, and
+    the reranker is unaffected because what it scores relevance *against* is the question
+    the student actually asked.
+    """
+
+    scope: object | None = None
+    """§10.6's explicit per-turn narrowing, or `None` for automatic.
+
+    Typed as `object` here and as `Scope` where it is used, because §1's dependency
+    direction is what keeps this protocol readable by every rung including the ones that
+    do not implement scoping.
+    """
+
+
+@dataclass(frozen=True, slots=True)
+class Registration:
+    """One source, its priority, and its health (§10.1.1)."""
+
+    source: Source
+    rung: int
+
+    @property
+    def kind(self) -> SourceKind:
+        return self.source.kind
+
+
+class SourceRegistry:
+    """Every rung this deployment knows about, ordered by priority.
+
+    **Registration is the configuration change §10.1.1 requires.** Adding a source when a
+    contract lands is one `register` call in `eulen/knowledge/runtime.py`; removing one
+    when it lapses is deleting that call. The descent below reads whatever is here, so
+    neither edit reaches a code path that decides anything.
+
+    A registry with no sources at all is a valid state, not an error: it produces a turn
+    that retrieved nothing and says so honestly, which is exactly what §10.1.1 makes
+    non-failing.
+    """
+
+    def __init__(self) -> None:
+        self._registrations: dict[SourceKind, Registration] = {}
+
+    def register(self, source: Source, *, rung: int | None = None) -> None:
+        """Add a source at `rung`, or at its position in `DEFAULT_HIERARCHY`.
+
+        Registering the same kind twice is a programming error rather than a replacement:
+        the descent addresses a rung by kind, and two registrations sharing one would make
+        "which source answered" depend on registration order.
+        """
+        if source.kind in self._registrations:
+            raise DuplicateSourceError(source.kind)
+        self._registrations[source.kind] = Registration(
+            source=source, rung=rung if rung is not None else default_rung(source.kind)
+        )
+
+    def ordered(self) -> tuple[Registration, ...]:
+        """Every registration, highest priority first.
+
+        Ties break on the kind's own value so the ordering is total: two sources sharing a
+        rung is a configuration mistake, and a descent whose order depended on dictionary
+        insertion would make it an intermittent one.
+        """
+        return tuple(
+            sorted(self._registrations.values(), key=lambda entry: (entry.rung, entry.kind.value))
+        )
+
+    def kinds(self) -> frozenset[SourceKind]:
+        """Which sources are registered at all."""
+        return frozenset(self._registrations)
+
+
+class DuplicateSourceError(ValueError):
+    """Two implementations were registered for one rung."""
+
+    def __init__(self, kind: SourceKind) -> None:
+        self.kind = kind
+        super().__init__(f"A source of kind {kind.value!r} is already registered.")
+
+
+class UnknownSourceError(ValueError):
+    """A source kind outside `DEFAULT_HIERARCHY` was registered without a rung.
+
+    A source Eulen has not decided a priority for cannot be placed by guessing: §10.1.1's
+    ordering is what the whole descent means, and appending an unknown source to the
+    bottom would be this module deciding a question §32.71 reserves for the hierarchy
+    table.
+    """
+
+    def __init__(self, kind: SourceKind) -> None:
+        self.kind = kind
+        super().__init__(
+            f"Source {kind.value!r} has no default rung. Give `register` an explicit one, "
+            "or add it to DEFAULT_HIERARCHY."
+        )
+
+
+def default_rung(kind: SourceKind) -> int:
+    """This source's priority in §10.1.1's default ordering."""
+    for candidate, rung in DEFAULT_HIERARCHY:
+        if candidate is kind:
+            return rung
+    raise UnknownSourceError(kind)
+
+
+@dataclass(frozen=True, slots=True)
+class UnavailableSource:
+    """A rung that is registered and cannot be consulted (§10.1.1, §0.5).
+
+    **This is what an unsigned Elicit contract, an unset Firecrawl key and a Phase 8 rung
+    that does not exist yet all look like from the descent's side**, and that they look
+    identical is the point: §10.1.1's three confirmed cases resolve as "the rung is
+    skipped and retrieval continues", not as three exceptions.
+
+    Registering one rather than leaving the rung out is the honest choice. An absent
+    registration produces no `retrieval_events` row, so nothing records that the rung was
+    unavailable — and §10.1.1 requires skipped rungs recorded precisely so a quality
+    regression from a quietly missing source is distinguishable from a model regression.
+    """
+
+    kind: SourceKind
+    reason: NotCheckedReason = NotCheckedReason.SOURCE_UNAVAILABLE
+
+    def available(self) -> bool:
+        return False
+
+    async def search(self, request: SourceRequest) -> SourceOutcome:  # pragma: no cover
+        """Never called: the descent checks `available()` first.
+
+        Present because the protocol has it, and it refuses rather than returning an empty
+        result — a rung that answered "nothing found" when it was never asked would be the
+        `not_checked`-reported-as-`empty` failure §32.44 exists to prevent, one layer down
+        from where §10.11 states it.
+        """
+        raise RuntimeError(
+            f"Source {self.kind.value!r} is unavailable and must not be searched. "
+            "The descent checks availability before consulting a rung."
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Consultation:
+    """The descent's full record of one turn (§10.1.1 requirement 3, §10.11)."""
+
+    outcomes: tuple[SourceOutcome, ...] = field(default_factory=tuple)
+
+    @property
+    def passages(self) -> tuple[Passage, ...]:
+        """Everything the walk gathered, in the order the rungs contributed it."""
+        gathered: list[Passage] = []
+        for outcome in self.outcomes:
+            gathered.extend(outcome.passages)
+        return tuple(gathered)
+
+    @property
+    def answered_by(self) -> tuple[SourceKind, ...]:
+        """Which rungs actually contributed a passage.
+
+        What the response layer needs to tell the truth about where an answer came from
+        (§10.1.1's honesty constraint, §22.4). Empty is a real answer — the turn was
+        grounded in nothing, and §10.12 says so plainly rather than answering ungrounded
+        with the same confidence.
+        """
+        return tuple(
+            outcome.source
+            for outcome in self.outcomes
+            if outcome.state is CapabilityState.OK and outcome.passages
+        )
+
+    def state_of(self, kind: SourceKind) -> CapabilityState | None:
+        """What one rung reported, or `None` if it is not registered at all."""
+        for outcome in self.outcomes:
+            if outcome.source is kind:
+                return outcome.state
+        return None
+
+    def errored(self) -> tuple[SourceKind, ...]:
+        """The rungs that failed, kept separable from the ones that found nothing.
+
+        §10.11's rule that **`error` is never presented as `empty`** needs a caller able
+        to tell them apart, and this is what that caller reads.
+        """
+        return tuple(
+            outcome.source for outcome in self.outcomes if outcome.state is CapabilityState.ERROR
+        )
+
+
+def selected(
+    kinds: Sequence[SourceKind] | None, registered: frozenset[SourceKind]
+) -> frozenset[SourceKind]:
+    """Which registered sources §10.2's classification named for this turn.
+
+    `None` means the classification did not answer — a router failure, or a cached miss on
+    a degraded path — and the honest reading is **every registered source**, not none.
+    §10.2's classifier decides whether a turn needs grounding at all; once it has said yes
+    and then failed to narrow, narrowing to nothing would convert a lost optimisation into
+    a lost answer.
+    """
+    if kinds is None:
+        return registered
+    return frozenset(kinds) & registered
+
+
+__all__ = [
+    "DEFAULT_HIERARCHY",
+    "Consultation",
+    "DescentBudget",
+    "DuplicateSourceError",
+    "Registration",
+    "Source",
+    "SourceKind",
+    "SourceOutcome",
+    "SourceRegistry",
+    "SourceRequest",
+    "UnavailableSource",
+    "UnknownSourceError",
+    "default_rung",
+    "selected",
+]

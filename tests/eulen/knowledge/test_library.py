@@ -1,0 +1,375 @@
+"""The two internal rungs, through their own `search` rather than through a stub (§10.1.1,
+§10.5, §10.6, §10.11, §32.21).
+
+`test_hierarchy.py` proves the *descent* handles what a rung says. This proves the rung
+says the right thing: that a timeout is `error` and not `empty`, that an empty corpus is
+`absent` and a searched one is `empty`, that a scope naming an attachment excludes the book
+library rather than making it look barren, and that the two arms combine.
+
+Against real Postgres, because every one of those answers comes out of a query (§29.3). A
+rung tested against a stubbed repository would prove the stub.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from eulen.accounts.models import User
+from eulen.data.engine import Database
+from eulen.knowledge import corpus, library
+from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
+from eulen.knowledge.rerank import NoReranker
+from eulen.knowledge.scope import Scope, ScopeKind
+from eulen.knowledge.sources import SourceRequest
+from tests.eulen.knowledge.test_corpus import unit_vector
+
+PASSAGE = "Mitosis separates the chromosomes in a cell nucleus into two identical sets."
+UNRELATED = "Ohm's law relates voltage, current and resistance in a conductor."
+
+EMBED_MODEL = "test-embed"
+
+
+def _rung(database: Database, *, owned: bool = False, embedding_model: str | None = None) -> Any:
+    factory = library.personal_material if owned else library.book_library
+    return factory(
+        database=database,
+        reranker=NoReranker(),
+        embedding_model=embedding_model,
+        english_configuration="english",
+        arabic_configuration="arabic",
+        candidate_limit=50,
+        relevance_floor=0.0,
+    )
+
+
+def _request(**overrides: Any) -> SourceRequest:
+    base: dict[str, Any] = {
+        "query": "how does mitosis separate chromosomes",
+        "language": "en",
+        "embedding": None,
+        "wanted": 8,
+        "deadline_seconds": 5.0,
+    }
+    base.update(overrides)
+    return SourceRequest(**base)
+
+
+async def _write(
+    session: AsyncSession,
+    body: str,
+    *,
+    kind: DocumentKind = DocumentKind.BOOK,
+    owner: uuid.UUID | None = None,
+    cleared: bool = True,
+) -> uuid.UUID:
+    document = await corpus.add_document(
+        session,
+        kind=kind,
+        title="A textbook",
+        language="en",
+        licence_cleared_at=datetime.now(UTC) if cleared else None,
+        owner_user_id=owner,
+    )
+    chunk = await corpus.add_chunk(
+        session,
+        document,
+        body=body,
+        order_index=0,
+        english_configuration="english",
+        arabic_configuration="arabic",
+    )
+    return chunk.id
+
+
+# ------------------------------------------------------------- the capability states ---
+
+
+async def test_an_empty_corpus_is_absent_rather_than_empty(database: Database) -> None:
+    """The book library is a months-long scanning operation and explicitly not a launch
+    blocker (§10.1.1). Before it exists, "there is no such material" is true and "your
+    course material does not cover this" is false."""
+    outcome = await _rung(database).search(_request())
+
+    assert outcome.state is CapabilityState.ABSENT
+    assert outcome.passages == ()
+
+
+async def test_a_searched_corpus_that_matched_nothing_is_empty(database: Database) -> None:
+    """The other side of the same distinction: documents exist, and none of them is about
+    this — which is a truth a student can act on."""
+    async with database.session() as session:
+        await _write(session, UNRELATED)
+
+    outcome = await _rung(database).search(_request(query="photosynthesis chloroplast thylakoid"))
+
+    assert outcome.state is CapabilityState.EMPTY
+
+
+async def test_a_match_is_ok_and_carries_its_disclosure(database: Database) -> None:
+    async with database.session() as session:
+        chunk_id = await _write(session, PASSAGE)
+
+    outcome = await _rung(database).search(_request())
+
+    assert outcome.state is CapabilityState.OK
+    assert [passage.chunk_id for passage in outcome.passages] == [chunk_id]
+    assert outcome.passages[0].disclosure == "course material"
+    assert outcome.result_count == 1
+
+
+async def test_a_timeout_is_error_and_never_empty(database: Database) -> None:
+    """§10.11's rule at the rung that produces it: the query might have found something, so
+    reporting `empty` would assert it did not — a false statement about the student's
+    coursework rather than a vague one."""
+    async with database.session() as session:
+        await _write(session, PASSAGE)
+
+    outcome = await _rung(database).search(_request(deadline_seconds=0.000001))
+
+    assert outcome.state is CapabilityState.ERROR
+
+
+async def test_a_failing_query_is_error_and_does_not_raise(database_settings: Any) -> None:
+    """A rung is contracted to report rather than raise, because §10.11's states are
+    fallback triggers and an exception is a terminal condition by construction.
+
+    Pointed at a database that is not there, rather than at a disposed engine: `dispose`
+    drops the pool and SQLAlchemy opens a fresh connection on the next checkout, so
+    disposing proves nothing.
+    """
+    unreachable = Database(
+        database_settings.model_copy(
+            update={"database_url": "postgresql://nobody@127.0.0.1:1/nothing"}
+        )
+    )
+    try:
+        outcome = await _rung(unreachable).search(_request())
+    finally:
+        await unreachable.dispose()
+
+    assert outcome.state is CapabilityState.ERROR
+
+
+# -------------------------------------------------------------------- §10.6's scope ---
+
+
+@pytest.mark.parametrize("kind", [ScopeKind.ATTACHMENT, ScopeKind.LIBRARY_ITEM])
+async def test_an_object_scope_excludes_the_book_library(
+    database: Database, kind: ScopeKind
+) -> None:
+    """Recorded as `scope_excluded` rather than `empty`: the student narrowed the turn, and
+    "your course material had nothing on this" would be a claim nobody made."""
+    async with database.session() as session:
+        await _write(session, PASSAGE)
+
+    outcome = await _rung(database).search(_request(scope=Scope(kind=kind, ids=(uuid.uuid4(),))))
+
+    assert outcome.state is CapabilityState.NOT_CHECKED
+    assert outcome.not_checked_reason is NotCheckedReason.SCOPE_EXCLUDED
+    assert outcome.latency_ms == 0
+
+
+@pytest.mark.parametrize("kind", [ScopeKind.ATTACHMENT, ScopeKind.LIBRARY_ITEM])
+async def test_an_object_scope_is_answered_by_the_rung_that_holds_it(
+    database: Database, kind: ScopeKind
+) -> None:
+    """The mirror of the exclusion above: the rung that actually holds the object answers.
+
+    Both object kinds are the student's own — §16.1's Library items and §7.6's uploads —
+    so both belong to the personal-material rung, and both exclude the book library.
+    """
+    async with database.session() as session:
+        owner = User(email=f"scoped-{kind.value}@example.edu.jo")
+        session.add(owner)
+        await session.flush()
+        document = await corpus.add_document(
+            session,
+            kind=DocumentKind.USER_UPLOAD,
+            title="Their own notes",
+            language="en",
+            licence_cleared_at=datetime.now(UTC),
+            owner_user_id=owner.id,
+        )
+        await corpus.add_chunk(
+            session,
+            document,
+            body=PASSAGE,
+            order_index=0,
+            english_configuration="english",
+            arabic_configuration="arabic",
+        )
+        owner_id, document_id = owner.id, document.id
+
+    outcome = await _rung(database, owned=True).search(
+        _request(user_id=owner_id, scope=Scope(kind=kind, ids=(document_id,)))
+    )
+
+    assert outcome.state is CapabilityState.OK
+
+
+async def test_course_context_excludes_no_rung(database: Database) -> None:
+    """It narrows *which material is preferred*, not which source holds it — §10.5's silo
+    boost is already how that preference is expressed."""
+    async with database.session() as session:
+        await _write(session, PASSAGE)
+
+    outcome = await _rung(database).search(_request(scope=Scope(kind=ScopeKind.COURSE_CONTEXT)))
+
+    assert outcome.state is CapabilityState.OK
+
+
+async def test_a_document_scope_narrows_what_the_rung_returns(database: Database) -> None:
+    """§10.6's ids, resolved to the documents they name and reaching the query.
+
+    Two of the student's own documents match the turn; the scope names one, and only that
+    one comes back. Without the predicate reaching the query the other would too — a scope
+    that reads as applied and is not.
+    """
+    async with database.session() as session:
+        owner = User(email="narrowing@example.edu.jo")
+        session.add(owner)
+        await session.flush()
+        picked = await corpus.add_document(
+            session,
+            kind=DocumentKind.USER_UPLOAD,
+            title="The one the student picked",
+            language="en",
+            licence_cleared_at=datetime.now(UTC),
+            owner_user_id=owner.id,
+        )
+        inside = await corpus.add_chunk(
+            session,
+            picked,
+            body=PASSAGE,
+            order_index=0,
+            english_configuration="english",
+            arabic_configuration="arabic",
+        )
+        await _write(session, PASSAGE, kind=DocumentKind.USER_UPLOAD, owner=owner.id)
+        owner_id, picked_id, inside_id = owner.id, picked.id, inside.id
+
+    outcome = await _rung(database, owned=True).search(
+        _request(user_id=owner_id, scope=Scope(kind=ScopeKind.LIBRARY_ITEM, ids=(picked_id,)))
+    )
+
+    assert [passage.chunk_id for passage in outcome.passages] == [inside_id]
+
+
+# ------------------------------------------------------------------- the two arms ---
+
+
+async def test_the_scope_hint_widens_the_lexical_arm(database: Database) -> None:
+    """§10.2's hint sharpens a full-text arm facing a question that is mostly preamble —
+    added to the turn rather than replacing it, because the student's own terms are what
+    `ts_rank_cd` scores cover density over."""
+    async with database.session() as session:
+        chunk_id = await _write(session, PASSAGE)
+
+    without = await _rung(database).search(_request(query="can you help me with this please"))
+    with_hint = await _rung(database).search(
+        _request(query="can you help me with this please", hint="mitosis chromosomes")
+    )
+
+    assert without.state is CapabilityState.EMPTY
+    assert [passage.chunk_id for passage in with_hint.passages] == [chunk_id]
+
+
+async def test_the_vector_arm_joins_the_lexical_one_when_an_embedding_exists(
+    database: Database,
+) -> None:
+    """§10.5's hybrid, through the rung rather than through the query: a passage the lexical
+    arm cannot reach is still found when a vector points at it."""
+    async with database.session() as session:
+        document = await corpus.add_document(
+            session,
+            kind=DocumentKind.BOOK,
+            title="A textbook",
+            language="en",
+            licence_cleared_at=datetime.now(UTC),
+        )
+        semantic = await corpus.add_chunk(
+            session,
+            document,
+            body="Cell division apportions genetic material to daughter cells.",
+            order_index=0,
+            english_configuration="english",
+            arabic_configuration="arabic",
+        )
+        await corpus.add_embedding(
+            session, semantic, model=EMBED_MODEL, embedding=unit_vector(angle=0.0)
+        )
+
+    lexical_only = await _rung(database).search(_request())
+    hybrid = await _rung(database, embedding_model=EMBED_MODEL).search(
+        _request(embedding=tuple(unit_vector(angle=0.01)))
+    )
+
+    assert lexical_only.state is CapabilityState.EMPTY
+    assert [passage.chunk_id for passage in hybrid.passages] == [semantic.id]
+
+
+async def test_an_embedding_without_a_configured_model_drops_the_vector_arm(
+    database: Database,
+) -> None:
+    """ "Configuration is not availability" (§32.44): a deployment with no embedding model
+    ranks on the lexical arm alone rather than querying vectors that are not there."""
+    async with database.session() as session:
+        chunk_id = await _write(session, PASSAGE)
+
+    outcome = await _rung(database, embedding_model=None).search(
+        _request(embedding=tuple(unit_vector(angle=0.0)))
+    )
+
+    assert [passage.chunk_id for passage in outcome.passages] == [chunk_id]
+
+
+async def test_the_rung_returns_no_more_than_it_was_asked_for(database: Database) -> None:
+    """`wanted` is what the descent still needs, so a rung reached after a thin one fills
+    the gap rather than re-filling the whole selection."""
+    async with database.session() as session:
+        for index in range(5):
+            await _write(session, f"{PASSAGE} Variation number {index}.")
+
+    outcome = await _rung(database).search(_request(wanted=2))
+
+    assert len(outcome.passages) == 2
+
+
+async def test_an_uncleared_document_never_reaches_a_rung(database: Database) -> None:
+    """§10.3.1's gate, asserted where a student would actually meet it."""
+    async with database.session() as session:
+        await _write(session, PASSAGE, cleared=False)
+
+    outcome = await _rung(database).search(_request())
+
+    assert outcome.state is CapabilityState.ABSENT
+
+
+async def test_one_students_upload_is_absent_to_another(database: Database) -> None:
+    """§32.21's tenant filter, through the rung: not merely filtered out of the results but
+    honestly reported as material this student does not have."""
+    async with database.session() as session:
+        owner = User(email="owner-rung@example.edu.jo")
+        intruder = User(email="intruder-rung@example.edu.jo")
+        session.add_all([owner, intruder])
+        await session.flush()
+        await _write(session, PASSAGE, kind=DocumentKind.USER_UPLOAD, owner=owner.id)
+        owner_id, intruder_id = owner.id, intruder.id
+
+    theirs = await _rung(database, owned=True).search(_request(user_id=owner_id))
+    other = await _rung(database, owned=True).search(_request(user_id=intruder_id))
+
+    assert theirs.state is CapabilityState.OK
+    assert other.state is CapabilityState.ABSENT
+
+
+@pytest.mark.parametrize("owned", [False, True])
+async def test_both_internal_rungs_are_always_available(database: Database, owned: bool) -> None:
+    """They need nothing beyond the Postgres this backend already requires — no key, no
+    contract, no third party. A rung whose availability can lapse is one of Phase 8's."""
+    assert _rung(database, owned=owned).available()

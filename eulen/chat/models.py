@@ -20,10 +20,17 @@ answers would be the failure the rule exists to prevent, so §8's assembler filt
 this column rather than trusting the caller to.
 
 **Which §4.2 columns are here, and which wait.** `threads.shared_thread_id` belongs to
-study groups (§16.5, Phase 11) and `messages.detected_language` to the router that
-detects it (§7.8, §10.2, Phase 7) — each arrives with the phase that can populate it,
+study groups (§16.5, Phase 11) — it arrives with the phase that can populate it,
 following the practice `users` already set. Adding a column nothing writes would be a
-decision made by the phase least equipped to make it.
+decision made by the phase least equipped to make it. `messages.detected_language`
+arrived on exactly those terms with §10.2's router, which is the thing that detects it
+(§7.8).
+
+**`message_citations` is here rather than in `knowledge`, and that is §4.2's grouping
+rather than a convenience.** A citation hangs off a message and is read with one, so the
+table belongs to the conversation domain; what a chunk *is*, and whether a quote is
+really inside one, belongs to `eulen/knowledge/citations.py`. The two meet at a foreign
+key declared by name, so this module still knows nothing about retrieval.
 
 **`generations` carries a `user_id` and `messages` does not**, and the asymmetry is
 deliberate. §4.2's convention puts an indexed `user_id` on every user-scoped table, and
@@ -205,6 +212,103 @@ class Message(Base):
     it, the cheapest possible extraction result would be the one that re-ran forever.
     """
 
+    detected_language: Mapped[str | None] = mapped_column(default=None)
+    """The language this message was written in, as §10.2's router detected it (§7.8).
+
+    §7.8: input language is stored per message and feeds exactly two things — dialect
+    mirroring in the system prompt (§22.2) and language-specific retrieval behaviour
+    (§10.5). **It never restricts input and it never switches the UI language**, which is
+    an explicit user preference and lives on `users.preferred_language`.
+
+    A BCP-47 primary subtag as text, not the `Language` enum of `accounts`, and the
+    difference is the point: that enum is the two languages Eulen's *interface* exists in,
+    while `AIMWARE_CONCEPT.md` §4.7.1 accepts **any** language for input. A student
+    writing in French produces `fr` here and a French answer, and no column has to refuse
+    them to say so.
+
+    Null on every message written before the router ran, and on any turn the classifier
+    could not answer for — §10.2's classification degrades rather than failing a turn, and
+    an absent detection ranks on the account's own language instead.
+    """
+
+
+class MessageCitation(Base):
+    """§4.2's `message_citations`: one quoted span, and whether it verified (§10.12).
+
+    **This table is where `EULEN_UX_BLUEPRINT.md` §6.2's promise stops being a prompt and
+    becomes a record.** Every quoted span in a generated answer is checked in code before
+    the answer is finalised — the quote must be a literal substring of the chunk it cites,
+    and the cited page must fall within that chunk's recorded span — and `verified`
+    records the outcome per span. §25.3 monitors the failure rate across this column,
+    because a rising rate is an early signal of a retrieval or prompt regression.
+
+    **A row exists for a span that failed, too.** The offending citation is stripped from
+    what the student sees (§10.12), but the attempt is what the monitored metric counts:
+    a table holding only successes would report a verification failure rate of zero
+    forever, which is the one number that must never be fabricated here.
+
+    In the `chat` domain because §4.2 puts it there — it hangs off a message and is read
+    with one — while the verification itself lives in `eulen/knowledge/citations.py`,
+    which is the package that knows what a chunk is. `chunk_id` references
+    `corpus_chunks` by name rather than by import, so the direction of the dependency
+    between the two packages stays the one §1 draws.
+    """
+
+    __tablename__ = "message_citations"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["message_id"], ["messages.id"], name="fk_message_citations_message_id_messages"
+        ),
+        ForeignKeyConstraint(
+            ["chunk_id"],
+            ["corpus_chunks.id"],
+            name="fk_message_citations_chunk_id_corpus_chunks",
+        ),
+        # Every read is "the citations of this message", rendered beneath the answer.
+        Index("ix_message_citations_message_id", "message_id"),
+        # §25.3's verification failure rate, which is a scan over time rather than a
+        # per-message read.
+        Index("ix_message_citations_verified_created_at", "verified", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    message_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+
+    chunk_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    """The chunk this span claims to come from.
+
+    A real foreign key, unlike `generations.reservation_id`: a citation whose chunk has
+    been deleted is a citation that can no longer be verified or rendered, and the
+    constraint is what stops one existing. Corpus chunks are replaced by re-ingestion
+    rather than deleted, so this constrains nothing the product actually does.
+    """
+
+    quote: Mapped[str] = mapped_column(nullable=False)
+    """The span as the answer stated it — what was checked, not what the chunk says."""
+
+    char_start: Mapped[int] = mapped_column(Integer, nullable=False)
+    char_end: Mapped[int] = mapped_column(Integer, nullable=False)
+    """Where `quote` sits inside the chunk's own `text`, or `(-1, -1)` where it does not.
+
+    Offsets into the chunk rather than into the answer, because what a reader needs from
+    a citation is the passage: §6.2 promises "exactly where the claim came from", and an
+    offset into the answer would locate the claim rather than its source. The sentinel is
+    what an unverified span carries — a failed citation has no position in the chunk, and
+    a fabricated zero would read as the first character of it.
+    """
+
+    page: Mapped[int | None] = mapped_column(Integer, default=None)
+    """The page the answer cited, or null where it cited none (§10.12 check 2).
+
+    Stored as claimed rather than as corrected: the check is that the *cited* page falls
+    within the chunk's span, and a column holding the chunk's own page would make that
+    check compare a value against itself.
+    """
+
+    verified: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    """Whether both of §10.12's checks passed for this span."""
+
 
 class Generation(Base, UserScopedMixin):
     """§4.2's `generations`: one model invocation, reattachable (§7.5).
@@ -286,12 +390,15 @@ class Generation(Base, UserScopedMixin):
         Integer, server_default=text("0"), nullable=False
     )
     dropped_memories: Mapped[int] = mapped_column(Integer, server_default=text("0"), nullable=False)
+    dropped_passages: Mapped[int] = mapped_column(Integer, server_default=text("0"), nullable=False)
     """What §8.4's truncation removed, recorded on the generation row as §8.4 requires.
 
-    Two counters rather than a blob, because the two answer different questions: history
-    dropped means the thread outgrew its budget, memory dropped means the top-k cap bound
-    before the budget did. A quality investigation asks which, and a `jsonb` column that
-    could hold anything would be a column nobody could query.
+    Three counters rather than a blob, because they answer three different questions:
+    history dropped means the thread outgrew its budget, memory dropped means the top-k cap
+    bound before the budget did, and **passages dropped means retrieval found more than the
+    turn could afford to read** — the one of the three that changes what a student was told
+    rather than only how much context the model had. A quality investigation asks which, and
+    a `jsonb` column that could hold anything would be a column nobody could query.
     """
 
     provider_request_id: Mapped[str | None] = mapped_column(default=None)

@@ -1,0 +1,281 @@
+"""§10.5's silo boost and ranking pipeline, and §10.3.3's quality signals resolved at the
+retrieval boundary (§10.5, §32.39, §10.11).
+
+**The silo is a scoping and ranking concept, not three indexes** (§32.39), so everything
+here is arithmetic over one candidate set. The properties that matter are the ordering §10.5
+fixes, the additive shape §10.5's fallback depends on, and the floor that makes `empty`
+reachable at all.
+"""
+
+from __future__ import annotations
+
+import uuid
+
+import pytest
+
+from eulen.knowledge import ranking
+from eulen.knowledge.rerank import NoReranker
+from eulen.knowledge.silos import (
+    GLOBAL_BOOST,
+    MAJOR_BOOST,
+    UNIVERSITY_AND_MAJOR_BOOST,
+    UNIVERSITY_BOOST,
+    Coverage,
+    Silo,
+)
+
+UNIVERSITY = uuid.uuid4()
+MAJOR = uuid.uuid4()
+OTHER_UNIVERSITY = uuid.uuid4()
+
+
+def candidate(
+    *,
+    lexical: float = 1.0,
+    vector: float = 0.0,
+    university: uuid.UUID | None = None,
+    major: uuid.UUID | None = None,
+    flags: tuple[str, ...] = (),
+    confidence: float | None = None,
+) -> ranking.Candidate:
+    return ranking.Candidate(
+        chunk_id=uuid.uuid4(),
+        document_id=uuid.uuid4(),
+        document_title="A textbook",
+        text="Some passage text.",
+        page=None,
+        bbox=None,
+        token_count=10,
+        quality_flags=flags,
+        university_id=university,
+        major_id=major,
+        parse_confidence=confidence,
+        lexical_score=lexical,
+        vector_score=vector,
+    )
+
+
+# ------------------------------------------------------------------- the silo boost ---
+
+
+def test_the_boost_orders_the_three_layers_as_section_ten_five_does() -> None:
+    """university+major > major > university > global. §10.5 fixes the ordering and
+    nothing about the magnitudes, which is why the numbers are named constants tuned
+    against §10.13's harness."""
+    assert UNIVERSITY_AND_MAJOR_BOOST > MAJOR_BOOST > UNIVERSITY_BOOST > GLOBAL_BOOST
+
+
+def test_a_shared_subject_outranks_a_shared_campus() -> None:
+    """Two universities teaching the same first-year physics teach the same physics; one
+    university's law and physics material have nothing to do with each other."""
+    assert MAJOR_BOOST > UNIVERSITY_BOOST
+
+
+def test_the_global_layer_is_never_penalised() -> None:
+    """§4.4.4's graceful fallback means the global index is the floor every student always
+    has, and taxing it would make a sparse-onboarding student's results worse than no boost
+    at all."""
+    silo = Silo(university_id=UNIVERSITY, major_id=MAJOR)
+
+    assert silo.boost(university_id=None, major_id=None) == 0.0
+
+
+def test_another_universitys_material_is_not_penalised_either() -> None:
+    """It is still a textbook, and the student asking about it may well be asking about
+    it."""
+    silo = Silo(university_id=UNIVERSITY, major_id=MAJOR)
+
+    assert silo.boost(university_id=OTHER_UNIVERSITY, major_id=None) == 0.0
+
+
+def test_a_student_who_entered_nothing_boosts_nothing() -> None:
+    """Every profile field is independently optional (§5.4), so sparse onboarding is a
+    wider silo rather than a refusal."""
+    silo = Silo()
+
+    assert not silo.is_specific
+    assert silo.boost(university_id=UNIVERSITY, major_id=MAJOR) == 0.0
+
+
+def test_the_boost_is_additive_rather_than_multiplicative() -> None:
+    """A multiplier scales a strong match more than a weak one, so a barely-relevant passage
+    from the student's own university would gain *more* than a highly relevant global one —
+    which inverts what the boost is for."""
+    silo = Silo(university_id=UNIVERSITY, major_id=MAJOR)
+    scored = dict(
+        ranking.blend(
+            [
+                candidate(lexical=1.0),
+                candidate(lexical=1.0, university=UNIVERSITY, major=MAJOR),
+            ],
+            silo=silo,
+        )
+    )
+    scores = sorted(scored.values())
+
+    assert pytest.approx(scores[1] - scores[0], abs=1e-9) == UNIVERSITY_AND_MAJOR_BOOST
+
+
+def test_a_good_global_match_still_beats_a_bad_scoped_one() -> None:
+    """The boost is worth a fixed amount of relevance: enough to win a close contest, never
+    enough to make a bad match in the right course beat a good match outside it."""
+    silo = Silo(university_id=UNIVERSITY, major_id=MAJOR)
+    scored = ranking.blend(
+        [
+            candidate(lexical=1.0),
+            candidate(lexical=0.05, university=UNIVERSITY, major=MAJOR),
+        ],
+        silo=silo,
+    )
+
+    assert scored[0][0].university_id is None
+
+
+# ------------------------------------------------------------------ the two arms ---
+
+
+def test_a_chunk_found_by_both_arms_keeps_both_scores() -> None:
+    """Agreement between an exact-match signal and a semantic one is itself evidence, and
+    taking a maximum would discard it."""
+    from dataclasses import replace
+
+    shared = candidate(lexical=0.9)
+    merged = ranking.merge([shared], [replace(shared, lexical_score=0.0, vector_score=0.7)])
+
+    assert len(merged) == 1
+    assert merged[0].lexical_score == 0.9
+    assert merged[0].vector_score == 0.7
+
+
+def test_the_arms_are_weighted_and_sum_to_one() -> None:
+    assert pytest.approx(ranking.LEXICAL_WEIGHT + ranking.VECTOR_WEIGHT) == 1.0
+
+
+def test_an_absent_vector_arm_still_ranks() -> None:
+    """§11.6's degradation posture one layer out: less precise ranking, never an absent
+    one."""
+    scored = ranking.blend([candidate(lexical=1.0), candidate(lexical=0.2)], silo=Silo())
+
+    assert scored[0][1] > scored[1][1]
+
+
+# -------------------------------------------------- §10.3.3 at the retrieval boundary ---
+
+
+def test_a_flagged_chunk_is_down_weighted_rather_than_hidden() -> None:
+    """§10.3.3's standing discipline is *flag rather than delete*: a penalty large enough to
+    hide a flagged chunk would be a deletion with extra steps, and the passage it hid is
+    often the only one in the corpus on its topic."""
+    scored = dict(
+        ranking.blend(
+            [candidate(lexical=1.0), candidate(lexical=1.0, flags=("repetition",))],
+            silo=Silo(),
+        )
+    )
+    scores = sorted(scored.values())
+
+    assert scores[0] > 0.0
+    assert pytest.approx(scores[1] - scores[0], abs=1e-9) == ranking.QUALITY_FLAG_PENALTY
+
+
+def test_two_flags_cost_more_than_one() -> None:
+    """Per flag rather than per flagged chunk, because that is the information the flags
+    carry and a boolean would discard it."""
+    scored = ranking.blend(
+        [
+            candidate(lexical=1.0, flags=("repetition",)),
+            candidate(lexical=1.0, flags=("repetition", "script_mismatch")),
+        ],
+        silo=Silo(),
+    )
+
+    assert scored[0][0].quality_flags == ("repetition",)
+
+
+def test_a_badly_extracted_page_is_down_weighted() -> None:
+    """A document the parser was not confident about may not say what it appears to say —
+    which matters most here, because §10.12 verifies a quotation against exactly these
+    bytes."""
+    scored = ranking.blend(
+        [candidate(lexical=1.0), candidate(lexical=1.0, confidence=0.2)], silo=Silo()
+    )
+
+    assert scored[0][0].parse_confidence is None
+
+
+# ------------------------------------------------------------------- the floor ---
+
+
+async def test_the_floor_is_what_makes_empty_reachable() -> None:
+    """Without it, a vector index answers every query with *something* and a rung that
+    always returned its worst matches would satisfy §10.1.1's descent at rung one and never
+    fall through."""
+    ranked = await ranking.rank(
+        [candidate(lexical=0.0, vector=0.0)],
+        query="anything",
+        silo=Silo(),
+        reranker=NoReranker(),
+        disclosure="course material",
+        top_k=8,
+        floor=0.05,
+    )
+
+    assert ranked == ()
+
+
+async def test_top_k_cuts_after_the_rerank() -> None:
+    """§10.5's "top ~50 → top k": the candidate limit is set by the query and the cut is set
+    here."""
+    ranked = await ranking.rank(
+        [candidate(lexical=1.0 - index / 20) for index in range(20)],
+        query="anything",
+        silo=Silo(),
+        reranker=NoReranker(),
+        disclosure="course material",
+        top_k=8,
+        floor=0.0,
+    )
+
+    assert len(ranked) == 8
+
+
+async def test_a_ranked_passage_carries_its_sources_disclosure() -> None:
+    """§22.4's rule as text: a passage cannot be rendered without saying what kind of source
+    it is."""
+    ranked = await ranking.rank(
+        [candidate(lexical=1.0)],
+        query="anything",
+        silo=Silo(),
+        reranker=NoReranker(),
+        disclosure="a general web page, not an academic source",
+        top_k=8,
+        floor=0.0,
+    )
+
+    assert ranked[0].disclosure == "a general web page, not an academic source"
+
+
+# ---------------------------------------------------------- absent versus empty ---
+
+
+def test_no_cleared_document_at_all_reads_as_absent() -> None:
+    """Before the book library exists, "there is no such material" is true and "your course
+    material does not cover this" is false (§10.1.1, §10.11)."""
+    coverage = Coverage(any_document=False, scoped_document=False)
+
+    assert coverage.state_for_no_results(Silo(university_id=UNIVERSITY))
+
+
+def test_a_scope_the_corpus_has_never_heard_of_reads_as_absent() -> None:
+    """§10.11's `absent` in its original wording: no silo exists for this university."""
+    coverage = Coverage(any_document=True, scoped_document=False)
+
+    assert coverage.state_for_no_results(Silo(university_id=UNIVERSITY, major_id=MAJOR))
+
+
+def test_documents_in_scope_that_did_not_match_read_as_empty() -> None:
+    """Searched, and genuinely nothing on this — which is a different truth from either
+    `absent` case and the one a student can act on."""
+    coverage = Coverage(any_document=True, scoped_document=True)
+
+    assert not coverage.state_for_no_results(Silo(university_id=UNIVERSITY, major_id=MAJOR))

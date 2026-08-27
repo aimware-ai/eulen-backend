@@ -1,0 +1,12 @@
+{
+  "version": "v1",
+  "description": "Eulen retrieval gold set v1 — 212 query/relevant-chunk pairs, 106 English and 106 Arabic, over 216 real open-access documents retrieved from DOAJ. Queries are the papers' own titles (title-as-query), relevance labels are exact, and every supporting quote is a verbatim span of its labelled chunk. See eval/gold/README.md for what this set is, what it is not yet, and how it grows.",
+  "thresholds_note": "Floors sit a little beneath the first measured run on this set (2026-08-27: en recall 0.972 / ndcg 0.782 / silo 1.000 / citation 0.972; ar recall 0.915 / ndcg 0.701 / silo 0.934 / citation 0.915). A floor set at the measurement would fail on noise; one set far below it would pass a real regression. They move when the set does — which is why they live here rather than in code.",
+  "thresholds": {
+    "recall_at_k": 0.88,
+    "ndcg_at_k": 0.65,
+    "silo_correctness": 0.88,
+    "citation_verifiability": 0.88,
+    "capability_correctness": 1.0
+  }
+}

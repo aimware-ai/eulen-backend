@@ -16,5 +16,28 @@ Every quoted span is verified to be a literal substring of its cited chunk befor
 answer is finalised (§10.12). That is what makes the citation promise a guarantee rather
 than a prompt.
 
-No code yet: Phase 1 establishes the boundary, not the contents.
+**What Phase 7 built, and where each piece lives:**
+
+| Module | Owns |
+|---|---|
+| `models` | §4.2's `knowledge` tables — documents, chunks, embeddings, `retrieval_events` |
+| `corpus` | Writing and describing the corpus; the `absent`-versus-`empty` coverage query |
+| `sources` | §10.1.1's hierarchy as a registry, its budget, and §10.11's outcomes |
+| `library` | The two internal rungs — the book library and the student's own material |
+| `retrieval` | The descent: one walk down the hierarchy, and its complete record |
+| `routing` | §10.2's one structured classification per turn, and its brief cache |
+| `silos` | §10.5's scope-derived boost — metadata scoping, never separate indexes |
+| `ranking` | §10.5's pipeline: hybrid arms → boost → adjustment → rerank → top-k |
+| `rerank` | The cross-encoder stage, and the honest absence of one |
+| `text` | Per-language text-search configuration, and §10.12's one permitted normalisation |
+| `geometry` | §10.4's coordinate transform — rotation, `CropBox` offset, the round trip |
+| `scope` | §10.6's per-turn narrowing — visible identifiers only, never a tier |
+| `passages` | What the model reads: the region-B grounding block |
+| `citations` | §10.12's two checks, and the single corrective regeneration |
+| `events` | Writing `retrieval_events`, without ever failing the turn that produced them |
+| `evaluation` | §10.13's two-tier harness and its versioned bilingual gold set |
+| `runtime` | Which sources exist, at which priority, and whether each is available |
+
+Phase 8 registers the three rungs beneath the internal ones; Phase 9 fills the corpus
+those internal rungs read. Neither changes the descent, the telemetry or the guarantee.
 """
