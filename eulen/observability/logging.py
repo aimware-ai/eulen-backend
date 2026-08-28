@@ -38,9 +38,17 @@ _HANDLER_NAME: Final = "eulen-json"
 second call replaces the handler rather than adding a duplicate that would double every
 line."""
 
-_ALWAYS_SENSITIVE_SETTINGS: Final[frozenset[str]] = frozenset({"database_url", "redis_url"})
-"""Settings whose names carry no credential marker but whose values do: a Postgres or
-Redis connection string embeds its own password in userinfo."""
+_ALWAYS_SENSITIVE_SETTINGS: Final[frozenset[str]] = frozenset(
+    {"database_url", "redis_url", "browser_cdp_url"}
+)
+"""Settings whose names carry no credential marker but whose values do.
+
+A Postgres or Redis connection string embeds its own password in userinfo, which
+`_TEXT_PATTERNS` also catches. `browser_cdp_url` is here for a reason that pattern does
+*not* catch: a hosted CDP endpoint carries its credential in the **query string**
+(`wss://host?apiKey=...`), which no userinfo rule sees. §21.1 makes a credential written
+into an indefinitely retained log a permanent record, so the whole value is scrubbed by
+identity rather than by shape."""
 
 _UVICORN_LOGGERS: Final = ("uvicorn", "uvicorn.error", "uvicorn.access")
 

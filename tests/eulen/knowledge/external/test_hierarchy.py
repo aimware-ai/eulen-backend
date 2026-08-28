@@ -1,0 +1,440 @@
+"""Phase 8's two end-to-end verification items, against real Postgres (§29.3).
+
+- *"Retraction exclusion: a retracted DOI cannot ground an answer."*
+- *"**Elicit-unavailable test**: with the Elicit rung forced unavailable, retrieval completes
+  normally down the hierarchy and the response does not misrepresent what answered."*
+
+Both are asserted against the **real rung** rather than a double, for the reason
+`test_licence_gate.py` gives about `ranking.eligible`: `AcademicSource` consults `excluded`
+before ranking and takes no parameter that could turn it off, so the only way to prove the
+exclusion applies is to run the code that would return the row if it did not.
+
+The second item's second clause is the one that is easy to satisfy vacuously. "Retrieval
+completes normally" is cheap; **"the response does not misrepresent what answered"** is the
+claim with teeth, so it is asserted three ways: the unavailable rung is *recorded* rather
+than silently absent, the passages that did answer carry their own rung's disclosure, and the
+model-visible block says which sources were consulted.
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from eulen.knowledge import passages as passage_rendering
+from eulen.knowledge import retrieval
+from eulen.knowledge.external.academic import AcademicSource
+from eulen.knowledge.external.credibility import CredibilitySignals, CredibilityStore
+from eulen.knowledge.external.language import LanguageVerifier
+from eulen.knowledge.external.materialise import ExternalCandidate
+from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
+from eulen.knowledge.rerank import NoReranker
+from eulen.knowledge.sources import (
+    DescentBudget,
+    SourceKind,
+    SourceRegistry,
+    SourceRequest,
+    UnavailableSource,
+)
+
+RETRACTED_DOI = "10.1016/j.retracted.2019.01"
+SOUND_DOI = "10.1016/j.sound.2024.07"
+
+RETRACTED_TEXT = (
+    "This study reported a striking association between the intervention and recovery "
+    "rates across a cohort of 480 participants in three hospitals."
+)
+SOUND_TEXT = (
+    "This replication found no association between the intervention and recovery rates "
+    "across a pre-registered cohort of 1,200 participants."
+)
+
+
+@dataclass
+class StubProvider:
+    """One academic provider, scripted."""
+
+    provider_name: str
+    candidates: tuple[ExternalCandidate, ...] = ()
+    is_available: bool = True
+    fails: bool = False
+    calls: list[str] = field(default_factory=list)
+
+    @property
+    def name(self) -> str:
+        return self.provider_name
+
+    def available(self) -> bool:
+        return self.is_available
+
+    async def search(
+        self, query: str, *, language: str, limit: int, timeout: float
+    ) -> tuple[ExternalCandidate, ...]:
+        self.calls.append(query)
+        if self.fails:
+            raise RuntimeError(f"{self.provider_name} is down")
+        return self.candidates
+
+
+def candidate(doi: str, title: str, text: str, *, language: str = "en") -> ExternalCandidate:
+    return ExternalCandidate(
+        canonical_id=f"doi:{doi}",
+        title=title,
+        text=text,
+        language=language,
+        kind=DocumentKind.PAPER,
+        url=f"https://doi.org/{doi}",
+        signals=CredibilitySignals(doi=doi, year=2024),
+    )
+
+
+def academic(*providers: StubProvider, database: object) -> AcademicSource:
+    return AcademicSource(
+        providers=list(providers),
+        database=database,  # type: ignore[arg-type]
+        reranker=NoReranker(),
+        verifier=LanguageVerifier(arabic_ratio=0.25),
+        english_configuration="english",
+        arabic_configuration="arabic",
+        candidate_limit=20,
+        relevance_floor=0.0,
+    )
+
+
+def request(**overrides: object) -> SourceRequest:
+    fields: dict[str, object] = {
+        "query": "does the intervention improve recovery rates",
+        "language": "en",
+        "embedding": None,
+        "wanted": 8,
+        "deadline_seconds": 5.0,
+        "user_id": uuid.uuid4(),
+    }
+    fields.update(overrides)
+    return SourceRequest(**fields)  # type: ignore[arg-type]
+
+
+# ------------------------------------------- a retracted DOI cannot ground an answer ---
+
+
+async def test_a_retracted_doi_cannot_ground_an_answer(
+    session: AsyncSession, database: object
+) -> None:
+    """**Phase 8's fourth verification item, against the real rung.**
+
+    §32.40 excludes retracted sources from grounding **entirely, not down-ranking them** —
+    because down-ranking still permits a retracted paper to ground a claim, which is precisely
+    the failure the signal exists to prevent.
+
+    The sound paper is present in the same result set, so this is not passing because the rung
+    returned nothing: it returned exactly the one candidate that is not withdrawn.
+    """
+    await CredibilityStore().set_retracted(session, [RETRACTED_DOI], now=datetime.now(UTC))
+    await session.commit()
+
+    provider = StubProvider(
+        "stub",
+        candidates=(
+            candidate(RETRACTED_DOI, "The original finding", RETRACTED_TEXT),
+            candidate(SOUND_DOI, "A replication", SOUND_TEXT),
+        ),
+    )
+
+    outcome = await academic(provider, database=database).search(request())
+
+    assert outcome.state is CapabilityState.OK
+    quoted = " ".join(passage.text for passage in outcome.passages)
+    assert "480 participants" not in quoted
+    assert "1,200 participants" in quoted
+
+
+async def test_a_result_set_of_only_retracted_papers_is_empty_rather_than_ok(
+    session: AsyncSession, database: object
+) -> None:
+    """Exclusion happens before ranking, so a set that is entirely withdrawn produces no
+    passages at all — not a low-ranked one."""
+    await CredibilityStore().set_retracted(session, [RETRACTED_DOI], now=datetime.now(UTC))
+    await session.commit()
+
+    provider = StubProvider(
+        "stub", candidates=(candidate(RETRACTED_DOI, "The original finding", RETRACTED_TEXT),)
+    )
+
+    outcome = await academic(provider, database=database).search(request())
+
+    assert outcome.state is CapabilityState.EMPTY
+    assert outcome.passages == ()
+
+
+async def test_a_paper_retracted_after_it_was_first_seen_stops_grounding(
+    session: AsyncSession, database: object
+) -> None:
+    """**The reason §32.40 puts the refresh on a schedule.**
+
+    A source can become retracted *after* Eulen first cited it. A status read once at first
+    encounter would keep citing a withdrawn paper indefinitely — so the rung reads the row,
+    and the row is what the sweep updates.
+    """
+    source = academic(
+        StubProvider("stub", candidates=(candidate(RETRACTED_DOI, "A finding", RETRACTED_TEXT),)),
+        database=database,
+    )
+
+    before = await source.search(request())
+    assert before.state is CapabilityState.OK
+
+    await CredibilityStore().set_retracted(session, [RETRACTED_DOI], now=datetime.now(UTC))
+    await session.commit()
+
+    after = await source.search(request())
+
+    assert after.state is CapabilityState.EMPTY
+
+
+# --------------------------------------------------- the Elicit-unavailable test ---
+
+
+async def test_retrieval_completes_with_elicit_unavailable(
+    session: AsyncSession, database: object
+) -> None:
+    """**Phase 8's sixth verification item, first clause.**
+
+    §0.5: the Elicit commercial agreement is still under negotiation, and *"an unavailable
+    Elicit is a skipped rung, not a degraded process"*. The other six providers answer, and the
+    rung returns normally.
+    """
+    unavailable = StubProvider("elicit", is_available=False)
+    working = StubProvider("arxiv", candidates=(candidate(SOUND_DOI, "A replication", SOUND_TEXT),))
+
+    outcome = await academic(unavailable, working, database=database).search(request())
+
+    assert outcome.state is CapabilityState.OK
+    assert outcome.passages
+    assert unavailable.calls == []
+    assert working.calls
+
+
+async def test_the_rung_survives_every_keyed_provider_being_unavailable(
+    session: AsyncSession, database: object
+) -> None:
+    """§10.7's stack is deliberately several sources so no one of them is load-bearing.
+
+    An unsigned Elicit contract, an unset Springer key and an unprovisioned OpenAlex key must
+    not take the rung down when arXiv, DOAJ, Crossref and PubMed need no key at all.
+    """
+    keyed = [
+        StubProvider("elicit", is_available=False),
+        StubProvider("springer", is_available=False),
+        StubProvider("openalex", is_available=False),
+    ]
+    free = StubProvider("doaj", candidates=(candidate(SOUND_DOI, "A replication", SOUND_TEXT),))
+
+    source = academic(*keyed, free, database=database)
+
+    assert source.available()
+    assert (await source.search(request())).state is CapabilityState.OK
+
+
+async def test_a_rung_with_nothing_available_is_unavailable_rather_than_broken(
+    database: object,
+) -> None:
+    """§32.44: the rung is unavailable only when nothing in it is, which is a configuration
+    state rather than a failure."""
+    source = academic(StubProvider("elicit", is_available=False), database=database)
+
+    assert not source.available()
+
+
+async def test_the_unavailable_rung_is_recorded_rather_than_silently_absent() -> None:
+    """**The verification item's second clause: the response must not misrepresent what
+    answered.**
+
+    §10.1.1's requirement 3 exists precisely so a quality regression from a quietly missing
+    source is distinguishable from a model regression. A rung absent from the registry
+    produces no `retrieval_events` row, so nothing records that Eulen has no academic stack —
+    which is why the unavailable case is a *registration* rather than an omission.
+    """
+    registry = SourceRegistry()
+    registry.register(UnavailableSource(kind=SourceKind.ACADEMIC))
+
+    grounding = await retrieval.descend(
+        registry,
+        request=request(),
+        budget=DescentBudget(rung_ceiling=5, seconds=5.0),
+        eligible=None,
+        top_k=8,
+    )
+
+    recorded = {outcome.source: outcome for outcome in grounding.consultation.outcomes}
+    assert recorded[SourceKind.ACADEMIC].state is CapabilityState.NOT_CHECKED
+    assert recorded[SourceKind.ACADEMIC].not_checked_reason is NotCheckedReason.SOURCE_UNAVAILABLE
+
+
+async def test_the_answer_says_which_source_it_came_from(
+    session: AsyncSession, database: object
+) -> None:
+    """§22.4's hard rule: a non-academic source is never presented as an academic one — and
+    the converse, that what *did* answer is labelled.
+
+    §10.1.1 is explicit that the hierarchy's tolerance for a missing source must never become
+    tolerance for misrepresenting which one answered. The label is the mechanism: the model
+    reads what each passage actually is directly above the passage itself.
+    """
+    working = StubProvider("arxiv", candidates=(candidate(SOUND_DOI, "A replication", SOUND_TEXT),))
+
+    outcome = await academic(
+        StubProvider("elicit", is_available=False), working, database=database
+    ).search(request())
+
+    block = passage_rendering.block(outcome.passages)
+
+    assert block is not None
+    assert SourceKind.ACADEMIC.disclosure in block
+    assert all(passage.disclosure == SourceKind.ACADEMIC.disclosure for passage in outcome.passages)
+
+
+async def test_a_web_result_is_never_labelled_as_academic() -> None:
+    """The rule §22.4 exists for, as the strings the model actually reads."""
+    assert SourceKind.WEB_SEARCH.disclosure == "a general web page, not an academic source"
+    assert "academic" not in SourceKind.BOOK_LIBRARY.disclosure
+
+
+# ------------------------------------------------------------- error is never empty ---
+
+
+async def test_every_provider_failing_is_an_error_not_an_empty(
+    session: AsyncSession, database: object
+) -> None:
+    """§10.11's rule, at the provider level.
+
+    Nothing was learned about whether the material exists, so reporting `empty` would be a
+    false statement about the literature rather than a vague one.
+    """
+    outcome = await academic(
+        StubProvider("a", fails=True), StubProvider("b", fails=True), database=database
+    ).search(request())
+
+    assert outcome.state is CapabilityState.ERROR
+
+
+async def test_some_providers_failing_is_still_empty_when_the_rest_had_nothing(
+    session: AsyncSession, database: object
+) -> None:
+    """The stack was reached and had nothing, which is a different fact from not reaching
+    it."""
+    outcome = await academic(
+        StubProvider("a", fails=True), StubProvider("b", candidates=()), database=database
+    ).search(request())
+
+    assert outcome.state is CapabilityState.EMPTY
+
+
+async def test_one_provider_failing_does_not_cost_the_others(
+    session: AsyncSession, database: object
+) -> None:
+    """§10.1.1's tolerance for a missing source, one level below the hierarchy."""
+    outcome = await academic(
+        StubProvider("broken", fails=True),
+        StubProvider("working", candidates=(candidate(SOUND_DOI, "A replication", SOUND_TEXT),)),
+        database=database,
+    ).search(request())
+
+    assert outcome.state is CapabilityState.OK
+    assert outcome.passages
+
+
+# --------------------------------------------------- the Arabic re-verification path ---
+
+
+ARABIC_TEXT = (
+    "هدفت هذه الدراسة إلى قياس أثر التعليم الإلكتروني على التحصيل الدراسي لدى طلبة "
+    "الجامعات الأردنية خلال العام الدراسي الماضي."
+)
+
+
+async def test_a_mislabelled_english_record_is_dropped_from_an_arabic_result_set(
+    session: AsyncSession, database: object
+) -> None:
+    """§10.7.1's mitigation, in the rung that applies it.
+
+    Both records sampled at random from OpenAlex's `filter=language:ar` during verification
+    were English-language false positives, so a candidate that fails its own language check is
+    dropped from the Arabic result set rather than surfaced.
+    """
+    false_positive = candidate(
+        "10.1/ggplot",
+        "ggplot2",
+        "Elegant graphics for data analysis using the grammar of graphics in R.",
+        language="ar",
+    )
+    genuine = candidate("10.1/arabic", "أثر التعليم الإلكتروني", ARABIC_TEXT, language="ar")
+
+    outcome = await academic(
+        StubProvider("openalex", candidates=(false_positive, genuine)), database=database
+    ).search(request(language="ar"))
+
+    assert outcome.state is CapabilityState.OK
+    quoted = " ".join(passage.text for passage in outcome.passages)
+    assert "ggplot" not in quoted
+    assert "التعليم الإلكتروني" in quoted
+
+
+# ---------------------------------------------------------------- deduplication ---
+
+
+async def test_one_paper_found_by_three_providers_is_one_paper(
+    session: AsyncSession, database: object
+) -> None:
+    """A DOI found by Crossref, OpenAlex and Springer is one work.
+
+    Returning it three times would give one paper three citable passages and let a single
+    source fill a whole turn's `top_k`.
+    """
+    same = [
+        StubProvider(name, candidates=(candidate(SOUND_DOI, "A replication", SOUND_TEXT),))
+        for name in ("crossref", "openalex", "springer")
+    ]
+
+    outcome = await academic(*same, database=database).search(request())
+
+    assert outcome.state is CapabilityState.OK
+    assert len({passage.document_id for passage in outcome.passages}) == 1
+
+
+async def test_the_fuller_abstract_wins_a_deduplication(
+    session: AsyncSession, database: object
+) -> None:
+    """§10.12 verifies a quotation against the stored span, so the fuller text is the one more
+    true quotations can be proved against."""
+    short = candidate(SOUND_DOI, "A replication", SOUND_TEXT[:80])
+    full = candidate(SOUND_DOI, "A replication", SOUND_TEXT)
+
+    outcome = await academic(
+        StubProvider("a", candidates=(short,)),
+        StubProvider("b", candidates=(full,)),
+        database=database,
+    ).search(request())
+
+    stored = " ".join(passage.text for passage in outcome.passages)
+    assert "pre-registered cohort" in stored
+
+
+def test_phase_eight_changed_the_reasons_and_not_the_states() -> None:
+    """§10.11's five states are exactly as Phase 7 left them.
+
+    Phase 8 added one *reason* — `quota_exhausted`, because §18.2's separate pool made a fifth
+    truth reachable — and no state. That asymmetry is the point: a rung Eulen could not afford
+    is still a rung it did not check, so the descent, the telemetry and the honesty copy are
+    unchanged, which is what `UnavailableSource` was standing in for.
+    """
+    assert {state.value for state in CapabilityState} == {
+        "ok",
+        "empty",
+        "absent",
+        "error",
+        "not_checked",
+    }
+    assert "quota_exhausted" in {reason.value for reason in NotCheckedReason}

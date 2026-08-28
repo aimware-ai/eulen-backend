@@ -1,0 +1,269 @@
+"""Turning an external result into the `corpus_chunks` row a citation must reference
+(§4.2, §10.4, §10.8, §10.10, §10.12, §32.38).
+
+**A passage that is not a chunk cannot be cited, and that is a schema fact rather than a
+convention.** `message_citations.chunk_id` is a foreign key onto `corpus_chunks`, and
+§10.12's enforcer verifies a quotation against the chunk **read back from the corpus** —
+deliberately, because *"verifying against the corpus proves the claim is true of the
+document"* rather than merely proving the model copied what it was handed. An external rung
+that returned passages carrying no chunk id would produce answers whose citations could not
+be stored and whose quotations could not be verified. So everything a rung retrieves is
+written here first, and the `Passage` it returns points at a real row.
+
+**Identity is derived, not generated** (`models.document_identity`). Two students asking the
+same question meet the same paper, and a fresh UUID per fetch would give one paper two
+documents, two chunk sets and two embeddings — turning §10.10's *"shared cache, not
+fetch-per-user-per-query"* into a statement that holds for the extracted text and is false
+for everything downstream of it. A derived id makes re-encounter an update.
+
+**`licence_cleared_at` is set at write time, and §29.2's gate is unaffected.** §10.3.1's
+sourcing principle governs *textbooks*: clearance is recorded by an external legal process
+this backend cannot see, so the column stays null until that process reports in, and
+`ranking.eligible` filters on it unconditionally for every kind. For an open-access abstract
+or a page fetched under §32.61's recorded posture, the clearance question is answered at the
+moment of retrieval — and §32.61's own boundary paragraph says it "has no bearing on
+§10.3.1's textbook-clearance gate, which is a separate corpus under a separate, unchanged
+principle." The exclusions that bind external content are enforced before this module runs:
+JSTOR is never queried, and a retracted DOI never reaches it.
+
+**Abstract-only material stays abstract-only, visibly** (§10.8, §32.41). Elicit's `Paper`
+schema has no `fullText` field and access is abstract-only unless the item is open access,
+so what is written is the span actually retrieved and nothing is inferred beyond it. The
+citation enforcer then verifies against that span, which is what stops a grounded answer
+implying full-text access Eulen does not have.
+
+**No page, no bbox** — and both together, as `corpus_chunks`' check constraint requires. A
+paper abstract and a web page have no page 3, and inventing one would produce a citation
+that renders a highlight nobody can open. §10.4's rectangle addressing belongs to the
+paginated corpus Phase 9 ingests.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from eulen.knowledge import corpus
+from eulen.knowledge.external.boundary import chunk_text
+from eulen.knowledge.external.credibility import CredibilitySignals
+from eulen.knowledge.external.models import document_identity
+from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind
+from eulen.knowledge.passages import Passage
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class ExternalCandidate:
+    """One result from an external source, before it is anything Eulen can cite.
+
+    Deliberately provider-neutral: OpenAlex, DOAJ, PubMed, arXiv, Springer, Elicit, Firecrawl
+    and the web-search providers all produce this shape, so the materialisation, the
+    credibility join and the ranking are written once rather than seven times. What differs
+    between providers is how the fields are found, which is each provider module's business.
+    """
+
+    canonical_id: str
+    """The scheme-prefixed identifier this candidate is stored under — `doi:…`,
+    `openalex:…`, `arxiv:…`, `url:…`. See `models.document_identity`."""
+
+    title: str
+    text: str
+    """What may be quoted: an abstract, or an extracted page. **The span actually
+    retrieved**, never a summary of it — §10.12 verifies a quotation against these exact
+    bytes, so text rewritten on the way in is text no quotation can be proved against."""
+
+    language: str
+    kind: DocumentKind
+    url: str = ""
+    signals: CredibilitySignals | None = None
+    """What the provider said about this work's credibility, or `None` where it said
+    nothing. Merged into `source_records` by the rung, not here — this module writes the
+    corpus, and mixing the two writes would make a credibility refresh a corpus write."""
+
+    score: float = 0.0
+    """The provider's own ordering, carried so a rung can rank before the reranker sees the
+    candidates and so a passage's origin ordering survives into `Passage.score`."""
+
+    external_ids: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class MaterialisedPassage:
+    """A candidate that now exists in the corpus, and the passage that points at it."""
+
+    passage: Passage
+    candidate: ExternalCandidate
+
+
+async def _existing_chunks(session: AsyncSession, document_id: uuid.UUID) -> list[CorpusChunk]:
+    rows = await session.execute(
+        select(CorpusChunk)
+        .where(CorpusChunk.document_id == document_id)
+        .order_by(CorpusChunk.order_index)
+    )
+    return list(rows.scalars())
+
+
+async def materialise(
+    session: AsyncSession,
+    candidate: ExternalCandidate,
+    *,
+    disclosure: str,
+    english_configuration: str,
+    arabic_configuration: str,
+    now: datetime,
+) -> tuple[Passage, ...]:
+    """Write one candidate into the corpus and return its citable passages.
+
+    **Idempotent by derived identity.** A document that already exists is reused rather than
+    rewritten, and its stored chunks are returned — so a paper met by three students in one
+    afternoon is written once and cited three times against the same rows. Only a genuinely
+    changed body rewrites, which is the `changed`-versus-`same` distinction §10.10 already
+    draws for the cache, applied to the corpus the cache feeds.
+
+    Returns an empty tuple for a candidate with nothing quotable. That is `empty` from the
+    rung's side, not an error: a record whose abstract is missing is a real record with
+    nothing to ground on, and §10.11 keeps that distinct from a source that failed.
+    """
+    body = candidate.text.strip()
+    if not body:
+        return ()
+
+    document_id = document_identity(candidate.canonical_id)
+    document = await session.get(CorpusDocument, document_id)
+    chunks: Sequence[CorpusChunk]
+
+    if document is None:
+        document = await corpus.add_document(
+            session,
+            kind=candidate.kind,
+            title=candidate.title.strip() or candidate.url or candidate.canonical_id,
+            language=candidate.language,
+            # See this module's docstring. An open-access record or a page fetched under
+            # §32.61's posture has its clearance question answered at retrieval; a textbook's
+            # is answered elsewhere and this column stays null until it is.
+            licence_cleared_at=now,
+            document_id=document_id,
+        )
+        chunks = await _write_chunks(
+            session,
+            document,
+            body,
+            english_configuration=english_configuration,
+            arabic_configuration=arabic_configuration,
+        )
+    else:
+        chunks = await _existing_chunks(session, document_id)
+        stored = "\n\n".join(chunk.text for chunk in chunks)
+        if stored != body:
+            # The source changed. Chunks are replaced rather than appended to: appending
+            # would leave the superseded text citable, and a citation that resolves to a
+            # paragraph the document no longer contains is exactly the failure §10.12
+            # exists to prevent — verified, and false.
+            for chunk in chunks:
+                await session.delete(chunk)
+            await session.flush()
+            chunks = await _write_chunks(
+                session,
+                document,
+                body,
+                english_configuration=english_configuration,
+                arabic_configuration=arabic_configuration,
+            )
+        if candidate.title.strip() and document.title != candidate.title.strip():
+            document.title = candidate.title.strip()
+            await session.flush()
+
+    return tuple(
+        Passage(
+            chunk_id=chunk.id,
+            document_id=document.id,
+            document_title=document.title,
+            text=chunk.text,
+            disclosure=disclosure,
+            score=candidate.score,
+            page=None,
+            bbox=None,
+            token_count=chunk.token_count,
+        )
+        for chunk in chunks
+    )
+
+
+async def _write_chunks(
+    session: AsyncSession,
+    document: CorpusDocument,
+    body: str,
+    *,
+    english_configuration: str,
+    arabic_configuration: str,
+) -> list[CorpusChunk]:
+    """Chunk a body and write every piece through `corpus.add_chunk`.
+
+    Through `corpus.add_chunk` rather than a direct insert, and that is not ceremony: it is
+    what computes `search_vector` under the configuration the *document's* language selects
+    and what measures `token_count`. A chunk inserted any other way is a chunk the lexical
+    arm cannot rank and §8.4's truncation cannot cost — and both fail silently, because a
+    null `tsvector` matches nothing rather than raising.
+    """
+    written: list[CorpusChunk] = []
+    for index, piece in enumerate(chunk_text(body)):
+        written.append(
+            await corpus.add_chunk(
+                session,
+                document,
+                body=piece,
+                order_index=index,
+                english_configuration=english_configuration,
+                arabic_configuration=arabic_configuration,
+            )
+        )
+    return written
+
+
+async def materialise_all(
+    session: AsyncSession,
+    candidates: Sequence[ExternalCandidate],
+    *,
+    disclosure: str,
+    english_configuration: str,
+    arabic_configuration: str,
+    now: datetime,
+) -> tuple[Passage, ...]:
+    """`materialise` over a rung's whole result set.
+
+    One candidate failing does not fail the rung. §10.1.1 makes an unavailable source a
+    skipped rung rather than a failed process, and the same reasoning holds one level down:
+    four usable results out of five is four usable results, and discarding them because a
+    fifth had a malformed record would let one bad row from a provider veto a turn.
+    """
+    passages: list[Passage] = []
+    for candidate in candidates:
+        try:
+            passages.extend(
+                await materialise(
+                    session,
+                    candidate,
+                    disclosure=disclosure,
+                    english_configuration=english_configuration,
+                    arabic_configuration=arabic_configuration,
+                    now=now,
+                )
+            )
+        except Exception:
+            logger.warning(
+                "An external result could not be materialised; the rung continues",
+                exc_info=True,
+                extra={"external_source": candidate.canonical_id.split(":", 1)[0]},
+            )
+    return tuple(passages)
+
+
+__all__ = ["ExternalCandidate", "MaterialisedPassage", "materialise", "materialise_all"]

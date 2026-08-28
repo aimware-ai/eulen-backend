@@ -12,8 +12,9 @@ arrives with the phase that owns the capability it gates, because a preference's
 its tier rule and its server-side refusal are one decision and belong to whoever is
 equipped to make it. Phase 3 created identity, the email gate, the optional profile of
 §5.4 and the language every user-visible string is resolved by (§22.1); Phase 5 adds
-`reasoning_default` alongside §9.5's tier gate and its refusal. `council_reasoning_default`
-waits for Council (§13.4), `web_search_enabled` for Phase 8 (§10.9) and `timezone` for
+`reasoning_default` alongside §9.5's tier gate and its refusal. Phase 8 adds
+`web_search_enabled` alongside §10.9's toggleable web-search rung and the separate quota
+that meters it. `council_reasoning_default` waits for Council (§13.4) and `timezone` for
 Phase 10's scheduler (§14.2). Adding each later is an ordinary additive migration under
 expand-migrate-contract (§30.4).
 
@@ -294,6 +295,33 @@ class User(Base):
     constraint would make the refusal a database error rather than the typed, honest
     entitlement refusal §26.3 requires — and would leave a Mach subscriber's stored
     `high` unreadable the moment they paused.
+    """
+
+    web_search_enabled: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false"), nullable=False
+    )
+    """§4.10.1's one user-toggleable retrieval capability, persisted per user (§10.9).
+
+    **The only source in §10.1.1's hierarchy a student switches on or off.** Elicit and
+    Firecrawl are native, non-toggleable infrastructure invoked by the router when it
+    determines they are needed; baseline grounded retrieval is universal across every tier
+    including Idle and cannot be gated at all (§10.1). Web search is the exception, and it
+    is an exception about *consent to reach the open web on the student's behalf* rather
+    than about capability.
+
+    **Off by default, and that is not a paywall.** Every tier includes web search — Idle
+    capped, Mach higher, Escape highest — and the differentiation is the separate quota of
+    §18.2, not this flag. What the default expresses is that Eulen does not go out to the
+    general web until asked: the hierarchy's honest posture is that a web page is a lower
+    rung than a student's own course material (§22.4), and switching it on is the student
+    saying they want that rung consulted.
+
+    **Not null, for the reason `preferred_language` is not.** Every turn either may reach
+    the web or may not, so "unset" would mean the answer is decided somewhere else while a
+    student's stored preference silently disagrees with what they were served. A rung the
+    student has not enabled is recorded `not_checked` with `not_entitled` rather than
+    omitted (§10.11), so an answer that could have been better with web search says so
+    instead of quietly being worse.
     """
 
     deleted_at: Mapped[datetime | None] = mapped_column(default=None)

@@ -1,0 +1,392 @@
+"""§32.43's escalation ladder, and the two things it must never do.
+
+The ladder's cost argument only holds if each rung is reached on a *defined failure signal*
+rather than opportunistically, so the escalation tests are about which signals fire and which
+do not — a `404` and a `301` are both cases where escalating would spend a paid rung to learn
+nothing.
+
+**The two prohibitions are §21.4's, and they are asserted as absences of capability rather
+than as rules.** Authentication and paywall boundaries are never bypassed: a `401` raises
+before any escalation is considered, so no rung can be reached by meeting a wall. And every
+redirect hop is re-validated, because a guard applied only to the URL the router chose is
+defeated by a `302` to `http://169.254.169.254/`.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import timedelta
+
+import pytest
+
+from eulen.knowledge.external.boundary import RawResponse
+from eulen.knowledge.external.fetch import (
+    AuthenticationWallError,
+    BrowserFetcher,
+    FetchLadder,
+    FetchPolicy,
+    Rung,
+    ThrottledError,
+    needs_escalation,
+)
+from eulen.knowledge.external.firecrawl import ScrapedPage
+from eulen.knowledge.external.guard import PinnedUrl, SSRFRejectedError
+from eulen.knowledge.external.throttle import ThrottleDecision
+
+ARTICLE = "<html><body><article><p>" + ("Real content here. " * 60) + "</p></article></body></html>"
+CHALLENGE = (
+    "<html><head><title>Just a moment...</title></head><body>"
+    "<h1>Checking your browser</h1></body></html>"
+)
+SHELL = "<html><body><div id='root'></div><script>" + ("x=1;" * 3000) + "</script></body></html>"
+
+POLICY = FetchPolicy(
+    user_agent="EulenBot/1.0 (+https://eulen.ai/bot)",
+    timeout_seconds=5.0,
+    max_bytes=1_000_000,
+)
+
+
+def response(
+    body: str,
+    *,
+    status: int = 200,
+    headers: dict[str, str] | None = None,
+    rung: str = "impersonate",
+) -> RawResponse:
+    return RawResponse(
+        url="https://example.org/p", status=status, headers=headers or {}, body=body, rung=rung
+    )
+
+
+# --------------------------------------------------------------- escalation signals ---
+
+
+@pytest.mark.parametrize(
+    ("body", "status"),
+    [(ARTICLE, 403), (ARTICLE, 429), (ARTICLE, 503), (CHALLENGE, 200), (SHELL, 200), ("", 200)],
+    ids=["403", "429", "503", "challenge", "client-rendered-shell", "empty"],
+)
+def test_a_defined_failure_signal_escalates(body: str, status: int) -> None:
+    """Each of §32.43's escalation signals, and each is a thing the rung above can fix.
+
+    A refusal or an overload means the origin declined *this transport*; a challenge means
+    there is no content here to accept; an unrendered page means the article is in JavaScript
+    this rung does not run.
+    """
+    assert needs_escalation(response(body, status=status)) is not None
+
+
+def test_a_good_page_does_not_escalate() -> None:
+    """The cheap rung handles roughly the common case, which is the whole cost argument."""
+    assert needs_escalation(response(ARTICLE)) is None
+
+
+def test_a_404_does_not_escalate() -> None:
+    """An honest answer about a page. Escalating would spend the expensive rungs
+    re-confirming that something is genuinely not there."""
+    assert (
+        needs_escalation(response("<html><body><p>Not found</p></body></html>", status=404)) is None
+    )
+
+
+def test_a_redirect_does_not_escalate() -> None:
+    """**Found by testing, and it was a real defect.**
+
+    A `301` body is a two-line stub, so the unrendered-content check reads it as a page that
+    failed to render and escalates to a paid rung to re-fetch a `Location` header rung 1
+    already has. The ladder follows the hop instead.
+    """
+    redirect = response("", status=301, headers={"Location": "https://example.org/moved"})
+
+    assert needs_escalation(redirect) is None
+
+
+# ------------------------------------------------------------------ the ladder walk ---
+
+
+@dataclass
+class StubThrottle:
+    """A throttle that answers however a test needs it to."""
+
+    allowed: bool = True
+    penalised: list[tuple[str, str | None]] = field(default_factory=list)
+
+    async def acquire(self, url: str) -> ThrottleDecision:
+        return ThrottleDecision(allowed=self.allowed, reason="" if self.allowed else "cooling")
+
+    async def penalise(self, url: str, *, retry_after: str | None = None) -> timedelta:
+        self.penalised.append((url, retry_after))
+        return timedelta(seconds=60)
+
+
+@dataclass
+class StubFirecrawl:
+    """A Firecrawl client that is configured or not, and answers or not."""
+
+    configured: bool = True
+    page: ScrapedPage | None = None
+    calls: list[str] = field(default_factory=list)
+
+    @property
+    def is_configured(self) -> bool:
+        return self.configured
+
+    async def scrape(self, url: str, *, track_changes: bool = False) -> ScrapedPage | None:
+        self.calls.append(url)
+        return self.page
+
+
+@dataclass
+class StubBrowser:
+    """A CDP browser rung that is configured or not."""
+
+    configured: bool = False
+    body: str = ARTICLE
+    calls: list[str] = field(default_factory=list)
+
+    @property
+    def is_configured(self) -> bool:
+        return self.configured
+
+    async def fetch(self, pinned: PinnedUrl) -> RawResponse:
+        self.calls.append(pinned.url)
+        return response(self.body, rung=Rung.BROWSER.value)
+
+
+@dataclass
+class StubImpersonator:
+    """Rung 1, scripted per call so a redirect chain can be expressed."""
+
+    answers: list[RawResponse]
+    seen: list[PinnedUrl] = field(default_factory=list)
+
+    async def fetch(self, pinned: PinnedUrl) -> RawResponse:
+        self.seen.append(pinned)
+        answer = self.answers[min(len(self.seen) - 1, len(self.answers) - 1)]
+        return RawResponse(
+            url=pinned.url,
+            status=answer.status,
+            headers=answer.headers,
+            body=answer.body,
+            rung=answer.rung,
+        )
+
+
+def ladder(
+    *,
+    answers: list[RawResponse],
+    firecrawl: StubFirecrawl | None = None,
+    browser: StubBrowser | None = None,
+    throttle: StubThrottle | None = None,
+    resolver: object = None,
+) -> tuple[FetchLadder, StubImpersonator]:
+    """A ladder whose rung 1 is scripted and whose rungs 2 and 3 are stubs."""
+    impersonator = StubImpersonator(answers=answers)
+    built = FetchLadder(
+        policy=POLICY,
+        host_throttle=throttle or StubThrottle(),  # type: ignore[arg-type]
+        firecrawl=firecrawl or StubFirecrawl(configured=False),  # type: ignore[arg-type]
+        browser=browser or StubBrowser(),  # type: ignore[arg-type]
+        resolver=resolver or (lambda host, port: ("93.184.216.34",)),  # type: ignore[arg-type]
+    )
+    built._impersonating = impersonator  # type: ignore[assignment]
+    return built, impersonator
+
+
+async def test_the_cheap_rung_answers_and_nothing_above_it_runs() -> None:
+    """Rung 1 handles the common case at milliseconds and negligible memory; the rungs above
+    it cost real money per page (§18.9 Group F)."""
+    firecrawl = StubFirecrawl(page=ScrapedPage(url="x", html=ARTICLE))
+    browser = StubBrowser(configured=True)
+    walk, _ = ladder(answers=[response(ARTICLE)], firecrawl=firecrawl, browser=browser)
+
+    result = await walk.fetch("https://example.org/p")
+
+    assert result.rung == Rung.IMPERSONATE.value
+    assert firecrawl.calls == []
+    assert browser.calls == []
+
+
+async def test_a_challenge_escalates_to_the_hosted_api() -> None:
+    """§32.43's rung 2: JS rendering, anti-bot handling and proxy rotation behind one call —
+    the buy-rather-than-build layer, so none of that infrastructure is Eulen's to operate."""
+    firecrawl = StubFirecrawl(page=ScrapedPage(url="https://example.org/p", html=ARTICLE))
+    walk, _ = ladder(answers=[response(CHALLENGE)], firecrawl=firecrawl)
+
+    result = await walk.fetch("https://example.org/p")
+
+    assert result.rung == Rung.FIRECRAWL.value
+    assert firecrawl.calls == ["https://example.org/p"]
+
+
+async def test_the_browser_rung_is_reached_only_when_the_hosted_api_also_fails() -> None:
+    """Rung 3 exists for pages that need genuine interaction, and is the most expensive rung
+    — so it is reached last and only on a signal the rung beneath it could not clear."""
+    firecrawl = StubFirecrawl(page=ScrapedPage(url="https://example.org/p", html=SHELL))
+    browser = StubBrowser(configured=True)
+    walk, _ = ladder(answers=[response(SHELL)], firecrawl=firecrawl, browser=browser)
+
+    result = await walk.fetch("https://example.org/p")
+
+    assert result.rung == Rung.BROWSER.value
+    assert browser.calls == ["https://example.org/p"]
+
+
+async def test_an_unconfigured_browser_stops_the_ladder_honestly() -> None:
+    """§32.44: configuration is not availability, and its absence is a state rather than a
+    failure.
+
+    With no `BROWSER_CDP_URL` the ladder stops at Firecrawl and returns the best response it
+    got, which the boundary then judges on its merits.
+    """
+    firecrawl = StubFirecrawl(page=ScrapedPage(url="https://example.org/p", html=SHELL))
+    walk, _ = ladder(
+        answers=[response(SHELL)], firecrawl=firecrawl, browser=StubBrowser(configured=False)
+    )
+
+    result = await walk.fetch("https://example.org/p")
+
+    assert result.rung == Rung.FIRECRAWL.value
+
+
+async def test_an_unconfigured_firecrawl_is_skipped_without_failing() -> None:
+    """An unset key is a rung that is not there, not a ladder that is broken."""
+    browser = StubBrowser(configured=True)
+    walk, _ = ladder(
+        answers=[response(CHALLENGE)],
+        firecrawl=StubFirecrawl(configured=False),
+        browser=browser,
+    )
+
+    result = await walk.fetch("https://example.org/p")
+
+    assert result.rung == Rung.BROWSER.value
+
+
+# ------------------------------------------------------- §21.4's two hard prohibitions ---
+
+
+@pytest.mark.parametrize("status", [401, 402, 407])
+async def test_an_authentication_or_paywall_boundary_stops_the_ladder(status: int) -> None:
+    """**Never bypassed** (§21.4).
+
+    Terminal by construction rather than by rule: the wall raises *before* any escalation is
+    considered, so no rung can be reached by meeting one. A ladder that climbed harder at a
+    locked door would be detection evasion wearing a retrieval architecture.
+    """
+    firecrawl = StubFirecrawl(page=ScrapedPage(url="x", html=ARTICLE))
+    browser = StubBrowser(configured=True)
+    walk, _ = ladder(answers=[response("", status=status)], firecrawl=firecrawl, browser=browser)
+
+    with pytest.raises(AuthenticationWallError):
+        await walk.fetch("https://example.org/p")
+
+    assert firecrawl.calls == []
+    assert browser.calls == []
+
+
+async def test_every_redirect_hop_is_revalidated() -> None:
+    """**The property a guard applied once to the original URL does not have.**
+
+    A `302` to `http://169.254.169.254/` defeats a one-shot guard entirely, so the ladder
+    follows redirects itself and calls back into `resolve_and_pin` for each hop.
+    """
+    hops = [
+        response("", status=302, headers={"Location": "http://169.254.169.254/latest/meta-data/"}),
+    ]
+    walk, _ = ladder(answers=hops)
+
+    with pytest.raises(SSRFRejectedError):
+        await walk.fetch("https://example.org/p")
+
+
+async def test_a_relative_redirect_is_resolved_and_followed() -> None:
+    """Relative redirects are ordinary and permitted; resolving them inside the ladder is
+    what keeps every hop inside the guard."""
+    answers = [
+        response("", status=302, headers={"Location": "/moved"}),
+        response(ARTICLE),
+    ]
+    walk, impersonator = ladder(answers=answers)
+
+    result = await walk.fetch("https://example.org/p")
+
+    assert result.status == 200
+    assert [pinned.url for pinned in impersonator.seen] == [
+        "https://example.org/p",
+        "https://example.org/moved",
+    ]
+
+
+async def test_a_redirect_loop_is_bounded() -> None:
+    """A redirect chain is attacker-controlled once the router has chosen a URL, and an
+    unbounded one is a cheap way to spend a turn's whole descent budget."""
+    walk, _ = ladder(
+        answers=[response("", status=302, headers={"Location": "https://example.org/again"})]
+    )
+
+    with pytest.raises(Exception, match="redirected more than"):
+        await walk.fetch("https://example.org/p")
+
+
+# ------------------------------------------------------------------- the throttle ---
+
+
+async def test_a_throttled_host_is_not_asked() -> None:
+    """§10.11: Eulen declining to make a request is a different fact from a request that
+    failed, so it carries its own exception type and becomes `not_checked`."""
+    walk, impersonator = ladder(answers=[response(ARTICLE)], throttle=StubThrottle(allowed=False))
+
+    with pytest.raises(ThrottledError):
+        await walk.fetch("https://example.org/p")
+
+    assert impersonator.seen == []
+
+
+async def test_a_429_penalises_the_host_with_its_own_retry_after() -> None:
+    """§21.4 treats `Retry-After` as an operational instruction rather than a convention."""
+    throttle = StubThrottle()
+    firecrawl = StubFirecrawl(page=ScrapedPage(url="https://example.org/p", html=ARTICLE))
+    walk, _ = ladder(
+        answers=[response("", status=429, headers={"Retry-After": "120"})],
+        throttle=throttle,
+        firecrawl=firecrawl,
+    )
+
+    await walk.fetch("https://example.org/p")
+
+    assert throttle.penalised == [("https://example.org/p", "120")]
+
+
+# ------------------------------------------------------------------- rung 3 wiring ---
+
+
+def test_the_browser_rung_reports_unavailable_without_a_cdp_url() -> None:
+    """`playwright` is a **client** here: with no endpoint there is no browser, and that is a
+    skipped rung rather than a broken one."""
+    assert not BrowserFetcher(None, policy=POLICY).is_configured
+    assert BrowserFetcher("wss://connect.example/v1", policy=POLICY).is_configured
+
+
+def test_the_fetch_policy_carries_honest_identification() -> None:
+    """§21.4's first operational constraint, and it has no honest "unset" state: a fetch
+    without a `User-Agent` identifies itself as nobody."""
+    headers = POLICY.headers
+
+    assert "EulenBot" in headers["User-Agent"]
+    assert "eulen.ai" in headers["User-Agent"]
+
+
+def test_every_rung_shares_one_identity() -> None:
+    """A `User-Agent` that differed by rung would make Eulen several crawlers to an origin
+    reading its own logs."""
+    assert (
+        POLICY.headers
+        == FetchPolicy(user_agent=POLICY.user_agent, timeout_seconds=1.0, max_bytes=1).headers
+    )
+
+
+def _unused(_: Sequence[str]) -> None:  # pragma: no cover - import-shape guard
+    """Keeps `Sequence` imported for the resolver annotations above."""

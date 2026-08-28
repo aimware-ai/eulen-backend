@@ -45,6 +45,7 @@ from config.base import AppSettings, ServiceRole
 from eulen.billing.jobs import ensure_billing_schedules
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWork, DueWorkRepository
+from eulen.knowledge.external.jobs import ensure_knowledge_schedules
 from eulen.observability import configure_observability
 from eulen.security.jobs import ensure_system_schedules
 from eulen.worker import JobQueue, redis_settings
@@ -216,6 +217,11 @@ async def serve(settings: AppSettings) -> None:
     # because the schedule has to exist before anything is due — a sweeper that only
     # scheduled its own successor would never have a first run.
     await ensure_billing_schedules(database, seeded_at)
+    # §32.40's retraction sweep. Seeded due immediately, because until the first sweep runs
+    # `source_records` holds no retractions and the exclusion excludes nothing — a fresh
+    # deployment that waited a day would spend that day able to ground answers in withdrawn
+    # papers.
+    await ensure_knowledge_schedules(database, seeded_at)
     queue = await create_pool(redis_settings(settings))
     dispatcher = Dispatcher(database, queue, dispatcher_identity())
 

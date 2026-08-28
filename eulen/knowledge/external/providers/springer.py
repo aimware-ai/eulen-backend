@@ -1,0 +1,134 @@
+"""Springer Nature's free tier (§10.7).
+
+**In MVP because it is free to query, and restricted to open access because that is what
+Eulen may store.** §10.7 names "Springer Nature's free tier" among the sources usable today
+with no licensing negotiation. The `/openaccess` endpoint is used rather than `/meta`: the
+open-access collection carries licences permitting reuse, and the wider metadata collection
+returns abstracts for paywalled articles that Eulen has no right to keep in a commercial
+corpus. That is the same reasoning `pubmed.py` applies to the PMC open-access subset, and it
+is applied at the endpoint rather than as a filter for the same reason — a record Eulen must
+not store is one it should never have received.
+
+**Keyed, so an unkeyed deployment reports unavailable** (§32.44). Not a failure: §10.1.1
+makes an unconfigured source a skipped rung, recorded with `source_unavailable`, and the
+descent continues to the next one.
+
+**The free tier is rate-limited and Eulen does not pace it here.** §21.4's per-host throttle
+paces every outbound call, including this one, so a per-provider limiter would be a second
+mechanism describing the same politeness — and two limiters that disagree are worse than one
+that is approximate.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Final
+
+import httpx2
+
+from eulen.knowledge.external.credibility import CredibilitySignals, normalise_doi
+from eulen.knowledge.external.materialise import ExternalCandidate
+from eulen.knowledge.external.providers import (
+    ProviderError,
+    clean_abstract,
+    get_json,
+    text_field,
+)
+from eulen.knowledge.models import DocumentKind
+
+NAME: Final = "springer"
+OPEN_ACCESS_ENDPOINT: Final = "https://api.springernature.com/openaccess/json"
+"""Springer's open-access collection.
+
+Deliberately not `/meta/v2`, which covers the whole catalogue including paywalled work. See
+this module's docstring: the endpoint *is* the licence boundary.
+"""
+
+
+class SpringerProvider:
+    """Springer Nature open-access search (§10.7)."""
+
+    def __init__(self, client: httpx2.AsyncClient, *, api_key: str | None) -> None:
+        self._client = client
+        self._api_key = api_key
+
+    @property
+    def name(self) -> str:
+        return NAME
+
+    def available(self) -> bool:
+        return bool(self._api_key)
+
+    async def search(
+        self, query: str, *, language: str, limit: int, timeout: float
+    ) -> tuple[ExternalCandidate, ...]:
+        """One Springer open-access search."""
+        if not self.available() or not query.strip():
+            return ()
+        payload = await get_json(
+            self._client,
+            NAME,
+            OPEN_ACCESS_ENDPOINT,
+            params={
+                "q": query.strip(),
+                "p": max(1, min(limit, 50)),
+                "api_key": self._api_key,
+            },
+            timeout=timeout,
+        )
+        records = payload.get("records") if isinstance(payload, dict) else None
+        if not isinstance(records, list):
+            raise ProviderError(NAME, "the response carried no records array")
+        return tuple(
+            candidate
+            for item in records
+            if (candidate := _as_candidate(item, language=language)) is not None
+        )
+
+
+def _as_candidate(item: object, *, language: str) -> ExternalCandidate | None:
+    if not isinstance(item, dict):
+        return None
+    abstract = clean_abstract(item.get("abstract"))
+    if not abstract:
+        return None
+    doi = normalise_doi(text_field(item, "doi", "identifier"))
+    signals = CredibilitySignals(doi=doi, year=_year(item))
+    canonical = signals.key
+    if canonical is None:
+        return None
+    return ExternalCandidate(
+        canonical_id=canonical,
+        title=text_field(item, "title") or canonical,
+        text=abstract,
+        # Springer's `language` is a declared field on the record rather than a detection, so
+        # it is more trustworthy than OpenAlex's — but it is still carried rather than
+        # trusted, because the rung applies one verification policy to every provider and an
+        # exception for one of them is an exception somebody has to remember.
+        language=text_field(item, "language") or language,
+        kind=DocumentKind.PAPER,
+        url=_url(item) or (f"https://doi.org/{doi}" if doi else ""),
+        signals=signals,
+    )
+
+
+def _year(item: dict[str, Any]) -> int | None:
+    """The publication year, from Springer's ISO date string."""
+    for name in ("publicationDate", "onlineDate", "coverDate"):
+        value = item.get(name)
+        if isinstance(value, str) and len(value) >= 4 and value[:4].isdigit():
+            return int(value[:4])
+    return None
+
+
+def _url(item: dict[str, Any]) -> str:
+    for entry in item.get("url") or ():
+        if isinstance(entry, dict):
+            value = text_field(entry, "value")
+            if value:
+                return value
+        elif isinstance(entry, str) and entry.strip():
+            return entry.strip()
+    return ""
+
+
+__all__ = ["NAME", "OPEN_ACCESS_ENDPOINT", "SpringerProvider"]

@@ -73,6 +73,16 @@ class MeResponse(BaseModel):
     university: ReferenceEntityResponse | None
     major: ReferenceEntityResponse | None
     preferred_language: Language
+    web_search_enabled: bool
+    """§10.9's toggle, as the student last set it.
+
+    Returned beside the other preferences so a client renders the switch in its real
+    position without a second request. What it *costs* is a different question, answered by
+    `GET /v1/capabilities`'s `budgets.web_search` — §18.2's separate pool, which a client
+    shows as its own bar rather than folded into the general one, so a student who is out of
+    web searches is never told they are out of messages.
+    """
+
     reasoning_default: ReasoningTemperature
     """§9.5's dial, as the student last set it.
 
@@ -146,11 +156,20 @@ class PreferencesPatch(BaseModel):
     backend emits is resolved by (§22.1), so it has to be settable from the moment there
     are strings. `reasoning_default` **is** gated, and the gate is server-side: Idle may
     select Low or Medium, and a `high` sent anyway is refused rather than quietly stored
-    or quietly downgraded (§9.5). Web search follows with Phase 8 (§10.9), on the same
-    pattern — a setter never ships before the check that makes it safe.
+    or quietly downgraded (§9.5). `web_search_enabled` arrives with Phase 8 on the same
+    discipline — a setter never ships before the mechanism that makes it mean something —
+    and what makes it safe is not a tier gate but the separate quota it draws (§18.2): the
+    capability is on every plan, and what differs is how much of it a window buys.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     preferred_language: Language | None = Field(default=None)
     reasoning_default: ReasoningTemperature | None = Field(default=None)
+    web_search_enabled: bool | None = Field(default=None)
+    """§4.10.1's one toggleable retrieval source (§10.9).
+
+    A plain boolean rather than a mode: once enabled, invocation within it is agentic and
+    per-turn, and **the student never fires individual queries** (§4.10.1). What they set is
+    whether the router may reach the general web on their behalf at all, not when.
+    """

@@ -1,0 +1,325 @@
+"""External results becoming the `corpus_chunks` rows a citation must reference (§29.3).
+
+**A passage that is not a chunk cannot be cited**, and that is a schema fact rather than a
+convention: `message_citations.chunk_id` is a foreign key onto `corpus_chunks`, and §10.12's
+enforcer verifies a quotation against the chunk *read back from the corpus*. An external rung
+returning passages with no chunk id would produce answers whose citations could not be stored
+and whose quotations could not be verified.
+
+The identity tests are the other half. Two students asking one question meet the same paper,
+and a fresh UUID per fetch would give one paper two documents, two chunk sets and two
+embeddings — turning §10.10's "shared cache, not fetch-per-user-per-query" into a statement
+that holds for the extracted text and is false for everything downstream of it.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime
+
+import pytest
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from eulen.knowledge import ranking
+from eulen.knowledge.external.materialise import (
+    ExternalCandidate,
+    materialise,
+    materialise_all,
+)
+from eulen.knowledge.external.models import document_identity
+from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind
+from eulen.knowledge.passages import Passage
+from eulen.knowledge.sources import SourceKind
+
+NOW = datetime(2026, 8, 28, 12, 0, tzinfo=UTC)
+
+ABSTRACT = (
+    "This replication found no association between the intervention and recovery rates "
+    "across a pre-registered cohort of 1,200 participants recruited in three hospitals."
+)
+
+ARABIC_ABSTRACT = (
+    "هدفت هذه الدراسة إلى قياس أثر التعليم الإلكتروني على التحصيل الدراسي لدى طلبة "
+    "الجامعات الأردنية خلال العام الدراسي الماضي."
+)
+
+
+def candidate(
+    canonical_id: str = "doi:10.1/x",
+    *,
+    text: str = ABSTRACT,
+    title: str = "A replication",
+    language: str = "en",
+    kind: DocumentKind = DocumentKind.PAPER,
+) -> ExternalCandidate:
+    return ExternalCandidate(
+        canonical_id=canonical_id,
+        title=title,
+        text=text,
+        language=language,
+        kind=kind,
+        url="https://doi.org/10.1/x",
+    )
+
+
+async def write(session: AsyncSession, item: ExternalCandidate) -> tuple[Passage, ...]:
+    return await materialise(
+        session,
+        item,
+        disclosure=SourceKind.ACADEMIC.disclosure,
+        english_configuration="english",
+        arabic_configuration="arabic",
+        now=NOW,
+    )
+
+
+# ------------------------------------------------------------------ citable at all ---
+
+
+async def test_a_materialised_passage_points_at_a_real_chunk(session: AsyncSession) -> None:
+    """The whole reason this module exists.
+
+    §10.12 reads the chunk back from the corpus to verify a quotation, which is what proves
+    the *claim* is true of the document rather than merely proving the model copied what it
+    was handed.
+    """
+    passages = await write(session, candidate())
+
+    assert passages
+    stored = await session.get(CorpusChunk, passages[0].chunk_id)
+    assert stored is not None
+    assert stored.text == passages[0].text
+
+
+async def test_the_stored_text_is_the_span_actually_retrieved(session: AsyncSession) -> None:
+    """Nothing is rewritten on the way in.
+
+    §10.8 is explicit that full paper text is unavailable in the general case, so what is
+    stored is the abstract span retrieved — and text tidied on the way in is text no quotation
+    can be proved against, which would show up as a verification failure paid for out of
+    Eulen's own pocket (§18.9 Group B).
+    """
+    passages = await write(session, candidate())
+
+    assert "1,200 participants" in " ".join(p.text for p in passages)
+
+
+async def test_a_web_passage_carries_no_page_or_bbox(session: AsyncSession) -> None:
+    """A paper abstract and a web page have no page 3.
+
+    Inventing one would produce a citation that renders a highlight nobody can open, and
+    `corpus_chunks`' check constraint pairs the two columns so a bbox without a page cannot
+    exist at all.
+    """
+    passages = await write(session, candidate(kind=DocumentKind.WEB))
+
+    assert all(p.page is None and p.bbox is None for p in passages)
+
+
+async def test_the_disclosure_travels_on_the_passage(session: AsyncSession) -> None:
+    """§22.4's rule as text: the model is told what each passage actually is before it writes
+    a sentence about it, so misrepresenting it would require contradicting the line above."""
+    passages = await write(session, candidate())
+
+    assert all(p.disclosure == SourceKind.ACADEMIC.disclosure for p in passages)
+
+
+# --------------------------------------------------------------------- identity ---
+
+
+def test_identity_is_derived_and_stable() -> None:
+    """Deterministic across processes, deployments and restarts.
+
+    A namespace regenerated at boot would mint a second copy of every paper on every deploy,
+    which is the duplication this function exists to prevent.
+    """
+    assert document_identity("doi:10.1/x") == document_identity("doi:10.1/X")
+    assert document_identity("doi:10.1/x") != document_identity("openalex:10.1/x")
+
+
+async def test_re_encountering_a_source_updates_rather_than_duplicates(
+    session: AsyncSession,
+) -> None:
+    """Two students asking one question meet one paper.
+
+    Without this, §10.10's "shared cache, not fetch-per-user-per-query" would hold for the
+    extracted text and be false for the documents, chunks and embeddings downstream of it.
+    """
+    first = await write(session, candidate())
+    second = await write(session, candidate())
+
+    documents = await session.scalar(select(func.count()).select_from(CorpusDocument))
+    assert documents == 1
+    assert {p.chunk_id for p in first} == {p.chunk_id for p in second}
+
+
+async def test_changed_source_text_replaces_the_chunks_rather_than_appending(
+    session: AsyncSession,
+) -> None:
+    """**Appending would leave the superseded text citable.**
+
+    A citation that resolves to a paragraph the document no longer contains is exactly the
+    failure §10.12 exists to prevent — verified, and false.
+    """
+    await write(session, candidate())
+    revised = ABSTRACT.replace("1,200 participants", "1,450 participants")
+
+    await write(session, candidate(text=revised))
+
+    rows = (
+        await session.execute(
+            select(CorpusChunk).where(CorpusChunk.document_id == document_identity("doi:10.1/x"))
+        )
+    ).scalars()
+    stored = " ".join(row.text for row in rows)
+    assert "1,450 participants" in stored
+    assert "1,200 participants" not in stored
+
+
+async def test_a_retitled_document_takes_the_newer_title(session: AsyncSession) -> None:
+    """A title is what a citation names, so a provider with better metadata should improve
+    it rather than being ignored."""
+    await write(session, candidate())
+    await write(session, candidate(title="A pre-registered replication"))
+
+    document = await session.get(CorpusDocument, document_identity("doi:10.1/x"))
+    assert document is not None
+    assert document.title == "A pre-registered replication"
+
+
+# ------------------------------------------------------------------- retrievability ---
+
+
+async def test_an_externally_sourced_document_is_licence_cleared_at_write_time(
+    session: AsyncSession,
+) -> None:
+    """**Not a weakening of §29.2's gate** (§10.3.1, §32.61).
+
+    §10.3.1's principle governs *textbooks*: clearance is recorded by an external legal
+    process this backend cannot see, so the column stays null until that process reports in,
+    and `ranking.eligible` filters on it unconditionally for every kind. For an open-access
+    abstract the clearance question is answered at the moment of retrieval — and §32.61's own
+    boundary paragraph says it "has no bearing on §10.3.1's textbook-clearance gate, which is
+    a separate corpus under a separate, unchanged principle."
+
+    The consequence is asserted rather than described: a document written here is
+    *retrievable*, which is the whole point of writing it.
+    """
+    await write(session, candidate())
+
+    document = await session.get(CorpusDocument, document_identity("doi:10.1/x"))
+    assert document is not None
+    assert document.licence_cleared_at is not None
+
+
+async def test_a_materialised_paper_is_findable_by_the_lexical_arm(
+    session: AsyncSession,
+) -> None:
+    """`corpus.add_chunk` is what computes `search_vector` under the document's language.
+
+    A chunk inserted any other way is a chunk the lexical arm cannot rank — and it fails
+    silently, because a null `tsvector` matches nothing rather than raising.
+    """
+    await write(session, candidate())
+
+    found = await ranking.lexical_arm(
+        session,
+        query="recovery rates intervention",
+        configuration="english",
+        kinds=(DocumentKind.PAPER,),
+        user_id=None,
+        document_ids=None,
+        limit=10,
+    )
+
+    assert found
+
+
+async def test_an_arabic_abstract_is_lexed_under_the_arabic_configuration(
+    session: AsyncSession,
+) -> None:
+    """§22.1 makes the two languages equal, and a BM25 arm running English stemming over
+    Arabic text is an arm that does not rank."""
+    await write(
+        session,
+        candidate("doi:10.1/ar", text=ARABIC_ABSTRACT, title="أثر التعليم", language="ar"),
+    )
+
+    found = await ranking.lexical_arm(
+        session,
+        query="التعليم الإلكتروني التحصيل",
+        configuration="arabic",
+        kinds=(DocumentKind.PAPER,),
+        user_id=None,
+        document_ids=None,
+        limit=10,
+    )
+
+    assert found
+
+
+async def test_an_externally_sourced_document_has_no_owner(session: AsyncSession) -> None:
+    """§32.21's tenant filter: a document with no owner belongs to the corpus and is readable
+    by everyone, which is right for a public paper and wrong for an upload."""
+    await write(session, candidate())
+
+    document = await session.get(CorpusDocument, document_identity("doi:10.1/x"))
+    assert document is not None
+    assert document.owner_user_id is None
+
+
+# ------------------------------------------------------------------- degradation ---
+
+
+async def test_a_candidate_with_no_text_yields_nothing(session: AsyncSession) -> None:
+    """`empty` from the rung's side, not an error: a record whose abstract is missing is a
+    real record with nothing to ground on."""
+    assert await write(session, candidate(text="   ")) == ()
+
+
+async def test_one_bad_candidate_does_not_cost_the_batch(session: AsyncSession) -> None:
+    """§10.1.1's tolerance for a missing source, one level down: four usable results out of
+    five is four usable results."""
+    passages = await materialise_all(
+        session,
+        [candidate("doi:10.1/a"), candidate("doi:10.1/b", text=""), candidate("doi:10.1/c")],
+        disclosure=SourceKind.ACADEMIC.disclosure,
+        english_configuration="english",
+        arabic_configuration="arabic",
+        now=NOW,
+    )
+
+    assert {p.document_id for p in passages} == {
+        document_identity("doi:10.1/a"),
+        document_identity("doi:10.1/c"),
+    }
+
+
+@pytest.mark.parametrize("kind", [DocumentKind.PAPER, DocumentKind.WEB])
+async def test_both_external_kinds_round_trip(session: AsyncSession, kind: DocumentKind) -> None:
+    """§4.2 gives external content two kinds — a saved paper and a cached page — and both must
+    be citable."""
+    passages = await write(session, candidate(f"doi:10.1/{kind.value}", kind=kind))
+
+    document = await session.get(CorpusDocument, document_identity(f"doi:10.1/{kind.value}"))
+    assert document is not None
+    assert document.kind is kind
+    assert passages
+
+
+def test_a_candidate_carries_the_provider_ordering() -> None:
+    """`Passage.score` starts from the provider's own ranking, so a rung can rank before the
+    reranker sees the candidates."""
+    item = ExternalCandidate(
+        canonical_id="doi:10.1/x",
+        title="t",
+        text=ABSTRACT,
+        language="en",
+        kind=DocumentKind.PAPER,
+        score=0.75,
+    )
+
+    assert item.score == 0.75
+    assert item.external_ids == {}
+    assert isinstance(uuid.UUID(str(document_identity(item.canonical_id))), uuid.UUID)

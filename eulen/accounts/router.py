@@ -80,6 +80,7 @@ async def _me(database: Database, user: User) -> MeResponse:
         ),
         major=(ReferenceEntityResponse(id=major[0], name=major[1]) if major is not None else None),
         preferred_language=user.preferred_language,
+        web_search_enabled=user.web_search_enabled,
         reasoning_default=user.reasoning_default,
         created_at=user.created_at,
     )
@@ -146,7 +147,8 @@ async def update_profile(
 async def update_preferences(
     request: Request, principal: PrincipalDep, patch: PreferencesPatch
 ) -> MeResponse:
-    """Set the language strings are resolved by (§22.1) and §9.5's reasoning dial.
+    """Set the language strings are resolved by (§22.1), §9.5's reasoning dial, and
+    §10.9's web-search toggle.
 
     **The reasoning gate is enforced here, not rendered here.** On Idle, High is visible
     but locked (§9.5): `GET /v1/capabilities` publishes the ceiling so a client can show
@@ -156,6 +158,13 @@ async def update_preferences(
     Refused rather than silently downgraded to Medium. A student who asked for High and
     was quietly given something else would have a setting that lies to them, which is a
     worse outcome than a refusal that names the reason.
+
+    **`web_search_enabled` is checked against nothing, and that is correct.** Web search is
+    on every tier (`EULEN_UX_BLUEPRINT.md` §10.2); §18.2's separate quota is what differs,
+    and it is enforced where the call is made rather than where the switch is flipped.
+    Refusing the toggle for an Idle student would deny a capability their plan includes, and
+    refusing it because their quota is spent would make a preference expire — a setting that
+    silently reverts is the same lie as one that is silently downgraded.
     """
     if patch.reasoning_default is not None and not permits_reasoning(
         principal.entitlements.capabilities, patch.reasoning_default
@@ -170,6 +179,7 @@ async def update_preferences(
             merged,
             language=patch.preferred_language,
             reasoning_default=patch.reasoning_default,
+            web_search_enabled=patch.web_search_enabled,
         )
         session.expunge(merged)
 

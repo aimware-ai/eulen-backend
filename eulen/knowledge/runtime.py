@@ -1,5 +1,5 @@
-"""Assembling the retrieval layer once per process (§10.1.1, §10.2, §10.5, §32.44,
-§32.71).
+"""Assembling the retrieval layer once per process (§10.1.1, §10.2, §10.5, §10.7–§10.10,
+§32.44, §32.71).
 
 **This module is the configuration §10.1.1 requires the hierarchy to be.** Which sources
 exist, at which priority, and whether each is available is decided here and nowhere else —
@@ -7,22 +7,28 @@ so adding a rung when a contract lands is a `register` call, and removing one wh
 lapses is deleting that call. Nothing in `retrieval.py` names a source, and nothing in
 `library.py` knows where it sits in the order.
 
-**The three rungs beneath the internal ones are registered as unavailable rather than left
-out**, and that is the whole reason `UnavailableSource` exists. A rung that is absent from
-the registry produces no `retrieval_events` row, so nothing records that Eulen has no
-academic source stack — and §10.1.1's requirement 3 exists precisely so a quality
-regression from a quietly missing source is distinguishable from a model regression. Phase
-8 replaces each of these three registrations with a real implementation; the descent, the
-telemetry and the honesty copy change not at all.
+**Phase 8 replaced three `UnavailableSource` registrations with real rungs, and nothing else
+changed.** That is what the placeholder was for: the descent, the telemetry, the capability
+states and the honesty copy are all exactly as Phase 7 left them, because a rung that reports
+unavailable and a rung that reports `empty` were always the same shape to the code that walks
+them. The three are now `AcademicSource` (§10.7), `PaperPassageSource` (§10.9) and
+`WebSearchSource` (§10.9), and each still answers `available()` honestly from its own
+configuration.
 
 **Everything is built here rather than per turn.** The reranker holds a loaded
-cross-encoder, the router holds a Redis-backed cache, and each source holds a database.
-Rebuilding any of them per turn would put a model load or a connection on the busiest path
-in the product.
+cross-encoder, the router holds a Redis-backed cache, each source holds a database, and the
+external rungs hold HTTP clients. Rebuilding any of them per turn would put a model load or
+a connection on the busiest path in the product.
 
 **Configuration is not availability** (§32.44). An unconfigured reranker produces a real
-stage that does not rerank; an unconfigured embedding model produces a descent whose vector
-arm does not rank. Neither is a disabled retrieval layer, and neither is reported as one.
+stage that does not rerank; an unset Elicit key produces a provider that reports
+unavailable inside a rung that is still available through six others; an unset Firecrawl key
+produces a fetch ladder that stops at rung 1 and a paper-passages rung that is skipped and
+recorded. None of those is a disabled retrieval layer, and none is reported as one.
+
+**One `httpx2` client is shared by every academic provider and by Brave**, and Tavily gets
+its own — see `websearch.py` for why that asymmetry is a credential-scoping requirement
+rather than an inconsistency.
 """
 
 from __future__ import annotations
@@ -32,33 +38,35 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final
 
+import httpx2
+
 from config.base import AppSettings
+from eulen.accounts.credits import CreditService
 from eulen.data.engine import Database
 from eulen.data.redis import Cache, RedisConnection
 from eulen.knowledge import library, rerank
+from eulen.knowledge.external import websearch
+from eulen.knowledge.external.academic import AcademicSource
+from eulen.knowledge.external.cache import WebCache
+from eulen.knowledge.external.fetch import BrowserFetcher, FetchLadder, FetchPolicy
+from eulen.knowledge.external.firecrawl import FirecrawlClient
+from eulen.knowledge.external.language import LanguageVerifier
+from eulen.knowledge.external.papers import PaperPassageSource
+from eulen.knowledge.external.providers import AcademicProvider
+from eulen.knowledge.external.providers.arxiv import ArxivProvider
+from eulen.knowledge.external.providers.crossref import CrossrefProvider
+from eulen.knowledge.external.providers.doaj import DoajProvider
+from eulen.knowledge.external.providers.elicit import ElicitProvider
+from eulen.knowledge.external.providers.openalex import OpenAlexProvider
+from eulen.knowledge.external.providers.pubmed import PubMedProvider
+from eulen.knowledge.external.providers.springer import SpringerProvider
+from eulen.knowledge.external.throttle import HostThrottle
 from eulen.knowledge.rerank import Reranker
 from eulen.knowledge.routing import Router
-from eulen.knowledge.sources import (
-    DescentBudget,
-    SourceKind,
-    SourceRegistry,
-    UnavailableSource,
-)
+from eulen.knowledge.sources import DescentBudget, SourceRegistry
 
 STATE_ATTRIBUTE: Final = "knowledge"
 """Where the runtime lives on `app.state`."""
-
-PHASE_EIGHT_SOURCES: Final[tuple[SourceKind, ...]] = (
-    SourceKind.ACADEMIC,
-    SourceKind.PAPER_PASSAGES,
-    SourceKind.WEB_SEARCH,
-)
-"""The rungs §10.1.1 names that this phase has no implementation for.
-
-Registered unavailable, for the reason this module's docstring gives. Listed as a constant
-rather than inline so the day Phase 8 implements one, the change is visibly *moving a name
-out of this tuple* rather than an edit somebody has to notice.
-"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +79,9 @@ class KnowledgeRuntime:
     top_k: int
     rung_ceiling: int
     descent_seconds: float
+    crossref: CrossrefProvider
+    """§32.40's retraction feed, held so the scheduled sweep can reach it without building a
+    second Crossref client with a second contact address (§21.4's honest identification)."""
 
     def budget(self) -> DescentBudget:
         """A fresh budget for one turn (§10.1.1 requirement 2).
@@ -81,19 +92,71 @@ class KnowledgeRuntime:
         return DescentBudget(rung_ceiling=self.rung_ceiling, seconds=self.descent_seconds)
 
 
+def build_fetch_policy(settings: AppSettings) -> FetchPolicy:
+    """§21.4's identification and bounds, as one object every rung shares.
+
+    Shared rather than per rung, because §21.4's constraints are properties of *Eulen's
+    fetching* rather than of any one transport — and a `User-Agent` that differed by rung
+    would make Eulen several crawlers to an origin reading its own logs.
+    """
+    return FetchPolicy(
+        user_agent=settings.fetch_user_agent,
+        timeout_seconds=settings.fetch_timeout_seconds,
+        max_bytes=settings.fetch_max_bytes,
+    )
+
+
+def build_academic_providers(
+    settings: AppSettings, client: httpx2.AsyncClient
+) -> tuple[AcademicProvider, ...]:
+    """§10.7's source stack, in the order a reader should meet it.
+
+    **The order decides nothing** — `AcademicSource` fans out concurrently and merges — so
+    this reads as an inventory rather than as a ranking. Every entry is free or free-tier;
+    JSTOR is excluded outright by §10.7 and has no module, and Semantic Scholar is
+    unavailable-until-confirmed with no ranking signal depending on it.
+    """
+    return (
+        OpenAlexProvider(
+            client,
+            api_key=settings.openalex_api_key,
+            mailto=settings.crossref_contact_email,
+        ),
+        DoajProvider(client),
+        CrossrefProvider(client, contact_email=settings.crossref_contact_email),
+        PubMedProvider(client, api_key=settings.pubmed_api_key),
+        ArxivProvider(client),
+        SpringerProvider(client, api_key=settings.springer_nature_api_key),
+        ElicitProvider(client, api_key=settings.elicit_api_key),
+    )
+
+
 def build_knowledge_runtime(
-    settings: AppSettings, database: Database, redis: RedisConnection
+    settings: AppSettings,
+    database: Database,
+    redis: RedisConnection,
+    metering: CreditService,
+    client: httpx2.AsyncClient,
 ) -> KnowledgeRuntime:
     """Assemble §10's retrieval layer from the settings surface.
 
-    The two internal rungs are registered first because they are rungs 1 and 2 — but the
-    *order they are registered in* decides nothing: `SourceRegistry.ordered` sorts by the
-    priority each carries, so this function reads top to bottom for a human without the
-    descent depending on it (§10.1.1).
+    Rungs are registered in priority order for a human reader; the *order they are registered
+    in* decides nothing, because `SourceRegistry.ordered` sorts by the priority each carries
+    (§10.1.1).
+
+    `metering` and `client` arrive from the caller rather than being built here: the credit
+    service is the same one every other metered path uses (§0.3 — nothing reaches a provider
+    except through it), and the HTTP client is the process's one shared pool (§27).
     """
     reranker = rerank.build(
         settings.retrieval_reranker_model, model_type=settings.retrieval_reranker_type
     )
+    verifier = LanguageVerifier(arabic_ratio=settings.arabic_verification_ratio)
+    policy = build_fetch_policy(settings)
+    firecrawl = FirecrawlClient(
+        settings.firecrawl_api_key, timeout_seconds=settings.fetch_timeout_seconds
+    )
+    crossref = CrossrefProvider(client, contact_email=settings.crossref_contact_email)
 
     def corpus_rung(
         factory: Callable[..., library.CorpusSource],
@@ -118,8 +181,55 @@ def build_knowledge_runtime(
     registry = SourceRegistry()
     registry.register(corpus_rung(library.book_library))
     registry.register(corpus_rung(library.personal_material))
-    for kind in PHASE_EIGHT_SOURCES:
-        registry.register(UnavailableSource(kind=kind))
+    registry.register(
+        AcademicSource(
+            providers=build_academic_providers(settings, client),
+            database=database,
+            reranker=reranker,
+            verifier=verifier,
+            english_configuration=settings.retrieval_text_search_config_en,
+            arabic_configuration=settings.retrieval_text_search_config_ar,
+            candidate_limit=settings.retrieval_candidate_limit,
+            relevance_floor=settings.retrieval_relevance_floor,
+        )
+    )
+    registry.register(
+        PaperPassageSource(
+            firecrawl=firecrawl,
+            database=database,
+            reranker=reranker,
+            verifier=verifier,
+            english_configuration=settings.retrieval_text_search_config_en,
+            arabic_configuration=settings.retrieval_text_search_config_ar,
+            relevance_floor=settings.retrieval_relevance_floor,
+        )
+    )
+    registry.register(
+        websearch.WebSearchSource(
+            provider=websearch.build_provider(
+                settings.web_search_provider,
+                api_key=settings.web_search_api_key,
+                client=client,
+                policy=policy,
+            ),
+            ladder=FetchLadder(
+                policy=policy,
+                host_throttle=HostThrottle(
+                    redis,
+                    requests_per_minute=settings.fetch_host_requests_per_minute,
+                    penalty=timedelta(seconds=settings.fetch_host_penalty_seconds),
+                ),
+                firecrawl=firecrawl,
+                browser=BrowserFetcher(settings.browser_cdp_url, policy=policy),
+            ),
+            cache=WebCache(ttl=timedelta(hours=settings.web_cache_ttl_hours)),
+            database=database,
+            reranker=reranker,
+            metering=metering,
+            english_configuration=settings.retrieval_text_search_config_en,
+            arabic_configuration=settings.retrieval_text_search_config_ar,
+        )
+    )
 
     return KnowledgeRuntime(
         router=Router(Cache(redis), ttl=timedelta(seconds=settings.router_cache_seconds)),
@@ -128,7 +238,14 @@ def build_knowledge_runtime(
         top_k=settings.retrieval_top_k,
         rung_ceiling=settings.retrieval_rung_ceiling,
         descent_seconds=settings.retrieval_descent_timeout_seconds,
+        crossref=crossref,
     )
 
 
-__all__ = ["PHASE_EIGHT_SOURCES", "STATE_ATTRIBUTE", "KnowledgeRuntime", "build_knowledge_runtime"]
+__all__ = [
+    "STATE_ATTRIBUTE",
+    "KnowledgeRuntime",
+    "build_academic_providers",
+    "build_fetch_policy",
+    "build_knowledge_runtime",
+]

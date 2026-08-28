@@ -356,26 +356,68 @@ async def test_the_language_preference_round_trips(
     assert stored.preferred_language is Language.AR
 
 
-async def test_a_preference_with_no_gate_yet_is_still_not_settable(
+async def test_a_preference_with_no_mechanism_yet_is_still_not_settable(
     api: httpx2.AsyncClient, identity: StubIdentityProvider
 ) -> None:
-    """A setter shipped before its gate is a setting the server cannot refuse.
+    """A setter shipped before the mechanism that makes it mean something is a setting the
+    server accepts and ignores.
 
-    Each tier-gated preference arrives with the phase that owns its gate — the reasoning
-    dial with Phase 5 (§9.5), web search with Phase 8 (§10.9) — and until then the
-    endpoint refuses the key rather than accepting and ignoring it. `reasoning_default`
-    has since arrived, and `tests/eulen/accounts/test_preferences.py` covers both halves
-    of its gate; `web_search_enabled` has not, so it is what holds this rule now.
+    Each preference arrives with the phase that owns what enforces it — the reasoning dial
+    with Phase 5 (§9.5) and its tier gate, `web_search_enabled` with Phase 8 (§10.9) and the
+    separate quota that meters it (§18.2). Until then the endpoint refuses the key.
+
+    `reasoning_default` and `web_search_enabled` have both since arrived, so
+    `council_reasoning_default` (§13.4, Phase 10) is what holds this rule now.
     """
     await _signed_in(api, identity)
 
     response = await api.patch(
         "/v1/me/preferences",
         headers=bearer("token"),
-        json={"preferred_language": "en", "web_search_enabled": True},
+        json={"preferred_language": "en", "council_reasoning_default": "high"},
     )
 
     assert response.status_code == 422
+
+
+async def test_the_web_search_toggle_round_trips(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
+) -> None:
+    """§4.10.1's one user-toggleable retrieval source (§10.9).
+
+    Off by default and settable on every tier: web search is included everywhere
+    (`EULEN_UX_BLUEPRINT.md` §10.2) and what differs is §18.2's separate quota, enforced where
+    the call is made rather than where the switch is flipped.
+    """
+    body = await _signed_in(api, identity)
+    assert body["web_search_enabled"] is False
+
+    response = await api.patch(
+        "/v1/me/preferences", headers=bearer("token"), json={"web_search_enabled": True}
+    )
+
+    assert response.json()["web_search_enabled"] is True
+    stored = (await session.execute(select(User))).scalars().one()
+    assert stored.web_search_enabled is True
+
+
+async def test_the_web_search_toggle_is_not_tier_gated(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """**Checked against nothing, and that is the decision.**
+
+    An account with no paid subscription resolves to Idle (§32.58), and Idle includes web
+    search — capped rather than absent. Refusing the toggle here would deny a capability their
+    plan carries, and refusing it because their quota is spent would make a preference expire:
+    a setting that silently reverts is the same lie as one that is silently downgraded.
+    """
+    await _signed_in(api, identity)
+
+    response = await api.patch(
+        "/v1/me/preferences", headers=bearer("token"), json={"web_search_enabled": True}
+    )
+
+    assert response.status_code == 200
 
 
 # ------------------------------------------------------- reference-entity display ---

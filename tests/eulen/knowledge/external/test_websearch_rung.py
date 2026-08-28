@@ -1,0 +1,490 @@
+"""Rung 5 end to end: the toggle, the quota, the cache, and the choke point (§29.3).
+
+Split from `test_websearch.py` because everything here needs both real Postgres and real
+Redis — the toggle is a `users` column, the quota is a token bucket, and the passages have to
+become `corpus_chunks` rows before they can be cited.
+
+The three properties, in the order a turn meets them:
+
+1. **Consent** (§4.10.1). A student who has not enabled web search is `not_checked` with
+   `not_entitled`, recorded rather than omitted.
+2. **Budget** (§18.2). A spent web-search quota skips the rung and **never fails the turn** —
+   the general pool paid for the turn, this pool paid for one optional source. A completed
+   search settles at its full weight, because for a non-model action the weight *is* the cost.
+3. **The boundary** (§21.4). Whatever a discovery provider returns is a URL, and the only way
+   it becomes text is down the ladder and through `boundary.extract`.
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+
+import httpx2
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from config.base import AppSettings
+from eulen.accounts.buckets import BucketEngine
+from eulen.accounts.credits import CreditService
+from eulen.accounts.metering import Action
+from eulen.accounts.models import User
+from eulen.accounts.subscriptions import (
+    SubscriptionStatus,
+    Tier,
+    TransitionReason,
+    transition,
+)
+from eulen.analytics.tinybird import CostLedgerStream
+from eulen.data.engine import Database
+from eulen.data.redis import RedisConnection
+from eulen.knowledge.external.boundary import RawResponse
+from eulen.knowledge.external.cache import WebCache
+from eulen.knowledge.external.fetch import AuthenticationWallError, ThrottledError
+from eulen.knowledge.external.guard import SSRFRejectedError
+from eulen.knowledge.external.websearch import SearchResult, WebSearchSource
+from eulen.knowledge.models import CapabilityState, NotCheckedReason
+from eulen.knowledge.rerank import NoReranker
+from eulen.knowledge.sources import SourceKind, SourceRequest
+
+pytestmark = pytest.mark.usefixtures("database", "redis")
+
+ARTICLE = (
+    "<html><head><title>Photosynthesis today</title></head><body>"
+    "<nav>Home | Subscribe</nav><article><p>"
+    + ("Chloroplasts convert light energy into chemical energy. " * 30)
+    + "</p></article><footer>Cookie policy</footer></body></html>"
+)
+CHALLENGE = (
+    "<html><head><title>Just a moment...</title></head><body>"
+    "<h1>Checking your browser</h1></body></html>"
+)
+
+
+@dataclass
+class StubSearch:
+    results: tuple[SearchResult, ...] = ()
+    is_available: bool = True
+    calls: list[str] = field(default_factory=list)
+
+    @property
+    def name(self) -> str:
+        return "stub"
+
+    def available(self) -> bool:
+        return self.is_available
+
+    async def search(self, query: str, *, limit: int, timeout: float) -> tuple[SearchResult, ...]:
+        self.calls.append(query)
+        return self.results
+
+    async def aclose(self) -> None:
+        return None
+
+
+@dataclass
+class StubLadder:
+    """A fetch ladder scripted per URL, including the four honest refusals."""
+
+    bodies: dict[str, str] = field(default_factory=dict)
+    raises: dict[str, Exception] = field(default_factory=dict)
+    fetched: list[str] = field(default_factory=list)
+
+    async def fetch(self, url: str) -> RawResponse:
+        self.fetched.append(url)
+        if url in self.raises:
+            raise self.raises[url]
+        return RawResponse(
+            url=url, status=200, headers={}, body=self.bodies.get(url, ARTICLE), rung="impersonate"
+        )
+
+
+@pytest.fixture
+def metering(api_settings: AppSettings, redis: RedisConnection) -> CreditService:
+    stream = CostLedgerStream(httpx2.AsyncClient(), api_url=None, token=None, datasource="unused")
+    return CreditService(api_settings, BucketEngine(redis), stream, overage_purchasable=False)
+
+
+@pytest.fixture
+async def enabled_student(database: Database) -> uuid.UUID:
+    """A student with web search switched on, and a plan (§32.58 resolves none to Idle)."""
+    async with database.session() as db:
+        user = User(email=f"{uuid.uuid4().hex}@example.edu.jo", web_search_enabled=True)
+        db.add(user)
+        await db.flush()
+        await transition(
+            db,
+            user.id,
+            tier=Tier.MACH,
+            status=SubscriptionStatus.ACTIVE,
+            reason=TransitionReason.CHECKOUT,
+            at=datetime.now(UTC),
+        )
+        return user.id
+
+
+@pytest.fixture
+async def disabled_student(database: Database) -> uuid.UUID:
+    async with database.session() as db:
+        user = User(email=f"{uuid.uuid4().hex}@example.edu.jo", web_search_enabled=False)
+        db.add(user)
+        await db.flush()
+        return user.id
+
+
+def rung(
+    *,
+    database: Database,
+    metering: CreditService,
+    provider: StubSearch,
+    ladder: StubLadder,
+    ttl_hours: int = 168,
+) -> WebSearchSource:
+    return WebSearchSource(
+        provider=provider,
+        ladder=ladder,  # type: ignore[arg-type]
+        cache=WebCache(ttl=timedelta(hours=ttl_hours)),
+        database=database,
+        reranker=NoReranker(),
+        metering=metering,
+        english_configuration="english",
+        arabic_configuration="arabic",
+    )
+
+
+def request(user_id: uuid.UUID | None, **overrides: object) -> SourceRequest:
+    fields: dict[str, object] = {
+        "query": "recent findings on photosynthesis",
+        "language": "en",
+        "embedding": None,
+        "wanted": 8,
+        "deadline_seconds": 5.0,
+        "user_id": user_id,
+    }
+    fields.update(overrides)
+    return SourceRequest(**fields)  # type: ignore[arg-type]
+
+
+# ------------------------------------------------------------------- consent ---
+
+
+async def test_a_student_who_has_not_enabled_web_search_is_recorded_not_omitted(
+    database: Database, metering: CreditService, disabled_student: uuid.UUID
+) -> None:
+    """§4.10.1's toggle, and §10.11's discipline about how a skipped rung is reported.
+
+    Recorded so an answer that could have been better with the web says so, rather than being
+    quietly worse with nothing in `retrieval_events` to explain it.
+    """
+    provider = StubSearch(results=(SearchResult(url="https://a.test/1"),))
+    ladder = StubLadder()
+
+    outcome = await rung(
+        database=database, metering=metering, provider=provider, ladder=ladder
+    ).search(request(disabled_student))
+
+    assert outcome.state is CapabilityState.NOT_CHECKED
+    assert outcome.not_checked_reason is NotCheckedReason.NOT_ENTITLED
+    assert provider.calls == []
+    assert ladder.fetched == []
+
+
+async def test_a_turn_with_no_principal_is_not_permitted(
+    database: Database, metering: CreditService
+) -> None:
+    """The evaluation harness and anything that is not a student's turn carry no `user_id`,
+    and the safe reading of a missing principal is that nobody consented to reaching the open
+    web on their behalf."""
+    outcome = await rung(
+        database=database, metering=metering, provider=StubSearch(), ladder=StubLadder()
+    ).search(request(None))
+
+    assert outcome.not_checked_reason is NotCheckedReason.NOT_ENTITLED
+
+
+def test_availability_is_about_configuration_rather_than_consent(
+    database: Database, metering: CreditService
+) -> None:
+    """**A deliberate separation.**
+
+    `available()` answers "can this deployment do web search at all", which is configuration;
+    the toggle answers "may Eulen do it for this student", which is consent. Collapsing them
+    would record a student's switched-off preference as `source_unavailable` — a claim about
+    Eulen's plumbing rather than about their choice.
+    """
+    configured = rung(
+        database=database, metering=metering, provider=StubSearch(), ladder=StubLadder()
+    )
+    unconfigured = rung(
+        database=database,
+        metering=metering,
+        provider=StubSearch(is_available=False),
+        ladder=StubLadder(),
+    )
+
+    assert configured.available()
+    assert not unconfigured.available()
+
+
+# --------------------------------------------------------------------- budget ---
+
+
+async def test_an_enabled_student_gets_web_results(
+    session: AsyncSession,
+    database: Database,
+    metering: CreditService,
+    enabled_student: uuid.UUID,
+) -> None:
+    """The ordinary path: discovery, ladder, boundary, corpus, passages."""
+    provider = StubSearch(results=(SearchResult(url="https://a.test/1", title="A page"),))
+
+    outcome = await rung(
+        database=database, metering=metering, provider=provider, ladder=StubLadder()
+    ).search(request(enabled_student))
+
+    assert outcome.state is CapabilityState.OK
+    assert outcome.passages
+    assert all(p.disclosure == SourceKind.WEB_SEARCH.disclosure for p in outcome.passages)
+
+
+async def test_a_completed_search_spends_the_web_search_quota(
+    session: AsyncSession,
+    database: Database,
+    metering: CreditService,
+    enabled_student: uuid.UUID,
+) -> None:
+    """§18.5 reserves before the work and §18.6 settles it.
+
+    For a non-model action the weight *is* the cost — there are no tokens to reconcile — so a
+    completed search settles at its full weight rather than being refunded.
+    """
+    from eulen.accounts import subscriptions
+
+    async with database.session() as db:
+        subscription = await subscriptions.resolve(db, enabled_student)
+        before = (await metering.usage(db, subscription, datetime.now(UTC))).web_search.remaining_5h
+
+    await rung(
+        database=database,
+        metering=metering,
+        provider=StubSearch(results=(SearchResult(url="https://a.test/1"),)),
+        ladder=StubLadder(),
+    ).search(request(enabled_student))
+
+    async with database.session() as db:
+        subscription = await subscriptions.resolve(db, enabled_student)
+        after = (await metering.usage(db, subscription, datetime.now(UTC))).web_search.remaining_5h
+
+    assert after < before
+
+
+async def test_a_spent_quota_skips_the_rung_without_failing_the_turn(
+    session: AsyncSession,
+    database: Database,
+    metering: CreditService,
+    enabled_student: uuid.UUID,
+) -> None:
+    """**§18.2's two pools, and why the rung is skipped rather than failed.**
+
+    The general pool paid for the turn; this pool paid for one optional source. §10.1.1's
+    descent continues past a rung it could not afford exactly as it continues past one that was
+    unavailable — so the state is `not_checked` with `quota_exhausted`, never `error`.
+    """
+    from eulen.accounts import subscriptions
+
+    async with database.session() as db:
+        subscription = await subscriptions.resolve(db, enabled_student)
+        # Drain the separate pool without touching the general one.
+        for _ in range(40):
+            admission = await metering.reserve(
+                db, subscription, action=Action.WEB_SEARCH_CALL, now=datetime.now(UTC)
+            )
+            if admission.reservation is None:
+                break
+
+    provider = StubSearch(results=(SearchResult(url="https://a.test/1"),))
+    outcome = await rung(
+        database=database, metering=metering, provider=provider, ladder=StubLadder()
+    ).search(request(enabled_student))
+
+    assert outcome.state is CapabilityState.NOT_CHECKED
+    assert outcome.not_checked_reason is NotCheckedReason.QUOTA_EXHAUSTED
+    assert provider.calls == []
+
+
+async def test_a_failed_search_returns_its_reservation(
+    session: AsyncSession,
+    database: Database,
+    metering: CreditService,
+    enabled_student: uuid.UUID,
+) -> None:
+    """§18.5: "a cancelled or failed generation releases its reservation minus work actually
+    performed", and a call that never reached a provider performed none."""
+    from eulen.accounts import subscriptions
+
+    @dataclass
+    class BrokenSearch(StubSearch):
+        async def search(
+            self, query: str, *, limit: int, timeout: float
+        ) -> tuple[SearchResult, ...]:
+            raise RuntimeError("provider is down")
+
+    async with database.session() as db:
+        subscription = await subscriptions.resolve(db, enabled_student)
+        before = (await metering.usage(db, subscription, datetime.now(UTC))).web_search.remaining_5h
+
+    outcome = await rung(
+        database=database, metering=metering, provider=BrokenSearch(), ladder=StubLadder()
+    ).search(request(enabled_student))
+
+    async with database.session() as db:
+        subscription = await subscriptions.resolve(db, enabled_student)
+        after = (await metering.usage(db, subscription, datetime.now(UTC))).web_search.remaining_5h
+
+    assert outcome.state is CapabilityState.ERROR
+    assert after == pytest.approx(Decimal(before), rel=1e-6)
+
+
+# ------------------------------------------------------------------ the boundary ---
+
+
+async def test_a_challenge_page_never_becomes_a_passage(
+    session: AsyncSession,
+    database: Database,
+    metering: CreditService,
+    enabled_student: uuid.UUID,
+) -> None:
+    """§21.4: Eulen must never cite an interstitial as a grounded source.
+
+    The other result answers, so this is not passing because the rung returned nothing.
+    """
+    provider = StubSearch(
+        results=(SearchResult(url="https://blocked.test/1"), SearchResult(url="https://a.test/2"))
+    )
+    ladder = StubLadder(bodies={"https://blocked.test/1": CHALLENGE})
+
+    outcome = await rung(
+        database=database, metering=metering, provider=provider, ladder=ladder
+    ).search(request(enabled_student))
+
+    assert outcome.state is CapabilityState.OK
+    quoted = " ".join(p.text for p in outcome.passages)
+    assert "Checking your browser" not in quoted
+    assert "Chloroplasts convert" in quoted
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        AuthenticationWallError("behind a login"),
+        ThrottledError("host is cooling"),
+        SSRFRejectedError("http://169.254.169.254/", "not routable"),
+        RuntimeError("transport failed"),
+    ],
+    ids=["auth-wall", "throttled", "ssrf", "transport"],
+)
+async def test_each_honest_refusal_costs_one_result_and_not_the_rung(
+    session: AsyncSession,
+    database: Database,
+    metering: CreditService,
+    enabled_student: uuid.UUID,
+    failure: Exception,
+) -> None:
+    """Four different reasons a URL contributes nothing, and none of them is the rung's
+    failure.
+
+    A wall is a page Eulen may not read, a throttle is a host Eulen chose not to ask, a
+    rejection is a URL that should never have been fetched, and a transport error is a fetch
+    that did not work.
+    """
+    provider = StubSearch(
+        results=(SearchResult(url="https://bad.test/1"), SearchResult(url="https://a.test/2"))
+    )
+    ladder = StubLadder(raises={"https://bad.test/1": failure})
+
+    outcome = await rung(
+        database=database, metering=metering, provider=provider, ladder=ladder
+    ).search(request(enabled_student))
+
+    assert outcome.state is CapabilityState.OK
+    assert outcome.passages
+
+
+async def test_every_result_failing_is_empty_rather_than_error(
+    session: AsyncSession,
+    database: Database,
+    metering: CreditService,
+    enabled_student: uuid.UUID,
+) -> None:
+    """The search itself succeeded and produced URLs; none of them yielded usable content."""
+    provider = StubSearch(results=(SearchResult(url="https://blocked.test/1"),))
+    ladder = StubLadder(bodies={"https://blocked.test/1": CHALLENGE})
+
+    outcome = await rung(
+        database=database, metering=metering, provider=provider, ladder=ladder
+    ).search(request(enabled_student))
+
+    assert outcome.state is CapabilityState.EMPTY
+
+
+async def test_discovery_returning_nothing_is_empty(
+    session: AsyncSession,
+    database: Database,
+    metering: CreditService,
+    enabled_student: uuid.UUID,
+) -> None:
+    outcome = await rung(
+        database=database, metering=metering, provider=StubSearch(), ladder=StubLadder()
+    ).search(request(enabled_student))
+
+    assert outcome.state is CapabilityState.EMPTY
+
+
+# --------------------------------------------------------------------- the cache ---
+
+
+async def test_a_second_turn_reuses_the_cached_page(
+    session: AsyncSession,
+    database: Database,
+    metering: CreditService,
+    enabled_student: uuid.UUID,
+) -> None:
+    """**§4.10.2's saving, and §10.10's content-scoped sharing.**
+
+    A page another turn already fetched costs nothing to reuse, and the text it stores has
+    already been through §21.4's pipeline — which is why re-serving it is safe as well as
+    cheap.
+    """
+    provider = StubSearch(results=(SearchResult(url="https://a.test/1"),))
+    ladder = StubLadder()
+    source = rung(database=database, metering=metering, provider=provider, ladder=ladder)
+
+    await source.search(request(enabled_student))
+    await source.search(request(enabled_student))
+
+    assert ladder.fetched == ["https://a.test/1"]
+
+
+async def test_a_removed_page_is_not_served_stale(
+    session: AsyncSession,
+    database: Database,
+    metering: CreditService,
+    enabled_student: uuid.UUID,
+) -> None:
+    """§10.10: a `removed` entry is marked unusable for grounding and surfaced honestly rather
+    than served stale — and it is not re-fetched either, because the page is gone."""
+    provider = StubSearch(results=(SearchResult(url="https://a.test/1"),))
+    ladder = StubLadder()
+    source = rung(database=database, metering=metering, provider=provider, ladder=ladder)
+
+    await source.search(request(enabled_student))
+
+    async with database.session() as db:
+        await WebCache(ttl=timedelta(hours=1)).mark_removed(db, "https://a.test/1")
+
+    outcome = await source.search(request(enabled_student))
+
+    assert outcome.state is CapabilityState.EMPTY
+    assert ladder.fetched == ["https://a.test/1"]

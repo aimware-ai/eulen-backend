@@ -1,0 +1,332 @@
+"""§10.7's credibility signals, and §32.40's exclusion (§10.5, §10.7, §25.3, §32.40).
+
+**Credibility here is a heuristic proxy, deliberately — not a paid subscription and not an
+accepted gap** (§10.7). No free, API-accessible predatory-journal blocklist exists: Beall's
+List is defunct and Cabells, the main paid successor, has no confirmed API. What Eulen
+builds instead is everything that is both free and live:
+
+| Signal | Source | Effect |
+|---|---|---|
+| Retraction | Crossref / Retraction Watch | **Excluded from grounding entirely** |
+| DOAJ membership | DOAJ | A positive legitimacy boost |
+| Citation count | OpenAlex, Crossref | Re-ranking, log-scaled |
+| Recency | Any provider's year | Re-ranking, recent-favouring |
+
+**Retraction is exclusion, not down-ranking, and that is the decision rather than a strict
+reading of one** (§32.40). Down-ranking still permits a retracted paper to ground a claim —
+it only makes it less likely — which is precisely the failure the signal exists to prevent.
+A student citing a withdrawn study in coursework is the concrete harm, and it is not
+mitigated by that study having ranked fourth instead of first. `excluded` is therefore
+consulted *before* ranking, and a retracted record is removed from the candidate set rather
+than penalised inside it.
+
+**The scheduled refresh is what makes exclusion hold over time** (§32.40, §24.1). A source
+can become retracted after Eulen first cited it, so a status read once at first encounter
+would keep citing a withdrawn paper indefinitely. `jobs.py` re-asks Crossref on a schedule,
+oldest belief first.
+
+**`in_doaj` is three-valued and the third value is load-bearing** (§32.44). `None` means *not
+checked*, which is not the same fact as "not in DOAJ" — and collapsing them would let one
+unreachable DOAJ turn every source in a result set into an apparent non-member, silently
+reordering a student's evidence with nothing in the telemetry to show it happened.
+
+**Adjustments are additive on the same `[0, 1]` scale `ranking.blend` uses**, for the reason
+`silos.py` records: an additive boost moves a candidate a fixed distance regardless of how
+well it already scored, while a multiplicative one amplifies a strong match more than a weak
+one — which turns a credibility signal into a relevance signal.
+
+**Every weight here is small on purpose.** These are signals about a *source*, not about
+whether it answers the question, and a boost large enough to lift an irrelevant
+highly-cited paper above a relevant recent one would be optimising the wrong thing.
+Relevance is the reranker's judgement; this is a thumb on the scale between candidates that
+already answer.
+"""
+
+from __future__ import annotations
+
+import math
+import uuid
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Final
+
+from sqlalchemy import ColumnElement, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from eulen.knowledge.external.models import SourceRecord
+
+DOAJ_BOOST: Final = 0.04
+"""What confirmed DOAJ membership adds to a candidate's score (§10.7).
+
+DOAJ vets a journal's editorial process, licensing and transparency before listing it, which
+makes membership the only *positive* legitimacy signal in this stack that rests on somebody
+having actually looked. Small because it says the venue is legitimate, not that the paper
+answers the question — and an absent membership is not evidence of the opposite, since
+plenty of reputable journals are simply not open access.
+"""
+
+CITATION_BOOST_CEILING: Final = 0.06
+"""The most citation count can add (§10.7).
+
+Capped because citations are a lagging, field-dependent measure: a 2026 paper in a small
+field and a 1998 paper in molecular biology are not comparable on this axis, and an
+uncapped boost would make Eulen systematically prefer old, well-known work to current work
+— which is close to the opposite of what a student researching a current question needs.
+"""
+
+CITATION_SCALE: Final = 1000.0
+"""The count at which the citation boost reaches its ceiling.
+
+Log-scaled, so the first ten citations are worth far more than the difference between four
+hundred and five hundred. That matches how the signal actually carries information: being
+cited at all separates a paper from the long tail, while being cited a great deal separates
+it mostly from other well-cited papers.
+"""
+
+RECENCY_BOOST_CEILING: Final = 0.04
+RECENCY_HALF_LIFE_YEARS: Final = 8.0
+"""§10.7's recency re-ranking, as a decay rather than a cliff.
+
+A half-life rather than a cutoff because the value of recency is continuous and
+field-dependent: a five-year-old clinical trial is stale and a five-year-old proof is not.
+Eight years is long enough that foundational work is not pushed under current work, short
+enough that a current answer is preferred where both exist.
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class CredibilitySignals:
+    """What a provider told Eulen about one work.
+
+    Assembled from whichever providers answered — OpenAlex supplies citation counts, DOAJ
+    supplies membership, Crossref supplies retraction — and merged into one `source_records`
+    row so a later turn reads one fact rather than re-asking three services.
+    """
+
+    doi: str | None = None
+    external_ids: Mapping[str, str] = field(default_factory=dict)
+    in_doaj: bool | None = None
+    retracted: bool = False
+    citation_count: int | None = None
+    year: int | None = None
+
+    @property
+    def key(self) -> str | None:
+        """The identifier this work is stored and looked up under.
+
+        DOI first because it is the one identifier every provider in §10.7's stack agrees
+        on; otherwise the first external identifier, scheme-prefixed so `openalex:W123` and
+        `arxiv:W123` cannot collide. `None` for a work with no identifier at all, which is
+        storable but not re-findable — and is therefore not stored, since a row nothing can
+        look up is a row that only grows.
+        """
+        if self.doi:
+            return f"doi:{self.doi}"
+        for scheme in sorted(self.external_ids):
+            value = self.external_ids[scheme]
+            if value:
+                return f"{scheme}:{value}"
+        return None
+
+
+def normalise_doi(value: str | None) -> str | None:
+    """A DOI in the one form `source_records.doi` stores.
+
+    Lower-cased because a DOI is case-insensitive by specification, and stripped of every
+    wrapper providers put around it — Crossref returns the bare form, OpenAlex returns the
+    `https://doi.org/` form, and older records carry the `dx.doi.org` host under either
+    scheme. Storing two spellings would give one work two rows and make the retraction answer
+    depend on which provider found it, which is the one answer in this module that must be
+    single-valued.
+
+    **Every prefix is enumerated under both schemes, and a test covers each**, because the
+    failure mode is silent: a missed spelling does not raise, it creates a duplicate row that
+    §32.40's exclusion then only half applies to.
+    """
+    if not value:
+        return None
+    candidate = value.strip().casefold()
+    for prefix in (
+        "https://doi.org/",
+        "http://doi.org/",
+        "https://dx.doi.org/",
+        "http://dx.doi.org/",
+        "doi:",
+    ):
+        if candidate.startswith(prefix):
+            candidate = candidate[len(prefix) :]
+            break
+    candidate = candidate.strip("/")
+    return candidate or None
+
+
+def excluded(record: SourceRecord | None) -> bool:
+    """Whether this source may not ground an answer at all (§32.40).
+
+    **The only hard gate in this module.** Everything else adjusts a score; this removes a
+    candidate. A record Eulen has never seen is not excluded — absence of a retraction record
+    is not evidence of retraction, and refusing every unseen source would exclude the whole
+    open-access corpus on its first encounter.
+    """
+    return record is not None and record.retracted
+
+
+def adjustment(record: SourceRecord | None, *, now_year: int) -> float:
+    """§10.5's stage-3 credibility adjustment for one candidate (§10.7).
+
+    Additive and bounded by construction: at most `DOAJ_BOOST + CITATION_BOOST_CEILING +
+    RECENCY_BOOST_CEILING`, which is 0.14 against a relevance score already on `[0, 1]`.
+    That ceiling is the design — it can reorder candidates that are close on relevance and
+    cannot lift one that is not relevant at all.
+
+    Returns `0.0` for a source with no record. An unknown source is treated as ordinary
+    rather than as suspect: §10.7's signals are *positive* ones, and penalising their absence
+    would make every paper Eulen has not yet catalogued rank below every one it has, which is
+    a bias about Eulen's own coverage rather than about the literature.
+    """
+    if record is None:
+        return 0.0
+    score = 0.0
+    if record.in_doaj is True:
+        score += DOAJ_BOOST
+    if record.citation_count is not None and record.citation_count > 0:
+        # `log1p` over a scale, so zero citations contribute nothing and the curve is
+        # steepest where the signal is most informative.
+        share = math.log1p(record.citation_count) / math.log1p(CITATION_SCALE)
+        score += CITATION_BOOST_CEILING * min(1.0, share)
+    if record.year is not None:
+        age = max(0, now_year - record.year)
+        score += RECENCY_BOOST_CEILING * (0.5 ** (age / RECENCY_HALF_LIFE_YEARS))
+    return score
+
+
+class CredibilityStore:
+    """Reads and writes `source_records` (§10.7, §32.40).
+
+    **Populated on first encounter and refreshed on a schedule**, exactly as §10.7 specifies.
+    A turn that meets a new DOI writes the signals it was given; the scheduled sweep re-asks
+    Crossref for the oldest beliefs. Neither path blocks the other, and neither is on the
+    critical path of an answer: a source that has never been catalogued still grounds
+    normally, it simply carries no boost.
+    """
+
+    async def load(self, session: AsyncSession, keys: Sequence[str]) -> dict[str, SourceRecord]:
+        """Every stored record for these `scheme:value` keys, in one query.
+
+        One query rather than one per candidate: a rung returns tens of results and a lookup
+        per result would put tens of round trips inside a turn's descent budget. The DOI and
+        external-identifier arms are `OR`ed rather than run separately for the same reason.
+        """
+        dois = [key[4:] for key in keys if key.startswith("doi:")]
+        others = [key for key in keys if not key.startswith("doi:")]
+        if not dois and not others:
+            return {}
+
+        conditions: list[ColumnElement[bool]] = []
+        if dois:
+            conditions.append(SourceRecord.doi.in_(tuple(dois)))
+        for key in others:
+            scheme, _, value = key.partition(":")
+            if scheme and value:
+                conditions.append(SourceRecord.external_ids.contains({scheme: value}))
+        rows = (await session.execute(select(SourceRecord).where(or_(*conditions)))).scalars()
+
+        found: dict[str, SourceRecord] = {}
+        for record in rows:
+            if record.doi:
+                found[f"doi:{record.doi}"] = record
+            for scheme, value in (record.external_ids or {}).items():
+                if isinstance(value, str) and value:
+                    found[f"{scheme}:{value}"] = record
+        return found
+
+    async def upsert(
+        self, session: AsyncSession, signals: CredibilitySignals, *, now: datetime
+    ) -> SourceRecord | None:
+        """Record what a provider said about one work, merging with what is already known.
+
+        **Merging rather than overwriting, and the asymmetry is deliberate.** Providers
+        answer different questions: OpenAlex knows citation counts, DOAJ knows membership,
+        Crossref knows retractions. A write that replaced the row with one provider's view
+        would erase the other two every time a different rung met the same paper — so a
+        `None` in `signals` means *this provider did not say*, and leaves the stored value
+        alone.
+
+        `retracted` is the one exception: it is `True`-sticky within a write, because a
+        provider that does not mention a retraction has not withdrawn one. Clearing it is the
+        scheduled sweep's job, where a full re-read of Crossref's answer is the evidence.
+        """
+        key = signals.key
+        if key is None:
+            return None
+        existing = (await self.load(session, (key,))).get(key)
+        doi = normalise_doi(signals.doi)
+
+        if existing is None:
+            record = SourceRecord(
+                id=uuid.uuid4(),
+                doi=doi,
+                external_ids=dict(signals.external_ids),
+                in_doaj=signals.in_doaj,
+                retracted=signals.retracted,
+                citation_count=signals.citation_count,
+                year=signals.year,
+                fetched_at=now,
+            )
+            session.add(record)
+            await session.flush()
+            return record
+
+        if doi and not existing.doi:
+            existing.doi = doi
+        merged: dict[str, Any] = dict(existing.external_ids or {})
+        merged.update({k: v for k, v in signals.external_ids.items() if v})
+        existing.external_ids = merged
+        if signals.in_doaj is not None:
+            existing.in_doaj = signals.in_doaj
+        if signals.retracted:
+            existing.retracted = True
+        if signals.citation_count is not None:
+            existing.citation_count = signals.citation_count
+        if signals.year is not None:
+            existing.year = signals.year
+        existing.fetched_at = now
+        await session.flush()
+        return existing
+
+    async def set_retracted(
+        self, session: AsyncSession, dois: Iterable[str], *, now: datetime
+    ) -> int:
+        """Mark these DOIs retracted, creating a record for any not yet seen (§32.40).
+
+        Creating rows for unseen DOIs is what makes the sweep *preventive* rather than
+        merely corrective: a paper Eulen has never retrieved but that Crossref has just
+        retracted is excluded the first time it is encountered, instead of grounding one
+        answer before the next sweep catches it.
+        """
+        marked = 0
+        for value in dois:
+            doi = normalise_doi(value)
+            if doi is None:
+                continue
+            record = await self.upsert(
+                session, CredibilitySignals(doi=doi, retracted=True), now=now
+            )
+            if record is not None:
+                marked += 1
+        return marked
+
+
+__all__ = [
+    "CITATION_BOOST_CEILING",
+    "CITATION_SCALE",
+    "DOAJ_BOOST",
+    "RECENCY_BOOST_CEILING",
+    "RECENCY_HALF_LIFE_YEARS",
+    "CredibilitySignals",
+    "CredibilityStore",
+    "adjustment",
+    "excluded",
+    "normalise_doi",
+]

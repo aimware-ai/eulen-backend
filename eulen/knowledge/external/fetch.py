@@ -1,0 +1,539 @@
+"""§32.43's fetch escalation ladder: `curl-cffi` → Firecrawl hosted → hosted browser
+(§10.9, §21.4, §32.43, §32.61).
+
+**Cost per document differs by roughly two orders of magnitude across the rungs, which is
+why the ladder is explicit rather than implicit** (§10.9). Each rung is tried only when the
+one beneath it produced a defined failure signal, so the common case pays the cheapest price
+and the hard case still gets an answer:
+
+1. **`impersonate`** — `curl-cffi`, TLS-fingerprint impersonation, no browser.
+   Milliseconds, negligible memory. Escalates on `403`/`429`/`503`, on a challenge, or on
+   content that plainly did not render.
+2. **`firecrawl`** — the hosted API: JS rendering, anti-bot handling and proxy rotation
+   behind one call (§32.42). Escalates when the page needs genuine interaction — clicking,
+   filling, paginating — that a single scrape cannot express.
+3. **`browser`** — `playwright` as a **client**, driving a hosted Chromium over CDP.
+
+**Rung 3 launches no local browser.** `playwright` connects over CDP to a browser somebody
+else runs (`BROWSER_CDP_URL`), so no browser binary and no OS-level dependency enters
+Eulen's image. That is what lets §32.43's third rung exist at all without opening the
+dependency, licence and runtime-provisioning gaps a bundled Chromium would open in §27, §28
+and §30.
+
+**No LLM-driven browsing, at any rung** (§32.43, §27). `browser-use`-style per-step
+navigation is rejected for MVP as the most expensive possible way to read a known URL: every
+page becomes a vision or DOM-serialisation prompt plus a reasoning step plus an action, for
+a task three deterministic rungs already solve. Its real use case — interactive sites
+requiring multi-step form-filling — is not Eulen's.
+
+**Two things the ladder never does, and they are the same rule from §21.4 seen twice.**
+Authentication and paywall boundaries are never bypassed, and a challenge is never solved.
+A `401`, `402` or `407` is *terminal*: the ladder stops, the caller records the block, and
+retrieval falls through the hierarchy (§10.1.1). Escalation exists for pages that need
+**rendering or interaction**, never for pages that need a credential Eulen does not have or
+a CAPTCHA somebody put there on purpose. A ladder that climbed harder at a locked door would
+be detection evasion wearing a retrieval architecture.
+
+**Every hop is re-validated, and that is what makes the SSRF guard hold.** A guard applied
+only to the URL the router chose is defeated by a `302` to `http://169.254.169.254/`, so
+rung 1 follows redirects itself, calling `resolve_and_pin` and the throttle again for each
+hop. Rungs 2 and 3 fetch from somebody else's network, where Eulen's private addresses are
+not reachable, so the guard's job there is validation rather than pinning — stated because
+the asymmetry is real and would otherwise look like an omission.
+
+**Nothing here returns text.** Every rung produces a `boundary.RawResponse`, which carries no
+route to prose. §32.60's single choke point is `boundary.extract`, and the type system is
+what keeps it single.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Final
+
+from curl_cffi import CurlOpt
+from curl_cffi.requests import AsyncSession
+
+from eulen.knowledge.external import antibot, throttle
+from eulen.knowledge.external.boundary import RawResponse
+from eulen.knowledge.external.firecrawl import FirecrawlClient
+from eulen.knowledge.external.guard import PinnedUrl, Resolver, resolve_and_pin, system_resolver
+from eulen.knowledge.external.throttle import HostThrottle
+
+logger = logging.getLogger(__name__)
+
+IMPERSONATION_PROFILE: Final = "chrome"
+"""The browser `curl-cffi` presents a TLS and HTTP/2 fingerprint for.
+
+Not disguise for its own sake — a default Python TLS fingerprint is refused outright by a
+large share of the academic and university hosts §10.7's stack has to reach, so without it
+rung 1 would escalate to a paid rung on ordinary pages and the ladder's whole cost argument
+would collapse. `identifying_headers` sends an honest `User-Agent` naming Eulen with a
+contact URL over the top of it (§21.4), so the fingerprint says "a browser" while the
+request says exactly who is asking.
+
+A family name rather than a pinned version, so the library tracks the current fingerprint
+without a release here.
+"""
+
+MAX_REDIRECTS: Final = 5
+"""How many hops one fetch may follow.
+
+Bounded because a redirect chain is attacker-controlled once the router has chosen a URL:
+each hop costs a resolution, a validation and a request, and an unbounded chain is a cheap
+way to spend a turn's whole descent budget on one URL. Five covers every legitimate
+canonicalisation, `http`→`https` upgrade and country-redirect this stack meets.
+"""
+
+_UNRENDERED_TEXT_FLOOR: Final = 400
+"""Below this much readable text, rung 1 escalates rather than accepting the page.
+
+The "unrendered or empty content" signal. A client-rendered page returns `200 OK` with a
+skeleton and its content in JavaScript — nothing is *wrong*, there is simply no article in
+the bytes, and accepting it would ground an answer in a navigation menu. Set above
+`antibot.INTEGRITY_TEXT_FLOOR` on purpose: that floor answers "is this a block", this one
+answers "is this worth escalating for", and the second is a lower bar than the first.
+"""
+
+
+class Rung(StrEnum):
+    """§32.43's three rungs, named rather than numbered.
+
+    Recorded on every `RawResponse` so §25.3 can see which rung answered. A run of turns
+    escalating to `firecrawl` on hosts that used to answer at `impersonate` is a fingerprint
+    that has aged, which is a cost regression with no other symptom.
+    """
+
+    IMPERSONATE = "impersonate"
+    FIRECRAWL = "firecrawl"
+    BROWSER = "browser"
+
+
+@dataclass(frozen=True, slots=True)
+class FetchPolicy:
+    """What every rung shares: identification, bounds, and the impersonation profile.
+
+    One object rather than parameters threaded through three fetchers, because §21.4's
+    constraints are properties of *Eulen's fetching* rather than of any one transport — and
+    a `User-Agent` that differed by rung would make Eulen three crawlers to an origin
+    reading its own logs.
+    """
+
+    user_agent: str
+    timeout_seconds: float
+    max_bytes: int
+    impersonate: str = IMPERSONATION_PROFILE
+    max_redirects: int = MAX_REDIRECTS
+
+    @property
+    def headers(self) -> dict[str, str]:
+        return throttle.identifying_headers(self.user_agent)
+
+
+class FetchError(RuntimeError):
+    """A fetch could not be completed. The caller records `error` (§10.11)."""
+
+
+class ThrottledError(FetchError):
+    """The host is over its budget or in cooldown, so Eulen chose not to ask (§21.4).
+
+    A distinct type because the honest capability state differs: this is `not_checked`, not
+    `error`. Eulen declining to make a request is a different fact from a request that
+    failed, and §10.11's whole discipline is that those stay apart.
+    """
+
+
+class AuthenticationWallError(FetchError):
+    """The page is behind authentication or payment, and that boundary is never crossed
+    (§21.4).
+
+    Terminal by construction: it is raised in place of escalating, so no rung can be reached
+    by meeting a wall. Named rather than folded into `FetchError` so the log line says what
+    happened — "we stopped because it was locked" is an operational fact worth being able to
+    count, and it is the one failure in this module that is not a failure at all.
+    """
+
+
+class BrowserFetcher:
+    """Rung 3: a hosted Chromium, driven over CDP by `playwright` as a client (§32.43).
+
+    **The rung reached for interaction, not for locks.** A page that needs a click to reveal
+    its content, a paginated result list, a viewer that renders on scroll — those are pages
+    Eulen is entitled to read and cannot read in one request. A login form is not one of
+    them, and this rung has no credential store, no form-filling of authentication fields
+    and no challenge handling, which is §21.4's prohibition expressed as an absence of
+    capability rather than as a rule somebody has to remember.
+
+    **Unconfigured is an unavailable rung, never an error** (§32.44). With no
+    `BROWSER_CDP_URL` the ladder stops at Firecrawl and records which rung answered.
+    """
+
+    def __init__(self, cdp_url: str | None, *, policy: FetchPolicy) -> None:
+        self._cdp_url = cdp_url
+        self._policy = policy
+
+    @property
+    def is_configured(self) -> bool:
+        return bool(self._cdp_url)
+
+    async def fetch(self, pinned: PinnedUrl) -> RawResponse:
+        """Render `pinned` in the hosted browser and return its HTML.
+
+        The connection is opened per fetch and closed after. A long-lived CDP session would
+        share cookies and storage between two students' fetches, which is a cross-user leak
+        in a cache §10.10 deliberately keeps content-scoped — and a browser context is
+        exactly where such state accumulates invisibly.
+        """
+        if self._cdp_url is None:
+            raise FetchError("No browser is configured for rung 3.")
+        from playwright.async_api import async_playwright
+
+        async with async_playwright() as driver:
+            browser = await driver.chromium.connect_over_cdp(
+                self._cdp_url, timeout=self._policy.timeout_seconds * 1000
+            )
+            try:
+                context = await browser.new_context(
+                    user_agent=self._policy.headers["User-Agent"],
+                    extra_http_headers=self._policy.headers,
+                )
+                page = await context.new_page()
+                response = await page.goto(
+                    pinned.url,
+                    timeout=self._policy.timeout_seconds * 1000,
+                    # `domcontentloaded` rather than `networkidle`: the content this rung
+                    # exists for is in the DOM once scripts have run, and waiting for the
+                    # network to fall quiet waits on analytics beacons and long-poll
+                    # connections that never fall quiet on a real page.
+                    wait_until="domcontentloaded",
+                )
+                html = await page.content()
+                status = response.status if response is not None else 200
+                headers = dict(response.headers) if response is not None else {}
+                await context.close()
+            finally:
+                await browser.close()
+
+        return RawResponse(
+            url=pinned.url,
+            status=status,
+            headers=headers,
+            body=html[: self._policy.max_bytes],
+            rung=Rung.BROWSER.value,
+        )
+
+
+class ImpersonatingFetcher:
+    """Rung 1: `curl-cffi`, with the SSRF pin actually enforced (§21.4, §32.43).
+
+    **The only rung that connects from inside Eulen's own network, and therefore the only
+    one where pinning means anything.** The pin is applied through libcurl's own
+    `CURLOPT_RESOLVE`, which pre-seeds its DNS cache for one `host:port` pair — so the
+    connection goes to the validated address while SNI, the `Host` header and certificate
+    verification all still use the hostname. Taking that from the transport rather than
+    reimplementing it is what keeps the TLS half correct: an implementation that rewrote the
+    URL to the IP literal would pin correctly and verify the certificate against the wrong
+    name.
+
+    A session per fetch, because `curl_options` is session-scoped in `curl-cffi` and the pin
+    differs per URL. The lost connection reuse is worth it: sharing a session across hosts
+    to save a handshake would mean sharing a DNS cache across pins, which is the thing being
+    prevented.
+    """
+
+    def __init__(self, policy: FetchPolicy, *, resolver: Resolver = system_resolver) -> None:
+        self._policy = policy
+        self._resolver = resolver
+
+    async def fetch(self, pinned: PinnedUrl) -> RawResponse:
+        """One request to one pinned address, streamed under the byte cap.
+
+        Streamed rather than read whole so `max_bytes` is a bound on what is *allocated*
+        rather than on what is kept. A URL the model chose is an allocation chosen by
+        somebody else (§21.3), and a server that streams indefinitely would otherwise be
+        limited only by memory.
+        """
+        session = AsyncSession(
+            curl_options={CurlOpt.RESOLVE: [pinned.resolve_directive]},
+        )
+        try:
+            async with session.stream(
+                "GET",
+                pinned.url,
+                impersonate=self._policy.impersonate,
+                headers=self._policy.headers,
+                timeout=self._policy.timeout_seconds,
+                # Followed by hand in `FetchLadder`, so every hop is re-validated and
+                # re-pinned. Letting the transport follow them would put a redirect to an
+                # internal address outside the guard entirely.
+                allow_redirects=False,
+            ) as response:
+                chunks: list[bytes] = []
+                size = 0
+                async for chunk in response.aiter_content():
+                    chunks.append(chunk)
+                    size += len(chunk)
+                    if size >= self._policy.max_bytes:
+                        break
+                encoding = response.encoding or "utf-8"
+                headers = {str(name): str(value) for name, value in response.headers.items()}
+                status = int(response.status_code)
+        finally:
+            await session.close()
+
+        body = b"".join(chunks)[: self._policy.max_bytes].decode(encoding, errors="replace")
+        return RawResponse(
+            url=pinned.url,
+            status=status,
+            headers=headers,
+            body=body,
+            rung=Rung.IMPERSONATE.value,
+        )
+
+
+def needs_escalation(response: RawResponse) -> str | None:
+    """Whether the rung above should be tried, and why — or `None` to accept (§32.43).
+
+    Three signals, and each names a different failure the next rung can actually fix:
+
+    - **A refusal or an overload** (`403`, `429`, `503`): the origin declined this transport.
+    - **A challenge**: `antibot` saw an interstitial, so there is no content here to accept.
+    - **Unrendered content**: `200 OK` with a skeleton, which is a page whose article is in
+      JavaScript that this rung does not run.
+
+    A `401`, `402` or `407` is deliberately **not** an escalation signal — the caller raises
+    `AuthenticationWallError` before reaching this — because no rung of this ladder is
+    permitted to get past a credential or a paywall (§21.4).
+
+    A `404` is not one either: it is an honest answer about a page, and escalating would
+    spend the expensive rungs re-confirming that something is genuinely not there.
+
+    **A redirect is never an escalation signal**, and testing is what put this line here: a
+    `301` body is a two-line stub, so the unrendered-content check below reads it as a page
+    that failed to render and escalates to a paid rung to re-fetch a `Location` header rung 1
+    already has. The ladder follows the hop instead, re-validating it (`FetchLadder.fetch`).
+    """
+    if _redirect_target(response) is not None:
+        return None
+    if response.status in antibot.BLOCKED_STATUSES:
+        return f"HTTP {response.status}"
+    verdict = antibot.detect(status=response.status, headers=response.headers, html=response.body)
+    if verdict.blocked:
+        return f"{verdict.tier}: {verdict.detail}"
+    if response.status >= 400:
+        # An honest error page. Nothing above can fix it, and the caller reports `empty`.
+        return None
+    if len(antibot.readable_text(response.body)) < _UNRENDERED_TEXT_FLOOR:
+        return "the page rendered no usable content"
+    return None
+
+
+class FetchLadder:
+    """§32.43's three rungs, tried in order, each on a defined signal.
+
+    One instance per process, holding the throttle, the Firecrawl client and the browser
+    client. It owns the escalation policy so that no rung decides whether another should
+    run — a fetcher that escalated on its own behalf would make the ladder's ordering an
+    emergent property of three modules rather than a stated one.
+    """
+
+    def __init__(
+        self,
+        *,
+        policy: FetchPolicy,
+        host_throttle: HostThrottle,
+        firecrawl: FirecrawlClient,
+        browser: BrowserFetcher,
+        resolver: Resolver = system_resolver,
+    ) -> None:
+        self._policy = policy
+        self._throttle = host_throttle
+        self._firecrawl = firecrawl
+        self._browser = browser
+        self._resolver = resolver
+        self._impersonating = ImpersonatingFetcher(policy, resolver=resolver)
+
+    async def fetch(self, url: str) -> RawResponse:
+        """Walk the ladder until a rung produces something worth extracting.
+
+        Raises rather than returning a sentinel, because there is no useful "empty
+        response": a caller either has bytes to put through the boundary or has a reason to
+        record a capability state, and the exception type carries which reason.
+        """
+        current = url
+        for hop in range(self._policy.max_redirects + 1):
+            decision = await self._throttle.acquire(current)
+            if not decision.allowed:
+                raise ThrottledError(decision.reason)
+            pinned = resolve_and_pin(current, resolver=self._resolver)
+
+            response = await self._climb(pinned)
+            location = _redirect_target(response)
+            if location is None:
+                return response
+            # A hop re-enters the loop from the top: the throttle is consulted again for the
+            # new host and `resolve_and_pin` runs against it. That is the property a guard
+            # applied once to the original URL does not have.
+            current = _absolute(pinned, location)
+            logger.debug(
+                "Following redirect", extra={"fetch_hop": hop + 1, "fetch_rung": response.rung}
+            )
+        raise FetchError(f"{url} redirected more than {self._policy.max_redirects} times.")
+
+    async def _climb(self, pinned: PinnedUrl) -> RawResponse:
+        """Rung 1, then rung 2, then rung 3, each on the signal beneath it.
+
+        A redirect returns immediately: the caller follows the hop and re-enters the ladder
+        against the new URL, so the cheap rung gets first refusal on the destination too.
+        Climbing on a redirect would pay a rendering rung to fetch a stub whose only content
+        is a header rung 1 already read.
+        """
+        response = await self._rung_one(pinned)
+        await self._observe(pinned, response)
+        if _redirect_target(response) is not None:
+            return response
+        signal = needs_escalation(response)
+        if signal is None:
+            return response
+
+        if self._firecrawl.is_configured:
+            logger.info(
+                "Escalating fetch to the hosted API",
+                extra={"fetch_rung": Rung.FIRECRAWL.value, "fetch_signal": signal},
+            )
+            escalated = await self._rung_two(pinned)
+            if escalated is not None:
+                await self._observe(pinned, escalated)
+                signal = needs_escalation(escalated)
+                if signal is None:
+                    return escalated
+                response = escalated
+
+        if self._browser.is_configured:
+            logger.info(
+                "Escalating fetch to the hosted browser",
+                extra={"fetch_rung": Rung.BROWSER.value, "fetch_signal": signal},
+            )
+            try:
+                return await self._browser.fetch(pinned)
+            except Exception as error:
+                # The last rung failing leaves the best response the ladder actually got,
+                # which the boundary will judge on its merits. Returning nothing instead
+                # would convert "the expensive rung was unavailable" into "the page had
+                # nothing", which is the `error`-as-`empty` collapse §10.11 forbids.
+                logger.warning(
+                    "Hosted browser rung failed; keeping the best response so far",
+                    exc_info=error,
+                    extra={"fetch_rung": Rung.BROWSER.value},
+                )
+        return response
+
+    async def _observe(self, pinned: PinnedUrl, response: RawResponse) -> None:
+        """React to what one rung's response *says*, before deciding whether to climb.
+
+        **Called after every rung rather than once at the end, and testing is what put it
+        here.** Both of these were wrong when the checks lived above `_climb`:
+
+        - A `401`, `402` or `407` reached `needs_escalation` first, which reads them as
+          blocks and escalates — so Firecrawl and then the hosted browser were both called
+          against a page behind a login before anything noticed the wall. §21.4 forbids
+          bypassing an authentication or paywall boundary, and a ladder that climbs at a
+          locked door is doing exactly that whether or not it gets in. It is terminal here.
+        - A `429` from rung 1 was never honoured when rung 2 then succeeded: the successful
+          response replaced it and the host's explicit "too many" was silently discarded.
+          §21.4 treats `Retry-After` as an operational instruction, so it is obeyed where it
+          is actually seen.
+        """
+        if response.status in (401, 402, 407):
+            raise AuthenticationWallError(
+                f"{pinned.url} is behind authentication or payment; not bypassed."
+            )
+        if response.status == 429:
+            await self._throttle.penalise(pinned.url, retry_after=_header(response, "retry-after"))
+
+    async def _rung_one(self, pinned: PinnedUrl) -> RawResponse:
+        try:
+            return await asyncio.wait_for(
+                self._impersonating.fetch(pinned), timeout=self._policy.timeout_seconds
+            )
+        except Exception as error:
+            # A transport failure at rung 1 is itself an escalation signal — that is what
+            # the rung above is for — so it becomes a synthetic `503` rather than an
+            # exception. `502` would be a lie about an upstream; `503` is what "this
+            # transport could not get it" means.
+            logger.info(
+                "Cheap fetch rung failed; treating it as an escalation signal",
+                extra={"fetch_rung": Rung.IMPERSONATE.value, "fetch_error": type(error).__name__},
+            )
+            return RawResponse(
+                url=pinned.url,
+                status=503,
+                headers={},
+                body="",
+                rung=Rung.IMPERSONATE.value,
+            )
+
+    async def _rung_two(self, pinned: PinnedUrl) -> RawResponse | None:
+        try:
+            page = await self._firecrawl.scrape(pinned.url, track_changes=True)
+        except Exception as error:
+            logger.warning(
+                "Hosted scrape rung failed",
+                exc_info=error,
+                extra={"fetch_rung": Rung.FIRECRAWL.value},
+            )
+            return None
+        if page is None:
+            return None
+        return RawResponse(
+            url=page.url,
+            status=page.status,
+            headers={},
+            body=page.html[: self._policy.max_bytes],
+            rung=Rung.FIRECRAWL.value,
+            change_status=page.change_status,
+        )
+
+
+def _header(response: RawResponse, name: str) -> str | None:
+    for key, value in response.headers.items():
+        if key.lower() == name:
+            return value
+    return None
+
+
+def _redirect_target(response: RawResponse) -> str | None:
+    """The `Location` of a redirect, or `None` for a response that is not one."""
+    if response.status not in (301, 302, 303, 307, 308):
+        return None
+    location = _header(response, "location")
+    return location.strip() if location else None
+
+
+def _absolute(pinned: PinnedUrl, location: str) -> str:
+    """A `Location` header resolved against the URL that produced it.
+
+    Relative redirects are ordinary and permitted, and resolving them here rather than in
+    the transport is what keeps every hop inside the guard.
+    """
+    from urllib.parse import urljoin
+
+    return urljoin(pinned.url, location)
+
+
+__all__ = [
+    "IMPERSONATION_PROFILE",
+    "MAX_REDIRECTS",
+    "AuthenticationWallError",
+    "BrowserFetcher",
+    "FetchError",
+    "FetchLadder",
+    "FetchPolicy",
+    "ImpersonatingFetcher",
+    "Rung",
+    "ThrottledError",
+    "needs_escalation",
+]

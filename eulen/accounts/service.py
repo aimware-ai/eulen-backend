@@ -284,23 +284,31 @@ async def apply_preference_edit(
     *,
     language: Language | None,
     reasoning_default: ReasoningTemperature | None,
+    web_search_enabled: bool | None,
 ) -> User:
-    """Apply whichever preferences the request actually carried (§22.1, §9.5).
+    """Apply whichever preferences the request actually carried (§22.1, §9.5, §10.9).
 
-    `None` means absent, not cleared. Neither preference has an unset state — every
-    string is emitted in some language and every turn is generated at some intensity — so
-    there is nothing for a `null` to mean, and a body that omits a field is a body that
-    is not talking about it.
+    `None` means absent, not cleared. No preference here has an unset state — every string
+    is emitted in some language, every turn is generated at some intensity, and every turn
+    either may reach the open web or may not — so there is nothing for a `null` to mean, and
+    a body that omits a field is a body that is not talking about it.
 
     **The reasoning tier gate is checked before this is called**, in the route, where the
     refusal can be the typed entitlement error §26.3 requires. Doing it here would put the
     check inside the transaction that writes the value, which is one place too late to
     refuse and one place too early to explain.
+
+    **Web search carries no tier gate at all, and its absence is the decision.** Every tier
+    includes it — Idle capped, Mach higher, Escape highest (`EULEN_UX_BLUEPRINT.md` §10.2)
+    — and what differs is the separate quota of §18.2, enforced where the call is actually
+    made. A gate here would refuse a capability every plan carries.
     """
     if language is not None:
         user.preferred_language = language
     if reasoning_default is not None:
         user.reasoning_default = reasoning_default
+    if web_search_enabled is not None:
+        user.web_search_enabled = web_search_enabled
     await session.flush()
     return user
 

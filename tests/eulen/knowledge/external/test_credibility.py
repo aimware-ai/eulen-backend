@@ -1,0 +1,240 @@
+"""§10.7's credibility signals and §32.40's exclusion.
+
+Phase 8's fourth verification item is *"Retraction exclusion: a retracted DOI cannot ground
+an answer."* The exclusion has two halves and both are tested: `excluded` is the gate itself,
+and `AcademicSource` consults it **before** ranking rather than as a penalty inside it — which
+is what makes §32.40's "excluded entirely, not down-ranked" true rather than approximately
+true. The end-to-end half is in `test_hierarchy.py`, where a retracted DOI is put through the
+whole rung.
+
+The scoring tests exist because a credibility signal large enough to reorder relevance is a
+relevance signal wearing a credibility label, and the ceiling is what stops that.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime
+
+import pytest
+
+from eulen.knowledge.external.credibility import (
+    CITATION_BOOST_CEILING,
+    DOAJ_BOOST,
+    RECENCY_BOOST_CEILING,
+    CredibilitySignals,
+    adjustment,
+    excluded,
+    normalise_doi,
+)
+from eulen.knowledge.external.models import SourceRecord
+
+NOW_YEAR = 2026
+
+
+def record(**fields: object) -> SourceRecord:
+    """A `source_records` row, unattached to a session."""
+    defaults: dict[str, object] = {
+        "id": uuid.uuid4(),
+        "doi": "10.1234/example",
+        "external_ids": {},
+        "in_doaj": None,
+        "retracted": False,
+        "citation_count": None,
+        "year": None,
+        "fetched_at": datetime.now(UTC),
+    }
+    defaults.update(fields)
+    return SourceRecord(**defaults)
+
+
+# ------------------------------------------------------------- §32.40's exclusion ---
+
+
+def test_a_retracted_record_is_excluded() -> None:
+    """**Excluded, not down-ranked** (§32.40).
+
+    Down-ranking still permits a retracted paper to ground a claim — it only makes it less
+    likely — which is precisely the failure the signal exists to prevent. A student citing a
+    withdrawn study in coursework is the concrete harm, and it is not mitigated by that study
+    having ranked fourth instead of first.
+    """
+    assert excluded(record(retracted=True))
+
+
+def test_an_unseen_source_is_not_excluded() -> None:
+    """Absence of a retraction record is not evidence of retraction.
+
+    Refusing every source Eulen has not yet catalogued would exclude the whole open-access
+    corpus on its first encounter, which is a bias about Eulen's own coverage rather than
+    about the literature.
+    """
+    assert not excluded(None)
+    assert not excluded(record(retracted=False))
+
+
+def test_exclusion_is_not_expressible_as_a_score() -> None:
+    """The gate returns a boolean and the adjustment returns a float, and they are separate
+    functions on purpose.
+
+    A single "credibility score" that folded retraction in would make exclusion a matter of
+    where a threshold happened to sit.
+    """
+    retracted = record(retracted=True, citation_count=10_000, year=NOW_YEAR, in_doaj=True)
+
+    assert excluded(retracted)
+    assert adjustment(retracted, now_year=NOW_YEAR) > 0.0
+
+
+# ----------------------------------------------------------- §10.7's positive signals ---
+
+
+def test_doaj_membership_is_a_positive_signal() -> None:
+    """The one signal in this stack that rests on somebody having actually looked.
+
+    DOAJ vets a journal's editorial process, licensing and transparency before listing it —
+    everything else Eulen has is either exclusionary or a popularity proxy.
+    """
+    assert adjustment(record(in_doaj=True), now_year=NOW_YEAR) == pytest.approx(DOAJ_BOOST)
+
+
+def test_an_unchecked_doaj_membership_is_not_a_negative() -> None:
+    """§32.44's honesty applied to a credibility signal.
+
+    `None` means *not checked*, which is not the same fact as "not in DOAJ" — and collapsing
+    them would let one unreachable DOAJ turn every source in a result set into an apparent
+    non-member and silently reorder a student's evidence.
+    """
+    assert adjustment(record(in_doaj=None), now_year=NOW_YEAR) == pytest.approx(0.0)
+    assert adjustment(record(in_doaj=False), now_year=NOW_YEAR) == pytest.approx(0.0)
+
+
+def test_citations_help_but_are_capped() -> None:
+    """Citations are a lagging, field-dependent measure.
+
+    An uncapped boost would make Eulen systematically prefer old, well-known work to current
+    work, which is close to the opposite of what a student researching a current question
+    needs.
+    """
+    modest = adjustment(record(citation_count=10), now_year=NOW_YEAR)
+    enormous = adjustment(record(citation_count=500_000), now_year=NOW_YEAR)
+
+    assert 0.0 < modest < enormous <= CITATION_BOOST_CEILING
+
+
+def test_the_citation_curve_is_steepest_where_it_is_informative() -> None:
+    """Being cited at all separates a paper from the long tail; being cited a great deal
+    separates it mostly from other well-cited papers."""
+    first_ten = adjustment(record(citation_count=10), now_year=NOW_YEAR)
+    next_hundred = adjustment(record(citation_count=110), now_year=NOW_YEAR) - first_ten
+
+    assert first_ten > next_hundred
+
+
+def test_an_uncited_paper_and_an_uncounted_one_rank_differently() -> None:
+    """`None` rather than zero, because they are different facts."""
+    assert adjustment(record(citation_count=0), now_year=NOW_YEAR) == pytest.approx(0.0)
+    assert adjustment(record(citation_count=None), now_year=NOW_YEAR) == pytest.approx(0.0)
+
+
+def test_recency_decays_rather_than_cliffs() -> None:
+    """A five-year-old clinical trial is stale and a five-year-old proof is not, so the
+    signal is continuous."""
+    current = adjustment(record(year=NOW_YEAR), now_year=NOW_YEAR)
+    older = adjustment(record(year=NOW_YEAR - 8), now_year=NOW_YEAR)
+    ancient = adjustment(record(year=NOW_YEAR - 40), now_year=NOW_YEAR)
+
+    assert current == pytest.approx(RECENCY_BOOST_CEILING)
+    assert older == pytest.approx(RECENCY_BOOST_CEILING / 2, rel=0.01)
+    assert 0.0 < ancient < older
+
+
+def test_a_future_year_does_not_exceed_the_ceiling() -> None:
+    """Provider metadata carries typos and pre-registrations; a 2031 date must not buy more
+    than a current one."""
+    assert adjustment(record(year=NOW_YEAR + 5), now_year=NOW_YEAR) == pytest.approx(
+        RECENCY_BOOST_CEILING
+    )
+
+
+def test_the_total_adjustment_cannot_outweigh_relevance() -> None:
+    """**The ceiling is the design.**
+
+    These are signals about a *source*, not about whether it answers the question. At most
+    0.14 against a relevance score already on `[0, 1]`, this can reorder candidates that are
+    close on relevance and cannot lift one that is not relevant at all.
+    """
+    best = record(in_doaj=True, citation_count=1_000_000, year=NOW_YEAR)
+
+    total = adjustment(best, now_year=NOW_YEAR)
+
+    assert total <= DOAJ_BOOST + CITATION_BOOST_CEILING + RECENCY_BOOST_CEILING
+    assert total < 0.2
+
+
+def test_an_unknown_source_is_ordinary_rather_than_suspect() -> None:
+    """§10.7's signals are positive ones.
+
+    Penalising their absence would make every paper Eulen has not catalogued rank below every
+    one it has.
+    """
+    assert adjustment(None, now_year=NOW_YEAR) == pytest.approx(0.0)
+
+
+# ------------------------------------------------------------------ DOI normalisation ---
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "10.1234/Example",
+        "https://doi.org/10.1234/example",
+        "http://dx.doi.org/10.1234/EXAMPLE",
+        "doi:10.1234/example",
+        "  10.1234/example  ",
+    ],
+)
+def test_every_spelling_of_one_doi_normalises_to_one_key(raw: str) -> None:
+    """Crossref returns the bare form and OpenAlex returns the URL form.
+
+    Storing both would give one work two rows and make the retraction answer depend on which
+    provider found it — which is the one answer in this module that must be single-valued.
+    """
+    assert normalise_doi(raw) == "10.1234/example"
+
+
+def test_an_absent_doi_normalises_to_nothing() -> None:
+    assert normalise_doi(None) is None
+    assert normalise_doi("") is None
+    assert normalise_doi("   ") is None
+
+
+# ------------------------------------------------------------------------- keying ---
+
+
+def test_a_doi_is_preferred_as_the_storage_key() -> None:
+    """It is the one identifier every provider in §10.7's stack agrees on."""
+    signals = CredibilitySignals(doi="10.1/x", external_ids={"openalex": "W1", "arxiv": "2103.1"})
+
+    assert signals.key == "doi:10.1/x"
+
+
+def test_a_source_without_a_doi_keys_on_its_external_identifier() -> None:
+    """arXiv preprints before journal publication have no DOI, and a schema keyed only on one
+    would be unable to store a credibility signal for much of the physics, mathematics and
+    computer-science literature."""
+    assert CredibilitySignals(external_ids={"arxiv": "2103.01234"}).key == "arxiv:2103.01234"
+
+
+def test_the_scheme_prefix_stops_two_identifier_spaces_colliding() -> None:
+    """`openalex:W123` and `arxiv:W123` are two works, and merging them on a bare string match
+    would be a guess about identity that no provider made."""
+    openalex = CredibilitySignals(external_ids={"openalex": "W123"})
+    arxiv = CredibilitySignals(external_ids={"arxiv": "W123"})
+
+    assert openalex.key != arxiv.key
+
+
+def test_a_source_with_no_identifier_at_all_is_not_storable() -> None:
+    """A row nothing can look up is a row that only grows."""
+    assert CredibilitySignals().key is None

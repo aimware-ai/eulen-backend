@@ -43,6 +43,7 @@ from eulen.chat.models import Generation, Message, MessageCitation, Thread
 from eulen.data.base import Base
 from eulen.data.engine import DatabaseNotConfiguredError, normalise_database_url
 from eulen.data.scheduling import DueWork
+from eulen.knowledge.external.models import SourceRecord, WebCacheEntry
 from eulen.knowledge.models import (
     CorpusChunk,
     CorpusChunkEmbedding,
@@ -73,6 +74,7 @@ MAPPED_MODELS = (
     OverageBalance,
     OveragePurchase,
     RetrievalEvent,
+    SourceRecord,
     StripeEvent,
     Subscription,
     Thread,
@@ -80,6 +82,7 @@ MAPPED_MODELS = (
     User,
     UserIdentity,
     UserMemory,
+    WebCacheEntry,
     WebSearchQuota,
 )
 """Every mapped model, listed so importing this module registers all of their tables.

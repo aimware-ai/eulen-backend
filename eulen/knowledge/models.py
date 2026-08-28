@@ -180,8 +180,28 @@ class NotCheckedReason(StrEnum):
     hold."""
 
     NOT_ENTITLED = "not_entitled"
-    """The account's tier does not include this source. Baseline grounded retrieval is
-    universal (§10.1) — this covers the toggleable and tier-gated rungs above it."""
+    """The account's tier does not include this source, or the student has not enabled it.
+
+    Baseline grounded retrieval is universal (§10.1) — this covers the toggleable and
+    tier-gated rungs above it. Web search is the toggleable case (§4.10.1, §10.9): a student
+    who has left it switched off gets this rather than an absent row, so an answer that could
+    have been better with the web can say so.
+    """
+
+    QUOTA_EXHAUSTED = "quota_exhausted"
+    """The rung draws a metered pool and this window's budget is spent (§18.2).
+
+    **Distinct from `not_entitled`, and the distinction is §10.11's whole discipline applied
+    to metering.** "Your plan does not include this" and "your plan includes this and you
+    have used this window's allowance" are two different truths with two different remedies —
+    the first is an upgrade and the second is a wait or an overage purchase (§18.7) — and
+    collapsing them would tell a paying student their plan lacks something it has.
+
+    Reached only by the web-search rung today, because §18.2's separate quota is the only
+    per-rung budget in the hierarchy. **It does not fail the turn**: the general pool paid for
+    the turn, this pool paid for one optional source, and §10.1.1's descent continues past a
+    rung it could not afford exactly as it continues past one that was unavailable.
+    """
 
 
 def _enum(python_type: type[StrEnum], name: str) -> Enum:

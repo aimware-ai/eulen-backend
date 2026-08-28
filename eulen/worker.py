@@ -34,6 +34,7 @@ from __future__ import annotations
 import logging
 import sys
 from collections.abc import Sequence
+from datetime import timedelta
 from enum import StrEnum
 from typing import Any, Final
 
@@ -61,6 +62,11 @@ from eulen.chat.runtime import build_chat_runtime
 from eulen.data.engine import Database
 from eulen.data.redis import KeyRole, RedisConnection, RedisNotConfiguredError, namespaced_key
 from eulen.inference.runtime import build_inference_runtime
+from eulen.knowledge.external.jobs import (
+    CONTEXT_KNOWLEDGE,
+    RetractionSweep,
+    refresh_retractions,
+)
 from eulen.knowledge.runtime import build_knowledge_runtime
 from eulen.observability import configure_observability
 from eulen.security.jobs import (
@@ -158,7 +164,11 @@ QUEUE_FUNCTIONS: Final[dict[JobQueue, tuple[Any, ...]]] = {
         embed_memory,
     ),
     JobQueue.LONG_RUNNING: (),
-    JobQueue.SCHEDULED: (refresh_disposable_domains, sweep_stripe_events),
+    JobQueue.SCHEDULED: (
+        refresh_disposable_domains,
+        sweep_stripe_events,
+        refresh_retractions,
+    ),
     JobQueue.BATCH: (),
 }
 """Which jobs each queue serves.
@@ -233,7 +243,18 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     )
     inference = build_inference_runtime(settings, ctx[CONTEXT_DATABASE], redis, metering)
     ctx[CONTEXT_INFERENCE] = inference
-    knowledge = build_knowledge_runtime(settings, ctx[CONTEXT_DATABASE], redis)
+    knowledge = build_knowledge_runtime(
+        settings, ctx[CONTEXT_DATABASE], redis, metering, ctx[CONTEXT_HTTP]
+    )
+    # §32.40's retraction sweep runs here, on the scheduled queue. It is given the same
+    # Crossref client the retrieval path uses rather than a second one, so both identify
+    # Eulen with the same contact address in Crossref's polite pool (§21.4).
+    ctx[CONTEXT_KNOWLEDGE] = RetractionSweep(
+        database=ctx[CONTEXT_DATABASE],
+        crossref=knowledge.crossref,
+        interval=timedelta(hours=settings.retraction_refresh_hours),
+        timeout_seconds=settings.fetch_timeout_seconds,
+    )
     ctx[CONTEXT_CHAT] = build_chat_runtime(
         settings, ctx[CONTEXT_DATABASE], redis, inference, knowledge, ctx.get("redis_pool")
     )

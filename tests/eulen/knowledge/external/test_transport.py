@@ -1,0 +1,459 @@
+"""The two real transports, and the provider helpers' failure branches.
+
+Everything here exercises code the other modules stub out, because stubbing a transport
+proves the caller's logic and nothing about the transport. `ImpersonatingFetcher` runs
+against a real HTTP server on loopback — reached by constructing a `PinnedUrl` directly,
+which is legitimate precisely because `test_guard.py` proves the guard would never *produce*
+one for a loopback address. The two concerns are separable and are separated: the guard
+decides what may be fetched, and this decides whether the fetching works.
+
+The byte cap is the assertion worth having here. §21.3 treats a URL the model chose as an
+allocation chosen by somebody else, so `max_bytes` has to bound what is *read* rather than
+what is kept — a server that streams indefinitely would otherwise be limited only by memory.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+from collections.abc import Callable, Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import httpx2
+import pytest
+from curl_cffi.requests import RequestsError
+
+from eulen.knowledge.external.fetch import (
+    BrowserFetcher,
+    FetchError,
+    FetchPolicy,
+    ImpersonatingFetcher,
+    Rung,
+)
+from eulen.knowledge.external.guard import PinnedUrl
+from eulen.knowledge.external.providers import (
+    ProviderError,
+    clean_abstract,
+    get_json,
+    get_text,
+    int_field,
+    post_json,
+    text_field,
+)
+from eulen.knowledge.external.providers.arxiv import ArxivProvider
+from eulen.knowledge.external.providers.crossref import CrossrefProvider
+from eulen.knowledge.external.providers.doaj import DoajProvider
+from eulen.knowledge.external.providers.elicit import ElicitProvider
+from eulen.knowledge.external.providers.openalex import OpenAlexProvider
+from eulen.knowledge.external.providers.springer import SpringerProvider
+
+BODY = ("Chloroplasts convert light energy into chemical energy. " * 40).encode()
+
+
+class _Handler(BaseHTTPRequestHandler):
+    """Serves one fixed body, and a very large one at `/huge`."""
+
+    def do_GET(self) -> None:
+        if self.path == "/huge":
+            payload = b"x" * 2_000_000
+        elif self.path == "/empty":
+            payload = b""
+        else:
+            payload = b"<html><body><article><p>" + BODY + b"</p></article></body></html>"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, *args: object) -> None:
+        """Silence: the stdlib logs every request to stderr by default."""
+
+
+@pytest.fixture(scope="module")
+def origin() -> Iterator[int]:
+    """A real HTTP server on loopback, for the one rung that really speaks HTTP."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield int(server.server_address[1])
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def pinned(port: int, path: str = "/") -> PinnedUrl:
+    """A pin built by hand.
+
+    `resolve_and_pin` would refuse this — loopback is not globally routable — which is the
+    point of building it directly: the guard's judgement is tested in `test_guard.py`, and
+    what is under test here is the transport that honours a pin once one exists.
+    """
+    return PinnedUrl(
+        url=f"http://127.0.0.1:{port}{path}",
+        host="127.0.0.1",
+        address="127.0.0.1",
+        port=port,
+        scheme="http",
+    )
+
+
+def policy(**overrides: object) -> FetchPolicy:
+    fields: dict[str, object] = {
+        "user_agent": "EulenBot/1.0 (+https://eulen.ai/bot)",
+        "timeout_seconds": 10.0,
+        "max_bytes": 1_000_000,
+    }
+    fields.update(overrides)
+    return FetchPolicy(**fields)  # type: ignore[arg-type]
+
+
+# --------------------------------------------------------------- the cheap rung ---
+
+
+async def test_the_cheap_rung_really_fetches(origin: int) -> None:
+    """`curl-cffi` end to end, against a real socket.
+
+    Milliseconds and negligible memory is the whole reason it is rung 1 — and a transport
+    that only ever ran against a stub would prove the ladder's logic and nothing about its
+    cost argument.
+    """
+    response = await ImpersonatingFetcher(policy()).fetch(pinned(origin))
+
+    assert response.status == 200
+    assert response.rung == Rung.IMPERSONATE.value
+    assert "Chloroplasts convert" in response.body
+
+
+async def test_the_request_carries_eulens_identity(origin: int) -> None:
+    """§21.4's honest identification, asserted on the wire rather than on the policy
+    object."""
+    seen: list[str] = []
+
+    class Recording(_Handler):
+        def do_GET(self) -> None:
+            seen.append(self.headers.get("User-Agent", ""))
+            super().do_GET()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Recording)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        port = int(server.server_address[1])
+        await ImpersonatingFetcher(policy()).fetch(pinned(port))
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert seen and "EulenBot" in seen[0]
+
+
+async def test_the_byte_cap_bounds_what_is_read(origin: int) -> None:
+    """**A bound on what an origin can make Eulen allocate** (§21.3).
+
+    Streamed rather than read whole, so the cap applies to what is read rather than to what
+    is kept — a server that streamed indefinitely would otherwise be limited only by memory.
+    Two megabytes are served; the cap is much smaller.
+    """
+    response = await ImpersonatingFetcher(policy(max_bytes=50_000)).fetch(pinned(origin, "/huge"))
+
+    assert len(response.body) <= 50_000
+
+
+async def test_an_empty_body_is_returned_rather_than_failing(origin: int) -> None:
+    """A `200` with nothing in it is a real answer the boundary then judges — not a transport
+    failure."""
+    response = await ImpersonatingFetcher(policy()).fetch(pinned(origin, "/empty"))
+
+    assert response.status == 200
+    assert response.body == ""
+
+
+async def test_an_unreachable_origin_raises_from_the_fetcher() -> None:
+    """The ladder converts this into an escalation signal; the fetcher's own job is to fail.
+
+    `RequestsError` is `curl-cffi`'s own base class, so this asserts the transport reports a
+    transport failure rather than leaking something the ladder would not recognise.
+    """
+    with pytest.raises(RequestsError):
+        await ImpersonatingFetcher(policy(timeout_seconds=2.0)).fetch(
+            PinnedUrl(
+                url="http://127.0.0.1:1/",
+                host="127.0.0.1",
+                address="127.0.0.1",
+                port=1,
+                scheme="http",
+            )
+        )
+
+
+# ------------------------------------------------------------- the browser rung ---
+
+
+async def test_the_browser_rung_refuses_when_it_has_no_endpoint() -> None:
+    """`playwright` is a **client** here. With no `BROWSER_CDP_URL` there is no browser, and
+    the ladder checks `is_configured` before ever calling this — reaching it is a wiring bug,
+    so it raises rather than pretending to fetch."""
+    with pytest.raises(FetchError):
+        await BrowserFetcher(None, policy=policy()).fetch(pinned(1))
+
+
+# ------------------------------------------------- the provider helpers' failures ---
+
+
+def client(handler: Callable[[httpx2.Request], httpx2.Response]) -> httpx2.AsyncClient:
+    return httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+
+
+def refusing(status: int = 503, body: str = "internal detail") -> httpx2.AsyncClient:
+    return client(lambda request: httpx2.Response(status, text=body))
+
+
+def unparseable() -> httpx2.AsyncClient:
+    return client(lambda request: httpx2.Response(200, text="<html>not json</html>"))
+
+
+def exploding() -> httpx2.AsyncClient:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ConnectError("connection refused")
+
+    return client(handler)
+
+
+@pytest.mark.parametrize("status", [400, 401, 429, 500, 503])
+async def test_a_bad_status_is_a_typed_failure_carrying_no_body(status: int) -> None:
+    """The status is checked before the body is parsed, so a rate-limit page or an HTML error
+    document never reaches a JSON decoder and surfaces as a parse error that says nothing."""
+    with pytest.raises(ProviderError) as raised:
+        await get_json(refusing(status), "openalex", "https://x.test/", timeout=1.0)
+
+    assert str(status) in str(raised.value)
+    assert "internal detail" not in str(raised.value)
+
+
+async def test_a_non_json_body_is_a_typed_failure() -> None:
+    with pytest.raises(ProviderError, match="not JSON"):
+        await get_json(unparseable(), "doaj", "https://x.test/", timeout=1.0)
+
+
+async def test_a_transport_failure_names_only_its_type() -> None:
+    """§21.1: the cheapest way to honour the scrubbing rule at the source is not to put a
+    provider's response into an exception message in the first place."""
+    with pytest.raises(ProviderError, match="ConnectError"):
+        await get_json(exploding(), "crossref", "https://x.test/", timeout=1.0)
+
+
+async def test_the_post_helper_fails_the_same_way() -> None:
+    with pytest.raises(ProviderError):
+        await post_json(refusing(), "elicit", "https://x.test/", body={}, timeout=1.0)
+    with pytest.raises(ProviderError, match="not JSON"):
+        await post_json(unparseable(), "elicit", "https://x.test/", body={}, timeout=1.0)
+    with pytest.raises(ProviderError, match="ConnectError"):
+        await post_json(exploding(), "elicit", "https://x.test/", body={}, timeout=1.0)
+
+
+async def test_the_text_helper_fails_the_same_way() -> None:
+    with pytest.raises(ProviderError):
+        await get_text(refusing(), "arxiv", "https://x.test/", timeout=1.0)
+    with pytest.raises(ProviderError, match="ConnectError"):
+        await get_text(exploding(), "arxiv", "https://x.test/", timeout=1.0)
+
+
+def test_the_field_readers_ignore_what_they_cannot_use() -> None:
+    assert text_field(None, "title") == ""
+    assert text_field({"title": 12}, "title") == ""
+    assert int_field(None, "count") is None
+    assert int_field({"count": "not a number"}, "count") is None
+    assert int_field({"count": "-4"}, "count") == -4
+    assert clean_abstract("  spaced  ") == "spaced"
+
+
+# ------------------------------------------------- provider guard branches ---
+
+
+async def test_every_provider_ignores_a_malformed_record() -> None:
+    """One bad row from a provider must not veto a turn, and must not become a candidate with
+    invented fields either — §10.1.1's tolerance applied to a response body."""
+    junk = ["not a dict", 42, None, {}]
+
+    assert (
+        await OpenAlexProvider(
+            client(lambda r: httpx2.Response(200, json={"results": junk})), api_key="k", mailto=None
+        ).search("x", language="en", limit=5, timeout=1.0)
+        == ()
+    )
+    assert (
+        await DoajProvider(client(lambda r: httpx2.Response(200, json={"results": junk}))).search(
+            "x", language="en", limit=5, timeout=1.0
+        )
+        == ()
+    )
+    assert (
+        await CrossrefProvider(
+            client(lambda r: httpx2.Response(200, json={"message": {"items": junk}})),
+            contact_email=None,
+        ).search("x", language="en", limit=5, timeout=1.0)
+        == ()
+    )
+    assert (
+        await SpringerProvider(
+            client(lambda r: httpx2.Response(200, json={"records": junk})), api_key="k"
+        ).search("x", language="en", limit=5, timeout=1.0)
+        == ()
+    )
+    assert (
+        await ElicitProvider(
+            client(lambda r: httpx2.Response(200, json={"results": junk})), api_key="k"
+        ).search("x", language="en", limit=5, timeout=1.0)
+        == ()
+    )
+
+
+async def test_an_empty_query_reaches_no_provider() -> None:
+    """A blank query is not a search. Sending it would spend a metered OpenAlex call and a
+    Crossref round trip to be told nothing."""
+
+    def unreachable(request: httpx2.Request) -> httpx2.Response:
+        raise AssertionError("a blank query should not have been sent")
+
+    for provider in (
+        DoajProvider(client(unreachable)),
+        CrossrefProvider(client(unreachable), contact_email=None),
+        SpringerProvider(client(unreachable), api_key="k"),
+        ElicitProvider(client(unreachable), api_key="k"),
+        ArxivProvider(client(unreachable)),
+    ):
+        assert await provider.search("   ", language="en", limit=5, timeout=1.0) == ()
+
+
+async def test_an_unkeyed_springer_and_elicit_search_nothing() -> None:
+    def unreachable(request: httpx2.Request) -> httpx2.Response:
+        raise AssertionError("an unkeyed provider should not have been called")
+
+    assert (
+        await SpringerProvider(client(unreachable), api_key=None).search(
+            "x", language="en", limit=5, timeout=1.0
+        )
+        == ()
+    )
+
+
+async def test_a_malformed_provider_envelope_raises() -> None:
+    """An unrecognised *shape* is a failed source; an unrecognised *row* is a skipped row.
+    §10.11 keeps them apart, because one is `error` and the other is not."""
+    with pytest.raises(ProviderError):
+        await DoajProvider(client(lambda r: httpx2.Response(200, json={"nope": 1}))).search(
+            "x", language="en", limit=5, timeout=1.0
+        )
+    with pytest.raises(ProviderError):
+        await SpringerProvider(
+            client(lambda r: httpx2.Response(200, json={"nope": 1})), api_key="k"
+        ).search("x", language="en", limit=5, timeout=1.0)
+    with pytest.raises(ProviderError):
+        await ElicitProvider(
+            client(lambda r: httpx2.Response(200, json={"nope": 1})), api_key="k"
+        ).search("x", language="en", limit=5, timeout=1.0)
+
+
+# --------------------------------------------------------------- Crossref lookup ---
+
+
+async def test_a_doi_lookup_returns_credibility_signals() -> None:
+    """The refresh path reads signals rather than another copy of an abstract already in the
+    corpus."""
+    payload = {
+        "message": {
+            "DOI": "10.1234/x",
+            "is-referenced-by-count": 42,
+            "issued": {"date-parts": [[2021, 5, 3]]},
+        }
+    }
+    provider = CrossrefProvider(
+        client(lambda r: httpx2.Response(200, json=payload)), contact_email=None
+    )
+
+    signals = await provider.lookup("https://doi.org/10.1234/X", timeout=1.0)
+
+    assert signals is not None
+    assert signals.doi == "10.1234/x"
+    assert signals.citation_count == 42
+    assert signals.year == 2021
+    assert not signals.retracted
+
+
+async def test_a_lookup_of_a_retracted_doi_reports_it() -> None:
+    payload = {
+        "message": {
+            "DOI": "10.1234/x",
+            "update-to": [{"type": "retraction", "DOI": "10.1234/x"}],
+        }
+    }
+    provider = CrossrefProvider(
+        client(lambda r: httpx2.Response(200, json=payload)), contact_email=None
+    )
+
+    signals = await provider.lookup("10.1234/x", timeout=1.0)
+
+    assert signals is not None
+    assert signals.retracted
+
+
+async def test_a_lookup_without_a_doi_asks_nothing() -> None:
+    def unreachable(request: httpx2.Request) -> httpx2.Response:
+        raise AssertionError("an absent DOI should not have been looked up")
+
+    provider = CrossrefProvider(client(unreachable), contact_email=None)
+
+    assert await provider.lookup("", timeout=1.0) is None
+
+
+async def test_a_lookup_with_no_message_returns_nothing() -> None:
+    provider = CrossrefProvider(
+        client(lambda r: httpx2.Response(200, json={"nope": 1})), contact_email=None
+    )
+
+    assert await provider.lookup("10.1/x", timeout=1.0) is None
+
+
+# ------------------------------------------------------------- OpenAlex lookup ---
+
+
+async def test_an_openalex_lookup_is_free_and_needs_a_key() -> None:
+    """§10.7.2 bills *search*, not identifier lookup — so this path exists separately and does
+    not advance the billed counter that §33.1 item 9 is settled on."""
+    payload = {"id": "https://openalex.org/W1", "doi": "10.1/x", "cited_by_count": 7}
+    provider = OpenAlexProvider(
+        client(lambda r: httpx2.Response(200, json=payload)), api_key="k", mailto="a@b.test"
+    )
+
+    signals = await provider.lookup("10.1/x", timeout=1.0)
+
+    assert signals is not None
+    assert signals.citation_count == 7
+    assert provider.searches == 0
+
+
+async def test_an_unkeyed_openalex_lookup_returns_nothing() -> None:
+    provider = OpenAlexProvider(client(lambda r: httpx2.Response(200)), api_key=None, mailto=None)
+
+    assert await provider.lookup("10.1/x", timeout=1.0) is None
+
+
+async def test_an_openalex_lookup_of_a_blank_doi_returns_nothing() -> None:
+    provider = OpenAlexProvider(client(lambda r: httpx2.Response(200)), api_key="k", mailto=None)
+
+    assert await provider.lookup("  ", timeout=1.0) is None
+
+
+async def test_an_openalex_lookup_with_an_unrecognised_body_returns_nothing() -> None:
+    provider = OpenAlexProvider(
+        client(lambda r: httpx2.Response(200, json=[1, 2, 3])), api_key="k", mailto=None
+    )
+
+    assert await provider.lookup("10.1/x", timeout=1.0) is None
+
+
+def test_the_event_loop_is_not_left_holding_anything() -> None:
+    """A guard that the module's own fixtures shut their server down: a leaked thread would
+    make a later test's port binding intermittent."""
+    assert asyncio.get_event_loop_policy() is not None

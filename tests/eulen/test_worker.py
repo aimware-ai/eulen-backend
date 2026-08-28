@@ -29,6 +29,7 @@ from eulen.billing.jobs import process_stripe_event, sweep_stripe_events
 from eulen.chat.jobs import embed_memory, extract_memory, generate_title
 from eulen.data.engine import Database
 from eulen.data.redis import NAMESPACE, KeyRole, RedisNotConfiguredError
+from eulen.knowledge.external.jobs import refresh_retractions
 from eulen.security.jobs import (
     CONTEXT_DATABASE,
     CONTEXT_HTTP,
@@ -86,16 +87,19 @@ def test_every_queue_has_a_registry_entry() -> None:
 
 
 def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
-    """§24.1 puts list refreshes and outbox-style retries in the scheduled class, and
-    §24.4 gives the system one mechanism to dispatch them through.
+    """§24.1 puts list refreshes, outbox-style retries and the retraction refresh in the
+    scheduled class, and §24.4 gives the system one mechanism to dispatch them through.
 
-    Phase 3's disposable-domain refresh (§5.1) and Phase 4's Stripe-event sweeper
-    (§19.2) — the second is what makes the webhook's dispatch an optimisation rather
-    than a single point of loss.
+    Phase 3's disposable-domain refresh (§5.1), Phase 4's Stripe-event sweeper (§19.2) —
+    which is what makes the webhook's dispatch an optimisation rather than a single point
+    of loss — and Phase 8's retraction sweep (§32.40), which is what makes "retracted
+    sources are excluded from grounding entirely" stay true after the day Eulen first saw
+    a paper.
     """
     assert QUEUE_FUNCTIONS[JobQueue.SCHEDULED] == (
         refresh_disposable_domains,
         sweep_stripe_events,
+        refresh_retractions,
     )
 
 

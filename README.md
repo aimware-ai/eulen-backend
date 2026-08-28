@@ -4,7 +4,7 @@ Seed repository for **Eulen**, the Track B backend project of Aimware Labs.
 
 ## Status
 
-**Phases 1 through 7 of `EULEN_BACKEND_IMPLEMENTATION_PLAN.md` are
+**Phases 1 through 8 of `EULEN_BACKEND_IMPLEMENTATION_PLAN.md` are
 implemented.** Phase 1 built the foundation, toolchain and deployable skeleton —
 a typed, tested, observable FastAPI service. Phase 2 added the persistence
 spine: Postgres with pgvector through SQLAlchemy 2.x async and Alembic, Redis
@@ -173,9 +173,58 @@ Phase 7 added grounding, and the citation promise stopped being a prompt:
   English and half Arabic, and `eval/gold/README.md` states plainly what it is
   not yet.
 
-External sources and real corpus content arrive with Phases 8 and 9; the three
-rungs beneath the internal ones are registered today as unavailable, so their
-absence is recorded rather than invisible.
+Phase 8 filled the three rungs beneath the internal ones, and put a single
+security boundary in front of all of them:
+
+- **The retrieval-side choke point** (§21.4, §32.60), built *before* the sources
+  that need it. Every externally fetched byte passes one function in one fixed
+  order — `fetch → anti-bot gate → sanitize → trafilatura → chunk` — and no
+  other route to the model exists: the fetch layer returns a response carrying
+  no text, the cache stores only post-pipeline output, and a blocked page
+  **raises** rather than returning content with a flag somebody can forget to
+  read. The SSRF guard does **resolve-then-validate-then-pin**, so a public
+  hostname whose record answers a metadata address on the second lookup is
+  connected to the address that was actually validated; legacy IPv4 spellings
+  are refused on syntax rather than by trusting a platform resolver; and every
+  redirect hop is re-validated.
+- **Credential scrubbing on every tool exception** (§21.1) before its text can
+  reach the model or a log — including credentials in a query string, which the
+  logging boundary's own rules do not cover. It matters because conversations
+  are retained indefinitely: a key echoed into a `messages` row is permanent.
+- **The fetch posture** (§32.61) — `robots.txt` is not consulted; honest
+  identification, per-host limiting with adaptive cooldown, `429`/`Retry-After`
+  obeyed in both of the header's legal spellings, and **authentication and
+  paywall boundaries never bypassed**: a `401` is terminal, so no rung of the
+  ladder can be reached by meeting a wall.
+- **The escalation ladder** (§32.43) — `curl-cffi` → Firecrawl hosted →
+  `playwright` as a **client** against a hosted Chromium over CDP, so rung 3
+  exists without a browser binary in the image. Each rung is reached on a
+  defined failure signal, never opportunistically.
+- **The academic stack** (§10.7) — OpenAlex, DOAJ, Crossref, PubMed/PMC's
+  open-access subset, arXiv, Springer's free tier and Elicit, fanned out
+  concurrently behind one rung. **JSTOR is excluded outright** and Semantic
+  Scholar is unavailable-until-confirmed, both as absences rather than as
+  configuration. Elicit calls `/search/papers` and `/search/trials` only.
+- **Arabic re-verification** (§10.7.1) — both upstream Arabic flags are
+  demonstrably noisy, so every candidate from a language-scoped query is checked
+  against its own title and abstract. The two false positives §10.7.1 documents
+  are suppressed and bilingual Arabic papers survive.
+- **Retraction exclusion** (§32.40) — retracted sources are excluded from
+  grounding **entirely, not down-ranked**, consulted before ranking rather than
+  as a penalty inside it, and refreshed by a scheduled Crossref sweep so a paper
+  retracted after Eulen first saw it stops grounding answers.
+- **Web search** (§10.9, §32.11) — Tavily primary and Brave secondary behind one
+  protocol, drawing §18.2's **separate quota**: a spent web-search budget skips a
+  rung and never fails a turn, recorded as `quota_exhausted` rather than folded
+  into "not entitled".
+- **The shared scraped-content cache** (§10.10) — keyed by URL hash,
+  content-scoped and never user-scoped, with freshness from Firecrawl's own
+  `changeTracking`. A `removed` page is kept and refused rather than deleted, so
+  the next turn can say the page went away instead of reporting `empty`.
+
+Every external passage is written into `corpus_chunks` before it is returned, so
+a citation can reference it and §10.12 can verify a quotation against the stored
+text. Real corpus content arrives with Phase 9.
 
 Alongside the service, the repository holds the decision and specification
 documents that define Eulen — competitive research, the product/UX blueprint,
@@ -255,6 +304,44 @@ schema from nothing on every run.
 
 `.env` records the exact paths and the restart command for the configured
 instance.
+
+### Bringing the local services up
+
+The suite needs **both** a real Postgres carrying `pgvector` and a real Redis (§29.3).
+Neither starts with Windows, so a fresh session brings them up like this — the whole
+procedure, in the order it has to happen:
+
+```bash
+# 1. PostgreSQL 17.10 + pgvector 0.8.1, on 127.0.0.1:55433 (the DATABASE_URL in .env)
+%USERPROFILE%\.eulen\start-postgres.cmd          # stop-postgres.cmd beside it
+
+# 2. Redis 8, on 127.0.0.1:6380 (the REDIS_URL in .env)
+#    `--restart unless-stopped` means it returns with Docker Desktop; if Docker is not
+#    running, start Docker Desktop first and the container comes back on its own.
+docker start eulen-redis
+
+# 3. Run the suite with those values in the environment
+uv run --env-file .env pytest
+```
+
+If `eulen-redis` has been removed rather than merely stopped, recreate it verbatim:
+
+```bash
+docker run -d --name eulen-redis --restart unless-stopped -p 6380:6379   --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s   --health-retries 10 redis:8-alpine
+```
+
+Two things worth knowing before reaching for something else. **The Upstash `REDIS_URL`
+that `.env` used to carry does not work from this machine** — it accepts a connection and
+then closes it, so even a bare `PING` fails and every Lua-scripted path (§18.4's credit
+buckets, §6.4's rate limiter, §21.4's per-host fetch throttle) is unusable; the old value
+is kept commented in `.env` because it is still the credential of record for a deployment.
+And **port 6380 rather than 6379, and 55433 rather than 5432**, so neither collides with
+anything already on the machine — including the unrelated `de-postgres` container this
+machine also runs.
+
+Both services hold only development data. A test run creates a throwaway database per
+session and drops it, and Redis is namespaced under `eulen:` (`eulen/data/redis.py`), so
+neither accumulates state between runs.
 
 ### The authorization boundary
 

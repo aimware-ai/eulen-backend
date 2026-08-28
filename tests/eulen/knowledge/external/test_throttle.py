@@ -1,0 +1,207 @@
+"""§32.61's fetch posture: identification, per-host limiting, and `Retry-After` obeyed.
+
+**`robots.txt` is not consulted** — a founder decision (§32.61) — and nothing here reinstates
+it. What is tested is the four operational constraints that stand regardless, because they
+protect Eulen rather than the origin: honest identification, per-host throttling with adaptive
+backoff, `429`/`Retry-After` compliance, and the prohibition on bypassing authentication
+(which lives in `fetch.py` and is tested there).
+
+The `Retry-After` parser gets the most attention because it is the one place a specification
+detail becomes an operational promise: the header has two legal spellings, and a parser
+handling only the first would silently keep hammering a host that had asked, explicitly and
+correctly, to be left alone.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from eulen.data.redis import RedisConnection
+from eulen.knowledge.external.throttle import (
+    DEFAULT_USER_AGENT,
+    MAX_COOLDOWN,
+    HostThrottle,
+    host_of,
+    identifying_headers,
+    retry_after_delay,
+)
+
+NOW = datetime(2026, 8, 28, 12, 0, tzinfo=UTC)
+
+
+# ------------------------------------------------------------------ Retry-After ---
+
+
+def test_a_delta_in_seconds_is_honoured() -> None:
+    assert retry_after_delay("120", now=NOW) == timedelta(seconds=120)
+
+
+def test_an_http_date_is_honoured_too() -> None:
+    """**The spelling a naive parser ignores.**
+
+    Both forms are in the specification and both appear in the wild. A parser that handled
+    only the integer would treat a date as unparseable and fall back to the default penalty —
+    or, worse in an implementation that returned zero, keep hammering a host that had said
+    when to come back.
+    """
+    assert retry_after_delay("Fri, 28 Aug 2026 12:05:00 GMT", now=NOW) == timedelta(minutes=5)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [None, "", "   ", "not-a-number", "-30", "0", "Fri, 28 Aug 2020 12:00:00 GMT"],
+)
+def test_an_absent_or_useless_value_yields_nothing(value: str | None) -> None:
+    """A value in the past, a negative delta or an unparseable string means "overloaded,
+    duration unstated" — which the caller answers with the configured penalty rather than by
+    inventing one."""
+    assert retry_after_delay(value, now=NOW) is None
+
+
+def test_a_naive_http_date_is_read_as_utc() -> None:
+    """Some servers omit the zone. Reading a naive timestamp as local time would make the
+    cooldown depend on where the container happens to run."""
+    assert retry_after_delay("Fri, 28 Aug 2026 12:10:00", now=NOW) == timedelta(minutes=10)
+
+
+# ------------------------------------------------------------------ the cooldown ---
+
+
+async def test_a_host_that_asks_to_be_left_alone_is_left_alone(
+    redis: RedisConnection,
+) -> None:
+    """The adaptive half of §21.4's "per-host rate limiting with adaptive throttling".
+
+    A cooldown rather than a shrinking rate, because when a host signals overload the honest
+    response is to stop talking to it — going more slowly is still traffic it said it could
+    not take. A cooldown is also the only shape that can express `Retry-After` faithfully:
+    the header names an instant, and a rate has no way to represent one.
+    """
+    throttle = HostThrottle(redis, requests_per_minute=100, penalty=timedelta(seconds=30))
+
+    assert (await throttle.acquire("https://slow.example/a")).allowed
+
+    applied = await throttle.penalise("https://slow.example/a", retry_after="45")
+    decision = await throttle.acquire("https://slow.example/b")
+
+    assert applied == timedelta(seconds=45)
+    assert not decision.allowed
+    assert "cooldown" in decision.reason
+
+
+async def test_a_cooldown_is_per_host(redis: RedisConnection) -> None:
+    """The limit protects each origin from Eulen rather than Eulen from itself, so one slow
+    university does not stop the rest of the source stack."""
+    throttle = HostThrottle(redis, requests_per_minute=100, penalty=timedelta(seconds=30))
+
+    await throttle.penalise("https://busy.example/a")
+
+    assert not (await throttle.acquire("https://busy.example/b")).allowed
+    assert (await throttle.acquire("https://other.example/b")).allowed
+
+
+async def test_an_unstated_duration_falls_back_to_the_configured_penalty(
+    redis: RedisConnection,
+) -> None:
+    """The host said "too many" and did not say for how long, which is the common case."""
+    throttle = HostThrottle(redis, requests_per_minute=100, penalty=timedelta(seconds=90))
+
+    assert await throttle.penalise("https://terse.example/a") == timedelta(seconds=90)
+
+
+async def test_an_absurd_retry_after_is_bounded(redis: RedisConnection) -> None:
+    """`Retry-After` is an instruction Eulen obeys, not a lease it signs.
+
+    A header naming three days would take a source out of §10.1.1's hierarchy for three days,
+    with nothing in the telemetry saying why it had stopped being consulted — so a mistaken or
+    hostile value costs one turn's coverage rather than a week's.
+    """
+    throttle = HostThrottle(redis, requests_per_minute=100, penalty=timedelta(seconds=30))
+
+    assert await throttle.penalise("https://rude.example/a", retry_after="864000") == MAX_COOLDOWN
+
+
+async def test_the_per_minute_budget_binds(redis: RedisConnection) -> None:
+    """Politeness is self-preservation: hammering a university course page is the fastest
+    route to an IP block that breaks recurring monitoring (§14.3)."""
+    throttle = HostThrottle(redis, requests_per_minute=2, penalty=timedelta(seconds=30))
+
+    first = await throttle.acquire("https://limited.example/1")
+    second = await throttle.acquire("https://limited.example/2")
+    third = await throttle.acquire("https://limited.example/3")
+
+    assert first.allowed and second.allowed
+    assert not third.allowed
+    assert "budget" in third.reason
+
+
+# ------------------------------------------------------------------- degradation ---
+
+
+async def test_an_unconfigured_redis_fails_open() -> None:
+    """The throttle protects origins from Eulen; Redis being down is not a reason for
+    retrieval to stop working.
+
+    §4.4 already establishes that Redis is never the system of record, and the degradation
+    here is that Eulen is briefly less polite — the correct direction for an infrastructure
+    control, and the same posture `security/ratelimit.py` takes.
+    """
+    from config import Environment, load_settings
+
+    unconfigured = RedisConnection(
+        load_settings(Environment.TEST).model_copy(update={"redis_url": None})
+    )
+    throttle = HostThrottle(unconfigured, requests_per_minute=1, penalty=timedelta(seconds=1))
+
+    assert (await throttle.acquire("https://example.com/a")).allowed
+    assert (await throttle.acquire("https://example.com/b")).allowed
+    assert await throttle.penalise("https://example.com/a") == timedelta(seconds=1)
+
+
+async def test_a_url_with_no_host_is_refused() -> None:
+    from config import Environment, load_settings
+
+    unconfigured = RedisConnection(
+        load_settings(Environment.TEST).model_copy(update={"redis_url": None})
+    )
+    throttle = HostThrottle(unconfigured, requests_per_minute=1, penalty=timedelta(seconds=1))
+
+    decision = await throttle.acquire("not-a-url")
+
+    assert not decision.allowed
+    assert "no host" in decision.reason
+
+
+# ------------------------------------------------------------------ identification ---
+
+
+def test_the_user_agent_names_the_product_and_a_contact_url() -> None:
+    """§21.4's first operational constraint. An unattributable crawler is the one that gets
+    blocked wholesale, which costs Eulen retrieval coverage."""
+    headers = identifying_headers("EulenBot/1.0 (+https://eulen.ai/bot)")
+
+    assert "EulenBot" in headers["User-Agent"]
+    assert "https://" in headers["User-Agent"]
+
+
+def test_a_blank_user_agent_falls_back_to_an_identifying_one() -> None:
+    """There is no honest "unset" state: a fetch without a `User-Agent` does not identify
+    itself less, it identifies itself as nobody."""
+    assert identifying_headers("   ")["User-Agent"] == DEFAULT_USER_AGENT
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://Example.COM/a", "example.com"),
+        ("https://sub.example.com:8443/a", "sub.example.com"),
+        ("not-a-url", ""),
+    ],
+)
+def test_the_throttle_key_is_the_host(url: str, expected: str) -> None:
+    """Host rather than registrable domain: it is the unit rate limits and `Retry-After` are
+    actually issued against, and a public-suffix computation would over-throttle the many
+    academic hosts that genuinely are separate services under one university's domain."""
+    assert host_of(url) == expected

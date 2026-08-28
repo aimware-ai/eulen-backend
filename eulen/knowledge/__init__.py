@@ -37,7 +37,13 @@ than a prompt.
 | `events` | Writing `retrieval_events`, without ever failing the turn that produced them |
 | `evaluation` | §10.13's two-tier harness and its versioned bilingual gold set |
 | `runtime` | Which sources exist, at which priority, and whether each is available |
+| `external` | Phase 8's three rungs, and the one choke point every fetched byte passes |
 
-Phase 8 registers the three rungs beneath the internal ones; Phase 9 fills the corpus
-those internal rungs read. Neither changes the descent, the telemetry or the guarantee.
+**Phase 8 replaced three `UnavailableSource` registrations with real rungs and changed
+nothing else** — which was the point of registering them unavailable rather than leaving
+them out. `external/` holds §10.7's academic stack, §10.9's paper-passage and web-search
+rungs, and §21.4's security boundary in front of all of them; the descent, the capability
+states, the citation guarantee and the honesty copy are exactly as Phase 7 left them.
+
+Phase 9 fills the corpus the internal rungs read. It changes none of the above either.
 """

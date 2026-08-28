@@ -243,13 +243,16 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "generations",
         "user_memories",
         # Phase 7 — §4.2's `knowledge` domain as far as §10 owns it, plus the citation
-        # table §4.2 groups with the conversation. `source_records` and `web_cache` wait
-        # for Phase 8, which is what populates them (§10.7, §10.10).
+        # table §4.2 groups with the conversation.
         "corpus_documents",
         "corpus_chunks",
         "corpus_chunk_embeddings",
         "retrieval_events",
         "message_citations",
+        # Phase 8 — the two §4.2 tables the external source stack populates: §10.7's
+        # credibility signals, and §10.10's shared scraped-content cache.
+        "source_records",
+        "web_cache",
     }
 
 

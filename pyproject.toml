@@ -64,6 +64,76 @@ dependencies = [
     # than tokens and is platform-borne either way (§18.9 Group C). Licence: Apache-2.0
     # (§28's standing check).
     "rerankers>=0.10",
+    # External retrieval (§10.7-§10.10, §21.4, §27, §32.43) -- Phase 8's four, in the
+    # order §32.43's fetch ladder reaches them.
+    #
+    # `trafilatura` is the boilerplate-extraction stage of §21.4's fixed pipeline, and
+    # it is the cheapest token lever identified anywhere in the research: F-score 0.924
+    # / precision 0.906 on a 990-document benchmark, where the difference against naive
+    # tag-stripping is navigation, cookie banners, related-article rails and footers --
+    # plausibly 40-70% of a fetched article's tokens, every one of which would otherwise
+    # compete against retrieval and memory inside the same 256K budget (§10.9).
+    #
+    # `curl-cffi` is rung 1 of the ladder: TLS-fingerprint impersonation, no browser,
+    # milliseconds and negligible memory. It is tried first on every URL because cost
+    # per document differs by roughly two orders of magnitude across the three rungs.
+    #
+    # `firecrawl-py` is rung 2, and **hosted API only** -- the SDK is MIT but the server
+    # is AGPL-3.0, so self-hosting raises AGPL §13 network-use questions and is
+    # architecturally excluded (§28, §32.42). It is the buy-rather-than-build layer: JS
+    # rendering, anti-bot handling and proxy rotation behind one API, so none of that
+    # infrastructure is Eulen's to operate.
+    #
+    # `playwright` is rung 3, and it is a **client only**. Eulen connects to a hosted
+    # Chromium over CDP (`BROWSER_CDP_URL`) rather than launching a local browser, so
+    # no browser binary and no OS-level dependency enters the image -- which is what
+    # keeps §27's manifest, §28's licence register and §30's deployment honest about a
+    # rung §32.43 names but no prior document provisioned. Reached only where a page
+    # needs genuine interaction (click / fill / paginate); it never bypasses an
+    # authentication or paywall boundary, and it never solves a challenge (§21.4).
+    #
+    # Licences, per §28's standing check: trafilatura Apache-2.0, curl-cffi MIT,
+    # firecrawl-py MIT, playwright Apache-2.0. Their transitive additions are permissive
+    # too -- lxml and lxml-html-clean BSD-3, justext BSD-2, htmldate and courlan
+    # Apache-2.0, dateparser and babel BSD-3, pyee MIT -- with one worth naming rather
+    # than letting a reader discover it: **`tld`, pulled in by `courlan`, is tri-licensed
+    # MPL-1.1 OR GPL-2.0-only OR LGPL-2.1-or-later**. MPL-1.1 is selectable and is
+    # file-level weak copyleft with no network-use clause, so calling it from a hosted
+    # commercial product carries no disclosure obligation -- unlike the AGPL entries
+    # §28 excludes. Recorded here because a tri-licence containing "GPL" that nobody
+    # wrote down is the kind of thing that gets discovered during diligence.
+    "trafilatura>=2.2",
+    # `lxml` (BSD-3) arrives with `trafilatura` regardless and is declared directly because
+    # §21.4's hidden-content sanitiser imports it directly. A security control that decides
+    # which elements a model may read must run against a real parse tree: regex over HTML
+    # is defeated by the same malformed markup that hides content in the first place, which
+    # is the failure mode the stage exists to close. Declaring it makes the dependency
+    # visible to §28's licence check rather than inherited by accident.
+    "lxml>=6.1",
+    "curl-cffi>=0.16",
+    "firecrawl-py>=4.40",
+    "playwright>=1.62",
+    # Web search (§10.9, §32.11) — Tavily primary, Brave secondary, one `WebSearch`
+    # protocol. `tavily-python` is adopted rather than hand-rolled because the SDK carries
+    # the response schema and its own error mapping, and neither is Eulen's to maintain for
+    # a provider whose selection is still open (§33.1 item 7). Brave publishes no
+    # first-party SDK, so its implementation is raw HTTP on the shared `httpx2` client.
+    #
+    # **The two are made comparable by sharing a policy, not a connection pool**, and the
+    # distinction is load-bearing. `AsyncTavilyClient` accepts an injected client and then
+    # *mutates* it — it writes its `Authorization` header into `client.headers` and sets
+    # `client.base_url` — so handing it the shared client would put Eulen's Tavily
+    # credential on every request to every other host that client talks to (§21.1). It also
+    # catches `httpx.TimeoutException` throughout, which is not `httpx2.TimeoutException`:
+    # the SDK's error mapping would silently stop firing on exactly the failure path it
+    # exists for. So Tavily gets a dedicated `httpx` client and Brave uses the shared
+    # `httpx2` one, both constructed from one `FetchPolicy`, which is what §33.1 item 7's
+    # "scored on the same measure" actually requires. `pyproject.toml` already records the
+    # same two-stack coexistence for the `openai` SDK's own transport.
+    #
+    # Licence: MIT (§28's standing check). It brings `requests` and `tiktoken`, both
+    # already-permissive and `tiktoken` already direct.
+    "tavily-python>=0.8",
 ]
 
 [dependency-groups]
@@ -83,9 +153,22 @@ dev = [
     # nothing here is importable from `eulen/`. `tests/eulen/knowledge/test_evaluation.py`
     # holds that boundary against the source tree.
     "ragas>=0.4",
+    # `ragas` 0.4's `llms/base.py` imports `langchain_community.chat_models.vertexai`,
+    # which `langchain-community` **removed in 0.4.0**. The lockfile resolved to 0.4.2, so
+    # `uv sync --frozen` produces an environment where `import ragas` raises
+    # `ModuleNotFoundError` and §10.13's Tier 2 harness cannot be built at all — including
+    # in CI, which installs from the same lock. Constrained here rather than left to
+    # resolution, because the incompatibility is a fact about the two packages and will not
+    # fix itself on the next unrelated re-resolve. Revisit when `ragas` drops the import.
+    "langchain-community<0.4",
     # `boto3` ships no type information, and `mypy --strict` reads an untyped client as
     # `Any` -- which is the one thing --strict exists to refuse (§32.2).
     "boto3-stubs[s3]>=1.35",
+    # The same for `lxml`, and it matters more here: the module that imports it is §21.4's
+    # hidden-content sanitiser, where an untyped tree read as `Any` would let a rename in
+    # the library silently disable a security control. Real stubs (Apache-2.0) rather than
+    # a mypy override, because a stub checks the calls and an override only silences them.
+    "lxml-stubs>=0.5",
 ]
 
 [build-system]
@@ -165,6 +248,25 @@ enable_error_code = ["redundant-expr", "possibly-undefined", "truthy-bool"]
 module = ["rerankers.*"]
 ignore_missing_imports = true
 
+# `firecrawl-py` ships no `py.typed` marker, so `mypy --strict` cannot see through it --
+# and its research methods return raw camelCase dicts rather than typed models (§10.9),
+# which is a fact about the SDK rather than a gap in it. The override is narrowed to that
+# one package for the same reason `rerankers`' is, and the boundary is
+# `eulen/knowledge/external/firecrawl.py`: every value the SDK returns is read there and
+# converted into a typed Eulen dataclass before it travels, so no untyped value leaves the
+# module that produced it. `trafilatura`, `curl_cffi` and `playwright` all ship `py.typed`
+# and need no entry.
+[[tool.mypy.overrides]]
+module = ["firecrawl.*"]
+ignore_missing_imports = true
+
+# `tavily-python` ships no `py.typed` marker either. Same narrowing, same reason: the
+# boundary is `eulen/knowledge/external/websearch.py`, where every value the SDK returns is
+# converted into a typed `SearchResult` before it travels anywhere.
+[[tool.mypy.overrides]]
+module = ["tavily.*"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
@@ -225,4 +327,11 @@ paths = [
     "eulen/knowledge/routing.py",
     "eulen/knowledge/passages.py",
     "eulen/knowledge/citations.py",
+    # Phase 8's one entry. `boundary.py` authors no strings of its own, which is exactly why
+    # it needs the block: it is the only route by which an externally fetched page becomes a
+    # passage, so `trafilatura`'s extraction and the chunk size set the token volume of
+    # every external passage the model reads. A module that decides how much of somebody
+    # else's text reaches the model is contributing model-visible content whether or not it
+    # wrote any of it, and its declaration is where that cost is reviewable.
+    "eulen/knowledge/external/boundary.py",
 ]

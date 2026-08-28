@@ -1,0 +1,223 @@
+"""§10.10's shared scraped-content cache, against real Postgres (§29.3).
+
+**The property that makes cross-user sharing safe is a property of the schema**, so it is
+asserted against the table rather than against a query: `web_cache` has no `user_id` column,
+which means there is no query in this backend that could scope an entry to whoever fetched it
+even by mistake. §4.10.2 decides the sharing and §10.10 makes it content-scoped; the second is
+what makes the first safe.
+
+The freshness tests carry §10.10's `changeTracking` contract, and the `removed` case is the
+one worth reading twice: the entry is **kept and refused** rather than deleted, because
+deleting it would make the next descent report `empty` — *we looked and there is nothing* —
+for a page that demonstrably had something and has been taken down.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import inspect
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from eulen.knowledge.external.boundary import ExtractedDocument, chunk_text
+from eulen.knowledge.external.cache import ChangeStatus, WebCache, url_hash
+from eulen.knowledge.external.models import WebCacheEntry
+
+NOW = datetime(2026, 8, 28, 12, 0, tzinfo=UTC)
+BODY = "Photosynthesis converts light energy into chemical energy in chloroplasts. " * 8
+
+
+def document(url: str, text: str, *, change_status: str | None = None) -> ExtractedDocument:
+    return ExtractedDocument(
+        url=url,
+        title="A page",
+        text=text,
+        chunks=chunk_text(text),
+        rung="impersonate",
+        change_status=change_status,
+    )
+
+
+def cache(hours: int = 168) -> WebCache:
+    return WebCache(ttl=timedelta(hours=hours))
+
+
+# ------------------------------------------------------------ content-scoped by schema ---
+
+
+def test_the_cache_table_has_no_user_column() -> None:
+    """**§10.10's safety property, asserted where it actually lives.**
+
+    §4.2's convention puts an indexed `user_id` on every user-scoped table. This is not one:
+    §4.10.2 reuses fetched content *across* users, and §10.10 makes that safe by storing
+    nothing user-identifying. A `user_id` here would be a column no query could honestly use
+    and a claim about ownership the design explicitly refuses.
+    """
+    columns = {column.name for column in inspect(WebCacheEntry).columns}
+
+    assert "user_id" not in columns
+    assert "owner_user_id" not in columns
+
+
+def test_the_key_is_the_hash_of_the_normalised_url() -> None:
+    """Two spellings of one page must be one entry.
+
+    Without normalisation the cache would still be correct and would miss constantly, which is
+    the failure mode where a cache costs money instead of saving it.
+    """
+    assert url_hash("HTTPS://Example.COM:443/a?b=1#frag") == url_hash("https://example.com/a?b=1")
+    assert url_hash("https://example.com/a") != url_hash("https://example.com/b")
+
+
+# --------------------------------------------------------------------------- storage ---
+
+
+async def test_a_page_is_stored_and_read_back(session: AsyncSession) -> None:
+    store = cache()
+    await store.store(session, document("https://example.org/a", BODY), now=NOW)
+
+    hit = await store.get(session, "https://example.org/a", now=NOW)
+
+    assert hit is not None
+    assert hit.text == BODY
+    assert hit.usable
+
+
+async def test_only_post_pipeline_text_is_stored(session: AsyncSession) -> None:
+    """**A security property rather than a storage choice.**
+
+    §21.4 requires every externally fetched byte to pass one function before becoming
+    model-consumable, and a cache of raw HTML would be a second route to the model that skips
+    the choke point — precisely what §32.60 exists to make impossible. The type enforces it:
+    `store` takes an `ExtractedDocument`, which only `boundary.extract` can construct.
+    """
+    store = cache()
+    await store.store(session, document("https://example.org/a", BODY), now=NOW)
+
+    entry = await session.get(WebCacheEntry, url_hash("https://example.org/a"))
+
+    assert entry is not None
+    assert "<html" not in entry.extracted_text
+    assert "<script" not in entry.extracted_text
+
+
+async def test_an_expired_entry_is_a_miss_rather_than_a_deletion(session: AsyncSession) -> None:
+    """Deleting on read would put a write inside every miss, and the row is still worth
+    keeping: a re-fetch that comes back `same` refreshes it in place."""
+    store = cache(hours=1)
+    await store.store(session, document("https://example.org/a", BODY), now=NOW)
+
+    assert await store.get(session, "https://example.org/a", now=NOW + timedelta(hours=2)) is None
+    assert await session.get(WebCacheEntry, url_hash("https://example.org/a")) is not None
+
+
+# ------------------------------------------------------------------------ freshness ---
+
+
+async def test_a_same_verdict_refreshes_the_ttl_without_rewriting(
+    session: AsyncSession,
+) -> None:
+    """**The whole saving** (§10.10).
+
+    The expensive part of a fetch is the fetch and the extraction, and a page that has not
+    moved needs neither. Rewriting identical text would cost a write per turn on the
+    most-visited pages in the corpus — which are exactly the pages a shared cache exists for.
+    """
+    store = cache(hours=1)
+    await store.store(session, document("https://example.org/a", BODY), now=NOW)
+    first = await session.get(WebCacheEntry, url_hash("https://example.org/a"))
+    assert first is not None
+    original_hash = first.content_hash
+    original_expiry = first.expires_at
+
+    later = NOW + timedelta(minutes=30)
+    await store.store(
+        session,
+        document("https://example.org/a", BODY, change_status=ChangeStatus.SAME.value),
+        now=later,
+    )
+
+    refreshed = await session.get(WebCacheEntry, url_hash("https://example.org/a"))
+    assert refreshed is not None
+    assert refreshed.content_hash == original_hash
+    # Against the *first* expiry rather than against `created_at`: the latter is a server
+    # default filled from the database's wall clock, and comparing it to an instant this
+    # test chose would make the assertion depend on what time of day the suite ran.
+    assert refreshed.expires_at == original_expiry + timedelta(minutes=30)
+
+
+async def test_a_changed_page_replaces_its_text(session: AsyncSession) -> None:
+    store = cache()
+    await store.store(session, document("https://example.org/a", BODY), now=NOW)
+
+    updated = BODY + " A new paragraph was added to the page."
+    await store.store(
+        session,
+        document("https://example.org/a", updated, change_status=ChangeStatus.CHANGED.value),
+        now=NOW,
+    )
+
+    hit = await store.get(session, "https://example.org/a", now=NOW)
+    assert hit is not None
+    assert "A new paragraph" in hit.text
+
+
+async def test_a_removed_page_is_kept_and_refused(session: AsyncSession) -> None:
+    """**The distinction §10.11 makes, applied to a page that has gone away.**
+
+    Deleting the row would make the next turn's descent report `empty` — *we looked and there
+    is nothing* — for a page that demonstrably had something and was taken down. Keeping it
+    and refusing to serve it lets the caller say the true thing.
+    """
+    store = cache()
+    await store.store(session, document("https://example.org/a", BODY), now=NOW)
+
+    assert await store.mark_removed(session, "https://example.org/a")
+
+    hit = await store.get(session, "https://example.org/a", now=NOW)
+    assert hit is not None
+    assert not hit.usable
+    assert hit.change_status == ChangeStatus.REMOVED.value
+
+
+async def test_marking_an_unknown_url_removed_reports_that_nothing_changed(
+    session: AsyncSession,
+) -> None:
+    assert not await cache().mark_removed(session, "https://example.org/never-seen")
+
+
+async def test_a_content_hash_match_is_treated_as_unchanged(session: AsyncSession) -> None:
+    """§10.10 uses Firecrawl's `changeTracking` for the upstream signal; this is the local
+    confirmation of it, and it is what catches a `changed` that changed only an
+    advertisement."""
+    store = cache()
+    await store.store(session, document("https://example.org/a", BODY), now=NOW)
+    before = await session.get(WebCacheEntry, url_hash("https://example.org/a"))
+    assert before is not None
+
+    await store.store(
+        session,
+        document("https://example.org/a", BODY, change_status=ChangeStatus.CHANGED.value),
+        now=NOW + timedelta(minutes=5),
+    )
+
+    after = await session.get(WebCacheEntry, url_hash("https://example.org/a"))
+    assert after is not None
+    assert after.content_hash == before.content_hash
+
+
+async def test_expired_entries_are_listed_oldest_first(session: AsyncSession) -> None:
+    """Expiry is a revalidation trigger rather than a deletion: §10.10's `same` path exists
+    precisely so a lapsed entry can be confirmed rather than re-extracted."""
+    store = cache(hours=1)
+    await store.store(session, document("https://example.org/old", BODY), now=NOW)
+    await store.store(
+        session, document("https://example.org/new", BODY), now=NOW + timedelta(hours=2)
+    )
+
+    # The old entry expires at NOW+1h and the new one at NOW+3h, so the sweep instant has to
+    # fall between them. `expires_at <= now` is inclusive, so asking at NOW+3h would return
+    # both — which is correct behaviour and a useless assertion.
+    lapsed = await store.expired(session, now=NOW + timedelta(hours=2), limit=10)
+
+    assert lapsed == ("https://example.org/old",)

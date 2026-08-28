@@ -756,10 +756,102 @@ class AppSettings(BaseSettings):
     crossref_contact_email: str | None = None
     """Contact address identifying Eulen to Crossref's polite pool (§10.7)."""
 
-    fetch_user_agent: str | None = None
+    fetch_user_agent: str = "EulenBot/1.0 (+https://eulen.ai/bot)"
     """Stable, attributable `User-Agent` naming the product with a contact URL. Honest
     identification stands regardless of §21.4's `robots.txt` posture: an unattributable
-    crawler is the one that gets blocked wholesale, which costs retrieval coverage."""
+    crawler is the one that gets blocked wholesale, which costs retrieval coverage.
+
+    **A real default rather than `None`, and it is the one field in this block that has
+    one.** Every other Phase 8 variable is a credential or an endpoint, where absent
+    honestly means "this rung is unavailable" (§32.44). Identification is not that kind of
+    fact: a deployment with no `User-Agent` does not fetch less politely, it fetches
+    *anonymously*, which is the exact posture §21.4 names as the thing that gets a crawler
+    blocked wholesale. So the default identifies Eulen, and a deployment that wants a
+    different contact address overrides it."""
+
+    browser_cdp_url: str | None = None
+    """CDP websocket endpoint of the hosted browser at rung 3 of §32.43's ladder.
+
+    **Client only: `playwright` connects to a browser somebody else runs.** No browser
+    binary and no OS-level dependency enters Eulen's image, which is what lets §32.43's
+    third rung exist without the dependency, licence and runtime-provisioning gaps a local
+    Chromium would open in §27, §28 and §30.
+
+    Provider-agnostic by name (§30.3, §32.67): CDP is a wire protocol, so Browserbase, a
+    self-run Chromium in another container, or any other host is one URL rather than one
+    integration. **Absent means the rung is unavailable, never that the ladder failed** --
+    the fetch stops at Firecrawl and records which rung answered (§32.44).
+
+    Treated as a secret in `eulen/observability/logging.py`: a hosted CDP endpoint carries
+    its credential in the URL, and §21.1 makes a leaked credential in an indefinitely
+    retained log a permanent record."""
+
+    fetch_timeout_seconds: float = Field(default=20.0, gt=0.0)
+    """Ceiling on one rung of the fetch ladder, in seconds.
+
+    Per rung rather than per fetch, because the ladder escalates: a page that exhausts
+    `curl-cffi` should still have time to reach Firecrawl. The descent's own deadline
+    (`retrieval_descent_timeout_seconds`) binds above this and always wins -- this is what
+    stops one unresponsive origin from consuming the whole of it."""
+
+    fetch_max_bytes: int = Field(default=5_000_000, gt=0)
+    """Largest response body one fetch will read.
+
+    A bound on what an origin can make Eulen hold in memory, not a quality judgement. Five
+    megabytes is far above any article and far below what a hostile or misconfigured server
+    can stream: without it, a URL the model chose is an unbounded allocation chosen by
+    somebody else (§21.3's trust posture, applied to bytes rather than to text)."""
+
+    fetch_host_requests_per_minute: int = Field(default=20, gt=0)
+    """§21.4's per-host rate limit, before adaptive throttling tightens it.
+
+    Politeness is also self-preservation: hammering a university course page is the fastest
+    route to an IP block that breaks recurring monitoring (§14.3). Per host rather than
+    global, because the limit protects each origin from Eulen rather than Eulen from
+    itself."""
+
+    fetch_host_penalty_seconds: float = Field(default=60.0, gt=0.0)
+    """How long a host stays throttled after it signals overload without a `Retry-After`.
+
+    §21.4 obeys `429` and `Retry-After` as an explicit operational instruction. This covers
+    the case where a host says "too many" and does not say for how long -- the adaptive half
+    of "per-host rate limiting with adaptive throttling", and the reason the throttle is
+    stateful rather than a fixed window."""
+
+    web_cache_ttl_hours: int = Field(default=168, gt=0)
+    """How long §10.10's shared scraped-content cache serves an entry before refetching.
+
+    A week. The cache is **content-scoped and never user-scoped**, so this is a freshness
+    decision about a page rather than a privacy one about a student. Freshness inside the
+    window is Firecrawl's `changeTracking` (§10.10): `Same` refreshes the TTL without
+    re-extracting, `Changed` re-extracts, and `Removed` marks the entry unusable for
+    grounding rather than serving it stale."""
+
+    retraction_refresh_hours: int = Field(default=24, gt=0)
+    """How often §32.40's retraction sweep re-asks Crossref.
+
+    **The schedule is the whole mechanism, not a refinement of it.** §32.40 excludes
+    retracted sources from grounding entirely rather than down-ranking them, and a source
+    can become retracted after Eulen first cited it -- so a status read once at first
+    encounter would keep citing a paper that has since been withdrawn. Daily against
+    Crossref's `update-type:retraction` filter (§10.7)."""
+
+    arabic_verification_ratio: float = Field(default=0.25, ge=0.0, le=1.0)
+    """The share of letters that must be Arabic script for a candidate to survive
+    §10.7.1's local language re-verification.
+
+    **Both upstream Arabic flags are demonstrably noisy and neither may be trusted**
+    (§10.7.1): OpenAlex's `language` is `langdetect` run over an abstract -- both records
+    sampled at random from `filter=language:ar` during verification were English-language
+    false positives -- and DOAJ's article-level filter is the *journal's* declared language,
+    where the first sampled article from an Arabic-designated journal was Indonesian. So
+    Eulen re-verifies against each candidate's own title and abstract.
+
+    A quarter rather than a half, because a genuine Arabic abstract routinely carries Latin
+    script -- an English title beside the Arabic one, transliterated author names, a DOI, a
+    chemical formula, a citation -- while an English false positive carries essentially no
+    Arabic. §33.1 item 8 is the standing instruction to tune this against §10.13's gold set,
+    which is why it is a variable rather than a literal."""
 
     # ----------------------------------------------------- ingestion (§10.3) — P9 ---
 

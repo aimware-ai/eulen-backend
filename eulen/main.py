@@ -147,7 +147,7 @@ def _build_lifespan(
         # admission is to classify and retrieve (§10.2, §10.1.1). Which sources exist and
         # whether each is available is decided here and nowhere else, which is what makes
         # §10.1.1's hierarchy configuration rather than control flow.
-        knowledge = build_knowledge_runtime(settings, database, redis)
+        knowledge = build_knowledge_runtime(settings, database, redis, metering, http)
         setattr(app.state, KNOWLEDGE_STATE_ATTRIBUTE, knowledge)
 
         # §7, §8 and §11, built after inference because every turn goes through the
