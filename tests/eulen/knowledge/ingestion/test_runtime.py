@@ -13,7 +13,6 @@ filtered by what the *engines* report rather than by what configuration claims (
 from __future__ import annotations
 
 import sys
-from typing import ClassVar
 
 import httpx2
 import pytest
@@ -56,6 +55,28 @@ def settings() -> AppSettings:
 @pytest.fixture
 def client() -> httpx2.AsyncClient:
     return httpx2.AsyncClient()
+
+
+def _without(monkeypatch: pytest.MonkeyPatch, packages: frozenset[str]) -> None:
+    """Simulate an image that never installed `packages`.
+
+    Both halves are needed and the second is the one that is easy to forget: an import hook
+    alone is not enough, because `import x` consults `sys.modules` before it consults
+    `sys.meta_path`, and by the time these tests run the suite has already imported most of
+    the document-processing stack. A test that only installed the hook would pass while
+    measuring nothing.
+    """
+
+    class Blocker:
+        def find_spec(self, name: str, path: object = None, target: object = None) -> None:
+            if name.split(".")[0] in packages:
+                raise ImportError(f"No module named {name!r} (this image did not install it)")
+            return None
+
+    for name in list(sys.modules):
+        if name.split(".")[0] in packages:
+            monkeypatch.delitem(sys.modules, name, raising=False)
+    monkeypatch.setattr(sys, "meta_path", [Blocker(), *sys.meta_path])
 
 
 # ---------------------------------------------------------------- engine selection ---
@@ -294,19 +315,10 @@ def test_the_ingestion_image_needs_no_local_ocr_engine(
     images.
     """
 
-    class Blocker:
-        """Refuses the four packages the ingestion image no longer installs."""
-
-        blocked: ClassVar[frozenset[str]] = frozenset(
-            {"rapidocr", "easyocr", "paddleocr", "paddlepaddle", "paddlex", "onnxruntime"}
-        )
-
-        def find_spec(self, name: str, path: object = None, target: object = None) -> None:
-            if name.split(".")[0] in self.blocked:
-                raise ImportError(f"No module named {name!r} (the ingestion image)")
-            return None
-
-    monkeypatch.setattr(sys, "meta_path", [Blocker(), *sys.meta_path])
+    _without(
+        monkeypatch,
+        frozenset({"rapidocr", "easyocr", "paddleocr", "paddlepaddle", "paddlex", "onnxruntime"}),
+    )
     hosted = settings.model_copy(
         update={
             "ingestion_ocr_engine": AZURE_DOCUMENT_INTELLIGENCE_ENGINE,
@@ -319,6 +331,43 @@ def test_the_ingestion_image_needs_no_local_ocr_engine(
 
     offered = {entry.mime for entry in runtime.accepted_types()}
     assert {"image/png", "image/jpeg", "image/webp", "image/heic"} <= offered
+
+
+def test_the_api_image_must_install_the_group_it_publishes_from(
+    settings: AppSettings, client: httpx2.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§32.44 makes availability an import probe, so the probe has to run where the answer is.
+
+    `GET /v1/capabilities/attachments` is served by `api`, and `POST /v1/attachments`
+    validates against the same answer. An `api` image built without the document-processing
+    group publishes **only text and citation** — no PDF, no images, no Office, no
+    spreadsheets — whatever the workers are able to process, because every other route's
+    parser probes for a library that image never installed.
+
+    This is why the `Procfile` puts `api` on the `--group ingest` line. Asserting it here
+    rather than trusting the recipe: the failure is silent, and its symptom is a composer that
+    offers a student nothing to upload.
+    """
+
+    _without(
+        monkeypatch,
+        frozenset(
+            {"docling", "docling_core", "docling_ibm_models", "pdfplumber", "pypdf", "azure"}
+        ),
+    )
+    configured = settings.model_copy(
+        update={
+            "ingestion_ocr_endpoint": "https://eulen.test.cognitiveservices.azure.com/",
+            "ingestion_ocr_api_key": "k" * 40,
+        }
+    )
+
+    runtime = build_ingestion_runtime(configured, client)
+
+    offered = {entry.mime for entry in runtime.accepted_types()}
+    assert "text/plain" in offered
+    assert "application/pdf" not in offered
+    assert "image/png" not in offered
 
 
 def test_an_unconfigured_service_withdraws_images_and_keeps_everything_else(

@@ -199,7 +199,9 @@ class BookLibraryIngestor:
 
     async def _document(self, entry: ManifestEntry) -> DocumentOutcome:
         """One textbook, from manifest line to indexed chunks."""
-        if entry.content_sha256 and await self._already_ingested(entry):
+        if entry.content_sha256 and await self._already_ingested(
+            entry.document_id, entry.content_sha256
+        ):
             return DocumentOutcome(document_id=entry.document_id, status="skipped")
 
         if not await self.storage.exists(entry.storage_key):
@@ -212,13 +214,24 @@ class BookLibraryIngestor:
             )
 
         data = await self.storage.get(entry.storage_key)
-        if entry.content_sha256 and sha256_digest(data) != entry.content_sha256:
+        digest = sha256_digest(data)
+        if entry.content_sha256 and digest != entry.content_sha256:
             # The manifest's digest is a claim about the file, checked against the file. A
             # mismatch means the two are out of step, and ingesting either one would record a
             # corpus whose provenance nobody can reconstruct.
             return DocumentOutcome(
                 document_id=entry.document_id, status="failed", reason="digest_mismatch"
             )
+
+        # **A manifest line with no digest is now checked against a computed one**, and the
+        # reason is §10.3.4's outcome rather than tidiness: the adopted OCR engine bills per
+        # page, so a document the operation shipped without a digest used to cost a wasted CPU
+        # pass on every re-run and now costs the whole document again, every time, forever.
+        # Nothing is trusted that was not before — the digest is derived from the bytes rather
+        # than taken from the manifest — and the price of the guarantee falls from a full
+        # recognition pass to one object read.
+        if not entry.content_sha256 and await self._already_ingested(entry.document_id, digest):
+            return DocumentOutcome(document_id=entry.document_id, status="skipped")
 
         try:
             extraction = await asyncio.to_thread(
@@ -254,7 +267,7 @@ class BookLibraryIngestor:
                 StoragePrefix.PAGE_IMAGE, image.content, content_type="image/png"
             )
 
-        written = await self._write(entry, extraction)
+        written = await self._write(entry, extraction, digest=digest)
         logger.info(
             "A textbook was ingested",
             extra={
@@ -273,18 +286,25 @@ class BookLibraryIngestor:
             born_digital=extraction.document.born_digital,
         )
 
-    async def _already_ingested(self, entry: ManifestEntry) -> bool:
+    async def _already_ingested(self, document_id: uuid.UUID, digest: str) -> bool:
         """Whether this exact content is already in the corpus (§10.3, plan §0.5).
 
         Compared against `corpus_documents.content_sha256`, recorded by the run that ingested
-        it. A document with no recorded digest is re-ingested, which is the safe direction:
-        trusting an unlabelled row to be current would freeze a corpus nobody could correct.
+        it. `digest` is the manifest's where it supplied one and the file's own where it did
+        not — never absent, so a document is skipped because its bytes are unchanged rather
+        than because nobody said they were.
         """
         async with self.database.session() as session:
-            document = await session.get(CorpusDocument, entry.document_id)
-            return document is not None and document.content_sha256 == entry.content_sha256
+            document = await session.get(CorpusDocument, document_id)
+            return document is not None and bool(digest) and document.content_sha256 == digest
 
-    async def _write(self, entry: ManifestEntry, extraction: Extraction) -> int:
+    async def _write(self, entry: ManifestEntry, extraction: Extraction, *, digest: str) -> int:
+        """Persist one document and its chunks.
+
+        `digest` is the file's own, so the next run can skip this document whether or not the
+        manifest ever names one — which is what stops a re-run re-paying for OCR it has
+        already bought.
+        """
         async with self.database.session() as session:
             silo = await _resolve_silo(session, entry)
             document = await session.get(CorpusDocument, entry.document_id)
@@ -298,7 +318,7 @@ class BookLibraryIngestor:
                 document.born_digital = extraction.document.born_digital
                 document.parse_engine = extraction.document.engine
                 document.parse_confidence = extraction.parse_confidence
-                document.content_sha256 = entry.content_sha256 or None
+                document.content_sha256 = digest
             else:
                 document = await corpus.add_document(
                     session,
@@ -313,7 +333,7 @@ class BookLibraryIngestor:
                     born_digital=extraction.document.born_digital,
                     parse_engine=extraction.document.engine,
                     parse_confidence=extraction.parse_confidence,
-                    content_sha256=entry.content_sha256 or None,
+                    content_sha256=digest,
                     document_id=entry.document_id,
                 )
 

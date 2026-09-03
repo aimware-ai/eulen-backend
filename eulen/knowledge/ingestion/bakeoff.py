@@ -378,6 +378,19 @@ def coverage(blocks: Sequence[GroundedBlock], truth: str) -> float:
     return sum(1 for word in wanted if word in inside) / len(wanted)
 
 
+DEFAULT_GROUNDING_LIMIT: Final = 6
+"""How many of a page's rectangles are read back, largest first.
+
+The verification pass is the expensive half of the harness — one recognition per rectangle,
+against engines that emit between four and several hundred per page — so it is a sample, and
+the sample size is part of the measurement: two runs at different limits are not comparable,
+which is why the report records the value it used.
+
+Six rather than more because the largest rectangles carry most of a page's text and the curve
+flattens quickly; more than that buys precision on the blocks a citation is least likely to
+land in.
+"""
+
 MINIMUM_CROP: Final = 16
 """Smallest side, in pixels, a rectangle must have before its contents are read back.
 
@@ -527,6 +540,14 @@ class CaseScore:
     number that goes *up* as coverage decays, and silently dropping the cases an engine could
     not read is exactly how that happens."""
 
+    grounding: GroundingScore | None = None
+    """This page's rectangles, verified — or `None` where the run scored no grounding.
+
+    `None` and a zero are different answers and the report keeps them apart: zero means the
+    engine returned rectangles that point at the wrong things, and `None` means nobody looked.
+    A run looks only when it is given a reference engine to look with (`--reference`).
+    """
+
 
 @dataclass(frozen=True, slots=True)
 class EngineReport:
@@ -595,6 +616,20 @@ class EngineReport:
             return 0.0
         return sum(float(getattr(score, metric)) for score in selected) / len(selected)
 
+    def grounded(self, metric: str, **selector: Any) -> float | None:
+        """One grounding measure's mean over a slice, or `None` where none was scored.
+
+        `None` rather than `mean`'s zero, and the difference is the whole reason the two are
+        separate methods: an accuracy metric with no cases is an engine that scored nothing
+        and belongs at the bottom of a table, while a grounding metric with no cases is a run
+        that did not verify geometry — reporting that as 0.0 would publish "every rectangle is
+        wrong" about an engine nobody checked.
+        """
+        scored = [score.grounding for score in self.by(**selector) if score.grounding is not None]
+        if not scored:
+            return None
+        return sum(float(getattr(entry, metric)) for entry in scored) / len(scored)
+
     def clears_handwriting(self, floor: float) -> bool:
         """Whether this engine may be trusted with §7.6's handwritten-note type.
 
@@ -626,6 +661,17 @@ class RunReport:
     started_at: datetime
     engines: tuple[EngineReport, ...]
     handwriting_floor: float
+    reference: str | None = None
+    """The engine the geometry was verified with, or `None` where none was.
+
+    Recorded because it is a confound: the absolute grounding figures carry the verifier's own
+    error, and two runs verified by different engines are not comparable. Its own geometry is
+    never scored — an engine confirming its own rectangles measures its consistency, not their
+    correctness — so its grounding block is absent rather than flattering.
+    """
+
+    grounding_limit: int = DEFAULT_GROUNDING_LIMIT
+    """How many rectangles per page were read back. Part of the measurement, not a setting."""
 
     def as_json(self) -> dict[str, Any]:
         return {
@@ -634,6 +680,8 @@ class RunReport:
             "started_at": self.started_at.isoformat(),
             "activity": ACTIVITY,
             "handwriting_floor": self.handwriting_floor,
+            "grounding_reference": self.reference,
+            "grounding_limit": self.grounding_limit,
             "engines": [
                 {
                     **{key: value for key, value in asdict(report).items() if key != "scores"},
@@ -641,6 +689,18 @@ class RunReport:
                     "seconds_per_page": round(report.seconds_per_page, 3),
                     "cost_per_page_usd": round(report.cost_per_page_usd, 6),
                     "clears_handwriting": report.clears_handwriting(self.handwriting_floor),
+                    "grounding": (
+                        {
+                            metric: (
+                                None
+                                if (value := report.grounded(metric)) is None
+                                else round(value, 4)
+                            )
+                            for metric in ("valid", "localisation", "well_grounded", "coverage")
+                        }
+                        if report.grounded("valid") is not None
+                        else None
+                    ),
                     "summary": {
                         language: {
                             modality.value: {
@@ -658,7 +718,13 @@ class RunReport:
                         for language in ("ar", "en")
                     },
                     "scores": [
-                        {**asdict(score), "modality": score.modality.value}
+                        {
+                            **asdict(score),
+                            "modality": score.modality.value,
+                            "grounding": (
+                                asdict(score.grounding) if score.grounding is not None else None
+                            ),
+                        }
                         for score in report.scores
                     ],
                 }
@@ -709,16 +775,58 @@ def _images(case: Case) -> Any:
     return (single_image(case.source.read_bytes()),)
 
 
-def score_case(engine: OcrEngine, case: Case) -> CaseScore:
-    """Run one engine over one case and score all three measures (§33.1 item 1).
+def _grounded_blocks(
+    document: ParsedDocument, width: float, height: float
+) -> tuple[GroundedBlock, ...]:
+    """The parse, in the space the grounding measures read.
+
+    `ParsedBlock.bbox` is a fraction of the visible page (§10.4); a rectangle is verified by
+    cropping the page image, which is pixels. The multiplication is here rather than inside
+    the measures so that `GroundedBlock` keeps one meaning — an engine's own coordinates, as
+    the engine reported them — whatever produced it.
+    """
+    blocks: list[GroundedBlock] = []
+    for block in document.all_blocks:
+        rect = block.bbox
+        if rect is None:
+            blocks.append(GroundedBlock(text=block.text))
+            continue
+        x0 = rect.left * width
+        y0 = rect.top * height
+        blocks.append(
+            GroundedBlock(
+                text=block.text,
+                bbox=(x0, y0, x0 + rect.width * width, y0 + rect.height * height),
+            )
+        )
+    return tuple(blocks)
+
+
+def score_case(
+    engine: OcrEngine,
+    case: Case,
+    *,
+    reference: OcrEngine | None = None,
+    grounding_limit: int = DEFAULT_GROUNDING_LIMIT,
+) -> CaseScore:
+    """Run one engine over one case and score every measure (§33.1 item 1).
 
     An engine that raises scores zero on every measure rather than being skipped — see
     `CaseScore.failed`.
+
+    `reference` is the independent engine the geometry is verified with, and grounding is
+    scored only when one is supplied. It is not scored for the reference engine itself: an
+    engine confirming its own rectangles is measuring its own consistency, which is a
+    different and much easier question than whether the rectangle is right.
     """
     truth = ground_truth(case)
     started = time.monotonic()
+    grounding: GroundingScore | None = None
+    images: tuple[PageImage, ...] = ()
+    document = ParsedDocument()
     try:
-        document: ParsedDocument = engine.recognise(_images(case), language=case.language)
+        images = _images(case)
+        document = engine.recognise(images, language=case.language)
         produced = document.text
         failed = False
     except (DocumentParseError, OSError, ValueError):
@@ -728,6 +836,19 @@ def score_case(engine: OcrEngine, case: Case) -> CaseScore:
             extra={"bakeoff_case": case.identifier, "bakeoff_engine": engine.name},
         )
         produced, failed = "", True
+
+    # A failed case has no rectangles to verify, and scoring it as zero grounding would count
+    # one failure twice — once on every accuracy measure and again here.
+    if reference is not None and reference.name != engine.name and not failed and images:
+        page = images[0]
+        grounding = score_grounding(
+            _grounded_blocks(document, float(page.width), float(page.height)),
+            case,
+            reference,
+            width=float(page.width),
+            height=float(page.height),
+            limit=grounding_limit,
+        )
 
     return CaseScore(
         case=case.identifier,
@@ -744,10 +865,17 @@ def score_case(engine: OcrEngine, case: Case) -> CaseScore:
         ),
         seconds=time.monotonic() - started,
         failed=failed,
+        grounding=grounding,
     )
 
 
-def score_engine(engine: OcrEngine, case_set: CaseSet) -> EngineReport:
+def score_engine(
+    engine: OcrEngine,
+    case_set: CaseSet,
+    *,
+    reference: OcrEngine | None = None,
+    grounding_limit: int = DEFAULT_GROUNDING_LIMIT,
+) -> EngineReport:
     """Every case, for one engine.
 
     Cost is read **off the engine** rather than computed here, because only the engine knows
@@ -756,7 +884,10 @@ def score_engine(engine: OcrEngine, case_set: CaseSet) -> EngineReport:
     locally.
     """
     started = time.monotonic()
-    scores = tuple(score_case(engine, case) for case in case_set.cases)
+    scores = tuple(
+        score_case(engine, case, reference=reference, grounding_limit=grounding_limit)
+        for case in case_set.cases
+    )
     return EngineReport(
         engine=engine.name,
         scores=scores,
@@ -773,25 +904,40 @@ def run(
     case_set: CaseSet,
     *,
     handwriting_floor: float = DEFAULT_HANDWRITING_FLOOR,
+    reference: OcrEngine | None = None,
+    grounding_limit: int = DEFAULT_GROUNDING_LIMIT,
 ) -> RunReport:
     """The bake-off (§10.3.4, §33.1 item 1).
 
     Validates the set before spending anything on it, because a set that cannot produce an
     honest number is a run whose cost buys nothing — and because discovering it afterwards
     means discovering it in the report.
+
+    **`reference` is what turns geometry from a claim into a measurement.** Without one the
+    report carries the three accuracy measures and says so; with one it also carries, per
+    engine, whether the rectangles point at their own text. An engine with excellent fidelity
+    and unusable rectangles is not a usable engine — §10.4 makes `(document_id, page, bbox)`
+    the addressing primitive — and a report that could not tell them apart is how such an
+    engine gets adopted.
     """
     case_set.validate()
     return RunReport(
         case_set=case_set.name,
         fingerprint=case_set.fingerprint(),
         started_at=datetime.now(UTC),
-        engines=tuple(score_engine(engine, case_set) for engine in engines),
+        engines=tuple(
+            score_engine(engine, case_set, reference=reference, grounding_limit=grounding_limit)
+            for engine in engines
+        ),
         handwriting_floor=handwriting_floor,
+        reference=reference.name if reference is not None else None,
+        grounding_limit=grounding_limit,
     )
 
 
 __all__ = [
     "ACTIVITY",
+    "DEFAULT_GROUNDING_LIMIT",
     "DEFAULT_HANDWRITING_FLOOR",
     "Case",
     "CaseScore",

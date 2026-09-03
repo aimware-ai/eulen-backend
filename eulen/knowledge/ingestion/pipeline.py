@@ -71,9 +71,21 @@ the documents where it matters most.
 class RouteUnavailableError(DocumentParseError):
     """No engine is configured for this document's route (§32.44).
 
-    Reachable only by a client that ignored `GET /v1/capabilities/attachments`, because the
-    registry filters offered types by exactly this question. It is a refusal rather than a
-    crash so the ingestion ends as an honest `failed` status naming the reason.
+    It is a refusal rather than a crash so the ingestion ends as an honest `failed` status
+    naming the reason.
+
+    **For every route but `PAGED`, this is reachable only by a client that ignored
+    `GET /v1/capabilities/attachments`** — the registry filters offered types by exactly this
+    question, so an absent OCR engine withdraws `IMAGE` before an upload is stored.
+
+    **`PAGED` is the exception, and it is deliberate on both sides.** PDF stays published with
+    no OCR engine at all, because the born-digital branch serves it and withdrawing every PDF
+    would be a larger claim than the truth. So a *scanned* PDF reaches this line after being
+    accepted and stored — the one rejection state §7.6 says should not exist. The resolution
+    is a configuration one rather than a routing one: `INGESTION_OCR_ENDPOINT` and
+    `INGESTION_OCR_API_KEY` are required in production (`config/production.py`), which makes
+    this unreachable there while leaving it reachable — and correct — in a local checkout that
+    has configured nothing.
     """
 
     def __init__(self, route: IngestionRoute) -> None:

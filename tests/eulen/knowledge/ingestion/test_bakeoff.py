@@ -19,8 +19,10 @@ from pathlib import Path
 
 import pytest
 
+from eulen.knowledge.geometry import Rect
 from eulen.knowledge.ingestion.bakeoff import (
     ACTIVITY,
+    DEFAULT_GROUNDING_LIMIT,
     DEFAULT_HANDWRITING_FLOOR,
     Case,
     CaseSet,
@@ -389,3 +391,127 @@ def test_the_run_spend_is_recorded_in_the_report(image: Path) -> None:
     assert engine_report.activity == ACTIVITY
     assert engine_report.pages == 4
     assert engine_report.seconds >= 0.0
+
+
+# ------------------------------------------------------------------ verified geometry ---
+
+
+class BoxedEngine(StubEngine):
+    """An engine that returns its answer *with* a rectangle covering the whole page.
+
+    The whole page, so a verifier reading the crop back reads the same image the engine was
+    given — which makes the agreement deterministic and the arithmetic checkable, without
+    pretending a stub measures recognition.
+    """
+
+    def recognise(
+        self, images: Sequence[PageImage], *, language: str | None = None
+    ) -> ParsedDocument:
+        self.calls += 1
+        return ParsedDocument(
+            pages=(
+                ParsedPage(
+                    number=1,
+                    blocks=(
+                        ParsedBlock(
+                            text=self._answer,
+                            page=1,
+                            bbox=Rect(top=0.0, left=0.0, width=1.0, height=1.0),
+                        ),
+                    ),
+                ),
+            ),
+            engine=self._name,
+        )
+
+
+def test_geometry_is_unscored_rather_than_zero_when_no_reference_is_given(
+    assets: Path,
+) -> None:
+    """`None` and `0.0` are different answers and the report keeps them apart.
+
+    Zero says the engine returned rectangles that point at the wrong things. `None` says
+    nobody looked. Collapsing them would publish "every rectangle is wrong" about an engine
+    that was never verified — and the whole reason grounding exists is that an engine can be
+    excellent at text and useless at geometry.
+    """
+    image = assets / "page.png"
+    image.write_bytes(png())
+
+    report = run([BoxedEngine("boxed", TRUTH)], _perfect_set(image))
+
+    assert report.reference is None
+    assert report.grounding_limit == DEFAULT_GROUNDING_LIMIT
+    assert all(score.grounding is None for score in report.engines[0].scores)
+    assert report.engines[0].grounded("valid") is None
+    assert report.as_json()["engines"][0]["grounding"] is None
+
+
+def test_a_reference_engine_turns_geometry_into_a_measurement(assets: Path) -> None:
+    """What `--reference` buys: every rectangle cropped out of the page and read back."""
+    image = assets / "page.png"
+    image.write_bytes(png())
+
+    report = run(
+        [BoxedEngine("boxed", TRUTH)],
+        _perfect_set(image),
+        reference=StubEngine("verifier", TRUTH),
+    )
+
+    assert report.reference == "verifier"
+    engine = report.engines[0]
+    assert all(score.grounding is not None for score in engine.scores)
+    assert engine.grounded("valid") == pytest.approx(1.0)
+    assert engine.grounded("localisation") == pytest.approx(1.0)
+    assert report.as_json()["engines"][0]["grounding"]["well_grounded"] == pytest.approx(1.0)
+
+
+def test_an_engine_never_verifies_its_own_rectangles(assets: Path) -> None:
+    """An engine confirming its own boxes measures its consistency, not their correctness.
+
+    So the reference engine's own grounding block is absent rather than flattering — and the
+    report says which engine the reference was, because the absolute figures carry the
+    verifier's own error and two runs verified differently are not comparable.
+    """
+    image = assets / "page.png"
+    image.write_bytes(png())
+    verifier = BoxedEngine("shared", TRUTH)
+
+    report = run([verifier], _perfect_set(image), reference=verifier)
+
+    assert report.reference == "shared"
+    assert report.engines[0].grounded("valid") is None
+
+
+def test_a_failed_case_carries_no_grounding_rather_than_a_zero(assets: Path) -> None:
+    """One failure must not be counted twice — once on every accuracy measure and again as
+    geometry the engine never had the chance to return."""
+    image = assets / "page.png"
+    image.write_bytes(png())
+
+    report = run(
+        [FailingEngine("broken", TRUTH)],
+        _perfect_set(image),
+        reference=StubEngine("verifier", TRUTH),
+    )
+
+    assert all(score.failed for score in report.engines[0].scores)
+    assert all(score.grounding is None for score in report.engines[0].scores)
+
+
+def test_text_without_rectangles_scores_zero_geometry_rather_than_none(assets: Path) -> None:
+    """The case grounding exists for: an engine that reads a page perfectly and cannot say
+    where any of it was. §10.4's addressing is what a citation highlight is drawn from, so
+    this is a real failure and it is scored as one."""
+    image = assets / "page.png"
+    image.write_bytes(png())
+
+    report = run(
+        [StubEngine("textonly", TRUTH)],
+        _perfect_set(image),
+        reference=StubEngine("verifier", TRUTH),
+    )
+
+    assert report.engines[0].mean("text_fidelity") == pytest.approx(1.0)
+    assert report.engines[0].grounded("valid") == pytest.approx(0.0)
+    assert report.engines[0].grounded("localisation") == pytest.approx(0.0)

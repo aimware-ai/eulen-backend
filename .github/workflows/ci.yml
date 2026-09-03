@@ -124,11 +124,6 @@ jobs:
     env:
       DATABASE_URL: postgresql://eulen:eulen@127.0.0.1:5432/eulen
       REDIS_URL: redis://127.0.0.1:6379
-      OBJECT_STORAGE_ENDPOINT: ${{ secrets.OBJECT_STORAGE_ENDPOINT }}
-      OBJECT_STORAGE_REGION: auto
-      OBJECT_STORAGE_ACCESS_KEY_ID: ${{ secrets.OBJECT_STORAGE_ACCESS_KEY_ID }}
-      OBJECT_STORAGE_SECRET_ACCESS_KEY: ${{ secrets.OBJECT_STORAGE_SECRET_ACCESS_KEY }}
-      OBJECT_STORAGE_BUCKET: ${{ secrets.OBJECT_STORAGE_BUCKET }}
 
     steps:
       - uses: actions/checkout@v5
@@ -140,6 +135,41 @@ jobs:
 
       - name: Install dependencies
         run: uv sync --frozen --all-groups
+
+      # Object storage is exported **only when the secrets actually exist**, and that is a
+      # correctness fix rather than a convenience. A job-level `env:` mapping an unset
+      # repository secret expands it to the empty string, and §32.66 refuses a blank value
+      # by design -- "a blank value is never treated as an unset one" -- so an unconfigured
+      # repository did not skip the storage tests, it crashed *collection* with
+      # `BlankConfigurationValueError` before any test ran. Exporting conditionally restores
+      # the intended failure: the storage tests skip, and the coverage floor is what reports
+      # it, which is exactly what `tests/conftest.py` says should happen.
+      #
+      # **CI is still not green without them.** `eulen/data/objects.py` unexercised takes the
+      # run below `fail_under`, deliberately: §29.3 wants a real bucket, and a suite that
+      # silently stopped testing storage would otherwise pass. The four secrets are an
+      # operational prerequisite for a green build, not an optional extra.
+      - name: Object storage, where the repository has it
+        env:
+          ENDPOINT: ${{ secrets.OBJECT_STORAGE_ENDPOINT }}
+          ACCESS_KEY_ID: ${{ secrets.OBJECT_STORAGE_ACCESS_KEY_ID }}
+          SECRET_ACCESS_KEY: ${{ secrets.OBJECT_STORAGE_SECRET_ACCESS_KEY }}
+          BUCKET: ${{ secrets.OBJECT_STORAGE_BUCKET }}
+        run: |
+          if [ -n "$ENDPOINT" ] && [ -n "$ACCESS_KEY_ID" ]              && [ -n "$SECRET_ACCESS_KEY" ] && [ -n "$BUCKET" ]; then
+            {
+              echo "OBJECT_STORAGE_ENDPOINT=$ENDPOINT"
+              echo "OBJECT_STORAGE_REGION=auto"
+              echo "OBJECT_STORAGE_ACCESS_KEY_ID=$ACCESS_KEY_ID"
+              echo "OBJECT_STORAGE_SECRET_ACCESS_KEY=$SECRET_ACCESS_KEY"
+              echo "OBJECT_STORAGE_BUCKET=$BUCKET"
+            } >> "$GITHUB_ENV"
+            echo "Object storage is configured; its tests will run."
+          else
+            echo "::warning::No object-storage secrets are set. Those tests will skip and the"
+            echo "::warning::coverage floor will report it. Set OBJECT_STORAGE_ENDPOINT,"
+            echo "::warning::_ACCESS_KEY_ID, _SECRET_ACCESS_KEY and _BUCKET to make CI green."
+          fi
 
       - name: pytest with coverage
         run: |

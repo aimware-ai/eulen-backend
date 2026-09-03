@@ -77,6 +77,8 @@ def test_production_refuses_a_plaintext_redis_url() -> None:
         stripe_secret_key="stripe-key",
         stripe_webhook_secret="stripe-webhook",
         track_a_shared_secret="track-a",
+        ingestion_ocr_endpoint="https://eulen.test.cognitiveservices.azure.com/",
+        ingestion_ocr_api_key="ocr-key",
     )
 
     with pytest.raises(InsecureRedisUrlError) as raised:

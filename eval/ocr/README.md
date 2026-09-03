@@ -65,11 +65,25 @@ first-class measure**: every rectangle is checked for well-formedness, and a sam
 cropped out of the page and read back by an independent engine to see whether the text inside
 matches what the box claimed. The adopted engine has the best grounding in the programme —
 98.8% of boxes well-formed, 69.9% mean localisation agreement, 75.4% *well-grounded* — and
-`eulen/knowledge/ingestion/bakeoff.py` carries those measures with
-`tests/eulen/knowledge/ingestion/test_grounding.py` behind them. The grounding figures come
-from that verification pass rather than from `report.json`: the CLI report carries the three
-accuracy measures, and threading a *second* engine through it to read boxes back is a change to
-the harness the decision did not need.
+`eulen/knowledge/ingestion/bakeoff.py` carries those measures, with
+`tests/eulen/knowledge/ingestion/test_grounding.py` behind the primitives and
+`test_bakeoff.py` behind their place in the report.
+
+**Grounding is part of the harness's report rather than a side measurement**, and it was moved
+there deliberately: an engine with excellent fidelity and unusable rectangles is not a usable
+engine, and a report that could not tell the two apart is how one nearly got adopted.
+`--reference <engine>` turns it on; a run without one records `grounding: null` and prints
+*"geometry not verified in this run"* on its own face, so an unverified run cannot be mistaken
+for an engine that scored zero. The reference engine's own geometry is never scored — an engine
+confirming its own rectangles measures its consistency, not their correctness — so its
+grounding block is absent rather than flattering.
+
+The figures above were measured by that verification pass. The committed `report.json`
+predates the flag and carries no grounding block at all — it was produced before the measure
+was wired into the report — so it records the three accuracy measures and nothing about
+geometry. Re-running it with `--reference paddleocr` is what fills the per-engine blocks in,
+and it costs one recognition per rectangle: several hours against these five engines, which is
+why verification is a deliberate run rather than the default.
 
 **4. It is a second vendor and a per-page invoice, entered deliberately.** Every other engine
 scored either runs on hardware Eulen already pays for or bills through `INFERENCE_BASE_URL`.
@@ -119,10 +133,29 @@ Stated here rather than left to be discovered:
    0.533 against 0.619, English handwriting 0.808 against 0.968 — phone photographs of printed
    pages and IAM lines. Arabic is unaffected and §22.1's equality is satisfied in the direction
    that was at risk, but the runner-up is genuinely better at English and it is not close.
+
+   **There is no mitigation available, which is different from none being needed.** Routing
+   English to `paddleocr-vl` would produce English chunks with no rectangle at all, so every
+   English citation would lose the highlight §10.4 exists to address — trading a fidelity gap
+   for a broken guarantee. Among the engines that *do* return rectangles, the adopted one leads
+   **all six** language-by-modality buckets, English included: typeset 0.533 against
+   `rapidocr`'s 0.494, handwriting 0.808 against `paddleocr`'s 0.774, tables 0.965 against
+   0.902. So the gap is real, it is recorded, and closing it means a better rectangle-producing
+   engine rather than a routing policy.
 3. **Training-set contamination cannot be ruled out for a closed service.** The
    Arabic-versus-English agreement in finding 2 is strong evidence against it, but it is
    evidence rather than proof, and only unseen Jordanian handwriting settles it. That corpus
    does not exist yet (see below).
+
+   **Classified as residual uncertainty with a defined resolution path, not a blocker.** It
+   blocks nothing because the capability it qualifies is already conditional on a *measurement*
+   rather than on a vendor claim: `INGESTION_OCR_HANDWRITING_ACCEPTED` is what §7.6's
+   handwriting capability rests on, an operator sets it from a report, and a run against the
+   Jordanian bucket that contradicts this one turns it off without a line of code changing.
+   The engine keeps reading handwriting either way; what would change is whether Eulen says so.
+   The corpus is produced by the scanning operation, which plan §0.5 and §10.1.1 put outside
+   the critical path by decision — so treating its absence as a gate would be inventing a
+   dependency the architecture deliberately removed.
 4. **The handwritten/printed style flag over-reports.** The service flagged 54 of 86 pages as
    containing handwriting where 32 actually do, so nothing in Eulen reads it. Handwriting
    remains a declared engine capability set from this gate's outcome (§7.6), never a per-page
@@ -288,9 +321,27 @@ a corpus counted in `BatchReport.ocr_pages`. The local engines' zero is a measur
 than a missing one: their marginal cost is CPU on a machine the ingestion image already pays
 for, which the seconds-per-page column prices instead.
 
-**The obvious next experiment is `prebuilt-read`, and it is free to run.** Read is $1.50 per
-1,000 pages — a seventh — and returns text with word boxes but no paragraphs, no roles and no
-tables. If it holds the Arabic numbers, the economics change completely; if it does not, §10.4's
-addressing is worth the difference. `ANALYSIS_MODEL` is deliberately a module constant rather
-than a setting, so answering that question is a re-run of this gate and not an environment
-variable.
+### `prebuilt-read` was measured, and it is rejected
+
+Read is **$1.50 per 1,000 pages against Layout's $10** — an 85% saving on the largest line in
+§18.9 Group C, and the obvious question to ask before accepting the bill. It was run on all 86
+cases through the shipped adapter, changing nothing but the model name.
+
+| | layout | read | delta |
+|---|---|---|---|
+| ar typeset — fidelity | 0.931 | 0.924 | −0.007 |
+| ar handwritten — fidelity | 0.793 | 0.792 | −0.001 |
+| ar table — cells | 0.779 | 0.755 | −0.024 |
+| en typeset — fidelity | 0.533 | 0.515 | −0.018 |
+| **en handwritten — fidelity** | **0.808** | **0.551** | **−0.257** |
+| **handwriting bar** (floor 0.75) | **0.793 ✓** | **0.551 ✗** | **fails** |
+| seconds/page | 8.66 | 8.63 | −0.03 |
+
+**Arabic barely moves and English handwriting collapses**, which takes the bar — the *worse* of
+the two languages, because §22.1 makes them equal — from 0.793 to 0.551. The 85% saving buys
+back precisely the capability this whole gate was run to establish, so it is not a saving. Read
+also returns no paragraphs, no roles and no tables, and it is no faster.
+
+`ANALYSIS_MODEL` stays a module constant rather than a setting, and this is why: the two models
+are not interchangeable at the same price, they are different engines that happen to share a
+vendor. Changing it is a re-run of this gate, not an environment variable.

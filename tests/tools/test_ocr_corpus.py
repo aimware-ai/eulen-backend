@@ -15,15 +15,21 @@ they are the layer where a silent corruption becomes a visible assertion.
 from __future__ import annotations
 
 import json
+import sys
+import time
+import types
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from tools import ocr_corpus
 from tools.ocr_corpus import (
     BUCKETS,
     MAXIMUM_TRUTH_CHARACTERS,
     MINIMUM_TRUTH_CHARACTERS,
     Bucket,
+    _fill,
     _format_of,
     _json_text,
     _looks_like,
@@ -221,3 +227,226 @@ def test_both_languages_are_present_in_every_modality() -> None:
     for modality in ("typeset", "table", "handwritten"):
         assert ("ar", modality) in covered
         assert ("en", modality) in covered
+
+
+# ------------------------------------------------------------------------- the builder ---
+#
+# The download is faked and the *selection* is not. What decides whether this corpus can
+# produce an honest number is which rows are admitted — the script check, the truth bounds,
+# the table bucket that would otherwise score a vacuous 1.0 — and a transient gateway error
+# must not take a bucket with it. All of that is Eulen's own logic sitting between
+# `load_dataset` and `cases.json`, and none of it is exercised by a real download.
+
+
+def _image() -> Any:
+    from PIL import Image
+
+    return Image.new("RGB", (24, 12), (255, 255, 255))
+
+
+def _bucket(**overrides: Any) -> Bucket:
+    fields: dict[str, Any] = {
+        "name": "ar-test",
+        "dataset": "example/arabic",
+        "language": "ar",
+        "modality": "typeset",
+        "truth_column": "text",
+        "count": 2,
+        "licence": "CC-BY-4.0",
+        "note": "a bucket built for this test",
+    }
+    fields.update(overrides)
+    return Bucket(**fields)
+
+
+def _loader(rows: list[dict[str, Any]]) -> Any:
+    def load_dataset(dataset: str, split: str, streaming: bool) -> list[dict[str, Any]]:
+        assert streaming, "a shard runs to gigabytes; the corpus needs a few dozen rows"
+        return rows
+
+    return load_dataset
+
+
+ARABIC = "الميتوكوندريا هي موقع الفسفرة التأكسدية في الخلايا حقيقية النواة وهي عضية مهمة"
+
+
+def test_a_bucket_fills_from_the_rows_that_pass_every_check(tmp_path: Path) -> None:
+    pages = tmp_path / "pages"
+    pages.mkdir()
+    cases: list[dict[str, Any]] = []
+    rows = [
+        {"text": ARABIC, "image": _image()},
+        {"text": "too short", "image": _image()},
+        {
+            "text": "This English sentence is long enough to be usable but is not Arabic.",
+            "image": _image(),
+        },
+        {"text": ARABIC, "image": None},
+        {"text": ARABIC, "image": _image()},
+    ]
+
+    taken, failure = _fill(_bucket(), pages, cases, _loader(rows))
+
+    assert failure == ""
+    assert taken == 2
+    assert [case["id"] for case in cases] == ["ar-test-000", "ar-test-001"]
+    assert [case["source"] for case in cases] == ["pages/ar-test-000.png", "pages/ar-test-001.png"]
+    assert sorted(path.name for path in pages.iterdir()) == [
+        "ar-test-000.png",
+        "ar-test-001.png",
+    ]
+    assert cases[0]["language"] == "ar"
+    assert cases[0]["modality"] == "typeset"
+
+
+def test_a_per_row_predicate_selects_one_bucket_out_of_a_shared_download(
+    tmp_path: Path,
+) -> None:
+    """The English document set publishes its own `metadata.format`, so typeset and table are
+    two filters over one download — which is what keeps them comparable."""
+    pages = tmp_path / "pages"
+    pages.mkdir()
+    cases: list[dict[str, Any]] = []
+    rows = [
+        {"text": ARABIC, "image": _image(), "kind": "table"},
+        {"text": ARABIC, "image": _image(), "kind": "typeset"},
+    ]
+
+    taken, _ = _fill(
+        _bucket(keep=lambda row: row["kind"] == "typeset"), pages, cases, _loader(rows)
+    )
+
+    assert taken == 1
+
+
+def test_a_table_row_with_no_recoverable_cells_is_skipped_and_leaves_no_page(
+    tmp_path: Path,
+) -> None:
+    """A table case with no cells would score a vacuous 1.0 on the measure it exists for, and
+    the image it would have left behind is an orphan nothing references."""
+    pages = tmp_path / "pages"
+    pages.mkdir()
+    cases: list[dict[str, Any]] = []
+    rows = [{"text": ARABIC, "image": _image()}]
+
+    taken, _ = _fill(_bucket(modality="table"), pages, cases, _loader(rows))
+
+    assert taken == 0
+    assert cases == []
+    assert list(pages.iterdir()) == []
+
+
+def test_a_table_row_with_cells_carries_them_into_the_case(tmp_path: Path) -> None:
+    pages = tmp_path / "pages"
+    pages.mkdir()
+    cases: list[dict[str, Any]] = []
+    truth = "| العنصر | الرمز |\n| --- | --- |\n| هيدروجين | H |\n" + ARABIC
+    rows = [{"text": truth, "image": _image()}]
+
+    taken, _ = _fill(_bucket(modality="table"), pages, cases, _loader(rows))
+
+    assert taken == 1
+    assert cases[0]["truth_rows"][0] == ["العنصر", "الرمز"]
+
+
+def test_a_failed_bucket_is_recorded_rather_than_taking_the_run_with_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The other buckets are real work a transient gateway error must not discard, and a thin
+    set has to be visible in the report rather than inferred from a small `n`.
+
+    `CaseSet.validate` is the backstop: a failure that empties a bucket §7.6 or §22.1 makes
+    mandatory refuses the whole bake-off rather than scoring what is left.
+    """
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    attempts: list[int] = []
+
+    def load_dataset(dataset: str, split: str, streaming: bool) -> list[dict[str, Any]]:
+        attempts.append(1)
+        raise TimeoutError("the gateway went away")
+
+    pages = tmp_path / "pages"
+    pages.mkdir()
+
+    taken, failure = _fill(_bucket(), pages, [], load_dataset, attempts=3)
+
+    assert taken == 0
+    assert failure == "TimeoutError after 3 attempts"
+    assert len(attempts) == 3, "it retries before giving up on a bucket"
+
+
+def test_the_build_writes_a_case_set_beside_its_pages_with_its_provenance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each source carries its own licence, so where a case came from travels with it."""
+    rows = [{"text": ARABIC, "image": _image()}, {"text": ARABIC, "image": _image()}]
+    module = types.ModuleType("datasets")
+    module.load_dataset = _loader(rows)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "datasets", module)
+    destination = tmp_path / "acceptance-test"
+
+    document = ocr_corpus.build(destination, buckets=(_bucket(),))
+
+    assert document["name"] == "acceptance-test"
+    assert document["provenance"][0]["licence"] == "CC-BY-4.0"
+    assert document["provenance"][0]["taken"] == 2
+    assert "error" not in document["provenance"][0]
+    written = json.loads((destination / "cases.json").read_text(encoding="utf-8"))
+    assert len(written["cases"]) == 2
+    assert (destination / "pages" / "ar-test-000.png").exists()
+
+
+def test_a_bucket_that_could_not_be_filled_records_its_error_in_the_provenance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+
+    def load_dataset(dataset: str, split: str, streaming: bool) -> list[dict[str, Any]]:
+        raise ConnectionError("no route to host")
+
+    module = types.ModuleType("datasets")
+    module.load_dataset = load_dataset  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "datasets", module)
+
+    document = ocr_corpus.build(tmp_path / "thin", buckets=(_bucket(),))
+
+    assert document["cases"] == []
+    assert document["provenance"][0]["error"].startswith("ConnectionError")
+
+
+def test_the_entry_point_reports_what_it_wrote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows = [{"text": ARABIC, "image": _image()}]
+    module = types.ModuleType("datasets")
+    module.load_dataset = _loader(rows)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "datasets", module)
+    destination = tmp_path / "acceptance-test"
+
+    code = ocr_corpus.main(["--out", str(destination)])
+
+    printed = capsys.readouterr().out
+    written = json.loads((destination / "cases.json").read_text(encoding="utf-8"))
+    assert code == ocr_corpus.EXIT_OK
+    # The real bucket table, against a source that only satisfies the Arabic ones: every
+    # bucket is reported with what it took, so a thin set is visible rather than inferred.
+    assert f"{len(written['cases'])} cases written to" in printed
+    assert "ar-digital" in printed
+    assert "en-handwritten" in printed
+
+
+def test_a_corpus_that_could_not_be_built_is_unrunnable_rather_than_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Exit two, not zero: a builder that failed and a builder that found nothing are
+    different problems, and collapsing them would let a broken run look like a thin source."""
+
+    def explode(destination: Path) -> dict[str, Any]:
+        raise OSError("the destination is not writable")
+
+    monkeypatch.setattr(ocr_corpus, "build", explode)
+
+    code = ocr_corpus.main(["--out", str(tmp_path / "nowhere")])
+
+    assert code == ocr_corpus.EXIT_UNRUNNABLE
+    assert "could not be built" in capsys.readouterr().err

@@ -81,10 +81,15 @@ class ManifestEntry:
     content_sha256: str = ""
     """The digest of the scanned file, where the operation recorded one.
 
-    What makes a re-run incremental: a document whose stored digest is unchanged is skipped
-    without downloading it. Absent, the run re-ingests it, which is correct rather than
-    wasteful — the alternative is trusting a mutable file to be unchanged because nobody said
-    otherwise.
+    What makes a re-run incremental **without reading the file**: a document whose stored
+    digest matches is skipped before anything is downloaded.
+
+    Absent, the run downloads the object and computes the digest itself, then skips on that.
+    Nothing is trusted either way — the digest is derived from the bytes, never taken from the
+    manifest — so the field is a saved object read rather than the difference between skipping
+    and re-ingesting. That distinction became worth drawing when §10.3.4's gate adopted an
+    engine that bills per page: re-ingesting an unchanged textbook used to waste CPU and now
+    costs its whole OCR bill again.
     """
 
 

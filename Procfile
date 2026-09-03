@@ -26,14 +26,25 @@
 # import, and §32.1 puts ingestion in its own image for exactly that reason. What remains
 # heavy in it is `torch`, behind Docling's layout models; the OCR half is now an endpoint
 # and a key, because §10.3.4's gate selected a hosted service and the four local engines it
-# beat moved to `bakeoff`. The two processes that parse documents install it:
+# beat moved to `bakeoff`. The processes that parse documents install it, and so does the one
+# that publishes what can be parsed:
 #
-#     uv sync --frozen --group ingest      # worker-long-running, worker-batch, ingest
-#     uv sync --frozen                     # api, scheduler, worker-post-turn
+#     uv sync --frozen --group ingest      # api, worker-long-running, worker-batch, ingest
+#     uv sync --frozen                     # scheduler, worker-post-turn
 #
-# An `api` image without it is not broken: its `DoclingParser` reports unavailable, and
-# `GET /v1/capabilities/attachments` publishes only the types that image can process
-# (§7.6, §32.44). One lockfile still governs all of it (§32.2).
+# **`api` is on the first line, and that is a correction rather than a preference.** §32.44
+# makes availability an *import probe* in the process that answers it, and the process that
+# answers `GET /v1/capabilities/attachments` -- and validates `POST /v1/attachments` against
+# the same answer -- is `api`. An `api` image without the group therefore publishes only the
+# text and citation routes: no PDF, no images, no Office, no spreadsheets, whatever the
+# workers can actually do. That is not "not broken", it is a product with no attachments,
+# and it is measured rather than argued in
+# `test_the_api_image_must_install_the_group_it_publishes_from`.
+#
+# The alternative -- publishing from configuration and a declared role rather than from a
+# probe -- is exactly the claim §32.44 refuses, so the group follows the endpoint. One
+# lockfile still governs all of it (§32.2), and `scheduler` and `worker-post-turn` genuinely
+# never parse anything.
 #
 # `--factory` is deliberate: `eulen.main` exposes `create_app` and no module-level `app`,
 # so importing the module configures nothing (see `eulen/main.py`).

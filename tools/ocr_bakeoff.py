@@ -12,6 +12,15 @@ the measurement; what an operator does with it is set two configuration values �
 `INGESTION_OCR_ENGINE` and `INGESTION_OCR_HANDWRITING_ACCEPTED` — which is exactly what
 §10.3.4's engine-agnostic pipeline was built so that the outcome would cost.
 
+**Geometry is verified, not assumed — but only when asked.** `--reference <engine>` crops each
+rectangle out of the page and reads it back with an independent engine, which is the only way
+to establish that a box points at its own text without hand-annotated ground truth. It is off
+by default because it costs one recognition per rectangle; a report without it carries the
+three accuracy measures and **says on its face that geometry was not verified**, so a run that
+skipped it cannot be mistaken for an engine that scored zero. §10.4 makes
+`(document_id, page, bbox)` the addressing primitive, and an engine with excellent fidelity
+and unusable rectangles is not a usable engine — which is exactly how one nearly got adopted.
+
 **It scores whichever engines this build implements.** `--engine` names them; omitted, it
 scores every entry in `runtime.OCR_ENGINES`. Registering a new candidate is an adapter behind
 `parsers.OcrEngine` plus a line in the ingestion dependency group, and it becomes scoreable
@@ -37,6 +46,7 @@ from typing import Final
 
 from config import Environment, load_settings
 from eulen.knowledge.ingestion.bakeoff import (
+    DEFAULT_GROUNDING_LIMIT,
     DEFAULT_HANDWRITING_FLOOR,
     Case,
     CaseSet,
@@ -118,6 +128,11 @@ def report_lines(report: RunReport) -> list[str]:
     lines = [
         f"case set: {report.case_set}  fingerprint: {report.fingerprint[:12]}",
         f"handwriting floor: {report.handwriting_floor}",
+        (
+            f"grounding reference: {report.reference} (limit {report.grounding_limit})"
+            if report.reference
+            else "grounding reference: none — geometry not verified in this run"
+        ),
         "",
     ]
     for engine in report.engines:
@@ -142,6 +157,23 @@ def report_lines(report: RunReport) -> list[str]:
                     f"  {language} {modality.value:<12} order={order:.3f} "
                     f"fidelity={fidelity:.3f} table={table:.3f} (n={len(selected)})"
                 )
+        valid = engine.grounded("valid")
+        if valid is None:
+            lines.append(
+                "  grounding: not scored"
+                + (
+                    " (this run's reference engine — an engine cannot verify its own boxes)"
+                    if engine.engine == report.reference
+                    else " (pass --reference to verify geometry)"
+                )
+            )
+        else:
+            lines.append(
+                f"  grounding: valid={valid:.3f} "
+                f"localisation={engine.grounded('localisation') or 0.0:.3f} "
+                f"well_grounded={engine.grounded('well_grounded') or 0.0:.3f} "
+                f"coverage={engine.grounded('coverage') or 0.0:.3f}"
+            )
         cleared = engine.clears_handwriting(report.handwriting_floor)
         lines.append(f"  handwriting bar: {'cleared' if cleared else 'NOT cleared'}")
         lines.append("")
@@ -154,12 +186,29 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--engine", action="append", default=[], choices=sorted(OCR_ENGINES))
     parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--handwriting-floor", type=float, default=DEFAULT_HANDWRITING_FLOOR)
+    parser.add_argument(
+        "--reference",
+        choices=sorted(OCR_ENGINES),
+        default=None,
+        help=(
+            "verify geometry by cropping each rectangle out of the page and reading it back "
+            "with this engine; omitted, the run scores accuracy only and says so"
+        ),
+    )
+    parser.add_argument("--grounding-limit", type=int, default=DEFAULT_GROUNDING_LIMIT)
     arguments = parser.parse_args(argv)
 
     try:
         case_set = load_cases(arguments.case_set)
         engines = build_engines(arguments.engine or sorted(OCR_ENGINES))
-        report = run(engines, case_set, handwriting_floor=arguments.handwriting_floor)
+        reference = build_engines([arguments.reference])[0] if arguments.reference else None
+        report = run(
+            engines,
+            case_set,
+            handwriting_floor=arguments.handwriting_floor,
+            reference=reference,
+            grounding_limit=arguments.grounding_limit,
+        )
     except (OSError, KeyError, ValueError) as error:
         sys.stderr.write(f"The bake-off could not run: {error}\n")
         return EXIT_UNRUNNABLE

@@ -388,18 +388,55 @@ async def test_an_unchanged_document_is_skipped_without_being_downloaded(
     assert second.skipped == 1
 
 
-async def test_a_document_with_no_recorded_digest_is_re_ingested(database: Database) -> None:
-    """The safe direction: trusting an unlabelled row to be current would freeze a corpus
-    nobody could correct."""
+async def test_a_manifest_with_no_digest_still_only_pays_for_a_document_once(
+    database: Database,
+) -> None:
+    """The manifest's digest saves an object read, not an OCR pass.
+
+    §10.3.4's gate adopted an engine that bills per page, so a textbook the scanning operation
+    shipped without a digest used to cost a wasted recognition pass on every re-run and would
+    now cost its whole OCR bill again, every time, forever. The run therefore computes the
+    digest from the object's own bytes and skips on that.
+
+    Nothing is trusted that was not trusted before — the digest is derived from the file, never
+    taken from the manifest — so the safe direction is preserved and only the price of holding
+    it changes.
+    """
     storage = FakeStorage(
         {MANIFEST_KEY: _manifest(_record()), "src/uoj-bio-101.pdf": born_digital_pdf(LINES)}
     )
     ingestor = _ingestor(database, storage)
 
+    first = await ingestor.run()
+    second = await ingestor.run()
+
+    assert first.ingested == 1
+    assert second.ingested == 0
+    assert second.skipped == 1
+
+
+async def test_a_changed_file_is_re_ingested_even_when_the_manifest_never_named_a_digest(
+    database: Database,
+) -> None:
+    """The other half of the same rule, and the one that makes it safe.
+
+    Skipping on a computed digest must not freeze a corpus nobody could correct: a textbook
+    replaced in place, with a manifest line that says nothing about it either way, is still
+    picked up — because the bytes are what is compared.
+    """
+    storage = FakeStorage(
+        {MANIFEST_KEY: _manifest(_record()), "src/uoj-bio-101.pdf": born_digital_pdf(LINES)}
+    )
+    ingestor = _ingestor(database, storage)
     await ingestor.run()
+
+    storage.objects["src/uoj-bio-101.pdf"] = born_digital_pdf(
+        ["Cell Structure, Second Edition", *LINES[1:]]
+    )
     second = await ingestor.run()
 
     assert second.ingested == 1
+    assert second.skipped == 0
 
 
 async def test_changed_content_replaces_its_chunks_rather_than_appending(

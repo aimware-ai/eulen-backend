@@ -81,11 +81,18 @@ AZURE_DOCUMENT_INTELLIGENCE_ENGINE: Final = "azure-document-intelligence"
 ANALYSIS_MODEL: Final = "prebuilt-layout"
 """The Document Intelligence model this engine calls, and the one that was measured.
 
-Not configuration. `prebuilt-read` is a seventh of the price and returns no paragraphs, no
-roles and no tables — swapping it would silently withdraw §10.4's addressing and §10.3.1's
-furniture discard while every score in `eval/ocr/README.md` still claimed to describe the
-running system. A cheaper model is a re-run of the acceptance gate, not an environment
-variable.
+**`prebuilt-read` was benchmarked against it on all 86 cases and rejected**, which is the
+answer to the obvious question: Read is $1.50 per 1,000 pages against Layout's $10, an 85%
+saving on the largest line in §18.9 Group C. It costs the reason this engine was adopted.
+Arabic barely moves — typeset 0.924 against 0.931, handwriting 0.792 against 0.793, tables
+0.755 against 0.779 — but **English handwriting collapses from 0.808 to 0.551**, which drops
+§7.6's handwriting bar from 0.793 to 0.551 and fails the 0.75 floor. The bar is the worse of
+the two languages (§22.1), so the saving buys back exactly the capability the gate was run to
+establish. Latency is identical (8.63 against 8.66 seconds per page), so there is no second
+reason to prefer it.
+
+Not configuration, and now for a measured reason rather than a cautious one. A cheaper model
+is a re-run of the acceptance gate, not an environment variable.
 """
 
 API_VERSION: Final = "2024-11-30"

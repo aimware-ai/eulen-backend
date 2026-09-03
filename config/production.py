@@ -1,17 +1,33 @@
 """Production profile — refuses to boot without the secrets that must never fall back.
 
-§30.3 names six variables that production requires and local/test do not:
-`DATABASE_URL`, `REDIS_URL`, the provider key, both Stripe secrets, and the Track A
-shared secret. Each is narrowed here from `str | None` to `str`, which makes a missing
-one a validation error at construction -- the process exits before serving a request
-rather than starting up and discovering the gap under load.
+§30.3 names the variables production requires and local/test do not: `DATABASE_URL`,
+`REDIS_URL`, the provider key, both Stripe secrets, and the Track A shared secret. Each
+is narrowed here from `str | None` to `str`, which makes a missing one a validation error
+at construction -- the process exits before serving a request rather than starting up and
+discovering the gap under load.
 
-Why these six and not every variable: each one, if silently absent, produces a backend
-that appears to work while doing something other than what it believes it is doing --
-running against no database, metering against no Redis, calling no provider, taking no
-payment, or reporting to Track A over an unsigned channel. The rest of the surface
-degrades honestly instead: an absent Elicit key is a skipped rung of §10.1.1's source
-hierarchy, not a broken deployment.
+Why these and not every variable: each one, if silently absent, produces a backend that
+appears to work while doing something other than what it believes it is doing -- running
+against no database, metering against no Redis, calling no provider, taking no payment,
+or reporting to Track A over an unsigned channel. The rest of the surface degrades
+honestly instead: an absent Elicit key is a skipped rung of §10.1.1's source hierarchy,
+not a broken deployment.
+
+**The OCR service is the eighth and ninth, added after §30.3 was written and by the same
+test it states.** §30.3's list predates §10.3.4's acceptance gate: when it was written the
+OCR engine was `[OPEN]`, every candidate was a local library, and there was no OCR
+credential for it to name. The gate has since selected a hosted service as the exclusive
+production OCR path, and an absent endpoint or key does *not* degrade honestly. Images and
+handwriting do leave the accepted-type registry (§32.44) -- but **a scanned PDF does not**:
+`application/pdf` stays published because the born-digital branch still serves it, so the
+upload is accepted, stored, queued, and only then refused with
+`RouteUnavailableError(PAGED)`. That is a student waiting for a rejection §7.6 says should
+not exist, and it is the "appears to work while doing something else" failure this list
+exists to prevent -- not a skipped rung.
+
+Reversing it is two lines here and two below. A deployment that genuinely wants no OCR --
+a text-only pilot, say -- is a Founder decision rather than a configuration accident, and
+this is the mechanism that makes it one.
 
 Pydantic reports *all* missing required fields in one error, so a misconfigured deploy
 names everything that is wrong on the first attempt rather than one variable per
@@ -40,6 +56,8 @@ class ProductionSettings(AppSettings):
     stripe_secret_key: str
     stripe_webhook_secret: str
     track_a_shared_secret: str
+    ingestion_ocr_endpoint: str
+    ingestion_ocr_api_key: str
 
 
 REQUIRED_IN_PRODUCTION: tuple[str, ...] = (
@@ -49,8 +67,10 @@ REQUIRED_IN_PRODUCTION: tuple[str, ...] = (
     "stripe_secret_key",
     "stripe_webhook_secret",
     "track_a_shared_secret",
+    "ingestion_ocr_endpoint",
+    "ingestion_ocr_api_key",
 )
-"""The six fields `ProductionSettings` narrows to required.
+"""The fields `ProductionSettings` narrows to required.
 
 Declared as data as well as as annotations so the property can be asserted directly:
 `tests/config/test_settings.py` checks that this tuple and the set of fields actually

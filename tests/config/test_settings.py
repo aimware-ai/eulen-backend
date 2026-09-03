@@ -174,7 +174,19 @@ def test_required_list_and_narrowed_fields_cannot_drift_apart() -> None:
     assert narrowed == set(REQUIRED_IN_PRODUCTION)
 
 
-def test_required_set_is_exactly_the_six_the_plan_names() -> None:
+def test_required_set_is_exactly_what_production_refuses_to_boot_without() -> None:
+    """§30.3's list, plus the two the acceptance gate added to it.
+
+    §30.3 was written while §10.3.4's OCR engine was `[OPEN]` and every candidate was a
+    local library, so it could not name an OCR credential. The gate selected a hosted
+    service as the exclusive production path, and an absent endpoint or key fails §30.3's
+    own test rather than degrading honestly: `application/pdf` stays published because the
+    born-digital branch still serves it, so a *scanned* PDF is accepted, stored, queued and
+    only then refused — the rejection state §7.6 says should not exist.
+
+    Enumerated rather than derived, so adding a ninth is a deliberate edit in two files and
+    not a side effect of adding a field.
+    """
     assert set(REQUIRED_IN_PRODUCTION) == {
         "database_url",
         "redis_url",
@@ -182,7 +194,30 @@ def test_required_set_is_exactly_the_six_the_plan_names() -> None:
         "stripe_secret_key",
         "stripe_webhook_secret",
         "track_a_shared_secret",
+        "ingestion_ocr_endpoint",
+        "ingestion_ocr_api_key",
     }
+
+
+def test_an_unconfigured_ocr_service_would_accept_a_scanned_pdf_and_then_refuse_it() -> None:
+    """Why the two above are on the list, held as behaviour rather than as prose.
+
+    Images leave the accepted-type registry when the service is unconfigured (§32.44), which
+    is honest. PDFs do not — the born-digital branch serves them with no OCR engine at all —
+    so the type stays published and the refusal arrives after the upload. In production that
+    combination is now unreachable because the settings refuse to construct; this asserts the
+    hazard the requirement removes, on the local profile where it is still reachable.
+    """
+    import httpx2
+
+    from eulen.knowledge.ingestion.runtime import build_ingestion_runtime
+
+    runtime = build_ingestion_runtime(load_settings(Environment.LOCAL), httpx2.AsyncClient())
+
+    offered = {entry.mime for entry in runtime.accepted_types()}
+
+    assert "image/png" not in offered, "images withdraw honestly"
+    assert "application/pdf" in offered, "and PDFs do not, which is the hazard"
 
 
 # ---------------------------------------------------------- blank is not unset ---

@@ -39,6 +39,8 @@ def production_settings(monkeypatch: pytest.MonkeyPatch) -> AppSettings:
         ("STRIPE_SECRET_KEY", "sk_live_51H8xKzABCDEFGH"),
         ("STRIPE_WEBHOOK_SECRET", "whsec_9f8a7b6c5d4e3f2a"),
         ("TRACK_A_SHARED_SECRET", "track-a-shared-secret-value"),
+        ("INGESTION_OCR_ENDPOINT", "https://eulen.test.cognitiveservices.azure.com/"),
+        ("INGESTION_OCR_API_KEY", "ocr-subscription-key-value"),
         ("LOG_LEVEL", "DEBUG"),
     ):
         monkeypatch.setenv(name, value)

@@ -150,6 +150,32 @@ def test_the_printed_table_never_aggregates_across_languages(
     assert "handwriting bar" in printed
 
 
+def test_a_run_that_did_not_verify_geometry_says_so_on_its_face(
+    case_set: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An unverified run must not be mistakable for an engine that scored zero.
+
+    §10.4 makes `(document_id, page, bbox)` the addressing primitive, and the engine that led
+    the first round's accuracy table returned no rectangles at all — so a report that was
+    silent about geometry is exactly how such an engine gets adopted. Without `--reference`
+    the run records `null` rather than `0.0` and prints the reason.
+    """
+    destination = tmp_path / "report.json"
+
+    ocr_bakeoff.main(
+        ["--set", str(case_set), "--engine", RAPIDOCR_ENGINE, "--out", str(destination)]
+    )
+
+    printed = capsys.readouterr().out
+    assert "geometry not verified" in printed
+    assert "grounding: not scored" in printed
+
+    report = json.loads(destination.read_text(encoding="utf-8"))
+    assert report["grounding_reference"] is None
+    assert report["engines"][0]["grounding"] is None
+    assert all(score["grounding"] is None for score in report["engines"][0]["scores"])
+
+
 def test_the_report_records_the_run_rather_than_a_verdict(case_set: Path, tmp_path: Path) -> None:
     """§10.3.4 requires the winner recorded *with its numbers*.
 

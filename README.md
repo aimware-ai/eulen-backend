@@ -493,23 +493,26 @@ subprocess test, and ARQ's refusal to start on an empty registry is asserted in
 derives the live entries from the job registry, so a phase that adds a job to an
 idle queue and forgets its `Procfile` line fails the build.
 
-**Two of the five processes install more than the runtime dependencies.**
+**Three of the five processes install more than the runtime dependencies.**
 §27's document-processing set — `docling`, `pdfplumber`, `pypdf` and the adopted
-OCR engine's SDK — is what the `api` and `scheduler` processes never import, and
+OCR engine's SDK — is what `scheduler` and `worker-post-turn` never import, and
 §32.1 puts ingestion in its own image for exactly that reason. The weight left
 in it is `torch`, behind Docling's layout models; the OCR half is an endpoint and
 a key, because §10.3.4's acceptance gate selected a hosted service and the four
 local engines it beat moved to the `bakeoff` group:
 
 ```
-uv sync --frozen --group ingest      # worker-long-running, worker-batch, ingest
-uv sync --frozen                     # api, scheduler, worker-post-turn
+uv sync --frozen --group ingest      # api, worker-long-running, worker-batch, ingest
+uv sync --frozen                     # scheduler, worker-post-turn
 ```
 
-One lockfile still governs all of it (§32.2). An `api` image without the group is
-not broken: its structural parser reports unavailable and
-`GET /v1/capabilities/attachments` publishes only the types that image can
-process (§7.6, §32.44).
+One lockfile still governs all of it (§32.2). **`api` is on the first line
+because §32.44 makes availability an import probe in the process that answers
+it** — and the process that answers `GET /v1/capabilities/attachments`, and
+validates `POST /v1/attachments` against the same answer, is `api`. Without the
+group it publishes only the text and citation routes, whatever the workers can
+do; a test measures that rather than leaving it to be discovered. `scheduler`
+and `worker-post-turn` genuinely never parse anything.
 
 Migrations run as a **release step, never at boot** (§30.4): `railway.json`
 sets `preDeployCommand` to `alembic upgrade head`. Every migration is
