@@ -350,6 +350,45 @@ internal mechanics (§26.3, `EULEN_VOICE.md` §2.1), and the actionable fact is 
 message is too long.
 """
 
+ATTACHMENT_REJECTED: Final = LocalisedText(
+    en="I can't read that kind of file. Try a document, an image, or a recording.",
+    ar="لا أستطيع قراءة هذا النوع من الملفات. جرّب مستنداً أو صورة أو تسجيلاً.",
+)
+"""§7.6's refusal for a type this deployment cannot process.
+
+**Almost nobody should ever see this**, because `GET /v1/capabilities/attachments` publishes
+exactly what may be uploaded and a composer that reads it cannot offer anything else (§7.6's
+first property). It exists for the client that did not — so it names what *does* work rather
+than what went wrong, which is the useful half.
+
+It never says which check failed. "Not an accepted type", "the bytes are not what you said"
+and "no engine here reads that" are three internal facts with one remedy, and distinguishing
+them for a student would only be useful to somebody probing the boundary (§21.2, §26.3).
+
+**Neither language names a format**, and the Arabic is why. §22.1's standard is that no
+surface is "good enough" in Arabic if it would not be acceptable in English, and a Latin
+acronym dropped into an Arabic sentence is the half-translated shape that rule exists to
+refuse. Naming formats in one language and not the other would be worse than naming none:
+the categories are what a student needs, and the exact list is one request away at
+`GET /v1/capabilities/attachments`.
+"""
+
+ATTACHMENT_TOO_LARGE: Final = LocalisedText(
+    en="That file is larger than I can take. The size limit is in the upload panel.",
+    ar="هذا الملف أكبر مما أستطيع استقباله. الحد الأقصى للحجم موجود في لوحة الرفع.",
+)
+"""§7.6's per-file cap, refused.
+
+The number lives in `details` rather than in this sentence, and the copy points at where the
+client already renders it — because the cap differs by file family (25 MB for documents,
+200 MB for audio) and a sentence naming one of them would be wrong for the other half of the
+registry.
+
+**Caps are disclosed by the capabilities endpoint, never discovered on rejection** (§7.6). A
+student meeting this message is meeting a client that did not check, which is why it reads as
+a limit rather than as a failure.
+"""
+
 NO_BILLING_ACCOUNT: Final = LocalisedText(
     en="There's nothing to manage yet — you're on the free plan and haven't been charged.",
     ar="لا يوجد ما يمكن إدارته بعد — أنت على الخطة المجانية ولم يُخصم منك أي مبلغ.",

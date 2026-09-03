@@ -30,6 +30,7 @@ from eulen.chat.jobs import embed_memory, extract_memory, generate_title
 from eulen.data.engine import Database
 from eulen.data.redis import NAMESPACE, KeyRole, RedisNotConfiguredError
 from eulen.knowledge.external.jobs import refresh_retractions
+from eulen.knowledge.ingestion.jobs import ingest_attachment, ingest_book_library
 from eulen.security.jobs import (
     CONTEXT_DATABASE,
     CONTEXT_HTTP,
@@ -120,11 +121,34 @@ def test_the_post_turn_queue_carries_the_work_that_follows_an_answer() -> None:
     )
 
 
-@pytest.mark.parametrize("queue", [JobQueue.LONG_RUNNING, JobQueue.BATCH])
-def test_the_queues_no_phase_has_reached_are_honestly_empty(queue: JobQueue) -> None:
-    """An empty tuple is a statement, not an omission — and it is what stops the
-    corresponding process from starting."""
-    assert QUEUE_FUNCTIONS[queue] == ()
+def test_the_long_running_queue_carries_the_interactive_attachment_path() -> None:
+    """§24.1's long-running class is minutes, with a student waiting.
+
+    Phase 9's interactive attachment path is the first job in it: §7.7 makes ingestion
+    asynchronous and an attachment usable in a turn only once it is `ready`, which is a
+    latency contract measured in seconds-to-minutes rather than in the post-turn class's
+    "must not block the response".
+    """
+    assert QUEUE_FUNCTIONS[JobQueue.LONG_RUNNING] == (ingest_attachment,)
+
+
+def test_the_batch_queue_carries_the_book_library_alone() -> None:
+    """§24.1's batch class is hours, from a separate image (§30.1).
+
+    **Two queues rather than one, and that is §24.2 working**: a process draining both
+    would put a batch of textbooks ahead of an upload somebody is looking at, which is
+    precisely the starvation the split exists to prevent (§32.28).
+    """
+    assert QUEUE_FUNCTIONS[JobQueue.BATCH] == (ingest_book_library,)
+
+
+def test_every_queue_class_now_has_work() -> None:
+    """§24.1 names four classes and Phase 9 is the one that fills the last two.
+
+    An empty tuple was an honest statement while it was true; asserting that none remains
+    is what stops a later phase reintroducing one by accident and disabling a process.
+    """
+    assert all(QUEUE_FUNCTIONS[queue] for queue in JobQueue)
 
 
 def test_the_shared_settings_class_registers_nothing_itself() -> None:
@@ -156,14 +180,22 @@ def test_the_entry_point_requires_exactly_one_queue(argv: list[str]) -> None:
         main(argv)
 
 
-@pytest.mark.parametrize("queue", [JobQueue.LONG_RUNNING, JobQueue.BATCH])
-def test_starting_a_worker_for_an_empty_queue_says_why(queue: JobQueue) -> None:
+def test_starting_a_worker_for_an_empty_queue_says_why(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Raised here rather than left to ARQ, so the message names the queue and the
-    reason instead of surfacing as a generic complaint from inside a library."""
-    with pytest.raises(EmptyQueueRegistryError) as raised:
-        main([queue.name.lower()])
+    reason instead of surfacing as a generic complaint from inside a library.
 
-    assert queue.name.lower() in str(raised.value)
+    Every queue now carries work, so the guard is exercised against a registry emptied for
+    the test — which is what keeps the refusal a tested path rather than a remembered one
+    for the next phase that adds a class before it adds a job.
+    """
+    monkeypatch.setitem(QUEUE_FUNCTIONS, JobQueue.BATCH, ())
+
+    with pytest.raises(EmptyQueueRegistryError) as raised:
+        main(["batch"])
+
+    assert "batch" in str(raised.value)
 
 
 def test_arq_refuses_a_worker_with_no_functions() -> None:

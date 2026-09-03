@@ -32,6 +32,8 @@ from eulen.accounts.copy import (
     ACCOUNT_DELETED,
     ACCOUNT_RESTRICTED,
     ACTIVATION_KEY_INVALID,
+    ATTACHMENT_REJECTED,
+    ATTACHMENT_TOO_LARGE,
     BILLING_UNAVAILABLE,
     CAPTCHA_REQUIRED,
     CONTEXT_TOO_LARGE,
@@ -135,6 +137,23 @@ class ErrorCode(StrEnum):
     ACTIVATION_KEY_INVALID = "activation_key_invalid"
     """§19.6's redeem refusal. One code for unknown, already-redeemed and lapsed, so a
     prober learns nothing from which one they got (§21.2)."""
+
+    ATTACHMENT_REJECTED = "attachment_rejected"
+    """§7.6's upload refusal: this deployment does not process that type.
+
+    One code for "no accepted type carries that MIME", "the bytes are not the declared type",
+    and "no engine here serves that route", because all three have the same remedy — a
+    different file — and separating them would only inform somebody probing the boundary
+    (§21.2). **Distinct from `attachment_too_large`**, which is the same file at a different
+    size and has a different remedy."""
+
+    ATTACHMENT_TOO_LARGE = "attachment_too_large"
+    """§7.6's per-file cap, carrying `max_bytes` in `details`.
+
+    Per file only: there is no per-conversation aggregate and no tier multiplier **[DECIDED —
+    founder, 2026-08-21]**, so this never means "you have uploaded too much" and never becomes
+    an upgrade prompt. Caps are published by `GET /v1/capabilities/attachments`, so a client
+    that read it cannot produce this."""
 
     INVALID_SCOPE = "invalid_scope"
     """§10.6's per-turn scope names a kind that addresses objects and named none, or names
@@ -440,6 +459,39 @@ def invalid_scope(reason: str) -> ApiError:
         ErrorCode.INVALID_SCOPE,
         status.HTTP_422_UNPROCESSABLE_CONTENT,
         details={"reason": reason},
+    )
+
+
+def attachment_rejected() -> ApiError:
+    """§7.6's refusal for a type this deployment cannot process.
+
+    `400` rather than `415`: the *request* is malformed against a contract the client was
+    served, not a media type the endpoint itself declines to accept — the body is JSON either
+    way, and the file it describes has not been sent yet.
+    """
+    return ApiError(
+        ErrorCode.ATTACHMENT_REJECTED,
+        status.HTTP_400_BAD_REQUEST,
+        copy=ATTACHMENT_REJECTED,
+    )
+
+
+def attachment_too_large(max_bytes: int) -> ApiError:
+    """§7.6's per-file cap, with the cap in `details`.
+
+    `413`, matching `context_too_large`: the request is well-formed and its declared *size* is
+    the problem, which is the one thing that status says precisely. Nothing was stored and
+    nothing was charged — the reservation is taken after this check, not before it.
+
+    The number is machine-readable rather than inside the copy, for the reason §18.8's block
+    puts its reset instant in `details`: a client renders it, and prose a client has to parse
+    is the failure §26.3's split between `code` and `message` exists to prevent.
+    """
+    return ApiError(
+        ErrorCode.ATTACHMENT_TOO_LARGE,
+        status.HTTP_413_CONTENT_TOO_LARGE,
+        copy=ATTACHMENT_TOO_LARGE,
+        details={"max_bytes": max_bytes},
     )
 
 

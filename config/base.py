@@ -859,6 +859,115 @@ class AppSettings(BaseSettings):
     """Base URL of the Grobid service handling the academic-reference lane. A separate
     JVM service, not a Python dependency (§32.13)."""
 
+    ingestion_ocr_engine: str | None = "azure-document-intelligence"
+    """Which OCR engine reads scanned pages, handwritten notes and uploaded images
+    (§10.3.4).
+
+    **A configuration value precisely because §10.3.4's Arabic acceptance bake-off decides
+    it, and this value is what the gate decided** -- `eval/ocr/acceptance-v1`, 86 cases
+    across both languages and all three modalities, report fingerprint `32c80874da5d`.
+    Fourteen engines were scored on identical cases behind one protocol; these are the
+    three that ever led a measure, on Arabic:
+
+    | engine | typeset | handwriting | table cells | rectangles | s/page |
+    |---|---|---|---|---|---|
+    | **`azure-document-intelligence`** | **0.931** | **0.793** | **0.779** | **yes** | 8.7 |
+    | `paddleocr` (the previous default) | 0.722 | 0.386 | 0.491 | yes | 27.4 |
+    | `paddleocr-vl` (hosted) | 0.884 | 0.680 | 0.701 | **no** | 12.2 |
+
+    **The four registered alternatives stay registered and none of them is the production
+    path** (§32.44). `rapidocr` raises `Unsupported rec.lang_type='arabic'` on every Arabic
+    page -- a structural incapability rather than a low score, and §22.1 makes Arabic and
+    English equal. `paddleocr-vl` returns text with no detections, and §10.4 makes
+    `(document_id, page, bbox)` the addressing primitive that
+    `EULEN_UX_BLUEPRINT.md` §6.2's highlight depends on. They remain selectable because
+    §33.1 item 1's gate is a standing measurement, not a one-time decision.
+
+    Unset removes the image, handwriting and scanned-PDF routes from the accepted-type
+    registry entirely (§7.6, §32.44) -- the composer stops offering them rather than a
+    student discovering the gap on upload. So does an engine whose own configuration is
+    absent, which is why the two values below are not deployment blockers."""
+
+    ingestion_ocr_endpoint: str | None = None
+    """The OCR service's base URL, where the configured engine is a hosted one.
+
+    Provider-agnostic for the reason every other name here is (§30.3): the engine choice is
+    settled by a re-runnable gate, and a variable naming one vendor would be a rename waiting
+    to happen. For the adopted engine this is the Azure AI Document Intelligence resource
+    endpoint, `https://<resource>.cognitiveservices.azure.com/`.
+
+    Unset with a hosted engine configured is **not a broken deployment**: the engine reports
+    unavailable, the image and scanned-PDF routes leave the accepted-type registry, and the
+    composer stops offering them (§32.44). A local engine ignores it."""
+
+    ingestion_ocr_api_key: str | None = None
+    """The OCR service's credential.
+
+    Resolved per request from a reference, never captured as a literal, and never named in
+    an error -- errors name this entry point instead (§9.3, §21.1). It is scrubbed from
+    every log line and every Sentry event by the credential-field rule in
+    `eulen/observability/redaction.py`, which matches on the `key` segment of the name."""
+
+    ingestion_ocr_handwriting_accepted: bool = True
+    """Whether the configured OCR engine has cleared §10.3.4's handwriting bar.
+
+    **True, and it took fourteen engines to earn it.** The bar is the *worse* of the two
+    languages against a 0.75 floor, because §22.1 makes them equal.
+    `azure-document-intelligence` reads Arabic handwriting at 0.793 and English at 0.808,
+    so the bar is 0.793 and it clears. Every other engine ever scored failed it --
+    the best bar any of the other thirteen reached was `paddleocr-vl`'s 0.680, and the
+    previous default measured 0.386.
+
+    The two languages landing within 0.015 of each other is also what distinguishes
+    capability from corpus memorisation: an engine trained on the Arabic handwriting set
+    would score it far above its English, which is the signature two rejected candidates
+    showed and this one does not.
+
+    **The flag is global and the capability is not**, so `runtime.HANDWRITING_CLEARED`
+    refuses this at startup for an engine no run has cleared. An operator falling back to a
+    local engine and leaving this true would have Eulen claiming a capability that engine
+    measured 0.386 on, which is exactly what §7.6 says must never happen."""
+
+    ingestion_chunk_characters: int = Field(default=1_400, gt=0)
+    """The target size of a corpus chunk, in characters (§10.4).
+
+    Configuration rather than a constant because §10.4 makes chunking parameters something
+    "tuned against the §10.13 evaluation harness, not fixed by fiat". The default matches
+    the external boundary's, so a textbook page and a fetched article rank against each
+    other as content rather than as lengths (§10.5).
+
+    Characters rather than tokens because the corpus is bilingual: a token budget
+    calibrated on English cuts Arabic chunks to a different real length, and §22.1 does not
+    permit one language's chunks to be systematically shorter than the other's."""
+
+    ingestion_chunk_overlap_characters: int = Field(default=150, ge=0)
+    """How much of the previous chunk the next one repeats (§10.4, §10.12).
+
+    Overlap exists for the citation guarantee rather than for recall: a claim straddling a
+    boundary is quotable from neither side without it, and a model that read both chunks
+    writes the sentence it saw -- which then matches no single chunk, fails §10.12, and
+    pays for a corrective regeneration out of Eulen's own pocket (§18.9 Group B)."""
+
+    transcription_model: str | None = None
+    """The model that transcribes audio attachments (§7.6, §7.7).
+
+    Reached over `INFERENCE_BASE_URL` with the same credential, so audio adds **no new
+    vendor and no new cost line** -- the same reasoning §32.70 applied to diagrams. Unset
+    removes audio from the accepted-type registry (§32.44).
+
+    Not `INFERENCE_MODEL`: transcription and chat are different model families on the same
+    endpoint, and one variable naming both would make changing either change the other."""
+
+    ingestion_manifest_key: str = "ingest/manifest.jsonl"
+    """The object-storage key of the book-library manifest the batch pipeline consumes
+    (§10.3.1, plan §0.5).
+
+    The scanning operation is an external dependency produced outside engineering, and this
+    is the one contract between it and this backend: one JSON object per line naming a
+    scanned document, its storage key, its language, its silo, and whether clearance has
+    been recorded. **The phase completes with no manifest at all** -- §10.1.1 makes an
+    absent book library ordinary fallback rather than failure."""
+
     # ------------------------------------------------------ analytics (§23) — P12 ---
 
     analytics_api_url: str | None = None

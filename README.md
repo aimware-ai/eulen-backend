@@ -4,7 +4,7 @@ Seed repository for **Eulen**, the Track B backend project of Aimware Labs.
 
 ## Status
 
-**Phases 1 through 8 of `EULEN_BACKEND_IMPLEMENTATION_PLAN.md` are
+**Phases 1 through 9 of `EULEN_BACKEND_IMPLEMENTATION_PLAN.md` are
 implemented.** Phase 1 built the foundation, toolchain and deployable skeleton —
 a typed, tested, observable FastAPI service. Phase 2 added the persistence
 spine: Postgres with pgvector through SQLAlchemy 2.x async and Alembic, Redis
@@ -224,7 +224,72 @@ security boundary in front of all of them:
 
 Every external passage is written into `corpus_chunks` before it is returned, so
 a citation can reference it and §10.12 can verify a quotation against the stored
-text. Real corpus content arrives with Phase 9.
+text.
+
+Phase 9 added the two pipelines that turn documents into retrievable chunks —
+**separate pipelines sharing one chunk schema** (§32.28), because a student
+waiting on a lecture-slide upload and a textbook on a rented batch machine have
+opposite latency, quality and cost profiles:
+
+- **The accepted-type registry** (§7.6) as a single declarative module: MIME
+  type, magic-byte signature, ingestion route, size cap and risk mitigations,
+  one row per accepted type. `GET /v1/capabilities/attachments` serves it
+  **filtered by which engines this deployment actually has**, so the composer
+  never offers a type the backend cannot process and there is no rejection state
+  to design. Per-file caps only — 25 MB, and 200 MB for audio; **video is
+  excluded**, so nothing else reaches the larger figure.
+- **The declared MIME type is never trusted.** Every upload is re-derived from
+  its bytes before a parser is chosen — by prefix for the formats that have one,
+  by OPC part layout for the three OOXML formats that share `PK`, and by
+  a decode-and-shape check for the text family, which has no header to have.
+- **Upload hardening** (§7.6, §21.6) — `pypdf` structural sanitisation removing
+  `/OpenAction`, `/AA`, embedded files, JavaScript and `/AcroForm`, compacted so
+  the orphaned objects are gone from the bytes rather than merely unreachable;
+  `.ipynb` parsed as JSON with stored outputs stripped; code files read as text
+  and never executed, interpreted or written to a path.
+- **`POST /v1/attachments` issues a presigned upload** (§26.2, §4.3) — the bytes
+  never cross the API process, the object is content-addressed by its SHA-256 so
+  two students uploading the same file share one object (§32.22), and the
+  attachment-processing weight is reserved where the student is present so a
+  refusal can name its binding window.
+- **The born-digital versus scanned branch, before any OCR second is spent**
+  (§10.3.2) — five near-free signals, taken **per page**, so a mostly
+  born-digital textbook with a photographed appendix renders the appendix and
+  nothing else. `Extraction.ocr_pages` is the instrument the tests assert on.
+- **Three quality gates** (§10.3.3), all writing `corpus_chunks.quality_flags`
+  under a **flag-rather-than-delete** discipline: per-page extraction confidence
+  publishing its own precision and recall, n-gram repetition detection on OCR
+  output, and a script/language mismatch check. None of the failures they catch
+  throws an error; that is why they exist.
+- **The engine-agnostic `DocumentParser` protocol** (§10.3.4) with Docling as
+  the structural parser (§32.12), so §33.1 item 1's outcome changes a
+  configuration value and a dependency rather than the pipeline. The acceptance
+  gate itself ships as `tools/ocr_bakeoff.py` — reading order, text fidelity and
+  table structure, **per engine per language including handwriting**, with
+  `pdfplumber` as the measurement harness and a report that records the winner
+  with its numbers.
+- **The gate was run, and it picked Azure AI Document Intelligence** —
+  `eval/ocr/acceptance-v1`, 86 cases, both languages, all three modalities.
+  Fourteen engines were scored; the adopted one reads Arabic typeset at 0.931
+  character fidelity against the previous default's 0.722, Arabic handwriting at
+  0.794 against 0.386, and is the **only engine ever to clear §7.6's handwriting
+  bar** — which is the *worse* of the two languages against a 0.75 floor, because
+  §22.1 makes them equal. Adopting it cost a settings value, an adapter and a
+  move between dependency groups; the pipeline did not change, which is the
+  property the engine-agnostic design was built to buy. `eval/ocr/README.md`
+  records the run, the losers and the four limitations the numbers carry.
+- **`(document_id, page, bbox)` on every paginated chunk** (§10.4), with the
+  structural parser's PDF points and the OCR engine's image pixels reconciled
+  into one space, and a chunk that never spans a page break.
+- **The `licence_cleared_at` gate** (§10.3.1) — copied from the manifest, never
+  invented. An uncleared textbook is ingested, chunked, embedded and indexed for
+  internal evaluation, and the retrieval query filters it out unconditionally.
+- **Grobid** (§32.13) for the academic-reference lane, scoped to scholarly input
+  by the batch pipeline containing no call to it at all.
+- **Consuming the external deliverable** — the batch pipeline reads a JSON Lines
+  manifest from object storage, incrementally and re-runnably, and **completes
+  with an empty corpus**: a run against no manifest ingests nothing and exits
+  zero, which is §10.1.1 making the scanning operation genuinely non-blocking.
 
 Alongside the service, the repository holds the decision and specification
 documents that define Eulen — competitive research, the product/UX blueprint,
@@ -403,6 +468,7 @@ uv run mypy                              # --strict
 uv run python -m tools.model_experience  # the §9.8 declaration rule
 uv run coverage run -m pytest && uv run coverage report
 uv run python -m tools.retrieval_eval --tier 1   # §10.13's merge gate
+uv run --group ingest python -m tools.ocr_bakeoff --set eval/ocr/<name>  # §33.1 item 1
 ```
 
 The retrieval gate needs `DATABASE_URL`; it builds and drops a database of its
@@ -418,15 +484,32 @@ Railway, with the Nixpacks builder (`railway.json`). `.python-version` pins
 
 `Procfile` declares all four process roles of §30.1 — `api`, `worker`,
 `scheduler`, `ingest` — with one worker entry per queue class, since the classes
-exist to be scaled against each other (§24.2). `api`, `scheduler` and
-`worker-scheduled` are live; `scheduler` is verified to start by an actual
-subprocess test. The remaining worker queues and `ingest` stay commented for the
-reason they always did: an entry pointing at something that cannot start is a
-crash loop, not a placeholder, and ARQ raises at construction on an empty
-registry. That is asserted in `tests/eulen/test_worker.py` rather than described
-in a comment — the test derives the live entries from the job registry, so a
-phase that adds a job to an idle queue and forgets its `Procfile` line fails the
-build. `ingest` arrives in Phase 9.
+exist to be scaled against each other (§24.2). **All of them are now live**:
+Phase 9 filled the last two queues with §7.7's interactive attachment path and
+§10.3's book-library batch, so `worker-long-running`, `worker-batch` and
+`ingest` are uncommented. `scheduler` is verified to start by an actual
+subprocess test, and ARQ's refusal to start on an empty registry is asserted in
+`tests/eulen/test_worker.py` rather than described in a comment — the test
+derives the live entries from the job registry, so a phase that adds a job to an
+idle queue and forgets its `Procfile` line fails the build.
+
+**Two of the five processes install more than the runtime dependencies.**
+§27's document-processing set — `docling`, `pdfplumber`, `pypdf` and the adopted
+OCR engine's SDK — is what the `api` and `scheduler` processes never import, and
+§32.1 puts ingestion in its own image for exactly that reason. The weight left
+in it is `torch`, behind Docling's layout models; the OCR half is an endpoint and
+a key, because §10.3.4's acceptance gate selected a hosted service and the four
+local engines it beat moved to the `bakeoff` group:
+
+```
+uv sync --frozen --group ingest      # worker-long-running, worker-batch, ingest
+uv sync --frozen                     # api, scheduler, worker-post-turn
+```
+
+One lockfile still governs all of it (§32.2). An `api` image without the group is
+not broken: its structural parser reports unavailable and
+`GET /v1/capabilities/attachments` publishes only the types that image can
+process (§7.6, §32.44).
 
 Migrations run as a **release step, never at boot** (§30.4): `railway.json`
 sets `preDeployCommand` to `alembic upgrade head`. Every migration is

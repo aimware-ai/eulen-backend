@@ -69,6 +69,11 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/events",
         "/v1/memories",
         "/v1/memories/{memory_id}",
+        # Phase 9 — §26.2's Attachments area, and the registry that makes it have no
+        # rejection state (§7.6).
+        "/v1/capabilities/attachments",
+        "/v1/attachments",
+        "/v1/attachments/{attachment_id}",
     }
 
 

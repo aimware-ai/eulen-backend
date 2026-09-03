@@ -1,0 +1,642 @@
+"""§26.2's attachment routes, and §7.6's two properties at the boundary that enforces them.
+
+**The upload endpoint checks what it can see and refuses to pretend about the rest.** With a
+presigned upload the API never holds the bytes, so what it validates is the *declaration* —
+both halves of which the capabilities endpoint already published, which is why a client that
+read it cannot fail either. The bytes are checked by the ingestion job, against what actually
+landed.
+
+The ownership cases hold §32.21's tenant filter on the one route that issues a presigned read:
+`data/objects.py` signs whatever key it is given and knows nothing about who is asking, so the
+check has to be here, where the identity is.
+
+Against the real application on real Postgres and real Redis, like every other route test in
+this package: what is being verified is the wiring — the authorization dependency, the
+registry filter, the reservation — rather than a rebuilt copy of it.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime
+
+import httpx2
+import pytest
+from fastapi import FastAPI, status
+from sqlalchemy import select
+
+from config import Environment, load_settings
+from eulen.accounts.errors import ErrorCode
+from eulen.accounts.metering import Action, CreditLedgerEntry, LedgerStatus
+from eulen.chat.attachment_router import INGEST_ATTACHMENT_JOB
+from eulen.chat.attachments import Attachment, IngestStatus
+from eulen.data.engine import Database
+from eulen.data.objects import (
+    ObjectStorage,
+    StoragePrefix,
+    content_addressed_key,
+    sha256_digest,
+)
+from eulen.knowledge.ingestion.registry import AUDIO_MAX_BYTES, DOCUMENT_MAX_BYTES
+from tests.conftest import StubIdentityProvider, bearer
+
+PDF = "application/pdf"
+MP3 = "audio/mpeg"
+
+TOKEN = "attachment-student"
+OTHER_TOKEN = "another-student"
+
+DIGEST = sha256_digest(b"a lecture handout")
+
+
+@pytest.fixture
+async def student(api: httpx2.AsyncClient, identity: StubIdentityProvider) -> uuid.UUID:
+    identity.issue(TOKEN)
+    response = await api.get("/v1/me", headers=bearer(TOKEN))
+    assert response.status_code == status.HTTP_200_OK
+    return uuid.UUID(response.json()["id"])
+
+
+@pytest.fixture
+async def other_student(api: httpx2.AsyncClient, identity: StubIdentityProvider) -> uuid.UUID:
+    identity.issue(OTHER_TOKEN, email="other@example.edu.jo")
+    response = await api.get("/v1/me", headers=bearer(OTHER_TOKEN))
+    assert response.status_code == status.HTTP_200_OK
+    return uuid.UUID(response.json()["id"])
+
+
+@pytest.fixture
+def database_from(api_app: FastAPI) -> Database:
+    """The database the running application is using, so a test reads what it wrote."""
+    from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
+
+    runtime = getattr(api_app.state, STATE_ATTRIBUTE)
+    assert isinstance(runtime, ChatRuntime)
+    return runtime.database
+
+
+def _body(**overrides: object) -> dict[str, object]:
+    request: dict[str, object] = {
+        "filename": "lecture-07-slides.pdf",
+        "mime": PDF,
+        "bytes": 240_000,
+        "sha256": DIGEST,
+    }
+    request.update(overrides)
+    return request
+
+
+# ------------------------------------------------------- the capabilities registry ---
+
+
+async def test_the_registry_publishes_what_may_be_uploaded(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """§7.6's first property: the composer never offers a type the backend cannot process."""
+    response = await api.get("/v1/capabilities/attachments", headers=bearer(TOKEN))
+
+    assert response.status_code == status.HTTP_200_OK
+    accepted = {entry["mime"] for entry in response.json()["accepted"]}
+    assert {PDF, "text/plain", "text/markdown"} <= accepted
+
+
+async def test_the_registry_publishes_both_caps(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """Caps are disclosed by the capabilities endpoint, never discovered on rejection
+    (§7.6)."""
+    body = (await api.get("/v1/capabilities/attachments", headers=bearer(TOKEN))).json()
+
+    assert body["document_max_bytes"] == DOCUMENT_MAX_BYTES
+    assert body["audio_max_bytes"] == AUDIO_MAX_BYTES
+
+
+async def test_the_registry_discloses_no_internal_mechanics(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """§26.3: no model name, no engine, no retrieval tier, no vendor.
+
+    A client needs what to put in a file picker and what cap to enforce; that a scan goes to
+    OCR is not something it needs to know in order to offer one.
+    """
+    body = (await api.get("/v1/capabilities/attachments", headers=bearer(TOKEN))).json()
+
+    assert set(body["accepted"][0]) == {"mime", "extensions", "max_bytes"}
+    assert "engine" not in body
+
+
+async def test_an_unconfigured_route_is_not_offered(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """§32.44: the test profile configures no transcription model, so audio is absent rather
+    than offered and refused."""
+    body = (await api.get("/v1/capabilities/attachments", headers=bearer(TOKEN))).json()
+
+    assert MP3 not in {entry["mime"] for entry in body["accepted"]}
+
+
+async def test_the_registry_needs_a_principal(api: httpx2.AsyncClient) -> None:
+    """§5.3 is deny-by-default, so an unauthenticated caller learns nothing about this
+    deployment's engines."""
+    response = await api.get("/v1/capabilities/attachments")
+
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED
+
+
+# ------------------------------------------------------------------------ the upload ---
+
+
+async def test_an_upload_opens_a_row(
+    api: httpx2.AsyncClient, student: uuid.UUID, database_from: Database
+) -> None:
+    """§26.2's presigned upload: the bytes never cross this process (§4.3)."""
+    response = await api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))
+
+    assert response.status_code == status.HTTP_201_CREATED
+    body = response.json()
+    assert body["ingest_status"] == IngestStatus.PENDING.value
+    assert body["mime"] == PDF
+
+    async with database_from.session() as session:
+        stored = await session.get(Attachment, uuid.UUID(body["id"]))
+
+    assert stored is not None
+    assert stored.owner_user_id == student
+    assert stored.sha256 == DIGEST
+    assert stored.storage_key == content_addressed_key(StoragePrefix.ATTACHMENT, DIGEST)
+
+
+async def test_the_storage_key_is_the_content_address(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """§32.22: two students uploading the same PDF share one object.
+
+    The key is derived from the content and is therefore **not** an authorization boundary —
+    which is why the ownership check lives on the row rather than on the key.
+    """
+    first = (await api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))).json()
+
+    assert first["id"]
+    assert DIGEST in content_addressed_key(StoragePrefix.ATTACHMENT, DIGEST)
+
+
+async def test_a_type_the_registry_does_not_carry_is_refused(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """Reachable only by a client that ignored the capabilities endpoint."""
+    response = await api.post(
+        "/v1/attachments", json=_body(mime="video/mp4"), headers=bearer(TOKEN)
+    )
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    assert response.json()["error"]["code"] == ErrorCode.ATTACHMENT_REJECTED.value
+
+
+async def test_a_type_this_deployment_cannot_process_is_refused(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """§32.44 at the upload endpoint: one answer for what is offered and what is accepted, so
+    a client cannot be offered a type the endpoint would then refuse."""
+    response = await api.post(
+        "/v1/attachments",
+        json=_body(filename="lecture.mp3", mime=MP3, bytes=1_000_000),
+        headers=bearer(TOKEN),
+    )
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    assert response.json()["error"]["code"] == ErrorCode.ATTACHMENT_REJECTED.value
+
+
+async def test_a_file_over_its_cap_is_refused_with_the_cap_in_details(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """The number is machine-readable rather than inside the copy, for the reason §18.8's
+    block puts its reset instant in `details`."""
+    response = await api.post(
+        "/v1/attachments", json=_body(bytes=DOCUMENT_MAX_BYTES + 1), headers=bearer(TOKEN)
+    )
+
+    assert response.status_code == status.HTTP_413_CONTENT_TOO_LARGE
+    body = response.json()["error"]
+    assert body["code"] == ErrorCode.ATTACHMENT_TOO_LARGE.value
+    assert body["details"]["max_bytes"] == DOCUMENT_MAX_BYTES
+
+
+async def test_a_malformed_digest_fails_validation(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """The object's key *is* its digest (§32.22); a key that is not one addresses nothing."""
+    response = await api.post("/v1/attachments", json=_body(sha256="nope"), headers=bearer(TOKEN))
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+async def test_an_upload_requires_a_verified_account(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """§6.2's gate: an unverified account may sign in and see the product shell but may not
+    consume credits."""
+    identity.issue("unverified", email="new@example.com", email_verified=False)
+    await api.get("/v1/me", headers=bearer("unverified"))
+
+    response = await api.post("/v1/attachments", json=_body(), headers=bearer("unverified"))
+
+    assert response.status_code == status.HTTP_403_FORBIDDEN
+    assert response.json()["error"]["code"] == ErrorCode.EMAIL_UNVERIFIED.value
+
+
+# --------------------------------------------------------------------------- metering ---
+
+
+async def test_an_upload_reserves_the_attachment_weight(
+    api: httpx2.AsyncClient, student: uuid.UUID, database_from: Database
+) -> None:
+    """§18.5's reservation before work, taken where the student is present so a refusal can
+    name its binding window (§18.8)."""
+    await api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))
+
+    async with database_from.session() as session:
+        entries = list(
+            (
+                await session.execute(
+                    select(CreditLedgerEntry).where(
+                        CreditLedgerEntry.action == Action.ATTACHMENT_PROCESSING
+                    )
+                )
+            ).scalars()
+        )
+
+    assert len(entries) == 1
+    assert entries[0].status is LedgerStatus.RESERVED
+    assert entries[0].estimated_credits > 0
+
+
+async def test_a_refused_type_reserves_nothing(
+    api: httpx2.AsyncClient, student: uuid.UUID, database_from: Database
+) -> None:
+    """Nothing was stored and nothing was charged: the registry check precedes the
+    reservation."""
+    await api.post("/v1/attachments", json=_body(mime="video/mp4"), headers=bearer(TOKEN))
+
+    async with database_from.session() as session:
+        entries = list((await session.execute(select(CreditLedgerEntry))).scalars())
+
+    assert entries == []
+
+
+async def test_a_reservation_records_where_its_credits_came_from(
+    api: httpx2.AsyncClient, student: uuid.UUID, database_from: Database
+) -> None:
+    """§18.6's refund destination, made durable.
+
+    A **job** closes this reservation, minutes later, and a refund must return credits to the
+    ledger they came from — an overage credit returned to a rolling window would be a purchase
+    silently converted into an allowance.
+    """
+    await api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))
+
+    async with database_from.session() as session:
+        entry = (await session.execute(select(CreditLedgerEntry))).scalars().one()
+
+    assert entry.from_overage is False
+
+
+# ------------------------------------------------------------------ content addressing ---
+
+
+async def test_a_repeated_upload_of_the_same_bytes_returns_the_same_row(
+    api: httpx2.AsyncClient, student: uuid.UUID, database_from: Database
+) -> None:
+    """§26.3 asks for idempotency on every mutating, cost-incurring endpoint.
+
+    Here the request body already carries a natural one — the digest identifies the upload —
+    so a retried `POST` from a client that lost the response finds this student's existing row
+    with no second row, no second reservation and no second ingestion.
+    """
+    first = (await api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))).json()
+    second = (await api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))).json()
+
+    assert first["id"] == second["id"]
+
+    async with database_from.session() as session:
+        rows = list((await session.execute(select(Attachment))).scalars())
+        ledger = list((await session.execute(select(CreditLedgerEntry))).scalars())
+
+    assert len(rows) == 1
+    assert len(ledger) == 1
+
+
+async def test_two_students_uploading_the_same_file_get_two_rows(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    other_student: uuid.UUID,
+    database_from: Database,
+) -> None:
+    """One object, two rows (§32.22).
+
+    Ownership lives on the row, which is what makes sharing the object safe by construction
+    rather than by policy.
+    """
+    mine = (await api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))).json()
+    theirs = (await api.post("/v1/attachments", json=_body(), headers=bearer(OTHER_TOKEN))).json()
+
+    assert mine["id"] != theirs["id"]
+
+    async with database_from.session() as session:
+        rows = list((await session.execute(select(Attachment))).scalars())
+
+    assert len(rows) == 2
+    assert len({row.storage_key for row in rows}) == 1
+
+
+# ------------------------------------------------------------------- reading it back ---
+
+
+async def test_an_attachment_is_readable_by_its_owner(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    created = (await api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))).json()
+
+    response = await api.get(f"/v1/attachments/{created['id']}", headers=bearer(TOKEN))
+
+    assert response.status_code == status.HTTP_200_OK
+    assert response.json()["filename"] == "lecture-07-slides.pdf"
+    assert response.json()["ingest_status"] == IngestStatus.PENDING.value
+
+
+async def test_an_attachment_that_does_not_exist_is_not_found(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    response = await api.get(f"/v1/attachments/{uuid.uuid4()}", headers=bearer(TOKEN))
+
+    assert response.status_code == status.HTTP_404_NOT_FOUND
+
+
+async def test_another_students_attachment_is_not_found(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    other_student: uuid.UUID,
+) -> None:
+    """§32.21's tenant filter, on the route that issues a presigned read.
+
+    `not_found` rather than a distinct refusal, so a prober learns nothing from which they got
+    (§21.2) — the same reasoning §5.3's sign-in refusal follows.
+    """
+    theirs = (await api.post("/v1/attachments", json=_body(), headers=bearer(OTHER_TOKEN))).json()
+
+    response = await api.get(f"/v1/attachments/{theirs['id']}", headers=bearer(TOKEN))
+
+    assert response.status_code == status.HTTP_404_NOT_FOUND
+
+
+async def test_a_failed_ingestion_reports_its_reason(
+    api: httpx2.AsyncClient, student: uuid.UUID, database_from: Database
+) -> None:
+    """§7.7's visible state. A student watching a spinner become nothing is the failure
+    §24.3's "never silence" exists to prevent."""
+    identifier = uuid.uuid4()
+    async with database_from.session() as session:
+        session.add(
+            Attachment(
+                id=identifier,
+                owner_user_id=student,
+                filename="broken.pdf",
+                storage_key=content_addressed_key(StoragePrefix.ATTACHMENT, "c" * 64),
+                mime=PDF,
+                bytes=10,
+                sha256="c" * 64,
+                ingest_status=IngestStatus.FAILED,
+                error_reason="type_rejected",
+            )
+        )
+
+    body = (await api.get(f"/v1/attachments/{identifier}", headers=bearer(TOKEN))).json()
+
+    assert body["ingest_status"] == IngestStatus.FAILED.value
+    assert body["error_reason"] == "type_rejected"
+
+
+async def test_a_ready_attachment_reports_its_page_count(
+    api: httpx2.AsyncClient, student: uuid.UUID, database_from: Database
+) -> None:
+    """The source's page count rather than the number that parsed: a scan whose OCR failed on
+    page 40 still has 120 pages, and a student told otherwise would be told something false
+    about their own document."""
+    identifier = uuid.uuid4()
+    async with database_from.session() as session:
+        session.add(
+            Attachment(
+                id=identifier,
+                owner_user_id=student,
+                filename="textbook.pdf",
+                storage_key=content_addressed_key(StoragePrefix.ATTACHMENT, "d" * 64),
+                mime=PDF,
+                bytes=10,
+                sha256="d" * 64,
+                ingest_status=IngestStatus.READY,
+                ingest_engine="docling",
+                page_count=120,
+                ingested_at=datetime.now(UTC),
+            )
+        )
+
+    body = (await api.get(f"/v1/attachments/{identifier}", headers=bearer(TOKEN))).json()
+
+    assert body["page_count"] == 120
+    assert body["error_reason"] is None
+
+
+async def test_a_pending_attachment_carries_no_read_url(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """There is nothing stored to read yet, and a URL to an absent object is worse than
+    none."""
+    created = (await api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))).json()
+
+    body = (await api.get(f"/v1/attachments/{created['id']}", headers=bearer(TOKEN))).json()
+
+    assert body["url"] is None
+
+
+# ------------------------------------------- with a bucket, and with a job queue ---
+
+
+@pytest.fixture
+def with_storage(api_app: FastAPI, object_storage_environment: dict[str, str]) -> ObjectStorage:
+    """The running application, pointed at the real private bucket.
+
+    The `test` profile configures no object storage, which is what makes the routes above
+    exercise the honest no-bucket path. These cases need the other one — a presigned `PUT` is
+    the whole of §26.2's upload contract, and a test that never issued one would leave it
+    unverified.
+    """
+    from dataclasses import replace
+
+    from eulen.chat.runtime import STATE_ATTRIBUTE as CHAT_STATE
+    from eulen.chat.runtime import ChatRuntime
+
+    runtime = getattr(api_app.state, CHAT_STATE)
+    assert isinstance(runtime, ChatRuntime)
+    storage = ObjectStorage(
+        load_settings(Environment.TEST).model_copy(
+            update={key.lower(): value for key, value in object_storage_environment.items()}
+        )
+    )
+    setattr(api_app.state, CHAT_STATE, replace(runtime, storage=storage))
+    return storage
+
+
+class RecordingQueue:
+    """A stand-in for the ARQ pool, recording what the route dispatched.
+
+    A double for the *broker*, not for the route: what is asserted is that the upload
+    endpoint hands the ingestion its attachment, its reservation and the student's language —
+    and a real Redis-backed pool would answer that same question through a second process.
+    """
+
+    def __init__(self, *, fails: bool = False) -> None:
+        self.jobs: list[tuple[str, tuple[str, ...]]] = []
+        self._fails = fails
+
+    async def enqueue_job(self, name: str, *arguments: str) -> None:
+        if self._fails:
+            raise OSError("no broker")
+        self.jobs.append((name, arguments))
+
+
+@pytest.fixture
+def queue(api_app: FastAPI) -> RecordingQueue:
+    from dataclasses import replace
+
+    from eulen.chat.runtime import STATE_ATTRIBUTE as CHAT_STATE
+    from eulen.chat.runtime import ChatRuntime
+
+    runtime = getattr(api_app.state, CHAT_STATE)
+    assert isinstance(runtime, ChatRuntime)
+    recorder = RecordingQueue()
+    # The runtime's `queue` is typed to ARQ's pool; what the route needs of it is one
+    # method, which is what makes a recorder a substitute rather than a stub of the route.
+    setattr(api_app.state, CHAT_STATE, replace(runtime, queue=recorder))  # type: ignore[arg-type]
+    return recorder
+
+
+async def test_an_upload_returns_a_presigned_put_where_a_bucket_exists(
+    api: httpx2.AsyncClient, student: uuid.UUID, with_storage: ObjectStorage
+) -> None:
+    """§26.2's presigned upload. The bytes never cross this process (§4.3)."""
+    digest = sha256_digest(f"a unique handout {uuid.uuid4()}".encode())
+
+    body = (
+        await api.post("/v1/attachments", json=_body(sha256=digest), headers=bearer(TOKEN))
+    ).json()
+
+    assert body["upload"]["method"] == "PUT"
+    assert body["upload"]["headers"]["Content-Type"] == PDF
+    assert digest in body["upload"]["url"]
+
+
+async def test_no_bucket_means_no_upload_url_rather_than_a_failure(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """The honest failure for a deployment that has not provisioned storage: the row exists,
+    the ingestion job reports an upload that never arrived, and nothing 500s at the moment of
+    asking."""
+    body = (await api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))).json()
+
+    assert body["upload"] is None
+
+
+async def test_an_upload_already_in_the_bucket_needs_no_second_transfer(
+    api: httpx2.AsyncClient, student: uuid.UUID, with_storage: ObjectStorage
+) -> None:
+    """§32.22 paying for itself: the second student to upload a 200 MB lecture recording
+    uploads nothing."""
+    data = f"an already-stored handout {uuid.uuid4()}".encode()
+    key = await with_storage.put(StoragePrefix.ATTACHMENT, data, content_type=PDF)
+    try:
+        body = (
+            await api.post(
+                "/v1/attachments",
+                json=_body(sha256=sha256_digest(data)),
+                headers=bearer(TOKEN),
+            )
+        ).json()
+
+        assert body["upload"] is None
+    finally:
+        await with_storage.delete(key)
+
+
+async def test_a_ready_attachment_carries_a_presigned_read_url(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    database_from: Database,
+    with_storage: ObjectStorage,
+) -> None:
+    """§4.3: every read is a short-lived presigned URL, issued **after** the ownership check.
+
+    The signing is `data/objects.py`'s and the check is this route's, which is where §32.21
+    puts every tenant filter.
+    """
+    identifier = uuid.uuid4()
+    async with database_from.session() as session:
+        session.add(
+            Attachment(
+                id=identifier,
+                owner_user_id=student,
+                filename="ready.pdf",
+                storage_key=content_addressed_key(StoragePrefix.ATTACHMENT, "f" * 64),
+                mime=PDF,
+                bytes=10,
+                sha256="f" * 64,
+                ingest_status=IngestStatus.READY,
+                ingest_engine="docling",
+                ingested_at=datetime.now(UTC),
+            )
+        )
+
+    body = (await api.get(f"/v1/attachments/{identifier}", headers=bearer(TOKEN))).json()
+
+    assert body["url"] is not None
+    assert "X-Amz-Signature" in body["url"] or "Signature" in body["url"]
+
+
+async def test_the_upload_dispatches_the_ingestion_with_what_it_needs(
+    api: httpx2.AsyncClient, student: uuid.UUID, queue: RecordingQueue
+) -> None:
+    """The job closes the reservation the request opened, so it has to be handed its id — and
+    the student's own language is the OCR recognition hint a photograph has no other source
+    for (§22.1)."""
+    created = (await api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))).json()
+
+    assert len(queue.jobs) == 1
+    name, arguments = queue.jobs[0]
+    assert name == INGEST_ATTACHMENT_JOB
+    assert arguments[0] == created["id"]
+    assert uuid.UUID(arguments[1]) is not None
+    assert arguments[2] in {"en", "ar"}
+
+
+async def test_an_unreachable_broker_leaves_the_row_pending_rather_than_failing(
+    api: httpx2.AsyncClient, student: uuid.UUID, api_app: FastAPI
+) -> None:
+    """Unlike post-turn work this is not optional, so it is logged at warning — but a student
+    whose upload never ingests is told so by `GET /v1/attachments/{id}`, which is the visible
+    state §7.7 requires rather than a failed request."""
+    from dataclasses import replace
+
+    from eulen.chat.runtime import STATE_ATTRIBUTE as CHAT_STATE
+    from eulen.chat.runtime import ChatRuntime
+
+    runtime = getattr(api_app.state, CHAT_STATE)
+    assert isinstance(runtime, ChatRuntime)
+    setattr(
+        api_app.state,
+        CHAT_STATE,
+        replace(runtime, queue=RecordingQueue(fails=True)),  # type: ignore[arg-type]
+    )
+
+    response = await api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))
+
+    assert response.status_code == status.HTTP_201_CREATED
+    assert response.json()["ingest_status"] == IngestStatus.PENDING.value

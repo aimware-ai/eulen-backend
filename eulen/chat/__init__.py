@@ -13,5 +13,13 @@ because both are session-bricking when violated: assistant `content` is `not nul
 Owns `threads`, `messages`, `generations`, `message_citations`, `attachments`,
 `message_attachments` (§4.2).
 
-No code yet: Phase 1 establishes the boundary, not the contents.
+**`attachments` is `chat`'s table, and that is why `ingestion.py` is here** rather than
+beside the book-library pipeline it shares a parse contract with (§32.28). The direction
+is one-way: this package reads `knowledge`'s corpus writer and its ingestion pipeline,
+and `knowledge` knows nothing about an attachment.
+
+An attachment is **immutable and content-addressed** (§32.22): two students who upload
+the same PDF share one object, and a fork references its parent's attachments rather
+than copying them — which is what keeps fork-on-edit (§7.3) from multiplying a 200 MB
+lecture recording by the number of times a student edited a question.
 """

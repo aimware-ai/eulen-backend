@@ -189,6 +189,11 @@ async def test_migrations_apply_to_an_empty_database_and_roll_back(
         "document_kind",
         "capability_state",
         "not_checked_reason",
+        # Phase 9 — §7.7's asynchronous attachment ingestion. Four states rather than
+        # three, because §7.7 makes `ready` and `failed` genuinely different terminal
+        # facts: one is content the model may read, the other is a file that will never
+        # be read and carries a reason.
+        "ingest_status",
     }
     assert after_types == set()
 
@@ -236,8 +241,7 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "overage_purchases",
         "stripe_events",
         # Phase 6 — §4.2's `chat` domain as far as §7 owns it, and §11.2's one memory
-        # table. `attachments` and `message_attachments` wait for the phase that populates
-        # them (9).
+        # table.
         "threads",
         "messages",
         "generations",
@@ -253,6 +257,11 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         # credibility signals, and §10.10's shared scraped-content cache.
         "source_records",
         "web_cache",
+        # Phase 9 — §4.2's last two `chat` tables. `message_attachments` is a join a fork
+        # **references** rather than copies (§4.3), which is what closes the unpriced
+        # fork-storage consequence.
+        "attachments",
+        "message_attachments",
     }
 
 

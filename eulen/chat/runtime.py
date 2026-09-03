@@ -26,10 +26,12 @@ from eulen.chat.compaction import SummaryCache
 from eulen.chat.streaming import GenerationStream, NotificationStream
 from eulen.chat.turn import EmbedFn, TurnRunner
 from eulen.data.engine import Database
+from eulen.data.objects import ObjectStorage
 from eulen.data.redis import Cache, RedisConnection
 from eulen.inference.client import InferenceError
 from eulen.inference.metered import MeteredInference
 from eulen.inference.runtime import InferenceRuntime
+from eulen.knowledge.ingestion.runtime import IngestionRuntime
 from eulen.knowledge.runtime import KnowledgeRuntime
 
 logger = logging.getLogger(__name__)
@@ -50,6 +52,22 @@ class ChatRuntime:
     stream: GenerationStream
     notifications: NotificationStream
     summaries: SummaryCache
+    storage: ObjectStorage
+    """§4.3's private bucket, for the attachment routes (§7.6, §26.2).
+
+    Held on the conversation runtime because `attachments` is a `chat` table and the presigned
+    URL is issued only after this package's ownership check — the storage layer signs whatever
+    key it is given and knows nothing about who is asking (§32.21).
+    """
+
+    ingestion: IngestionRuntime
+    """§10.3's ingestion layer, for the accepted-type registry.
+
+    Read by `GET /v1/capabilities/attachments` to publish only the types this deployment's
+    engines can actually process (§7.6, §32.44) — the same object the worker's ingestion job
+    runs the pipeline from, so what is offered and what can be ingested cannot disagree.
+    """
+
     knowledge: KnowledgeRuntime
     """§10's retrieval layer, for the routes that need to describe it and for the runner.
 
@@ -86,6 +104,8 @@ def build_chat_runtime(
     redis: RedisConnection,
     inference: InferenceRuntime,
     knowledge: KnowledgeRuntime,
+    ingestion: IngestionRuntime,
+    storage: ObjectStorage,
     queue: ArqRedis | None,
 ) -> ChatRuntime:
     """Assemble §7's conversation layer, §8's assembler and §11's memory reads.
@@ -122,6 +142,8 @@ def build_chat_runtime(
         stream=stream,
         notifications=NotificationStream(redis),
         summaries=SummaryCache(Cache(redis)),
+        storage=storage,
+        ingestion=ingestion,
         knowledge=knowledge,
         embed=embed,
         queue=queue,

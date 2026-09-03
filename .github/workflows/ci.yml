@@ -15,6 +15,13 @@
 # pull request, most obviously -- those tests skip, and the coverage floor is what stops
 # that passing silently: `eulen/data/objects.py` uncovered takes the run below
 # `fail_under` and the build fails with a readable reason.
+#
+# `--all-groups` includes the `ingest` group from Phase 9 onward, which is deliberate and
+# is not free: it installs the document-processing stack (§27) and the test run downloads
+# the structural parser's layout weights on first use. A deployment splits those groups
+# per image (see the `Procfile`); CI does not, because a pipeline whose parser was absent
+# would skip exactly the tests that prove the parser works -- and the coverage floor would
+# then fail the build for a reason that reads as unrelated.
 
 name: CI
 

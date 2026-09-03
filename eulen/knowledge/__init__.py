@@ -38,6 +38,8 @@ than a prompt.
 | `evaluation` | §10.13's two-tier harness and its versioned bilingual gold set |
 | `runtime` | Which sources exist, at which priority, and whether each is available |
 | `external` | Phase 8's three rungs, and the one choke point every fetched byte passes |
+| `ingestion` | Phase 9's two pipelines: documents becoming rectangle-addressed chunks |
+| `ingest` | The run-and-release `ingest` image's entry point (§30.1, §32.1) |
 
 **Phase 8 replaced three `UnavailableSource` registrations with real rungs and changed
 nothing else** — which was the point of registering them unavailable rather than leaving
@@ -45,5 +47,13 @@ them out. `external/` holds §10.7's academic stack, §10.9's paper-passage and 
 rungs, and §21.4's security boundary in front of all of them; the descent, the capability
 states, the citation guarantee and the honesty copy are exactly as Phase 7 left them.
 
-Phase 9 fills the corpus the internal rungs read. It changes none of the above either.
+**Phase 9 fills the corpus the internal rungs read, and changes none of the above.**
+`ingestion/` holds §7.6's accepted-type registry, §7.7's route table, §10.3.2's
+born-digital branch, §10.3.3's three quality gates and §10.3.4's engine-agnostic parse
+contract — and it writes through `corpus.add_chunk` like everything else, so the lexical
+arm can rank what it produced and §10.12 can verify a quotation against it.
+
+**Two pipelines, one chunk schema** (§32.28). The interactive attachment path lives in
+`chat/ingestion.py`, because `chat` owns the `attachments` table; the batch book-library
+path lives here. What they share is `ingestion/pipeline.py` and nothing else.
 """

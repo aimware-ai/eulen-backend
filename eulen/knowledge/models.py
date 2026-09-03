@@ -303,6 +303,23 @@ class CorpusDocument(Base):
     outcome into a migration over rows that were accurate when written.
     """
 
+    content_sha256: Mapped[str | None] = mapped_column(default=None)
+    """The SHA-256 of the bytes this document was ingested from, or null where nothing
+    recorded one.
+
+    **What makes the batch pipeline incremental** (§10.3, plan §0.5). The book library is
+    ingested from a manifest that is appended to as universities are scanned, and a run
+    that could not tell an unchanged document from a new one would re-OCR the entire
+    corpus every time — the largest single item on §18.9's platform-cost register, paid
+    again for nothing. Comparing this against the manifest's own digest answers "is this
+    document current" without transferring the file to find out.
+
+    Not named by §4.2's column list, for the reason `corpus_chunks.search_vector` is not:
+    §4.2 names what a table is *for*, and this is what an incremental re-run needs to
+    exist. Nullable because the external rungs materialise documents from text rather than
+    from a file (§10.10), and there is no file whose bytes it would be the digest of.
+    """
+
     parse_confidence: Mapped[float | None] = mapped_column(Float, default=None)
     """§10.3.3's per-page extraction confidence, averaged over the document.
 

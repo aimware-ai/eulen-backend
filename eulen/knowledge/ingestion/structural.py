@@ -1,0 +1,298 @@
+"""The structural parser: Docling behind `DocumentParser`, and the coordinate translation
+that makes its output citable (§7.7, §10.3.4, §10.4, §32.12, §32.38).
+
+**Docling is the presumptive primary and it is not the only one that can be here.** §32.12
+chose it on evidence — `opendataloader-pdf`'s own published benchmark rates it higher
+overall (0.882 vs 0.831) and dramatically on tables (0.887 vs 0.489), and that challenger's
+best score is achieved *by calling Docling* — and §10.3.4 gates the final choice on the
+Arabic acceptance bake-off. Everything specific to Docling lives in this module and nothing
+outside it names the library, so a different winner is a second module and a settings value.
+
+**`do_ocr=False`, and it is the single most consequential line in this file** (§10.3.2).
+Docling's PDF pipeline enables OCR by default and would happily run a recognition model over
+a page that already carries its text — which is the exact waste §32.37 exists to prevent,
+and the largest item on §18.9's platform-cost register. The born-digital branch is decided
+in `branch.py` before this runs; this parser is what the branch means by "extracted directly
+and exactly", so it must not quietly re-add the spend the branch just saved.
+`tests/eulen/knowledge/ingestion/test_structural.py` asserts it by instrumentation rather
+than by inspection, because §10.3.4's verification asks for exactly that.
+
+**Coordinates are translated once, here, into the one space everything downstream reads.**
+Docling reports provenance in PDF points with a bottom-left origin in the page's own content
+space; `corpus_chunks.bbox` stores fractions of the visible, rotated page with a top-left
+origin. `geometry.normalise` is where `/Rotate`, `CropBox`-versus-`MediaBox` and the vertical
+flip are reconciled, and it is called from here so that no consumer of a chunk has to know
+which parser produced it.
+
+**A converter is built once and reused.** Docling loads a layout model and a table model on
+first construction; building one per document would reload them per document, and the batch
+pipeline runs this across a whole corpus.
+"""
+
+from __future__ import annotations
+
+import io
+import logging
+import threading
+from collections.abc import Iterator
+from typing import TYPE_CHECKING, Any, Final
+
+from eulen.knowledge.geometry import Box, DegenerateBoxError, Page, Rect, normalise
+from eulen.knowledge.ingestion.parsers import (
+    BlockKind,
+    DocumentParseError,
+    ParsedBlock,
+    ParsedDocument,
+    ParsedPage,
+)
+
+if TYPE_CHECKING:  # pragma: no cover - import-time typing only
+    from docling.document_converter import DocumentConverter
+
+logger = logging.getLogger(__name__)
+
+ENGINE_NAME: Final = "docling"
+"""What `corpus_documents.parse_engine` records for a document this parser read.
+
+The bare engine name rather than a version string: the column answers "which engine", and a
+version belongs in the deployment's own record. A re-parse under a new version writes the
+same value, which is correct — it is still Docling that read it.
+"""
+
+_FURNITURE_LABELS: Final = frozenset({"page_header", "page_footer", "footnote"})
+"""Docling labels that §10.3.1's cleaning stage treats as page furniture.
+
+Running heads, footers and footnotes are what §10.3.1 discards along with front matter and
+indices. They are **labelled** rather than dropped here, because the discard is a chunking
+decision taken where the whole document is visible — and a parser that dropped them itself
+would also drop the evidence that it did.
+"""
+
+_HEADING_LABELS: Final = frozenset({"section_header", "title"})
+_TABLE_LABELS: Final = frozenset({"table", "document_index"})
+_CAPTION_LABELS: Final = frozenset({"caption"})
+
+
+def _kind(label: str) -> BlockKind:
+    if label in _FURNITURE_LABELS:
+        return BlockKind.FURNITURE
+    if label in _HEADING_LABELS:
+        return BlockKind.HEADING
+    if label in _TABLE_LABELS:
+        return BlockKind.TABLE
+    if label in _CAPTION_LABELS:
+        return BlockKind.CAPTION
+    return BlockKind.TEXT
+
+
+class DoclingParser:
+    """§32.12's structural parser, behind §10.3.4's protocol.
+
+    Serves three of §7.7's routes — `PAGED` for a born-digital PDF, `STRUCTURAL` for DOCX
+    and PPTX, and the XLSX half of `SPREADSHEET` — because they are one capability in one
+    library and splitting them would be three adapters over one converter.
+    """
+
+    def __init__(self, *, ocr: bool = False, table_structure: bool = True) -> None:
+        self._ocr = ocr
+        self._table_structure = table_structure
+        self._converter: DocumentConverter | None = None
+        # Docling's converter is not documented as thread-safe and holds model state; the
+        # worker runs `parse` through `asyncio.to_thread`, so two jobs on one process can
+        # reach it concurrently. One lock around construction and conversion is cheaper than
+        # a converter per job, which would reload the layout model per job.
+        self._lock = threading.Lock()
+
+    @property
+    def name(self) -> str:
+        return ENGINE_NAME
+
+    def available(self) -> bool:
+        """Whether the ingestion dependency group is installed (§32.44).
+
+        An import probe rather than a settings check, because the honest question is whether
+        the library is *here* — the `api` image installs no document-processing group, and a
+        configuration value claiming otherwise would offer a type that image cannot process.
+        """
+        try:
+            import docling.document_converter  # noqa: F401
+        except ImportError:
+            return False
+        return True
+
+    def _build(self) -> DocumentConverter:
+        from docling.datamodel.base_models import InputFormat
+        from docling.datamodel.pipeline_options import PdfPipelineOptions
+        from docling.document_converter import DocumentConverter, PdfFormatOption
+
+        options = PdfPipelineOptions()
+        # See this module's docstring. The branch already decided this document carries its
+        # text; re-enabling OCR here would spend the budget the branch exists to save.
+        options.do_ocr = self._ocr
+        options.do_table_structure = self._table_structure
+        # Page images are rendered by `ocr.render_pages` where they are needed, once, and
+        # reused for the `page/` objects §4.3 retains. Having Docling render its own as well
+        # would double the most expensive non-model step in the pipeline.
+        options.generate_page_images = False
+        options.generate_picture_images = False
+
+        return DocumentConverter(
+            format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)}
+        )
+
+    def _converter_for_process(self) -> DocumentConverter:
+        if self._converter is None:
+            self._converter = self._build()
+        return self._converter
+
+    def parse(self, data: bytes, *, language: str | None = None) -> ParsedDocument:
+        """Read `data` through Docling into §10.4's schema.
+
+        `language` is accepted and unused: a structural parser reads what the file encodes
+        and has no recognition model to select. It is on the protocol because an OCR engine
+        needs it, and a parameter present on one implementation and absent on another is a
+        protocol that cannot be substituted — which is the whole point of §10.3.4's
+        engine-agnostic pipeline.
+        """
+        from docling.datamodel.base_models import ConversionStatus
+        from docling_core.types.io import DocumentStream
+
+        try:
+            with self._lock:
+                result = self._converter_for_process().convert(
+                    DocumentStream(name="upload", stream=io.BytesIO(data)),
+                    raises_on_error=False,
+                )
+        except Exception as error:  # Docling raises a wide family from its backends.
+            raise DocumentParseError(ENGINE_NAME, type(error).__name__) from error
+
+        if result.status not in (ConversionStatus.SUCCESS, ConversionStatus.PARTIAL_SUCCESS):
+            raise DocumentParseError(ENGINE_NAME, f"conversion status {result.status.value}")
+
+        return _translate(
+            result.document,
+            engine=ENGINE_NAME,
+            warnings=tuple(str(error.error_message) for error in result.errors),
+        )
+
+
+def _page_geometry(page: Any) -> Page | None:
+    """The `Page` a rectangle on this Docling page must be normalised against.
+
+    Docling reports provenance in the page's own content space and gives the page's size in
+    the same units, so the visible area starts at the origin. Rotation is already applied to
+    the reported size — Docling renders and measures the rotated page — so `Page` takes zero
+    rather than re-applying a turn `geometry.normalise` would then apply twice.
+    """
+    size = getattr(page, "size", None)
+    if size is None:
+        return None
+    width = float(getattr(size, "width", 0.0))
+    height = float(getattr(size, "height", 0.0))
+    if width <= 0 or height <= 0:
+        return None
+    return Page.of(media=(0.0, 0.0, width, height))
+
+
+def _rect(provenance: Any, page: Page) -> Rect | None:
+    """One Docling `BoundingBox` as `corpus_chunks.bbox` stores it.
+
+    `None` where the box has no area or falls outside the page. Both are parser output that
+    cannot address a passage, and returning `None` drops the *rectangle* while keeping the
+    text — which then becomes an unpaginated block rather than a lost one.
+    """
+    box = getattr(provenance, "bbox", None)
+    if box is None:
+        return None
+    try:
+        top = float(box.t)
+        bottom = float(box.b)
+        # Docling reports either origin depending on the backend. `Box` is bottom-left, and
+        # `ordered()` fixes the corners either way, so the only thing that matters is that
+        # both edges reach it — which they do, whichever way round they arrived.
+        return normalise(Box(x0=float(box.l), y0=bottom, x1=float(box.r), y1=top), page)
+    except (DegenerateBoxError, TypeError, ValueError):
+        return None
+
+
+def _blocks(document: Any) -> Iterator[tuple[int | None, ParsedBlock]]:
+    """Every text-bearing item, in the reading order Docling resolved.
+
+    Reading order is Docling's own — that is what §32.12 chose it for and what §10.3.4's
+    bake-off scores — so items are taken in the order `iterate_items` yields them rather than
+    re-sorted by position, which would discard the model's judgement about a two-column page.
+    """
+    pages: dict[int, Page | None] = {}
+    for item, _level in document.iterate_items():
+        text = str(getattr(item, "text", "") or "").strip()
+        if not text:
+            continue
+        label = str(getattr(getattr(item, "label", ""), "value", getattr(item, "label", "")))
+        kind = _kind(label)
+
+        provenances = list(getattr(item, "prov", None) or [])
+        if not provenances:
+            yield None, ParsedBlock(text=text, kind=kind)
+            continue
+
+        first = provenances[0]
+        number = int(getattr(first, "page_no", 0) or 0)
+        if number < 1:
+            yield None, ParsedBlock(text=text, kind=kind)
+            continue
+
+        if number not in pages:
+            pages[number] = _page_geometry(document.pages.get(number))
+        geometry = pages[number]
+        rect = _rect(first, geometry) if geometry is not None else None
+        if rect is None:
+            # A page whose geometry Docling did not report, or a rectangle with no area.
+            # The text is real and stays; what it loses is the rectangle, and a page without
+            # one is a page that cannot be highlighted — so it travels unpaginated rather
+            # than carrying a page number no highlight can resolve (§10.4).
+            yield None, ParsedBlock(text=text, kind=kind)
+            continue
+        yield number, ParsedBlock(text=text, kind=kind, page=number, bbox=rect)
+
+
+def _translate(document: Any, *, engine: str, warnings: tuple[str, ...]) -> ParsedDocument:
+    """A `DoclingDocument` in §10.4's schema.
+
+    Splitting paginated blocks from unpaginated ones is what makes "this document has no
+    pages" a different fact from "this parser did not record them" — a DOCX genuinely has no
+    page 3, because pagination is a rendering property of a word processor rather than of the
+    file (§10.4).
+    """
+    paginated: dict[int, list[ParsedBlock]] = {}
+    loose: list[ParsedBlock] = []
+    for number, block in _blocks(document):
+        if number is None:
+            loose.append(block)
+        else:
+            paginated.setdefault(number, []).append(block)
+
+    pages = tuple(
+        ParsedPage(
+            number=number,
+            blocks=tuple(paginated[number]),
+            replacement_ratio=_replacement_ratio(paginated[number]),
+        )
+        for number in sorted(paginated)
+    )
+    declared = len(getattr(document, "pages", {}) or {})
+    return ParsedDocument(
+        pages=pages,
+        blocks=tuple(loose),
+        engine=engine,
+        born_digital=True,
+        page_count=declared or (len(pages) or None),
+        warnings=warnings,
+    )
+
+
+def _replacement_ratio(blocks: list[ParsedBlock]) -> float:
+    body = "".join(block.text for block in blocks)
+    return body.count("�") / len(body) if body else 0.0
+
+
+__all__ = ["ENGINE_NAME", "DoclingParser"]

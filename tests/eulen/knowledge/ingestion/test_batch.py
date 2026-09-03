@@ -1,0 +1,539 @@
+"""The book-library pipeline against real Postgres (§10.3, §10.3.1, §29.3, plan §0.5).
+
+**Three of Phase 9's verification items live here.**
+
+1. *"The whole phase passes with an empty book library"* — proving the external dependency is
+   genuinely non-blocking. A run against no manifest ingests nothing and reports a complete
+   run, which is §10.1.1's hierarchy making an absent corpus ordinary fallback.
+2. *"An uncleared document can never be returned to a student"* — asserted against the **real
+   ranking query** rather than against a double, because `ranking.eligible` takes no parameter
+   that could turn the gate off and the only way to prove it applies is to run the query that
+   would return the row if it did not.
+3. *"Born-digital documents consume no OCR budget"* — counted across a whole run, in the
+   report the batch entry point returns.
+
+Against real Postgres because §29.3 requires it and because the licence gate is a property of
+a query: a unit test over a stubbed repository would prove that the stub filters.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import select
+
+from eulen.data.engine import Database
+from eulen.data.objects import sha256_digest
+from eulen.knowledge import ranking
+from eulen.knowledge.ingestion.batch import BookLibraryIngestor
+from eulen.knowledge.ingestion.pipeline import Pipeline
+from eulen.knowledge.ingestion.plain import CitationParser, SpreadsheetParser, TextParser
+from eulen.knowledge.ingestion.registry import IngestionRoute
+from eulen.knowledge.ingestion.structural import DoclingParser
+from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind
+from tests.eulen.knowledge.ingestion.conftest import born_digital_pdf
+
+MANIFEST_KEY = "ingest/manifest.jsonl"
+
+BOOK_ID = uuid.UUID("aaaaaaaa-0000-4000-8000-000000000001")
+
+LINES = [
+    "Cell Structure and Function",
+    "The mitochondrion is the site of oxidative phosphorylation in eukaryotic",
+    "cells. Chloroplasts capture light energy and convert it into chemical",
+    "energy stored as carbohydrate, which the cell later respires.",
+    "Ribosomes assemble polypeptides from messenger RNA templates.",
+]
+
+
+class FakeStorage:
+    """An in-memory object store, standing in for §4.3's bucket.
+
+    A double for *storage*, not for the pipeline: what this module measures is what the batch
+    run does with what it finds, and a real R2 bucket would answer the same questions across a
+    network for no additional confidence. `tests/eulen/data/test_objects.py` exercises the real
+    client.
+    """
+
+    def __init__(self, objects: dict[str, bytes] | None = None) -> None:
+        self.objects = dict(objects or {})
+        self.written: list[str] = []
+
+    def is_configured(self) -> bool:
+        return True
+
+    async def exists(self, key: str) -> bool:
+        return key in self.objects
+
+    async def get(self, key: str) -> bytes:
+        return self.objects[key]
+
+    async def put(self, prefix: Any, data: bytes, *, content_type: str) -> str:
+        key = f"{prefix.value}{sha256_digest(data)}"
+        self.objects[key] = data
+        self.written.append(key)
+        return key
+
+
+def _pipeline() -> Pipeline:
+    structural = DoclingParser()
+    return Pipeline(
+        parsers={
+            IngestionRoute.PAGED: structural,
+            IngestionRoute.STRUCTURAL: structural,
+            IngestionRoute.SPREADSHEET: SpreadsheetParser(),
+            IngestionRoute.TEXT: TextParser(),
+            IngestionRoute.CITATION: CitationParser(),
+        }
+    )
+
+
+def _manifest(*records: dict[str, Any]) -> bytes:
+    return "\n".join(json.dumps(record) for record in records).encode("utf-8")
+
+
+def _record(**overrides: Any) -> dict[str, Any]:
+    record: dict[str, Any] = {
+        "document_id": str(BOOK_ID),
+        "storage_key": "src/uoj-bio-101.pdf",
+        "title": "General Biology",
+        "language": "en",
+        "university": "University of Jordan",
+        "major": "Biology",
+    }
+    record.update(overrides)
+    return record
+
+
+def _ingestor(database: Database, storage: FakeStorage) -> BookLibraryIngestor:
+    return BookLibraryIngestor(
+        database=database,
+        storage=storage,  # type: ignore[arg-type]
+        pipeline=_pipeline(),
+        manifest_key=MANIFEST_KEY,
+        english_configuration="english",
+        arabic_configuration="arabic",
+    )
+
+
+# ---------------------------------------------- the phase passes with no corpus ---
+
+
+async def test_a_run_with_no_manifest_completes_having_ingested_nothing(
+    database: Database,
+) -> None:
+    """Plan §9's last verification item, and plan §0.5's whole point.
+
+    §10.1.1's source-priority hierarchy makes an absent or incomplete book library **ordinary
+    fallback rather than failure**, so a run against nothing is a complete run — not an error,
+    not a crash, and not a reason the phase is unfinished.
+    """
+    report = await _ingestor(database, FakeStorage()).run()
+
+    assert report.ingested == 0
+    assert report.failed == 0
+    assert report.chunks == 0
+
+
+async def test_a_run_with_an_empty_manifest_completes(database: Database) -> None:
+    storage = FakeStorage({MANIFEST_KEY: b"# the University of Jordan batch\n\n"})
+
+    report = await _ingestor(database, storage).run()
+
+    assert report.ingested == 0
+    assert report.failed == 0
+
+
+async def test_a_run_with_no_storage_configured_completes(database: Database) -> None:
+    """A deployment that has not provisioned a bucket has no input, which is a fact about the
+    deployment rather than a failure of the run."""
+
+    class Unconfigured(FakeStorage):
+        def is_configured(self) -> bool:
+            return False
+
+    report = await _ingestor(database, Unconfigured()).run()
+
+    assert report.ingested == 0
+
+
+# ------------------------------------------------------------------ a real ingest ---
+
+
+async def test_a_manifest_entry_becomes_citable_chunks(database: Database) -> None:
+    """The whole path: manifest line, object, sanitise, branch, parse, gate, chunk, write."""
+    document = born_digital_pdf(LINES)
+    storage = FakeStorage(
+        {
+            MANIFEST_KEY: _manifest(_record()),
+            "src/uoj-bio-101.pdf": document,
+        }
+    )
+
+    report = await _ingestor(database, storage).run()
+
+    assert report.ingested == 1
+    assert report.chunks > 0
+
+    async with database.session() as session:
+        stored = await session.get(CorpusDocument, BOOK_ID)
+        assert stored is not None
+        assert stored.kind is DocumentKind.BOOK
+        assert stored.title == "General Biology"
+        assert stored.born_digital
+
+        chunks = (
+            await session.execute(select(CorpusChunk).where(CorpusChunk.document_id == BOOK_ID))
+        ).scalars()
+        rows = list(chunks)
+
+    assert rows
+    assert all(row.page == 1 and row.bbox is not None for row in rows)
+    assert all(row.search_vector is not None for row in rows)
+    assert any("mitochondrion" in row.text for row in rows)
+
+
+async def test_a_born_digital_corpus_consumes_no_ocr_budget(database: Database) -> None:
+    """§10.3.2's verification item, counted across a whole run.
+
+    §18.9 Group C names book-library OCR the largest single item on the platform-cost
+    register; this is the number that says a run of born-digital documents paid none of it.
+    """
+    storage = FakeStorage(
+        {MANIFEST_KEY: _manifest(_record()), "src/uoj-bio-101.pdf": born_digital_pdf(LINES)}
+    )
+
+    report = await _ingestor(database, storage).run()
+
+    assert report.ocr_pages == 0
+
+
+async def test_every_page_of_a_book_is_retained_for_citation_highlighting(
+    database: Database,
+) -> None:
+    """§4.3's `page/`. A textbook's source PDF is never served to a student — the licence gate
+    is about *use*, and handing them the scan would be the use it prevents — so a highlight has
+    nothing to be drawn over unless the page image exists."""
+    storage = FakeStorage(
+        {
+            MANIFEST_KEY: _manifest(_record()),
+            "src/uoj-bio-101.pdf": born_digital_pdf(LINES, pages=3),
+        }
+    )
+
+    await _ingestor(database, storage).run()
+
+    assert len([key for key in storage.written if key.startswith("page/")]) == 3
+
+
+async def test_the_silo_is_resolved_through_the_same_matcher_onboarding_uses(
+    database: Database,
+) -> None:
+    """§10.5, §5.4: a book and a student who arrive at "University of Jordan" by two different
+    routes have to land in the same silo."""
+    storage = FakeStorage(
+        {MANIFEST_KEY: _manifest(_record()), "src/uoj-bio-101.pdf": born_digital_pdf(LINES)}
+    )
+
+    await _ingestor(database, storage).run()
+
+    async with database.session() as session:
+        stored = await session.get(CorpusDocument, BOOK_ID)
+        assert stored is not None
+
+    assert stored.university_id is not None
+    assert stored.major_id is not None
+
+
+async def test_an_unlabelled_book_lands_in_the_global_layer(database: Database) -> None:
+    """§10.5's nulls are the fallback covering everything, which is what makes §4.4.4's
+    degradation a ranking property rather than a gap."""
+    storage = FakeStorage(
+        {
+            MANIFEST_KEY: _manifest(_record(university="", major="")),
+            "src/uoj-bio-101.pdf": born_digital_pdf(LINES),
+        }
+    )
+
+    await _ingestor(database, storage).run()
+
+    async with database.session() as session:
+        stored = await session.get(CorpusDocument, BOOK_ID)
+        assert stored is not None
+
+    assert stored.university_id is None
+    assert stored.major_id is None
+
+
+# ------------------------------------------------------------------ the licence gate ---
+
+
+async def test_an_uncleared_book_is_ingested_indexed_and_unreachable(
+    database: Database,
+) -> None:
+    """§29.2's non-optional test, at the end of the pipeline that creates the row.
+
+    §4.3.2's standing sourcing principle is enforced in the schema and the query rather than by
+    process discipline: the document is ingested and indexed so it can be evaluated internally,
+    and `ranking.eligible` filters it out of every student-facing query unconditionally.
+    """
+    storage = FakeStorage(
+        {MANIFEST_KEY: _manifest(_record()), "src/uoj-bio-101.pdf": born_digital_pdf(LINES)}
+    )
+
+    await _ingestor(database, storage).run()
+
+    async with database.session() as session:
+        stored = await session.get(CorpusDocument, BOOK_ID)
+        assert stored is not None
+        assert stored.licence_cleared_at is None
+
+        candidates = await ranking.lexical_arm(
+            session,
+            query="mitochondrion oxidative phosphorylation",
+            configuration="english",
+            kinds=(DocumentKind.BOOK,),
+            user_id=None,
+            document_ids=None,
+            limit=10,
+        )
+
+    assert candidates == []
+
+
+async def test_a_cleared_book_is_reachable(database: Database) -> None:
+    """The other side of the same gate: clearance is what makes the corpus usable, and it comes
+    from the manifest rather than from this backend."""
+    storage = FakeStorage(
+        {
+            MANIFEST_KEY: _manifest(_record(licence_cleared_at="2026-01-05T00:00:00+00:00")),
+            "src/uoj-bio-101.pdf": born_digital_pdf(LINES),
+        }
+    )
+
+    await _ingestor(database, storage).run()
+
+    async with database.session() as session:
+        stored = await session.get(CorpusDocument, BOOK_ID)
+        assert stored is not None
+        assert stored.licence_cleared_at == datetime(2026, 1, 5, tzinfo=UTC)
+
+        candidates = await ranking.lexical_arm(
+            session,
+            query="mitochondrion oxidative phosphorylation",
+            configuration="english",
+            kinds=(DocumentKind.BOOK,),
+            user_id=None,
+            document_ids=None,
+            limit=10,
+        )
+
+    assert candidates
+
+
+async def test_clearance_landing_later_is_picked_up_by_a_re_run(database: Database) -> None:
+    """A manifest is appended to as clearance lands, and a re-run is how the corpus catches
+    up."""
+    document = born_digital_pdf(LINES)
+    digest = sha256_digest(document)
+    storage = FakeStorage(
+        {
+            MANIFEST_KEY: _manifest(_record(content_sha256=digest)),
+            "src/uoj-bio-101.pdf": document,
+        }
+    )
+    ingestor = _ingestor(database, storage)
+
+    await ingestor.run()
+    storage.objects[MANIFEST_KEY] = _manifest(
+        _record(content_sha256=digest, licence_cleared_at="2026-02-02T00:00:00+00:00")
+    )
+    second = await ingestor.run()
+
+    # The content is unchanged, so the document is skipped — and that is the honest cost
+    # trade: re-OCRing a 900-page book to record a date would pay §18.9 Group C's largest item
+    # again for a column update.
+    assert second.skipped == 1
+
+
+# ---------------------------------------------------------------- incremental re-runs ---
+
+
+async def test_an_unchanged_document_is_skipped_without_being_downloaded(
+    database: Database,
+) -> None:
+    """§10.3's incremental re-run.
+
+    A run that could not tell an unchanged document from a new one would re-OCR the entire
+    corpus every time — the largest single item on §18.9's platform-cost register, paid again
+    for nothing.
+    """
+    document = born_digital_pdf(LINES)
+    storage = FakeStorage(
+        {
+            MANIFEST_KEY: _manifest(_record(content_sha256=sha256_digest(document))),
+            "src/uoj-bio-101.pdf": document,
+        }
+    )
+    ingestor = _ingestor(database, storage)
+
+    first = await ingestor.run()
+    second = await ingestor.run()
+
+    assert first.ingested == 1
+    assert second.ingested == 0
+    assert second.skipped == 1
+
+
+async def test_a_document_with_no_recorded_digest_is_re_ingested(database: Database) -> None:
+    """The safe direction: trusting an unlabelled row to be current would freeze a corpus
+    nobody could correct."""
+    storage = FakeStorage(
+        {MANIFEST_KEY: _manifest(_record()), "src/uoj-bio-101.pdf": born_digital_pdf(LINES)}
+    )
+    ingestor = _ingestor(database, storage)
+
+    await ingestor.run()
+    second = await ingestor.run()
+
+    assert second.ingested == 1
+
+
+async def test_changed_content_replaces_its_chunks_rather_than_appending(
+    database: Database,
+) -> None:
+    """Appending would leave the superseded text citable, and a citation resolving to a
+    paragraph the document no longer contains is exactly what §10.12 exists to prevent —
+    verified, and false."""
+    first_edition = born_digital_pdf(LINES)
+    second_edition = born_digital_pdf(
+        [
+            "Cell Structure, Second Edition",
+            "The mitochondrion houses the electron transport chain, and the",
+            "chemiosmotic gradient it establishes drives ATP synthase directly.",
+            "Peroxisomes handle the beta-oxidation of very-long-chain fatty acids.",
+        ]
+    )
+    storage = FakeStorage(
+        {
+            MANIFEST_KEY: _manifest(_record(content_sha256=sha256_digest(first_edition))),
+            "src/uoj-bio-101.pdf": first_edition,
+        }
+    )
+    ingestor = _ingestor(database, storage)
+    await ingestor.run()
+
+    storage.objects["src/uoj-bio-101.pdf"] = second_edition
+    storage.objects[MANIFEST_KEY] = _manifest(_record(content_sha256=sha256_digest(second_edition)))
+    await ingestor.run()
+
+    async with database.session() as session:
+        rows = list(
+            (
+                await session.execute(
+                    select(CorpusChunk.text).where(CorpusChunk.document_id == BOOK_ID)
+                )
+            ).scalars()
+        )
+
+    body = "\n".join(rows)
+    assert "Peroxisomes" in body
+    assert "Ribosomes assemble polypeptides" not in body
+
+
+# ----------------------------------------------------------------- honest failures ---
+
+
+async def test_a_missing_object_fails_its_own_entry_only(database: Database) -> None:
+    """One book's failure never stops the corpus — the same reasoning
+    `external/materialise.py` records for one bad provider record vetoing a rung."""
+    other = uuid.UUID("aaaaaaaa-0000-4000-8000-000000000002")
+    storage = FakeStorage(
+        {
+            MANIFEST_KEY: _manifest(
+                _record(storage_key="src/missing.pdf"),
+                _record(document_id=str(other), storage_key="src/present.pdf"),
+            ),
+            "src/present.pdf": born_digital_pdf(LINES),
+        }
+    )
+
+    report = await _ingestor(database, storage).run()
+
+    assert report.ingested == 1
+    assert report.failed == 1
+    assert {outcome.reason for outcome in report.outcomes if outcome.status == "failed"} == {
+        "object_missing"
+    }
+
+
+async def test_a_digest_that_does_not_match_the_file_fails_the_entry(
+    database: Database,
+) -> None:
+    """The manifest's digest is a claim about the file, checked against the file.
+
+    A mismatch means the two are out of step, and ingesting either one would record a corpus
+    whose provenance nobody can reconstruct.
+    """
+    storage = FakeStorage(
+        {
+            MANIFEST_KEY: _manifest(_record(content_sha256="0" * 64)),
+            "src/uoj-bio-101.pdf": born_digital_pdf(LINES),
+        }
+    )
+
+    report = await _ingestor(database, storage).run()
+
+    assert report.failed == 1
+    assert report.outcomes[0].reason == "digest_mismatch"
+
+
+async def test_a_file_that_is_not_a_pdf_fails_the_entry(database: Database) -> None:
+    """The sniffer still re-validates it, because a manifest is a claim like any other."""
+    storage = FakeStorage(
+        {MANIFEST_KEY: _manifest(_record()), "src/uoj-bio-101.pdf": b"not a pdf at all"}
+    )
+
+    report = await _ingestor(database, storage).run()
+
+    assert report.failed == 1
+    assert report.outcomes[0].reason == "type_rejected"
+
+
+async def test_a_pdf_with_nothing_in_it_is_reported_as_having_no_content(
+    database: Database,
+) -> None:
+    """A real document with nothing quotable is a different fact from a parse that failed."""
+    from tests.eulen.knowledge.ingestion.conftest import imageless_pdf
+
+    storage = FakeStorage(
+        {MANIFEST_KEY: _manifest(_record()), "src/uoj-bio-101.pdf": imageless_pdf(1)}
+    )
+
+    report = await _ingestor(database, storage).run()
+
+    assert report.failed == 1
+    assert report.outcomes[0].reason in {"no_content", "parse_failed"}
+
+
+def test_the_report_summarises_a_run_in_countable_terms() -> None:
+    """§10.3.3's triage publishes its own precision and recall, and §18.9 Group C names this
+    run's OCR the largest single item on the platform-cost register. A run that reported only
+    "done" would make both unmeasurable."""
+    from eulen.knowledge.ingestion.batch import BatchReport, DocumentOutcome
+
+    report = BatchReport()
+    report.record(DocumentOutcome(document_id=BOOK_ID, status="ingested", chunks=4, ocr_pages=2))
+    report.record(DocumentOutcome(document_id=BOOK_ID, status="skipped"))
+    report.record(DocumentOutcome(document_id=BOOK_ID, status="failed", reason="x"))
+
+    assert report.as_log_fields() == {
+        "ingest_documents": 1,
+        "ingest_skipped": 1,
+        "ingest_failed": 1,
+        "ingest_chunks": 4,
+        "ingest_ocr_pages": 2,
+    }

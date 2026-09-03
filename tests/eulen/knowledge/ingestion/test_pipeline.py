@@ -1,0 +1,353 @@
+"""The shared pipeline, and the two verification items that only it can hold.
+
+**"Born-digital documents consume no OCR budget — asserted by instrumentation, not
+inspection"** (plan §9, §10.3.2). `Extraction.ocr_pages` is that instrument: a test that read
+the code would keep passing on a pipeline that had quietly started spending, and this one
+counts.
+
+**"Magic-byte mismatch is rejected before parsing"** (plan §9). The counting engine below
+records every call it receives, so "before parsing" is an assertion about a number rather than
+about an ordering somebody read.
+
+The OCR engine here is a **counting double** rather than a real recognition model, and that is
+the right instrument for this module's question: what is being measured is which pages the
+pipeline *routes*, not what an engine reads. `test_ocr.py` scores the real engine.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+import pytest
+
+from eulen.knowledge.geometry import Rect
+from eulen.knowledge.ingestion.parsers import (
+    PageImage,
+    ParsedBlock,
+    ParsedDocument,
+    ParsedPage,
+)
+from eulen.knowledge.ingestion.pipeline import (
+    MIXED_ENGINE_SEPARATOR,
+    Pipeline,
+    RouteUnavailableError,
+)
+from eulen.knowledge.ingestion.plain import CitationParser, SpreadsheetParser, TextParser
+from eulen.knowledge.ingestion.registry import IngestionRoute
+from eulen.knowledge.ingestion.sniff import UnrecognisedUploadError
+from eulen.knowledge.ingestion.structural import DoclingParser
+from tests.eulen.knowledge.ingestion.conftest import (
+    born_digital_pdf,
+    docx,
+    imageless_pdf,
+    png,
+)
+
+PDF = "application/pdf"
+PNG = "image/png"
+TEXT = "text/plain"
+DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+DENSE = [
+    "Cell Structure and Function",
+    "The mitochondrion is the site of oxidative phosphorylation in eukaryotic",
+    "cells. Chloroplasts capture light energy and convert it into chemical",
+    "energy stored as carbohydrate, which the cell later respires.",
+    "Ribosomes assemble polypeptides from messenger RNA templates.",
+]
+
+
+class CountingOcr:
+    """An `OcrEngine` that records which pages it was asked to read.
+
+    A double for the *engine*, not for the pipeline: what this module measures is the routing
+    decision, and a real recognition model would answer the same routing question far more
+    slowly and with a network download attached.
+    """
+
+    def __init__(self, *, available: bool = True, handwriting: bool = False) -> None:
+        self.seen: list[int] = []
+        self.calls = 0
+        self._available = available
+        self._handwriting = handwriting
+
+    @property
+    def name(self) -> str:
+        return "counting"
+
+    def available(self) -> bool:
+        return self._available
+
+    def handles_handwriting(self) -> bool:
+        return self._handwriting
+
+    def recognise(
+        self, images: Sequence[PageImage], *, language: str | None = None
+    ) -> ParsedDocument:
+        self.calls += 1
+        self.seen.extend(image.number for image in images)
+        return ParsedDocument(
+            pages=tuple(
+                ParsedPage(
+                    number=image.number,
+                    blocks=(
+                        ParsedBlock(
+                            text=f"Recognised page {image.number}.",
+                            page=image.number,
+                            bbox=Rect(top=0.1, left=0.1, width=0.5, height=0.1),
+                            confidence=0.9,
+                        ),
+                    ),
+                    confidence=0.9,
+                )
+                for image in images
+            ),
+            engine="counting",
+            born_digital=False,
+            page_count=len(images),
+        )
+
+
+class CountingParser:
+    """A `DocumentParser` that records every call, so "before parsing" is countable."""
+
+    def __init__(self, *, available: bool = True) -> None:
+        self.calls = 0
+        self._available = available
+
+    @property
+    def name(self) -> str:
+        return "counting-parser"
+
+    def available(self) -> bool:
+        return self._available
+
+    def parse(self, data: bytes, *, language: str | None = None) -> ParsedDocument:
+        self.calls += 1
+        return ParsedDocument(blocks=(ParsedBlock(text="parsed"),), engine=self.name)
+
+
+def _pipeline(ocr: CountingOcr | None = None, **parsers: object) -> Pipeline:
+    resolved = {
+        IngestionRoute.PAGED: DoclingParser(),
+        IngestionRoute.STRUCTURAL: DoclingParser(),
+        IngestionRoute.SPREADSHEET: SpreadsheetParser(),
+        IngestionRoute.TEXT: TextParser(),
+        IngestionRoute.CITATION: CitationParser(),
+    }
+    if ocr is not None:
+        resolved[IngestionRoute.IMAGE] = _OcrAdapter(ocr)
+    resolved.update(parsers)  # type: ignore[arg-type]
+    return Pipeline(parsers=resolved, ocr_engine=ocr)  # type: ignore[arg-type]
+
+
+class _OcrAdapter:
+    """The image route's parser, over a counting engine."""
+
+    def __init__(self, engine: CountingOcr) -> None:
+        self._engine = engine
+
+    @property
+    def name(self) -> str:
+        return self._engine.name
+
+    def available(self) -> bool:
+        return self._engine.available()
+
+    def parse(self, data: bytes, *, language: str | None = None) -> ParsedDocument:
+        from eulen.knowledge.ingestion.ocr import single_image
+
+        return self._engine.recognise((single_image(data),), language=language)
+
+
+# --------------------------------------- the branch, asserted by instrumentation ---
+
+
+def test_a_born_digital_pdf_consumes_no_ocr_budget() -> None:
+    """§10.3.2's verification item, and the largest cost lever in the pipeline.
+
+    Counted rather than inspected: `ocr_pages` is empty and the engine was never called, so a
+    pipeline that quietly started spending would fail this rather than keep passing.
+    """
+    ocr = CountingOcr()
+
+    extraction = _pipeline(ocr).extract(born_digital_pdf(DENSE), declared_mime=PDF, language="en")
+
+    assert extraction.ocr_pages == ()
+    assert ocr.calls == 0
+    assert ocr.seen == []
+    assert extraction.document.born_digital
+    assert extraction.page_images == ()
+
+
+def test_a_scanned_pdf_routes_every_page_to_ocr() -> None:
+    ocr = CountingOcr()
+
+    extraction = _pipeline(ocr).extract(imageless_pdf(3), declared_mime=PDF)
+
+    assert extraction.ocr_pages == (1, 2, 3)
+    assert ocr.seen == [1, 2, 3]
+    assert not extraction.document.born_digital
+
+
+def test_the_branch_records_what_it_measured() -> None:
+    """The triage travels with the extraction, so a run report can publish precision and
+    recall rather than only a verdict (§10.3.3)."""
+    extraction = _pipeline(CountingOcr()).extract(
+        born_digital_pdf(DENSE, pages=2), declared_mime=PDF, language="en"
+    )
+
+    assert extraction.triage is not None
+    assert extraction.triage.page_count == 2
+    assert extraction.triage.scanned_pages == ()
+
+
+def test_a_non_paginated_route_has_no_triage() -> None:
+    """The born-digital question does not arise for a DOCX, and reporting one would be
+    reporting a measurement nobody took."""
+    extraction = _pipeline().extract(docx(["A paragraph."]), declared_mime=DOCX)
+
+    assert extraction.triage is None
+    assert extraction.ocr_pages == ()
+
+
+def test_a_scan_with_no_ocr_engine_is_refused_rather_than_indexed_empty() -> None:
+    """A page routed to OCR with no engine to read it is a route this deployment does not
+    serve, which is a refusal — not a document with no content (§32.44)."""
+    with pytest.raises(RouteUnavailableError):
+        _pipeline(CountingOcr(available=False)).extract(imageless_pdf(1), declared_mime=PDF)
+
+
+def test_a_mixed_document_records_both_engines() -> None:
+    """A born-digital textbook with a photographed appendix is a real and common shape.
+
+    Recording only the engine that read most of it would make §10.3.4's per-engine quality
+    attribution wrong for exactly the documents where it matters most.
+    """
+    ocr = CountingOcr()
+    # Page 1 carries text; page 2 does not — a two-page PDF built from one born-digital page
+    # and one blank one is exactly the mixed case.
+    mixed = _two_page_mixed_pdf()
+
+    extraction = _pipeline(ocr).extract(mixed, declared_mime=PDF, language="en")
+
+    assert extraction.ocr_pages == (2,)
+    assert ocr.seen == [2]
+    assert MIXED_ENGINE_SEPARATOR in extraction.document.engine
+    assert not extraction.document.born_digital
+
+
+def _two_page_mixed_pdf() -> bytes:
+    """A PDF whose first page carries text and whose second does not."""
+    from tests.eulen.knowledge.ingestion.conftest import _assemble, _content_stream
+
+    content = _content_stream(DENSE)
+    return _assemble(
+        [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Resources << /Font << /F1 6 0 R >> >> /Contents 4 0 R >>",
+            b"<< /Length "
+            + str(len(content)).encode()
+            + b" >>\nstream\n"
+            + content
+            + b"\nendstream",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        ]
+    )
+
+
+# --------------------------------------------------- the sniff runs before parsing ---
+
+
+def test_a_type_mismatch_is_refused_before_any_parser_is_called() -> None:
+    """Plan §9's verification item, counted rather than inspected."""
+    parser = CountingParser()
+    pipeline = _pipeline(**{IngestionRoute.TEXT: parser})  # type: ignore[arg-type]
+
+    with pytest.raises(UnrecognisedUploadError):
+        pipeline.extract(png(), declared_mime=TEXT)
+
+    assert parser.calls == 0
+
+
+def test_a_pdf_is_sanitised_before_it_is_parsed() -> None:
+    """The order §21.6 fixes: active content is gone before any parser or OCR engine sees the
+    bytes."""
+    from tests.eulen.knowledge.ingestion.conftest import active_content_pdf
+
+    extraction = _pipeline(CountingOcr()).extract(
+        active_content_pdf(), declared_mime=PDF, language="en"
+    )
+
+    assert "Photosynthesis" in extraction.document.text
+
+
+# ------------------------------------------------------------- routes and offers ---
+
+
+def test_available_routes_reflect_what_the_engines_report() -> None:
+    """What the accepted-type registry is filtered by (§7.6's first property, §32.44)."""
+    with_ocr = _pipeline(CountingOcr()).available_routes()
+    without_ocr = _pipeline().available_routes()
+
+    assert IngestionRoute.IMAGE in with_ocr
+    assert IngestionRoute.IMAGE not in without_ocr
+    assert IngestionRoute.TEXT in without_ocr
+
+
+def test_an_unserved_route_refuses_rather_than_crashing() -> None:
+    """Reachable only by a client that ignored the capabilities endpoint, and it ends as an
+    honest typed refusal."""
+    pipeline = Pipeline(parsers={IngestionRoute.TEXT: TextParser()})
+
+    with pytest.raises(RouteUnavailableError):
+        pipeline.extract(png(), declared_mime=PNG)
+
+
+# ----------------------------------------------------------------- what comes out ---
+
+
+def test_the_extraction_carries_citable_chunks() -> None:
+    extraction = _pipeline().extract(born_digital_pdf(DENSE), declared_mime=PDF, language="en")
+
+    assert extraction.chunks
+    assert all(piece.page == 1 for piece in extraction.chunks)
+    assert all(piece.bbox is not None for piece in extraction.chunks)
+
+
+def test_parse_confidence_is_absent_where_nothing_measured_one() -> None:
+    """A structural parser measures none, and averaging an absent number into `1.0` would put
+    a fabricated figure into the column §10.3.3's ranking reads."""
+    extraction = _pipeline().extract(born_digital_pdf(DENSE), declared_mime=PDF, language="en")
+
+    assert extraction.parse_confidence is None
+
+
+def test_parse_confidence_is_the_mean_where_an_engine_reported_one() -> None:
+    ocr = CountingOcr()
+
+    extraction = _pipeline(ocr).extract(imageless_pdf(2), declared_mime=PDF)
+
+    assert extraction.parse_confidence == pytest.approx(0.9)
+
+
+def test_the_batch_path_renders_every_page_and_the_interactive_path_does_not() -> None:
+    """A textbook's source PDF is never served to a student (§10.3.1's licence gate), so a
+    highlight has nothing to be drawn over unless `page/` holds the image. A student's own
+    upload *is* served, so only the pages OCR already rendered are kept (§4.3)."""
+    interactive = _pipeline(CountingOcr()).extract(
+        born_digital_pdf(DENSE, pages=2), declared_mime=PDF, language="en"
+    )
+    batch = _pipeline(CountingOcr()).extract(
+        born_digital_pdf(DENSE, pages=2),
+        declared_mime=PDF,
+        language="en",
+        render_all_pages=True,
+    )
+
+    assert interactive.page_images == ()
+    assert [image.number for image in batch.page_images] == [1, 2]
+    assert batch.ocr_pages == ()

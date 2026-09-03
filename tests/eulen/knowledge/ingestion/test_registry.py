@@ -1,0 +1,213 @@
+"""§7.6's accepted-type registry, and the two properties it enforces by construction.
+
+The registry is the one place the launch allowlist exists, so what is asserted here is that
+it *is* that place: every family §7.6's table names has a row, every row carries the universal
+mitigation, the caps are the decided numbers, and video has no row at all. A registry that
+drifted from §7.6 would drift silently — the endpoint would keep serving it and the pipeline
+would keep believing it.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from eulen.knowledge.ingestion.registry import (
+    ACCEPTED_TYPES,
+    AUDIO_MAX_BYTES,
+    DOCUMENT_MAX_BYTES,
+    HEAD_BYTES,
+    AcceptedType,
+    IngestionRoute,
+    Mitigation,
+    RegistryError,
+    Signature,
+    SniffKind,
+    by_mime,
+    for_routes,
+    routes,
+)
+
+MEGABYTE = 1024 * 1024
+
+
+def test_the_two_caps_are_the_decided_numbers() -> None:
+    """§7.6: 25 MB for documents, images, spreadsheets and slides; 200 MB for audio.
+
+    **[DECIDED — founder, 2026-08-21]**, so a change here is a change to a decision rather
+    than to a constant.
+    """
+    assert DOCUMENT_MAX_BYTES == 25 * MEGABYTE
+    assert AUDIO_MAX_BYTES == 200 * MEGABYTE
+
+
+def test_only_audio_reaches_the_two_hundred_megabyte_cap() -> None:
+    """§7.6 excludes video, so the 200 MB figure applies to audio alone."""
+    large = {entry.route for entry in ACCEPTED_TYPES if entry.max_bytes > DOCUMENT_MAX_BYTES}
+
+    assert large == {IngestionRoute.AUDIO}
+
+
+def test_no_row_accepts_video() -> None:
+    """**Excluded** — §7.6, and §7.7 therefore carries no video row either.
+
+    Asserted against the MIME prefix rather than against a name, because the way a video row
+    would arrive is somebody adding `video/mp4` beside the audio ones.
+    """
+    assert not [entry for entry in ACCEPTED_TYPES if entry.mime.startswith("video/")]
+
+
+@pytest.mark.parametrize("entry", ACCEPTED_TYPES, ids=lambda entry: entry.mime)
+def test_every_row_declares_magic_byte_revalidation(entry: AcceptedType) -> None:
+    """§7.6 applies it to every accepted type without exception.
+
+    Listed per row rather than assumed globally, because a row that did not carry it would be
+    a type somebody had decided to trust — and the point of the mitigation list is that the
+    decision is visible.
+    """
+    assert Mitigation.MAGIC_BYTE_REVALIDATION in entry.mitigations
+
+
+@pytest.mark.parametrize(
+    ("mime", "mitigation"),
+    [
+        ("application/pdf", Mitigation.PDF_STRUCTURAL_SANITISATION),
+        ("application/x-ipynb+json", Mitigation.NOTEBOOK_OUTPUTS_STRIPPED),
+        ("text/x-source", Mitigation.READ_AS_TEXT_NEVER_EXECUTED),
+    ],
+)
+def test_the_three_named_mitigations_are_on_their_types(mime: str, mitigation: Mitigation) -> None:
+    """§7.6's three consequences that are real build work rather than registry entries."""
+    entry = by_mime(mime)
+
+    assert entry is not None
+    assert mitigation in entry.mitigations
+
+
+@pytest.mark.parametrize(
+    "family",
+    [
+        "application/pdf",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "text/csv",
+        "image/jpeg",
+        "image/png",
+        "image/webp",
+        "image/heic",
+        "audio/mpeg",
+        "text/plain",
+        "text/markdown",
+        "text/x-source",
+        "application/x-ipynb+json",
+        "application/x-bibtex",
+        "application/x-research-info-systems",
+    ],
+)
+def test_every_family_in_the_launch_allowlist_has_a_row(family: str) -> None:
+    """§7.6's table, item by item. A family missing here is a promise nothing keeps."""
+    assert by_mime(family) is not None
+
+
+def test_a_mime_type_is_matched_without_its_parameters() -> None:
+    """A client sends `text/csv; charset=utf-8`, which is the same type.
+
+    Refusing it would be refusing a correct declaration on a formatting detail, and the
+    parameters say nothing this registry decides on.
+    """
+    assert by_mime("text/csv; charset=utf-8") is by_mime("TEXT/CSV")
+
+
+def test_an_unaccepted_type_resolves_to_nothing() -> None:
+    assert by_mime("application/zip") is None
+    assert by_mime("video/mp4") is None
+
+
+def test_python_and_notebook_are_different_rows() -> None:
+    """§7.6 treats them differently and the registry has to as well.
+
+    A `.py` file is read as text; a `.ipynb` is JSON whose stored outputs are stripped first.
+    One row for both would mean either running the strip over source that is not JSON, or
+    putting a base64 image blob into the model's context.
+    """
+    source = by_mime("text/x-source")
+    notebook = by_mime("application/x-ipynb+json")
+
+    assert source is not None and notebook is not None
+    assert ".py" in source.extensions
+    assert ".ipynb" in notebook.extensions
+    assert Mitigation.NOTEBOOK_OUTPUTS_STRIPPED not in source.mitigations
+
+
+def test_head_bytes_covers_every_declared_signature() -> None:
+    """Derived from the registry, so a deeper signature cannot read past the buffer.
+
+    The failure this prevents is silent: a row whose marker sits at byte 20 against a 16-byte
+    head would simply never match, and its type would be reported as unrecognised.
+    """
+    deepest = max(
+        signature.offset + len(signature.prefix)
+        for entry in ACCEPTED_TYPES
+        for signature in entry.signatures
+    )
+
+    assert deepest <= HEAD_BYTES
+
+
+def test_routes_covers_the_seven_of_section_seven_seven() -> None:
+    """§7.7's route table has seven rows and the enum has seven members."""
+    assert routes() == frozenset(IngestionRoute)
+    assert len(IngestionRoute) == 7
+
+
+def test_an_unserved_route_removes_its_types_from_what_is_offered() -> None:
+    """§7.6's first property: the composer is never offered a type the backend cannot
+    process (§32.44).
+
+    With no OCR engine, `IMAGE` is unserved — so every image row disappears from the offered
+    set rather than remaining and failing on upload.
+    """
+    without_images = frozenset(IngestionRoute) - {IngestionRoute.IMAGE}
+    offered = {entry.mime for entry in for_routes(without_images)}
+
+    assert "image/png" not in offered
+    assert "application/pdf" in offered
+
+
+def test_a_row_sniffed_by_magic_bytes_must_declare_some() -> None:
+    """A self-contradictory row fails at import rather than at upload."""
+    with pytest.raises(RegistryError):
+        AcceptedType(
+            mime="application/x-nothing",
+            extensions=(".nothing",),
+            route=IngestionRoute.TEXT,
+            sniff=SniffKind.MAGIC,
+            mitigations=(Mitigation.MAGIC_BYTE_REVALIDATION,),
+        )
+
+
+def test_a_row_sniffed_by_zip_member_must_name_one() -> None:
+    with pytest.raises(RegistryError):
+        AcceptedType(
+            mime="application/x-nothing",
+            extensions=(".nothing",),
+            route=IngestionRoute.STRUCTURAL,
+            sniff=SniffKind.ZIP_MEMBER,
+            mitigations=(Mitigation.MAGIC_BYTE_REVALIDATION,),
+        )
+
+
+def test_a_row_without_the_universal_mitigation_is_refused() -> None:
+    """The one mitigation §7.6 applies to every type is enforced at construction.
+
+    A row that quietly omitted it would be a type nothing re-validated, which is the whole
+    thing the registry exists to make impossible.
+    """
+    with pytest.raises(RegistryError):
+        AcceptedType(
+            mime="application/x-trusted",
+            extensions=(".trusted",),
+            route=IngestionRoute.TEXT,
+            sniff=SniffKind.MAGIC,
+            signatures=(Signature(b"TRUST"),),
+        )

@@ -137,6 +137,105 @@ dependencies = [
 ]
 
 [dependency-groups]
+# Document processing (§27's "Document processing (ingestion image)" list, §10.3, §32.1).
+#
+# **A group rather than a runtime dependency, because §32.1 puts ingestion in its own
+# image.** Ingestion is the one workload whose resource profile and dependency weight
+# differ in kind, and these packages are why: they add roughly half a gigabyte that the
+# `api` and `scheduler` processes never import. One lockfile still governs all of it
+# (§32.2 — "the ingestion image must share the API image's interpreter to keep one
+# lockfile"); what differs is which groups an image syncs. The `Procfile` records which
+# processes need this one.
+#
+# `docling` is §32.12's presumptive primary structural parser, called directly as a
+# Python library. It is taken whole rather than as `docling-slim` with format extras,
+# and the reason is the one thing §10.3.4's bake-off actually scores: **reading order**.
+# Docling's PDF pipeline resolves layout and reading order with its own models
+# (`docling-ibm-models`), and a slim install without them can open a PDF but can only
+# report pdfium's raw cell order — which is not the capability §32.12 chose Docling for,
+# and would make "Docling" in a bake-off report mean something other than Docling. The
+# Office and Markdown backends need no model and are the same either way. Licence: MIT.
+#
+# `torch` arrives with it, and is pinned to the CPU wheel index below (`[tool.uv.sources]`).
+# The default PyPI wheel carries the CUDA runtime on Linux — roughly 2.5 GB of `nvidia-*`
+# packages — and neither the ingestion image nor CI has a GPU to use it on. Pinning is a
+# source change, so provisioning GPU batch capacity later is an index line rather than a
+# rewrite.
+#
+# `pdfplumber` is §33.1 item 1's stated measurement harness — "measured with `pdfplumber`'s
+# char-level output as the harness" — and is used for nothing else: §27 marks it
+# diagnostic/ground-truth, and no retrieval path reads it. Licence: MIT.
+#
+# `pypdf` is §7.6's structural sanitiser and object-level manipulation, and **never its
+# text extraction for retrieval** (§27's own emphasis). Licence: BSD-3.
+#
+# `azure-ai-documentintelligence` is §10.3.4's adopted OCR engine, and it is the whole of
+# what OCR now costs this image. The acceptance gate selected a **hosted service** over four
+# local engines on measured Arabic accuracy, and the second-order effect is this list: an
+# adapter, an endpoint and a key replace roughly a gigabyte of ML runtime. The three packages
+# it brings — `azure-core`, `isodate`, `typing-extensions` — are pure Python and two of them
+# were already in the tree. Licences: both MIT (§28's standing check).
+#
+# **The local engines left with it.** `paddleocr`, `paddlepaddle`, `rapidocr` and
+# `onnxruntime` moved to `bakeoff`, which is what §10.3.4 means by an outcome that "changes a
+# configuration value and a dependency": the winner is what this image installs, and the
+# engines it beat stay scoreable without weighing it down. They are not gone — §33.1 item 1's
+# gate is a standing measurement and every one of them is still registered and buildable — but
+# an ingestion image no longer carries a training framework to serve an engine nothing
+# selects. An image with no local engine and no endpoint configured is a coherent deployment
+# and always was: it publishes no image route at all (§32.44).
+ingest = [
+    "docling>=2.123",
+    "pdfplumber>=0.11",
+    "pypdf>=6.0",
+    "azure-ai-documentintelligence>=1.0.2",
+]
+# §10.3.4's bake-off candidates, and **only** the candidates (§33.1 item 1).
+#
+# A separate group from `ingest` because the whole point of the acceptance gate is that
+# most of these lose. §10.3.4 says its outcome "changes a configuration value and a
+# dependency" — singular — so the winner is what `ingest` installs and the rest stay here,
+# scoreable on demand and absent from the ingestion image. The same posture `dev` takes to
+# `ragas`: an evaluation dependency is not an application dependency.
+#
+# Engines were chosen for **lineage diversity** rather than for count — three engines from
+# one family would measure one family three times — and what is here is what lost:
+#
+# - `rapidocr` (ONNX-served PP-OCR exports) **raises on every Arabic page**: its PP-OCRv6
+#   weights ship no Arabic recogniser. A structural incapability rather than a low score, and
+#   §22.1 makes Arabic and English equal.
+# - `easyocr` (JaidedAI) is a CRAFT detector over a CRNN recogniser, a different architecture
+#   from PP-OCR's, and it is the engine §10.3.4 names as the source of the transitive
+#   `python-bidi` dependency that is the only Arabic path it has.
+# - `paddleocr` + `paddlepaddle` is the current PP-OCRv5 pipeline on its own runtime. It won
+#   the first round and was the default until the gate was re-run against hosted services; it
+#   reads Arabic handwriting at 0.386 against a 0.75 floor. `paddlepaddle` is a training
+#   framework, and moving it out of `ingest` is most of what the adopted engine gave back.
+# - `paddleocr-vl` needs nothing here: it is `INFERENCE_BASE_URL` with a different model name,
+#   so it is scoreable from the base install and costs the ingestion image nothing. It is the
+#   most accurate engine that returns **no rectangles**, which is why accuracy alone never
+#   decided this (§10.4).
+#
+# **Tesseract was scored in a later round and is not registered**, which is a gap worth
+# stating rather than leaving to inference: it is the most widely deployed open-source OCR, it
+# has a real Arabic model and it returns geometry, and it measured 0.541 Arabic typeset and
+# 0.323 Arabic handwriting — below every engine above. It is a native binary with no Python
+# wheel on this toolchain, so registering it would mean a system package in the ingestion
+# image to serve an engine the evidence rejects.
+#
+# Licences, per §28's standing check: easyocr Apache-2.0, paddleocr Apache-2.0, paddlepaddle
+# Apache-2.0, rapidocr Apache-2.0, onnxruntime MIT, opencv-python MIT wrapping Apache-2.0
+# OpenCV. `datasets` (Apache-2.0) fetches the public evaluation corpora `tools/ocr_corpus.py`
+# assembles a case set from; nothing it downloads is committed or redistributed, and
+# `.gitignore` enforces that.
+bakeoff = [
+    "easyocr>=1.7",
+    "paddleocr>=3.0",
+    "paddlepaddle>=3.0",
+    "rapidocr>=3.9",
+    "onnxruntime>=1.29",
+    "datasets>=4.0",
+]
 dev = [
     "ruff>=0.8",
     "mypy>=1.13",
@@ -169,6 +268,47 @@ dev = [
     # the library silently disable a security control. Real stubs (Apache-2.0) rather than
     # a mypy override, because a stub checks the calls and an override only silences them.
     "lxml-stubs>=0.5",
+    # And for `openpyxl`, whose boundary is `eulen/knowledge/ingestion/plain.py`'s typed
+    # spreadsheet parse: an untyped `Cell.value` read as `Any` would let a rename in the
+    # library silently change what a spreadsheet cell renders as, which is content a citation
+    # can quote (§7.7).
+    "types-openpyxl>=3.1",
+]
+
+# The CPU-only PyTorch wheel index (§10.3, §30.1). `explicit = true` means nothing is
+# resolved from here except what `[tool.uv.sources]` names, so adding it does not put a
+# second index in front of every other package.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu" }]
+torchvision = [{ index = "pytorch-cpu" }]
+
+# **One OpenCV, because there is only one `cv2`.**
+#
+# `opencv-python`, `opencv-python-headless` and `opencv-contrib-python` are three
+# distributions that all install into the same `cv2` package directory, and the ingestion
+# and bake-off stacks pull all three: `rapidocr` wants `opencv-python`, `easyocr` wants the
+# headless build, and `paddlex` hard-pins `opencv-contrib-python==4.10.0.84`. Resolved
+# independently they land on different **major** versions, and the last one unpacked wins
+# the shared directory — which surfaces as `partially initialized module 'cv2' ... has no
+# attribute 'gapi_wip_gst_GStreamerPipeline'` from whichever library imports it first, a
+# message that names nothing useful about the actual cause.
+#
+# 4.10.0.84 rather than a 5.x line, and this is not a downgrade to accommodate the
+# bake-off: `docling-ibm-models` declares `opencv-python<5.0.0.0`, so the 5.0.0.93 that
+# resolution reached was already **outside** the range the structural parser asks for and
+# happened to work. Pinning brings every distribution onto one version that satisfies every
+# declared requirement in the tree — `paddlex`'s exact pin, docling's upper bound,
+# `rapidocr`'s floor and `easyocr`'s unbounded ask — rather than leaving three to race.
+[tool.uv]
+constraint-dependencies = [
+    "opencv-python==4.10.0.84",
+    "opencv-python-headless==4.10.0.84",
+    "opencv-contrib-python==4.10.0.84",
 ]
 
 [build-system]
@@ -207,7 +347,26 @@ extend-exclude = [
 # equal language, so authored Arabic strings and the letter-folding table that
 # normalises them (`eulen/accounts/reference.py`) are ordinary source. Ruff reads alef
 # as a possible `l` and heh as a possible `o`; in this codebase they are neither.
-allowed-confusables = ["–", "—", "’", "×", "ا", "آ", "أ", "إ", "ٱ", "ى", "ي", "ة", "ه"]
+allowed-confusables = [
+    "–",
+    "—",
+    "’",
+    "×",
+    "ا",
+    "آ",
+    "أ",
+    "إ",
+    "ٱ",
+    "ى",
+    "ي",
+    "ة",
+    "ه",
+    # Arabic sentence punctuation. Phase 9 splits prose on sentence boundaries in both
+    # languages (§22.1), so the Arabic full stop and question mark are literals in a
+    # splitter rather than look-alikes for a hyphen and a semicolon.
+    "۔",
+    "؟",
+]
 select = [
     "E",     # pycodestyle errors
     "W",     # pycodestyle warnings
@@ -265,6 +424,28 @@ ignore_missing_imports = true
 # converted into a typed `SearchResult` before it travels anywhere.
 [[tool.mypy.overrides]]
 module = ["tavily.*"]
+ignore_missing_imports = true
+
+# `pypdfium2` ships no `py.typed` marker. Same narrowing, same reason as the three above, and
+# the boundary is `eulen/knowledge/ingestion/ocr.py`'s `render_pages`: every value the library
+# returns is read there and converted into a typed `PageImage` before it travels, so no untyped
+# value leaves the function that produced it. `docling`, `pdfplumber`, `pypdf` and `rapidocr`
+# all ship type information and need no entry.
+[[tool.mypy.overrides]]
+module = ["pypdfium2.*"]
+ignore_missing_imports = true
+
+# The bake-off's own dependencies (§33.1 item 1). `easyocr` and `paddleocr` ship no
+# `py.typed`, and `datasets` is the corpus builder's only untyped import. Narrowed to the
+# three, for the same reason every override above is: the boundary is
+# `eulen/knowledge/ingestion/candidates.py` and `tools/ocr_corpus.py`, where every value each
+# library returns is converted into a typed `ParsedBlock` or a `Case` before it travels.
+#
+# These are **evaluation** dependencies. Nothing on the request path imports them, and the
+# `ingest` group does not install them — so an override here cannot loosen the checking of
+# anything that ships.
+[[tool.mypy.overrides]]
+module = ["easyocr.*", "paddleocr.*", "datasets.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
@@ -334,4 +515,11 @@ paths = [
     # else's text reaches the model is contributing model-visible content whether or not it
     # wrote any of it, and its declaration is where that cost is reviewable.
     "eulen/knowledge/external/boundary.py",
+    # Phase 9's one entry, and it is here for exactly the reason `boundary.py` is. The chunker
+    # authors no strings either; what it decides is how much of a *document* reaches the model
+    # and in what units, so every passage taken from the book library or from a student's
+    # upload was sized here. It is also the one module in the pipeline that can make the number
+    # go **down** -- §10.3.1's furniture discard removes text that would otherwise be indexed,
+    # retrieved and paid for on every turn that matched it.
+    "eulen/knowledge/ingestion/chunking.py",
 ]

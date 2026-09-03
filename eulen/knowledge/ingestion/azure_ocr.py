@@ -1,0 +1,405 @@
+"""Azure AI Document Intelligence — the production OCR engine (§7.6, §10.3.4, §10.4, §22.1).
+
+**This is what §10.3.4's acceptance gate selected, and the first engine ever to clear
+§7.6's handwriting bar.** Fourteen engines were scored on `eval/ocr/acceptance-v1` — 86
+cases, both languages, all three modalities, one protocol — and the record is in
+`eval/ocr/README.md`. Against the engine this replaced, on Arabic:
+
+| measure | `azure-document-intelligence` | `paddleocr` (superseded) |
+|---|---|---|
+| typeset — character fidelity | **0.931** | 0.722 |
+| typeset — reading order | **0.752** | 0.381 |
+| handwriting — character fidelity | **0.793** | 0.386 |
+| table — cell recall | **0.779** | 0.491 |
+| seconds per page | **8.7** | 27.4 |
+
+**Handwriting is now a claimed capability, and the claim is one number.** §10.3.4 scores the
+bar as the *worse* of the two languages because §22.1 makes them equal: 0.793 Arabic against
+0.808 English clears the 0.75 floor at 0.793. Every other engine scored across five rounds
+failed it, and the best bar any of the other thirteen reached was 0.680. The two landing within
+0.015 of each other is also the evidence that this is capability rather than corpus
+memorisation — a model that had seen the Arabic handwriting set would score it far *above* its
+English, which is the signature two other candidates showed and this one does not.
+
+**A second vendor, entered deliberately.** Every other engine here runs on hardware Eulen
+already pays for; this one bills per page, and §18.9 Group C names book-library OCR the
+largest single item on the platform-cost register. `prebuilt-layout` rather than the cheaper
+`prebuilt-read` because layout is the model that returns what §10.4 actually needs —
+paragraphs with polygons, reading order, tables and paragraph roles — and `prebuilt-read`
+returns text with word boxes and no structure. It is also the model that was measured; the
+numbers above do not transfer to a model nobody scored.
+
+**Geometry is the reason this engine is adoptable at all** (§10.4). The most accurate engine
+of the earlier rounds returned text without detections, and `EULEN_UX_BLUEPRINT.md` §6.2's
+"exactly where the claim came from" is not satisfiable from text. This one returns a polygon
+per paragraph, and its boxes were verified rather than trusted: 98.8% are well-formed and
+75.4% are *well-grounded* — the box was cropped out of the page and read back by an
+independent engine, and the text agreed. That is the highest grounding score in the whole
+programme.
+
+**The credential resolves per request from a reference, never a literal** (§9.3, §21.1).
+`AzureKeyCredential` is mutable, so the client is built once and its key is refreshed from the
+settings surface before every analysis — a rotated key takes effect on the next page rather
+than the next deploy. No error raised here names the key, and none carries the provider's own
+message: §21.1 keeps third-party error text out of anything durable.
+
+**Configuration is not availability** (§32.44). An endpoint without a key, a key without an
+endpoint, or an image that did not install the `ingest` group all report unavailable — so
+`GET /v1/capabilities/attachments` stops offering images and scans rather than a student
+discovering the gap after an upload. That is also why no operational value here is a
+deployment blocker: an unconfigured Eulen is an Eulen with no OCR route, which is a coherent
+deployment and always has been.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Final
+
+from eulen.inference.client import CredentialError, CredentialReference
+from eulen.knowledge.ingestion.ocr import rect_from_polygon
+from eulen.knowledge.ingestion.parsers import (
+    BlockKind,
+    DocumentParseError,
+    PageImage,
+    ParsedBlock,
+    ParsedDocument,
+    ParsedPage,
+)
+
+if TYPE_CHECKING:  # pragma: no cover - import-time typing only
+    from azure.ai.documentintelligence import DocumentIntelligenceClient
+    from azure.ai.documentintelligence.models import AnalyzeResult, DocumentPage, DocumentSpan
+    from azure.core.credentials import AzureKeyCredential
+
+logger = logging.getLogger(__name__)
+
+AZURE_DOCUMENT_INTELLIGENCE_ENGINE: Final = "azure-document-intelligence"
+"""The value of `INGESTION_OCR_ENGINE`, and what `corpus_documents.parse_engine` stores."""
+
+ANALYSIS_MODEL: Final = "prebuilt-layout"
+"""The Document Intelligence model this engine calls, and the one that was measured.
+
+Not configuration. `prebuilt-read` is a seventh of the price and returns no paragraphs, no
+roles and no tables — swapping it would silently withdraw §10.4's addressing and §10.3.1's
+furniture discard while every score in `eval/ocr/README.md` still claimed to describe the
+running system. A cheaper model is a re-run of the acceptance gate, not an environment
+variable.
+"""
+
+API_VERSION: Final = "2024-11-30"
+"""Pinned rather than left to the SDK's default, because the default moves with the package
+and the published measurement was taken against this one."""
+
+ANALYSIS_TIMEOUT_SECONDS: Final = 180.0
+"""How long one page may take before the analysis is abandoned.
+
+Generous against a measured mean of 8.7 seconds per page, because the ceiling exists to stop a
+worker thread being held by a request the service will never answer — not to enforce a latency
+budget the batch pipeline does not have. The spread is what makes it generous rather than the
+mean: over the acceptance corpus the same call ranged from 4.6 to 31.6 seconds, and the tail is
+the service's own, not the client's. A shorter poll interval was measured and changes nothing
+(8.27s against 8.11s over eight pages), because the SDK already honours `Retry-After` — which
+is why there is no polling knob here.
+"""
+
+HEADING_ROLES: Final[frozenset[str]] = frozenset({"title", "sectionHeading"})
+"""The two paragraph roles this engine's labels are trusted for.
+
+**And deliberately only these two.** The service also reports `pageHeader`, `pageFooter` and
+`pageNumber` — exactly what §10.3.1 calls page furniture and `chunking.py` discards outright —
+and reading them that way was measured over the whole of `eval/ocr/acceptance-v1` before being
+believed. It made every case it touched worse: mean text fidelity 0.7551 to 0.7499 and reading
+order 0.6100 to 0.6055 across the set, and never once an improvement on any of the eleven
+pages where a role fired. The clearest failure is `en-typeset-000`, where a 127-character body
+sentence — "BD is structured to serve customers by providing unique solutions..." — is labelled
+`pageHeader` and would be deleted from the corpus with nothing failing while it happened.
+
+So the roles that *delete* content are ignored and the roles that only *describe* it are kept:
+`BlockKind.HEADING` is metadata on a block that survives chunking either way, and a wrong
+heading costs a label while a wrong furniture label costs a paragraph. §10.3.1's discard stays
+the structural parser's, where the labels come from a layout model reading a text layer rather
+than from OCR over pixels.
+"""
+
+
+def _points(polygon: Sequence[float], scale: float) -> tuple[tuple[float, float], ...]:
+    """One Document Intelligence polygon as the `(x, y)` pairs the lane's conversion reads.
+
+    The service reports four corners as eight flat numbers, in the page's own unit with a
+    top-left origin. `scale` carries them into the rendered image's pixels: the unit is
+    `pixel` for a rasterised page and `inch` for a PDF, and one ratio covers both because it
+    is derived from the two widths rather than from the unit's name.
+
+    A tuple rather than a generator, because `rect_from_polygon` reads the points twice —
+    once for the x values and once for the y — and a one-shot iterable would silently produce
+    an empty second pass and no rectangle at all.
+    """
+    return tuple((polygon[index] * scale, polygon[index + 1] * scale) for index in range(0, 8, 2))
+
+
+def _ranges(spans: Sequence[DocumentSpan]) -> tuple[tuple[int, int], ...]:
+    """Spans as half-open character ranges over the analysis's own content string."""
+    return tuple((span.offset, span.offset + span.length) for span in spans)
+
+
+def _covers(span: DocumentSpan, ranges: Sequence[tuple[int, int]]) -> bool:
+    """Whether `span` starts inside any of `ranges`."""
+    return any(start <= span.offset < end for start, end in ranges)
+
+
+def _kind(role: str | None, in_table: bool) -> BlockKind:
+    """The block kind for one paragraph. See `HEADING_ROLES` on the roles not read here."""
+    if in_table:
+        return BlockKind.TABLE
+    if role in HEADING_ROLES:
+        return BlockKind.HEADING
+    return BlockKind.TEXT
+
+
+def _mean(scores: Sequence[float]) -> float | None:
+    """The mean of what was actually scored, or `None` where nothing was.
+
+    `None` rather than a default, for the reason `parsers.py` gives: §10.3.3's gate 1
+    publishes its own precision and recall, and a fabricated confidence would make that
+    number a fiction about a real cost model.
+    """
+    return min(1.0, max(0.0, sum(scores) / len(scores))) if scores else None
+
+
+class AzureDocumentIntelligenceEngine:
+    """§10.3.4's selected engine, behind the same protocol every candidate implemented.
+
+    One client for the process, because a `DocumentIntelligenceClient` owns a connection pool
+    and building one per page would open a pool per page across a scanned corpus. The
+    credential is not part of that reuse — see the module docstring on why it is refreshed
+    per analysis rather than captured.
+    """
+
+    def __init__(
+        self,
+        *,
+        endpoint: str | None,
+        credential: CredentialReference,
+        handwriting_accepted: bool = False,
+        timeout_seconds: float = ANALYSIS_TIMEOUT_SECONDS,
+    ) -> None:
+        self._endpoint = (endpoint or "").strip()
+        self._credential = credential
+        self._handwriting_accepted = handwriting_accepted
+        self._timeout = timeout_seconds
+        self._client: DocumentIntelligenceClient | None = None
+        self._key: AzureKeyCredential | None = None
+
+    @property
+    def name(self) -> str:
+        return AZURE_DOCUMENT_INTELLIGENCE_ENGINE
+
+    def available(self) -> bool:
+        """Both halves of the configuration and the dependency that reads them (§32.44).
+
+        An endpoint without a key is a half-configuration that would fail on the first
+        upload, which is a worse outcome than an image route that was never offered.
+        """
+        if not self._endpoint or not (self._credential.read() or "").strip():
+            return False
+        try:
+            import azure.ai.documentintelligence  # noqa: F401
+        except ImportError:
+            return False
+        return True
+
+    def handles_handwriting(self) -> bool:
+        """Whether §10.3.4's acceptance gate has cleared this engine for handwriting.
+
+        Still configuration rather than a hardcoded `True`, and deliberately so even though
+        this engine is the one that cleared the bar: the flag answers from what a run
+        recorded, so the day a corpus of real Jordanian handwriting changes the answer, the
+        product stops claiming the capability without a code change (§7.6).
+        """
+        return self._handwriting_accepted
+
+    def _session(self) -> DocumentIntelligenceClient:
+        from azure.ai.documentintelligence import DocumentIntelligenceClient
+        from azure.core.credentials import AzureKeyCredential
+
+        resolved = self._credential.resolve()
+        if self._client is None or self._key is None:
+            logger.info("Building a Document Intelligence client")
+            self._key = AzureKeyCredential(resolved)
+            self._client = DocumentIntelligenceClient(
+                endpoint=self._endpoint, credential=self._key, api_version=API_VERSION
+            )
+        else:
+            self._key.update(resolved)
+        return self._client
+
+    def recognise(
+        self, images: Sequence[PageImage], *, language: str | None = None
+    ) -> ParsedDocument:
+        """Read rendered pages into §10.4's schema, one analysis per page.
+
+        `language` is accepted and deliberately not forwarded. The service takes a `locale`
+        hint, and the published measurement was taken without one — the 0.931 Arabic fidelity
+        above is what auto-detection produced, and passing an unmeasured parameter would make
+        the running system and the report describe different engines. §10.3.4's rule that an
+        engine is compared with other engines at one configuration applies to the adopted one
+        too.
+
+        A page the service returns nothing for is an empty `ParsedPage` rather than a missing
+        one: §10.3.3 gate 1 flags a page with no recognised text as `sparse_page`, and
+        dropping it would make it indistinguishable from a page nobody scanned.
+        """
+        from azure.ai.documentintelligence.models import AnalyzeDocumentRequest
+        from azure.core.exceptions import AzureError
+
+        if not self._endpoint:
+            raise DocumentParseError(self.name, "INGESTION_OCR_ENDPOINT is not set")
+
+        pages: list[ParsedPage] = []
+        warnings: list[str] = []
+        for image in images:
+            try:
+                poller = self._session().begin_analyze_document(
+                    ANALYSIS_MODEL,
+                    AnalyzeDocumentRequest(bytes_source=image.content),
+                )
+                result = poller.result(timeout=self._timeout)
+                # `result(timeout=...)` is not a deadline that raises — the SDK joins its
+                # polling thread with that timeout and then returns whatever resource it has,
+                # which for an unfinished analysis deserialises into an `AnalyzeResult` with
+                # no pages. Unguarded, a hung request would enter a scanned book as a blank
+                # page carrying a `sparse_page` flag, which is a lie about a page that was
+                # never read.
+                if not poller.done():
+                    raise DocumentParseError(
+                        self.name, f"the analysis did not finish in {self._timeout:.0f}s"
+                    )
+            except AzureError as error:
+                # The provider's own message is discarded rather than propagated (§21.1); the
+                # status code is kept because it is what separates an expired key from a
+                # throttled account from a page the service refused.
+                status = getattr(error, "status_code", None)
+                detail = f"{type(error).__name__} ({status})" if status else type(error).__name__
+                raise DocumentParseError(self.name, detail) from error
+            except CredentialError as error:
+                # A credential that is set but malformed passes `available()` and fails here.
+                # Converted rather than propagated so a misconfigured deployment produces an
+                # honest `failed` ingest status instead of a job that retries forever — and
+                # the message names the entry point, which is the only thing §21.1 permits it
+                # to name.
+                raise DocumentParseError(self.name, str(error)) from error
+
+            pages.append(self._page(result, image))
+            warnings.extend(
+                str(warning.code) for warning in (result.warnings or ()) if warning.code
+            )
+
+        return ParsedDocument(
+            pages=tuple(pages),
+            engine=self.name,
+            born_digital=False,
+            page_count=len(images),
+            # Deduplicated, order preserved: a warning the service raises on every page of a
+            # three-hundred-page scan is one fact about the document, not three hundred lines
+            # of ingestion log.
+            warnings=tuple(dict.fromkeys(warnings)),
+        )
+
+    def _page(self, result: AnalyzeResult, image: PageImage) -> ParsedPage:
+        """One analysed page as §10.4 stores it.
+
+        Paragraphs rather than lines, because a paragraph is the unit that carries a role and
+        a reading-order position — the two things §10.3.1 and §10.4 need and a line does not
+        have. Lines are the fallback for a page the layout model returned no paragraph for,
+        which is a page with text on it either way.
+        """
+        analysed = next(iter(result.pages or ()), None)
+        if analysed is None:
+            return ParsedPage(number=image.number)
+
+        scale = self._scale(analysed, image)
+        words = tuple(analysed.words or ())
+        tables = _ranges([span for table in (result.tables or ()) for span in (table.spans or ())])
+
+        blocks: list[ParsedBlock] = []
+        for paragraph in result.paragraphs or ():
+            body = (paragraph.content or "").strip()
+            if not body:
+                continue
+            regions = paragraph.bounding_regions or ()
+            polygon = regions[0].polygon if regions else None
+            rect = (
+                rect_from_polygon(_points(polygon, scale), image)
+                if polygon is not None and len(polygon) >= 8
+                else None
+            )
+            spans = _ranges(paragraph.spans or ())
+            blocks.append(
+                ParsedBlock(
+                    text=body,
+                    kind=_kind(
+                        paragraph.role,
+                        any(_covers(span, tables) for span in (paragraph.spans or ())),
+                    ),
+                    page=image.number if rect is not None else None,
+                    bbox=rect,
+                    confidence=_mean(
+                        [float(word.confidence) for word in words if _covers(word.span, spans)]
+                    ),
+                )
+            )
+
+        if not blocks:
+            blocks = self._lines(analysed, image, scale)
+
+        return ParsedPage(
+            number=image.number,
+            blocks=tuple(blocks),
+            # The page's confidence is the mean of its words', which is what the service
+            # actually reports: there is no page-level score, and reporting the minimum would
+            # let one smudged word condemn a clean page.
+            confidence=_mean([float(word.confidence) for word in words]),
+        )
+
+    def _lines(self, analysed: DocumentPage, image: PageImage, scale: float) -> list[ParsedBlock]:
+        """The fallback granularity: text the layout model found but grouped into nothing."""
+        blocks: list[ParsedBlock] = []
+        for line in analysed.lines or ():
+            body = (line.content or "").strip()
+            if not body:
+                continue
+            polygon = line.polygon
+            rect = (
+                rect_from_polygon(_points(polygon, scale), image)
+                if polygon is not None and len(polygon) >= 8
+                else None
+            )
+            blocks.append(
+                ParsedBlock(
+                    text=body,
+                    page=image.number if rect is not None else None,
+                    bbox=rect,
+                )
+            )
+        return blocks
+
+    def _scale(self, analysed: DocumentPage, image: PageImage) -> float:
+        """The ratio carrying the service's coordinate space into the rendered image's.
+
+        Derived from the two widths rather than from `page.unit`, so `pixel` and `inch` need
+        no separate branch and a service that ever reports a third unit is still correct.
+        """
+        width = float(analysed.width or 0.0)
+        return image.width / width if width > 0.0 else 1.0
+
+
+__all__ = [
+    "ANALYSIS_MODEL",
+    "ANALYSIS_TIMEOUT_SECONDS",
+    "API_VERSION",
+    "AZURE_DOCUMENT_INTELLIGENCE_ENGINE",
+    "HEADING_ROLES",
+    "AzureDocumentIntelligenceEngine",
+]

@@ -26,7 +26,7 @@ enforced in the schema actually needs.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime
 
 from sqlalchemy import literal, select, update
@@ -42,6 +42,20 @@ from eulen.knowledge.models import (
 )
 from eulen.knowledge.silos import Coverage, Silo
 
+type EmbedManyFn = Callable[[Sequence[str]], Awaitable[tuple[list[float], ...] | None]]
+"""How a batch of chunk texts becomes vectors, for the ingestion paths that write them.
+
+**Batched rather than one call per chunk**, because a 900-page textbook is tens of thousands
+of chunks and an embedding endpoint takes an array — one round trip per document rather than
+one per paragraph, on the workload §18.9 Group C calls the largest single item on the
+platform-cost register.
+
+Returns `None` where the provider was unreachable, which is a value the caller branches on
+rather than an exception every call site has to catch. A document with no embeddings is a
+document §10.5's lexical arm still ranks, which is §11.6's degradation rather than an
+ingestion that failed (§32.44).
+"""
+
 
 async def add_document(
     session: AsyncSession,
@@ -56,6 +70,7 @@ async def add_document(
     born_digital: bool = True,
     parse_engine: str | None = None,
     parse_confidence: float | None = None,
+    content_sha256: str | None = None,
     document_id: uuid.UUID | None = None,
 ) -> CorpusDocument:
     """Record one source document (§4.2, §10.3.1).
@@ -84,6 +99,7 @@ async def add_document(
         born_digital=born_digital,
         parse_engine=parse_engine,
         parse_confidence=parse_confidence,
+        content_sha256=content_sha256,
     )
     session.add(document)
     await session.flush()
@@ -239,6 +255,7 @@ async def chunk_texts(
 
 
 __all__ = [
+    "EmbedManyFn",
     "add_chunk",
     "add_document",
     "add_embedding",

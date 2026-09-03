@@ -250,6 +250,7 @@ async def open_reservation(
             pool=pool,
             status=LedgerStatus.RESERVED,
             estimated_credits=reserved_credits.quantize(_CREDIT_QUANTUM),
+            from_overage=from_overage,
         )
     )
     await session.flush()
@@ -260,6 +261,35 @@ async def open_reservation(
         pool=pool,
         credits=reserved_credits,
         from_overage=from_overage,
+    )
+
+
+async def reservation_for(session: AsyncSession, reservation_id: uuid.UUID) -> Reservation | None:
+    """Read an open reservation back, for a job that did not open it (§18.5, §24.1).
+
+    **Needed because the work and the admission are not always in the same process.** A turn
+    reserves and settles inside one request; an attachment reserves in a request and is
+    ingested minutes later on the long-running queue, and every action in §24.1's long-running
+    class after it does the same. The job holds an id, and this is what turns that id back
+    into the object `settle` and `release` take.
+
+    Returns `None` for a reservation that is already closed or never existed. Both mean the
+    same thing to a caller — there is nothing to settle — and neither is an error: §24.3
+    assumes at-least-once execution, so a retried job meeting a closed reservation is the
+    ordinary case rather than a fault.
+    """
+    entry = await _entry(session, reservation_id)
+    if entry is None or entry.status is not LedgerStatus.RESERVED:
+        return None
+    return Reservation(
+        id=entry.reservation_id,
+        user_id=entry.user_id,
+        action=entry.action,
+        pool=entry.pool,
+        credits=entry.estimated_credits,
+        # Stored rather than re-derived: a refund must return credits to the ledger they came
+        # from, and nothing outside the row records which that was.
+        from_overage=entry.from_overage,
     )
 
 

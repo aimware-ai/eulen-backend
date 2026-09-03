@@ -1,0 +1,209 @@
+"""§10.3.2's born-digital branch, and §10.3.3's first gate that decides it.
+
+**The branch is the largest cost lever in the whole pipeline.** §18.9 Group C names
+book-library OCR the largest single item on the platform-cost register, and every page this
+branch routes correctly to the structural parser is a page that item never pays for. Each of
+the five signals is asserted separately, because each of them is individually sufficient to
+make a text layer worthless and none of them is individually sufficient to make one good.
+
+`score_triage` is §10.3.3's stated obligation that the routing decision **publishes its own
+precision and recall** — the ratio that *is* the ingestion cost model.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from eulen.knowledge.ingestion.branch import (
+    MAXIMUM_IMAGE_AREA_RATIO,
+    MINIMUM_CHARACTERS_PER_PAGE,
+    REPLACEMENT_RATIO_CEILING,
+    SCRIPT_COVERAGE_FLOOR,
+    PageProbe,
+    probe_pdf,
+    script_coverage,
+)
+from eulen.knowledge.ingestion.quality import score_triage
+from tests.eulen.knowledge.ingestion.conftest import born_digital_pdf, imageless_pdf
+
+DENSE = [
+    "Cell Structure and Function",
+    "The mitochondrion is the site of oxidative phosphorylation in eukaryotic",
+    "cells. Chloroplasts capture light energy and convert it into chemical",
+    "energy stored as carbohydrate, which the cell later respires.",
+    "Ribosomes assemble polypeptides from messenger RNA templates.",
+]
+"""Enough text that the characters-per-page floor is cleared comfortably."""
+
+
+def _probe(**overrides: object) -> PageProbe:
+    values: dict[str, object] = {
+        "number": 1,
+        "character_count": 900,
+        "replacement_ratio": 0.0,
+        "script_coverage": 1.0,
+        "image_area_ratio": 0.1,
+    }
+    values.update(overrides)
+    return PageProbe(**values)  # type: ignore[arg-type]
+
+
+# ------------------------------------------------------------ the five signals ---
+
+
+def test_a_healthy_page_carries_text() -> None:
+    assert _probe().carries_text
+
+
+def test_the_replacement_ratio_threshold_is_the_one_the_architecture_fixes() -> None:
+    """§10.3.3: "replacement-character ratio (`>= 0.3` routes to OCR fallback)".
+
+    Quoted rather than tuned — it is the one number §10.3.3 states, so a change here is a
+    change to the architecture rather than to a heuristic.
+    """
+    assert REPLACEMENT_RATIO_CEILING == 0.3
+    assert not _probe(replacement_ratio=0.3).carries_text
+    assert _probe(replacement_ratio=0.29).carries_text
+
+
+def test_a_page_beneath_the_character_floor_routes_to_ocr() -> None:
+    """A scan with a thin OCR layer somebody else added, or a page that is an image."""
+    assert not _probe(character_count=MINIMUM_CHARACTERS_PER_PAGE - 1).carries_text
+    assert _probe(character_count=MINIMUM_CHARACTERS_PER_PAGE).carries_text
+
+
+def test_a_page_whose_script_does_not_match_its_language_routes_to_ocr() -> None:
+    """The Arabic case, and the reason this is not an English-only heuristic.
+
+    A page declared `ar` whose text layer decodes to Latin punctuation is garbage that a
+    character count reads as content — plenty of characters, none of them the page.
+    """
+    assert not _probe(script_coverage=SCRIPT_COVERAGE_FLOOR - 0.01).carries_text
+    assert _probe(script_coverage=SCRIPT_COVERAGE_FLOOR).carries_text
+
+
+def test_a_full_bleed_image_page_routes_to_ocr() -> None:
+    """A photograph with a caption: plenty of characters, none of them the page."""
+    assert not _probe(image_area_ratio=MAXIMUM_IMAGE_AREA_RATIO + 0.01).carries_text
+    assert _probe(image_area_ratio=MAXIMUM_IMAGE_AREA_RATIO).carries_text
+
+
+# ----------------------------------------------------------------- script coverage ---
+
+
+def test_arabic_prose_covers_the_arabic_script() -> None:
+    assert script_coverage("الميتوكوندريا هي موقع الفسفرة التأكسدية", "ar") == 1.0
+
+
+def test_english_prose_declared_arabic_covers_nothing() -> None:
+    """The exact failure the signal exists for: a broken CMap on an Arabic page."""
+    assert script_coverage("Mitochondria are the site of respiration", "ar") == 0.0
+
+
+def test_a_mixed_arabic_page_still_clears_the_floor() -> None:
+    """A genuine Arabic page carries Latin script — an English title beside the Arabic one,
+    a DOI, a chemical formula — and a floor set to catch garbage must not catch that."""
+    body = "الفسفرة التأكسدية oxidative phosphorylation DOI 10.1000/x"
+
+    assert script_coverage(body, "ar") >= SCRIPT_COVERAGE_FLOOR
+
+
+def test_an_undeclared_language_makes_no_claim() -> None:
+    """`1.0` for an undeclared language, so a signal never fires on the absence of a claim —
+    which would route every unlabelled document to OCR."""
+    assert script_coverage("anything at all", None) == 1.0
+
+
+def test_a_page_of_numbers_makes_no_script_claim() -> None:
+    """No letters, no opinion. Flagging it would mark every table of figures in the corpus."""
+    assert script_coverage("1 2 3 4.5 6,7", "ar") == 1.0
+
+
+# --------------------------------------------------------------- against real PDFs ---
+
+
+def test_a_born_digital_pdf_is_recognised_as_one() -> None:
+    """The whole document, against a real file with a real text layer."""
+    triage = probe_pdf(born_digital_pdf(DENSE), language="en")
+
+    assert triage.born_digital
+    assert triage.scanned_pages == ()
+    assert triage.page_count == 1
+
+
+def test_a_pdf_with_no_text_layer_routes_every_page_to_ocr() -> None:
+    """The scan case. Three pages, none of them carrying text, all three routed."""
+    triage = probe_pdf(imageless_pdf(3))
+
+    assert not triage.born_digital
+    assert triage.scanned_pages == (1, 2, 3)
+
+
+def test_page_routing_is_per_page_rather_than_per_document() -> None:
+    """A real scanned corpus is not uniform.
+
+    A born-digital textbook routinely carries a photographed appendix; routing per page is
+    what stops one page's failure costing a whole book's OCR bill.
+    """
+    triage = probe_pdf(born_digital_pdf(DENSE, pages=2))
+
+    assert triage.page_count == 2
+    assert triage.scanned_pages == ()
+
+
+def test_an_arabic_document_whose_layer_decodes_to_latin_is_not_born_digital() -> None:
+    """The signal that matters most for §22.1, end to end against a real file.
+
+    The page carries a perfectly healthy English text layer and is declared Arabic — which is
+    exactly what a bad `/ToUnicode` CMap on an Arabic scan looks like from the outside.
+    """
+    triage = probe_pdf(born_digital_pdf(DENSE), language="ar")
+
+    assert not triage.born_digital
+    assert triage.scanned_pages == (1,)
+
+
+# --------------------------------------------- the published precision and recall ---
+
+
+def test_a_perfect_triage_publishes_perfect_numbers() -> None:
+    probes = (_probe(number=1), _probe(number=2, character_count=0))
+    score = score_triage(probes, [False, True])
+
+    assert score.precision == 1.0
+    assert score.recall == 1.0
+    assert score.wasted_calls == 0
+    assert score.missed_pages == 0
+
+
+def test_a_page_sent_to_ocr_that_did_not_need_it_is_wasted_spend() -> None:
+    """`1 - precision` is money provably wasted — §10.3.3's whole reason for publishing it."""
+    probes = (_probe(number=1, character_count=0), _probe(number=2, character_count=0))
+    score = score_triage(probes, [True, False])
+
+    assert score.precision == 0.5
+    assert score.wasted_calls == 1
+
+
+def test_a_page_that_needed_ocr_and_did_not_get_it_is_garbage_in_the_index() -> None:
+    """`1 - recall` is pages indexed from a broken text layer, with no error anywhere."""
+    probes = (_probe(number=1), _probe(number=2))
+    score = score_triage(probes, [True, False])
+
+    assert score.recall == 0.0
+    assert score.missed_pages == 1
+
+
+def test_a_triage_that_spent_nothing_wasted_nothing() -> None:
+    """`1.0` rather than a division by zero, and it is the honest reading."""
+    score = score_triage((_probe(),), [False])
+
+    assert score.precision == 1.0
+    assert score.recall == 1.0
+
+
+def test_a_misaligned_sample_is_refused_rather_than_truncated() -> None:
+    """A score over a misaligned sample is a number that looks like evidence and is not —
+    the one thing a published ratio must never be."""
+    with pytest.raises(ValueError, match="misaligned"):
+        score_triage((_probe(), _probe(number=2)), [True])

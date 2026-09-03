@@ -56,10 +56,12 @@ from eulen.billing.jobs import (
 )
 from eulen.billing.runtime import BillingRuntime
 from eulen.billing.service import EventProcessor
+from eulen.chat.ingestion import AttachmentIngestor
 from eulen.chat.jobs import STATE_KEY as CONTEXT_CHAT
 from eulen.chat.jobs import embed_memory, extract_memory, generate_title
 from eulen.chat.runtime import build_chat_runtime
 from eulen.data.engine import Database
+from eulen.data.objects import ObjectStorage
 from eulen.data.redis import KeyRole, RedisConnection, RedisNotConfiguredError, namespaced_key
 from eulen.inference.runtime import build_inference_runtime
 from eulen.knowledge.external.jobs import (
@@ -67,6 +69,15 @@ from eulen.knowledge.external.jobs import (
     RetractionSweep,
     refresh_retractions,
 )
+from eulen.knowledge.ingest import build_embedder as build_batch_embedder
+from eulen.knowledge.ingestion.batch import BookLibraryIngestor
+from eulen.knowledge.ingestion.jobs import (
+    CONTEXT_INGESTION,
+    IngestionJobs,
+    ingest_attachment,
+    ingest_book_library,
+)
+from eulen.knowledge.ingestion.runtime import build_ingestion_runtime
 from eulen.knowledge.runtime import build_knowledge_runtime
 from eulen.observability import configure_observability
 from eulen.security.jobs import (
@@ -163,13 +174,13 @@ QUEUE_FUNCTIONS: Final[dict[JobQueue, tuple[Any, ...]]] = {
         generate_title,
         embed_memory,
     ),
-    JobQueue.LONG_RUNNING: (),
+    JobQueue.LONG_RUNNING: (ingest_attachment,),
     JobQueue.SCHEDULED: (
         refresh_disposable_domains,
         sweep_stripe_events,
         refresh_retractions,
     ),
-    JobQueue.BATCH: (),
+    JobQueue.BATCH: (ingest_book_library,),
 }
 """Which jobs each queue serves.
 
@@ -255,8 +266,52 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         interval=timedelta(hours=settings.retraction_refresh_hours),
         timeout_seconds=settings.fetch_timeout_seconds,
     )
+    # §10.3's ingestion layer, shared by both of §24.1's ingestion jobs. Built once because
+    # a structural parser holds a loaded layout model and an OCR engine holds an ONNX session;
+    # building either per job would reload the weights per job.
+    ingestion = build_ingestion_runtime(settings, ctx[CONTEXT_HTTP])
+    storage = ObjectStorage(settings)
     ctx[CONTEXT_CHAT] = build_chat_runtime(
-        settings, ctx[CONTEXT_DATABASE], redis, inference, knowledge, ctx.get("redis_pool")
+        settings,
+        ctx[CONTEXT_DATABASE],
+        redis,
+        inference,
+        knowledge,
+        ingestion,
+        storage,
+        ctx.get("redis_pool"),
+    )
+
+    batch_embedder = build_batch_embedder(inference.metered.client, settings.embedding_model)
+    ctx[CONTEXT_INGESTION] = IngestionJobs(
+        database=ctx[CONTEXT_DATABASE],
+        credits=metering,
+        # The job needs its own retry ceiling: §24.3 requires a job that exhausts its retries
+        # to write a durable failure record, and ARQ exposes no failure hook -- so the last
+        # attempt has to recognise itself and take the terminal path rather than raising into
+        # silence.
+        max_tries=MAX_TRIES,
+        attachments=AttachmentIngestor(
+            database=ctx[CONTEXT_DATABASE],
+            storage=storage,
+            pipeline=ingestion.pipeline,
+            grobid=ingestion.grobid,
+            credits=metering,
+            english_configuration=settings.retrieval_text_search_config_en,
+            arabic_configuration=settings.retrieval_text_search_config_ar,
+            embedding_model=settings.embedding_model,
+            embed=batch_embedder,
+        ),
+        library=BookLibraryIngestor(
+            database=ctx[CONTEXT_DATABASE],
+            storage=storage,
+            pipeline=ingestion.pipeline,
+            manifest_key=ingestion.manifest_key,
+            english_configuration=settings.retrieval_text_search_config_en,
+            arabic_configuration=settings.retrieval_text_search_config_ar,
+            embedding_model=settings.embedding_model,
+            embed=batch_embedder,
+        ),
     )
 
 

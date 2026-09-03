@@ -67,6 +67,33 @@ class InferenceRuntime:
     tools: ToolRegistry
 
 
+def build_inference_client(settings: AppSettings) -> InferenceClient:
+    """§9's provider client alone, without §20's admission layer or §18's metering.
+
+    Extracted because the `ingest` image needs one and has neither of the others: corpus
+    embedding is §18.9 Group C — platform-borne compute with no student, no reservation and no
+    bucket — and the run-and-release image has no Redis to queue against. Every rule §9.3
+    requires still holds, because they all live on the client: the credential is a reference
+    resolved per request rather than a value read out of settings (§21.1), and the model
+    identifier is configuration.
+
+    **This is not a way around §0.3's ordering rule.** "Nothing calls the inference provider
+    before metering exists" is about *student-attributable* work, which is exactly what has no
+    counterpart here — and `metered.py` remains the only route to a completion.
+    """
+    return InferenceClient(
+        base_url=settings.inference_base_url,
+        model=settings.inference_model,
+        credential=CredentialReference(
+            entry_point=CREDENTIAL_ENTRY_POINT,
+            read=lambda: settings.inference_api_key,
+        ),
+        timeout_seconds=settings.inference_request_timeout_seconds,
+        max_retries=settings.inference_max_retries,
+        attachment_byte_budget=settings.inference_attachment_byte_budget,
+    )
+
+
 def build_inference_runtime(
     settings: AppSettings,
     database: Database,
@@ -87,17 +114,7 @@ def build_inference_runtime(
     value is what keeps a staging environment — or the suite — from drawing on a bound it
     was not sized for.
     """
-    client = InferenceClient(
-        base_url=settings.inference_base_url,
-        model=settings.inference_model,
-        credential=CredentialReference(
-            entry_point=CREDENTIAL_ENTRY_POINT,
-            read=lambda: settings.inference_api_key,
-        ),
-        timeout_seconds=settings.inference_request_timeout_seconds,
-        max_retries=settings.inference_max_retries,
-        attachment_byte_budget=settings.inference_attachment_byte_budget,
-    )
+    client = build_inference_client(settings)
     admission = AdmissionController(
         redis,
         capacity=settings.inference_max_concurrency,

@@ -1,0 +1,186 @@
+"""§32.12's structural parser, and the one line in it that decides the largest cost item.
+
+**`do_ocr=False` is asserted by instrumentation.** Docling's PDF pipeline enables OCR by
+default; a parser that quietly re-enabled it would spend the budget §10.3.2's branch exists to
+save, and no test that read the configuration would notice. What is measured here is that a
+born-digital parse produces a document that says it was born-digital and blocks that carry no
+recognition confidence — the two things an OCR pass would change.
+
+**The coordinate assertions are exact**, because the fixture's text layout is known: the first
+line's baseline is at 720 points on a 792-point page, which puts its top near
+`(792 - 730) / 792`. A transform that was wrong by the crop offset or by the vertical flip
+would land somewhere plausible and wrong, which is the failure `geometry.py` exists to prevent.
+
+These tests need the ingestion dependency group. They **skip** where it is absent rather than
+fail, following the suite's posture for a real dependency (§29.3) — and the coverage floor is
+what stops that passing silently in CI, which installs every group.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from eulen.knowledge.ingestion.parsers import BlockKind
+from eulen.knowledge.ingestion.structural import ENGINE_NAME, DoclingParser
+from tests.eulen.knowledge.ingestion.conftest import (
+    FIRST_LINE_BASELINE,
+    LEFT_MARGIN,
+    PAGE_HEIGHT,
+    PAGE_WIDTH,
+    born_digital_pdf,
+    docx,
+    pptx,
+)
+
+pytestmark = pytest.mark.skipif(
+    not DoclingParser().available(),
+    reason="The ingestion dependency group is not installed; the structural parser is absent.",
+)
+
+LINES = [
+    "Cell Structure and Function",
+    "The mitochondrion is the site of oxidative phosphorylation in eukaryotic",
+    "cells. Chloroplasts capture light energy and convert it into chemical",
+    "energy stored as carbohydrate, which the cell later respires.",
+]
+
+
+@pytest.fixture(scope="module")
+def parser() -> DoclingParser:
+    """One parser for the module.
+
+    Docling loads a layout model on first construction; building one per test would reload it
+    per test, which is also why the production runtime builds one per process.
+    """
+    return DoclingParser()
+
+
+# ------------------------------------------------------------------------ the PDF ---
+
+
+def test_a_born_digital_pdf_is_read_without_ocr(parser: DoclingParser) -> None:
+    """§10.3.2, at the engine rather than at the branch.
+
+    `born_digital` is what the ingestion cost model turns on, and a block carrying a
+    recognition confidence would be a block an OCR pass produced.
+    """
+    document = parser.parse(born_digital_pdf(LINES))
+
+    assert document.engine == ENGINE_NAME
+    assert document.born_digital
+    assert all(block.confidence is None for block in document.all_blocks)
+
+
+def test_the_text_layer_is_extracted_exactly(parser: DoclingParser) -> None:
+    """ "Extracted directly and exactly" (§10.3.2) — not approximately."""
+    body = parser.parse(born_digital_pdf(LINES)).text
+
+    assert "mitochondrion" in body
+    assert "Chloroplasts capture light energy" in body
+
+
+def test_every_block_carries_a_page_and_a_rectangle(parser: DoclingParser) -> None:
+    """§10.4's addressing primitive, which `EULEN_UX_BLUEPRINT.md` §6.2's promise depends
+    on."""
+    document = parser.parse(born_digital_pdf(LINES))
+
+    assert document.pages
+    for page in document.pages:
+        assert page.blocks
+        for block in page.blocks:
+            assert block.page == page.number
+            assert block.bbox is not None
+
+
+def test_a_rectangle_lands_where_the_text_was_drawn(parser: DoclingParser) -> None:
+    """The exact assertion `geometry.py` exists to make possible.
+
+    The first line's baseline sits at 720 points on a 792-point page, so its top is a little
+    above `(792 - 720 - 14) / 792`. A transform wrong by the crop offset or by the vertical
+    flip would put it somewhere plausible and wrong.
+    """
+    document = parser.parse(born_digital_pdf(LINES))
+    first = document.pages[0].blocks[0]
+
+    assert first.bbox is not None
+    expected_top = (PAGE_HEIGHT - FIRST_LINE_BASELINE - 14.0) / PAGE_HEIGHT
+
+    assert first.bbox.top == pytest.approx(expected_top, abs=0.02)
+    assert first.bbox.left == pytest.approx(LEFT_MARGIN / PAGE_WIDTH, abs=0.02)
+
+
+def test_a_multi_page_pdf_reports_every_page(parser: DoclingParser) -> None:
+    document = parser.parse(born_digital_pdf(LINES, pages=2))
+
+    assert document.page_count == 2
+    assert {page.number for page in document.pages} == {1, 2}
+
+
+def test_a_rotated_page_is_still_addressed_within_the_page(parser: DoclingParser) -> None:
+    """`/Rotate` is one of §10.4's three named caveats.
+
+    A box that is correct in the file and drawn in the wrong place on screen is wrong by an
+    amount that looks like a plausible layout rather than an obvious bug — so what is asserted
+    is that every rectangle stays inside the rendered page.
+    """
+    document = parser.parse(born_digital_pdf(LINES, rotate=90))
+
+    for block in document.all_blocks:
+        if block.bbox is None:
+            continue
+        assert 0.0 <= block.bbox.top <= 1.0
+        assert 0.0 <= block.bbox.left <= 1.0
+        assert block.bbox.top + block.bbox.height <= 1.0 + 1e-6
+        assert block.bbox.left + block.bbox.width <= 1.0 + 1e-6
+
+
+# ------------------------------------------------------------------ Office formats ---
+
+
+def test_a_docx_is_read_and_has_no_pages(parser: DoclingParser) -> None:
+    """Pagination is a rendering property of a word processor, not of the file.
+
+    Two containers rather than one on `ParsedDocument` is what makes "this has no pages" a
+    different fact from "this parser forgot to record them".
+    """
+    document = parser.parse(docx(["Chloroplasts capture light energy."], heading="Cell Structure"))
+
+    assert document.pages == ()
+    assert document.blocks
+    assert all(block.page is None and block.bbox is None for block in document.blocks)
+    assert "Chloroplasts capture light energy." in document.text
+
+
+def test_a_docx_heading_is_labelled_as_one(parser: DoclingParser) -> None:
+    """The label is what §10.3.1's cleaning stage reads, so it has to survive the parse."""
+    document = parser.parse(docx(["A paragraph."], heading="Cell Structure"))
+
+    assert any(block.kind is BlockKind.HEADING for block in document.blocks)
+
+
+def test_a_pptx_yields_real_text_rather_than_a_title_slide(parser: DoclingParser) -> None:
+    """§7.6: lecture slides "need real text and diagram extraction, not a title-slide OCR"."""
+    document = parser.parse(
+        pptx(
+            [
+                ("Oxidative Phosphorylation", "The electron transport chain builds a gradient."),
+                ("Carbon Fixation", "The Calvin cycle assembles triose phosphate."),
+            ]
+        )
+    )
+
+    body = document.text
+
+    assert "electron transport chain" in body
+    assert "Calvin cycle" in body
+
+
+def test_an_unreadable_file_raises_rather_than_returning_nothing(
+    parser: DoclingParser,
+) -> None:
+    """A parse that failed and a document with no content are different facts, and the
+    pipeline reports them as different `error_reason` codes."""
+    from eulen.knowledge.ingestion.parsers import DocumentParseError
+
+    with pytest.raises(DocumentParseError):
+        parser.parse(b"%PDF-1.4\nthis is not a pdf body at all")

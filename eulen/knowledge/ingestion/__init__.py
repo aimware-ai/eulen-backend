@@ -1,0 +1,29 @@
+"""Documents becoming retrievable chunks (§7.6, §7.7, §10.3, §10.4, §32.28, §32.37).
+
+**Two pipelines share a chunk schema and nothing else** (§32.28). The interactive
+attachment path answers a student waiting on a lecture-slide upload in seconds; the batch
+book-library path may spend minutes per document on rented capacity. Their latency,
+quality and cost profiles are opposite, and treating them as one capability was named as a
+blind spot in the research. What they share is `pipeline.py` — the route table, the
+born-digital branch, the three quality gates and the chunker — and what differs is who
+calls it, with what budget, and what it writes the result onto.
+
+**Nothing here decides which engine parses.** Every engine sits behind `parsers.py`'s
+`DocumentParser` protocol emitting §10.4's chunk schema, so §10.3.4's Arabic acceptance
+bake-off changes a configuration value and a dependency rather than the pipeline
+(`bakeoff.py` is the harness that settles it). The pipeline names routes; `runtime.py`
+resolves routes to engines from settings; an engine whose dependency or model is absent
+reports unavailable, and the accepted-type registry stops offering the types it served
+(§7.6, §32.44).
+
+**Flag rather than delete** (§10.3.3). All three quality gates write to
+`corpus_chunks.quality_flags` and none of them drops a page: suspect content is marked and
+resolved at the retrieval boundary where context exists, never discarded at parse time
+where it is invisible.
+
+**`licence_cleared_at` is null unless something recorded clearance** (§10.3.1). This
+package never invents a clearance date for a textbook. The batch manifest carries what the
+external legal process reported and nothing more, and `ranking.eligible` filters on the
+column unconditionally — so an uncleared document is ingested, indexed, evaluable, and
+unreachable by a student.
+"""

@@ -1,0 +1,207 @@
+"""The audio lane: §7.6's day-one accepted type, over the endpoint Eulen already uses.
+
+**No new vendor and no new cost line.** Nothing upstream provisions a speech vendor — §27's
+manifest names none, §30.2's managed dependencies list none, §18.9's register carries no
+transcription row — and what already exists is an OpenAI-compatible endpoint whose SDK is a
+dependency and whose credential is already resolved per request from a reference. So the audio
+route is a model name on that endpoint, which is the same reasoning §32.70 applied to
+diagrams.
+
+**Configuration is not availability** (§32.44). With no transcription model configured this
+engine reports unavailable, the accepted-type registry stops offering audio, and
+`GET /v1/capabilities/attachments` never publishes a type the deployment cannot process —
+rather than a student discovering it after a 200 MB upload.
+"""
+
+from __future__ import annotations
+
+import httpx
+import pytest
+
+from eulen.inference.client import CredentialReference
+from eulen.knowledge.ingestion.parsers import DocumentParseError
+from eulen.knowledge.ingestion.transcribe import TRANSCRIPTION_ENGINE, TranscriptionEngine
+
+TRANSCRIPT = (
+    "Good morning. Today we are covering oxidative phosphorylation. "
+    "The electron transport chain establishes a proton gradient across the inner "
+    "mitochondrial membrane, and ATP synthase couples its dissipation to the "
+    "phosphorylation of ADP. "
+)
+
+
+def _credential() -> CredentialReference:
+    return CredentialReference(entry_point="INFERENCE_API_KEY", read=lambda: "k" * 32)
+
+
+def _engine(
+    *,
+    base_url: str | None = "https://inference.test/v1",
+    model: str | None = "whisper-large-v3",
+) -> TranscriptionEngine:
+    return TranscriptionEngine(
+        base_url=base_url,
+        model=model,
+        credential=_credential(),
+        timeout_seconds=5.0,
+    )
+
+
+# --------------------------------------------------------------------- availability ---
+
+
+def test_no_model_means_the_route_is_not_served() -> None:
+    assert not _engine(model=None).available()
+
+
+def test_no_endpoint_means_the_route_is_not_served() -> None:
+    """Both, because either alone is a half-configuration that would fail on first use."""
+    assert not _engine(base_url=None).available()
+
+
+def test_both_configured_means_the_route_is_served() -> None:
+    assert _engine().available()
+
+
+def test_an_unconfigured_engine_refuses_rather_than_calling_anything() -> None:
+    """A refusal rather than a crash, so an upload that reached here ends as an honest
+    `failed` status naming the reason."""
+    with pytest.raises(DocumentParseError, match="no transcription model"):
+        _engine(model=None).parse(b"ID3 audio bytes")
+
+
+def test_the_engine_names_itself_for_the_parse_engine_column() -> None:
+    """`corpus_documents.parse_engine` records which engine read a document, and §10.3.4's
+    per-engine attribution depends on the name being stable."""
+    assert _engine().name == TRANSCRIPTION_ENGINE
+
+
+# ---------------------------------------------------------------------- the segments ---
+
+
+def _segments(text: str) -> tuple[str, ...]:
+    from eulen.knowledge.ingestion.transcribe import _segments as split
+
+    return split(text)
+
+
+def test_a_short_transcript_is_one_segment() -> None:
+    assert _segments("A single sentence.") == ("A single sentence.",)
+
+
+def test_an_empty_transcript_produces_nothing() -> None:
+    """A recording with no speech is a real file with nothing quotable, which the pipeline
+    reports as `no_content` rather than as a failed parse."""
+    assert _segments("   ") == ()
+
+
+def test_a_long_transcript_is_split_at_sentence_boundaries() -> None:
+    """§10.12 verifies a quotation as a literal substring of one chunk, so a boundary through
+    the middle of a sentence is a sentence no quotation can be proved against."""
+    segments = _segments(TRANSCRIPT * 12)
+
+    assert len(segments) > 1
+    assert all(segment.rstrip().endswith((".", "?", "!")) for segment in segments[:-1])
+
+
+def test_arabic_sentence_endings_are_boundaries_too() -> None:
+    """§22.1 makes the two languages equal, and splitting Arabic on Latin punctuation alone
+    would cut it wherever a Latin character happened to appear."""
+    arabic = "الميتوكوندريا هي موقع الفسفرة التأكسدية۔ " * 60
+
+    segments = _segments(arabic)
+
+    assert len(segments) > 1
+    assert all("۔" in segment for segment in segments)
+
+
+def test_a_speaker_who_never_pauses_is_still_bounded() -> None:
+    """A window with no sentence ending is a speaker who has not paused; splitting at the
+    window's edge is then the only option, and it beats one unbounded block."""
+    unbroken = "word " * 2000
+
+    segments = _segments(unbroken)
+
+    assert len(segments) > 1
+    assert all(len(segment) <= 1_400 for segment in segments)
+
+
+# ------------------------------------------------------------------- the transcription ---
+
+
+def test_a_transcript_becomes_unpaginated_blocks() -> None:
+    """Audio has no page 3, and §10.4's rectangle addressing belongs to the paginated
+    corpus. What a citation to a transcript carries is the verbatim span."""
+    document = _transcribing(TRANSCRIPT).parse(b"ID3 audio bytes", language="en")
+
+    assert document.engine == TRANSCRIPTION_ENGINE
+    assert not document.born_digital
+    assert document.pages == ()
+    assert document.blocks
+    assert all(block.page is None and block.bbox is None for block in document.blocks)
+    assert "electron transport chain" in document.text
+
+
+def test_the_declared_language_is_passed_as_a_hint() -> None:
+    """An Arabic lecture decoded under an English prior is the audio equivalent of §10.3.3's
+    third gate firing. A hint rather than a filter: an undeclared language transcribes under
+    the model's own detection."""
+    seen: dict[str, str] = {}
+    engine = _transcribing(TRANSCRIPT, seen=seen)
+
+    engine.parse(b"ID3 audio bytes", language="ar-JO")
+
+    assert 'name="language"' in seen["body"]
+    assert "\r\n\r\nar\r\n" in seen["body"]
+
+
+def test_no_declared_language_sends_no_hint() -> None:
+    """An explicit null would be Eulen asserting an unknown language rather than declining to
+    assert one."""
+    seen: dict[str, str] = {}
+
+    _transcribing(TRANSCRIPT, seen=seen).parse(b"ID3 audio bytes")
+
+    assert 'name="language"' not in seen["body"]
+
+
+def test_a_provider_failure_never_carries_its_own_message() -> None:
+    """§21.1: conversations are retained indefinitely and a provider error can echo a request
+    header, so what propagates is the exception's type rather than its text."""
+
+    def refuse(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, json={"error": {"message": "invalid api key sk-secret-value"}})
+
+    with pytest.raises(DocumentParseError) as failure:
+        _transcribing(TRANSCRIPT, handler=refuse).parse(b"ID3 audio bytes")
+
+    assert "sk-secret-value" not in str(failure.value)
+
+
+def _transcribing(
+    transcript: str,
+    *,
+    seen: dict[str, str] | None = None,
+    handler: object = None,
+) -> TranscriptionEngine:
+    """An engine whose SDK transport answers in the provider's own shape.
+
+    The transport rather than the engine is what is stubbed, so the credential hook, the
+    multipart assembly and the response handling are all the real code — which is what §29.3
+    means by exercising a provider against a recorded fixture.
+    """
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if seen is not None:
+            seen["url"] = str(request.url)
+            seen["body"] = request.content.decode("utf-8", errors="replace")
+        return httpx.Response(200, text=transcript)
+
+    respond = handler if handler is not None else answer
+    return TranscriptionEngine(
+        base_url="https://inference.test/v1",
+        model="whisper-large-v3",
+        credential=_credential(),
+        timeout_seconds=5.0,
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),  # type: ignore[arg-type]
+    )

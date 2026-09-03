@@ -17,3 +17,10 @@ dist/
 # Local developer configuration. Secrets come from the environment, never source
 # control (§21.1); `.env` is how `uv run --env-file` puts them there.
 .env
+
+# Materialised OCR acceptance corpora. The third-party benchmark imagery and the ground truth
+# that comes with it carry their own licences, so they are fetched per run by
+# `tools/ocr_corpus.py` rather than vendored (`eval/ocr/README.md`). What *is* committed is the
+# builder that reproduces a set and the `report.json` that a set produced.
+eval/ocr/*/pages/
+eval/ocr/*/cases.json

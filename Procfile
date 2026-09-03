@@ -1,21 +1,39 @@
 # The four process roles one codebase runs as (§30.1), declared from the first deploy so
 # the process split is legible in the deployment manifest rather than discovered later.
 #
-# `api`, `scheduler` and the scheduled- and post-turn-queue workers are live. The rest
-# are written out with the commands they will take and the phase that activates them,
-# because a Procfile entry pointing at code that does not exist -- or at code that cannot
-# start -- is not a placeholder for a process; it is a crash loop, and on Railway it is a
-# crash loop in a service that bills for it.
+# All five entries are now live. The remaining commented note is about *which dependency
+# group each image installs*, not about which code exists.
 #
 # `worker-post-turn` went live in Phase 4: it processes verified Stripe webhooks (§19.2),
 # which is the post-turn class's "seconds, must not block the response" contract applied
 # to a payment that has already been acknowledged (§24.1).
+#
+# `worker-long-running` and `worker-batch` went live in Phase 9, with §7.7's interactive
+# attachment path and §10.3's book-library path respectively -- which is also why they are
+# two entries and not one: §32.28 makes them separate pipelines sharing a chunk schema,
+# and a process draining both queues would put a batch of textbooks ahead of an upload
+# somebody is looking at.
 #
 # There is one worker entry per queue class, not one worker (§24.2). The classes are
 # separated so they can be scaled against each other, and a process draining all four
 # would put a batch of ingestion jobs ahead of a post-turn memory write. The queue is an
 # argument rather than an environment variable, on the same reasoning the scheduler
 # records for its role: it is a fact about which command ran.
+#
+# **Dependency groups per image.** `uv sync` installs the runtime dependencies alone;
+# the `ingest` group (§27's "Document processing" list -- `docling`, `pdfplumber`, `pypdf`
+# and the adopted OCR engine's SDK) is what the `api` and `scheduler` processes never
+# import, and §32.1 puts ingestion in its own image for exactly that reason. What remains
+# heavy in it is `torch`, behind Docling's layout models; the OCR half is now an endpoint
+# and a key, because §10.3.4's gate selected a hosted service and the four local engines it
+# beat moved to `bakeoff`. The two processes that parse documents install it:
+#
+#     uv sync --frozen --group ingest      # worker-long-running, worker-batch, ingest
+#     uv sync --frozen                     # api, scheduler, worker-post-turn
+#
+# An `api` image without it is not broken: its `DoclingParser` reports unavailable, and
+# `GET /v1/capabilities/attachments` publishes only the types that image can process
+# (§7.6, §32.44). One lockfile still governs all of it (§32.2).
 #
 # `--factory` is deliberate: `eulen.main` exposes `create_app` and no module-level `app`,
 # so importing the module configures nothing (see `eulen/main.py`).
@@ -28,18 +46,17 @@ worker-scheduled: python -m eulen.worker scheduled
 
 worker-post-turn: python -m eulen.worker post_turn
 
-#
-# worker-long-running: python -m eulen.worker long_running
-#            Deep Research, Council, agent tasks, attachment ingestion, exports (§24.1).
-#            Minutes. First jobs arrive in Phase 9.
-#
-# worker-batch:        python -m eulen.worker batch
-#            Book-library ingestion (§24.1). Hours, and run from the `ingest` image
-#            rather than beside the API. Phase 9.
-#
-# ingest:    python -m eulen.knowledge.ingest
-#            The batch book-library image -- a separate image with its own heavier
-#            dependency set, run-and-release rather than always-on, because paying for an
-#            idle worker between scanning batches is exactly the utilization mistake the
-#            managed-provider decision avoids (§10.3, §30.1, §32.1).
-#            Activated in Phase 9.
+# Deep Research, Council, agent tasks, attachment ingestion, exports (§24.1). Minutes.
+worker-long-running: python -m eulen.worker long_running
+
+# Book-library ingestion (§24.1). Hours, and run from the `ingest` image rather than
+# beside the API.
+worker-batch: python -m eulen.worker batch
+
+# The batch book-library image -- a separate image with its own heavier dependency set,
+# run-and-release rather than always-on, because paying for an idle worker between
+# scanning batches is exactly the utilization mistake the managed-provider decision avoids
+# (§10.3, §30.1, §32.1). It exits when the manifest is exhausted; a run against no
+# manifest exits zero having ingested nothing, which §10.1.1 makes ordinary rather than a
+# failure.
+ingest: python -m eulen.knowledge.ingest

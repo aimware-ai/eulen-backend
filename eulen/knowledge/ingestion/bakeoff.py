@@ -1,0 +1,811 @@
+"""§33.1 item 1: the Arabic OCR/parsing acceptance gate, as a harness (§10.3.3, §10.3.4,
+§18.9 Group D, §22.1, §32.72).
+
+**The highest-priority experiment in the whole research effort**, and the reason it exists is
+stated in §10.3.4 rather than assumed here: *shipping the book library without it risks a
+corpus that silently does not work in one of Eulen's two equal languages* (§22.1). Neither
+`Unlimited-OCR` nor `opendataloader-pdf`'s deterministic core has demonstrated Arabic
+competence, and the latter's Java core has zero bidi handling. `PaddleOCR-VL` is the only
+model examined across the entire effort with a published, quantified Arabic
+document-parsing number.
+
+**Three scores per engine per language, and one of them is not optional.** §33.1 item 1 asks
+for reading order, text fidelity and table structure; §7.6 adds that the gate **must cover
+handwriting**, because handwritten notes are on the day-one accepted list and handwriting OCR
+is a distinct capability from typeset OCR. A run that scored only typeset pages would clear an
+engine for something nobody measured, which is exactly what `OcrEngine.handles_handwriting`
+refuses to assert on a vendor's word.
+
+**`pdfplumber` is the measurement harness, as §33.1 item 1 names it** — "measured with
+`pdfplumber`'s char-level output as the harness". Where a case supplies a born-digital PDF,
+its own text layer is the ground truth and nobody has to transcribe it; where the case is a
+scan or a photograph, the ground truth is a human transcription carried in the case file.
+
+**Every score is reproducible, and the run report says how.** §10.3.4 requires the winner
+recorded *with its numbers*, so a report carries the case-set fingerprint, the engine
+identifiers, and every per-case metric — not a verdict. A verdict nobody can recompute is a
+decision somebody has to take on trust.
+
+**Group D spend is recorded in the run's own report** (§32.72's standing obligation). The
+`activity` dimension on §25.2's cost stream is Phase 12's; until it ships, *"any Group D
+activity run before then records its own spend in its run report"* — so `EngineReport` carries
+`ACTIVITY` and the wall-clock and page counts a cost can be reconstructed from. This harness
+spends no tokens on the local engines it scores today; the field exists so that the first
+engine that does cannot spend unrecorded.
+
+**Nothing here selects an engine.** The harness measures; `INGESTION_OCR_ENGINE` and
+`INGESTION_OCR_HANDWRITING_ACCEPTED` are what a person sets from the result, which is what
+keeps §10.3.4's *"changes a configuration value and a dependency, not the pipeline"* literally
+true.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import logging
+import time
+import unicodedata
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from enum import StrEnum
+from pathlib import Path
+from typing import Any, Final
+
+from eulen.knowledge.ingestion.ocr import render_pages, single_image
+from eulen.knowledge.ingestion.parsers import (
+    DocumentParseError,
+    OcrEngine,
+    PageImage,
+    ParsedDocument,
+)
+
+logger = logging.getLogger(__name__)
+
+ACTIVITY: Final = "ocr_bakeoff"
+"""§18.9 Group D's activity name for this run, as §32.72 fixes it.
+
+A dimension on §25.2's cost stream rather than a `purpose`, because a bake-off creates no
+`generations` row and §9.4's enum is closed at twelve members that could never appear in the
+column. The stream is Phase 12's; until then this string identifies the spend in this run's
+own report.
+"""
+
+
+class Modality(StrEnum):
+    """What kind of page a case is, because an engine can be good at one and useless at
+    another.
+
+    §7.6 accepts handwritten notes from day one and calls handwriting OCR *a distinct
+    capability from typeset OCR*, so an aggregate score across both would let a strong typeset
+    engine carry a handwriting failure past the gate — which is the specific way this
+    experiment could produce a wrong answer that looks right.
+    """
+
+    TYPESET = "typeset"
+    """A printed page: a textbook scan, a digital PDF, a photographed printed page."""
+
+    HANDWRITTEN = "handwritten"
+    """A student's own notes. §7.6's day-one accepted type and §10.3.4's added bar."""
+
+    TABLE = "table"
+    """A page whose content is a table. Scored separately because §33.1 item 1 names table
+    structure as its own measure, and because table extraction is where `opendataloader-pdf`'s
+    own benchmark put Docling at 0.887 against its 0.489."""
+
+
+@dataclass(frozen=True, slots=True)
+class Case:
+    """One page of the acceptance set, and what it should read as."""
+
+    identifier: str
+    language: str
+    modality: Modality
+    source: Path
+    """The file this page comes from — a PDF, or an image."""
+
+    page: int = 1
+    truth: str = ""
+    """The ground-truth text, where a human supplied one.
+
+    Empty means the harness derives it: `pdfplumber`'s char-level output from a born-digital
+    source is exact and needs no transcription (§33.1 item 1). A scan or a photograph has no
+    text layer, so its truth has to be transcribed and carried here — and a case that is
+    neither born-digital nor transcribed cannot be scored, which `CaseSet.validate` refuses
+    rather than silently skipping.
+    """
+
+    truth_rows: tuple[tuple[str, ...], ...] = ()
+    """The table's cells, row by row, for a `TABLE` case. Empty for every other modality."""
+
+
+@dataclass(frozen=True, slots=True)
+class CaseSet:
+    """The acceptance set, and the assets §33.1 item 1 requires it to be built from.
+
+    KITAB-Bench (ACL 2025, 8,809 samples) and Misraj-DocOCR (400 expert-verified Arabic
+    images) are off-the-shelf and cover handwriting among their domains; 20–30 real scanned
+    Jordanian textbook pages **including phone-camera captures** and ~10 digital Arabic PDFs
+    are the part nobody else has. The last two come from the scanning operation, which is an
+    external dependency (plan §0.5) — so this harness is complete before they exist and the
+    run it performs is only as good as the set it is pointed at, which is why the report
+    fingerprints the set.
+    """
+
+    cases: tuple[Case, ...]
+    name: str = "acceptance"
+
+    def validate(self) -> None:
+        """Refuse a set that cannot produce an honest number.
+
+        Three refusals, and each closes a way this experiment could report a figure that looks
+        like evidence and is not: a case with neither a text layer nor a transcription cannot
+        be scored at all; a set with no handwriting would clear an engine for a capability
+        §7.6 sells; and a set in one language would answer §22.1's question for half of it.
+        """
+        if not self.cases:
+            raise ValueError("An acceptance set with no cases scores nothing.")
+
+        unscoreable = [
+            case.identifier
+            for case in self.cases
+            if not case.truth and case.source.suffix.casefold() != ".pdf"
+        ]
+        if unscoreable:
+            raise ValueError(
+                "These cases carry no ground truth and no text layer to derive one from: "
+                f"{', '.join(sorted(unscoreable))}."
+            )
+
+        modalities = {case.modality for case in self.cases}
+        if Modality.HANDWRITTEN not in modalities:
+            raise ValueError(
+                "The set contains no handwritten cases. §7.6 accepts handwritten notes from "
+                "day one and §10.3.4 requires the acceptance bar to cover them, so a run "
+                "without them cannot clear an engine for handwriting."
+            )
+
+        languages = {case.language.split("-")[0].casefold() for case in self.cases}
+        if not {"ar", "en"} <= languages:
+            raise ValueError(
+                "The set must carry both Arabic and English cases. §22.1 makes the two "
+                "languages equal, and an engine scored in one of them is unscored."
+            )
+
+    def fingerprint(self) -> str:
+        """A digest of what was scored, so a number can be tied to the set that produced it.
+
+        Over the case identifiers, languages, modalities and truths — not over the files —
+        because what makes two runs comparable is that they asked the same questions, and a
+        re-scan of the same page at a different resolution is the same question.
+        """
+        digest = hashlib.sha256()
+        for case in sorted(self.cases, key=lambda entry: entry.identifier):
+            digest.update(
+                f"{case.identifier}\x1f{case.language}\x1f{case.modality.value}\x1f"
+                f"{case.page}\x1f{case.truth}".encode()
+            )
+        return digest.hexdigest()
+
+
+def normalise(text: str) -> str:
+    """One string, in the form every score below compares.
+
+    NFC and collapsed whitespace — the same normalisation `knowledge/text.py` allows §10.12's
+    substring check, and deliberately no more. Case folding or punctuation stripping would
+    flatter every engine equally and would stop the number describing what a student would
+    read.
+    """
+    return " ".join(unicodedata.normalize("NFC", text).split())
+
+
+def _tokens(text: str) -> list[str]:
+    return normalise(text).split()
+
+
+def edit_distance(left: Sequence[str], right: Sequence[str]) -> int:
+    """Levenshtein distance between two sequences, iteratively.
+
+    Iterative and single-row, because a page of a textbook is a few thousand characters and a
+    recursive implementation over the whole set would spend the run's time on stack frames.
+    """
+    if not left:
+        return len(right)
+    previous = list(range(len(right) + 1))
+    for index, item in enumerate(left, start=1):
+        current = [index]
+        for position, other in enumerate(right, start=1):
+            current.append(
+                min(
+                    previous[position] + 1,
+                    current[position - 1] + 1,
+                    previous[position - 1] + (item != other),
+                )
+            )
+        previous = current
+    return previous[-1]
+
+
+def text_fidelity(produced: str, truth: str) -> float:
+    """`1 - normalised character edit distance`, in `[0, 1]` (§33.1 item 1).
+
+    Character-level rather than word-level, and that is the choice that makes the number mean
+    anything in Arabic: Arabic is written with an abjad whose diacritics and letter forms are
+    separate code points, so a word-level score reports a whole word wrong for a single
+    misrecognised shadda — and `PaddleOCR-VL`'s published Arabic figure (edit distance 0.122)
+    is a character measure, so scoring any other way would make Eulen's numbers incomparable
+    with the one published number that exists.
+    """
+    left, right = normalise(produced), normalise(truth)
+    if not right:
+        return 1.0 if not left else 0.0
+    return max(0.0, 1.0 - edit_distance(left, right) / len(right))
+
+
+def reading_order(produced: str, truth: str) -> float:
+    """How much of the truth's word *order* survived, in `[0, 1]` (§33.1 item 1).
+
+    The longest common subsequence of the two token streams, over the truth's length. Order is
+    scored separately from fidelity because they fail separately and for different reasons: a
+    two-column page read straight across produces every word correctly in the wrong sequence,
+    which fidelity barely notices and which makes every chunk taken from that page a
+    interleaving of two arguments.
+    """
+    produced_tokens, truth_tokens = _tokens(produced), _tokens(truth)
+    if not truth_tokens:
+        return 1.0 if not produced_tokens else 0.0
+
+    previous = [0] * (len(truth_tokens) + 1)
+    for token in produced_tokens:
+        current = [0]
+        for index, other in enumerate(truth_tokens, start=1):
+            current.append(
+                previous[index - 1] + 1 if token == other else max(previous[index], current[-1])
+            )
+        previous = current
+    return previous[-1] / len(truth_tokens)
+
+
+def table_structure(produced: str, rows: Sequence[Sequence[str]]) -> float:
+    """The share of the table's cells that appear in the produced text, in `[0, 1]`.
+
+    Cell recovery rather than a grid comparison, deliberately. §10.3.4's engine-agnostic
+    contract emits blocks and rectangles rather than a table model, so comparing grids would
+    measure how well each engine's own table representation survived translation into a shape
+    it does not have — which is a fact about the harness. What a grounded answer actually
+    needs is that the cells are present and readable in the chunk, and that is what this
+    counts.
+    """
+    cells = [normalise(cell) for row in rows for cell in row if normalise(cell)]
+    if not cells:
+        return 1.0
+    body = normalise(produced)
+    return sum(1 for cell in cells if cell in body) / len(cells)
+
+
+# --------------------------------------------------------------------- grounding ---
+#
+# §10.4 makes `(document_id, page, bbox)` the addressing primitive, and until now this
+# harness scored only the text half of that pair. An engine could have returned perfect
+# prose against rectangles pointing at the wrong part of the page and every number here
+# would still have risen. These measures close that hole.
+
+
+GROUNDED_FLOOR: Final = 0.5
+"""Agreement at which a rectangle counts as pointing at its own text.
+
+Half the characters rather than all of them, because the verifier below is itself an OCR
+engine reading a small crop: demanding an exact match would score the verifier's own errors
+as the candidate's mislocation. Half sits comfortably above what a wrong region produces — a
+box over the neighbouring column agrees with its claimed text at close to zero — and
+comfortably below what a right one does.
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class GroundedBlock:
+    """One block as an engine returned it: what it says, and where it says that is."""
+
+    text: str
+    bbox: tuple[float, float, float, float] | None = None
+    """`(x0, y0, x1, y1)` in the page image's own pixels, or `None` where the engine returned
+    text with no rectangle at all — a different answer from a wrong rectangle, and scored as
+    one."""
+
+
+@dataclass(frozen=True, slots=True)
+class GroundingScore:
+    """How well one page's rectangles did their job."""
+
+    blocks: int
+    boxed: int
+
+    valid: float
+    """Fraction of returned rectangles usable at all: inside the page, positive area. An
+    unusable rectangle is not a near miss — §10.4's check constraint would refuse the row."""
+
+    localisation: float
+    """Mean agreement between what each rectangle claims and what is actually inside it."""
+
+    well_grounded: float
+    """Fraction of rectangles clearing `GROUNDED_FLOOR`.
+
+    Reported beside the mean because the two fail differently: a mean of 0.6 describes both
+    an engine slightly blurry everywhere and an engine two-thirds right and one-third
+    pointing somewhere else entirely, and only the second breaks a citation highlight.
+    """
+
+    coverage: float
+    """Fraction of the page's ground truth living inside some rectangle.
+
+    An engine that boxes one confident line and drops the rest scores well on all three
+    measures above while losing most of the page to citation, so presence is scored too.
+    """
+
+
+def box_validity(blocks: Sequence[GroundedBlock], width: float, height: float) -> float:
+    """Fraction of rectangles inside the page and enclosing a positive area.
+
+    Checked before anything is cropped, because an inverted or out-of-bounds rectangle makes
+    every later measure meaningless rather than merely bad.
+    """
+    boxed = [block.bbox for block in blocks if block.bbox is not None]
+    if not boxed:
+        return 0.0
+    good = 0
+    for x0, y0, x1, y1 in boxed:
+        if x1 > x0 and y1 > y0 and x0 >= -1 and y0 >= -1 and x1 <= width + 1 and y1 <= height + 1:
+            good += 1
+    return good / len(boxed)
+
+
+def coverage(blocks: Sequence[GroundedBlock], truth: str) -> float:
+    """The share of truth words that sit inside some rectangle.
+
+    Words rather than characters, and membership rather than sequence: the question is
+    whether a student following a citation could be shown this part of the page at all, which
+    is about presence. `reading_order` already scores sequence.
+    """
+    wanted = _tokens(truth)
+    if not wanted:
+        return 1.0
+    inside: set[str] = set()
+    for block in blocks:
+        if block.bbox is not None:
+            inside.update(_tokens(block.text))
+    return sum(1 for word in wanted if word in inside) / len(wanted)
+
+
+MINIMUM_CROP: Final = 16
+"""Smallest side, in pixels, a rectangle must have before its contents are read back.
+
+Below this a crop carries no legible text, so the agreement it would produce would describe
+the crop's size rather than the rectangle's correctness.
+"""
+
+
+def _crop(image: Any, bbox: tuple[float, float, float, float], pad: int = 2) -> Any:
+    x0, y0, x1, y1 = bbox
+    return image.crop(
+        (
+            max(0, int(x0) - pad),
+            max(0, int(y0) - pad),
+            min(image.width, int(x1) + pad),
+            min(image.height, int(y1) + pad),
+        )
+    )
+
+
+def localisation(
+    blocks: Sequence[GroundedBlock],
+    source: Path,
+    reference: OcrEngine,
+    *,
+    language: str | None = None,
+    limit: int = 12,
+) -> tuple[float, float]:
+    """Read what is actually inside each rectangle and compare it with the claim.
+
+    **This is what the grounding question reduces to.** A rectangle is right when the text
+    attached to it is the text drawn there, and without hand-annotated boxes the only way to
+    establish that is to look: crop the region and recognise it with an engine that is not
+    the one under test.
+
+    The verifier is a confound, and is deliberately the same independent engine for every
+    candidate — so comparison between candidates holds even though the absolute figure
+    carries the verifier's own error. It also cannot confirm what it cannot read, Arabic
+    handwriting most obviously, which makes a low score there a statement about two engines
+    rather than one. A report that does not say so is misreporting it.
+
+    `limit` scores the largest rectangles rather than all of them: a page can carry a hundred,
+    each needing its own recognition pass, and the largest blocks carry most of the text.
+    """
+    from PIL import Image
+
+    boxed = [b for b in blocks if b.bbox is not None and normalise(b.text)]
+    if not boxed:
+        return 0.0, 0.0
+
+    def area(block: GroundedBlock) -> float:
+        x0, y0, x1, y1 = block.bbox or (0.0, 0.0, 0.0, 0.0)
+        return max(0.0, x1 - x0) * max(0.0, y1 - y0)
+
+    boxed.sort(key=area, reverse=True)
+    page = Image.open(source).convert("RGB")
+
+    agreements: list[float] = []
+    for block in boxed[:limit]:
+        # Intersect with the page before cropping. A rectangle that is inverted, or that lies
+        # wholly outside the page, addresses nothing — and clamping such a box to the page
+        # produces an inverted one, which PIL refuses. `box_validity` counts these; here they
+        # simply localise nothing.
+        x0, y0, x1, y1 = block.bbox or (0.0, 0.0, 0.0, 0.0)
+        x0, y0 = max(0.0, min(x0, x1)), max(0.0, min(y0, y1))
+        x1, y1 = min(float(page.width), max(x0, x1)), min(float(page.height), max(y0, y1))
+        if x1 - x0 < MINIMUM_CROP or y1 - y0 < MINIMUM_CROP:
+            agreements.append(0.0)
+            continue
+        window = _crop(page, (x0, y0, x1, y1))
+        if window.width < MINIMUM_CROP or window.height < MINIMUM_CROP:
+            # Too small to carry legible text, and the reference detector segfaults on some
+            # degenerate shapes — a native crash cannot be caught, so it has to be avoided.
+            agreements.append(0.0)
+            continue
+        buffer = io.BytesIO()
+        window.save(buffer, format="PNG")
+        image = PageImage(
+            number=1,
+            content=buffer.getvalue(),
+            width=window.width,
+            height=window.height,
+        )
+        try:
+            read = reference.recognise((image,), language=language).text
+        except (DocumentParseError, OSError, ValueError):
+            agreements.append(0.0)
+            continue
+        agreements.append(text_fidelity(read, block.text))
+
+    mean = sum(agreements) / len(agreements)
+    cleared = sum(1 for value in agreements if value >= GROUNDED_FLOOR) / len(agreements)
+    return mean, cleared
+
+
+def score_grounding(
+    blocks: Sequence[GroundedBlock],
+    case: Case,
+    reference: OcrEngine,
+    *,
+    width: float,
+    height: float,
+    limit: int = 12,
+) -> GroundingScore:
+    """Every grounding measure for one page.
+
+    An engine that returned text and no rectangles scores zero here rather than being
+    excluded, for the same reason `CaseScore.failed` scores zero: a measure that quietly
+    skips what an engine cannot do reports a number that rises as capability falls.
+
+    `limit` is how many of the page's rectangles are read back, largest first. It is a
+    parameter rather than a constant because the verification pass is the expensive half of
+    the whole harness — one recognition per rectangle, against engines that emit anywhere
+    between four and a hundred per page — and the sample has to be the same for every
+    candidate in a run for the comparison to hold.
+    """
+    boxed = sum(1 for block in blocks if block.bbox is not None)
+    if not blocks or not boxed:
+        return GroundingScore(len(blocks), 0, 0.0, 0.0, 0.0, 0.0)
+    mean, cleared = localisation(
+        blocks, case.source, reference, language=case.language, limit=limit
+    )
+    return GroundingScore(
+        blocks=len(blocks),
+        boxed=boxed,
+        valid=round(box_validity(blocks, width, height), 4),
+        localisation=round(mean, 4),
+        well_grounded=round(cleared, 4),
+        coverage=round(coverage(blocks, ground_truth(case)), 4),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class CaseScore:
+    """One engine's result on one case."""
+
+    case: str
+    language: str
+    modality: Modality
+    reading_order: float
+    text_fidelity: float
+    table_structure: float
+    seconds: float
+    failed: bool = False
+    """Whether the engine raised. **Scored as zero rather than skipped**, for the reason
+    `evaluation/tier1.py` records: the one failure an evaluation harness must not have is a
+    number that goes *up* as coverage decays, and silently dropping the cases an engine could
+    not read is exactly how that happens."""
+
+
+@dataclass(frozen=True, slots=True)
+class EngineReport:
+    """Everything §10.3.4 requires recorded about one engine."""
+
+    engine: str
+    activity: str = ACTIVITY
+    scores: tuple[CaseScore, ...] = field(default_factory=tuple)
+    pages: int = 0
+    seconds: float = 0.0
+    """Wall-clock across the whole run — §32.72's standing obligation, in the unit a cost can
+    be reconstructed from until the `activity` dimension ships in Phase 12."""
+
+    cost_usd: float = 0.0
+    """What this engine spent, from the provider's own reported figure.
+
+    Zero for a local engine, and that zero is a real answer rather than a missing one: its
+    marginal cost is CPU on a machine the ingestion image already pays for. For a hosted
+    engine it is the number §18.9 Group C actually needs — book-library OCR is the largest
+    single item on the platform-cost register, and a per-page price against a corpus measured
+    in hundreds of thousands of pages is what decides whether the accuracy is affordable.
+    """
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+    """What a hosted engine consumed. Recorded beside the cost rather than instead of it, so
+    a later rate change can be applied to the same run without re-scoring it."""
+
+    @property
+    def failures(self) -> int:
+        """Cases the engine could not read at all — the reliability axis.
+
+        Distinct from a low score: an engine that returns bad text on every page is usable
+        and disappointing, while one that raises on a tenth of them is a pipeline that will
+        put a tenth of the corpus into §7.7's `failed` state.
+        """
+        return sum(1 for score in self.scores if score.failed)
+
+    @property
+    def seconds_per_page(self) -> float:
+        return self.seconds / self.pages if self.pages else 0.0
+
+    @property
+    def cost_per_page_usd(self) -> float:
+        return self.cost_usd / self.pages if self.pages else 0.0
+
+    def by(
+        self, *, language: str | None = None, modality: Modality | None = None
+    ) -> tuple[CaseScore, ...]:
+        return tuple(
+            score
+            for score in self.scores
+            if (language is None or score.language.split("-")[0].casefold() == language)
+            and (modality is None or score.modality is modality)
+        )
+
+    def mean(self, metric: str, **selector: Any) -> float:
+        """One metric's mean over a slice. Zero for an empty slice, never `None`.
+
+        Zero rather than an absent value because this is read straight into a comparison
+        table: an engine that scored nothing in Arabic must sort below one that scored badly,
+        and a blank cell sorts wherever the reader's eye puts it.
+        """
+        selected = self.by(**selector)
+        if not selected:
+            return 0.0
+        return sum(float(getattr(score, metric)) for score in selected) / len(selected)
+
+    def clears_handwriting(self, floor: float) -> bool:
+        """Whether this engine may be trusted with §7.6's handwritten-note type.
+
+        What an operator reads before setting `INGESTION_OCR_HANDWRITING_ACCEPTED`. Scored per
+        language and taking the **worse** of the two, because §22.1 makes them equal and an
+        engine that reads English handwriting and not Arabic handwriting has not cleared a bar
+        Eulen sells in both.
+        """
+        return (
+            min(
+                self.mean("text_fidelity", language="ar", modality=Modality.HANDWRITTEN),
+                self.mean("text_fidelity", language="en", modality=Modality.HANDWRITTEN),
+            )
+            >= floor
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class RunReport:
+    """The whole bake-off, as it is published (§10.3.4).
+
+    Reproducible by construction: the set's fingerprint, every engine's identifier, and every
+    per-case number. §10.3.4 asks for the winner recorded *with its numbers*, and a report that
+    carried only a verdict would be a decision nobody could recompute.
+    """
+
+    case_set: str
+    fingerprint: str
+    started_at: datetime
+    engines: tuple[EngineReport, ...]
+    handwriting_floor: float
+
+    def as_json(self) -> dict[str, Any]:
+        return {
+            "case_set": self.case_set,
+            "fingerprint": self.fingerprint,
+            "started_at": self.started_at.isoformat(),
+            "activity": ACTIVITY,
+            "handwriting_floor": self.handwriting_floor,
+            "engines": [
+                {
+                    **{key: value for key, value in asdict(report).items() if key != "scores"},
+                    "failures": report.failures,
+                    "seconds_per_page": round(report.seconds_per_page, 3),
+                    "cost_per_page_usd": round(report.cost_per_page_usd, 6),
+                    "clears_handwriting": report.clears_handwriting(self.handwriting_floor),
+                    "summary": {
+                        language: {
+                            modality.value: {
+                                metric: round(
+                                    report.mean(metric, language=language, modality=modality), 4
+                                )
+                                for metric in (
+                                    "reading_order",
+                                    "text_fidelity",
+                                    "table_structure",
+                                )
+                            }
+                            for modality in Modality
+                        }
+                        for language in ("ar", "en")
+                    },
+                    "scores": [
+                        {**asdict(score), "modality": score.modality.value}
+                        for score in report.scores
+                    ],
+                }
+                for report in self.engines
+            ],
+        }
+
+    def write(self, destination: Path) -> None:
+        destination.write_text(
+            json.dumps(self.as_json(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+
+
+DEFAULT_HANDWRITING_FLOOR: Final = 0.75
+"""The text-fidelity mean a handwriting case set must reach for an engine to clear §7.6's bar.
+
+Not a number §10.3.4 supplies, and stated as a default rather than as a decision: what the
+architecture fixes is that the bar *must include handwriting*, and where the bar sits is a
+judgement to be made against a real set. Three-quarters of characters correct is roughly the
+point at which a chunk stays quotable under §10.12 — beneath it, a verified citation becomes a
+verified transcription error.
+"""
+
+
+def ground_truth(case: Case) -> str:
+    """The case's expected text — transcribed where one was supplied, derived where not.
+
+    Derived with `pdfplumber`'s char-level output, which §33.1 item 1 names as the measurement
+    harness: a born-digital page's own text layer is exact, so transcribing it by hand would
+    add work and error to a truth the file already contains.
+    """
+    if case.truth:
+        return case.truth
+
+    import pdfplumber
+
+    with pdfplumber.open(case.source) as pdf:
+        page = pdf.pages[case.page - 1]
+        try:
+            return page.extract_text() or ""
+        finally:
+            page.flush_cache()
+
+
+def _images(case: Case) -> Any:
+    if case.source.suffix.casefold() == ".pdf":
+        return render_pages(case.source.read_bytes(), pages=(case.page,))
+    return (single_image(case.source.read_bytes()),)
+
+
+def score_case(engine: OcrEngine, case: Case) -> CaseScore:
+    """Run one engine over one case and score all three measures (§33.1 item 1).
+
+    An engine that raises scores zero on every measure rather than being skipped — see
+    `CaseScore.failed`.
+    """
+    truth = ground_truth(case)
+    started = time.monotonic()
+    try:
+        document: ParsedDocument = engine.recognise(_images(case), language=case.language)
+        produced = document.text
+        failed = False
+    except (DocumentParseError, OSError, ValueError):
+        logger.warning(
+            "An engine failed a case; it scores zero rather than being skipped",
+            exc_info=True,
+            extra={"bakeoff_case": case.identifier, "bakeoff_engine": engine.name},
+        )
+        produced, failed = "", True
+
+    return CaseScore(
+        case=case.identifier,
+        language=case.language,
+        modality=case.modality,
+        reading_order=0.0 if failed else reading_order(produced, truth),
+        text_fidelity=0.0 if failed else text_fidelity(produced, truth),
+        table_structure=(
+            0.0
+            if failed
+            else table_structure(produced, case.truth_rows)
+            if case.modality is Modality.TABLE
+            else 0.0
+        ),
+        seconds=time.monotonic() - started,
+        failed=failed,
+    )
+
+
+def score_engine(engine: OcrEngine, case_set: CaseSet) -> EngineReport:
+    """Every case, for one engine.
+
+    Cost is read **off the engine** rather than computed here, because only the engine knows
+    whether it spent anything and only the provider knows what it charged. An engine that
+    keeps no such attributes reports zero, which is the honest figure for one that runs
+    locally.
+    """
+    started = time.monotonic()
+    scores = tuple(score_case(engine, case) for case in case_set.cases)
+    return EngineReport(
+        engine=engine.name,
+        scores=scores,
+        pages=len(scores),
+        seconds=time.monotonic() - started,
+        cost_usd=float(getattr(engine, "cost_usd", 0.0)),
+        input_tokens=int(getattr(engine, "input_tokens", 0)),
+        output_tokens=int(getattr(engine, "output_tokens", 0)),
+    )
+
+
+def run(
+    engines: Sequence[OcrEngine],
+    case_set: CaseSet,
+    *,
+    handwriting_floor: float = DEFAULT_HANDWRITING_FLOOR,
+) -> RunReport:
+    """The bake-off (§10.3.4, §33.1 item 1).
+
+    Validates the set before spending anything on it, because a set that cannot produce an
+    honest number is a run whose cost buys nothing — and because discovering it afterwards
+    means discovering it in the report.
+    """
+    case_set.validate()
+    return RunReport(
+        case_set=case_set.name,
+        fingerprint=case_set.fingerprint(),
+        started_at=datetime.now(UTC),
+        engines=tuple(score_engine(engine, case_set) for engine in engines),
+        handwriting_floor=handwriting_floor,
+    )
+
+
+__all__ = [
+    "ACTIVITY",
+    "DEFAULT_HANDWRITING_FLOOR",
+    "Case",
+    "CaseScore",
+    "CaseSet",
+    "EngineReport",
+    "Modality",
+    "RunReport",
+    "edit_distance",
+    "ground_truth",
+    "normalise",
+    "reading_order",
+    "run",
+    "score_case",
+    "score_engine",
+    "table_structure",
+    "text_fidelity",
+]

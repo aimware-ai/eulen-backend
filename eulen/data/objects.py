@@ -248,6 +248,47 @@ class ObjectStorage:
         )
         return key
 
+    async def get(self, key: str) -> bytes:
+        """Read one object's bytes.
+
+        The ingestion worker's only way to reach an upload (§7.7): with a presigned upload the
+        API never sees the bytes, so magic-byte re-validation and the digest check both happen
+        on what this returns. Raises `ClientError` for a missing key rather than returning
+        empty bytes — an absent object and an empty one are different facts, and a parser
+        handed `b""` would report a document with no content.
+        """
+        response = await asyncio.to_thread(self.client.get_object, Bucket=self.bucket, Key=key)
+        body: bytes = await asyncio.to_thread(response["Body"].read)
+        return body
+
+    async def presigned_write_url(self, key: str, *, content_type: str) -> str:
+        """Issue a short-lived signed URL a client may `PUT` one object to (§26.2, §4.3).
+
+        **Why an upload does not go through the API.** A 200 MB lecture recording streamed
+        through a request handler occupies an API worker for the whole transfer and puts a
+        student's slowest link on the busiest process in the product. A presigned `PUT` sends
+        the bytes straight to the bucket, and the two things the API would have checked —
+        that the content is what it claims and that its type is accepted — are checked by the
+        ingestion job on what actually landed, which is the only point at which either claim
+        can be checked against the thing it describes (§7.6).
+
+        `content_type` is bound into the signature, so the object cannot be stored under a
+        type other than the one the row was created for. It is a *declaration* and not a
+        guarantee — the sniffer is the guarantee — but binding it means the stored object's
+        metadata and the row agree.
+
+        **This function performs no ownership check and must never be called before one**, the
+        same rule `presigned_read_url` carries: it signs whatever key it is given, and the
+        check that this student may write this row belongs to the endpoint, where the identity
+        is known and where §32.21 puts every tenant filter.
+        """
+        return await asyncio.to_thread(
+            self.client.generate_presigned_url,
+            "put_object",
+            Params={"Bucket": self.bucket, "Key": key, "ContentType": content_type},
+            ExpiresIn=self._presigned_ttl,
+        )
+
     async def presigned_read_url(self, key: str) -> str:
         """Issue a short-lived signed URL for one object (§4.3).
 

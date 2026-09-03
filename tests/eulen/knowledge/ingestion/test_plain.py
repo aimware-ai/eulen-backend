@@ -1,0 +1,242 @@
+"""§7.7's four engine-free routes, against real files of each type.
+
+Text, spreadsheets, notebooks and citation files need no model and no service, which is
+exactly why they are `DocumentParser` implementations like everything else: the pipeline
+resolves a route to a parser, and a route that reached into an `if` chain instead would be a
+route the bake-off could not swap and the registry could not report on.
+
+The spreadsheet cases hold §7.6's `FORMULAS_NOT_EVALUATED` mitigation and §7.7's "typed
+structured parse" — a date that rendered as a float day count is a fact rendered wrong, and it
+is quotable.
+"""
+
+from __future__ import annotations
+
+import datetime
+import io
+
+import pytest
+
+from eulen.knowledge.ingestion.hardening import SanitisationError
+from eulen.knowledge.ingestion.parsers import DocumentParseError
+from eulen.knowledge.ingestion.plain import (
+    MAXIMUM_SPREADSHEET_ROWS,
+    CitationParser,
+    SpreadsheetParser,
+    TextParser,
+)
+from tests.eulen.knowledge.ingestion.conftest import notebook, xlsx
+
+# ------------------------------------------------------------------------- text ---
+
+
+def test_prose_splits_on_the_blank_lines_its_author_wrote() -> None:
+    document = TextParser().parse(b"First paragraph.\n\nSecond paragraph.\n")
+
+    assert [block.text for block in document.blocks] == [
+        "First paragraph.",
+        "Second paragraph.",
+    ]
+
+
+def test_a_text_document_has_no_pages() -> None:
+    """§10.4's rectangle addressing belongs to the paginated corpus; a `.txt` has no page 3."""
+    document = TextParser().parse(b"Body.")
+
+    assert document.pages == ()
+    assert all(block.page is None for block in document.blocks)
+
+
+def test_source_is_read_as_text() -> None:
+    """§7.6's third named consequence: never executed, interpreted, or written to a path.
+
+    There is no transformation to assert, which is the point — what is asserted is that the
+    parser returns the source as the model will read it.
+    """
+    body = b"import os\n\ndef mitosis():\n    return 4\n"
+
+    assert "def mitosis()" in TextParser().parse(body).text
+
+
+def test_arabic_prose_survives_the_read() -> None:
+    body = "الميتوكوندريا هي موقع الفسفرة التأكسدية.\n\nالبلاستيدات الخضراء تلتقط الضوء."
+
+    assert TextParser().parse(body.encode()).text.count("\n") == 1
+
+
+def test_a_notebooks_stored_output_never_becomes_a_block() -> None:
+    """The route that makes §7.6's second consequence real rather than documented."""
+    document = TextParser(notebook=True).parse(
+        notebook(
+            [("markdown", "# Mitosis"), ("code", "plot(cells)")],
+            output_marker="AAAABASE64BLOB",
+        )
+    )
+
+    assert "AAAABASE64BLOB" not in document.text
+    assert "plot(cells)" in document.text
+
+
+def test_binary_bytes_are_refused_rather_than_mangled() -> None:
+    with pytest.raises(DocumentParseError):
+        TextParser().parse(bytes(range(256)) * 40)
+
+
+def test_a_notebook_that_is_not_json_is_refused() -> None:
+    with pytest.raises(SanitisationError):
+        TextParser(notebook=True).parse(b"# this is a python file, not a notebook")
+
+
+# ------------------------------------------------------------------ spreadsheets ---
+
+
+def test_a_csv_is_read_as_a_table() -> None:
+    document = SpreadsheetParser().parse(b"name,mass\nproton,1.007\nelectron,0.00055\n")
+
+    assert "name\tmass" in document.text
+    assert "proton\t1.007" in document.text
+
+
+def test_a_semicolon_delimited_csv_is_read_correctly() -> None:
+    """The delimiter is sniffed from the content, because a European export uses `;`."""
+    document = SpreadsheetParser().parse(b"name;mass\nproton;1.007\nelectron;0.00055\n")
+
+    assert "proton\t1.007" in document.text
+
+
+def test_a_single_column_file_is_not_an_error() -> None:
+    """No delimiter to find is a column of values rather than a malformed file."""
+    assert "proton" in SpreadsheetParser().parse(b"element\nproton\nelectron\n").text
+
+
+def test_a_workbook_keeps_its_sheet_name_and_header_row() -> None:
+    """Shared with the Writer spreadsheet import path (§16.2), which needs both: a column
+    heading is what makes a cell mean something."""
+    document = SpreadsheetParser().parse(xlsx("Constants", [["name", "mass"], ["proton", 1.007]]))
+
+    assert "Constants" in document.text
+    assert "name\tmass" in document.text
+
+
+def test_a_date_cell_renders_as_a_date() -> None:
+    """§7.7's "typed structured parse". A float day count is a fact rendered wrong, and a
+    model can quote it."""
+    document = SpreadsheetParser().parse(xlsx("Log", [["measured"], [datetime.date(2021, 3, 4)]]))
+
+    assert "2021-03-04" in document.text
+    assert "00:00" not in document.text
+
+
+def test_a_whole_number_stored_as_a_float_loses_its_spurious_decimal() -> None:
+    document = SpreadsheetParser().parse(xlsx("Counts", [["n"], [12.0]]))
+
+    assert "12" in document.text
+    assert "12.0" not in document.text
+
+
+def test_a_formula_is_read_as_its_cached_value_and_never_evaluated() -> None:
+    """§7.6's `FORMULAS_NOT_EVALUATED`.
+
+    `openpyxl` in `data_only` mode returns what the spreadsheet application last cached and
+    computes nothing. A workbook written by a tool that cached no values yields an empty cell
+    — Eulen reporting what the file contains rather than becoming a spreadsheet engine to find
+    out what it would contain.
+    """
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet["A1"] = "total"
+    sheet["A2"] = "=SUM(1,2)"
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+
+    body = SpreadsheetParser().parse(buffer.getvalue()).text
+
+    assert "=SUM" not in body
+    assert "3" not in body
+
+
+def test_an_oversized_sheet_is_bounded_and_says_so() -> None:
+    """A 2 MB XLSX can hold a million rows, which is orders of magnitude past the whole
+    256K context budget for one attachment. The truncation is recorded rather than silent."""
+    rows: list[list[object]] = [["n"]]
+    rows.extend([index] for index in range(MAXIMUM_SPREADSHEET_ROWS + 50))
+    document = SpreadsheetParser().parse(xlsx("Long", rows))
+
+    assert document.warnings
+    assert str(MAXIMUM_SPREADSHEET_ROWS) in document.warnings[0]
+
+
+# -------------------------------------------------------------------- citations ---
+
+
+def test_a_bibtex_entry_becomes_labelled_lines() -> None:
+    """Labelled rather than run together, because §10.12 verifies a quotation as a literal
+    substring: a model quoting "author: Haddad, N." is quoting something the chunk contains."""
+    body = (
+        b"@article{haddad2021, title = {Photosynthesis in Arid Climates}, "
+        b"author = {Haddad, N.}, year = {2021}, doi = {10.1000/x}}"
+    )
+
+    text = CitationParser().parse(body).text
+
+    assert "title: Photosynthesis in Arid Climates" in text
+    assert "doi: 10.1000/x" in text
+
+
+def test_bibtex_capitalisation_braces_are_not_part_of_the_title() -> None:
+    """In BibTeX `{DNA}` tells the formatter not to lowercase the word; a chunk that kept the
+    braces would be a chunk no quotation of the real title can match."""
+    body = b"@article{k, title = {Replication of {DNA} in Archaea}, year = {2020}}"
+
+    assert "title: Replication of DNA in Archaea" in CitationParser().parse(body).text
+
+
+def test_a_nested_brace_does_not_end_the_record_early() -> None:
+    body = b"@book{k, title = {A {Very} Long Title}, publisher = {Elsevier}, year = {2019}}"
+
+    text = CitationParser().parse(body).text
+
+    assert "publisher: Elsevier" in text
+
+
+def test_a_ris_record_produces_the_same_shape() -> None:
+    """One record shape from both formats, which is what lets §16.1 deduplicate across a
+    `.bib` from Zotero and a `.ris` from EndNote."""
+    body = b"TY  - JOUR\nTI  - Cell Walls\nAU  - Nasser, L\nPY  - 2019\nDO  - 10.1000/y\nER  - \n"
+
+    text = CitationParser().parse(body).text
+
+    assert "title: Cell Walls" in text
+    assert "doi: 10.1000/y" in text
+
+
+def test_several_ris_authors_are_kept() -> None:
+    body = b"TY  - JOUR\nTI  - A paper\nAU  - One, A\nAU  - Two, B\nER  - \n"
+
+    assert "author: One, A; Two, B" in CitationParser().parse(body).text
+
+
+def test_each_record_is_its_own_block() -> None:
+    body = (
+        b"@article{a, title = {First}, year = {2020}}\n@article{b, title = {Second}, year = {2021}}"
+    )
+
+    assert len(CitationParser().parse(body).blocks) == 2
+
+
+def test_a_file_with_no_records_is_refused() -> None:
+    """An empty bibliography is a file that grounds nothing, and reporting it as an empty
+    document would be reporting a successful parse of nothing."""
+    with pytest.raises(DocumentParseError):
+        CitationParser().parse(b"just some prose about references")
+
+
+def test_the_format_is_decided_by_content_rather_than_by_filename() -> None:
+    """A `.bib` holding RIS is a mislabelled file, not an unparseable one — the same posture
+    the sniffer takes one layer up."""
+    body = b"TY  - BOOK\nTI  - Mislabelled\nER  - \n"
+
+    assert "title: Mislabelled" in CitationParser().parse(body).text

@@ -1,0 +1,263 @@
+"""Real files for the ingestion tests to read (§7.6, §10.3, §29.3).
+
+**Everything here is a genuine file of its declared type**, built by the library that writes
+that type or assembled byte by byte to the specification. §29.3 exercises a dependency against
+real input rather than a stub, and an ingestion pipeline tested against fabricated "PDF-like"
+bytes would be tested against the fabrication: the whole point of magic-byte re-validation,
+structural sanitisation and a born-digital branch is what they do to real containers.
+
+The PDFs are hand-assembled rather than produced by a writer library, and that is deliberate
+for two of them. A born-digital page needs a real text layer at known coordinates so the
+coordinate assertions have something exact to compare against; a page carrying `/OpenAction`,
+`/AA`, `/Names /JavaScript` and an embedded file needs those structures present, and no
+library will put them there on request.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import zipfile
+from pathlib import Path
+
+import pytest
+
+PAGE_WIDTH = 612.0
+PAGE_HEIGHT = 792.0
+"""US Letter, in PDF points — the page every built PDF here declares."""
+
+FIRST_LINE_BASELINE = 720.0
+LINE_LEADING = 18.0
+FONT_SIZE = 14.0
+LEFT_MARGIN = 72.0
+"""The text layout the built PDFs use, so a coordinate assertion has known numbers."""
+
+
+def _assemble(objects: list[bytes]) -> bytes:
+    """A minimal but valid PDF file from a list of object bodies, with a real xref table."""
+    out = bytearray(b"%PDF-1.4\n")
+    offsets: list[int] = []
+    for index, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += f"{index} 0 obj\n".encode() + body + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n".encode() + b"0000000000 65535 f \n"
+    for offset in offsets:
+        out += f"{offset:010d} 00000 n \n".encode()
+    out += (
+        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n".encode()
+        + b"%%EOF\n"
+    )
+    return bytes(out)
+
+
+def _content_stream(lines: list[str]) -> bytes:
+    body = [
+        "BT",
+        f"/F1 {FONT_SIZE:g} Tf",
+        f"{LEFT_MARGIN:g} {FIRST_LINE_BASELINE:g} Td",
+        f"{LINE_LEADING:g} TL",
+    ]
+    for line in lines:
+        escaped = line.replace("\\", r"\\").replace("(", r"\(").replace(")", r"\)")
+        body.extend([f"({escaped}) Tj", "T*"])
+    body.append("ET")
+    return "\n".join(body).encode("ascii")
+
+
+def born_digital_pdf(lines: list[str], *, rotate: int = 0, pages: int = 1) -> bytes:
+    """A PDF whose pages carry a real Helvetica text layer.
+
+    The born-digital case: §10.3.2's branch must route this away from OCR entirely, and
+    `test_pipeline.py` asserts it by instrumentation rather than by inspection.
+    """
+    content = _content_stream(lines)
+    kids = " ".join(f"{3 + index * 2} 0 R" for index in range(pages))
+    objects: list[bytes] = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        f"<< /Type /Pages /Kids [{kids}] /Count {pages} >>".encode(),
+    ]
+    for _ in range(pages):
+        objects.append(
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Rotate "
+            + str(rotate).encode()
+            + b" /Resources << /Font << /F1 "
+            + str(2 + pages * 2 + 1).encode()
+            + b" 0 R >> >> /Contents "
+            + str(objects.__len__() + 2).encode()
+            + b" 0 R >>"
+        )
+        objects.append(
+            b"<< /Length "
+            + str(len(content)).encode()
+            + b" >>\nstream\n"
+            + content
+            + b"\nendstream"
+        )
+    objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    return _assemble(objects)
+
+
+def imageless_pdf(page_count: int = 1) -> bytes:
+    """A PDF whose pages carry no text at all — the scan case, without the pixels.
+
+    A real scan is a full-page image, and a page with neither text nor image exercises the
+    same branch for the same reason: `branch.probe_pdf` finds no usable text layer, so the
+    page routes to OCR. What the OCR engine then reads is `test_ocr.py`'s question, not this
+    fixture's.
+    """
+    kids = " ".join(f"{3 + index} 0 R" for index in range(page_count))
+    objects: list[bytes] = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        f"<< /Type /Pages /Kids [{kids}] /Count {page_count} >>".encode(),
+    ]
+    objects.extend(
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>" for _ in range(page_count)
+    )
+    return _assemble(objects)
+
+
+ACTIVE_CONTENT_LINES = [
+    "Photosynthesis and Cellular Respiration",
+    "Photosynthesis converts light into chemical energy stored as carbohydrate,",
+    "which the cell later respires. Chloroplasts house the thylakoid membranes",
+    "where the light-dependent reactions establish a proton gradient, and the",
+    "stroma where carbon fixation assembles triose phosphate from carbon dioxide.",
+]
+"""A full page of prose, so the fixture clears §10.3.2's characters-per-page floor."""
+
+
+def active_content_pdf() -> bytes:
+    """A PDF carrying every structure §7.6 requires stripped before a parser sees it.
+
+    `/OpenAction` and `/AA` at the document and page level, a `/Names /JavaScript` tree, an
+    embedded file, and a link annotation whose `/A` runs the same script.
+
+    Plus a **full page** of real text, so `test_hardening.py` can assert the content survived
+    what the sanitiser removed *and* so the page stays born-digital through §10.3.2's branch:
+    a two-line fixture falls under the characters-per-page floor and routes to OCR, which is
+    the branch working correctly and the wrong input for a sanitisation assertion.
+    """
+    content = _content_stream(ACTIVE_CONTENT_LINES)
+    return _assemble(
+        [
+            b"<< /Type /Catalog /Pages 2 0 R /OpenAction 6 0 R /AA << /WC 6 0 R >> "
+            b"/Names << /JavaScript 7 0 R /EmbeddedFiles 8 0 R >> >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /AA << /O 6 0 R >> "
+            b"/Annots [9 0 R] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            b"<< /Length "
+            + str(len(content)).encode()
+            + b" >>\nstream\n"
+            + content
+            + b"\nendstream",
+            rb"<< /S /JavaScript /JS (app.alert\('owned'\);) >>",
+            b"<< /Names [(script) 6 0 R] >>",
+            b"<< /Names [(payload.txt) 10 0 R] >>",
+            b"<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /A 6 0 R /AA << /E 6 0 R >> >>",
+            b"<< /Type /Filespec /F (payload.txt) >>",
+        ]
+    )
+
+
+def docx(paragraphs: list[str], *, heading: str = "") -> bytes:
+    """A real DOCX, written by `python-docx`."""
+    from docx import Document
+
+    document = Document()
+    if heading:
+        document.add_heading(heading, level=1)
+    for paragraph in paragraphs:
+        document.add_paragraph(paragraph)
+    buffer = io.BytesIO()
+    document.save(buffer)
+    return buffer.getvalue()
+
+
+def pptx(slides: list[tuple[str, str]]) -> bytes:
+    """A real PPTX, written by `python-pptx`. Lecture slides, which §7.6 accepts by name."""
+    from pptx import Presentation
+
+    presentation = Presentation()
+    layout = presentation.slide_layouts[1]
+    for title, body in slides:
+        slide = presentation.slides.add_slide(layout)
+        slide.shapes.title.text = title
+        slide.placeholders[1].text = body
+    buffer = io.BytesIO()
+    presentation.save(buffer)
+    return buffer.getvalue()
+
+
+def xlsx(sheet: str, rows: list[list[object]]) -> bytes:
+    """A real XLSX, written by `openpyxl`."""
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    worksheet = workbook.active
+    assert worksheet is not None
+    worksheet.title = sheet
+    for row in rows:
+        worksheet.append(row)
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+def notebook(cells: list[tuple[str, str]], *, output_marker: str) -> bytes:
+    """A real `.ipynb` carrying a stored output, so the strip can be proved (§7.6)."""
+    return json.dumps(
+        {
+            "nbformat": 4,
+            "nbformat_minor": 5,
+            "metadata": {"kernelspec": {"name": "python3"}},
+            "cells": [
+                {
+                    "cell_type": kind,
+                    "metadata": {},
+                    "source": source,
+                    **(
+                        {
+                            "execution_count": 7,
+                            "outputs": [
+                                {
+                                    "output_type": "display_data",
+                                    "data": {"image/png": output_marker},
+                                }
+                            ],
+                        }
+                        if kind == "code"
+                        else {}
+                    ),
+                }
+                for kind, source in cells
+            ],
+        }
+    ).encode("utf-8")
+
+
+def png(width: int = 40, height: int = 20, colour: tuple[int, int, int] = (255, 255, 255)) -> bytes:
+    """A real PNG, written by Pillow."""
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (width, height), colour).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def zip_container(members: dict[str, bytes]) -> bytes:
+    """A ZIP with the named members — for the OOXML sniffing cases."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, body in members.items():
+            archive.writestr(name, body)
+    return buffer.getvalue()
+
+
+@pytest.fixture
+def assets(tmp_path: Path) -> Path:
+    """A directory the bake-off's case files can be written into."""
+    directory = tmp_path / "cases"
+    directory.mkdir()
+    return directory

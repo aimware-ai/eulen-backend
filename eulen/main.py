@@ -64,6 +64,7 @@ from eulen.billing.router import router as billing_router
 from eulen.billing.runtime import STATE_ATTRIBUTE as BILLING_STATE_ATTRIBUTE
 from eulen.billing.runtime import BillingRuntime
 from eulen.billing.service import EventProcessor
+from eulen.chat.attachment_router import router as attachment_router
 from eulen.chat.router import router as chat_router
 from eulen.chat.runtime import STATE_ATTRIBUTE as CHAT_STATE_ATTRIBUTE
 from eulen.chat.runtime import build_chat_runtime
@@ -73,6 +74,7 @@ from eulen.inference.runtime import (
     build_inference_runtime,
     register_inference_dependency,
 )
+from eulen.knowledge.ingestion.runtime import build_ingestion_runtime
 from eulen.knowledge.runtime import STATE_ATTRIBUTE as KNOWLEDGE_STATE_ATTRIBUTE
 from eulen.knowledge.runtime import build_knowledge_runtime
 from eulen.memory.router import router as memory_router
@@ -150,12 +152,21 @@ def _build_lifespan(
         knowledge = build_knowledge_runtime(settings, database, redis, metering, http)
         setattr(app.state, KNOWLEDGE_STATE_ATTRIBUTE, knowledge)
 
+        # §10.3, built here because the API's only use of it is the accepted-type registry
+        # (§7.6): which routes this image can serve decides what
+        # `GET /v1/capabilities/attachments` publishes, and an `api` image with no
+        # document-processing group installed publishes fewer types rather than offering ones
+        # it cannot process (§32.44). The worker builds its own from the same factory.
+        ingestion = build_ingestion_runtime(settings, http)
+
         # §7, §8 and §11, built after inference because every turn goes through the
         # metered path and nothing may reach the provider around it (§0.3).
         setattr(
             app.state,
             CHAT_STATE_ATTRIBUTE,
-            build_chat_runtime(settings, database, redis, inference, knowledge, queue),
+            build_chat_runtime(
+                settings, database, redis, inference, knowledge, ingestion, storage, queue
+            ),
         )
         setattr(
             app.state,
@@ -267,6 +278,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     app.include_router(capabilities_router)
     app.include_router(institution_router)
     app.include_router(chat_router)
+    app.include_router(attachment_router)
     app.include_router(memory_router)
     app.include_router(billing_router)
     # Outside `/v1` and out of the published schema: machine-only administrative

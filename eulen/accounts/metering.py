@@ -37,7 +37,15 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Final
 
-from sqlalchemy import Enum, ForeignKeyConstraint, Index, Numeric, UniqueConstraint
+from sqlalchemy import (
+    Boolean,
+    Enum,
+    ForeignKeyConstraint,
+    Index,
+    Numeric,
+    UniqueConstraint,
+)
+from sqlalchemy import text as sql_text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from eulen.accounts.models import ReasoningTemperature
@@ -344,6 +352,23 @@ class CreditLedgerEntry(Base, UserScopedMixin):
     estimated_credits: Mapped[Decimal] = mapped_column(_credits(), nullable=False)
     """What was reserved before the work began — the action weight plus `w_aux` where
     the action is a user turn (§18.5)."""
+
+    from_overage: Mapped[bool] = mapped_column(
+        Boolean, server_default=sql_text("false"), nullable=False
+    )
+    """Whether purchased credits paid for this reservation (§18.7).
+
+    **What a refund needs and cannot infer.** §18.6 returns an unused reservation to the
+    ledger it came from, and an overage credit returned to a rolling window would be a
+    purchase silently converted into an allowance. While a reservation was opened and closed
+    inside one request that fact lived in memory; from Phase 9 onward a *job* closes
+    reservations a *request* opened — an attachment ingested minutes later, and every
+    long-running action after it — so the fact has to survive the queue boundary.
+
+    Not named by §4.2's column list, for the reason `corpus_chunks.search_vector` is not:
+    §4.2 names what a table is *for*, and this is what makes the release it already describes
+    land in the right place.
+    """
 
     settled_credits: Mapped[Decimal | None] = mapped_column(_credits(), default=None)
     """What the action actually cost, or null until it settles.

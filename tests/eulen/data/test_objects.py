@@ -297,3 +297,84 @@ async def test_an_error_that_is_not_a_missing_object_is_raised(
 
     with pytest.raises(ClientError):
         await elsewhere.exists("att/" + "0" * 64)
+
+
+# ------------------------------------------------ Phase 9: the presigned upload path ---
+
+
+async def test_an_object_reads_back_byte_for_byte(
+    storage: ObjectStorage, written: list[str]
+) -> None:
+    """The ingestion worker's only way to reach an upload (§7.7).
+
+    With a presigned upload the API never sees the bytes, so magic-byte re-validation and
+    the digest check both happen on what this returns — and a `get` that returned anything
+    but the exact bytes would make both checks meaningless.
+    """
+    data = _unique_bytes()
+    key = await storage.put(StoragePrefix.ATTACHMENT, data, content_type=TEXT_PLAIN)
+    written.append(key)
+
+    assert await storage.get(key) == data
+
+
+async def test_a_presigned_put_uploads_and_a_presigned_get_reads_it_back(
+    storage: ObjectStorage, written: list[str]
+) -> None:
+    """§26.2's presigned upload, end to end against the real bucket.
+
+    **Why an upload does not go through the API**: a 200 MB lecture recording streamed
+    through a request handler occupies an API worker for the whole transfer. What is
+    asserted here is that the URL this backend issues is one a client can actually `PUT`
+    to, which is the only part of that claim the backend owns.
+    """
+    data = _unique_bytes()
+    key = content_addressed_key(StoragePrefix.ATTACHMENT, sha256_digest(data))
+    written.append(key)
+
+    url = await storage.presigned_write_url(key, content_type=TEXT_PLAIN)
+    async with httpx2.AsyncClient() as http:
+        upload = await http.put(url, content=data, headers={"Content-Type": TEXT_PLAIN})
+
+    assert upload.status_code < 300
+    assert await storage.get(key) == data
+
+
+async def test_a_presigned_put_binds_the_content_type_it_was_signed_for(
+    storage: ObjectStorage, written: list[str]
+) -> None:
+    """The type is bound into the signature, so the stored object's metadata and the
+    `attachments` row agree.
+
+    It is a *declaration* rather than a guarantee — the sniffer is the guarantee (§7.6) —
+    but a `PUT` that could store the bytes under any type at all would let the row and the
+    object disagree from the moment it landed.
+    """
+    data = _unique_bytes()
+    key = content_addressed_key(StoragePrefix.ATTACHMENT, sha256_digest(data))
+
+    url = await storage.presigned_write_url(key, content_type=TEXT_PLAIN)
+    async with httpx2.AsyncClient() as http:
+        response = await http.put(url, content=data, headers={"Content-Type": "application/pdf"})
+
+    assert response.status_code >= 400
+    assert not await storage.exists(key)
+
+
+async def test_an_unsigned_put_is_refused(storage: ObjectStorage) -> None:
+    """The write-side counterpart of §32.5's private-bucket property.
+
+    A bucket that quietly accepted unsigned writes would let anyone put anything under any
+    content address, which would make the address a claim about nothing.
+    """
+    data = _unique_bytes()
+    key = content_addressed_key(StoragePrefix.ATTACHMENT, sha256_digest(data))
+
+    signed = await storage.presigned_write_url(key, content_type=TEXT_PLAIN)
+    unsigned = urlsplit(signed)._replace(query="").geturl()
+
+    async with httpx2.AsyncClient() as http:
+        response = await http.put(unsigned, content=data)
+
+    assert response.status_code >= 400
+    assert not await storage.exists(key)

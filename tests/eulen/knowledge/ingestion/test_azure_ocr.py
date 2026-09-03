@@ -1,0 +1,644 @@
+"""The adopted OCR engine, behind the protocol every rejected candidate also implemented.
+
+**How well it reads is not this file's question** — that is `eval/ocr/acceptance-v1`'s, and it
+took 86 cases and a real service to answer. What these tests hold is everything the score
+would be worthless without: that a polygon in the service's coordinate space becomes the
+rectangle `EULEN_UX_BLUEPRINT.md` §6.2's highlight is drawn from, that a paragraph role
+becomes the block kind §10.3.1's discard reads, that a rotated key takes effect on the next
+page rather than the next deploy, and that a failure at the provider never arrives carrying
+the provider's own words.
+
+The geometry assertions are the load-bearing ones. §10.4 names reconciling coordinate spaces
+"cheap up front and expensive later"; a wrong rectangle produces a corpus that has to be
+re-ingested to fix, and nothing fails while it is being written.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import azure.ai.documentintelligence as sdk
+import pytest
+from azure.ai.documentintelligence.models import AnalyzeResult
+from azure.core.exceptions import HttpResponseError, ServiceRequestError
+
+from eulen.inference.client import CredentialReference
+from eulen.knowledge.ingestion.azure_ocr import (
+    ANALYSIS_MODEL,
+    API_VERSION,
+    AZURE_DOCUMENT_INTELLIGENCE_ENGINE,
+    AzureDocumentIntelligenceEngine,
+)
+from eulen.knowledge.ingestion.parsers import (
+    BlockKind,
+    DocumentParseError,
+    OcrEngine,
+    PageImage,
+)
+from tests.eulen.knowledge.ingestion.conftest import png
+
+ENDPOINT = "https://eulen-ocr.test.cognitiveservices.azure.com/"
+
+WIDTH, HEIGHT = 320, 90
+
+BODY = "Cell Structure The mitochondrion. 214"
+"""One content string, so every span offset below indexes something real."""
+
+
+def _page(number: int = 1) -> PageImage:
+    return PageImage(
+        number=number, content=png(width=WIDTH, height=HEIGHT), width=WIDTH, height=HEIGHT
+    )
+
+
+def _credential(keys: list[str] | None = None) -> CredentialReference:
+    held = keys if keys is not None else ["k" * 32]
+    return CredentialReference(entry_point="INGESTION_OCR_API_KEY", read=lambda: held[-1])
+
+
+def _box(x0: float, y0: float, x1: float, y1: float) -> list[float]:
+    """Four corners as the service reports them: eight flat numbers, top-left origin."""
+    return [x0, y0, x1, y0, x1, y1, x0, y1]
+
+
+def _analysis(
+    *,
+    paragraphs: list[dict[str, Any]] | None = None,
+    words: list[dict[str, Any]] | None = None,
+    lines: list[dict[str, Any]] | None = None,
+    tables: list[dict[str, Any]] | None = None,
+    width: float = float(WIDTH),
+    unit: str = "pixel",
+    warnings: list[dict[str, Any]] | None = None,
+) -> AnalyzeResult:
+    return AnalyzeResult(
+        {
+            "apiVersion": API_VERSION,
+            "modelId": ANALYSIS_MODEL,
+            "stringIndexType": "textElements",
+            "content": BODY,
+            "pages": [
+                {
+                    "pageNumber": 1,
+                    "width": width,
+                    "height": width * HEIGHT / WIDTH,
+                    "unit": unit,
+                    "words": words or [],
+                    "lines": lines or [],
+                    "spans": [{"offset": 0, "length": len(BODY)}],
+                }
+            ],
+            "paragraphs": paragraphs or [],
+            "tables": tables or [],
+            "warnings": warnings or [],
+        }
+    )
+
+
+class _Poller:
+    def __init__(self, result: AnalyzeResult, *, finished: bool = True) -> None:
+        self._result = result
+        self._finished = finished
+        self.timeout: float | None = None
+
+    def result(self, timeout: float | None = None) -> AnalyzeResult:
+        self.timeout = timeout
+        return self._result
+
+    def done(self) -> bool:
+        return self._finished
+
+
+class _Service:
+    """A stand-in `DocumentIntelligenceClient` that records what it was asked."""
+
+    def __init__(self, results: list[AnalyzeResult | Exception]) -> None:
+        self.results = list(results)
+        self.constructed: list[dict[str, Any]] = []
+        self.calls: list[dict[str, Any]] = []
+        self.finishes = True
+
+    def factory(self, **kwargs: Any) -> _Service:
+        self.constructed.append(kwargs)
+        self.credential = kwargs["credential"]
+        return self
+
+    def begin_analyze_document(self, model_id: str, body: Any, **kwargs: Any) -> _Poller:
+        self.calls.append(
+            {"model_id": model_id, "bytes": body.bytes_source, "key": self.credential.key}
+        )
+        answer = self.results.pop(0) if self.results else _analysis()
+        if isinstance(answer, Exception):
+            raise answer
+        self.poller = _Poller(answer, finished=self.finishes)
+        return self.poller
+
+
+@pytest.fixture
+def service(monkeypatch: pytest.MonkeyPatch) -> _Service:
+    stub = _Service([])
+    monkeypatch.setattr(sdk, "DocumentIntelligenceClient", stub.factory)
+    return stub
+
+
+def _engine(**kwargs: Any) -> AzureDocumentIntelligenceEngine:
+    kwargs.setdefault("endpoint", ENDPOINT)
+    kwargs.setdefault("credential", _credential())
+    return AzureDocumentIntelligenceEngine(**kwargs)
+
+
+# ------------------------------------------------------------------- the protocol ---
+
+
+def test_the_adopted_engine_satisfies_the_engine_protocol() -> None:
+    """The property that let a bake-off change a configuration value rather than a pipeline —
+    and the one that has to survive the winner being a hosted service rather than a library."""
+    assert isinstance(_engine(), OcrEngine)
+
+
+def test_the_engine_names_itself_stably() -> None:
+    """`corpus_documents.parse_engine` stores this. A name that moved would orphan every row
+    written under the old one, and §10.3.4's per-engine attribution reads it back."""
+    assert _engine().name == AZURE_DOCUMENT_INTELLIGENCE_ENGINE
+    assert AZURE_DOCUMENT_INTELLIGENCE_ENGINE == "azure-document-intelligence"
+
+
+def test_handwriting_is_still_configuration_rather_than_a_default() -> None:
+    """This engine cleared §10.3.4's handwriting bar, and it still does not declare the
+    capability itself.
+
+    The flag answers from what a run recorded (`runtime.py` reads it into the engine), so the
+    day a corpus of real Jordanian handwriting says otherwise the product stops claiming the
+    capability without a code change — which is §7.6's rule that a capability nobody measured
+    is never claimed, applied to the engine that did measure it.
+    """
+    assert not _engine().handles_handwriting()
+    assert _engine(handwriting_accepted=True).handles_handwriting()
+
+
+# -------------------------------------------------------------- honest availability ---
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "key"),
+    [(None, "k" * 32), (ENDPOINT, None), (ENDPOINT, "   "), ("", "k" * 32)],
+)
+def test_a_half_configuration_is_unavailable_rather_than_broken(
+    endpoint: str | None, key: str | None
+) -> None:
+    """§32.44. An endpoint without a key would fail on the first upload a student waited for;
+    an unavailable engine removes the image route from what is ever offered."""
+    assert not _engine(
+        endpoint=endpoint, credential=_credential([key] if key else [""])
+    ).available()
+
+
+def test_a_configured_engine_is_available() -> None:
+    assert _engine().available()
+
+
+def test_recognising_without_an_endpoint_names_the_variable_and_not_the_key() -> None:
+    """The failure has to be actionable and must not become a second place a credential can
+    appear (§21.1)."""
+    with pytest.raises(DocumentParseError, match="INGESTION_OCR_ENDPOINT"):
+        _engine(endpoint=None).recognise((_page(),))
+
+
+# ------------------------------------------------------------------ what is asked for ---
+
+
+def test_the_measured_model_and_the_pinned_api_version_are_what_is_sent(
+    service: _Service,
+) -> None:
+    """`prebuilt-layout` and `2024-11-30` are the pair every published number describes.
+
+    `prebuilt-read` is a seventh of the price and returns no paragraphs, no roles and no
+    tables — a swap would withdraw §10.4's addressing while the report still claimed to
+    describe the running system.
+    """
+    page = _page()
+
+    _engine().recognise((page,))
+
+    assert service.constructed[0]["endpoint"] == ENDPOINT
+    assert service.constructed[0]["api_version"] == API_VERSION
+    assert service.calls[0]["model_id"] == ANALYSIS_MODEL == "prebuilt-layout"
+    assert service.calls[0]["bytes"] == page.content
+
+
+def test_one_analysis_per_rendered_page(service: _Service) -> None:
+    """Pages are billed one at a time and §10.3.2's branch renders only the ones that need
+    OCR, so the call count is the cost §18.9 Group C actually pays."""
+    service.results = [_analysis(), _analysis(), _analysis()]
+
+    document = _engine().recognise((_page(1), _page(2), _page(3)))
+
+    assert len(service.calls) == 3
+    assert document.page_count == 3
+    assert [page.number for page in document.pages] == [1, 2, 3]
+
+
+def test_the_credential_is_resolved_for_every_page_rather_than_captured(
+    service: _Service,
+) -> None:
+    """§9.3, §21.1. The client is built once — it owns a connection pool — but a rotated key
+    takes effect on the next page rather than the next deploy."""
+    keys = ["a" * 32]
+    engine = _engine(credential=_credential(keys))
+    service.results = [_analysis(), _analysis()]
+
+    engine.recognise((_page(),))
+    keys.append("b" * 32)
+    engine.recognise((_page(),))
+
+    assert len(service.constructed) == 1
+    assert [call["key"] for call in service.calls] == ["a" * 32, "b" * 32]
+
+
+# ---------------------------------------------------------------------- the geometry ---
+
+
+def test_a_polygon_becomes_the_rectangle_a_citation_is_highlighted_from(
+    service: _Service,
+) -> None:
+    """§10.4's whole reason for existing, on one exactly-computable box.
+
+    32/320 and 9/90 of a 320x90 page, expressed as fractions of the visible page with a
+    top-left origin — the space `corpus_chunks.bbox` stores and `geometry.normalise` is the
+    only producer of.
+    """
+    service.results = [
+        _analysis(
+            paragraphs=[
+                {
+                    "content": "Cell Structure",
+                    "boundingRegions": [{"pageNumber": 1, "polygon": _box(32, 9, 288, 27)}],
+                    "spans": [{"offset": 0, "length": 14}],
+                }
+            ]
+        )
+    ]
+
+    block = _engine().recognise((_page(),)).pages[0].blocks[0]
+
+    assert block.page == 1
+    assert block.bbox is not None
+    assert block.bbox.left == pytest.approx(0.1)
+    assert block.bbox.width == pytest.approx(0.8)
+    assert block.bbox.top == pytest.approx(0.1)
+    assert block.bbox.height == pytest.approx(0.2)
+
+
+def test_a_page_reported_in_another_unit_lands_in_the_same_rectangle(
+    service: _Service,
+) -> None:
+    """The service reports pixels for a rasterised page and inches for a PDF.
+
+    The scale is derived from the two widths rather than from the unit's name, so a third
+    unit would still be correct — and a rectangle means the same thing whichever the service
+    chose.
+    """
+    service.results = [
+        _analysis(
+            unit="inch",
+            width=4.0,
+            paragraphs=[
+                {
+                    "content": "Cell Structure",
+                    "boundingRegions": [
+                        {"pageNumber": 1, "polygon": _box(0.4, 0.1125, 3.6, 0.3375)}
+                    ],
+                    "spans": [{"offset": 0, "length": 14}],
+                }
+            ],
+        )
+    ]
+
+    block = _engine().recognise((_page(),)).pages[0].blocks[0]
+
+    assert block.bbox is not None
+    assert block.bbox.left == pytest.approx(0.1)
+    assert block.bbox.width == pytest.approx(0.8)
+    assert block.bbox.top == pytest.approx(0.1)
+
+
+def test_a_paragraph_without_geometry_carries_neither_page_nor_rectangle(
+    service: _Service,
+) -> None:
+    """§10.4's pairing rule, held at the adapter rather than discovered at the check
+    constraint: a bbox without a page addresses nothing, and a page whose rectangle was lost
+    cannot satisfy §10.12's second verification."""
+    service.results = [
+        _analysis(
+            paragraphs=[
+                {"content": "Cell Structure", "spans": [{"offset": 0, "length": 14}]},
+                {
+                    "content": "The mitochondrion.",
+                    "boundingRegions": [{"pageNumber": 1, "polygon": [0.0, 0.0, 10.0]}],
+                    "spans": [{"offset": 15, "length": 18}],
+                },
+            ]
+        )
+    ]
+
+    blocks = _engine().recognise((_page(),)).pages[0].blocks
+
+    assert [(block.page, block.bbox) for block in blocks] == [(None, None), (None, None)]
+
+
+# -------------------------------------------------------------------------- the kinds ---
+
+
+def test_only_the_roles_that_cannot_delete_content_are_believed() -> None:
+    """The service's furniture roles are read as ordinary text, and that is a measurement.
+
+    `chunking.py` drops `FURNITURE` outright, so a wrong furniture label is a paragraph
+    deleted from the corpus with nothing failing while it happens. Reading the service's
+    `pageHeader`/`pageFooter`/`pageNumber` that way was scored over all 86 cases of
+    `eval/ocr/acceptance-v1` and made every page it touched worse — 0.7551 to 0.7499 mean
+    fidelity, and on `en-typeset-000` a 127-character body sentence labelled `pageHeader`.
+
+    `HEADING` survives chunking, so a wrong heading costs a label rather than a paragraph.
+    That asymmetry is the whole rule, and it is asserted here because a later "improvement"
+    that adds the furniture roles back would silently start deleting content.
+    """
+    from eulen.knowledge.ingestion.azure_ocr import _kind
+
+    assert _kind("title", False) is BlockKind.HEADING
+    assert _kind("sectionHeading", False) is BlockKind.HEADING
+    assert _kind("pageHeader", False) is BlockKind.TEXT
+    assert _kind("pageFooter", False) is BlockKind.TEXT
+    assert _kind("pageNumber", False) is BlockKind.TEXT
+    assert _kind("footnote", False) is BlockKind.TEXT
+    assert _kind(None, False) is BlockKind.TEXT
+    assert _kind("title", True) is BlockKind.TABLE
+
+
+def test_no_block_this_engine_produces_is_ever_discarded_as_furniture(
+    service: _Service,
+) -> None:
+    """The same rule at the boundary rather than in the helper, so it holds end to end."""
+    service.results = [
+        _analysis(
+            paragraphs=[
+                {
+                    "role": "pageHeader",
+                    "content": "Cell Structure",
+                    "spans": [{"offset": 0, "length": 14}],
+                },
+                {"role": "pageNumber", "content": "214", "spans": [{"offset": 34, "length": 3}]},
+            ]
+        )
+    ]
+
+    blocks = _engine().recognise((_page(),)).pages[0].blocks
+
+    assert BlockKind.FURNITURE not in {block.kind for block in blocks}
+
+
+def test_a_paragraph_inside_a_table_is_a_table_block(service: _Service) -> None:
+    """Matched on the analysis's own character spans rather than on overlapping rectangles.
+
+    The service reports table cells and paragraphs over one content string, so a span test is
+    exact where a geometric one would be a threshold nobody measured.
+    """
+    service.results = [
+        _analysis(
+            paragraphs=[
+                {"content": "Cell Structure", "spans": [{"offset": 0, "length": 14}]},
+                {"content": "214", "spans": [{"offset": 34, "length": 3}]},
+            ],
+            tables=[
+                {
+                    "rowCount": 1,
+                    "columnCount": 1,
+                    "cells": [],
+                    "spans": [{"offset": 34, "length": 3}],
+                }
+            ],
+        )
+    ]
+
+    blocks = _engine().recognise((_page(),)).pages[0].blocks
+
+    assert [block.kind for block in blocks] == [BlockKind.TEXT, BlockKind.TABLE]
+
+
+# -------------------------------------------------------------------- the confidences ---
+
+
+def test_confidence_is_the_mean_of_what_the_service_actually_scored(
+    service: _Service,
+) -> None:
+    """Per word, because that is the only score the layout model reports.
+
+    The page's is the mean of its words' — reporting the minimum would let one smudged word
+    condemn a clean page — and a block's is the mean of the words its own span covers, so
+    §10.3.3's gate 1 reads a measurement rather than a default.
+    """
+    service.results = [
+        _analysis(
+            paragraphs=[
+                {"content": "Cell Structure", "spans": [{"offset": 0, "length": 14}]},
+                {"content": "The mitochondrion.", "spans": [{"offset": 15, "length": 18}]},
+            ],
+            words=[
+                {
+                    "content": "Cell",
+                    "polygon": _box(0, 0, 8, 8),
+                    "span": {"offset": 0, "length": 4},
+                    "confidence": 0.9,
+                },
+                {
+                    "content": "Structure",
+                    "polygon": _box(9, 0, 20, 8),
+                    "span": {"offset": 5, "length": 9},
+                    "confidence": 0.8,
+                },
+                {
+                    "content": "The",
+                    "polygon": _box(0, 9, 8, 17),
+                    "span": {"offset": 15, "length": 3},
+                    "confidence": 0.4,
+                },
+            ],
+        )
+    ]
+
+    page = _engine().recognise((_page(),)).pages[0]
+
+    assert page.confidence == pytest.approx((0.9 + 0.8 + 0.4) / 3)
+    assert page.blocks[0].confidence == pytest.approx(0.85)
+    assert page.blocks[1].confidence == pytest.approx(0.4)
+
+
+def test_an_unscored_page_reports_no_confidence_rather_than_one(service: _Service) -> None:
+    """`parsers.py`'s rule: §10.3.3 publishes its own precision and recall, and a fabricated
+    confidence would make that number a fiction about a real cost model."""
+    service.results = [
+        _analysis(
+            paragraphs=[{"content": "Cell Structure", "spans": [{"offset": 0, "length": 14}]}]
+        )
+    ]
+
+    page = _engine().recognise((_page(),)).pages[0]
+
+    assert page.confidence is None
+    assert page.blocks[0].confidence is None
+
+
+# ------------------------------------------------------------------------ the shape ---
+
+
+def test_the_document_records_what_produced_it(service: _Service) -> None:
+    """`born_digital=False` is the branch §10.3.2's cost model turns on, and it is only
+    assertable by instrumentation if the instrument exists."""
+    service.results = [
+        _analysis(
+            paragraphs=[{"content": "Cell Structure", "spans": [{"offset": 0, "length": 14}]}]
+        )
+    ]
+
+    document = _engine().recognise((_page(),))
+
+    assert document.engine == AZURE_DOCUMENT_INTELLIGENCE_ENGINE
+    assert not document.born_digital
+    assert document.text == "Cell Structure"
+
+
+def test_a_page_with_no_text_is_an_empty_page_rather_than_a_missing_one(
+    service: _Service,
+) -> None:
+    """§10.3.3 gate 1 flags a page with nothing on it as `sparse_page`. Dropping it would make
+    it indistinguishable from a page nobody scanned."""
+    service.results = [_analysis()]
+
+    document = _engine().recognise((_page(),))
+
+    assert [page.number for page in document.pages] == [1]
+    assert document.pages[0].blocks == ()
+
+
+def test_lines_are_the_fallback_when_the_layout_model_grouped_nothing(
+    service: _Service,
+) -> None:
+    """A page the layout model returned no paragraph for is a page with text on it either
+    way, and losing it would be a silent hole in a scanned book."""
+    service.results = [
+        _analysis(
+            lines=[
+                {
+                    "content": "Cell Structure",
+                    "polygon": _box(32, 9, 288, 27),
+                    "spans": [{"offset": 0, "length": 14}],
+                }
+            ]
+        )
+    ]
+
+    blocks = _engine().recognise((_page(),)).pages[0].blocks
+
+    assert [block.text for block in blocks] == ["Cell Structure"]
+    assert blocks[0].bbox is not None
+
+
+def test_a_service_warning_travels_as_a_code_rather_than_as_its_prose(
+    service: _Service,
+) -> None:
+    """§21.1 keeps third-party text out of anything durable, and `ParsedDocument.warnings` is
+    written to the ingestion log."""
+    service.results = [
+        _analysis(warnings=[{"code": "InvalidPage", "message": "Page 1 could not be rotated."}])
+    ]
+
+    document = _engine().recognise((_page(),))
+
+    assert document.warnings == ("InvalidPage",)
+
+
+def test_the_same_warning_on_every_page_is_one_line_not_three_hundred(
+    service: _Service,
+) -> None:
+    """A scanned book is hundreds of pages, and a warning the service raises on each of them is
+    one fact about the document."""
+    repeated = [{"code": "InvalidPage", "message": "..."}]
+    service.results = [_analysis(warnings=repeated) for _ in range(3)]
+
+    document = _engine().recognise((_page(1), _page(2), _page(3)))
+
+    assert document.warnings == ("InvalidPage",)
+
+
+# ----------------------------------------------------------------------- the failures ---
+
+
+def test_an_analysis_that_did_not_finish_is_a_failure_and_not_a_blank_page(
+    service: _Service,
+) -> None:
+    """The SDK's `result(timeout=...)` is not a deadline that raises.
+
+    It joins its polling thread with that timeout and then returns whatever resource it has,
+    which for an unfinished analysis deserialises into an `AnalyzeResult` with no pages.
+    Unguarded, a hung request would enter a scanned book as a blank page carrying a
+    `sparse_page` flag — a lie about a page that was never read, and the kind that nothing
+    downstream can detect.
+    """
+    service.results = [_analysis()]
+    service.finishes = False
+
+    with pytest.raises(DocumentParseError, match="did not finish"):
+        _engine().recognise((_page(),))
+
+
+def test_the_analysis_deadline_is_the_one_the_engine_was_given(service: _Service) -> None:
+    """A ceiling so a worker thread is not held by a request the service will never answer."""
+    service.results = [_analysis()]
+
+    _engine(timeout_seconds=12.5).recognise((_page(),))
+
+    assert service.poller.timeout == 12.5
+
+
+def test_a_service_failure_never_carries_its_own_message(service: _Service) -> None:
+    """§21.1. The status code is kept because it is what separates an expired key from a
+    throttled account from a page the service refused; the provider's prose is not."""
+    failure = HttpResponseError(message="Invalid subscription key abcd1234 for eastus")
+    failure.status_code = 401
+    service.results = [failure]
+
+    with pytest.raises(DocumentParseError) as raised:
+        _engine().recognise((_page(),))
+
+    assert "401" in str(raised.value)
+    assert "HttpResponseError" in str(raised.value)
+    assert "abcd1234" not in str(raised.value)
+    assert raised.value.engine == AZURE_DOCUMENT_INTELLIGENCE_ENGINE
+
+
+def test_a_malformed_credential_fails_the_parse_rather_than_the_process(
+    service: _Service,
+) -> None:
+    """A key that is set but malformed passes `available()` and fails on first use.
+
+    Converted to a `DocumentParseError` so it ends as an honest `failed` ingest status rather
+    than a job that retries forever, and the message names `INGESTION_OCR_API_KEY` and never
+    what was in it (§21.1).
+    """
+    engine = _engine(credential=_credential(["not a well formed key"]))
+
+    with pytest.raises(DocumentParseError) as raised:
+        engine.recognise((_page(),))
+
+    assert "INGESTION_OCR_API_KEY" in str(raised.value)
+    assert "not a well formed key" not in str(raised.value)
+
+
+def test_a_transport_failure_is_the_document_s_problem_and_not_a_crash(
+    service: _Service,
+) -> None:
+    """`DocumentParseError` ends as an honest `failed` ingest status; an unhandled
+    `AzureError` would end as a 500 nobody can explain."""
+    service.results = [ServiceRequestError(message="connection to eastus timed out")]
+
+    with pytest.raises(DocumentParseError, match="ServiceRequestError"):
+        _engine().recognise((_page(),))
