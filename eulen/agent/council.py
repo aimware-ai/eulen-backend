@@ -1,0 +1,387 @@
+"""Council — independent takes, cross-review, first-person synthesis (§13).
+
+## Model Experience
+
+**Model-visible text:** the shared question, replayed unchanged for every stage; one
+trailing role message per panelist at the take stage (`PANELIST_ROLES`); each other
+panelist's take, at the review stage; and `SYNTHESIS_INSTRUCTION` at the last.
+
+**Token effect:** the most token-hungry surface in the product (§13.3) —
+`council_panelist_count` independent takes, the same number of cross-reviews, and one
+synthesis pass, all at the student's own Council reasoning setting (§13.4). Priced as
+one flat ≈30-credit action weight (§18.3), reconciled against real `usage` at
+settlement exactly as every other call is (§18.6).
+
+**KV cache effect:** this is §32.32's whole point. **Panelists differ by a trailing
+role message, never by system prompt** — every take request replays the identical
+`(region A, question)` prefix and appends one different final message, so N-1 of the N
+takes read that shared prefix from the provider's cache instead of paying full price
+for it N times over.
+
+---
+
+**Independent means independent: no panelist sees another's take until the review
+stage** (§13.2). The take calls are issued concurrently precisely so none of them can
+be biased by an answer that has not been computed yet — running them sequentially would
+not violate this, but concurrency is what makes it true by construction rather than by
+discipline at a call site.
+
+**A panelist reviews the *others'*, never its own** (§13.2 step 3) — the review prompt
+for panelist *i* lists every take except panelist *i*'s.
+
+**The synthesis speaks as Eulen, not as a committee transcript** (§13.2 step 4,
+§26.3's no-internal-disclosure rule extended here): nothing in `SYNTHESIS_INSTRUCTION`
+names an "agent", a "panelist", or a model — the deliberation is visible to the student
+as their own product feature, never as an implementation detail leaking into the
+answer's voice.
+
+**One reservation for the whole session, settled from real usage** (§18.5, §18.6) —
+the same reasoning `deep_research.py` documents at length: `credits.settle()` derives
+the right figure from whatever `ModelCall`s were actually made, so a failure partway
+through still settles honestly rather than needing a separate release path.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import uuid
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Final
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from config.base import AppSettings
+from eulen.accounts import errors as accounts_errors
+from eulen.accounts.credits import CreditService, refusal_error
+from eulen.accounts.ledger import Purpose, Reservation
+from eulen.accounts.metering import Action, Pool
+from eulen.accounts.models import ReasoningTemperature, User
+from eulen.accounts.subscriptions import Subscription
+from eulen.accounts.subscriptions import resolve as resolve_subscription
+from eulen.agent.models import CouncilSession, CouncilStage, CouncilStatus, CouncilTake
+from eulen.chat.streaming import GenerationStream, NotificationStream, done, error
+from eulen.data.engine import Database
+from eulen.inference.admission import AdmissionController
+from eulen.inference.client import InferenceClient, InferenceRequest
+from eulen.inference.metered import Turn as MeteredTurn
+from eulen.inference.prompt import region_a
+from eulen.inference.reasoning import ReasoningEffort, effort_for
+from eulen.inference.structured import StructuredOutput
+from eulen.inference.wire import Message as WireMessage
+
+logger = logging.getLogger(__name__)
+
+PANELIST_ROLES: Final[tuple[str, ...]] = (
+    "You are one of several independent thinkers asked this question separately, with "
+    "no knowledge of what the others will say. Answer rigorously and carefully, "
+    "favouring precision over breadth — you would rather be narrowly right than "
+    "broadly plausible.",
+    "You are one of several independent thinkers asked this question separately, with "
+    "no knowledge of what the others will say. Answer by looking for what is easy to "
+    "miss — an assumption worth questioning, an angle a straightforward reading would "
+    "skip.",
+    "You are one of several independent thinkers asked this question separately, with "
+    "no knowledge of what the others will say. Answer practically, oriented toward "
+    "what the student can actually do or conclude from this.",
+    "You are one of several independent thinkers asked this question separately, with "
+    "no knowledge of what the others will say. Answer by stress-testing the obvious "
+    "response — where would it break, what would a skeptic say.",
+)
+"""§13.2's "same committed base model given different roles/framings" (§13.3), as the
+trailing message each panelist's request differs by. Four archetypes because
+`council_panelist_count` defaults to four; a deployment that raises the count cycles
+through these rather than needing a fifth distinct voice, which costs nothing more —
+the framings are meant to be genuinely different postures, not an enumeration that
+must grow with the count."""
+
+REVIEW_INSTRUCTION_TEMPLATE: Final = (
+    "Here is how the other independent takes on this same question answered it:\n\n"
+    "{others}\n\n"
+    "Review them — not your own answer, which is not shown here again. What is strong "
+    "in what they said, what is missing, and what would you push back on? Be specific "
+    "and brief."
+)
+
+SYNTHESIS_INSTRUCTION: Final = (
+    "Several independent takes on the student's question were produced and each was "
+    "reviewed by the others. Here is the full deliberation:\n\n{deliberation}\n\n"
+    "Write the final answer to the student's question in your own voice, as yourself "
+    "— not as a summary of a discussion and not naming any participant. Combine what "
+    "was strong across the takes, resolve what they disagreed on where you can, and "
+    "be honest about what remains genuinely uncertain."
+)
+
+
+def _panelist_role(index: int) -> str:
+    return PANELIST_ROLES[index % len(PANELIST_ROLES)]
+
+
+async def start(
+    session: AsyncSession,
+    *,
+    user: User,
+    subscription: Subscription,
+    question: str,
+    credit_service: CreditService,
+    now: datetime | None = None,
+) -> CouncilSession:
+    """Reserve and open one Council session (§13.2, §18.5).
+
+    Escape-exclusivity and the general-pool admission are both enforced by
+    `credit_service.reserve` refusing before any reservation is taken — the same
+    "refuses before the block is entered" property `MeteredInference.turn` documents,
+    reused manually here for the reason `deep_research.py`'s own docstring gives:
+    settlement, not release, is what a run's real cost needs.
+    """
+    moment = now if now is not None else datetime.now(UTC)
+    dial = user.council_reasoning_default
+    effort = effort_for(Purpose.COUNCIL_TAKE, dial)
+
+    admission = await credit_service.reserve(
+        session, subscription, action=Action.COUNCIL_DELIBERATION, now=moment
+    )
+    if admission.reservation is None:
+        raise refusal_error(admission)
+
+    council_session = CouncilSession(
+        user_id=user.id,
+        question=question,
+        status=CouncilStatus.QUEUED,
+        reasoning_effort=effort.value,
+        reservation_id=admission.reservation.id,
+        credits_reserved=admission.reservation.credits,
+    )
+    session.add(council_session)
+    await session.flush()
+    return council_session
+
+
+class RunCollaborators:
+    """The worker-process collaborators one Council session needs."""
+
+    def __init__(
+        self,
+        *,
+        database: Database,
+        client: InferenceClient,
+        structured: StructuredOutput,
+        admission: AdmissionController,
+        credit_service: CreditService,
+        stream: GenerationStream,
+        notifications: NotificationStream,
+        settings: AppSettings,
+    ) -> None:
+        self.database = database
+        self.client = client
+        self.structured = structured
+        self.admission = admission
+        self.credits = credit_service
+        self.stream = stream
+        self.notifications = notifications
+        self.settings = settings
+
+
+async def execute(session_id: uuid.UUID, collaborators: RunCollaborators) -> None:
+    """The worker job body: takes, reviews, synthesis, settle."""
+    async with collaborators.database.session() as session:
+        council_session = await session.get(CouncilSession, session_id)
+        if council_session is None or council_session.status not in (
+            CouncilStatus.QUEUED,
+            CouncilStatus.RUNNING,
+        ):
+            return
+        user = await session.get(User, council_session.user_id)
+        if user is None or council_session.reservation_id is None:  # pragma: no cover
+            return
+        subscription = await resolve_subscription(session, council_session.user_id)
+        council_session.status = CouncilStatus.RUNNING
+        await session.flush()
+        user_id = council_session.user_id
+        question = council_session.question
+        dial = user.council_reasoning_default
+        language = user.preferred_language
+        reservation = Reservation(
+            id=council_session.reservation_id,
+            user_id=user_id,
+            action=Action.COUNCIL_DELIBERATION,
+            pool=Pool.GENERAL,
+            credits=(
+                council_session.credits_reserved
+                if council_session.credits_reserved is not None
+                else Decimal(0)
+            ),
+            from_overage=False,
+        )
+
+    turn = MeteredTurn(
+        client=collaborators.client,
+        structured=collaborators.structured,
+        admission=collaborators.admission,
+        subscription=subscription,
+        reservation=reservation,
+    )
+    settings = collaborators.settings
+    panelist_count = settings.council_panelist_count
+    prefix: tuple[WireMessage, ...] = (region_a(language), WireMessage.user(question))
+    effort = effort_for(Purpose.COUNCIL_TAKE, dial)
+
+    try:
+        takes = tuple(
+            await asyncio.gather(
+                *(
+                    _take(turn, prefix=prefix, effort=effort, role=_panelist_role(index))
+                    for index in range(panelist_count)
+                )
+            )
+        )
+        await _record(collaborators.database, session_id, stage=CouncilStage.TAKE, entries=takes)
+
+        reviews = tuple(
+            await asyncio.gather(
+                *(
+                    _review(turn, prefix=prefix, effort=effort, index=index, takes=takes)
+                    for index in range(panelist_count)
+                )
+            )
+        )
+        await _record(
+            collaborators.database, session_id, stage=CouncilStage.REVIEW, entries=reviews
+        )
+
+        synthesis_text, synthesis_id = await _synthesise(
+            turn, prefix=prefix, dial=dial, takes=takes, reviews=reviews
+        )
+        await _record(
+            collaborators.database,
+            session_id,
+            stage=CouncilStage.SYNTHESIS,
+            entries=((None, synthesis_text, synthesis_id),),
+        )
+
+        async with collaborators.database.session() as session:
+            finished = await session.get(CouncilSession, session_id)
+            if finished is not None:
+                finished.status = CouncilStatus.COMPLETED
+                finished.finished_at = datetime.now(UTC)
+                await session.flush()
+        await collaborators.stream.publish(str(session_id), done(message_id=str(session_id)))
+
+    except Exception:
+        logger.exception("Council session failed", extra={"council_session_id": str(session_id)})
+        async with collaborators.database.session() as session:
+            failed = await session.get(CouncilSession, session_id)
+            if failed is not None:
+                failed.status = CouncilStatus.FAILED
+                failed.finished_at = datetime.now(UTC)
+                await session.flush()
+        await collaborators.stream.publish(
+            str(session_id), error(accounts_errors.ErrorCode.PROVIDER_UNAVAILABLE.value)
+        )
+        raise
+    finally:
+        async with collaborators.database.session() as session:
+            await collaborators.credits.settle(
+                session,
+                subscription,
+                reservation=reservation,
+                calls=turn.calls,
+                at=datetime.now(UTC),
+            )
+        await collaborators.notifications.publish(str(user_id), done(message_id=str(session_id)))
+
+
+async def _take(
+    turn: MeteredTurn, *, prefix: tuple[WireMessage, ...], effort: ReasoningEffort, role: str
+) -> tuple[str, str, uuid.UUID]:
+    """One independent panelist's first-pass answer (§13.2 step 2, §13.3)."""
+    call_id = uuid.uuid4()
+    request = InferenceRequest(
+        messages=(*prefix, WireMessage.user(role)),
+        purpose=Purpose.COUNCIL_TAKE,
+        effort=effort,
+    )
+    completion = await turn.complete(request)
+    return role, completion.message.content, call_id
+
+
+async def _review(
+    turn: MeteredTurn,
+    *,
+    prefix: tuple[WireMessage, ...],
+    effort: ReasoningEffort,
+    index: int,
+    takes: tuple[tuple[str, str, uuid.UUID], ...],
+) -> tuple[str, str, uuid.UUID]:
+    """One panelist reviewing every *other* take (§13.2 step 3)."""
+    own_role = _panelist_role(index)
+    others = "\n\n".join(
+        f"Take {position + 1}: {content}"
+        for position, (_, content, _) in enumerate(takes)
+        if position != index
+    )
+    call_id = uuid.uuid4()
+    request = InferenceRequest(
+        messages=(*prefix, WireMessage.user(REVIEW_INSTRUCTION_TEMPLATE.format(others=others))),
+        purpose=Purpose.COUNCIL_REVIEW,
+        effort=effort,
+    )
+    completion = await turn.complete(request)
+    return own_role, completion.message.content, call_id
+
+
+async def _synthesise(
+    turn: MeteredTurn,
+    *,
+    prefix: tuple[WireMessage, ...],
+    dial: ReasoningTemperature,
+    takes: tuple[tuple[str, str, uuid.UUID], ...],
+    reviews: tuple[tuple[str, str, uuid.UUID], ...],
+) -> tuple[str, uuid.UUID]:
+    """§13.2 step 4: one final pass, in Eulen's own voice."""
+    deliberation = "\n\n".join(
+        (
+            "\n\n".join(f"Take: {content}" for _, content, _ in takes),
+            "\n\n".join(f"Review: {content}" for _, content, _ in reviews),
+        )
+    )
+    instruction = SYNTHESIS_INSTRUCTION.format(deliberation=deliberation)
+    request = InferenceRequest(
+        messages=(*prefix, WireMessage.user(instruction)),
+        purpose=Purpose.COUNCIL_SYNTHESIS,
+        effort=effort_for(Purpose.COUNCIL_SYNTHESIS, dial),
+    )
+    completion = await turn.complete(request)
+    return completion.message.content, uuid.uuid4()
+
+
+async def _record(
+    database: Database,
+    session_id: uuid.UUID,
+    *,
+    stage: CouncilStage,
+    entries: tuple[tuple[str | None, str, uuid.UUID], ...],
+) -> None:
+    async with database.session() as session:
+        for agent_role, content, call_id in entries:
+            session.add(
+                CouncilTake(
+                    session_id=session_id,
+                    stage=stage,
+                    agent_role=agent_role,
+                    content=content,
+                    generation_id=call_id,
+                )
+            )
+        await session.flush()
+
+
+__all__ = [
+    "PANELIST_ROLES",
+    "REVIEW_INSTRUCTION_TEMPLATE",
+    "SYNTHESIS_INSTRUCTION",
+    "RunCollaborators",
+    "execute",
+    "start",
+]

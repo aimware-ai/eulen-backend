@@ -1,0 +1,252 @@
+"""The Library service: flat, searchable, taggable — search-first, never a folder tree
+(§16.1).
+
+**Three ways a `library_items` row is born**, and this module owns all three write paths
+beyond the upload one (`ingestion.py` owns that, because it is asynchronous):
+
+- `create_bookmark` — a pointer at a document already in the corpus, never a copy.
+- `pin_passage` — a specific chat citation, copied into a new personal document.
+- Reference-manager import lands its own rows through
+  `reference_manager/service.py`, which this module does not call.
+
+**A bookmark never crosses tenancy.** A student may only bookmark a document that is
+either unowned (book/paper/web) or their own — never another student's personal upload,
+which `_bookmarkable` refuses before a row is written.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime
+
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from eulen.accounts import errors
+from eulen.chat.models import Message, MessageCitation, Thread
+from eulen.knowledge import corpus
+from eulen.knowledge.corpus import EmbedManyFn
+from eulen.knowledge.models import (
+    CorpusChunk,
+    CorpusChunkEmbedding,
+    CorpusDocument,
+    DocumentKind,
+)
+from eulen.workspace.models import LibraryItem, LibraryItemKind
+
+
+async def list_items(
+    session: AsyncSession,
+    owner_user_id: uuid.UUID,
+    *,
+    query: str | None = None,
+    tag: str | None = None,
+    limit: int = 50,
+    before: datetime | None = None,
+) -> tuple[LibraryItem, ...]:
+    """A flat, newest-first page of this student's Library (§16.1).
+
+    `query` matches the denormalised `title` alone — a Library item's title is what a
+    student searches by, and the corpus text behind it is retrieval's own concern, not
+    a second search surface duplicating it.
+    """
+    statement = select(LibraryItem).where(LibraryItem.user_id == owner_user_id)
+    if query:
+        statement = statement.where(LibraryItem.title.ilike(f"%{query}%"))
+    if tag:
+        statement = statement.where(LibraryItem.tags.contains([tag]))
+    if before is not None:
+        statement = statement.where(LibraryItem.created_at < before)
+    statement = statement.order_by(LibraryItem.created_at.desc()).limit(limit)
+    found = await session.execute(statement)
+    return tuple(found.scalars().all())
+
+
+async def get_item(
+    session: AsyncSession, owner_user_id: uuid.UUID, item_id: uuid.UUID
+) -> LibraryItem:
+    item = await session.get(LibraryItem, item_id)
+    if item is None or item.user_id != owner_user_id:
+        raise errors.not_found()
+    return item
+
+
+async def update(
+    session: AsyncSession,
+    owner_user_id: uuid.UUID,
+    item_id: uuid.UUID,
+    *,
+    tags: tuple[str, ...] | None = None,
+    note: str | None = None,
+) -> LibraryItem:
+    """Edit a Library item's own metadata — never the document behind it."""
+    item = await get_item(session, owner_user_id, item_id)
+    if tags is not None:
+        item.tags = list(tags)
+    if note is not None:
+        item.note = note
+    await session.flush()
+    return item
+
+
+async def delete_item(session: AsyncSession, owner_user_id: uuid.UUID, item_id: uuid.UUID) -> None:
+    """Remove a Library item, and the corpus document it owns, if any.
+
+    A bookmark owns nothing — removing it only removes the pointer. Every other kind
+    owns a `corpus_documents` row, and removing the item removes that document's chunks,
+    embeddings and the document itself, so no orphaned personal content lingers in the
+    corpus after its Library entry is gone.
+    """
+    item = await get_item(session, owner_user_id, item_id)
+    if item.kind is not LibraryItemKind.BOOKMARK:
+        chunk_ids = (
+            await session.execute(
+                select(CorpusChunk.id).where(CorpusChunk.document_id == item.id)
+            )
+        ).scalars().all()
+        if chunk_ids:
+            await session.execute(
+                delete(CorpusChunkEmbedding).where(CorpusChunkEmbedding.chunk_id.in_(chunk_ids))
+            )
+            await session.execute(delete(CorpusChunk).where(CorpusChunk.id.in_(chunk_ids)))
+        await session.execute(delete(CorpusDocument).where(CorpusDocument.id == item.id))
+    await session.delete(item)
+    await session.flush()
+
+
+class NotBookmarkableError(ValueError):
+    """A document that belongs to another student, and so may not be bookmarked."""
+
+
+async def _bookmarkable(
+    session: AsyncSession, owner_user_id: uuid.UUID, document_id: uuid.UUID
+) -> CorpusDocument:
+    document = await session.get(CorpusDocument, document_id)
+    if document is None:
+        raise errors.not_found()
+    if document.owner_user_id is not None and document.owner_user_id != owner_user_id:
+        raise NotBookmarkableError(str(document_id))
+    return document
+
+
+async def create_bookmark(
+    session: AsyncSession,
+    owner_user_id: uuid.UUID,
+    *,
+    document_id: uuid.UUID,
+    tags: tuple[str, ...] = (),
+    note: str | None = None,
+) -> LibraryItem:
+    """Point at an existing corpus document, never a copy of it (§16.1)."""
+    document = await _bookmarkable(session, owner_user_id, document_id)
+    item = LibraryItem(
+        id=uuid.uuid4(),
+        user_id=owner_user_id,
+        kind=LibraryItemKind.BOOKMARK,
+        title=document.title,
+        tags=list(tags),
+        note=note,
+        bookmarked_document_id=document.id,
+    )
+    session.add(item)
+    await session.flush()
+    return item
+
+
+class CitationNotOwnedError(ValueError):
+    """A citation that does not belong to this student's own conversation."""
+
+
+async def _owned_citation(
+    session: AsyncSession, owner_user_id: uuid.UUID, message_citation_id: uuid.UUID
+) -> tuple[CorpusChunk, CorpusDocument]:
+    citation = await session.get(MessageCitation, message_citation_id)
+    if citation is None:
+        raise errors.not_found()
+    message = await session.get(Message, citation.message_id)
+    if message is None:  # pragma: no cover — a citation always has its message
+        raise errors.not_found()
+    thread = await session.get(Thread, message.thread_id)
+    if thread is None or thread.user_id != owner_user_id:  # pragma: no cover — same
+        raise CitationNotOwnedError(str(message_citation_id))
+    chunk = await session.get(CorpusChunk, citation.chunk_id)
+    if chunk is None:
+        raise errors.not_found()
+    source_document = await session.get(CorpusDocument, chunk.document_id)
+    if source_document is None:  # pragma: no cover — a chunk always has its document
+        raise errors.not_found()
+    return chunk, source_document
+
+
+async def pin_passage(
+    session: AsyncSession,
+    owner_user_id: uuid.UUID,
+    *,
+    message_citation_id: uuid.UUID,
+    tags: tuple[str, ...] = (),
+    note: str | None = None,
+    english_configuration: str,
+    arabic_configuration: str,
+    embedding_model: str | None = None,
+    embed: EmbedManyFn | None = None,
+) -> LibraryItem:
+    """Save one cited passage as a new, personal document — never the whole source
+    (§16.1).
+
+    Copies the chunk's own text and page, never its `bbox`: a highlight rectangle
+    addresses a rendered page image of the *original* document, and this new document
+    has no page image of its own for it to point at.
+    """
+    chunk, source_document = await _owned_citation(session, owner_user_id, message_citation_id)
+
+    document_id = uuid.uuid4()
+    document = await corpus.add_document(
+        session,
+        kind=DocumentKind.USER_UPLOAD,
+        title=source_document.title,
+        language=source_document.language,
+        licence_cleared_at=datetime.now(UTC),
+        owner_user_id=owner_user_id,
+        document_id=document_id,
+    )
+    written = await corpus.add_chunk(
+        session,
+        document,
+        body=chunk.text,
+        order_index=0,
+        page=chunk.page,
+        english_configuration=english_configuration,
+        arabic_configuration=arabic_configuration,
+    )
+    if embed is not None and embedding_model is not None:
+        vectors = await embed((written.text,))
+        if vectors is not None:
+            await corpus.add_embedding(
+                session, written, model=embedding_model, embedding=vectors[0]
+            )
+
+    item = LibraryItem(
+        id=document_id,
+        user_id=owner_user_id,
+        kind=LibraryItemKind.PINNED_PASSAGE,
+        title=source_document.title,
+        tags=list(tags),
+        note=note,
+        source_document_id=source_document.id,
+        source_chunk_id=chunk.id,
+    )
+    session.add(item)
+    await session.flush()
+    return item
+
+
+__all__ = [
+    "CitationNotOwnedError",
+    "NotBookmarkableError",
+    "create_bookmark",
+    "delete_item",
+    "get_item",
+    "list_items",
+    "pin_passage",
+    "update",
+]

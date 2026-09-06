@@ -56,6 +56,10 @@ from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
 from eulen.accounts.errors import ApiError, handle_api_error
 from eulen.accounts.identity import LAUNCH_PROVIDER, OidcIdentityProvider
 from eulen.accounts.institution_admin import router as institution_router
+from eulen.agent.router import internal_router as agent_internal_router
+from eulen.agent.router import router as agent_router
+from eulen.agent.runtime import STATE_ATTRIBUTE as AGENT_STATE_ATTRIBUTE
+from eulen.agent.runtime import build_agent_runtime
 from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.billing.admin import router as admin_router
 from eulen.billing.catalogue import StripeCatalogue
@@ -68,6 +72,7 @@ from eulen.chat.attachment_router import router as attachment_router
 from eulen.chat.router import router as chat_router
 from eulen.chat.runtime import STATE_ATTRIBUTE as CHAT_STATE_ATTRIBUTE
 from eulen.chat.runtime import build_chat_runtime
+from eulen.chat.streaming import GenerationStream, NotificationStream
 from eulen.data import Database, ObjectStorage, RedisConnection, register_dependencies
 from eulen.inference.runtime import STATE_ATTRIBUTE as INFERENCE_STATE_ATTRIBUTE
 from eulen.inference.runtime import (
@@ -82,6 +87,13 @@ from eulen.observability import CorrelationIdMiddleware, configure_observability
 from eulen.observability.router import router as health_router
 from eulen.security import CorrelationThresholds, RateLimiter, TurnstileVerifier
 from eulen.worker import redis_settings
+from eulen.workspace.cards_router import router as cards_router
+from eulen.workspace.export_router import router as export_router
+from eulen.workspace.library_router import router as library_router
+from eulen.workspace.reference_manager_router import router as reference_manager_router
+from eulen.workspace.runtime import STATE_ATTRIBUTE as WORKSPACE_STATE_ATTRIBUTE
+from eulen.workspace.runtime import build_workspace_runtime
+from eulen.workspace.writer_router import router as writer_router
 
 logger = logging.getLogger(__name__)
 
@@ -175,6 +187,33 @@ def _build_lifespan(
                 gateway=gateway,
                 processor=EventProcessor(gateway, build_overage_rate(settings)),
                 queue=queue,
+            ),
+        )
+
+        # §12–§16.5, built after chat because Deep Research writes into a thread the
+        # same way an ordinary turn does, and shares its reattachment mechanism (§7.5).
+        setattr(
+            app.state,
+            AGENT_STATE_ATTRIBUTE,
+            build_agent_runtime(
+                settings,
+                database,
+                inference,
+                knowledge,
+                GenerationStream(redis),
+                NotificationStream(redis),
+                queue,
+            ),
+        )
+
+        # §16.1–§16.4, built last because it shares the inference client's embedder and
+        # the ingestion pipeline every earlier runtime already assembled (§0.3's ordering
+        # applied to a layer with no model call of its own).
+        setattr(
+            app.state,
+            WORKSPACE_STATE_ATTRIBUTE,
+            build_workspace_runtime(
+                settings, database, storage, inference, ingestion, redis, queue
             ),
         )
 
@@ -281,9 +320,16 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     app.include_router(attachment_router)
     app.include_router(memory_router)
     app.include_router(billing_router)
+    app.include_router(agent_router)
+    app.include_router(library_router)
+    app.include_router(writer_router)
+    app.include_router(cards_router)
+    app.include_router(export_router)
+    app.include_router(reference_manager_router)
     # Outside `/v1` and out of the published schema: machine-only administrative
     # operations, authenticated by signed request rather than by bearer token (§19.6).
     app.include_router(admin_router)
+    app.include_router(agent_internal_router)
 
     logger.info(
         "Application configured",

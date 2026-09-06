@@ -968,6 +968,231 @@ class AppSettings(BaseSettings):
     been recorded. **The phase completes with no manifest at all** -- §10.1.1 makes an
     absent book library ordinary fallback rather than failure."""
 
+    # ------------------------------------------------- agentic capability (§12-16.5) — P10 ---
+
+    deep_research_batch_ceiling: int = Field(default=6, gt=0)
+    """The hard batch ceiling on one Deep Research run (§12.3).
+
+    A pathological query must not consume an entire run regardless of what the
+    confidence signal says. Six batches is enough room for the stop condition to reach
+    saturation on an ordinary query and a firm backstop against one that never will."""
+
+    deep_research_tool_call_ceiling: int = Field(default=20, gt=0)
+    """The hard ceiling on tool calls across one Deep Research run (§14.4).
+
+    The backstop behind the repeat-tool-reminder: a model that ignores the reminder and
+    keeps calling tools must still stop, because a runaway loop spends the student's
+    credits directly."""
+
+    deep_research_search_result_budget: int = Field(default=30, gt=0)
+    """Hidden, non-model-facing cap on search results merged into one run (§14.4).
+
+    Round-robin merged across queries rather than concatenated and truncated, which is
+    what makes this a coverage bound rather than a first-queries-win bound. Not
+    disclosed to the model: the tool schema stays stable regardless of what this value
+    is tuned to."""
+
+    deep_research_query_budget: int = Field(default=8, gt=0)
+    """Hidden, non-model-facing cap on distinct search queries per run (§14.4)."""
+
+    deep_research_output_character_budget: int = Field(default=20_000, gt=0)
+    """Hidden, non-model-facing cap on merged tool-result characters per round (§14.4).
+
+    Bounds how much a single round of tool results can grow the run's own context,
+    independent of the model's own context budget (§8)."""
+
+    tool_call_timeout_seconds: float = Field(default=25.0, gt=0.0)
+    """Cooperative per-tool-call timeout, where a tool does not declare its own (§14.4).
+
+    §14.4 makes per-tool timeouts something "declared by the tool itself rather than
+    imposed uniformly"; this is the fallback for a tool that declares none."""
+
+    deep_research_stop_threshold: float = Field(default=0.7, ge=0.0, le=1.0)
+    """The confidence threshold a Deep Research run stops at (§12.3, §32.47).
+
+    "Unvalidated defaults, not laws" — calibrated against Eulen's own corpora before
+    being trusted, separately per language (§12.3). This is the English default; see
+    `deep_research_stop_threshold_ar` for Arabic's."""
+
+    deep_research_stop_threshold_ar: float = Field(default=0.7, ge=0.0, le=1.0)
+    """Arabic's stop threshold, held separately from English's (§12.3).
+
+    §12.3 requires calibration "separately per language, because the coverage term is
+    purely lexical and surface term-frequency is a poor coverage proxy under Arabic
+    morphology" — a single shared threshold would silently assume the two calibrate
+    alike."""
+
+    deep_research_stop_weight_coverage: float = Field(default=0.4, ge=0.0, le=1.0)
+    """The coverage term's weight in §12.3's stop-condition formula."""
+
+    deep_research_stop_weight_consistency: float = Field(default=0.3, ge=0.0, le=1.0)
+    """The consistency term's weight in §12.3's stop-condition formula."""
+
+    deep_research_stop_weight_saturation: float = Field(default=0.3, ge=0.0, le=1.0)
+    """The saturation term's weight in §12.3's stop-condition formula."""
+
+    deep_research_mach_run_cap_per_5d: int = Field(default=1, ge=0)
+    """Mach's "limited" Deep Research allowance, as a run count per rolling 5 days
+    (§12.4, §33.2 item 2).
+
+    **This number is not founder-decided.** §33.2 item 2 defers the numeric allowance
+    explicitly pending item 1 — Elicit's real licensing terms, which the 2,579-credit
+    weight itself is provisionally amortized from — and the implementation plan places
+    the enforcing parameter here as "ships configurable" rather than holding the whole
+    tier gate for a commercial conversation. **A run-count cap rather than a
+    credit-weight cap, deliberately**: §12.5 records that one Deep Research call
+    already costs more than Mach's *entire* 5-day general-pool capacity
+    (2,579 against 2,376), so a credit-weight gate on top of the general pool would
+    refuse every Mach attempt outright regardless of this setting — which is not what
+    "limited" means. Counted independently of the general pool's own admission check,
+    both of which a run must pass. **Revisit alongside §33.2 item 1** rather than
+    trusting this default as calibrated."""
+
+    council_panelist_count: int = Field(default=4, gt=0)
+    """How many independent agents take Council's first stage (§13.2, §13.5).
+
+    `credit_weight_council`'s ≈30-credit weight is modelled as "4 independent agents
+    plus 1 synthesis pass at High-reasoning-equivalent cost" (§13.5) — an economics-model
+    assumption the implementation must reconcile with rather than diverge from silently.
+    This is the reconciling value; changing panelist count without re-deriving the
+    weight is exactly the drift §13.5 warns against."""
+
+    scheduled_task_min_interval_minutes: int = Field(default=5, gt=0)
+    """The floor on a recurring task's interval, in minutes (§14.2). [DECIDED]
+
+    Prevents a runaway schedule from becoming a self-inflicted denial of service."""
+
+    monitoring_max_consecutive_failures: int = Field(default=3, gt=0)
+    """How many consecutive failures a recurring-monitoring task tolerates before it
+    self-pauses and notifies (§14.3).
+
+    Not founder-decided upstream — §14.3 requires the behaviour ("self-pauses after N
+    consecutive failures") without naming N. Three tolerates one restyled page and one
+    transient fetch failure without silencing a task that is still working, while
+    stopping short of running indefinitely against a target that has genuinely gone."""
+
+    credit_weight_agent_task: float = Field(default=1.0, gt=0.0)
+    """The baseline weight of one agent-task run's own dispatch (§18.9).
+
+    Distinct from the credit weight of whatever the task's *content* turns out to be: a
+    parallel-research task that launches a real Deep Research run reserves
+    `Action.DEEP_RESEARCH` for that run separately, and this weight covers only the
+    lightweight shapes — a monitoring check, a deadline-prep assembly pass — that have
+    no dedicated weight of their own. Pegged to a Low-reasoning message because neither
+    shape does materially more work than one; recalibrate from the ledger once real
+    usage exists, exactly as `credit_weight_auxiliary` was."""
+
+    skill_catalog_max_entries: int = Field(default=40, gt=0)
+    """How many skills may appear in one user's region-A catalog (§15.3).
+
+    "A 40-skill catalog at ~30 tokens each is manageable; 40 full bodies loaded eagerly
+    would not be" (§15.3) — this is that working figure, not a hard product limit:
+    additional skills stay adoptable and invocable, they are simply not all offered in
+    one catalog."""
+
+    skill_description_max_characters: int = Field(default=160, gt=0)
+    """The bound on a skill's catalog description (§15.3).
+
+    Roughly the ~30-token figure §15.3 costs the catalog at, converted to a character
+    ceiling so it can be enforced without a tokenizer call at write time."""
+
+    skill_body_max_characters: int = Field(default=6_000, gt=0)
+    """The bound on a skill's full body (§15.1, §15.2).
+
+    Skill content enters region B as ordinary user-role content on invocation (§32.50),
+    so this is the same kind of bound §8.4 already places on any other region-B content —
+    large enough for a genuinely detailed instruction set, small enough that one skill
+    cannot dominate a turn's budget."""
+
+    study_group_invite_ttl_hours: int = Field(default=168, gt=0)
+    """How long a study-group invite token stays redeemable (§16.5, §32.55).
+
+    Seven days: long enough that an invite sent before a weekend is still good on
+    Monday, short enough that a forgotten invite does not stay a standing liability. A
+    single-use, expiring signed token is the decided mechanism (§32.55); this is the
+    expiry window, which no upstream document fixes a number for."""
+
+    # ---------------------------------------------------------- workspace (§16) — P11 ---
+
+    zotero_client_id: str | None = None
+    """Zotero's OAuth1-over-HTTPS application id, paired with `zotero_client_secret`
+    (§16.1, §32.53).
+
+    **Absent means the connection is unavailable, never that it fails** (§32.44) — a
+    deployment with no Zotero application registered simply does not offer that vendor
+    on `GET /v1/reference-managers`, exactly as an unconfigured web-search provider
+    removes itself from the source hierarchy rather than erroring."""
+
+    zotero_client_secret: str | None = None
+    """Zotero's OAuth1 application secret, paired with `zotero_client_id` above."""
+
+    zotero_redirect_uri: str | None = None
+    """Where Zotero redirects after authorization — this backend's own callback route,
+    registered with the Zotero application (§16.1)."""
+
+    mendeley_client_id: str | None = None
+    """Mendeley's OAuth2 application id, paired with `mendeley_client_secret` (§16.1,
+    §32.53). Same absence discipline as the Zotero pair above."""
+
+    mendeley_client_secret: str | None = None
+    """Mendeley's OAuth2 application secret, paired with `mendeley_client_id` above."""
+
+    mendeley_redirect_uri: str | None = None
+    """Where Mendeley redirects after authorization — this backend's own callback
+    route, registered with the Mendeley application (§16.1)."""
+
+    reference_manager_import_max_entries: int = Field(default=2_000, gt=0)
+    """Ceiling on entries imported in one sync job (§16.1).
+
+    A bound on how much one asynchronous job writes in one run, not a Library size
+    limit — a student with a larger Zotero collection simply needs a second sync to
+    reach the rest of it. Without a ceiling, one student's oversized library becomes an
+    unbounded job on the shared `long_running` queue (§24.1)."""
+
+    library_upload_document_max_bytes: int = Field(default=200_000_000, gt=0)
+    """Per-file cap on a Library upload (§16.1, §7.6).
+
+    The same figure `DOCUMENT_MAX_BYTES` fixes for a chat attachment
+    (`eulen/knowledge/ingestion/registry.py`) — a Library upload runs through the same
+    pipeline at the same cost, so a second, different number here would be a distinction
+    with no underlying difference to justify it."""
+
+    diagram_mermaid_max_characters: int = Field(default=20_000, gt=0)
+    """Bound on a Mermaid diagram specification's length before it is even parsed
+    (§16.4.1, §32.70).
+
+    A diagram is output tokens from a model already serving the turn, and a
+    specification this large is not a diagram a client can usefully render regardless of
+    whether it is syntactically valid — the bound exists to fail obviously oversized
+    input before spending a parse on it."""
+
+    diagram_render_cdp_url: str | None = None
+    """CDP endpoint of the hosted browser §16.4.1's Mermaid render uses to produce SVG
+    for export embedding.
+
+    **Deliberately its own variable, not `BROWSER_CDP_URL`.** §10.9's fetch ladder
+    reaches an *external* page chosen by a turn; this reaches a *local* page Eulen itself
+    constructs to run `mermaid.js` and read back what it drew. The two share no request
+    shape, no policy and no trust boundary, and collapsing them into one variable would
+    let a rendering outage look like a retrieval outage in an operator's dashboard, or the
+    reverse. Absent means diagram export-embedding is unavailable — the diagram
+    specification is still validated and still returned to the client for its own
+    renderer, exactly as a chart-schema diagram always is; only the pre-rendered SVG for
+    DOCX/PDF/PPTX embedding is what a missing value withholds (§32.44)."""
+
+    diagram_render_timeout_seconds: float = Field(default=10.0, gt=0.0)
+    """Ceiling on one Mermaid render, in seconds. A render that has not produced an SVG
+    by then is treated as unavailable for this export rather than left to hang a
+    worker."""
+
+    document_content_max_bytes: int = Field(default=2_000_000, gt=0)
+    """Bound on one Writer document's serialised `content` (§16.2, §32.54).
+
+    Two megabytes of structured JSON is a very long document — well beyond what a
+    single sitting produces — and the bound exists for the reason `fetch_max_bytes` does:
+    an unbounded write is an unbounded allocation and an unbounded row, whichever student
+    or assistant edit happens to produce it."""
+
     # ------------------------------------------------------ analytics (§23) — P12 ---
 
     analytics_api_url: str | None = None

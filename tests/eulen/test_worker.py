@@ -25,6 +25,8 @@ from arq.worker import Worker
 
 from config import Environment, get_settings, load_settings
 from config.base import AppSettings, ServiceRole
+from eulen.agent.jobs import run_council, run_deep_research
+from eulen.agent.tasks import run_scheduled_task
 from eulen.billing.jobs import process_stripe_event, sweep_stripe_events
 from eulen.chat.jobs import embed_memory, extract_memory, generate_title
 from eulen.data.engine import Database
@@ -52,6 +54,13 @@ from eulen.worker import (
     redis_settings,
     resolve_queue,
     worker_settings,
+)
+from eulen.workspace.jobs import (
+    import_mendeley,
+    import_reference_file,
+    import_zotero,
+    ingest_library_item,
+    render_export,
 )
 from tests.conftest import REPOSITORY_ROOT
 
@@ -93,14 +102,17 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
 
     Phase 3's disposable-domain refresh (§5.1), Phase 4's Stripe-event sweeper (§19.2) —
     which is what makes the webhook's dispatch an optimisation rather than a single point
-    of loss — and Phase 8's retraction sweep (§32.40), which is what makes "retracted
+    of loss — Phase 8's retraction sweep (§32.40), which is what makes "retracted
     sources are excluded from grounding entirely" stay true after the day Eulen first saw
-    a paper.
+    a paper — and Phase 10's scheduled-task dispatch (§14.2), the one job on this queue
+    that is not a system-owned recurring sweep but a per-student row the generic
+    due-work mechanism claims all the same.
     """
     assert QUEUE_FUNCTIONS[JobQueue.SCHEDULED] == (
         refresh_disposable_domains,
         sweep_stripe_events,
         refresh_retractions,
+        run_scheduled_task,
     )
 
 
@@ -127,9 +139,22 @@ def test_the_long_running_queue_carries_the_interactive_attachment_path() -> Non
     Phase 9's interactive attachment path is the first job in it: §7.7 makes ingestion
     asynchronous and an attachment usable in a turn only once it is `ready`, which is a
     latency contract measured in seconds-to-minutes rather than in the post-turn class's
-    "must not block the response".
+    "must not block the response". Phase 10's Deep Research and Council runs join it for
+    the same reason (§24.1: "Deep Research, Council, agent tasks... Minutes."), and Phase
+    11's Library ingestion, reference-manager import and export renders join it for the
+    same reason again (§24.1: "...attachment ingestion, exports, reference-manager
+    import. Minutes.").
     """
-    assert QUEUE_FUNCTIONS[JobQueue.LONG_RUNNING] == (ingest_attachment,)
+    assert QUEUE_FUNCTIONS[JobQueue.LONG_RUNNING] == (
+        ingest_attachment,
+        run_deep_research,
+        run_council,
+        ingest_library_item,
+        import_zotero,
+        import_mendeley,
+        import_reference_file,
+        render_export,
+    )
 
 
 def test_the_batch_queue_carries_the_book_library_alone() -> None:

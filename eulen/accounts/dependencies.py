@@ -83,6 +83,10 @@ PUBLIC_PATHS: Final[frozenset[str]] = frozenset(
         "/webhooks/stripe",
         "/internal/v1/admin/institutions",
         "/internal/v1/admin/institutions/quote",
+        "/internal/v1/agent/skill-publications",
+        "/internal/v1/agent/skill-publications/{publication_id}/decide",
+        "/v1/reference-managers/zotero/callback",
+        "/v1/reference-managers/mendeley/callback",
         "/docs",
         "/openapi.json",
     }
@@ -103,6 +107,18 @@ sales-assisted provisioning reaches this backend through. They take no bearer to
 because their caller is an operator's tooling rather than a student, they sit outside
 `/v1` and outside the published schema, and they are refused outright when no
 `ADMIN_API_SECRET` is configured — absent means unavailable, never open (§32.44).
+
+The two `/internal/v1/agent` paths are §15.4's skill-publication review surface
+(§32.52) — "the one staff-facing capability this backend carries" — authenticated by
+the same signed-request scheme and the same shared secret as the admin surface above,
+reused rather than a second one invented for one more machine caller.
+
+The two `/v1/reference-managers/*/callback` paths are Zotero's and Mendeley's own OAuth
+redirects (§16.1, §32.53) — the browser lands on them straight from the vendor, carrying
+no bearer token at all. Authentication is a short-lived, single-use `state` token this
+backend minted and cached at the start of the flow (`eulen/workspace/reference_manager_
+router.py`), which is the OAuth-standard mechanism for exactly this callback shape rather
+than a weaker substitute for a bearer token.
 
 `/docs` and `/openapi.json` are FastAPI's own schema surface, not product API. They
 disclose the *shape* of the API, which a client already knows, and never its internals —

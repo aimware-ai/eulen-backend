@@ -128,6 +128,16 @@ class EventKind(StrEnum):
     USAGE = "usage"
     """Token counts, emitted before completion (§9.3)."""
 
+    RESEARCH_PROGRESS = "research_progress"
+    """One Deep Research batch finished (§12.3, Phase 10).
+
+    Carries `batches_completed` and the current confidence value — a number the
+    architecture's own weights and threshold are stated in terms of, not internal
+    mechanics of the kind §26.3 forbids disclosing. Published on the run's own stream,
+    keyed by its id exactly as `generation_id` keys a chat turn's (§7.5's third
+    reason for this mechanism to exist: "agent tasks produce results with no client
+    attached at all", of which a Deep Research run is the first concrete case)."""
+
     DONE = "done"
     """The generation finished. Carries the assistant message id."""
 
@@ -315,6 +325,14 @@ def usage(*, input_tokens: int, cached_input_tokens: int, output_tokens: int) ->
             "cached_input_tokens": cached_input_tokens,
             "output_tokens": output_tokens,
         },
+    )
+
+
+def research_progress(*, batches_completed: int, confidence: float) -> Event:
+    """One Deep Research batch's own progress (§12.3, Phase 10)."""
+    return Event(
+        kind=EventKind.RESEARCH_PROGRESS,
+        data={"batches_completed": batches_completed, "confidence": confidence},
     )
 
 

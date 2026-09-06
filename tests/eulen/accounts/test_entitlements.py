@@ -200,11 +200,17 @@ def test_deep_research_and_council_are_gated_and_everything_else_is_not() -> Non
     assert permits(mach, Action.COUNCIL_DELIBERATION) is False
     assert permits(escape, Action.COUNCIL_DELIBERATION) is True
 
+    # §14.1: agent tasks are Escape-only, the same shape as Council (§32.55, Phase 10).
+    assert permits(idle, Action.AGENT_TASK) is False
+    assert permits(mach, Action.AGENT_TASK) is False
+    assert permits(escape, Action.AGENT_TASK) is True
+
     # Every other action is available on every tier — the tiers differ in how much of
     # them a window buys, not in whether they exist (§18.1's "usage window multiplier").
+    gated_actions = (Action.DEEP_RESEARCH, Action.COUNCIL_DELIBERATION, Action.AGENT_TASK)
     for tier in Tier:
         for action in Action:
-            if action in (Action.DEEP_RESEARCH, Action.COUNCIL_DELIBERATION):
+            if action in gated_actions:
                 continue
             assert permits(MATRIX[tier], action) is True
 

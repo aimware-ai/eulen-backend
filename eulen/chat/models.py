@@ -19,12 +19,10 @@ investigation, and no endpoint returns it. A deleted message that kept influenci
 answers would be the failure the rule exists to prevent, so §8's assembler filters on
 this column rather than trusting the caller to.
 
-**Which §4.2 columns are here, and which wait.** `threads.shared_thread_id` belongs to
-study groups (§16.5, Phase 11) — it arrives with the phase that can populate it,
-following the practice `users` already set. Adding a column nothing writes would be a
-decision made by the phase least equipped to make it. `messages.detected_language`
-arrived on exactly those terms with §10.2's router, which is the thing that detects it
-(§7.8).
+**Which §4.2 columns are here, and which wait.** `threads.shared_thread_id` arrives with
+Phase 10, which owns study groups (§16.5) and is the phase that can populate it —
+following the practice `users` already set. `messages.detected_language` arrived on
+exactly those terms with §10.2's router, which is the thing that detects it (§7.8).
 
 **`message_citations` is here rather than in `knowledge`, and that is §4.2's grouping
 rather than a convenience.** A citation hangs off a message and is read with one, so the
@@ -136,6 +134,23 @@ class Thread(Base, UserScopedMixin):
     """
 
     archived_at: Mapped[datetime | None] = mapped_column(default=None)
+
+    shared_thread_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The study group this thread is shared through, or null for an ordinary private
+    thread (§16.5, §32.55).
+
+    Not a foreign key to `study_groups` by constraint: the column lives here so a shared
+    thread is an ordinary `Thread` row with one extra fact, never a second conversation
+    model, but `eulen/agent` owns what the id means and validates it at the point a
+    membership check is made — the same direction-of-dependency reason
+    `message_citations.chunk_id` references `corpus_chunks` by name rather than by
+    import (§1).
+
+    `user_id` on this row stays the thread's **creator**. §16.5's usage-attribution rule
+    — each participant's own turns draw against their own windows and entitlements — is
+    enforced at the *turn*, by whichever participant is acting, never by reassigning
+    ownership of the thread itself.
+    """
 
 
 class Message(Base):

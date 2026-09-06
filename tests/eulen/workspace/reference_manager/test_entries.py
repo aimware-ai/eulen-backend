@@ -1,0 +1,28 @@
+"""§16.1's dedup keys: DOI, then normalised title+year."""
+
+from __future__ import annotations
+
+from eulen.workspace.reference_manager.entries import normalise_doi, normalise_title
+
+
+def test_normalise_title_folds_case_accents_and_punctuation() -> None:
+    assert normalise_title("The Structure of Scientific Revolutions") == normalise_title(
+        "the structure of scientific revolutions:"
+    )
+    assert normalise_title("Café society") == normalise_title("Cafe Society")
+
+
+def test_normalise_title_collapses_whitespace() -> None:
+    assert normalise_title("A  Title   With   Spaces") == normalise_title("A Title With Spaces")
+
+
+def test_normalise_doi_strips_resolver_prefix_and_case() -> None:
+    assert normalise_doi("https://doi.org/10.1234/ABC") == "10.1234/abc"
+    assert normalise_doi("10.1234/abc") == "10.1234/abc"
+    assert normalise_doi("doi:10.1234/ABC") == "10.1234/abc"
+
+
+def test_normalise_doi_of_none_or_empty_is_none() -> None:
+    assert normalise_doi(None) is None
+    assert normalise_doi("") is None
+    assert normalise_doi("   ") is None

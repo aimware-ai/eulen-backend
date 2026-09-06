@@ -47,6 +47,9 @@ from config import get_settings
 from config.base import AppSettings, ServiceRole
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
+from eulen.agent.jobs import CONTEXT_AGENT, run_council, run_deep_research
+from eulen.agent.runtime import build_agent_runtime
+from eulen.agent.tasks import CONTEXT_TASKS, TaskCollaborators, run_scheduled_task
 from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.billing.factories import build_overage_rate, build_stripe_gateway
 from eulen.billing.jobs import (
@@ -60,6 +63,7 @@ from eulen.chat.ingestion import AttachmentIngestor
 from eulen.chat.jobs import STATE_KEY as CONTEXT_CHAT
 from eulen.chat.jobs import embed_memory, extract_memory, generate_title
 from eulen.chat.runtime import build_chat_runtime
+from eulen.chat.streaming import GenerationStream, NotificationStream
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
 from eulen.data.redis import KeyRole, RedisConnection, RedisNotConfiguredError, namespaced_key
@@ -85,6 +89,16 @@ from eulen.security.jobs import (
     CONTEXT_HTTP,
     CONTEXT_SETTINGS,
     refresh_disposable_domains,
+)
+from eulen.workspace.ingestion import LibraryIngestor
+from eulen.workspace.jobs import STATE_KEY as CONTEXT_WORKSPACE_JOBS
+from eulen.workspace.jobs import (
+    WorkspaceJobs,
+    import_mendeley,
+    import_reference_file,
+    import_zotero,
+    ingest_library_item,
+    render_export,
 )
 
 logger = logging.getLogger(__name__)
@@ -174,11 +188,21 @@ QUEUE_FUNCTIONS: Final[dict[JobQueue, tuple[Any, ...]]] = {
         generate_title,
         embed_memory,
     ),
-    JobQueue.LONG_RUNNING: (ingest_attachment,),
+    JobQueue.LONG_RUNNING: (
+        ingest_attachment,
+        run_deep_research,
+        run_council,
+        ingest_library_item,
+        import_zotero,
+        import_mendeley,
+        import_reference_file,
+        render_export,
+    ),
     JobQueue.SCHEDULED: (
         refresh_disposable_domains,
         sweep_stripe_events,
         refresh_retractions,
+        run_scheduled_task,
     ),
     JobQueue.BATCH: (ingest_book_library,),
 }
@@ -312,6 +336,58 @@ async def on_startup(ctx: dict[str, Any]) -> None:
             embedding_model=settings.embedding_model,
             embed=batch_embedder,
         ),
+    )
+
+    # §12–§16.5, sharing every collaborator above rather than building a second
+    # inference client, admission semaphore or knowledge registry (§0.3).
+    agent_stream = GenerationStream(redis)
+    agent_notifications = NotificationStream(redis)
+    ctx[CONTEXT_AGENT] = build_agent_runtime(
+        settings,
+        ctx[CONTEXT_DATABASE],
+        inference,
+        knowledge,
+        agent_stream,
+        agent_notifications,
+        None,
+    )
+    ctx[CONTEXT_TASKS] = TaskCollaborators(
+        database=ctx[CONTEXT_DATABASE],
+        client=inference.metered.client,
+        structured=inference.metered.structured,
+        admission=inference.metered.admission,
+        knowledge=knowledge,
+        firecrawl=knowledge.firecrawl,
+        notifications=agent_notifications,
+        settings=settings,
+        credits=metering,
+    )
+
+    # §16.1–§16.4, sharing the ingestion pipeline and Grobid client every ingestion job
+    # already holds rather than loading a second structural parser (§32.28).
+    ctx[CONTEXT_WORKSPACE_JOBS] = WorkspaceJobs(
+        database=ctx[CONTEXT_DATABASE],
+        storage=storage,
+        ingestor=LibraryIngestor(
+            database=ctx[CONTEXT_DATABASE],
+            storage=storage,
+            pipeline=ingestion.pipeline,
+            grobid=ingestion.grobid,
+            english_configuration=settings.retrieval_text_search_config_en,
+            arabic_configuration=settings.retrieval_text_search_config_ar,
+            embedding_model=settings.embedding_model,
+            embed=batch_embedder,
+        ),
+        http=ctx[CONTEXT_HTTP],
+        english_configuration=settings.retrieval_text_search_config_en,
+        arabic_configuration=settings.retrieval_text_search_config_ar,
+        reference_manager_import_max_entries=settings.reference_manager_import_max_entries,
+        zotero_client_id=settings.zotero_client_id,
+        zotero_client_secret=settings.zotero_client_secret,
+        mendeley_client_id=settings.mendeley_client_id,
+        mendeley_client_secret=settings.mendeley_client_secret,
+        embedding_model=settings.embedding_model,
+        embed=batch_embedder,
     )
 
 

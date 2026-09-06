@@ -165,6 +165,42 @@ def test_the_regions_appear_in_the_order_the_architecture_fixes() -> None:
     assert assembled.messages[-1].content == "what is mitosis?"
 
 
+def test_the_skill_catalog_sits_right_after_region_a_before_the_profile() -> None:
+    """§15.3, Phase 10: the catalog is region A's own row — "never evictable" — so it
+    must land immediately after the system prompt, ahead of the profile/memory
+    snapshot and the retrieved-passage block."""
+    catalog = Message.user("[skills available to invoke]\n- Exam Cram: ...")
+    assembled = _assemble(
+        profile=Profile(display_name="Layla"),
+        catalog=catalog,
+    )
+
+    roles = [message.role for message in assembled.messages]
+    assert roles[0] is WireRole.SYSTEM
+    assert assembled.messages[1] is catalog
+    assert roles[2] is WireRole.USER  # the profile/memory snapshot, right after it
+
+
+def test_a_turn_with_no_catalog_assembles_exactly_as_it_always_did() -> None:
+    """A caller that never opts in gets exactly the assembly it always did — the
+    additive-parameter guarantee `context.py::assemble`'s own docstring makes."""
+    with_none = _assemble(profile=Profile(display_name="Layla"), catalog=None)
+    without_argument = _assemble(profile=Profile(display_name="Layla"))
+    assert with_none.messages == without_argument.messages
+
+
+def test_the_catalog_is_never_dropped_even_under_a_tight_budget() -> None:
+    """The catalog is reserved immediately after region A and the current turn,
+    exactly like the profile — never dropped, because §15.3 requires the catalog to
+    stay "never evictable"."""
+    catalog = Message.user("[skills available to invoke]\n- Exam Cram: ...")
+    floor = _assemble(catalog=catalog)
+    tight_budget = floor.estimated_tokens + 5
+
+    assembled = _assemble(catalog=catalog, budget=tight_budget)
+    assert assembled.messages[1] is catalog
+
+
 def test_region_b_is_absent_for_a_student_eulen_knows_nothing_about() -> None:
     """An empty region B would be framing around no content, paid for on every turn."""
     assembled = _assemble()

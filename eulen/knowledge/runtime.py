@@ -83,6 +83,12 @@ class KnowledgeRuntime:
     """§32.40's retraction feed, held so the scheduled sweep can reach it without building a
     second Crossref client with a second contact address (§21.4's honest identification)."""
 
+    firecrawl: FirecrawlClient
+    """§10.9's hosted client, held for the same reason `crossref` is: §14.3's recurring-
+    monitoring check (Phase 10) needs the same fetch-and-changeTracking capability the
+    paper-passages rung already holds, and building a second client would be a second
+    connection pool to the same external service for no reason."""
+
     def budget(self) -> DescentBudget:
         """A fresh budget for one turn (§10.1.1 requirement 2).
 
@@ -239,6 +245,7 @@ def build_knowledge_runtime(
         rung_ceiling=settings.retrieval_rung_ceiling,
         descent_seconds=settings.retrieval_descent_timeout_seconds,
         crossref=crossref,
+        firecrawl=firecrawl,
     )
 
 

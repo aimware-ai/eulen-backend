@@ -32,9 +32,10 @@ from fastapi.responses import StreamingResponse
 from eulen.accounts import errors
 from eulen.accounts.dependencies import ConsumingPrincipalDep, PrincipalDep
 from eulen.accounts.service import load_reference_names
+from eulen.agent import skills
 from eulen.chat import service
 from eulen.chat.models import Message, MessageRole, Thread
-from eulen.chat.runtime import runtime_of
+from eulen.chat.runtime import ChatRuntime, runtime_of
 from eulen.chat.schemas import (
     CitationResponse,
     GenerationResponse,
@@ -50,6 +51,7 @@ from eulen.chat.schemas import (
 from eulen.chat.turn import Prepared
 from eulen.data.engine import Database
 from eulen.inference.context import ContextTooLargeError
+from eulen.inference.wire import Message as WireMessage
 from eulen.knowledge import scope as scoping
 from eulen.knowledge.scope import Scope
 
@@ -254,6 +256,49 @@ async def _profile_names(
     )
 
 
+async def _skill_inputs(
+    runtime: ChatRuntime, principal: ConsumingPrincipalDep, *, skill_id: uuid.UUID | None
+) -> tuple[WireMessage | None, str | None]:
+    """§15.3's catalog and, where invoked, one skill's body (Phase 10).
+
+    Composed here rather than inside `TurnRunner`, which knows nothing about skills as
+    a concept (`eulen/chat/turn.py::prepare`'s own docstring) — this is the one place
+    Phase 6's route layer legitimately reaches into Phase 10's, the same way
+    `eulen/main.py` composes every functional area at the process's own root.
+
+    The catalog lookup degrades rather than fails: an unreachable database costs a
+    student their catalog for one turn, never the turn itself. An explicit,
+    unresolvable `skill_id` does not degrade — it is the one input here a student
+    supplied directly, and a silently-dropped invocation would leave them believing a
+    skill ran when it did not.
+    """
+    if runtime.settings is None:  # pragma: no cover — production always supplies one
+        return None, None
+    settings = runtime.settings
+    catalog_message: WireMessage | None = None
+    try:
+        async with runtime.database.session() as session:
+            entries = await skills.catalog_for(
+                session, principal.user_id, max_entries=settings.skill_catalog_max_entries
+            )
+            catalog_message = skills.catalog_message(
+                entries, description_limit=settings.skill_description_max_characters
+            )
+    except Exception:
+        logger.warning("Skill catalog unavailable for this turn", exc_info=True)
+
+    content_prefix: str | None = None
+    if skill_id is not None:
+        async with runtime.database.session() as session:
+            try:
+                content_prefix = await skills.resolve_invocation(
+                    session, user_id=principal.user_id, skill_id=skill_id
+                )
+            except skills.SkillNotInvocableError as error:
+                raise errors.not_found() from error
+    return catalog_message, content_prefix
+
+
 async def _prepare(
     request: Request,
     principal: ConsumingPrincipalDep,
@@ -264,10 +309,12 @@ async def _prepare(
     *,
     alternative: bool = False,
     scope: Scope | None = None,
+    skill_id: uuid.UUID | None = None,
 ) -> Prepared:
     """Persist the turn and check §8.4's floor (§7.2, §8, §10.6)."""
     runtime = runtime_of(request)
     university, major = await _profile_names(runtime.database, principal)
+    catalog_message, content_prefix = await _skill_inputs(runtime, principal, skill_id=skill_id)
     try:
         return await runtime.runner.prepare(
             user=principal.user,
@@ -279,6 +326,8 @@ async def _prepare(
             idempotency_key=idempotency_key,
             alternative=alternative,
             scope=scope,
+            catalog=catalog_message,
+            content_prefix=content_prefix,
         )
     except ContextTooLargeError as too_large:
         # §8.4 priority 1: the explicit failure, never a truncated safety layer.
@@ -361,6 +410,7 @@ async def send_message(
         parent,
         idempotency_key,
         scope=_scope_of(body.scope),
+        skill_id=body.skill_id,
     )
     return _stream(request, prepared, principal)
 

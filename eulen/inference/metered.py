@@ -287,6 +287,14 @@ class MeteredInference:
         semaphore rather than doubling it."""
         return self._admission
 
+    @property
+    def structured(self) -> StructuredOutput:
+        """§9.6's structured-output stack, for a caller that opens its own `Turn` rather
+        than one of `turn`/`attributed`'s reservation-managed blocks — Deep Research's
+        own run (Phase 10), which settles against work actually performed on
+        cancellation rather than the all-or-nothing shape those two provide (§12.3)."""
+        return self._structured
+
     @asynccontextmanager
     async def turn(
         self,

@@ -206,6 +206,14 @@ class TurnRequest(BaseModel):
     scope: ScopeRequest | None = None
     """§10.6's per-turn scope, or null for automatic."""
 
+    skill_id: uuid.UUID | None = None
+    """A skill to invoke on this turn, or null (§15.2, Phase 10).
+
+    Explicit and per-turn, never a stored preference: running a skill is
+    architecturally identical to the student typing its instruction directly, and a
+    one-shot invocation is what that means — it does not change what a later turn in
+    the same thread does."""
+
 
 class GenerationResponse(BaseModel):
     """A generation's own state, for a client deciding whether to reattach (§7.5)."""

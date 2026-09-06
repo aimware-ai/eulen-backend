@@ -14,9 +14,9 @@ equipped to make it. Phase 3 created identity, the email gate, the optional prof
 §5.4 and the language every user-visible string is resolved by (§22.1); Phase 5 adds
 `reasoning_default` alongside §9.5's tier gate and its refusal. Phase 8 adds
 `web_search_enabled` alongside §10.9's toggleable web-search rung and the separate quota
-that meters it. `council_reasoning_default` waits for Council (§13.4) and `timezone` for
-Phase 10's scheduler (§14.2). Adding each later is an ordinary additive migration under
-expand-migrate-contract (§30.4).
+that meters it. Phase 10 adds `council_reasoning_default` alongside §13.4's own dial and
+`timezone` alongside §14.2's scheduler. Adding each later is an ordinary additive migration
+under expand-migrate-contract (§30.4).
 
 **Enumerated columns are native Postgres enums with explicit names.** Standard
 PostgreSQL, so §32.67 is unaffected, and a named type is one Alembic can create and drop
@@ -295,6 +295,31 @@ class User(Base):
     constraint would make the refusal a database error rather than the typed, honest
     entitlement refusal §26.3 requires — and would leave a Mach subscriber's stored
     `high` unreadable the moment they paused.
+    """
+
+    council_reasoning_default: Mapped[ReasoningTemperature] = mapped_column(
+        _enum(ReasoningTemperature, "reasoning_temperature"),
+        server_default=text(f"'{DEFAULT_REASONING_TEMPERATURE.value}'"),
+        nullable=False,
+    )
+    """Council's own Low/Medium/High dial, independent of `reasoning_default` (§13.4).
+
+    A separate stored *preference*, sharing `reasoning_default`'s Postgres enum type
+    rather than minting a second one for the same three values: a student might run
+    everyday Chat at Medium and push Council to High, so the two columns must vary
+    independently, but what either can hold is the same closed set. Maps to the wire
+    through the same `eulen/inference/reasoning.py` table Chat uses — the dial is
+    independent, the ladder beneath it is not.
+    """
+
+    timezone: Mapped[str | None] = mapped_column(default=None)
+    """The IANA timezone name §14.2's scheduler evaluates a student's tasks in, or null.
+
+    **Never inferred from context** (§14.2) — an inferred timezone silently misfires for
+    a travelling student, which is exactly the failure class §14.2's semantics exist to
+    close. Null until the student sets one; a task cannot be created without a timezone
+    (§14.2 makes it required on the task itself), so a null account-level default only
+    ever means "no standing preference set yet", never "assume UTC".
     """
 
     web_search_enabled: Mapped[bool] = mapped_column(

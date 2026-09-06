@@ -194,6 +194,32 @@ async def test_migrations_apply_to_an_empty_database_and_roll_back(
         # facts: one is content the model may read, the other is a file that will never
         # be read and carries a reason.
         "ingest_status",
+        # Phase 10 — §12–§16.5's agentic capability.
+        "deep_research_status",
+        "deep_research_stop_reason",
+        "council_status",
+        "council_stage",
+        "task_kind",
+        "task_schedule_kind",
+        "task_status",
+        "task_run_status",
+        "skill_provenance",
+        "skill_status",
+        "skill_publication_status",
+        "study_group_role",
+        "study_group_invite_role",
+        # Phase 11 — §16.1–§16.4's workspace: Library, Writer, artifacts & export.
+        "library_item_kind",
+        "library_ingest_status",
+        "reference_manager_vendor",
+        "editor_kind",
+        "revision_origin",
+        "card_set_kind",
+        "card_set_creator",
+        "card_kind",
+        "export_subject_kind",
+        "export_format",
+        "export_status",
     }
     assert after_types == set()
 
@@ -262,6 +288,27 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         # fork-storage consequence.
         "attachments",
         "message_attachments",
+        # Phase 10 — §12–§16.5's agentic capability.
+        "deep_research_runs",
+        "council_sessions",
+        "council_takes",
+        "scheduled_tasks",
+        "task_runs",
+        "skills",
+        "skill_publications",
+        "study_groups",
+        "study_group_members",
+        "study_group_invites",
+        # Phase 11 — §16.1–§16.4's workspace: Library, Writer, artifacts & export.
+        "library_items",
+        "reference_import_records",
+        "reference_manager_connections",
+        "documents",
+        "document_revisions",
+        "document_citations",
+        "card_sets",
+        "cards",
+        "exports",
     }
 
 

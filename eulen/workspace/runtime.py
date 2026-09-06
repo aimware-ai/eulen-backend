@@ -1,0 +1,125 @@
+"""The per-process workspace collaborators, assembled once (§16.1–§16.4).
+
+Built in the application's lifespan and read off `app.state`, for the same reason every
+other runtime is: the Library upload path holds a database, object storage and an
+ingestion pipeline, and rebuilding any of them per request would reopen a connection pool
+or reload a parser on the busiest routes in the product.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Final
+
+from arq import ArqRedis
+from fastapi import Request
+
+from config.base import AppSettings
+from eulen.data.engine import Database
+from eulen.data.objects import ObjectStorage
+from eulen.data.redis import Cache, RedisConnection
+from eulen.inference.runtime import InferenceRuntime
+from eulen.knowledge import ingest as batch_embed
+from eulen.knowledge.corpus import EmbedManyFn
+from eulen.knowledge.ingestion.runtime import IngestionRuntime
+from eulen.workspace.diagrams import MermaidRenderer
+from eulen.workspace.ingestion import LibraryIngestor
+
+STATE_ATTRIBUTE: Final = "workspace"
+"""Where the runtime lives on `app.state`."""
+
+
+@dataclass(frozen=True, slots=True)
+class WorkspaceRuntime:
+    """Everything a Library, Writer, cards or export route needs, built once per
+    process."""
+
+    database: Database
+    storage: ObjectStorage
+    ingestor: LibraryIngestor
+    diagrams: MermaidRenderer
+    oauth_state: Cache
+    """Short-lived storage for a pending OAuth1 request token between Zotero's
+    authorize redirect and its callback (§16.1) — the one piece of state a stateless
+    request/callback pair needs, and the same `Cache` role every other short-lived value
+    in this backend uses (§4.4)."""
+
+    queue: ArqRedis | None = None
+    """Where Library ingestion, reference-manager import and export-render jobs are
+    dispatched, or `None` where no broker is reachable (§24.2)."""
+
+    zotero_client_id: str | None = None
+    zotero_client_secret: str | None = None
+    zotero_redirect_uri: str | None = None
+    mendeley_client_id: str | None = None
+    mendeley_client_secret: str | None = None
+    mendeley_redirect_uri: str | None = None
+    reference_manager_import_max_entries: int = 2_000
+    library_upload_max_bytes: int = 200_000_000
+    diagram_mermaid_max_characters: int = 20_000
+    document_content_max_bytes: int = 2_000_000
+
+
+def runtime_of(request: Request) -> WorkspaceRuntime:
+    runtime = getattr(request.app.state, STATE_ATTRIBUTE, None)
+    if not isinstance(runtime, WorkspaceRuntime):  # pragma: no cover — wiring defect
+        raise RuntimeError(
+            "The workspace runtime is not registered on this application; "
+            "`create_app` builds it in the lifespan."
+        )
+    return runtime
+
+
+def build_workspace_runtime(
+    settings: AppSettings,
+    database: Database,
+    storage: ObjectStorage,
+    inference: InferenceRuntime,
+    ingestion: IngestionRuntime,
+    redis: RedisConnection,
+    queue: ArqRedis | None,
+) -> WorkspaceRuntime:
+    """Assemble §16's workspace layer.
+
+    Shares `inference.metered.client` and `ingestion.pipeline`/`ingestion.grobid` with
+    the request path rather than building second copies of either — the same reasoning
+    `chat/runtime.py`'s `build_chat_runtime` gives for sharing one embedder and one
+    generation stream.
+    """
+    embed: EmbedManyFn | None = batch_embed.build_embedder(
+        inference.metered.client, settings.embedding_model
+    )
+    ingestor = LibraryIngestor(
+        database=database,
+        storage=storage,
+        pipeline=ingestion.pipeline,
+        grobid=ingestion.grobid,
+        english_configuration=settings.retrieval_text_search_config_en,
+        arabic_configuration=settings.retrieval_text_search_config_ar,
+        embedding_model=settings.embedding_model,
+        embed=embed,
+    )
+    return WorkspaceRuntime(
+        database=database,
+        storage=storage,
+        ingestor=ingestor,
+        diagrams=MermaidRenderer(
+            cdp_url=settings.diagram_render_cdp_url,
+            timeout_seconds=settings.diagram_render_timeout_seconds,
+        ),
+        oauth_state=Cache(redis),
+        queue=queue,
+        zotero_client_id=settings.zotero_client_id,
+        zotero_client_secret=settings.zotero_client_secret,
+        zotero_redirect_uri=settings.zotero_redirect_uri,
+        mendeley_client_id=settings.mendeley_client_id,
+        mendeley_client_secret=settings.mendeley_client_secret,
+        mendeley_redirect_uri=settings.mendeley_redirect_uri,
+        reference_manager_import_max_entries=settings.reference_manager_import_max_entries,
+        library_upload_max_bytes=settings.library_upload_document_max_bytes,
+        diagram_mermaid_max_characters=settings.diagram_mermaid_max_characters,
+        document_content_max_bytes=settings.document_content_max_bytes,
+    )
+
+
+__all__ = ["STATE_ATTRIBUTE", "WorkspaceRuntime", "build_workspace_runtime", "runtime_of"]

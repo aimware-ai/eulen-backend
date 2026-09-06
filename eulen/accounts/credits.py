@@ -198,6 +198,7 @@ class CreditService:
                 Action.ATTACHMENT_PROCESSING: Decimal(str(settings.credit_weight_attachment)),
                 Action.DEEP_RESEARCH: Decimal(str(settings.credit_weight_deep_research)),
                 Action.WEB_SEARCH_CALL: Decimal(str(settings.credit_weight_web_search)),
+                Action.AGENT_TASK: Decimal(str(settings.credit_weight_agent_task)),
             },
             auxiliary=Decimal(str(settings.credit_weight_auxiliary)),
         )

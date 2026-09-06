@@ -1,0 +1,177 @@
+"""Turning `ImportedEntry` rows into `library_items` and `reference_import_records`,
+deduplicated by DOI then by normalised title+year (§16.1, §32.53).
+
+**One write path for every vendor.** Zotero, Mendeley and file import each produce
+`ImportedEntry` (`entries.py`); this module is the one place that decides whether an
+entry is new, and the one place that writes both tables when it is. A second write path
+per vendor is how the dedup rule would end up enforced twice, inconsistently.
+
+**A reference-import item is a `corpus_documents` row of kind `paper`** (§16.1), with one
+chunk holding its own metadata — title, authors, venue, DOI — because that is the whole
+of what an import call returns. No full text exists to chunk, and a document with no
+chunk at all is a document the personal-material rung can never surface even when a turn
+scopes to it directly; a metadata chunk is the honest middle ground between inventing
+content and leaving the item unretrievable.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from eulen.knowledge import corpus
+from eulen.knowledge.corpus import EmbedManyFn
+from eulen.knowledge.models import DocumentKind
+from eulen.workspace.models import (
+    LibraryItem,
+    LibraryItemKind,
+    ReferenceImportRecord,
+    ReferenceManagerVendor,
+)
+from eulen.workspace.reference_manager.entries import ImportedEntry, normalise_doi, normalise_title
+
+
+@dataclass(frozen=True, slots=True)
+class ImportResult:
+    imported: int
+    skipped_duplicates: int
+
+
+async def _existing(
+    session: AsyncSession,
+    *,
+    owner_user_id: uuid.UUID,
+    doi: str | None,
+    title: str,
+    year: int | None,
+) -> ReferenceImportRecord | None:
+    """§16.1's dedup: by DOI first, then by normalised title+year — both scoped to this
+    student alone."""
+    if doi is not None:
+        found = await session.execute(
+            select(ReferenceImportRecord).where(
+                ReferenceImportRecord.user_id == owner_user_id,
+                ReferenceImportRecord.doi == doi,
+            )
+        )
+        row = found.scalars().first()
+        if row is not None:
+            return row
+    found = await session.execute(
+        select(ReferenceImportRecord).where(
+            ReferenceImportRecord.user_id == owner_user_id,
+            ReferenceImportRecord.normalised_title == title,
+            ReferenceImportRecord.year == year,
+        )
+    )
+    return found.scalars().first()
+
+
+def _metadata_text(entry: ImportedEntry) -> str:
+    lines = [entry.title]
+    if entry.authors:
+        lines.append(", ".join(author.display() for author in entry.authors if author.display()))
+    venue_line = entry.venue or ""
+    if entry.year is not None:
+        venue_line = f"{venue_line} ({entry.year})".strip()
+    if venue_line:
+        lines.append(venue_line)
+    if entry.doi:
+        lines.append(f"DOI: {entry.doi}")
+    return "\n".join(line for line in lines if line)
+
+
+async def import_entries(
+    session: AsyncSession,
+    *,
+    owner_user_id: uuid.UUID,
+    vendor: ReferenceManagerVendor,
+    entries: Sequence[ImportedEntry],
+    max_entries: int,
+    english_configuration: str,
+    arabic_configuration: str,
+    embedding_model: str | None = None,
+    embed: EmbedManyFn | None = None,
+) -> ImportResult:
+    """Write every new entry as a Library item, skipping what this student already has
+    (§16.1)."""
+    imported = 0
+    skipped = 0
+    now = datetime.now(UTC)
+
+    for entry in entries[:max_entries]:
+        normalised = normalise_title(entry.title)
+        doi = normalise_doi(entry.doi)
+        existing = await _existing(
+            session, owner_user_id=owner_user_id, doi=doi, title=normalised, year=entry.year
+        )
+        if existing is not None:
+            skipped += 1
+            continue
+
+        record = ReferenceImportRecord(
+            id=uuid.uuid4(),
+            user_id=owner_user_id,
+            vendor=vendor,
+            vendor_item_id=entry.vendor_item_id,
+            doi=doi,
+            normalised_title=normalised,
+            year=entry.year,
+            title=entry.title,
+            authors=[
+                {"given": author.given, "family": author.family, "literal": author.literal}
+                for author in entry.authors
+            ],
+            venue=entry.venue,
+            url=entry.url,
+            item_type=entry.item_type,
+            raw_metadata=entry.raw,
+        )
+        session.add(record)
+        await session.flush()
+
+        document_id = uuid.uuid4()
+        document = await corpus.add_document(
+            session,
+            kind=DocumentKind.PAPER,
+            title=entry.title.strip()[:200] or "Untitled reference",
+            language="",
+            licence_cleared_at=now,
+            owner_user_id=owner_user_id,
+            document_id=document_id,
+        )
+        chunk = await corpus.add_chunk(
+            session,
+            document,
+            body=_metadata_text(entry),
+            order_index=0,
+            english_configuration=english_configuration,
+            arabic_configuration=arabic_configuration,
+        )
+        if embed is not None and embedding_model is not None:
+            vectors = await embed((chunk.text,))
+            if vectors is not None:
+                await corpus.add_embedding(
+                    session, chunk, model=embedding_model, embedding=vectors[0]
+                )
+
+        session.add(
+            LibraryItem(
+                id=document_id,
+                user_id=owner_user_id,
+                kind=LibraryItemKind.REFERENCE_IMPORT,
+                title=document.title,
+                source_record_id=record.id,
+            )
+        )
+        imported += 1
+
+    return ImportResult(imported=imported, skipped_duplicates=skipped)
+
+
+__all__ = ["ImportResult", "import_entries"]

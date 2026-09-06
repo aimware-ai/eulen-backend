@@ -36,7 +36,9 @@ from eulen.accounts.copy import (
     ATTACHMENT_TOO_LARGE,
     BILLING_UNAVAILABLE,
     CAPTCHA_REQUIRED,
+    CONFIRMATION_REQUIRED,
     CONTEXT_TOO_LARGE,
+    DEEP_RESEARCH_ALLOWANCE_EXHAUSTED,
     EMAIL_UNVERIFIED,
     NO_BILLING_ACCOUNT,
     NOT_EDITABLE,
@@ -154,6 +156,16 @@ class ErrorCode(StrEnum):
     founder, 2026-08-21]**, so this never means "you have uploaded too much" and never becomes
     an upgrade prompt. Caps are published by `GET /v1/capabilities/attachments`, so a client
     that read it cannot produce this."""
+
+    CONFIRMATION_REQUIRED = "confirmation_required"
+    """§12.2's server-enforced Deep Research precondition: the request did not carry
+    `confirmed: true`. A client bug must not spend a student's quota silently."""
+
+    DEEP_RESEARCH_ALLOWANCE_EXHAUSTED = "deep_research_allowance_exhausted"
+    """Mach's own "limited" Deep Research allowance (§12.4), distinct from
+    `window_exhausted`: the general credit pool is a different ceiling with a
+    different remedy, and §12.5 records it usually cannot afford a run on Mach at all
+    regardless of this one."""
 
     INVALID_SCOPE = "invalid_scope"
     """§10.6's per-turn scope names a kind that addresses objects and named none, or names
@@ -405,6 +417,29 @@ def window_exhausted(
             "remaining_5h": remaining_5h,
             "remaining_5d": remaining_5d,
         },
+    )
+
+
+def confirmation_required() -> ApiError:
+    """§12.2's precondition: a Deep Research request with no `confirmed: true`.
+
+    `400` rather than `403` or `409`: the request is understood and nothing about the
+    student's account is in question — it is simply missing a field, and resubmitting
+    with it set is the entire remedy.
+    """
+    return ApiError(
+        ErrorCode.CONFIRMATION_REQUIRED,
+        status.HTTP_400_BAD_REQUEST,
+        copy=CONFIRMATION_REQUIRED,
+    )
+
+
+def deep_research_allowance_exhausted() -> ApiError:
+    """Mach's own rolling run-count cap (§12.4, §18.9)."""
+    return ApiError(
+        ErrorCode.DEEP_RESEARCH_ALLOWANCE_EXHAUSTED,
+        status.HTTP_429_TOO_MANY_REQUESTS,
+        copy=DEEP_RESEARCH_ALLOWANCE_EXHAUSTED,
     )
 
 

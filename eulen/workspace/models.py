@@ -1,0 +1,602 @@
+"""The workspace schema of §4.2: `library_items`, `reference_import_records`,
+`reference_manager_connections`, `documents`, `document_revisions`, `document_citations`,
+`card_sets`, `cards`, `exports` (§16.1–§16.4).
+
+**`reference_import_records`, not `source_records`.** `eulen/knowledge/external/models.py`
+already owns a `source_records` table — a shared, DOI-keyed cache of credibility and
+retraction signals for the retrieval hierarchy (§10.7, §32.40), global across every
+student. What this module needs is the opposite shape: one *student's own* imported
+bibliographic entry, with their own dedup rule and nothing shared across accounts. Same
+English word, two different tables, so the name here is deliberately not the same one.
+
+**Library items are `corpus_documents`, and the identity is the same alias `attachments`
+already uses** (§16.1, `eulen/chat/attachments.py`). A Library item that owns its own
+content — an upload, a passage pinned out of a chat answer, or a reference-manager
+import — carries `library_items.id == corpus_documents.id`, exactly the pattern
+`Attachment.id` already establishes, and for the same reason: `knowledge/library.py`'s
+personal-material rung resolves a scope identifier straight to a document id, and this is
+what makes that resolution correct without a lookup table. No `ForeignKeyConstraint`
+enforces the alias, for the reason `attachments` carries none either — the row can exist
+before ingestion has written the corpus document it names.
+
+**A bookmark is the one kind that is not its own corpus document.** Bookmarking a source
+that already exists in the corpus — a book-library chapter, a cached web page, another
+student's nothing (there is no such thing; a bookmark only ever names a document this
+student can already see) — must never duplicate licensed content into a second, personally
+owned copy (`corpus_documents.licence_cleared_at`, §10.3.1). So `bookmarked_document_id`
+points at the *existing* document, `library_items.id` is its own identity, and scoping a
+turn to a bookmarked source is `scope: {kind: library_item, ids: [bookmarked_document_id]}`
+— the same document id every other rung already resolves, needing no new retrieval code.
+
+**A pinned passage does duplicate content, deliberately narrowly.** Pinning a specific
+quoted citation out of a chat answer copies only that excerpt — never the whole source —
+into a new personal `corpus_documents` row of kind `user_upload`, owned by the student who
+pinned it. `source_document_id`/`source_chunk_id` record where it came from without
+granting access to anything beyond the words the student already saw and chose to keep.
+
+**Reference-manager import is metadata, not a file sync** (§16.1, §32.53). Zotero and
+Mendeley's OAuth APIs and EndNote's `.ris`/`.bib`/`.xml` export are all bibliographic
+interchange formats — title, authors, year, DOI, venue, abstract — and none of the three
+mechanisms named in §32.53 is a request to also fetch and store a vendor's attached PDF.
+`reference_import_records.raw_metadata` keeps the imported record in full so BibTeX/RIS export is
+faithful to what was actually imported, and the small set of normalised columns beside it
+(`doi`, `normalised_title`, `year`) is what makes "deduplicated by DOI, then by normalised
+title+year" (§16.1) a query rather than a re-parse of every existing item on every import.
+
+**Writer's `documents.content` is a structured JSON model of Eulen's own design**, because
+§16.2 requires "never HTML and never a rendered blob" but does not fix the shape beyond
+that. `eulen/workspace/writer_content.py` is where the shape is defined and validated;
+this module only stores whatever it produces. `document_revisions` is append-only per
+§32.54 — a revert writes a new revision rather than deleting the ones after the point it
+reverts to, so "every assistant-authored change is attributable and reversible" holds
+without an edit ever erasing what came before it.
+
+**`document_citations` is `message_citations`, moved to a revision** (§10.12, §16.2). A
+document's content changes across revisions, so a citation is anchored to the revision
+that introduced it rather than to the document as a whole — the same reason
+`corpus_chunks.search_vector` is written once per chunk rather than once per document.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from enum import StrEnum
+from typing import Any
+
+from sqlalchemy import (
+    Boolean,
+    Enum,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy import text as sql_text
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.sql import func
+
+from eulen.data.base import Base, UserScopedMixin
+
+
+def _enum(python_type: type[StrEnum], name: str) -> Enum:
+    """A native Postgres enum storing the members' values, not their names."""
+    return Enum(
+        python_type,
+        name=name,
+        native_enum=True,
+        values_callable=lambda enum_type: [member.value for member in enum_type],
+    )
+
+
+# --------------------------------------------------------------------------- Library ---
+
+
+class LibraryItemKind(StrEnum):
+    """How one `library_items` row came to exist (§16.1).
+
+    Distinct from `corpus_documents.kind`, which says what the *document* is for
+    retrieval purposes. This says what the *Library entry* is for the student's own
+    organisation, and it is what a client branches on to render the right affordance —
+    an upload shows ingestion progress, a bookmark shows nothing to ingest at all.
+    """
+
+    UPLOAD = "upload"
+    """A personal file, ingested exactly like a chat attachment (§7.6, §7.7)."""
+
+    PINNED_PASSAGE = "pinned_passage"
+    """One quoted citation, saved out of a chat answer as a new personal document."""
+
+    REFERENCE_IMPORT = "reference_import"
+    """One entry synced or imported from Zotero, Mendeley or EndNote (§32.53)."""
+
+    BOOKMARK = "bookmark"
+    """A pointer at an existing corpus document this student did not create and does
+    not own — never a copy of it."""
+
+
+class LibraryIngestStatus(StrEnum):
+    """Where one upload is in its own ingestion (§7.7), for `library_items` of kind
+    `upload`.
+
+    The same four states `chat/attachments.py`'s `IngestStatus` carries, for the same
+    reason: an upload is usable in a turn only once `ready`, and `failed` carries a
+    reason rather than collapsing into a single "done" that cannot tell a parsed
+    document from one that never will be. Declared separately rather than imported,
+    because `workspace` does not depend on `chat` — both depend on `knowledge`, and
+    `Attachment.ingest_status` is a fact about the `attachments` table specifically.
+    """
+
+    PENDING = "pending"
+    PROCESSING = "processing"
+    READY = "ready"
+    FAILED = "failed"
+
+
+class ReferenceManagerVendor(StrEnum):
+    """§32.53's three reference-manager mechanisms."""
+
+    ZOTERO = "zotero"
+    MENDELEY = "mendeley"
+    ENDNOTE = "endnote"
+
+
+class LibraryItem(Base, UserScopedMixin):
+    """§4.2's `library_items`: one entry in a student's flat, searchable, taggable
+    Library (§16.1).
+
+    **Flat by construction.** There is no parent-item or folder column: organisation is
+    `tags` and full-text search over `title`, never a tree, which is what "search-first,
+    not a folder tree" (§16.1) means at the schema level rather than only in a client.
+    """
+
+    __tablename__ = "library_items"
+    __table_args__ = (
+        ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_library_items_user_id_users"),
+        ForeignKeyConstraint(
+            ["bookmarked_document_id"],
+            ["corpus_documents.id"],
+            name="fk_library_items_bookmarked_document_id_corpus_documents",
+        ),
+        ForeignKeyConstraint(
+            ["source_record_id"],
+            ["reference_import_records.id"],
+            name="fk_library_items_source_record_id_reference_import_records",
+        ),
+        UniqueConstraint("source_record_id", name="uq_library_items_source_record_id"),
+        Index("ix_library_items_user_id_created_at", "user_id", "created_at"),
+        Index("ix_library_items_tags", "tags", postgresql_using="gin"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    """Equal to `corpus_documents.id` for every kind except `bookmark` — see this
+    module's docstring. No `ForeignKeyConstraint` enforces that equality, for the reason
+    `Attachment.id` carries none: the row is created before ingestion has necessarily
+    written the corpus document it names, and a constraint against a not-yet-existing
+    row would make every insert order-dependent."""
+
+    kind: Mapped[LibraryItemKind] = mapped_column(
+        _enum(LibraryItemKind, "library_item_kind"), nullable=False
+    )
+
+    title: Mapped[str] = mapped_column(nullable=False)
+    """What the Library list shows. Denormalised from the corpus document's own title
+    (or set directly for a bookmark) so a flat, searchable list reads this table alone —
+    the same reasoning `Attachment.filename` is stored rather than looked up."""
+
+    tags: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), server_default=sql_text("'{}'"), nullable=False
+    )
+    note: Mapped[str | None] = mapped_column(default=None)
+    """A student's own annotation on why they saved this. Never model-visible."""
+
+    source_document_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    source_chunk_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """Where a `pinned_passage` was copied from — the original document and chunk, kept
+    for provenance. Not a foreign key: the source may be a shared, unowned document
+    (a book, a cached page) this row must not gain write access to."""
+
+    bookmarked_document_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The document a `bookmark` points at. Non-null exactly for that kind."""
+
+    source_record_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The bibliographic record backing a `reference_import`. Unique where set, because
+    one imported record is one Library entry (§16.1's dedup)."""
+
+    # ------------------------------------------------------------- upload ingestion ---
+    # Mirrors `chat/attachments.py`'s `Attachment` columns, for the `upload` kind only.
+    # Null for every other kind, which is the honest shape: a bookmark has nothing to
+    # ingest and a pinned passage or reference import is written synchronously.
+
+    mime: Mapped[str | None] = mapped_column(default=None)
+    bytes: Mapped[int | None] = mapped_column(Integer, default=None)
+    sha256: Mapped[str | None] = mapped_column(default=None)
+    storage_key: Mapped[str | None] = mapped_column(default=None)
+    ingest_status: Mapped[LibraryIngestStatus | None] = mapped_column(
+        _enum(LibraryIngestStatus, "library_ingest_status"), default=None
+    )
+    ingest_engine: Mapped[str | None] = mapped_column(default=None)
+    page_count: Mapped[int | None] = mapped_column(Integer, default=None)
+    error_reason: Mapped[str | None] = mapped_column(default=None)
+    ingested_at: Mapped[datetime | None] = mapped_column(default=None)
+
+
+class ReferenceImportRecord(Base, UserScopedMixin):
+    """§4.2's `reference_import_records`: one bibliographic record imported from a reference
+    manager (§16.1, §32.53), and the input to BibTeX/RIS export (§16.4).
+
+    `user_id` denormalised from `library_items.owner_user_id` rather than reached by
+    join, because "deduplicated by DOI, then by normalised title+year" (§16.1) is a
+    per-student check that runs on every imported entry — the busiest read this table
+    has, and the one §32.21 wants filtered in application code without a join to get
+    there.
+    """
+
+    __tablename__ = "reference_import_records"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["user_id"], ["users.id"], name="fk_reference_import_records_user_id_users"
+        ),
+        Index("ix_reference_import_records_user_id_doi", "user_id", "doi"),
+        Index(
+            "ix_reference_import_records_user_id_normalised_title_year",
+            "user_id",
+            "normalised_title",
+            "year",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    vendor: Mapped[ReferenceManagerVendor] = mapped_column(
+        _enum(ReferenceManagerVendor, "reference_manager_vendor"), nullable=False
+    )
+    vendor_item_id: Mapped[str | None] = mapped_column(default=None)
+    """The vendor's own identifier for this record, for diagnostics and re-sync. Not
+    Eulen's dedup key — §16.1 specifies DOI then normalised title+year, not a vendor id,
+    because the same paper synced from two vendors must still dedupe to one entry."""
+
+    doi: Mapped[str | None] = mapped_column(default=None)
+    normalised_title: Mapped[str] = mapped_column(nullable=False)
+    year: Mapped[int | None] = mapped_column(Integer, default=None)
+
+    title: Mapped[str] = mapped_column(nullable=False)
+    authors: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB(none_as_null=True), server_default=sql_text("'[]'"), nullable=False
+    )
+    venue: Mapped[str | None] = mapped_column(default=None)
+    url: Mapped[str | None] = mapped_column(default=None)
+    item_type: Mapped[str | None] = mapped_column(default=None)
+    """The vendor's own item-type string (`journalArticle`, `book`, ...), kept as text
+    rather than an enum for the reason `corpus_documents.parse_engine` is: three vendors
+    each have their own taxonomy, and a native enum would need to anticipate all of
+    them."""
+
+    raw_metadata: Mapped[dict[str, Any]] = mapped_column(
+        JSONB(none_as_null=True), server_default=sql_text("'{}'"), nullable=False
+    )
+    """The imported record in full, for faithful BibTeX/RIS rendering. The normalised
+    columns above are what dedup and search read; this is what export reads."""
+
+
+class ReferenceManagerConnection(Base, UserScopedMixin):
+    """§4.2's `reference_manager_connections`: one student's OAuth grant to Zotero or
+    Mendeley (§32.53). EndNote has no row here — it is file import, never a connection.
+    """
+
+    __tablename__ = "reference_manager_connections"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["user_id"], ["users.id"], name="fk_reference_manager_connections_user_id_users"
+        ),
+        UniqueConstraint("user_id", "vendor", name="uq_reference_manager_connections_user_vendor"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    vendor: Mapped[ReferenceManagerVendor] = mapped_column(
+        _enum(ReferenceManagerVendor, "reference_manager_vendor"), nullable=False
+    )
+    access_token: Mapped[str] = mapped_column(nullable=False)
+    access_token_secret: Mapped[str | None] = mapped_column(default=None)
+    """Zotero's OAuth1 token secret, paired with `access_token` (§32.53). OAuth1 tokens
+    are issued in pairs and Zotero's do not expire, so this is null for Mendeley's plain
+    OAuth2 `access_token`, which carries a `refresh_token` instead."""
+
+    refresh_token: Mapped[str | None] = mapped_column(default=None)
+    token_expires_at: Mapped[datetime | None] = mapped_column(default=None)
+    external_account_id: Mapped[str | None] = mapped_column(default=None)
+    """The vendor's own account/library identifier — Zotero's `userID`, Mendeley's
+    profile id — needed to know which library an import call reads."""
+
+
+# ---------------------------------------------------------------------------- Writer ---
+
+
+class EditorKind(StrEnum):
+    """§16.2's three sub-editors sharing one shell."""
+
+    DOC = "doc"
+    SHEET = "sheet"
+    SLIDES = "slides"
+
+
+class RevisionOrigin(StrEnum):
+    """Who authored one revision (§16.2, §32.54).
+
+    Two members, not more: Eulen drafts *with* the student, and every change either the
+    student made directly or an assistant suggestion produced is one or the other. A
+    revert is recorded as `user`, because accepting or rejecting a prior state is the
+    student's own act even though the content it restores may be one Eulen wrote.
+    """
+
+    USER = "user"
+    ASSISTANT = "assistant"
+
+
+class Document(Base, UserScopedMixin):
+    """§4.2's `documents`, exactly as §16.2's pseudo-schema names it."""
+
+    __tablename__ = "documents"
+    __table_args__ = (
+        ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_documents_user_id_users"),
+        Index("ix_documents_user_id_updated_at", "user_id", "updated_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    kind: Mapped[EditorKind] = mapped_column(_enum(EditorKind, "editor_kind"), nullable=False)
+    title: Mapped[str] = mapped_column(nullable=False)
+    content: Mapped[dict[str, Any]] = mapped_column(JSONB(none_as_null=True), nullable=False)
+    """The current, structured content — never HTML, never a rendered blob (§16.2,
+    §32.54). Its shape is `eulen/workspace/writer_content.py`'s, keyed by `kind`."""
+
+    updated_at: Mapped[datetime] = mapped_column(
+        server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+    deleted_at: Mapped[datetime | None] = mapped_column(default=None)
+    """§4.6's soft delete. A deleted document is hidden from its own student and excluded
+    from every list, exactly as a deleted account is (§4.6)."""
+
+
+class DocumentRevision(Base):
+    """§4.2's `document_revisions`: append-only, one full content snapshot per entry
+    (§16.2, §32.54).
+
+    Not user-scoped: every row is read through its document, whose ownership is checked
+    once — the same asymmetry `messages` and `generations` already carry (§4.2).
+    """
+
+    __tablename__ = "document_revisions"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["document_id"], ["documents.id"], name="fk_document_revisions_document_id_documents"
+        ),
+        Index("ix_document_revisions_document_id_created_at", "document_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    document_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    content: Mapped[dict[str, Any]] = mapped_column(JSONB(none_as_null=True), nullable=False)
+    origin: Mapped[RevisionOrigin] = mapped_column(
+        _enum(RevisionOrigin, "revision_origin"), nullable=False
+    )
+    generation_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The assistant turn that produced this revision, or null for a user edit. Not a
+    foreign key, for the reason `deep_research_runs.message_id` is not one: this row
+    must remain queryable regardless of what retention later does to `generations`."""
+
+
+class DocumentCitation(Base):
+    """§4.2's `document_citations`: `message_citations`, anchored to a revision instead
+    of a message (§10.12, §16.2).
+
+    A document's content changes across revisions, so a citation belongs to the revision
+    that introduced it — the same verification `eulen/knowledge/citations.py` already
+    runs for Chat, applied here to an inline citation in Writer content rather than a
+    chat answer.
+    """
+
+    __tablename__ = "document_citations"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["document_id"], ["documents.id"], name="fk_document_citations_document_id_documents"
+        ),
+        ForeignKeyConstraint(
+            ["revision_id"],
+            ["document_revisions.id"],
+            name="fk_document_citations_revision_id_document_revisions",
+        ),
+        Index("ix_document_citations_revision_id", "revision_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    document_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    revision_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    chunk_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """References `corpus_chunks` by name rather than by import, exactly as
+    `message_citations.chunk_id` does — the direction of the dependency stays the one §1
+    draws. Null for a citation whose verification failed to resolve a chunk at all."""
+
+    quote: Mapped[str] = mapped_column(nullable=False)
+    page: Mapped[int | None] = mapped_column(Integer, default=None)
+    verified: Mapped[bool] = mapped_column(Boolean, nullable=False)
+
+
+# --------------------------------------------------------------- Flashcards & quizzes ---
+
+
+class CardSetKind(StrEnum):
+    FLASHCARDS = "flashcards"
+    QUIZ = "quiz"
+
+
+class CardSetCreator(StrEnum):
+    """Who produced a card set (§16.3)."""
+
+    USER = "user"
+    SKILL = "skill"
+    AGENT_TASK = "agent_task"
+
+
+class CardKind(StrEnum):
+    """One card's shape, per §16.3's "typed shape per card kind"."""
+
+    FLASHCARD = "flashcard"
+    MULTIPLE_CHOICE = "multiple_choice"
+    SHORT_ANSWER = "short_answer"
+
+
+class CardSet(Base, UserScopedMixin):
+    """§4.2's `card_sets`: one set of flashcards or quiz questions (§16.3)."""
+
+    __tablename__ = "card_sets"
+    __table_args__ = (
+        ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_card_sets_user_id_users"),
+        Index("ix_card_sets_user_id_created_at", "user_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    title: Mapped[str] = mapped_column(nullable=False)
+    kind: Mapped[CardSetKind] = mapped_column(_enum(CardSetKind, "card_set_kind"), nullable=False)
+    created_by: Mapped[CardSetCreator] = mapped_column(
+        _enum(CardSetCreator, "card_set_creator"), nullable=False
+    )
+    source_task_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    source_skill_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """Which agent task or skill produced this set, or null for one the student wrote
+    directly. Not foreign keys, for the same cross-package reason `deep_research_runs.
+    message_id` is not one — `workspace` does not depend on `agent`."""
+
+
+class Card(Base):
+    """§4.2's `cards`: one flashcard or quiz question, typed by `kind` (§16.3).
+
+    Not user-scoped: read through its set, whose ownership is checked once.
+    """
+
+    __tablename__ = "cards"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["card_set_id"], ["card_sets.id"], name="fk_cards_card_set_id_card_sets"
+        ),
+        Index("ix_cards_card_set_id_order_index", "card_set_id", "order_index"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    card_set_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    order_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    kind: Mapped[CardKind] = mapped_column(_enum(CardKind, "card_kind"), nullable=False)
+    prompt: Mapped[str] = mapped_column(nullable=False)
+    answer: Mapped[str] = mapped_column(nullable=False)
+    choices: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True), default=None)
+    """Multiple-choice options, in order. Non-null exactly when `kind` is
+    `multiple_choice`."""
+
+
+# ---------------------------------------------------------------------------- Export ---
+
+
+class ExportSubjectKind(StrEnum):
+    """What §16.4's export table calls "produced by" — the backend object an export
+    renders (§16.4)."""
+
+    DOCUMENT = "document"
+    """A Writer document — DOCX/PDF for a `doc`, CSV/XLSX for a `sheet`, PDF/PPTX for
+    `slides` (§16.2, §16.4)."""
+
+    LIBRARY_ITEM = "library_item"
+    """A saved source or passage — BibTeX/RIS (§16.1, §16.4)."""
+
+    CARD_SET = "card_set"
+    """Flashcards or a quiz — CSV question/answer pairs (§16.3, §16.4)."""
+
+    MESSAGE = "message"
+    """One assistant message — a Deep Research report or an agent task's result posted
+    to a thread — DOCX/PDF (§16.4). Not a chat answer in the ordinary sense, which is
+    never exported (§16.4's table marks it "— (in-conversation)")."""
+
+    COUNCIL_SESSION = "council_session"
+    """A Council deliberation's synthesis — DOCX/PDF, synthesis only by default
+    (§13.3, §16.4)."""
+
+
+class ExportFormat(StrEnum):
+    DOCX = "docx"
+    PDF = "pdf"
+    XLSX = "xlsx"
+    PPTX = "pptx"
+    CSV = "csv"
+    BIBTEX = "bibtex"
+    RIS = "ris"
+
+
+class ExportStatus(StrEnum):
+    """Where one export is in its asynchronous render (§16.4).
+
+    The same four-state shape ingestion and Deep Research already use: `ready` is the
+    only state that may be downloaded, and `failed` carries a reason rather than a
+    generic error — a render that could not complete is not the same fact as one still
+    in flight.
+    """
+
+    PENDING = "pending"
+    PROCESSING = "processing"
+    READY = "ready"
+    FAILED = "failed"
+
+
+class Export(Base, UserScopedMixin):
+    """§4.2's `exports`: one rendered artifact, regenerable and short-lived (§16.4,
+    §4.3).
+
+    `storage_key` points into `exp/`, which the bucket's own lifecycle rule expires
+    after seven days (`eulen/data/objects.py`) — this row is not what deletes the
+    object, it is what a client re-requests a render from once it has.
+    """
+
+    __tablename__ = "exports"
+    __table_args__ = (
+        ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_exports_user_id_users"),
+        Index("ix_exports_user_id_created_at", "user_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    subject_kind: Mapped[ExportSubjectKind] = mapped_column(
+        _enum(ExportSubjectKind, "export_subject_kind"), nullable=False
+    )
+    subject_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    format: Mapped[ExportFormat] = mapped_column(
+        _enum(ExportFormat, "export_format"), nullable=False
+    )
+    status: Mapped[ExportStatus] = mapped_column(
+        _enum(ExportStatus, "export_status"), nullable=False
+    )
+    storage_key: Mapped[str | None] = mapped_column(default=None)
+    error_reason: Mapped[str | None] = mapped_column(default=None)
+    completed_at: Mapped[datetime | None] = mapped_column(default=None)
+
+
+__all__ = [
+    "Card",
+    "CardKind",
+    "CardSet",
+    "CardSetCreator",
+    "CardSetKind",
+    "Document",
+    "DocumentCitation",
+    "DocumentRevision",
+    "EditorKind",
+    "Export",
+    "ExportFormat",
+    "ExportStatus",
+    "ExportSubjectKind",
+    "LibraryIngestStatus",
+    "LibraryItem",
+    "LibraryItemKind",
+    "ReferenceImportRecord",
+    "ReferenceManagerConnection",
+    "ReferenceManagerVendor",
+    "RevisionOrigin",
+]

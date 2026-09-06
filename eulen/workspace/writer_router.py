@@ -1,0 +1,191 @@
+"""§26.2's Writer routes (§16.2): the document canvas on every tier, the spreadsheet
+and slide sub-editors from Mach up (§10.2 of the blueprint).
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+
+from fastapi import APIRouter, Request, status
+from pydantic import BaseModel, ConfigDict, Field
+
+from eulen.accounts import errors
+from eulen.accounts.dependencies import PrincipalDep
+from eulen.accounts.entitlements import WriterAccess
+from eulen.workspace import writer
+from eulen.workspace.models import Document, EditorKind, RevisionOrigin
+from eulen.workspace.runtime import runtime_of
+from eulen.workspace.writer_content import ContentValidationError
+
+router = APIRouter(prefix="/v1", tags=["writer"])
+
+
+def _require_editor_entitlement(access: WriterAccess, kind: EditorKind) -> None:
+    """Idle gets the document canvas only; Mach and Escape unlock all three (§16.2)."""
+    if kind is not EditorKind.DOC and access is WriterAccess.DOCUMENT:
+        raise errors.not_entitled()
+
+
+class DocumentResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    id: uuid.UUID
+    kind: EditorKind
+    title: str
+    content: dict[str, object]
+    updated_at: datetime
+
+
+def _response(document: Document) -> DocumentResponse:
+    return DocumentResponse(
+        id=document.id,
+        kind=document.kind,
+        title=document.title,
+        content=document.content,
+        updated_at=document.updated_at,
+    )
+
+
+class DocumentSummary(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    id: uuid.UUID
+    kind: EditorKind
+    title: str
+    updated_at: datetime
+
+
+@router.get("/documents", summary="List Writer documents")
+async def list_documents(
+    request: Request, principal: PrincipalDep
+) -> list[DocumentSummary]:
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        documents = await writer.list_documents(session, principal.user_id)
+        session.expunge_all()
+    return [
+        DocumentSummary(id=doc.id, kind=doc.kind, title=doc.title, updated_at=doc.updated_at)
+        for doc in documents
+    ]
+
+
+class CreateDocumentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: EditorKind
+    title: str = Field(min_length=1, max_length=300)
+    content: dict[str, object]
+
+
+@router.post("/documents", status_code=status.HTTP_201_CREATED, summary="Create a Writer document")
+async def create_document(
+    request: Request, principal: PrincipalDep, body: CreateDocumentRequest
+) -> DocumentResponse:
+    runtime = runtime_of(request)
+    _require_editor_entitlement(principal.entitlements.capabilities.writer, body.kind)
+    if len(str(body.content)) > runtime.document_content_max_bytes:
+        raise errors.context_too_large()
+    try:
+        async with runtime.database.session() as session:
+            document = await writer.create_document(
+                session, principal.user_id, kind=body.kind, title=body.title, content=body.content
+            )
+            session.expunge_all()
+    except (ContentValidationError, writer.CitationVerificationError) as error:
+        raise errors.invalid_scope(str(error)) from error
+    return _response(document)
+
+
+@router.get("/documents/{document_id}", summary="One Writer document")
+async def read_document(
+    request: Request, principal: PrincipalDep, document_id: uuid.UUID
+) -> DocumentResponse:
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        document = await writer.get_document(session, principal.user_id, document_id)
+        session.expunge_all()
+    return _response(document)
+
+
+class UpdateDocumentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str | None = Field(default=None, min_length=1, max_length=300)
+    content: dict[str, object] | None = None
+
+
+@router.patch("/documents/{document_id}", summary="Edit a Writer document")
+async def update_document(
+    request: Request, principal: PrincipalDep, document_id: uuid.UUID, body: UpdateDocumentRequest
+) -> DocumentResponse:
+    runtime = runtime_of(request)
+    try:
+        async with runtime.database.session() as session:
+            document = await writer.update_document(
+                session,
+                principal.user_id,
+                document_id,
+                title=body.title,
+                content=body.content,
+                origin=RevisionOrigin.USER,
+            )
+            session.expunge_all()
+    except (ContentValidationError, writer.CitationVerificationError) as error:
+        raise errors.invalid_scope(str(error)) from error
+    return _response(document)
+
+
+@router.delete(
+    "/documents/{document_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete a Writer document",
+)
+async def delete_document(
+    request: Request, principal: PrincipalDep, document_id: uuid.UUID
+) -> None:
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        await writer.delete_document(session, principal.user_id, document_id)
+
+
+class RevisionResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    id: uuid.UUID
+    origin: RevisionOrigin
+    created_at: datetime
+
+
+@router.get("/documents/{document_id}/revisions", summary="A document's revision history")
+async def list_revisions(
+    request: Request, principal: PrincipalDep, document_id: uuid.UUID
+) -> list[RevisionResponse]:
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        revisions = await writer.list_revisions(session, principal.user_id, document_id)
+        session.expunge_all()
+    return [
+        RevisionResponse(id=revision.id, origin=revision.origin, created_at=revision.created_at)
+        for revision in revisions
+    ]
+
+
+@router.post(
+    "/documents/{document_id}/revisions/{revision_id}/revert",
+    summary="Revert to an earlier revision",
+)
+async def revert_document(
+    request: Request,
+    principal: PrincipalDep,
+    document_id: uuid.UUID,
+    revision_id: uuid.UUID,
+) -> DocumentResponse:
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        document = await writer.revert_to(session, principal.user_id, document_id, revision_id)
+        session.expunge_all()
+    return _response(document)
+
+
+__all__ = ["router"]

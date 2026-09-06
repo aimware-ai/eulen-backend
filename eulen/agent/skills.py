@@ -1,0 +1,310 @@
+"""Skills — a reusable, named instruction bundle, invoked with no privilege beyond
+what the student already has (§15).
+
+## Model Experience
+
+**Model-visible text:** the catalog (`catalog_message`) — name plus bounded
+description per skill, region-A-adjacent and stable across a user's own turns — and,
+only on invocation, the invoked skill's full `body`, folded into that one turn's own
+content as though the student had typed it (§15.2).
+
+**Token effect:** the catalog costs roughly `skill_catalog_max_entries` ×
+`skill_description_max_characters` / 4 tokens on every turn a student who has any
+skills sends — bounded and small by construction (§15.3). A skill's body costs
+whatever it costs, on the turn that invokes it and no other.
+
+**KV cache effect:** the catalog is deterministically ordered and unchanged between a
+user's turns until their skill set genuinely changes, which is what keeps it
+prefix-cacheable across that user's own history even though it is not shared across
+users (§15.3). The invoked body is per-turn and therefore never cached.
+
+---
+
+**Structurally capped privilege, not review** (§15.2, §32.50). A skill can never
+invoke anything, or reach any privilege, beyond what a normal user turn already could.
+This module never gives a skill body anywhere near tool selection —
+`eulen/inference/tools.py::select_tools` takes only a registry, and nothing here ever
+constructs an `InferenceRequest` differently because a skill is active. Running a
+skill is architecturally identical to the student typing the skill's instruction
+directly: this module implements that literally, folding the invoked body into the
+turn's own model-facing content (`eulen/chat/turn.py::TurnRunner.prepare`) rather than
+adding a privileged channel for it.
+
+**Two-stage progressive disclosure** (§15.3): `catalog_message` returns the stable,
+capped list; `resolve_invocation` returns one skill's full body, and only the latter
+is ever called with a specific skill in mind.
+
+**Adoption copies the body** (§15.4): `adopt` reads the published skill's body *once*,
+at adoption time, and writes a new, independent row. A later edit by the original
+author never reaches an adopter, because there is no reference left to change.
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from sqlalchemy import or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from config.base import AppSettings
+from eulen.accounts import errors
+from eulen.accounts.entitlements import SkillAccess, entitlements_for
+from eulen.accounts.subscriptions import Subscription
+from eulen.agent.models import (
+    Skill,
+    SkillProvenance,
+    SkillPublication,
+    SkillPublicationStatus,
+    SkillStatus,
+)
+from eulen.inference.wire import Message
+
+CATALOG_OPEN: str = "[skills available to invoke]"
+CATALOG_CLOSE: str = "[end of available skills]"
+
+
+class SkillNotInvocableError(ValueError):
+    """A skill id was given that does not exist, is dormant, or is not this
+    student's to invoke (§15.2, §15.5).
+
+    One error for all three, following §21.2's "a prober learns nothing from which
+    one they got": a skill another student owns and a skill that has gone dormant on
+    downgrade look identical from outside.
+    """
+
+
+async def catalog_for(
+    session: AsyncSession, user_id: uuid.UUID, *, max_entries: int
+) -> tuple[Skill, ...]:
+    """§15.3's per-user catalog: platform skills plus this student's own, active only,
+    deterministically ordered and capped.
+
+    Sorted by name rather than by recency, because §15.3 requires the catalog "byte-
+    identical across turns until the set genuinely changes" — an order that depended
+    on when a skill was created or last used would reorder itself for reasons that
+    have nothing to do with the set changing.
+    """
+    found = await session.execute(
+        select(Skill)
+        .where(
+            Skill.status == SkillStatus.ACTIVE,
+            or_(Skill.owner_user_id.is_(None), Skill.owner_user_id == user_id),
+        )
+        .order_by(Skill.name)
+        .limit(max_entries)
+    )
+    return tuple(found.scalars().all())
+
+
+def catalog_message(entries: tuple[Skill, ...], *, description_limit: int) -> Message | None:
+    """The catalog as region A's own trailing block (§8.2, §15.3), or `None` for a
+    student with no skills at all — an empty catalog costs nothing rather than framing
+    around no content."""
+    if not entries:
+        return None
+    lines = [CATALOG_OPEN]
+    for skill in entries:
+        description = skill.description[:description_limit]
+        lines.append(f"- {skill.name}: {description}")
+    lines.append(CATALOG_CLOSE)
+    return Message.user("\n".join(lines))
+
+
+async def resolve_invocation(
+    session: AsyncSession, *, user_id: uuid.UUID, skill_id: uuid.UUID
+) -> str:
+    """The one skill body a student explicitly invoked, or an honest refusal (§15.2).
+
+    Invocable means: active (not dormant), and either platform-provided or owned by
+    this student. A skill another student owns is refused identically to one that
+    does not exist (§21.2).
+    """
+    skill = await session.get(Skill, skill_id)
+    if (
+        skill is None
+        or skill.status is not SkillStatus.ACTIVE
+        or (skill.owner_user_id is not None and skill.owner_user_id != user_id)
+    ):
+        raise SkillNotInvocableError
+    return skill.body
+
+
+async def create(
+    session: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    subscription: Subscription,
+    name: str,
+    description: str,
+    body: str,
+    settings: AppSettings,
+) -> Skill:
+    """A student authors a fully custom skill from scratch — Escape only (§15.1)."""
+    if entitlements_for(subscription).skills is not SkillAccess.USER_CREATED:
+        raise errors.not_entitled()
+    skill = Skill(
+        owner_user_id=user_id,
+        provenance=SkillProvenance.USER_CREATED,
+        name=name,
+        description=description[: settings.skill_description_max_characters],
+        body=body[: settings.skill_body_max_characters],
+        status=SkillStatus.ACTIVE,
+    )
+    session.add(skill)
+    await session.flush()
+    return skill
+
+
+async def update(
+    session: AsyncSession,
+    skill: Skill,
+    *,
+    name: str | None,
+    description: str | None,
+    body: str | None,
+    settings: AppSettings,
+) -> Skill:
+    """Edit a student's own skill. Never a published one's already-adopted copies —
+    see this module's docstring: adoption copies the body, so an edit here changes
+    nothing an adopter reads (§15.4)."""
+    if name is not None:
+        skill.name = name
+    if description is not None:
+        skill.description = description[: settings.skill_description_max_characters]
+    if body is not None:
+        skill.body = body[: settings.skill_body_max_characters]
+    skill.updated_at = datetime.now(UTC)
+    await session.flush()
+    return skill
+
+
+async def submit_for_review(session: AsyncSession, skill: Skill) -> SkillPublication:
+    """Publish a user-created skill to the community library (§15.4).
+
+    **A private, unpublished skill needs no review at all** — this is the one call
+    that starts the review clock, and only a user-created skill may take it: a
+    platform skill is already reviewed by construction and an agent-created one has
+    no author to have written something unsafe on purpose.
+    """
+    if skill.provenance is not SkillProvenance.USER_CREATED:
+        raise errors.not_entitled()
+    publication = SkillPublication(skill_id=skill.id, status=SkillPublicationStatus.PENDING)
+    session.add(publication)
+    await session.flush()
+    return publication
+
+
+async def decide_publication(
+    session: AsyncSession,
+    publication: SkillPublication,
+    *,
+    reviewer_id: uuid.UUID | None,
+    listed: bool,
+    note: str | None,
+) -> SkillPublication:
+    """The internal review decision (§15.4) — a content quality/appropriateness
+    review, explicitly not a re-litigation of whether the skill can do anything
+    dangerous, which it structurally cannot (§15.2)."""
+    publication.status = (
+        SkillPublicationStatus.LISTED if listed else SkillPublicationStatus.REJECTED
+    )
+    publication.reviewer_id = reviewer_id
+    publication.decision_note = note
+    publication.decided_at = datetime.now(UTC)
+    await session.flush()
+    return publication
+
+
+async def community_library(
+    session: AsyncSession, *, limit: int, before: datetime | None
+) -> list[Skill]:
+    """Every publicly listed skill, newest first, cursor-paginated (§26.3)."""
+    query = (
+        select(Skill)
+        .join(SkillPublication, SkillPublication.skill_id == Skill.id)
+        .where(SkillPublication.status == SkillPublicationStatus.LISTED)
+    )
+    if before is not None:
+        query = query.where(Skill.created_at < before)
+    found = await session.execute(query.order_by(Skill.created_at.desc()).limit(limit))
+    return list(found.scalars().all())
+
+
+async def adopt(session: AsyncSession, published: Skill, *, adopting_user_id: uuid.UUID) -> Skill:
+    """Copy a published skill's body into a new row this student owns (§15.4).
+
+    **The copy, not a reference.** `adopted_from_skill_id` records provenance only;
+    nothing here or anywhere else reads the original again once this row exists, which
+    is what makes a later edit by the original author invisible to every adopter.
+    """
+    copy = Skill(
+        owner_user_id=adopting_user_id,
+        provenance=SkillProvenance.USER_CREATED,
+        name=published.name,
+        description=published.description,
+        body=published.body,
+        status=SkillStatus.ACTIVE,
+        adopted_from_skill_id=published.id,
+    )
+    session.add(copy)
+    await session.flush()
+    return copy
+
+
+@dataclass(frozen=True, slots=True)
+class SuggestionCandidate:
+    """One skill Eulen noticed a repeated pattern might warrant (§15.1).
+
+    Never created silently — this is a proposal a student is asked about, and
+    `apply_suggestion` below is the only path that turns one into a real, active
+    `Skill` row.
+    """
+
+    name: str
+    description: str
+    body: str
+
+
+async def apply_suggestion(
+    session: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    subscription: Subscription,
+    candidate: SuggestionCandidate,
+    settings: AppSettings,
+) -> Skill:
+    """The student accepted a suggested skill — Mach+ (§15.1). Agent-created, and the
+    account's own from the moment it is accepted."""
+    if entitlements_for(subscription).skills is SkillAccess.PLATFORM:
+        raise errors.not_entitled()
+    skill = Skill(
+        owner_user_id=user_id,
+        provenance=SkillProvenance.AGENT_CREATED,
+        name=candidate.name,
+        description=candidate.description[: settings.skill_description_max_characters],
+        body=candidate.body[: settings.skill_body_max_characters],
+        status=SkillStatus.ACTIVE,
+    )
+    session.add(skill)
+    await session.flush()
+    return skill
+
+
+__all__ = [
+    "CATALOG_CLOSE",
+    "CATALOG_OPEN",
+    "SkillNotInvocableError",
+    "SuggestionCandidate",
+    "adopt",
+    "apply_suggestion",
+    "catalog_for",
+    "catalog_message",
+    "community_library",
+    "create",
+    "decide_publication",
+    "resolve_invocation",
+    "submit_for_review",
+    "update",
+]

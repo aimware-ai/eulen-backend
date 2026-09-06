@@ -1,0 +1,296 @@
+"""§26.2's Library routes (§16.1): a flat, searchable, taggable list; a presigned upload
+exactly like an attachment's; bookmarking a source without copying it; pinning a passage
+out of a chat answer.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from datetime import UTC, datetime
+from typing import Annotated
+
+from fastapi import APIRouter, Header, Query, Request, status
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from eulen.accounts import errors
+from eulen.accounts.credits import refusal_error
+from eulen.accounts.dependencies import ConsumingPrincipalDep, PrincipalDep
+from eulen.accounts.dependencies import runtime_of as accounts_runtime_of
+from eulen.accounts.metering import Action
+from eulen.data.objects import StoragePrefix, content_addressed_key
+from eulen.knowledge.ingestion.registry import by_mime
+from eulen.workspace import library
+from eulen.workspace.models import LibraryIngestStatus, LibraryItem, LibraryItemKind
+from eulen.workspace.runtime import runtime_of
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/v1", tags=["library"])
+
+INGEST_LIBRARY_ITEM_JOB = "ingest_library_item"
+_DIGEST_PATTERN = r"^[0-9a-f]{64}$"
+
+
+class LibraryItemResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    id: uuid.UUID
+    kind: LibraryItemKind
+    title: str
+    tags: tuple[str, ...]
+    note: str | None = None
+    ingest_status: str | None = None
+    error_reason: str | None = None
+    bookmarked_document_id: uuid.UUID | None = None
+    upload: dict[str, str] | None = None
+
+
+def _response(item: LibraryItem, *, upload: dict[str, str] | None = None) -> LibraryItemResponse:
+    return LibraryItemResponse(
+        id=item.id,
+        kind=item.kind,
+        title=item.title,
+        tags=tuple(item.tags),
+        note=item.note,
+        ingest_status=item.ingest_status.value if item.ingest_status is not None else None,
+        error_reason=item.error_reason,
+        bookmarked_document_id=item.bookmarked_document_id,
+        upload=upload,
+    )
+
+
+@router.get("/library/items", summary="Search the Library")
+async def list_library_items(
+    request: Request,
+    principal: PrincipalDep,
+    query: Annotated[str | None, Query()] = None,
+    tag: Annotated[str | None, Query()] = None,
+) -> list[LibraryItemResponse]:
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        items = await library.list_items(session, principal.user_id, query=query, tag=tag)
+        session.expunge_all()
+    return [_response(item) for item in items]
+
+
+class UploadRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    filename: str = Field(min_length=1, max_length=255)
+    mime: str = Field(min_length=1, max_length=255)
+    bytes: int = Field(gt=0)
+    sha256: str = Field(pattern=_DIGEST_PATTERN)
+    tags: tuple[str, ...] = ()
+
+
+@router.post(
+    "/library/items/upload", status_code=status.HTTP_201_CREATED, summary="Open a Library upload"
+)
+async def create_upload(
+    request: Request,
+    principal: ConsumingPrincipalDep,
+    body: UploadRequest,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+) -> LibraryItemResponse:
+    """A presigned Library upload — the same shape and the same discipline
+    `POST /v1/attachments` uses (§7.6, §16.1, §18.5)."""
+    runtime = runtime_of(request)
+    accounts = accounts_runtime_of(request)
+
+    entry = by_mime(body.mime)
+    if entry is None or body.bytes > runtime.library_upload_max_bytes:
+        raise errors.attachment_rejected()
+
+    digest = body.sha256.casefold()
+    async with runtime.database.session() as session:
+        existing = await _existing_upload(session, principal.user_id, digest)
+        if existing is not None:
+            session.expunge_all()
+            stored = (
+                await runtime.storage.exists(existing.storage_key)
+                if runtime.storage.is_configured() and existing.storage_key is not None
+                else False
+            )
+            upload = None if stored else await _upload_for(request, existing)
+            return _response(existing, upload=upload)
+
+    async with accounts.database.session() as session:
+        admission = await accounts.credits.reserve(
+            session,
+            principal.entitlements.subscription,
+            action=Action.ATTACHMENT_PROCESSING,
+            now=datetime.now(UTC),
+        )
+    if admission.reservation is None:
+        raise refusal_error(admission)
+
+    key = content_addressed_key(StoragePrefix.ATTACHMENT, digest)
+    already_stored = await runtime.storage.exists(key) if runtime.storage.is_configured() else False
+
+    async with runtime.database.session() as session:
+        item = LibraryItem(
+            id=uuid.uuid4(),
+            user_id=principal.user_id,
+            kind=LibraryItemKind.UPLOAD,
+            title=body.filename.strip()[:200] or "Untitled upload",
+            tags=list(body.tags),
+            mime=entry.mime,
+            bytes=body.bytes,
+            sha256=digest,
+            storage_key=key,
+            ingest_status=LibraryIngestStatus.PENDING,
+        )
+        session.add(item)
+        await session.flush()
+        upload = None if already_stored else await _upload_for(request, item)
+        created = _response(item, upload=upload)
+
+    await _enqueue(request, item_id=created.id)
+    return created
+
+
+async def _existing_upload(
+    session: AsyncSession, user_id: uuid.UUID, digest: str
+) -> LibraryItem | None:
+    found = await session.execute(
+        select(LibraryItem)
+        .where(
+            LibraryItem.user_id == user_id,
+            LibraryItem.sha256 == digest,
+            LibraryItem.kind == LibraryItemKind.UPLOAD,
+        )
+        .order_by(LibraryItem.created_at.desc())
+        .limit(1)
+    )
+    return found.scalars().first()
+
+
+async def _upload_for(request: Request, item: LibraryItem) -> dict[str, str] | None:
+    runtime = runtime_of(request)
+    if not runtime.storage.is_configured() or item.storage_key is None or item.mime is None:
+        return None
+    url = await runtime.storage.presigned_write_url(item.storage_key, content_type=item.mime)
+    return {"url": url, "method": "PUT", "content_type": item.mime}
+
+
+async def _enqueue(request: Request, *, item_id: uuid.UUID) -> None:
+    runtime = runtime_of(request)
+    if runtime.queue is None:
+        logger.warning("No job queue is reachable; the Library upload stays pending")
+        return
+    try:
+        await runtime.queue.enqueue_job(INGEST_LIBRARY_ITEM_JOB, str(item_id))
+    except OSError:
+        logger.warning("Library ingestion could not be enqueued", exc_info=True)
+
+
+@router.get("/library/items/{item_id}", summary="One Library item")
+async def read_library_item(
+    request: Request, principal: PrincipalDep, item_id: uuid.UUID
+) -> LibraryItemResponse:
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        item = await library.get_item(session, principal.user_id, item_id)
+        session.expunge_all()
+    return _response(item)
+
+
+class LibraryItemUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tags: tuple[str, ...] | None = None
+    note: str | None = None
+
+
+@router.patch("/library/items/{item_id}", summary="Edit a Library item's tags or note")
+async def update_library_item(
+    request: Request, principal: PrincipalDep, item_id: uuid.UUID, body: LibraryItemUpdate
+) -> LibraryItemResponse:
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        item = await library.update(
+            session, principal.user_id, item_id, tags=body.tags, note=body.note
+        )
+        session.expunge_all()
+    return _response(item)
+
+
+@router.delete(
+    "/library/items/{item_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Remove a Library item",
+)
+async def delete_library_item(
+    request: Request, principal: PrincipalDep, item_id: uuid.UUID
+) -> None:
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        await library.delete_item(session, principal.user_id, item_id)
+
+
+class BookmarkRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    document_id: uuid.UUID
+    tags: tuple[str, ...] = ()
+    note: str | None = None
+
+
+@router.post(
+    "/library/items/bookmark", status_code=status.HTTP_201_CREATED, summary="Bookmark a source"
+)
+async def create_bookmark_route(
+    request: Request, principal: PrincipalDep, body: BookmarkRequest
+) -> LibraryItemResponse:
+    runtime = runtime_of(request)
+    try:
+        async with runtime.database.session() as session:
+            item = await library.create_bookmark(
+                session,
+                principal.user_id,
+                document_id=body.document_id,
+                tags=body.tags,
+                note=body.note,
+            )
+            session.expunge_all()
+    except library.NotBookmarkableError as error:
+        raise errors.not_found() from error
+    return _response(item)
+
+
+class PinRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message_citation_id: uuid.UUID
+    tags: tuple[str, ...] = ()
+    note: str | None = None
+
+
+@router.post(
+    "/library/items/pin", status_code=status.HTTP_201_CREATED, summary="Pin a cited passage"
+)
+async def create_pin(
+    request: Request, principal: PrincipalDep, body: PinRequest
+) -> LibraryItemResponse:
+    runtime = runtime_of(request)
+    try:
+        async with runtime.database.session() as session:
+            item = await library.pin_passage(
+                session,
+                principal.user_id,
+                message_citation_id=body.message_citation_id,
+                tags=body.tags,
+                note=body.note,
+                english_configuration=runtime.ingestor.english_configuration,
+                arabic_configuration=runtime.ingestor.arabic_configuration,
+            )
+            session.expunge_all()
+    except library.CitationNotOwnedError as error:
+        raise errors.not_found() from error
+    return _response(item)
+
+
+__all__ = ["INGEST_LIBRARY_ITEM_JOB", "router"]

@@ -1,0 +1,191 @@
+"""§16.1's Library service: flat listing, bookmarking without copying, and pinning a
+passage as a new, personal document.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime
+
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from eulen.accounts.errors import ApiError
+from eulen.accounts.models import User
+from eulen.chat.models import Message, MessageCitation, MessageRole, Thread
+from eulen.knowledge import corpus as corpus_service
+from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind
+from eulen.workspace import library
+from eulen.workspace.models import LibraryItemKind
+
+pytestmark = pytest.mark.usefixtures("database")
+
+
+async def _user(session: AsyncSession) -> User:
+    user = User(email=f"{uuid.uuid4().hex}@example.edu.jo")
+    session.add(user)
+    await session.flush()
+    return user
+
+
+async def _book_document_with_chunk(session: AsyncSession) -> CorpusChunk:
+    document = await corpus_service.add_document(
+        session,
+        kind=DocumentKind.BOOK,
+        title="Introduction to Algorithms",
+        language="en",
+        licence_cleared_at=datetime.now(UTC),
+    )
+    return await corpus_service.add_chunk(
+        session,
+        document,
+        body="Sorting algorithms compare and exchange elements.",
+        order_index=0,
+        page=42,
+        english_configuration="english",
+        arabic_configuration="arabic",
+    )
+
+
+async def _thread_message_and_citation(
+    session: AsyncSession, user_id: uuid.UUID, chunk: CorpusChunk
+) -> MessageCitation:
+    thread = Thread(id=uuid.uuid4(), user_id=user_id, title=None)
+    session.add(thread)
+    await session.flush()
+    user_message_id = uuid.uuid4()
+    user_message = Message(
+        id=user_message_id,
+        thread_id=thread.id,
+        role=MessageRole.USER,
+        content="Tell me about sorting.",
+        parent_message_id=None,
+        branch_root_id=user_message_id,
+        sequence=0,
+    )
+    session.add(user_message)
+    await session.flush()
+    assistant_message = Message(
+        id=uuid.uuid4(),
+        thread_id=thread.id,
+        role=MessageRole.ASSISTANT,
+        content='"Sorting algorithms compare and exchange elements." [1, p. 42]',
+        parent_message_id=user_message.id,
+        branch_root_id=user_message_id,
+        sequence=1,
+    )
+    session.add(assistant_message)
+    await session.flush()
+    citation = MessageCitation(
+        id=uuid.uuid4(),
+        message_id=assistant_message.id,
+        chunk_id=chunk.id,
+        quote="Sorting algorithms compare and exchange elements.",
+        char_start=0,
+        char_end=48,
+        page=42,
+        verified=True,
+    )
+    session.add(citation)
+    await session.flush()
+    return citation
+
+
+async def test_bookmarking_an_unowned_document_points_at_it_without_copying(
+    session: AsyncSession,
+) -> None:
+    user = await _user(session)
+    chunk = await _book_document_with_chunk(session)
+
+    item = await library.create_bookmark(
+        session, user.id, document_id=chunk.document_id, tags=("algorithms",)
+    )
+
+    assert item.kind is LibraryItemKind.BOOKMARK
+    assert item.bookmarked_document_id == chunk.document_id
+    assert item.id != chunk.document_id
+
+
+async def test_bookmarking_another_students_upload_is_refused(session: AsyncSession) -> None:
+    owner = await _user(session)
+    other_student = await _user(session)
+    document = await corpus_service.add_document(
+        session,
+        kind=DocumentKind.USER_UPLOAD,
+        title="Private notes",
+        language="en",
+        licence_cleared_at=datetime.now(UTC),
+        owner_user_id=owner.id,
+    )
+
+    with pytest.raises(library.NotBookmarkableError):
+        await library.create_bookmark(session, other_student.id, document_id=document.id)
+
+
+async def test_pinning_a_passage_creates_a_new_personal_document(session: AsyncSession) -> None:
+    user = await _user(session)
+    chunk = await _book_document_with_chunk(session)
+    citation = await _thread_message_and_citation(session, user.id, chunk)
+
+    item = await library.pin_passage(
+        session,
+        user.id,
+        message_citation_id=citation.id,
+        english_configuration="english",
+        arabic_configuration="arabic",
+    )
+
+    assert item.kind is LibraryItemKind.PINNED_PASSAGE
+    assert item.source_chunk_id == chunk.id
+    assert item.id != chunk.document_id
+
+    written_document = await session.get(CorpusDocument, item.id)
+    assert written_document is not None
+    assert written_document.kind is DocumentKind.USER_UPLOAD
+    assert written_document.owner_user_id == user.id
+
+
+async def test_pinning_someone_elses_citation_is_refused(session: AsyncSession) -> None:
+    owner = await _user(session)
+    other_student = await _user(session)
+    chunk = await _book_document_with_chunk(session)
+    citation = await _thread_message_and_citation(session, owner.id, chunk)
+
+    with pytest.raises(library.CitationNotOwnedError):
+        await library.pin_passage(
+            session,
+            other_student.id,
+            message_citation_id=citation.id,
+            english_configuration="english",
+            arabic_configuration="arabic",
+        )
+
+
+async def test_list_items_filters_by_title_and_tag(session: AsyncSession) -> None:
+    user = await _user(session)
+    chunk = await _book_document_with_chunk(session)
+    await library.create_bookmark(
+        session, user.id, document_id=chunk.document_id, tags=("algorithms", "cs")
+    )
+
+    matched_by_title = await library.list_items(session, user.id, query="Algorithms")
+    matched_by_tag = await library.list_items(session, user.id, tag="cs")
+    unmatched = await library.list_items(session, user.id, tag="biology")
+
+    assert len(matched_by_title) == 1
+    assert len(matched_by_tag) == 1
+    assert len(unmatched) == 0
+
+
+async def test_deleting_a_bookmark_leaves_the_shared_document_untouched(
+    session: AsyncSession,
+) -> None:
+    user = await _user(session)
+    chunk = await _book_document_with_chunk(session)
+    item = await library.create_bookmark(session, user.id, document_id=chunk.document_id)
+
+    await library.delete_item(session, user.id, item.id)
+
+    assert await session.get(CorpusDocument, chunk.document_id) is not None
+    with pytest.raises(ApiError):
+        await library.get_item(session, user.id, item.id)

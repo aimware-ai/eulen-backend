@@ -134,6 +134,64 @@ dependencies = [
     # Licence: MIT (§28's standing check). It brings `requests` and `tiktoken`, both
     # already-permissive and `tiktoken` already direct.
     "tavily-python>=0.8",
+    # §14.2's scheduler semantics (Phase 10): RFC 5545 `RRULE` parsing and occurrence
+    # iteration for `scheduled_tasks.rrule`. Implementing RFC 5545 correctly from
+    # scratch — including its many edge cases around `BYDAY`/`BYMONTHDAY`/`COUNT`/
+    # `UNTIL` interaction — is exactly the kind of correctness-critical parsing logic
+    # §21's core-component discipline says to adopt rather than hand-roll. Licence:
+    # BSD-3-Clause (§28's standing check) — permissive, no obligations.
+    "python-dateutil>=2.9",
+    # Workspace export (§16.4, §32.18, Phase 11): `python-docx`, `openpyxl`, `python-pptx`
+    # and WeasyPrint for PDF via an HTML/CSS intermediate — the architecture's own decided
+    # stack, chosen specifically because WeasyPrint shapes text through Pango/HarfBuzz,
+    # which is what makes correct Arabic glyph shaping and bidi reordering achievable at
+    # all (a base-14-font PDF library has no Arabic glyph coverage whatsoever).
+    #
+    # **Top-level dependencies, not `ingest`-group ones, and that is a deliberate split
+    # from `docling`'s own transitive `openpyxl`.** `eulen/knowledge/ingestion/plain.py`
+    # already imports `openpyxl` to *read* a spreadsheet upload, on the ingestion image
+    # alone. Export renders asynchronously on the ordinary `worker` process
+    # (`eulen/worker.py`'s `LONG_RUNNING` queue), which never installs the `ingest` group
+    # — so the same library is declared again here, explicitly, as what it actually is on
+    # this path: a runtime dependency of the general application, not an ingestion-image
+    # extra it happened to get for free.
+    #
+    # Licences, per §28's standing check: `python-docx` MIT, `openpyxl` MIT, `python-pptx`
+    # MIT, WeasyPrint BSD-3.
+    "python-docx>=1.1",
+    "openpyxl>=3.1",
+    "python-pptx>=1.0",
+    "weasyprint>=63.0",
+    # Reference-manager import (§16.1, §32.53, Phase 11). `rispy` reads a `.ris` export
+    # (EndNote, and any vendor's RIS interchange); BibTeX import for `.bib` uses
+    # `bibtexparser`. Both are read-only here — export back to BibTeX/RIS is hand-written
+    # string formatting against Eulen's own small, controlled field set
+    # (`eulen/workspace/bibliography.py`), which needs no library because there is nothing
+    # untrusted on that side of the boundary. EndNote's `.xml` export is parsed with the
+    # standard library's `xml.etree.ElementTree`, which resolves no external entities and
+    # needs no additional dependency to be safe against a hostile upload.
+    #
+    # Licences: `rispy` MIT, `bibtexparser` MIT (§28's standing check).
+    "rispy>=0.9",
+    "bibtexparser>=1.4",
+    # Zotero's Web API is OAuth 1.0a (§16.1, §32.53), and correctly implementing its
+    # HMAC-SHA1 request signing — nonce/timestamp handling, the signature base string,
+    # percent-encoding — is exactly the kind of correctness-critical cryptographic
+    # parsing §21's core-component discipline says to adopt rather than hand-roll, the
+    # same reasoning already recorded for `python-dateutil` and `pyjwt`. `oauthlib`
+    # signs requests only and carries no HTTP client of its own, so it composes with the
+    # shared `httpx2` client rather than bringing a second one. Mendeley's API is plain
+    # OAuth2 authorization-code, which needs no library beyond `httpx2` itself. Licence:
+    # BSD-3-Clause (§28's standing check).
+    "oauthlib>=3.2",
+    # EndNote's `.xml` export (§16.1) is the one XML Eulen parses from a student upload
+    # rather than from its own generated content, so it is parsed through `defusedxml`
+    # rather than the standard library's `xml.etree.ElementTree` directly — belt and
+    # braces against entity expansion and external entity resolution on a file format
+    # nothing in this backend has read before this phase, on the same reasoning §21.4's
+    # hidden-content sanitiser already applies to fetched HTML. Licence: PSF-2.0 (§28's
+    # standing check).
+    "defusedxml>=0.7",
 ]
 
 [dependency-groups]
@@ -273,6 +331,18 @@ dev = [
     # library silently change what a spreadsheet cell renders as, which is content a citation
     # can quote (§7.7).
     "types-openpyxl>=3.1",
+    # And for `python-dateutil`, whose boundary is §14.2's scheduler semantics — the
+    # module that decides when a standing task next fires. An untyped `rrule` read as
+    # `Any` would let a signature change silently break DST gap/overlap handling with
+    # no type error to catch it (§32.2).
+    "types-python-dateutil>=2.9",
+    # And for `defusedxml` (§16.1, Phase 11): the module that parses an EndNote `.xml`
+    # upload nobody has parsed before this phase. `bibtexparser` and `rispy` ship no
+    # stub package at all, so those two are narrowed `[[tool.mypy.overrides]]` entries
+    # instead — both convert every value they return into `ImportedEntry` immediately
+    # (`eulen/workspace/reference_manager/file_import.py`), so no untyped value travels
+    # further than the function that produced it.
+    "types-defusedxml>=0.7",
 ]
 
 # The CPU-only PyTorch wheel index (§10.3, §30.1). `explicit = true` means nothing is
@@ -366,6 +436,13 @@ allowed-confusables = [
     # splitter rather than look-alikes for a hyphen and a semicolon.
     "۔",
     "؟",
+    # JS line/paragraph separators (Phase 11) -- eulen/workspace/diagrams.py escapes
+    # these two code points explicitly when embedding a Mermaid specification inside
+    # an inline <script> block, because a browser treats them as JS line terminators
+    # inside a string literal. They are literals in that escaping table, not
+    # look-alikes for anything.
+    " ",
+    " ",
 ]
 select = [
     "E",     # pycodestyle errors
@@ -446,6 +523,38 @@ ignore_missing_imports = true
 # anything that ships.
 [[tool.mypy.overrides]]
 module = ["easyocr.*", "paddleocr.*", "datasets.*"]
+ignore_missing_imports = true
+
+# `bibtexparser` and `rispy` (§16.1, Phase 11) ship no `py.typed` marker and no stub
+# package exists for either. Same narrowing as every entry above: the boundary is
+# `eulen/workspace/reference_manager/file_import.py`, where every value either library
+# returns is converted into a typed `ImportedEntry` before it travels anywhere.
+[[tool.mypy.overrides]]
+module = ["bibtexparser.*", "rispy.*"]
+ignore_missing_imports = true
+
+# `oauthlib` (§16.1, §32.53, Phase 11) ships no `py.typed` marker. The boundary is
+# `eulen/workspace/reference_manager/zotero.py`, whose OAuth1 signing is the one call
+# site that touches it — every signed request it produces is read into `httpx2`'s own
+# typed request objects immediately.
+[[tool.mypy.overrides]]
+module = ["oauthlib.*"]
+ignore_missing_imports = true
+
+# `python-docx` and `python-pptx` (§16.4, §32.18, Phase 11) ship no `py.typed` marker and
+# no stub package exists for either. The boundary is `eulen/workspace/export/` in full —
+# every document, sheet or slide export renders through this one package, and every
+# value either library returns is read there and used to build the output file
+# immediately, never passed further into the application.
+[[tool.mypy.overrides]]
+module = ["docx.*", "pptx.*"]
+ignore_missing_imports = true
+
+# WeasyPrint ships no `py.typed` marker. The boundary is `eulen/workspace/export/
+# pdf_export.py`, whose two render functions are the only call sites — `HTML(...).
+# write_pdf()` returns bytes read directly into the function's own `bytes` return type.
+[[tool.mypy.overrides]]
+module = ["weasyprint.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

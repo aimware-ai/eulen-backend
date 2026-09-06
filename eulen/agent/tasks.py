@@ -1,0 +1,633 @@
+"""Agent tasks & the scheduler: all three shapes over one durable schedule (§14).
+
+**One shared UX contract binds all three** (§14.1): the student always knows a task is
+running, always gets a real result or an honest "nothing worth surfacing yet", and can
+cancel or edit a standing task at any time.
+
+**Layered on `eulen/data/scheduling.py`'s generic due-work mechanism, not a second
+scheduler** (§14.2, §32.8). That module's own due-work rows are ephemeral — the
+dispatcher deletes a row the instant it is successfully enqueued, well before the ARQ
+job it names actually runs, and the job receives only that row's own (now-meaningless)
+id. So `task_runs` and `due_work` are made to **share one id**: this module constructs
+the `DueWork` row directly (rather than through `DueWorkRepository.schedule`, which
+always mints its own id) with `DueWork.id` set to the `TaskRun.id` it is scheduling —
+`task_runs` is Phase 10's own durable table and survives the dispatch, so the job can
+look up everything it needs by the one id ARQ actually hands it.
+
+**Dormancy is never stored, and downgrade needs no special handling** (§14.5, §32.58).
+A schedule keeps ticking regardless of the owner's tier; each tick re-checks
+`entitlements_for(subscription).agent_tasks` live and records a `skipped` run if it is
+false, then reschedules the *next* tick exactly as it would have anyway. A student who
+re-upgrades resumes at their exact `next_run_at` because nothing about the schedule
+ever depended on their tier in the first place.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Final
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from config.base import AppSettings
+from eulen.accounts import errors
+from eulen.accounts.credits import CreditService, refusal_error
+from eulen.accounts.entitlements import entitlements_for, permits
+from eulen.accounts.ledger import Purpose
+from eulen.accounts.metering import Action
+from eulen.accounts.models import Language, User
+from eulen.accounts.subscriptions import Subscription
+from eulen.accounts.subscriptions import resolve as resolve_subscription
+from eulen.agent import deep_research, monitoring, scheduling
+from eulen.agent.models import (
+    ScheduledTask,
+    ScheduleKind,
+    TaskKind,
+    TaskRun,
+    TaskRunStatus,
+    TaskStatus,
+)
+from eulen.chat import service as chat_service
+from eulen.chat.models import MessageRole, Thread
+from eulen.chat.streaming import NotificationStream, done
+from eulen.data.engine import Database
+from eulen.data.scheduling import DueWork
+from eulen.inference.admission import AdmissionController
+from eulen.inference.client import InferenceClient, InferenceError, InferenceRequest
+from eulen.inference.metered import Turn as MeteredTurn
+from eulen.inference.prompt import region_a
+from eulen.inference.reasoning import effort_for
+from eulen.inference.structured import StructuredOutput
+from eulen.inference.wire import Message as WireMessage
+from eulen.knowledge import passages, retrieval
+from eulen.knowledge.external.firecrawl import FirecrawlClient
+from eulen.knowledge.runtime import KnowledgeRuntime
+from eulen.knowledge.sources import SourceRequest
+
+logger = logging.getLogger(__name__)
+
+RUN_SCHEDULED_TASK: Final = "run_scheduled_task"
+"""The job's name — the ARQ registry entry, and `due_work.kind` (§14.2)."""
+
+MONITORING_DIGEST_TEMPLATE: Final = (
+    "The page {url} changed. Here is an excerpt of what it now says:\n\n{excerpt}\n\n"
+    "Summarise, in a sentence or two, what appears to be new or different — the "
+    "student is watching this page for exactly this kind of update."
+)
+
+DEADLINE_PREP_INSTRUCTION_TEMPLATE: Final = (
+    "The student is preparing for: {instruction}. Build the next increment of study "
+    "material toward it — practice questions, a plan, or a summary of what to cover "
+    "next — using whatever course material is available. Be concrete and actionable."
+)
+
+
+class TaskValidationError(ValueError):
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+
+
+async def create(
+    session: AsyncSession,
+    *,
+    user: User,
+    subscription: Subscription,
+    thread_id: uuid.UUID,
+    kind: TaskKind,
+    instruction: str,
+    schedule_kind: ScheduleKind,
+    timezone_name: str,
+    rrule: str | None,
+    deadline_at: datetime | None,
+    monitoring_target_url: str | None,
+    skill_id: uuid.UUID | None,
+    now: datetime | None = None,
+) -> ScheduledTask:
+    """Create one standing task and schedule its first occurrence (§14.1, §14.2).
+
+    Escape-only (§14.1), enforced the same way every other tier gate is: a live
+    `entitlements_for` check, refused with the typed, honest `not_entitled` response
+    rather than a generic one.
+    """
+    if not permits(entitlements_for(subscription), Action.AGENT_TASK):
+        raise errors.not_entitled()
+
+    moment = now if now is not None else datetime.now(UTC)
+    if kind is TaskKind.RECURRING_MONITORING and not monitoring_target_url:
+        raise TaskValidationError("A recurring monitoring task needs a target URL.")
+    if schedule_kind is ScheduleKind.DEADLINE and deadline_at is None:
+        raise TaskValidationError("A deadline-scheduled task needs a deadline.")
+    if schedule_kind is ScheduleKind.RECURRING and not rrule:
+        raise TaskValidationError("A recurring task needs a recurrence rule.")
+
+    scheduling.resolve_zone(timezone_name)
+    if rrule:
+        scheduling.validate_recurrence(rrule, timezone_name=timezone_name, now=moment)
+        next_run = scheduling.next_occurrence(
+            rrule, timezone_name=timezone_name, after=moment, deadline=deadline_at
+        )
+    else:
+        next_run = deadline_at
+
+    if next_run is None:
+        raise TaskValidationError("This schedule has no future occurrence.")
+
+    task = ScheduledTask(
+        user_id=user.id,
+        thread_id=thread_id,
+        kind=kind,
+        instruction=instruction,
+        skill_id=skill_id,
+        schedule_kind=schedule_kind,
+        rrule=rrule,
+        timezone=timezone_name,
+        next_run_at=next_run,
+        deadline_at=deadline_at,
+        status=TaskStatus.ACTIVE,
+        monitoring_target_url=monitoring_target_url,
+    )
+    session.add(task)
+    await session.flush()
+    await _schedule_run(session, task, at=next_run)
+    return task
+
+
+async def _schedule_run(session: AsyncSession, task: ScheduledTask, *, at: datetime) -> TaskRun:
+    """Open one `task_runs` row and the `due_work` row it shares an id with (§14.2).
+
+    Constructs `DueWork` directly rather than through `DueWorkRepository.schedule`,
+    which always mints its own id — see this module's docstring for why the id has to
+    be shared. `reference` still carries `(task_id, scheduled_instant)` for the
+    dispatcher's own idempotent-enqueue guarantee, layered on top of `task_runs`' own
+    unique constraint on the same pair.
+    """
+    run = TaskRun(
+        task_id=task.id, scheduled_instant=at, status=TaskRunStatus.RUNNING
+    )
+    session.add(run)
+    await session.flush()
+    session.add(
+        DueWork(
+            id=run.id,
+            kind=RUN_SCHEDULED_TASK,
+            reference=f"{task.id}:{at.isoformat()}",
+            owner_user_id=task.user_id,
+            next_run_at=at,
+        )
+    )
+    await session.flush()
+    return run
+
+
+async def pause(session: AsyncSession, task: ScheduledTask) -> None:
+    """A student's own pause (§14.1): withdraw the pending schedule and stop.
+
+    Distinct from downgrade dormancy (§32.58, §14.5), which leaves everything
+    untouched — this is the student asking, so the pending `due_work` row genuinely
+    should not fire, and there is no "resume where it was" question to answer since
+    nothing about the task's own next-run computation has been lost.
+    """
+    task.status = TaskStatus.PAUSED
+    await session.flush()
+    await _drop_pending(session, task.id)
+
+
+async def cancel(session: AsyncSession, task: ScheduledTask) -> None:
+    task.status = TaskStatus.CANCELLED
+    await session.flush()
+    await _drop_pending(session, task.id)
+
+
+async def resume(session: AsyncSession, task: ScheduledTask, *, now: datetime) -> None:
+    """Resume a paused task from now, computing a fresh next occurrence (§14.1)."""
+    if task.status is not TaskStatus.PAUSED:
+        return
+    next_run = _next_for(task, after=now)
+    if next_run is None:
+        task.status = TaskStatus.COMPLETED
+        await session.flush()
+        return
+    task.status = TaskStatus.ACTIVE
+    task.next_run_at = next_run
+    await session.flush()
+    await _schedule_run(session, task, at=next_run)
+
+
+async def _drop_pending(session: AsyncSession, task_id: uuid.UUID) -> None:
+    found = await session.execute(select(TaskRun).where(TaskRun.task_id == task_id))
+    for run in found.scalars().all():
+        if run.status is TaskRunStatus.RUNNING and run.finished_at is None:
+            work = await session.get(DueWork, run.id)
+            if work is not None:
+                await session.delete(work)
+    await session.flush()
+
+
+def _next_for(task: ScheduledTask, *, after: datetime) -> datetime | None:
+    if task.schedule_kind is ScheduleKind.RECURRING and task.rrule:
+        return scheduling.next_occurrence(
+            task.rrule, timezone_name=task.timezone, after=after, deadline=task.deadline_at
+        )
+    window = scheduling.DeadlineWindow(task.deadline_at) if task.deadline_at else None
+    return window.next_run(after=after) if window is not None else None
+
+
+@dataclass(frozen=True, slots=True)
+class TaskCollaborators:
+    """The worker-process collaborators one scheduled-task run needs."""
+
+    database: Database
+    client: InferenceClient
+    structured: StructuredOutput
+    admission: AdmissionController
+    knowledge: KnowledgeRuntime
+    firecrawl: FirecrawlClient
+    notifications: NotificationStream
+    settings: AppSettings
+    credits: CreditService
+
+
+CONTEXT_TASKS: Final = "agent_tasks"
+"""Key under which the worker parks this module's collaborators (§24.2's convention,
+`eulen/chat/jobs.py`'s pattern followed exactly)."""
+
+
+async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
+    """The worker job body: re-check entitlement, execute this kind, reschedule
+    (§14.2, §14.5).
+
+    `due_work_id` is what `eulen/scheduler.py::Dispatcher._dispatch` actually enqueues
+    — `str(work.id)` — and it equals this run's own `TaskRun.id` by construction
+    (`_schedule_run` above), which is what lets this job recover everything it needs
+    from a row that is Phase 10's own and was never at risk of being deleted the
+    instant the dispatcher enqueued it.
+    """
+    collaborators = ctx[CONTEXT_TASKS]
+    assert isinstance(collaborators, TaskCollaborators)
+    run_id = uuid.UUID(due_work_id)
+
+    async with collaborators.database.session() as session:
+        run = await session.get(TaskRun, run_id)
+        if run is None or run.status is not TaskRunStatus.RUNNING:
+            return "already_handled"
+        task = await session.get(ScheduledTask, run.task_id)
+        if task is None:
+            return "missing_task"
+        user = await session.get(User, task.user_id)
+        if user is None:
+            return "missing_user"
+        subscription = await resolve_subscription(session, task.user_id)
+        entitled = permits(entitlements_for(subscription), Action.AGENT_TASK)
+        task_id = task.id
+        kind = task.kind
+        instruction = task.instruction
+        thread_id = task.thread_id
+        monitoring_url = task.monitoring_target_url
+        known_fingerprint = task.monitoring_fingerprint
+        language = user.preferred_language
+
+    if not entitled:
+        await _finish_run(
+            collaborators.database,
+            run_id,
+            status=TaskRunStatus.SKIPPED,
+            failure_reason="This account's tier does not currently include agent tasks.",
+        )
+        await _advance(
+            collaborators.database,
+            task_id,
+            max_monitoring_failures=collaborators.settings.monitoring_max_consecutive_failures,
+        )
+        return "skipped_dormant"
+
+    try:
+        if kind is TaskKind.RECURRING_MONITORING:
+            outcome = await _run_monitoring(
+                collaborators, task_id=task_id, url=monitoring_url or "",
+                known_fingerprint=known_fingerprint, thread_id=thread_id,
+                language=language, subscription=subscription,
+            )
+        elif kind is TaskKind.DEADLINE_PREP:
+            outcome = await _run_deadline_prep(
+                collaborators, thread_id=thread_id,
+                instruction=instruction, language=language, subscription=subscription,
+            )
+        else:
+            outcome = await _run_parallel_research(
+                collaborators, thread_id=thread_id,
+                instruction=instruction, user=user, subscription=subscription,
+            )
+    except Exception:
+        logger.exception("Scheduled task run failed", extra={"scheduled_task_id": str(task_id)})
+        await _finish_run(
+            collaborators.database, run_id, status=TaskRunStatus.FAILED,
+            failure_reason="An internal error stopped this run.",
+        )
+        await _advance(
+            collaborators.database,
+            task_id,
+            max_monitoring_failures=collaborators.settings.monitoring_max_consecutive_failures,
+            failed=True,
+        )
+        return "failed"
+
+    await _finish_run(
+        collaborators.database, run_id,
+        status=TaskRunStatus.SUCCEEDED,
+        result_ref=outcome.result_ref,
+        surfaced=outcome.surfaced,
+        credits_settled=outcome.credits_settled,
+        failure_reason=outcome.failure_reason,
+    )
+    await _advance(
+        collaborators.database,
+        task_id,
+        max_monitoring_failures=collaborators.settings.monitoring_max_consecutive_failures,
+        failed=outcome.failure_reason is not None,
+    )
+    if outcome.surfaced:
+        await collaborators.notifications.publish(
+            str(user.id), done(message_id=outcome.result_ref or str(task_id))
+        )
+    return "ok"
+
+
+@dataclass(frozen=True, slots=True)
+class _RunOutcome:
+    surfaced: bool
+    result_ref: str | None = None
+    credits_settled: Decimal | None = None
+    failure_reason: str | None = None
+
+
+async def _run_monitoring(
+    collaborators: TaskCollaborators,
+    *,
+    task_id: uuid.UUID,
+    url: str,
+    known_fingerprint: str | None,
+    thread_id: uuid.UUID | None,
+    language: Language,
+    subscription: Subscription,
+) -> _RunOutcome:
+    result = await monitoring.check(
+        collaborators.firecrawl, url, known_fingerprint=known_fingerprint
+    )
+
+    async with collaborators.database.session() as session:
+        task = await session.get(ScheduledTask, task_id)
+        if task is not None and result.fingerprint is not None:
+            task.monitoring_fingerprint = result.fingerprint
+            await session.flush()
+
+    if result.outcome is monitoring.CheckOutcome.TARGET_LOST:
+        return _RunOutcome(surfaced=False, failure_reason=result.failure_reason)
+    if result.outcome is monitoring.CheckOutcome.UNCHANGED:
+        return _RunOutcome(surfaced=False)
+
+    digest = await _summarise_change(
+        collaborators,
+        url=url,
+        excerpt=result.excerpt or "",
+        language=language,
+        subscription=subscription,
+    )
+    result_ref: str | None = None
+    if digest and thread_id is not None:
+        async with collaborators.database.session() as session:
+            thread = await session.get(Thread, thread_id)
+            if thread is not None:
+                message = await chat_service.append(
+                    session, thread, role=MessageRole.ASSISTANT, content=digest, parent=None
+                )
+                result_ref = str(message.id)
+    return _RunOutcome(surfaced=True, result_ref=result_ref or digest or result.excerpt)
+
+
+async def _summarise_change(
+    collaborators: TaskCollaborators,
+    *,
+    url: str,
+    excerpt: str,
+    language: Language,
+    subscription: Subscription,
+) -> str | None:
+    """One short model call turning a raw excerpt into §16.4's monitoring digest.
+
+    Platform-cost-free and student-billed like any other agent-task work (§18.9): the
+    call is real work the student's standing instruction caused, so it draws
+    `Action.AGENT_TASK` exactly as a deadline-prep increment does.
+    """
+    async with collaborators.database.session() as session:
+        admission = await collaborators.credits.reserve(
+            session, subscription, action=Action.AGENT_TASK, now=datetime.now(UTC)
+        )
+        if admission.reservation is None:
+            return None
+        reservation = admission.reservation
+
+    turn = MeteredTurn(
+        client=collaborators.client,
+        structured=collaborators.structured,
+        admission=collaborators.admission,
+        subscription=subscription,
+        reservation=reservation,
+    )
+    request = InferenceRequest(
+        messages=(
+            region_a(language),
+            WireMessage.user(MONITORING_DIGEST_TEMPLATE.format(url=url, excerpt=excerpt)),
+        ),
+        purpose=Purpose.AGENT_TASK,
+        effort=effort_for(Purpose.AGENT_TASK, None),
+    )
+    text: str | None = None
+    try:
+        completion = await turn.complete(request)
+        text = completion.message.content
+    except InferenceError:
+        logger.warning("Monitoring digest call failed; surfacing the raw excerpt", exc_info=True)
+
+    async with collaborators.database.session() as session:
+        await collaborators.credits.settle(
+            session, subscription, reservation=reservation, calls=turn.calls, at=datetime.now(UTC)
+        )
+    return text
+
+
+async def _run_deadline_prep(
+    collaborators: TaskCollaborators,
+    *,
+    thread_id: uuid.UUID | None,
+    instruction: str,
+    language: Language,
+    subscription: Subscription,
+) -> _RunOutcome:
+    knowledge = collaborators.knowledge
+    request = SourceRequest(
+        query=instruction,
+        language=language.value,
+        embedding=None,
+        wanted=knowledge.top_k,
+        deadline_seconds=knowledge.descent_seconds,
+    )
+    grounding = await retrieval.descend(
+        knowledge.registry,
+        request=request,
+        budget=knowledge.budget(),
+        eligible=None,
+        top_k=knowledge.top_k,
+    )
+    body = passages.block(grounding.passages, grounding.states()) or ""
+    prompt = DEADLINE_PREP_INSTRUCTION_TEMPLATE.format(instruction=instruction)
+
+    async with collaborators.database.session() as session:
+        admission = await collaborators.credits.reserve(
+            session, subscription, action=Action.AGENT_TASK, now=datetime.now(UTC)
+        )
+        if admission.reservation is None:
+            raise refusal_error(admission)
+        reservation = admission.reservation
+
+    turn = MeteredTurn(
+        client=collaborators.client,
+        structured=collaborators.structured,
+        admission=collaborators.admission,
+        subscription=subscription,
+        reservation=reservation,
+    )
+    request_msg = InferenceRequest(
+        messages=(region_a(language), WireMessage.user(f"{body}\n\n{prompt}")),
+        purpose=Purpose.AGENT_TASK,
+        effort=effort_for(Purpose.AGENT_TASK, None),
+    )
+    text = ""
+    try:
+        completion = await turn.complete(request_msg)
+        text = completion.message.content
+    except InferenceError:
+        logger.warning("Deadline-prep call failed", exc_info=True)
+
+    async with collaborators.database.session() as session:
+        settlement = await collaborators.credits.settle(
+            session,
+            subscription,
+            reservation=reservation,
+            calls=turn.calls,
+            at=datetime.now(UTC),
+        )
+
+    result_ref: str | None = None
+    if text and thread_id is not None:
+        async with collaborators.database.session() as session:
+            thread = await session.get(Thread, thread_id)
+            if thread is not None:
+                message = await chat_service.append(
+                    session, thread, role=MessageRole.ASSISTANT, content=text, parent=None
+                )
+                result_ref = str(message.id)
+
+    return _RunOutcome(
+        surfaced=bool(text),
+        result_ref=result_ref,
+        credits_settled=settlement.settled_credits if settlement is not None else None,
+    )
+
+
+async def _run_parallel_research(
+    collaborators: TaskCollaborators,
+    *,
+    thread_id: uuid.UUID | None,
+    instruction: str,
+    user: User,
+    subscription: Subscription,
+) -> _RunOutcome:
+    """A parallel-research task's own occurrence launches one real Deep Research run
+    (§14.1 item 3), attributed to `Action.DEEP_RESEARCH` rather than the lightweight
+    `Action.AGENT_TASK` weight — this is not a second charge for the same shape of
+    work, it is the charge for the shape this task actually performs."""
+    if thread_id is None:
+        return _RunOutcome(surfaced=False, failure_reason="No thread to research into.")
+    async with collaborators.database.session() as session:
+        run = await deep_research.start(
+            session, user=user, subscription=subscription, thread_id=thread_id,
+            query=instruction, confirmed=True, credit_service=collaborators.credits,
+            settings=collaborators.settings,
+        )
+        run_id = run.id
+    return _RunOutcome(surfaced=True, result_ref=str(run_id))
+
+
+async def _finish_run(
+    database: Database,
+    run_id: uuid.UUID,
+    *,
+    status: TaskRunStatus,
+    result_ref: str | None = None,
+    surfaced: bool = False,
+    credits_settled: Decimal | None = None,
+    failure_reason: str | None = None,
+) -> None:
+    async with database.session() as session:
+        run = await session.get(TaskRun, run_id)
+        if run is not None:
+            run.status = status
+            run.finished_at = datetime.now(UTC)
+            run.result_ref = result_ref
+            run.surfaced = surfaced
+            run.credits_settled = credits_settled
+            run.failure_reason = failure_reason
+            await session.flush()
+
+
+async def _advance(
+    database: Database,
+    task_id: uuid.UUID,
+    *,
+    max_monitoring_failures: int,
+    failed: bool = False,
+) -> None:
+    """Schedule this task's next occurrence, or complete it (§14.2, §14.3's self-pause)."""
+    async with database.session() as session:
+        task = await session.get(ScheduledTask, task_id)
+        if task is None or task.status is not TaskStatus.ACTIVE:
+            return
+        if failed:
+            task.consecutive_failures += 1
+        else:
+            task.consecutive_failures = 0
+
+        if (
+            task.kind is TaskKind.RECURRING_MONITORING
+            and task.consecutive_failures >= max_monitoring_failures
+        ):
+            task.status = TaskStatus.PAUSED
+            await session.flush()
+            return
+
+        next_run = _next_for(task, after=datetime.now(UTC))
+        if next_run is None:
+            task.status = TaskStatus.COMPLETED
+            await session.flush()
+            return
+        task.next_run_at = next_run
+        task.last_run_at = datetime.now(UTC)
+        await session.flush()
+        await _schedule_run(session, task, at=next_run)
+
+
+__all__ = [
+    "RUN_SCHEDULED_TASK",
+    "TaskCollaborators",
+    "TaskValidationError",
+    "cancel",
+    "create",
+    "pause",
+    "resume",
+    "run_scheduled_task",
+]

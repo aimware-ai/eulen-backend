@@ -39,7 +39,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
+import sqlalchemy as sa
 from sqlalchemy import func, select
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.chat.models import (
@@ -88,6 +90,76 @@ async def thread_for(
     """
     found = await session.execute(
         select(Thread).where(Thread.id == thread_id, Thread.user_id == user_id)
+    )
+    return found.scalars().first()
+
+
+_ROLE_RANK: dict[str, int] = {"reader": 0, "contributor": 1, "owner": 2}
+"""§16.5's three study-group permissions, ordered by what each may do.
+
+Plain strings rather than `eulen.agent`'s own enum: §1 makes the functional-area
+dependency graph one-way, and agent (Phase 10) depends on chat (Phase 6), never the
+reverse. `study_group_members.role` is a native Postgres enum storing exactly these
+three values (`eulen/agent/models.py`), so a string comparison here compares like with
+like without an import that would invert the graph.
+"""
+
+
+async def thread_for_participant(
+    session: AsyncSession, thread_id: uuid.UUID, user_id: uuid.UUID, *, min_role: str = "reader"
+) -> Thread | None:
+    """A thread its owner may always reach, or a shared one an active group member may
+    reach at `min_role` or above (§16.5, §32.55).
+
+    **Additive, and the only caller is `eulen/agent/router.py`.** `chat/router.py`'s own
+    thread and message endpoints keep calling the owner-only `thread_for` above
+    unchanged — this is Phase 10's own resolver for its own study-group-scoped
+    endpoints, not a replacement for Phase 6's.
+
+    Reads `study_group_members` **by table name**, the same reason
+    `message_citations.chunk_id` references `corpus_chunks` by name rather than by
+    import (§1): the row this function needs to read belongs to `eulen.agent`, which
+    chat must not import without inverting the one-way dependency the functional areas
+    are grouped by. "No package writes another's tables directly" (§4.2) is a rule
+    about writes; this is a read, through a name rather than a foreign model.
+
+    The thread's own creator always satisfies every role — §16.5's owner already has
+    every permission a lesser role does — so an absent membership row never locks a
+    creator out of their own thread.
+
+    **This checks group membership only, not the acting participant's current
+    entitlement.** §32.58 makes dormancy computed rather than materialised — a member
+    who has since dropped to Idle keeps their `study_group_members` row exactly as it
+    was — so a suspended participant is never represented as a stored status here. The
+    caller (`eulen/agent/router.py`) additionally checks `principal.entitlements` before
+    admitting the action, the same live check every other dormant capability in this
+    backend is gated by.
+    """
+    members = sa.table(
+        "study_group_members",
+        sa.column("group_id", postgresql.UUID(as_uuid=True)),
+        sa.column("user_id", postgresql.UUID(as_uuid=True)),
+        sa.column("role", sa.Text()),
+    )
+    threshold = _ROLE_RANK.get(min_role, _ROLE_RANK["reader"])
+    admitted_roles = tuple(role for role, rank in _ROLE_RANK.items() if rank >= threshold)
+
+    found = await session.execute(
+        select(Thread)
+        .outerjoin(
+            members,
+            sa.and_(
+                members.c.group_id == Thread.shared_thread_id,
+                members.c.user_id == user_id,
+            ),
+        )
+        .where(
+            Thread.id == thread_id,
+            sa.or_(
+                Thread.user_id == user_id,
+                members.c.role.in_(admitted_roles),
+            ),
+        )
     )
     return found.scalars().first()
 

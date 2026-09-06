@@ -333,4 +333,6 @@ def permits(entitlements: TierEntitlements, action: Action) -> bool:
         return entitlements.deep_research is not DeepResearchAccess.NONE
     if action is Action.COUNCIL_DELIBERATION:
         return entitlements.council
+    if action is Action.AGENT_TASK:
+        return entitlements.agent_tasks
     return True

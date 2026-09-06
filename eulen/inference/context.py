@@ -307,6 +307,7 @@ def assemble(
     summary: str | None = None,
     grounding: GroundingFn | None = None,
     passage_count: int = 0,
+    catalog: Message | None = None,
 ) -> Assembly:
     """Build one turn's context under §8.4's strict priority order.
 
@@ -314,19 +315,28 @@ def assemble(
 
     1. **Region A and the current turn** are reserved together and neither is ever
        dropped, so if they do not fit there is no assembly to attempt.
-    2. **The profile** (priority 3) is reserved next. It is never dropped and it is small
+    2. **The skill catalog** (§8.2, §15.3), reserved immediately after — see below.
+    3. **The profile** (priority 3) is reserved next. It is never dropped and it is small
        and bounded, so reserving it costs almost nothing and guarantees a student is
        recognised on a turn where everything else had to give.
-    3. **Retrieved passages** (priority 4) take what is left, trimmed from the
+    4. **Retrieved passages** (priority 4) take what is left, trimmed from the
        lowest-ranked end.
-    4. **Memory** (priority 5) grows the reserved profile back into a full snapshot.
-    5. **History** (priority 6) is evicted oldest-first, with a verbatim-retained tail.
+    5. **Memory** (priority 5) grows the reserved profile back into a full snapshot.
+    6. **History** (priority 6) is evicted oldest-first, with a verbatim-retained tail.
 
     **The fitting order is the priority order; the emission order is not.** Passages are
     fitted before memory because §8.4 ranks them above it, and emitted after the whole
     snapshot because the snapshot is the byte-stable half of region B and putting a
     per-turn block in front of it would re-pay for a profile that had not changed. Those
     are two different questions and this function answers both.
+
+    **`catalog` is §15.3's stable skill catalog, optional and additive** (Phase 10). It
+    sits in region A's own row of §8.2's table — "never evictable", per-user but
+    byte-identical across that user's own turns until their skill set genuinely
+    changes — so it is reserved right after region A, before anything the priority
+    table allows to be dropped, exactly as the profile already is. Every existing
+    caller that passes nothing here gets exactly the assembly it always did; this
+    parameter changes no behaviour it does not opt into.
 
     Raises `ContextTooLargeError` where priorities 1 and 2 do not fit. That is the whole
     of §8.4's safety-preservation guarantee, and `tests/eulen/inference/test_context.py`
@@ -339,6 +349,16 @@ def assemble(
     # fit there is no assembly to attempt.
     floor = ensure_floor_fits(language=language, turn=turn, budget=budget)
     state = _Budget(limit=budget, spent=floor)
+
+    # The skill catalog, reserved next and treated exactly like the profile below: never
+    # dropped, small and bounded by `skill_catalog_max_entries`, so reserving it costs
+    # almost nothing. Falls back to omitted only in the same degenerate case the profile
+    # does — a budget too small even for a few dozen tokens of catalog.
+    catalog_cost = count_message(_wire(catalog)) if catalog is not None else 0
+    if catalog_cost > state.remaining:
+        catalog_cost = 0
+        catalog = None
+    state.spent += catalog_cost
 
     # Priority 3, reserved before anything evictable competes for it. The profile is
     # never dropped; region B gives way entirely only where even the profile alone will
@@ -371,6 +391,8 @@ def assemble(
     state.dropped_history = dropped_history
 
     assembled: list[Message] = [prefix]
+    if catalog is not None:
+        assembled.append(catalog)
     if snapshot is not None:
         assembled.append(snapshot)
     if passages is not None:

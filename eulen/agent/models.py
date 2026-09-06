@@ -1,0 +1,635 @@
+"""The agentic-capability tables of §4.2: Deep Research, Council, agent tasks, skills
+and study groups (§12–§16.5).
+
+**One package, five surfaces, one convention each already set by earlier phases.**
+Every table here follows §4.2's two standing rules (`created_at` via `Base`, an indexed
+`user_id` via `UserScopedMixin` on every genuinely user-scoped table) and the
+expand-migrate-contract discipline the rest of the schema already keeps (§30.4).
+
+**What is deliberately *not* a foreign key, and why.** `council_takes.generation_id` and
+`scheduled_tasks.thread_id` both name a row in another package's table by id without a
+`ForeignKeyConstraint` — the first because it is a correlation id for one model call
+rather than a row this package could ever need to join against structurally (the same
+reason `credit_ledger.reservation_id` is not a foreign key: append-only history must not
+become undeletable through a constraint enforced by a row nobody is entitled to touch),
+and the second because a task's originating thread may be soft-deleted or belong to
+another phase's retention policy without invalidating the task itself. Every genuine
+structural reference — `deep_research_runs.thread_id`, `council_sessions.user_id`,
+`scheduled_tasks.skill_id`, `study_group_members.group_id` — is a real constraint.
+
+**Dormancy is never a stored status** (§32.58). No table below carries a "paused" or
+"suspended" flag a job would have to set and unset — `scheduled_tasks.status` is the
+*task's own* lifecycle (a student pausing or cancelling it), never a projection of the
+owner's subscription tier. Whether a dormant task, skill or membership may currently act
+is computed at the point of use from the live subscription, exactly as
+`eulen/accounts/entitlements.py` already computes it for everything else.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from decimal import Decimal
+from enum import StrEnum
+
+from sqlalchemy import (
+    Boolean,
+    Enum,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    Numeric,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+
+from eulen.data.base import Base, UserScopedMixin
+
+
+def _enum(python_type: type[StrEnum], name: str) -> Enum:
+    """A native Postgres enum storing the members' values, not their names."""
+    return Enum(
+        python_type,
+        name=name,
+        native_enum=True,
+        values_callable=lambda enum_type: [member.value for member in enum_type],
+    )
+
+
+def _credits() -> Numeric[Decimal]:
+    """§4.2's credit-column precision, matching `eulen/accounts/metering.py` exactly —
+    a run's reserved and settled credits must round the same way the ledger row they
+    are reconciled against does."""
+    return Numeric(18, 6)
+
+
+# --------------------------------------------------------------------- Deep Research ---
+
+
+class DeepResearchStatus(StrEnum):
+    """A run's lifecycle (§12.3). Durable, resumable, cancellable — one status column
+    is the whole of what a client or a reattaching dispatcher needs to know."""
+
+    QUEUED = "queued"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    CANCELLED = "cancelled"
+    FAILED = "failed"
+
+
+class DeepResearchStopReason(StrEnum):
+    """Why a run stopped (§12.3, §32.47). Recorded so a saturating query and a
+    ceiling-bound one are distinguishable after the fact rather than both just "done"."""
+
+    SATURATED = "saturated"
+    """The confidence signal crossed the threshold — the ordinary, successful stop."""
+
+    BATCH_CEILING = "batch_ceiling"
+    CREDIT_CEILING = "credit_ceiling"
+    CANCELLED = "cancelled"
+    FAILED = "failed"
+
+
+class DeepResearchRun(Base, UserScopedMixin):
+    """§12.3's `deep_research_runs`: a durable, resumable, cancellable job."""
+
+    __tablename__ = "deep_research_runs"
+    __table_args__ = (
+        ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_deep_research_runs_user_id_users"),
+        ForeignKeyConstraint(
+            ["thread_id"], ["threads.id"], name="fk_deep_research_runs_thread_id_threads"
+        ),
+        Index("ix_deep_research_runs_user_id_created_at", "user_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    thread_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    """The thread this run's progress streams into and its report is written to
+    (§12.3). A real foreign key: unlike a scheduled task, a run has no life beyond the
+    conversation that asked for it."""
+
+    message_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The assistant message carrying the finished report, or null until it exists
+    (§7.5's "streams progress into the thread's SSE channel" needs somewhere for the
+    finished answer to land once the stream ends — the same role `generations.message_id`
+    plays for an ordinary turn). Not a foreign key, for the reason `generations.
+    reservation_id` is not one: the run must remain queryable after a retention policy
+    or a soft-delete touches the message it produced."""
+
+    status: Mapped[DeepResearchStatus] = mapped_column(
+        _enum(DeepResearchStatus, "deep_research_status"), nullable=False
+    )
+
+    query: Mapped[str] = mapped_column(nullable=False)
+    """The student's original question, verbatim (§12.3)."""
+
+    plan: Mapped[dict[str, object] | None] = mapped_column(JSONB, default=None)
+    """The structured research plan the planning call produced, or null before it has
+    run (§12.3). `jsonb` because a plan's shape is this module's own concern, not a set
+    of columns another package would ever query against."""
+
+    batches_completed: Mapped[int] = mapped_column(
+        Integer, server_default=text("0"), nullable=False
+    )
+
+    confidence: Mapped[Decimal | None] = mapped_column(Numeric(6, 5), default=None)
+    """§12.3's stop-condition value at the last batch, or null before the first one."""
+
+    stop_reason: Mapped[DeepResearchStopReason | None] = mapped_column(
+        _enum(DeepResearchStopReason, "deep_research_stop_reason"), default=None
+    )
+
+    reservation_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The credit reservation this run was admitted against (§18.5). Not a foreign key,
+    for the reason `generations.reservation_id` is not one (§4.2)."""
+
+    credits_reserved: Mapped[Decimal | None] = mapped_column(_credits(), default=None)
+    credits_settled: Mapped[Decimal | None] = mapped_column(_credits(), default=None)
+    """What the run actually cost, settled against work performed on cancellation
+    (§12.3, §18.5) — never the full reservation for a run stopped early."""
+
+    started_at: Mapped[datetime | None] = mapped_column(default=None)
+    finished_at: Mapped[datetime | None] = mapped_column(default=None)
+
+
+# ----------------------------------------------------------------------------- Council ---
+
+
+class CouncilStatus(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    CANCELLED = "cancelled"
+    FAILED = "failed"
+
+
+class CouncilStage(StrEnum):
+    """Which of §13.2's three steps one row records."""
+
+    TAKE = "take"
+    """An independent agent's first-pass answer, before seeing any other take."""
+
+    REVIEW = "review"
+    """One agent's review of the *others'* takes (§13.2 step 3)."""
+
+    SYNTHESIS = "synthesis"
+    """The single final pass, in Eulen's own first-person voice (§13.2 step 4)."""
+
+
+class CouncilSession(Base, UserScopedMixin):
+    """§13.2's `council_sessions`: one per question.
+
+    Deliberately carries no `thread_id`. Council is "an independent, top-level
+    surface... not a mode inside Chat" (§13.1), and its own reattachment channel is
+    keyed by this row's own id through the same `GenerationStream` mechanism a
+    generation's is (§7.5) — a second Redis role for one more id-keyed stream would be
+    the same mechanism under a second name.
+    """
+
+    __tablename__ = "council_sessions"
+    __table_args__ = (
+        ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_council_sessions_user_id_users"),
+        Index("ix_council_sessions_user_id_created_at", "user_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    question: Mapped[str] = mapped_column(nullable=False)
+
+    status: Mapped[CouncilStatus] = mapped_column(
+        _enum(CouncilStatus, "council_status"), nullable=False
+    )
+
+    reasoning_effort: Mapped[str] = mapped_column(nullable=False)
+    """The wire effort this session ran at (§13.4), stored as text for the reason
+    `generations.reasoning_effort` is (§9.5's ladder has already been corrected once
+    against the route's real vocabulary)."""
+
+    reservation_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    credits_reserved: Mapped[Decimal | None] = mapped_column(_credits(), default=None)
+    credits_settled: Mapped[Decimal | None] = mapped_column(_credits(), default=None)
+
+    finished_at: Mapped[datetime | None] = mapped_column(default=None)
+
+
+class CouncilTake(Base):
+    """§13.2's `council_takes`: one row per agent take and per cross-review, plus the
+    synthesis (§13.2, §13.3).
+
+    Not user-scoped: every row is read through its session, whose ownership is checked
+    once (the same asymmetry `messages` and `generations` already carry, §4.2).
+    """
+
+    __tablename__ = "council_takes"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["session_id"],
+            ["council_sessions.id"],
+            name="fk_council_takes_session_id_council_sessions",
+        ),
+        Index("ix_council_takes_session_id_created_at", "session_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    session_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+
+    stage: Mapped[CouncilStage] = mapped_column(
+        _enum(CouncilStage, "council_stage"), nullable=False
+    )
+
+    agent_role: Mapped[str | None] = mapped_column(default=None)
+    """The panelist's trailing-message role for a take or review (§13.3), or null for
+    the synthesis pass, which speaks in Eulen's own voice rather than as a panelist."""
+
+    content: Mapped[str] = mapped_column(nullable=False)
+
+    generation_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """A correlation id for the one model call that produced this row (§13.2). Not a
+    foreign key into `chat.generations`: a Council take is not a chat turn and creates
+    no `messages` row, so there is no `generations` row to reference — this is Eulen's
+    own id for the call, minted so a trace or a settlement can name which call this was."""
+
+
+# ----------------------------------------------------------- Agent tasks & scheduler ---
+
+
+class TaskKind(StrEnum):
+    """§14.1's three genuinely distinct shapes under one umbrella."""
+
+    RECURRING_MONITORING = "recurring_monitoring"
+    DEADLINE_PREP = "deadline_prep"
+    PARALLEL_RESEARCH = "parallel_research"
+
+
+class ScheduleKind(StrEnum):
+    RECURRING = "recurring"
+    DEADLINE = "deadline"
+
+
+class TaskStatus(StrEnum):
+    """A task's own lifecycle — never a projection of its owner's subscription
+    (§32.58). A paused-by-downgrade task is still `active`; the dispatcher re-checks
+    entitlement at dispatch time instead (§14.5)."""
+
+    ACTIVE = "active"
+    PAUSED = "paused"
+    COMPLETED = "completed"
+    CANCELLED = "cancelled"
+
+
+class ScheduledTask(Base, UserScopedMixin):
+    """§14.2's `scheduled_tasks`, layered on `eulen/data/scheduling.py`'s generic
+    due-work mechanism rather than replacing it."""
+
+    __tablename__ = "scheduled_tasks"
+    __table_args__ = (
+        ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_scheduled_tasks_user_id_users"),
+        ForeignKeyConstraint(
+            ["skill_id"], ["skills.id"], name="fk_scheduled_tasks_skill_id_skills"
+        ),
+        Index("ix_scheduled_tasks_user_id_status", "user_id", "status"),
+        Index("ix_scheduled_tasks_next_run_at", "next_run_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    thread_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The session a task was handed off from, where one exists (§14.1 item 3). Not a
+    foreign key: a task must survive that thread being soft-deleted or, for a recurring
+    task created outside any conversation, never having had one at all."""
+
+    kind: Mapped[TaskKind] = mapped_column(_enum(TaskKind, "task_kind"), nullable=False)
+
+    instruction: Mapped[str] = mapped_column(nullable=False)
+    """The standing instruction, in the student's own words."""
+
+    skill_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """A skill this task runs under, or null (§14.2)."""
+
+    schedule_kind: Mapped[ScheduleKind] = mapped_column(
+        _enum(ScheduleKind, "task_schedule_kind"), nullable=False
+    )
+
+    rrule: Mapped[str | None] = mapped_column(default=None)
+    """The recurrence rule for a `recurring` task, or null for a one-shot `deadline`
+    task (§14.2)."""
+
+    timezone: Mapped[str] = mapped_column(nullable=False)
+    """The IANA timezone every instant on this row is evaluated in (§14.2). **Explicit
+    and required, never inferred** — an inferred timezone silently misfires for a
+    travelling student."""
+
+    next_run_at: Mapped[datetime] = mapped_column(nullable=False)
+    deadline_at: Mapped[datetime | None] = mapped_column(default=None)
+
+    status: Mapped[TaskStatus] = mapped_column(_enum(TaskStatus, "task_status"), nullable=False)
+
+    last_run_at: Mapped[datetime | None] = mapped_column(default=None)
+    consecutive_failures: Mapped[int] = mapped_column(
+        Integer, server_default=text("0"), nullable=False
+    )
+
+    monitoring_target_url: Mapped[str | None] = mapped_column(default=None)
+    """The pinned URL a `recurring_monitoring` task watches, or null for the other two
+    kinds (§14.3)."""
+
+    monitoring_fingerprint: Mapped[str | None] = mapped_column(default=None)
+    """The last known structural fingerprint of the watched region, for §14.3's
+    adaptive element relocation. "Eulen's version persists the structural fingerprint
+    on the task row" rather than in a local file, which is the wrong shape for an
+    ephemeral container (§14.3, §32.48)."""
+
+
+class TaskRunStatus(StrEnum):
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+    """The entitlement re-check at dispatch time found the owner could not currently
+    run this task (§14.5) — recorded rather than silently dropped, so a dormant
+    student's history says why nothing ran."""
+
+
+class TaskRun(Base):
+    """§14.2's `task_runs`, idempotent per `(task_id, scheduled_instant)`."""
+
+    __tablename__ = "task_runs"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["task_id"], ["scheduled_tasks.id"], name="fk_task_runs_task_id_scheduled_tasks"
+        ),
+        UniqueConstraint(
+            "task_id", "scheduled_instant", name="uq_task_runs_task_id_scheduled_instant"
+        ),
+        Index("ix_task_runs_task_id_started_at", "task_id", "started_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    task_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+
+    scheduled_instant: Mapped[datetime] = mapped_column(nullable=False)
+    """The RFC-3339 UTC instant this run was due at (§14.2) — the idempotency key's
+    other half, alongside `task_id`. A dispatcher retry names the same instant, so the
+    unique constraint above is what makes a redelivered dispatch a no-op rather than a
+    second run."""
+
+    started_at: Mapped[datetime | None] = mapped_column(default=None)
+    finished_at: Mapped[datetime | None] = mapped_column(default=None)
+
+    status: Mapped[TaskRunStatus] = mapped_column(
+        _enum(TaskRunStatus, "task_run_status"), nullable=False
+    )
+
+    result_ref: Mapped[str | None] = mapped_column(default=None)
+    """Where this run's result lives — a thread/message id, an export key — or null for
+    a run that surfaced nothing (§14.2)."""
+
+    surfaced: Mapped[bool] = mapped_column(Boolean, server_default=text("false"), nullable=False)
+    """Whether this run produced something worth showing the student (§14.1). Silence
+    is the default; a result is the exception — this is the column that distinction is
+    read from."""
+
+    credits_settled: Mapped[Decimal | None] = mapped_column(_credits(), default=None)
+
+    failure_reason: Mapped[str | None] = mapped_column(default=None)
+    """Why this run could not locate its target or otherwise degraded (§14.3). Never
+    left null for a run that found nothing — "nothing new" and "could not check" are
+    different facts, and §14.3 forbids reporting the first when the truth is the
+    second."""
+
+
+# --------------------------------------------------------------------------- Skills ---
+
+
+class SkillProvenance(StrEnum):
+    """§15.1's three-tier matrix, matching the tier matrix exactly."""
+
+    PLATFORM = "platform"
+    AGENT_CREATED = "agent_created"
+    USER_CREATED = "user_created"
+
+
+class SkillStatus(StrEnum):
+    ACTIVE = "active"
+    DORMANT = "dormant"
+    """A user-created or shareable skill on a downgraded account (§15.5, §32.58).
+    Invisible in the catalog and un-invokable; restored intact on re-upgrade. Set by
+    the same computed-at-use-time check every other dormancy state is, never
+    materialised by a background sweep — this column exists only because, unlike a
+    subscription tier, a skill genuinely can be user-toggled off independent of any
+    downgrade, and the two states must not be conflated at the schema level either."""
+
+
+class Skill(Base):
+    """§15's `skills`. Not user-scoped in §4.2's sense: a platform skill has no owner,
+    and `owner_user_id` (nullable) is where an agent-created or user-created one's does
+    live — the same `owner_user_id`-not-`user_id` naming `attachments` uses for exactly
+    the same reason (§4.2, §32.22): the column is not "whose data is this" but "who may
+    author it," and a platform skill answers "nobody."""
+
+    __tablename__ = "skills"
+    __table_args__ = (
+        ForeignKeyConstraint(["owner_user_id"], ["users.id"], name="fk_skills_owner_user_id_users"),
+        ForeignKeyConstraint(
+            ["adopted_from_skill_id"], ["skills.id"], name="fk_skills_adopted_from_skill_id_skills"
+        ),
+        Index("ix_skills_owner_user_id", "owner_user_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    owner_user_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+
+    provenance: Mapped[SkillProvenance] = mapped_column(
+        _enum(SkillProvenance, "skill_provenance"), nullable=False
+    )
+
+    name: Mapped[str] = mapped_column(nullable=False)
+
+    description: Mapped[str] = mapped_column(nullable=False)
+    """The bounded, catalog-facing description (§15.3) — region A's stable text.
+    Bounded at the application layer by `SKILL_DESCRIPTION_MAX_CHARACTERS`, so the
+    catalog's per-skill cost stays the ~30 tokens §15.3 costs it at."""
+
+    body: Mapped[str] = mapped_column(nullable=False)
+    """The full instruction, loaded only on invocation (§15.3) and entering context in
+    region B as ordinary user-role content (§15.2, §32.50)."""
+
+    status: Mapped[SkillStatus] = mapped_column(_enum(SkillStatus, "skill_status"), nullable=False)
+
+    adopted_from_skill_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The published skill this one was adopted from, or null (§15.4). **Provenance
+    only — adoption copies the body at adoption time**, so this column never changes
+    what an adopter's own row means; a later edit by the original author leaves every
+    adopter's copy exactly as it was."""
+
+    updated_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When a user-created skill's own author last edited it, or null. Distinct from
+    `created_at`, which never changes and is what an adoption's own timestamp is."""
+
+
+class SkillPublicationStatus(StrEnum):
+    PENDING = "pending"
+    LISTED = "listed"
+    REJECTED = "rejected"
+
+
+class SkillPublication(Base):
+    """§15.4's `skill_publications`: the lightweight content review a skill passes
+    before public listing — never a re-litigation of whether it can do anything
+    dangerous, which it structurally cannot (§15.2)."""
+
+    __tablename__ = "skill_publications"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["skill_id"], ["skills.id"], name="fk_skill_publications_skill_id_skills"
+        ),
+        ForeignKeyConstraint(
+            ["reviewer_id"], ["users.id"], name="fk_skill_publications_reviewer_id_users"
+        ),
+        Index("ix_skill_publications_status", "status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    skill_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+
+    status: Mapped[SkillPublicationStatus] = mapped_column(
+        _enum(SkillPublicationStatus, "skill_publication_status"), nullable=False
+    )
+
+    reviewer_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The staff account that decided this, or null while `pending` (§15.4)."""
+
+    decision_note: Mapped[str | None] = mapped_column(default=None)
+
+    decided_at: Mapped[datetime | None] = mapped_column(default=None)
+
+
+# ---------------------------------------------------------------------- Study groups ---
+
+
+class GroupRole(StrEnum):
+    """§16.5's three permissions — the minimum the blueprint names, and no more."""
+
+    OWNER = "owner"
+    CONTRIBUTOR = "contributor"
+    READER = "reader"
+
+
+class StudyGroup(Base):
+    """§16.5's `study_groups`. Not user-scoped: a group belongs to no single account
+    once it has more than one member, and `owner_user_id` names the creator rather than
+    claiming exclusive ownership the way §4.2's convention would imply."""
+
+    __tablename__ = "study_groups"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["owner_user_id"], ["users.id"], name="fk_study_groups_owner_user_id_users"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    owner_user_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    """The Escape student who created this group (§16.5). Ownership never transfers —
+    the blueprint's minimum permission set gives an owner "manage, remove, delete" and
+    names no succession mechanism."""
+
+    name: Mapped[str] = mapped_column(nullable=False)
+
+
+class StudyGroupMember(Base):
+    """§16.5's `study_group_members`. **Carries no status column** (§32.58) — whether a
+    member may currently act is computed from their live subscription at the point of
+    use, never stored here, so a downgrade never requires a write to this table."""
+
+    __tablename__ = "study_group_members"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["group_id"], ["study_groups.id"], name="fk_study_group_members_group_id_study_groups"
+        ),
+        ForeignKeyConstraint(
+            ["user_id"], ["users.id"], name="fk_study_group_members_user_id_users"
+        ),
+        UniqueConstraint("group_id", "user_id", name="uq_study_group_members_group_id_user_id"),
+        Index("ix_study_group_members_user_id", "user_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    group_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    user_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+
+    role: Mapped[GroupRole] = mapped_column(_enum(GroupRole, "study_group_role"), nullable=False)
+
+
+class StudyGroupInvite(Base):
+    """§16.5's single-use, expiring signed invite — never an open link, because one
+    leak would make a private study thread world-readable."""
+
+    __tablename__ = "study_group_invites"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["group_id"], ["study_groups.id"], name="fk_study_group_invites_group_id_study_groups"
+        ),
+        ForeignKeyConstraint(
+            ["created_by"], ["users.id"], name="fk_study_group_invites_created_by_users"
+        ),
+        ForeignKeyConstraint(
+            ["redeemed_by"], ["users.id"], name="fk_study_group_invites_redeemed_by_users"
+        ),
+        UniqueConstraint("token_hash", name="uq_study_group_invites_token_hash"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    group_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+
+    token_hash: Mapped[str] = mapped_column(nullable=False)
+    """A hash of the invite token, never the token itself (§19.6's activation-key
+    pattern, reused here) — a leaked database row must not be a leaked invite."""
+
+    role: Mapped[GroupRole] = mapped_column(
+        _enum(GroupRole, "study_group_invite_role"), nullable=False
+    )
+    """Which role this invite admits the redeemer at. Never `owner`: an invite creates
+    a member, and ownership has no succession mechanism (see `StudyGroup`)."""
+
+    created_by: Mapped[uuid.UUID] = mapped_column(nullable=False)
+
+    expires_at: Mapped[datetime] = mapped_column(nullable=False)
+
+    redeemed_at: Mapped[datetime | None] = mapped_column(default=None)
+    redeemed_by: Mapped[uuid.UUID | None] = mapped_column(default=None)
+
+
+__all__ = [
+    "CouncilSession",
+    "CouncilStage",
+    "CouncilStatus",
+    "CouncilTake",
+    "DeepResearchRun",
+    "DeepResearchStatus",
+    "DeepResearchStopReason",
+    "GroupRole",
+    "ScheduleKind",
+    "ScheduledTask",
+    "Skill",
+    "SkillProvenance",
+    "SkillPublication",
+    "SkillPublicationStatus",
+    "SkillStatus",
+    "StudyGroup",
+    "StudyGroupInvite",
+    "StudyGroupMember",
+    "TaskKind",
+    "TaskRun",
+    "TaskRunStatus",
+    "TaskStatus",
+]

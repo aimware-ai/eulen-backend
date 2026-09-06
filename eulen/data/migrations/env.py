@@ -37,6 +37,18 @@ from eulen.accounts.metering import (
 )
 from eulen.accounts.models import Major, University, User, UserIdentity
 from eulen.accounts.subscriptions import EntitlementSnapshot, Subscription
+from eulen.agent.models import (
+    CouncilSession,
+    CouncilTake,
+    DeepResearchRun,
+    ScheduledTask,
+    Skill,
+    SkillPublication,
+    StudyGroup,
+    StudyGroupInvite,
+    StudyGroupMember,
+    TaskRun,
+)
 from eulen.analytics.outbox import OutboundEvent
 from eulen.billing.models import OveragePurchase, StripeEvent
 from eulen.chat.attachments import Attachment, MessageAttachment
@@ -54,21 +66,42 @@ from eulen.knowledge.models import (
 from eulen.memory.models import UserMemory
 from eulen.security.abuse import DeviceSignal
 from eulen.security.email_domains import DisposableDomain
+from eulen.workspace.models import (
+    Card,
+    CardSet,
+    Document,
+    DocumentCitation,
+    DocumentRevision,
+    Export,
+    LibraryItem,
+    ReferenceImportRecord,
+    ReferenceManagerConnection,
+)
 
 MAPPED_MODELS = (
     Attachment,
+    Card,
+    CardSet,
     CorpusChunk,
     CorpusChunkEmbedding,
     CorpusDocument,
+    CouncilSession,
+    CouncilTake,
     CreditBucket,
     CreditLedgerEntry,
+    DeepResearchRun,
     DeviceSignal,
     DisposableDomain,
+    Document,
+    DocumentCitation,
+    DocumentRevision,
     DueWork,
     EntitlementSnapshot,
+    Export,
     Generation,
     Institution,
     InstitutionSeat,
+    LibraryItem,
     Major,
     Message,
     MessageAttachment,
@@ -76,10 +109,19 @@ MAPPED_MODELS = (
     OutboundEvent,
     OverageBalance,
     OveragePurchase,
+    ReferenceImportRecord,
+    ReferenceManagerConnection,
     RetrievalEvent,
+    ScheduledTask,
+    Skill,
+    SkillPublication,
     SourceRecord,
     StripeEvent,
+    StudyGroup,
+    StudyGroupInvite,
+    StudyGroupMember,
     Subscription,
+    TaskRun,
     Thread,
     University,
     User,

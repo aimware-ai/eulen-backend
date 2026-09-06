@@ -129,6 +129,14 @@ class Action(StrEnum):
     ATTACHMENT_PROCESSING = "attachment_processing"
     DEEP_RESEARCH = "deep_research"
     WEB_SEARCH_CALL = "web_search_call"
+    AGENT_TASK = "agent_task"
+    """One agent-task run's own baseline dispatch (§14, §18.9, Phase 10).
+
+    Covers the lightweight task shapes with no dedicated weight of their own — a
+    monitoring check, a deadline-prep assembly pass. A parallel-research task that
+    launches a real Deep Research run reserves `DEEP_RESEARCH` for that run instead;
+    this is not a second charge for the same work, it is the charge for the shapes nothing
+    else prices."""
 
 
 ACTION_POOL: Final[dict[Action, Pool]] = {
@@ -139,6 +147,7 @@ ACTION_POOL: Final[dict[Action, Pool]] = {
     Action.ATTACHMENT_PROCESSING: Pool.GENERAL,
     Action.DEEP_RESEARCH: Pool.GENERAL,
     Action.WEB_SEARCH_CALL: Pool.WEB_SEARCH,
+    Action.AGENT_TASK: Pool.GENERAL,
 }
 """Which budget each action draws.
 

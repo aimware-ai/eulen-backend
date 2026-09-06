@@ -86,6 +86,15 @@ class ChatRuntime:
     queue: ArqRedis | None = None
     """Where post-turn jobs are dispatched, or `None` where no broker is reachable."""
 
+    settings: AppSettings | None = None
+    """The configuration this application was built from, or `None`.
+
+    Added for Phase 10's route-layer skill resolution (`eulen/chat/router.py`), which
+    needs `skill_catalog_max_entries`/`skill_description_max_characters` without
+    reaching for a process-global settings object. `None` only in a test double that
+    builds a bare `ChatRuntime` without it — production wiring always supplies one.
+    """
+
 
 def runtime_of(request: Request) -> ChatRuntime:
     """The runtime this application was built with."""
@@ -147,6 +156,7 @@ def build_chat_runtime(
         knowledge=knowledge,
         embed=embed,
         queue=queue,
+        settings=settings,
     )
 
 

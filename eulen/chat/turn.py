@@ -183,6 +183,9 @@ class Prepared:
     user_id: uuid.UUID
     temperature: float | None
     dial: ReasoningTemperature
+    catalog: WireMessage | None = None
+    """§15.3's stable skill catalog for this student, or `None` (Phase 10). Reserved
+    in region A's own row rather than region B's, alongside the profile."""
 
 
 def language_of(user: User) -> Language:
@@ -362,6 +365,8 @@ class TurnRunner:
         idempotency_key: str | None,
         alternative: bool = False,
         scope: Scope | None = None,
+        catalog: WireMessage | None = None,
+        content_prefix: str | None = None,
     ) -> Prepared:
         """§7.2's durability ordering, then §8.4's floor check.
 
@@ -377,6 +382,16 @@ class TurnRunner:
         Nothing that happens later can make those fit, so refusing here is refusing at the
         first moment the answer is knowable — and it is refusing before a student has been
         charged for anything.
+
+        **`catalog` and `content_prefix` are already-resolved, generic inputs** (Phase 10).
+        This module knows nothing about skills as a concept — the caller (`chat/router.py`)
+        resolves whatever produced them; what is guaranteed here is only where each lands.
+        `catalog` sits in region A's own row, stable and never evictable, exactly beside the
+        profile (§8.2, §15.3). `content_prefix`, where given, is folded into the turn's own
+        model-facing content — never into what is stored — so a skill invocation reads as
+        the student's own words prefaced by an instruction, which is what "architecturally
+        identical to the student typing it directly" (§15.2, §32.50) means taken literally:
+        no new message, no new region, nothing the tool-selection function could ever see.
         """
         dial = user.reasoning_default
         effort = effort_for(Purpose.CHAT, dial)
@@ -401,6 +416,7 @@ class TurnRunner:
             assistant_message_id = assistant_message.id
 
         embedding = await self.embedding_for(content)
+        effective_content = f"{content_prefix}\n\n{content}" if content_prefix else content
 
         async with self._database.session() as session:
             path = await service.active_path(session, thread.id)
@@ -410,7 +426,9 @@ class TurnRunner:
         language = language_of(user)
         try:
             assembly.ensure_floor_fits(
-                language=language, turn=assembly.Turn(content=content), budget=self._budget
+                language=language,
+                turn=assembly.Turn(content=effective_content),
+                budget=self._budget,
             )
         except assembly.ContextTooLargeError:
             await self._refuse(generation_id, assistant_message_id)
@@ -424,7 +442,7 @@ class TurnRunner:
             language=language,
             profile=profile_of(user, university, major),
             history=wire_history(history),
-            content=content,
+            content=effective_content,
             memories=selected,
             embedding=embedding,
             silo=Silo(university_id=user.university_id, major_id=user.major_id),
@@ -432,6 +450,7 @@ class TurnRunner:
             user_id=user.id,
             temperature=ALTERNATIVE_TEMPERATURE if alternative else None,
             dial=dial,
+            catalog=catalog,
         )
 
     async def _refuse(self, generation_id: uuid.UUID, assistant_message_id: uuid.UUID) -> None:
@@ -559,6 +578,7 @@ class TurnRunner:
             budget=self._budget,
             grounding=render if grounding.needed else None,
             passage_count=len(grounding.passages),
+            catalog=prepared.catalog,
         )
 
     # ------------------------------------------------------------------- the answer ---

@@ -11,7 +11,6 @@ with and without an active skill. Recurring monitoring fails honestly rather tha
 silently when a watched page changes shape (§32.48).
 
 Owns `scheduled_tasks`, `task_runs`, `deep_research_runs`, `council_sessions`,
-`council_takes`, `skills`, `skill_publications` (§4.2).
-
-No code yet: Phase 1 establishes the boundary, not the contents.
+`council_takes`, `skills`, `skill_publications`, `study_groups`,
+`study_group_members`, `study_group_invites` (§4.2).
 """

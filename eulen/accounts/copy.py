@@ -350,6 +350,36 @@ internal mechanics (§26.3, `EULEN_VOICE.md` §2.1), and the actionable fact is 
 message is too long.
 """
 
+CONFIRMATION_REQUIRED: Final = LocalisedText(
+    en=(
+        "Deep Research is a large, multi-source pass and spends noticeably more than an "
+        "ordinary message. Confirm you want to run it before it starts."
+    ),
+    ar=(
+        "البحث المعمّق مسار موسّع يعتمد على مصادر متعددة، ويستهلك أكثر بكثير من رسالة "
+        "عادية. أكّد رغبتك بتشغيله قبل أن يبدأ."
+    ),
+)
+"""§12.2's server-enforced `confirmed: true` precondition, named rather than silently
+refused — a client bug must not spend a student's quota, and the honest reason is that
+the cost is real and was not yet agreed to."""
+
+DEEP_RESEARCH_ALLOWANCE_EXHAUSTED: Final = LocalisedText(
+    en=(
+        "You've used your Deep Research allowance for now. It refreshes on a rolling "
+        "basis, and everyday messages are unaffected."
+    ),
+    ar=(
+        "لقد استهلكت رصيدك من البحث المعمّق في الوقت الحالي. يتجدد الرصيد بشكل دوري، "
+        "ولا يتأثر استخدامك للرسائل العادية."
+    ),
+)
+"""Mach's own "limited" allowance (§12.4), refused distinctly from `window_exhausted`:
+the general credit pool may well still afford the run — §12.5 records that it usually
+cannot on Mach regardless — so this is a *different* ceiling with a different remedy
+(wait for the rolling count to clear, or upgrade to Escape) and must not be told to a
+student as though their ordinary message budget had run out."""
+
 ATTACHMENT_REJECTED: Final = LocalisedText(
     en="I can't read that kind of file. Try a document, an image, or a recording.",
     ar="لا أستطيع قراءة هذا النوع من الملفات. جرّب مستنداً أو صورة أو تسجيلاً.",

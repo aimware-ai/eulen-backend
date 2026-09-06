@@ -74,6 +74,48 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/capabilities/attachments",
         "/v1/attachments",
         "/v1/attachments/{attachment_id}",
+        # Phase 10 — §26.2's Deep Research, Council, Agent tasks and Skills areas
+        # (§12–§15). Study groups have no row of their own in §26.2's table; their
+        # routes are this document's own answer, per §16.5's implementation-phase remit.
+        "/v1/threads/{thread_id}/deep-research",
+        "/v1/deep-research/{run_id}",
+        "/v1/deep-research/{run_id}/cancel",
+        "/v1/council/sessions",
+        "/v1/council/sessions/{session_id}",
+        "/v1/tasks",
+        "/v1/tasks/{task_id}",
+        "/v1/tasks/{task_id}/runs",
+        "/v1/skills",
+        "/v1/skills/{skill_id}",
+        "/v1/skills/{skill_id}/publish",
+        "/v1/skills/{skill_id}/adopt",
+        "/v1/skills/community",
+        "/v1/study-groups",
+        "/v1/study-groups/{group_id}/invites",
+        "/v1/study-groups/join",
+        "/v1/study-groups/{group_id}/members",
+        "/v1/study-groups/{group_id}/members/{user_id}",
+        # Phase 11 — §26.2's Library, Writer, cards and export areas (§16.1–§16.4).
+        "/v1/library/items",
+        "/v1/library/items/upload",
+        "/v1/library/items/{item_id}",
+        "/v1/library/items/bookmark",
+        "/v1/library/items/pin",
+        "/v1/documents",
+        "/v1/documents/{document_id}",
+        "/v1/documents/{document_id}/revisions",
+        "/v1/documents/{document_id}/revisions/{revision_id}/revert",
+        "/v1/card-sets",
+        "/v1/card-sets/{card_set_id}",
+        "/v1/card-sets/{card_set_id}/cards",
+        "/v1/exports",
+        "/v1/exports/{export_id}",
+        "/v1/reference-managers/zotero/connect",
+        "/v1/reference-managers/zotero/callback",
+        "/v1/reference-managers/mendeley/connect",
+        "/v1/reference-managers/mendeley/callback",
+        "/v1/reference-managers/{vendor}/sync",
+        "/v1/reference-managers/endnote/import",
     }
 
 
@@ -89,14 +131,20 @@ def test_the_machine_only_surfaces_stay_out_of_the_published_schema(
     present on the application.
     """
     documented = set(client.get("/openapi.json").json()["paths"])
-    for path in ("/webhooks/stripe", "/internal/v1/admin/institutions"):
+    for path in (
+        "/webhooks/stripe",
+        "/internal/v1/admin/institutions",
+        "/internal/v1/agent/skill-publications",
+    ):
         assert path not in documented
 
     # Mounted, though: each answers its own refusal rather than a `404`. The webhook has
     # no signing secret in this profile, so it is honestly unavailable (§32.44); the
-    # administrative endpoint has no signature on the request, so it is refused.
+    # administrative endpoints have no signature on the request, so they are refused
+    # (§15.4, §19.6).
     assert client.post("/webhooks/stripe", content=b"{}").status_code == 503
     assert client.post("/internal/v1/admin/institutions", json={}).status_code == 401
+    assert client.get("/internal/v1/agent/skill-publications").status_code == 401
 
 
 def test_the_openapi_document_is_generated(client: TestClient) -> None:
