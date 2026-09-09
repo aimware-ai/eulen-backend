@@ -60,6 +60,11 @@ from eulen.agent.router import internal_router as agent_internal_router
 from eulen.agent.router import router as agent_router
 from eulen.agent.runtime import STATE_ATTRIBUTE as AGENT_STATE_ATTRIBUTE
 from eulen.agent.runtime import build_agent_runtime
+from eulen.analytics.router import router as analytics_internal_router
+from eulen.analytics.runtime import STATE_ATTRIBUTE as ANALYTICS_STATE_ATTRIBUTE
+from eulen.analytics.runtime import build_analytics_runtime
+from eulen.analytics.sender import OutboxSender
+from eulen.analytics.streams import build_streams, register_streams
 from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.billing.admin import router as admin_router
 from eulen.billing.catalogue import StripeCatalogue
@@ -85,7 +90,12 @@ from eulen.knowledge.runtime import build_knowledge_runtime
 from eulen.memory.router import router as memory_router
 from eulen.observability import CorrelationIdMiddleware, configure_observability
 from eulen.observability.router import router as health_router
+from eulen.retention.mail import build_mailer
+from eulen.retention.router import router as retention_router
+from eulen.retention.runtime import STATE_ATTRIBUTE as RETENTION_STATE_ATTRIBUTE
+from eulen.retention.runtime import build_notifier, build_retention_runtime
 from eulen.security import CorrelationThresholds, RateLimiter, TurnstileVerifier
+from eulen.security.headers import SecurityHeadersMiddleware, cors_middleware
 from eulen.worker import redis_settings
 from eulen.workspace.cards_router import router as cards_router
 from eulen.workspace.export_router import router as export_router
@@ -190,6 +200,11 @@ def _build_lifespan(
             ),
         )
 
+        # §17.4's deliverer, built before the agent runtime because Council and agent
+        # tasks raise two of its six categories (§17.4) and both need durable rows rather
+        # than stream events a closed laptop deletes.
+        notifier = build_notifier(database, NotificationStream(redis), build_mailer(settings, http))
+
         # §12–§16.5, built after chat because Deep Research writes into a thread the
         # same way an ordinary turn does, and shares its reattachment mechanism (§7.5).
         setattr(
@@ -202,6 +217,7 @@ def _build_lifespan(
                 knowledge,
                 GenerationStream(redis),
                 NotificationStream(redis),
+                notifier,
                 queue,
             ),
         )
@@ -217,6 +233,39 @@ def _build_lifespan(
             ),
         )
 
+        # §17, built after metering because the usage widget reads **live** bucket state
+        # (§17.1, §32.23) — through the same `CreditService` a turn is admitted against,
+        # so the Dashboard and the block can never disagree about what is left.
+        setattr(
+            app.state,
+            RETENTION_STATE_ATTRIBUTE,
+            build_retention_runtime(database, metering, notifier),
+        )
+
+        # §23 and §25.4. `register_streams` is what connects §4.5's memory-event and
+        # retrieval-telemetry sinks to the write paths that produce them: both are reached
+        # from a request handler, a worker job and a scheduled sweep through three
+        # different runtimes, so the sinks are a process-level registration rather than a
+        # nullable parameter on every memory mutation (`analytics/streams.py`).
+        streams = build_streams(settings, http)
+        register_streams(streams)
+        setattr(
+            app.state,
+            ANALYTICS_STATE_ATTRIBUTE,
+            build_analytics_runtime(
+                settings,
+                database,
+                storage,
+                streams,
+                OutboxSender(
+                    http,
+                    webhook_url=settings.track_a_webhook_url,
+                    secret=settings.track_a_shared_secret,
+                ),
+                queue,
+            ),
+        )
+
         app.state.database = database
         app.state.redis = redis
         app.state.storage = storage
@@ -224,6 +273,9 @@ def _build_lifespan(
         try:
             yield
         finally:
+            # Unregistered before the HTTP client it holds is closed, so nothing can
+            # append to a stream over a client that is going away.
+            register_streams(None)
             if queue is not None:
                 await queue.aclose()
             await inference.metered.client.aclose()
@@ -310,7 +362,14 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         openapi_url="/openapi.json",
         lifespan=_build_lifespan(resolved),
     )
+    # §21.7's transport hardening. Order matters and is the reverse of what it reads like:
+    # Starlette applies middleware outermost-first in *reverse* registration order, so CORS
+    # is registered last and therefore runs first — a preflight is answered before anything
+    # else touches the request, and the security headers are applied to whatever comes
+    # back, including a CORS rejection.
     app.add_middleware(CorrelationIdMiddleware)
+    app.add_middleware(SecurityHeadersMiddleware)
+    cors_middleware(app, resolved.cors_allowed_origins)
     app.add_exception_handler(ApiError, handle_api_error)
     app.include_router(health_router)
     app.include_router(session_router)
@@ -326,10 +385,14 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     app.include_router(cards_router)
     app.include_router(export_router)
     app.include_router(reference_manager_router)
+    app.include_router(retention_router)
     # Outside `/v1` and out of the published schema: machine-only administrative
     # operations, authenticated by signed request rather than by bearer token (§19.6).
     app.include_router(admin_router)
     app.include_router(agent_internal_router)
+    # §23.4's reconciliation counterpart and §25.4's account export — the same posture,
+    # and two different credentials for two different counterparties.
+    app.include_router(analytics_internal_router)
 
     logger.info(
         "Application configured",

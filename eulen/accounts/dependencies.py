@@ -85,6 +85,9 @@ PUBLIC_PATHS: Final[frozenset[str]] = frozenset(
         "/internal/v1/admin/institutions/quote",
         "/internal/v1/agent/skill-publications",
         "/internal/v1/agent/skill-publications/{publication_id}/decide",
+        "/internal/v1/events",
+        "/internal/v1/exports/accounts",
+        "/internal/v1/exports/accounts/{export_id}",
         "/v1/reference-managers/zotero/callback",
         "/v1/reference-managers/mendeley/callback",
         "/docs",
@@ -112,6 +115,17 @@ The two `/internal/v1/agent` paths are §15.4's skill-publication review surface
 (§32.52) — "the one staff-facing capability this backend carries" — authenticated by
 the same signed-request scheme and the same shared secret as the admin surface above,
 reused rather than a second one invented for one more machine caller.
+
+`/internal/v1/events` is §23.4's reconciliation counterpart. It is signed with **Track A's
+own shared secret** rather than the operator one above, because its counterparty is Track
+A: it returns outbox envelopes verbatim, which is exactly what Track A is already entitled
+to have received.
+
+The two `/internal/v1/exports/accounts` paths are §25.4's platform-side account export
+(§32.69). They carry the **operator** secret, deliberately not Track A's — one credential
+for both would hand Track A the ability to assemble a student's complete record — and
+§25.4 is explicit that this capability is "never reachable with a student JWT, and not
+part of the `/v1` surface at all".
 
 The two `/v1/reference-managers/*/callback` paths are Zotero's and Mendeley's own OAuth
 redirects (§16.1, §32.53) — the browser lands on them straight from the vendor, carrying

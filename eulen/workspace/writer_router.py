@@ -57,9 +57,7 @@ class DocumentSummary(BaseModel):
 
 
 @router.get("/documents", summary="List Writer documents")
-async def list_documents(
-    request: Request, principal: PrincipalDep
-) -> list[DocumentSummary]:
+async def list_documents(request: Request, principal: PrincipalDep) -> list[DocumentSummary]:
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
         documents = await writer.list_documents(session, principal.user_id)

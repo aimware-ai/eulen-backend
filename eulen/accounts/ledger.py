@@ -108,6 +108,29 @@ class Purpose(StrEnum):
     SKILL_SUGGESTION = "skill_suggestion"
 
 
+AUXILIARY_PURPOSES: Final[frozenset[Purpose]] = frozenset(
+    {
+        Purpose.ROUTER,
+        Purpose.MEMORY_LIFECYCLE,
+        Purpose.COMPACTION,
+        Purpose.TITLE,
+        Purpose.SKILL_SUGGESTION,
+    }
+)
+"""The five calls `w_aux` exists to cover (§18.3, §32.57).
+
+§32.57 names them exactly: `router`, `memory_lifecycle`, `compaction`, `title` and
+`skill_suggestion` were this document's original platform-cost list, and the founder
+decision of 2026-08-21 moved them onto the triggering turn as the additive `w_aux` term
+rather than changing what they are. They are still the same five, so the set that defines
+the coefficient is the set that measures it (§33.1 item 2).
+
+Declared here rather than in the calibration tool, because a coefficient measured over a
+different set of purposes than the one it charges for is a number that looks like a
+measurement and is not.
+"""
+
+
 @dataclass(frozen=True, slots=True)
 class Weights:
     """§18.3's action weights and the auxiliary coefficient, resolved from configuration.
@@ -175,6 +198,26 @@ class TokenRates:
             + Decimal(output_tokens) / million * self.output_per_million
         )
         return total.quantize(_COST_QUANTUM)
+
+
+def baseline_cost(rates: TokenRates) -> Decimal:
+    """What one credit costs in real dollars, at these prices (§18.3).
+
+    The credit is *defined* as the cost of one Low-reasoning message, so this is the
+    divisor that turns measured dollars into settled credits — and the same divisor
+    §33.1 item 2's `w_aux` calibration needs to express measured auxiliary spend as a
+    coefficient rather than as an amount.
+
+    Public because it is read from two places and the arithmetic must be the same in
+    both: a calibration that divided by a slightly different baseline than the settle
+    path would produce a coefficient that never reconciles against the ledger it was
+    derived from.
+    """
+    return rates.cost_usd(
+        input_tokens=_BASELINE_INPUT_TOKENS,
+        cached_input_tokens=0,
+        output_tokens=_BASELINE_OUTPUT_TOKENS,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -342,11 +385,7 @@ async def settle(
         output_tokens=output_tokens,
     )
 
-    baseline = rates.cost_usd(
-        input_tokens=_BASELINE_INPUT_TOKENS,
-        cached_input_tokens=0,
-        output_tokens=_BASELINE_OUTPUT_TOKENS,
-    )
+    baseline = baseline_cost(rates)
     settled = (
         (real_cost / baseline).quantize(_CREDIT_QUANTUM) if baseline > 0 else reservation.credits
     )

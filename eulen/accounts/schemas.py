@@ -94,6 +94,16 @@ class MeResponse(BaseModel):
     should.
     """
 
+    timezone: str | None
+    """The IANA zone §14.2's scheduler and §17.2's streak both read, or null.
+
+    **One stored value serving both, deliberately.** §14.2 must read a stored timezone
+    because a task fires with no request in sight, and §17.2 computes a student's local
+    day so that a 1am session does not fabricate a broken streak. Deriving it per request
+    would give the two different answers for the same student, and the one that disagreed
+    would be whichever happened to be consulted.
+    """
+
     created_at: datetime
 
 
@@ -172,4 +182,19 @@ class PreferencesPatch(BaseModel):
     A plain boolean rather than a mode: once enabled, invocation within it is agentic and
     per-turn, and **the student never fires individual queries** (§4.10.1). What they set is
     whether the router may reach the general web on their behalf at all, not when.
+    """
+
+    timezone: str | None = Field(default=None, max_length=64)
+    """The student's IANA timezone (§14.2, §17.2), arriving with Phase 12.
+
+    **Set from the device, once, rather than sent per request.** §17.2 defines the streak's
+    day boundary as the student's local day and names the profile timezone as its source;
+    §14.2 requires a stored timezone because a scheduled task fires with no request in
+    sight and forbids inferring one from context. A per-request header would satisfy the
+    first and not the second, and the two would then disagree about which day a Sunday-
+    midnight turn belonged to.
+
+    Validated as a real IANA name in the route: an unrecognised zone is refused rather than
+    stored, because §14.2 already refuses a *task* whose timezone is unknown and a stored
+    value that only fails later would move that refusal somewhere nobody is looking.
     """

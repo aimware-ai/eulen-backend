@@ -1,0 +1,400 @@
+"""§17.3's weekly recap: silence is the default, and everything in it actually happened.
+
+The two properties that make this surface honest, and that would each fail quietly:
+
+1. **A week with nothing worth reporting produces no recap and fires no notification.**
+   §17.3: "the generator returns `None` and no notification fires — there is no hollow
+   'quiet week!' path in the code." There is no way to construct an empty recap here, and
+   that is the mechanism rather than a convention.
+2. **The phrasing may introduce no fact the measurement does not contain.** Both halves
+   are stored side by side precisely so that is checkable after the fact — the numbers a
+   student is shown can be compared against the rows they came from without re-running the
+   generator.
+
+Plus the one §24.3 requires of every job: a retried sweep produces neither a second recap
+nor a second notification for the same seven days.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, date, datetime, timedelta
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from eulen.accounts.models import Language, ReasoningTemperature, User
+from eulen.chat.models import Message, MessageRole, Thread
+from eulen.retention import recap as recaps
+from eulen.retention.models import DailyActivity
+from eulen.retention.streak import Streak
+
+WEEK_START = date(2026, 8, 31)
+WEEK_END = date(2026, 9, 6)
+"""One complete Monday-to-Sunday window, which is what §17.3 summarises."""
+
+
+async def account(session: AsyncSession) -> User:
+    user = User(email="student@example.edu.jo", email_verified_at=datetime.now(UTC))
+    session.add(user)
+    await session.flush()
+    return user
+
+
+async def studied(session: AsyncSession, user: User, *, days: int, turns: int = 3) -> None:
+    for offset in range(days):
+        session.add(
+            DailyActivity(
+                user_id=user.id, local_day=WEEK_START + timedelta(days=offset), turns=turns
+            )
+        )
+    await session.flush()
+
+
+async def titled_thread(session: AsyncSession, user: User, title: str, *, at: datetime) -> None:
+    thread = Thread(user_id=user.id, title=title, title_generated=True)
+    session.add(thread)
+    await session.flush()
+    session.add(
+        Message(
+            thread_id=thread.id,
+            role=MessageRole.USER,
+            content="A question",
+            branch_root_id=uuid.uuid4(),
+            sequence=1,
+            created_at=at,
+        )
+    )
+    await session.flush()
+
+
+def a_streak(days: int = 5) -> Streak:
+    return Streak(days=days, last_active_day=WEEK_END, active_today=False)
+
+
+# ------------------------------------------------------------- silence by default ---
+
+
+async def test_a_week_with_nothing_in_it_produces_no_recap(session: AsyncSession) -> None:
+    """§17.3: "if a week had nothing genuinely worth reporting, no recap generates for it".
+
+    `None` before any model call is made, so a quiet week costs nothing at all — the
+    generator does not discover it has nothing to say after paying to find out.
+    """
+    user = await account(session)
+
+    facts = await recaps.collect(
+        session,
+        user.id,
+        week_start=WEEK_START,
+        week_end=WEEK_END,
+        streak=a_streak(0),
+        include_tasks=False,
+    )
+
+    assert facts is None
+
+
+async def test_a_week_with_one_studied_day_is_worth_reporting(session: AsyncSession) -> None:
+    """The threshold is one qualifying day: a student who studied at all has a week worth
+    describing, and one who did not has nothing that could be said without inventing it."""
+    user = await account(session)
+    await studied(session, user, days=1, turns=2)
+
+    facts = await recaps.collect(
+        session,
+        user.id,
+        week_start=WEEK_START,
+        week_end=WEEK_END,
+        streak=a_streak(1),
+        include_tasks=False,
+    )
+
+    assert facts is not None
+    assert facts.days_studied == 1
+    assert facts.turns == 2
+
+
+async def test_an_unusable_phrasing_produces_no_recap_rather_than_an_empty_one(
+    session: AsyncSession,
+) -> None:
+    """A blank summary would be the hollow "quiet week" §17.3 forbids, arriving through a
+    provider hiccup instead of through a design decision."""
+    assert recaps.clean("   \n  ") is None
+    assert recaps.clean("Your week.") == "Your week."
+
+
+def test_the_summary_is_bounded_by_a_slice_rather_than_by_an_instruction() -> None:
+    """An instruction is a request; a slice is a guarantee."""
+    phrased = recaps.clean("word " * 5_000)
+
+    assert phrased is not None
+    assert len(phrased) == recaps.MAX_SUMMARY_CHARACTERS
+
+
+# ---------------------------------------------------------- everything happened ---
+
+
+async def test_the_topics_are_threads_real_activity_touched(session: AsyncSession) -> None:
+    """§17.3 asks for "which courses/topics real thread activity touched", and a thread's
+    generated title is exactly that signal already computed (§18.3)."""
+    user = await account(session)
+    await studied(session, user, days=2)
+    await titled_thread(
+        session, user, "Thermodynamics week 3", at=datetime(2026, 9, 1, 10, tzinfo=UTC)
+    )
+    await titled_thread(
+        session, user, "Outside the window", at=datetime(2026, 9, 20, 10, tzinfo=UTC)
+    )
+
+    facts = await recaps.collect(
+        session,
+        user.id,
+        week_start=WEEK_START,
+        week_end=WEEK_END,
+        streak=a_streak(),
+        include_tasks=False,
+    )
+
+    assert facts is not None
+    assert facts.topics == ("Thermodynamics week 3",)
+
+
+async def test_a_soft_deleted_turn_does_not_put_its_thread_in_the_recap(
+    session: AsyncSession,
+) -> None:
+    """A message a student deleted is one Eulen does not bring back (§4.6).
+
+    A recap naming a thread only through a deleted turn would do exactly that.
+    """
+    user = await account(session)
+    await studied(session, user, days=1)
+    thread = Thread(user_id=user.id, title="Deleted conversation", title_generated=True)
+    session.add(thread)
+    await session.flush()
+    session.add(
+        Message(
+            thread_id=thread.id,
+            role=MessageRole.USER,
+            content="A question",
+            branch_root_id=uuid.uuid4(),
+            sequence=1,
+            created_at=datetime(2026, 9, 1, 10, tzinfo=UTC),
+            deleted_at=datetime(2026, 9, 2, 10, tzinfo=UTC),
+        )
+    )
+    await session.flush()
+
+    facts = await recaps.collect(
+        session,
+        user.id,
+        week_start=WEEK_START,
+        week_end=WEEK_END,
+        streak=a_streak(),
+        include_tasks=False,
+    )
+
+    assert facts is not None
+    assert facts.topics == ()
+
+
+async def test_monitoring_results_are_escape_only(session: AsyncSession) -> None:
+    """§17.3: Escape only, "since Mach has no agent tasks to report on".
+
+    A "what your tasks found" section for a Mach student would be a heading with nothing
+    honest under it.
+    """
+    user = await account(session)
+    await studied(session, user, days=3)
+
+    without = await recaps.collect(
+        session,
+        user.id,
+        week_start=WEEK_START,
+        week_end=WEEK_END,
+        streak=a_streak(),
+        include_tasks=False,
+    )
+
+    assert without is not None
+    assert without.task_results == ()
+
+
+def test_milestones_are_only_the_rungs_the_week_actually_crossed() -> None:
+    """A rung sits inside the week exactly when the streak reached it after the week began.
+
+    A 30-day streak that started long before this week did not reach a milestone *this*
+    week, and reporting one would be a fabricated achievement.
+    """
+    crossed = recaps._milestones_in(a_streak(7), days_studied=3)
+    standing = recaps._milestones_in(a_streak(30), days_studied=3)
+
+    assert crossed == (7,)
+    assert standing == (30,)
+    assert recaps._milestones_in(a_streak(31), days_studied=1) == ()
+
+
+# ---------------------------------------------------------- the phrasing request ---
+
+
+def test_the_request_carries_the_facts_and_the_no_invention_instruction() -> None:
+    """ "Use only the facts listed below" is the load-bearing clause, and the facts beside
+    it in the row are the durable check on whether it held."""
+    facts = recaps.Facts(
+        week_start=WEEK_START,
+        week_end=WEEK_END,
+        days_studied=4,
+        turns=17,
+        streak_days=9,
+        topics=("Thermodynamics week 3",),
+        task_results=(),
+        milestones=(7,),
+    )
+
+    [message] = recaps.request_messages(facts, Language.EN)
+
+    assert message.role == "user"
+    assert recaps.INSTRUCTION_EN in message.content
+    assert "Days studied: 4 of 7" in message.content
+    assert "Thermodynamics week 3" in message.content
+    # Nothing about tasks, because there were none — an empty section is a section about
+    # nothing, and the model is given the absence rather than a placeholder.
+    assert "Task findings" not in message.content
+
+
+def test_the_instruction_exists_in_both_languages() -> None:
+    """§22.1: there is no way to declare a user-visible string here while writing only one
+    language of it."""
+    facts = recaps.Facts(
+        week_start=WEEK_START,
+        week_end=WEEK_END,
+        days_studied=1,
+        turns=1,
+        streak_days=1,
+        topics=(),
+        task_results=(),
+        milestones=(),
+    )
+
+    assert recaps.INSTRUCTION_AR in recaps.request_messages(facts, Language.AR)[0].content
+    assert recaps.INSTRUCTION_EN in recaps.request_messages(facts, Language.EN)[0].content
+
+
+def test_the_phrasing_call_has_no_triggering_turn_and_is_therefore_platform_cost() -> None:
+    """§18.9 Group A, and §9.4's enum is closed at twelve — so the recap shares
+    `agent_task` and stays separable on the other axis.
+
+    §17.3 itself says "generation is a scheduled job (§14.2)", which is what `agent_task`
+    classifies. A recap call has no student and every real agent task does, so
+    `purpose = 'agent_task' AND user_id IS NULL` is the recap and nothing else.
+    """
+    from eulen.accounts.ledger import Purpose
+
+    facts = recaps.Facts(
+        week_start=WEEK_START,
+        week_end=WEEK_END,
+        days_studied=1,
+        turns=1,
+        streak_days=1,
+        topics=(),
+        task_results=(),
+        milestones=(),
+    )
+
+    request = recaps.build_request(facts, Language.EN)
+
+    assert request.purpose is Purpose.AGENT_TASK
+    # And at a fixed Low rung rather than the student's dial: this is Aimware's own cost,
+    # so a preference about answer quality does not get to spend it (§9.5, §18.9 Group A).
+    assert recaps.RECAP_TEMPERATURE is ReasoningTemperature.LOW
+
+
+# ------------------------------------------------------------------ idempotency ---
+
+
+async def test_a_second_store_for_the_same_week_is_declined(session: AsyncSession) -> None:
+    """§24.3's at-least-once execution: a retried sweep produces neither a second recap nor
+    a second notification for the same seven days."""
+    user = await account(session)
+    facts = recaps.Facts(
+        week_start=WEEK_START,
+        week_end=WEEK_END,
+        days_studied=4,
+        turns=17,
+        streak_days=9,
+        topics=(),
+        task_results=(),
+        milestones=(),
+    )
+
+    first = await recaps.store(session, user.id, facts=facts, summary="You studied four days.")
+    second = await recaps.store(session, user.id, facts=facts, summary="A second attempt.")
+
+    assert first is not None
+    assert second is None
+
+
+async def test_the_stored_facts_are_what_the_summary_must_be_checkable_against(
+    session: AsyncSession,
+) -> None:
+    """Both halves in one row, so "everything in it actually happened" is verifiable
+    afterwards without re-running the generator."""
+    user = await account(session)
+    facts = recaps.Facts(
+        week_start=WEEK_START,
+        week_end=WEEK_END,
+        days_studied=4,
+        turns=17,
+        streak_days=9,
+        topics=("Thermodynamics week 3",),
+        task_results=(),
+        milestones=(7,),
+    )
+
+    stored = await recaps.store(session, user.id, facts=facts, summary="You studied four days.")
+
+    assert stored is not None
+    assert stored.facts["days_studied"] == 4
+    assert stored.facts["topics"] == ["Thermodynamics week 3"]
+    assert stored.facts["milestones"] == [7]
+
+
+async def test_the_full_recap_is_the_students_and_is_never_gated_behind_a_share(
+    session: AsyncSession,
+) -> None:
+    """§17.3: "the full recap is always available to the student first, complete... never a
+    teaser requiring a share to unlock".
+
+    The flag can only ever remove a share, never gate the recap.
+    """
+    user = await account(session)
+    facts = recaps.Facts(
+        week_start=WEEK_START,
+        week_end=WEEK_END,
+        days_studied=2,
+        turns=5,
+        streak_days=2,
+        topics=(),
+        task_results=(),
+        milestones=(),
+    )
+    stored = await recaps.store(session, user.id, facts=facts, summary="Two days this week.")
+
+    assert stored is not None
+    assert stored.shareable is True
+    assert stored.summary == "Two days this week."
+
+
+# ----------------------------------------------------------------- the cadence ---
+
+
+def test_the_window_is_the_seven_days_prior_to_the_week_the_job_runs_in() -> None:
+    """§17.3: "once a week, at the start of the week, summarizing the seven days prior".
+
+    A recap of a week still in progress would be wrong by Wednesday.
+    """
+    monday = date(2026, 9, 7)
+
+    assert recaps.week_bounds(monday) == (date(2026, 8, 31), date(2026, 9, 6))
+    # A run later in the same week reports the same window — the cadence is fixed, not
+    # rolling per run.
+    assert recaps.week_bounds(date(2026, 9, 10)) == (date(2026, 8, 31), date(2026, 9, 6))

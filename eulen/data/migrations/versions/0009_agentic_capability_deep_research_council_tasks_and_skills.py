@@ -47,48 +47,103 @@ depends_on: str | Sequence[str] | None = None
 # which is invisible until the second column that needs the same type fails.
 
 DEEP_RESEARCH_STATUS = postgresql.ENUM(
-    "queued", "running", "completed", "cancelled", "failed",
-    name="deep_research_status", create_type=False,
+    "queued",
+    "running",
+    "completed",
+    "cancelled",
+    "failed",
+    name="deep_research_status",
+    create_type=False,
 )
 DEEP_RESEARCH_STOP_REASON = postgresql.ENUM(
-    "saturated", "batch_ceiling", "credit_ceiling", "cancelled", "failed",
-    name="deep_research_stop_reason", create_type=False,
+    "saturated",
+    "batch_ceiling",
+    "credit_ceiling",
+    "cancelled",
+    "failed",
+    name="deep_research_stop_reason",
+    create_type=False,
 )
 COUNCIL_STATUS = postgresql.ENUM(
-    "queued", "running", "completed", "cancelled", "failed",
-    name="council_status", create_type=False,
+    "queued",
+    "running",
+    "completed",
+    "cancelled",
+    "failed",
+    name="council_status",
+    create_type=False,
 )
 COUNCIL_STAGE = postgresql.ENUM(
-    "take", "review", "synthesis", name="council_stage", create_type=False,
+    "take",
+    "review",
+    "synthesis",
+    name="council_stage",
+    create_type=False,
 )
 TASK_KIND = postgresql.ENUM(
-    "recurring_monitoring", "deadline_prep", "parallel_research",
-    name="task_kind", create_type=False,
+    "recurring_monitoring",
+    "deadline_prep",
+    "parallel_research",
+    name="task_kind",
+    create_type=False,
 )
 TASK_SCHEDULE_KIND = postgresql.ENUM(
-    "recurring", "deadline", name="task_schedule_kind", create_type=False,
+    "recurring",
+    "deadline",
+    name="task_schedule_kind",
+    create_type=False,
 )
 TASK_STATUS = postgresql.ENUM(
-    "active", "paused", "completed", "cancelled", name="task_status", create_type=False,
+    "active",
+    "paused",
+    "completed",
+    "cancelled",
+    name="task_status",
+    create_type=False,
 )
 TASK_RUN_STATUS = postgresql.ENUM(
-    "running", "succeeded", "failed", "skipped", name="task_run_status", create_type=False,
+    "running",
+    "succeeded",
+    "failed",
+    "skipped",
+    name="task_run_status",
+    create_type=False,
 )
 SKILL_PROVENANCE = postgresql.ENUM(
-    "platform", "agent_created", "user_created", name="skill_provenance", create_type=False,
+    "platform",
+    "agent_created",
+    "user_created",
+    name="skill_provenance",
+    create_type=False,
 )
 SKILL_STATUS = postgresql.ENUM("active", "dormant", name="skill_status", create_type=False)
 SKILL_PUBLICATION_STATUS = postgresql.ENUM(
-    "pending", "listed", "rejected", name="skill_publication_status", create_type=False,
+    "pending",
+    "listed",
+    "rejected",
+    name="skill_publication_status",
+    create_type=False,
 )
 STUDY_GROUP_ROLE = postgresql.ENUM(
-    "owner", "contributor", "reader", name="study_group_role", create_type=False,
+    "owner",
+    "contributor",
+    "reader",
+    name="study_group_role",
+    create_type=False,
 )
 STUDY_GROUP_INVITE_ROLE = postgresql.ENUM(
-    "owner", "contributor", "reader", name="study_group_invite_role", create_type=False,
+    "owner",
+    "contributor",
+    "reader",
+    name="study_group_invite_role",
+    create_type=False,
 )
 REASONING_TEMPERATURE = postgresql.ENUM(
-    "low", "medium", "high", name="reasoning_temperature", create_type=False,
+    "low",
+    "medium",
+    "high",
+    name="reasoning_temperature",
+    create_type=False,
 )
 """Migration 0004's type, reused rather than recreated (§13.4) — `council_reasoning_
 default` holds the same three values as `reasoning_default` and shares its Postgres
@@ -344,9 +399,7 @@ def upgrade() -> None:
             ["user_id"], ["users.id"], name="fk_study_group_members_user_id_users"
         ),
         sa.PrimaryKeyConstraint("id", name="pk_study_group_members"),
-        sa.UniqueConstraint(
-            "group_id", "user_id", name="uq_study_group_members_group_id_user_id"
-        ),
+        sa.UniqueConstraint("group_id", "user_id", name="uq_study_group_members_group_id_user_id"),
     )
     op.create_index("ix_study_group_members_user_id", "study_group_members", ["user_id"])
 

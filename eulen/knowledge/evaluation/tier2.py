@@ -34,12 +34,13 @@ shaped by one member. The plan assigns it explicitly — scope, acceptance crite
 requirements, ledger integration and tests — rather than leaving it to whichever phase
 notices.
 
-**Until then this module reports its own run size** — samples, metrics, model, and the
-resulting `judge_calls` — in the run report, so a run that happens before the dimension
-exists is still attributable afterwards. Note what Phase 12 must do that this cannot: the
+**Phase 12 implemented it, and `MeasuredClient` below is the half this module owed.** The
 judge's calls are made by `ragas` rather than through Eulen's metered path, so measuring
-their tokens means wrapping the provider client to accumulate the returned `usage` blocks.
-A count of calls is not a count of tokens, and the register wants the second.
+their tokens means wrapping the provider client to accumulate the returned `usage` blocks —
+a count of calls is not a count of tokens, and the register wants the second. The wrapper
+records what the provider itself reported, which is what makes the figure a measurement
+rather than an estimate. The run report still carries the same total, so a run against an
+unconfigured stream is attributable afterwards.
 
 **The Arabic judge is validated before any Arabic number is treated as evidence.** §32.45
 carries this as a standing obligation: "judging Arabic answers with an English-tuned judge
@@ -88,6 +89,20 @@ scale; beneath it the honest report is "the judge is not calibrated for this lan
 which is a finding rather than a score.
 """
 
+JUDGE_MAX_TOKENS: Final = 8192
+"""The completion ceiling every judge call is given.
+
+**Not a tuning knob — the default is too small for this job.** Faithfulness decomposes an
+answer into claims and returns a verdict per claim, so its structured output grows with the
+answer; on a realistic Arabic answer the adapter's default ceiling truncated the response
+and `instructor` raised `IncompleteOutputException`. `score_one` catches that and returns
+`None`, so the failure was silent: the metric simply vanished from the report while the run
+still looked successful, which is the shape of a number nobody notices is missing.
+
+Generous rather than exact, because the cost of being slightly too high is a few unused
+tokens and the cost of being too low is a metric that disappears without saying so.
+"""
+
 FAITHFULNESS: Final = "faithfulness"
 ANSWER_RELEVANCY: Final = "answer_relevancy"
 CONTEXT_PRECISION: Final = "context_precision"
@@ -115,6 +130,25 @@ class ArabicJudgeUnvalidatedError(RuntimeError):
             "configuration be validated against a human-scored sample and its agreement "
             "rate published before any Arabic Tier-2 number is treated as evidence. Run "
             "the validation, record the rate, and try again — or run English only."
+        )
+
+
+class MetricsUnavailableError(RuntimeError):
+    """Tier 2 was asked to run without everything §10.13 requires it to measure.
+
+    **Fail closed rather than score three of four.** The earlier behaviour omitted answer
+    relevancy whenever no embedding model was configured, and `score_one` swallowed the
+    rest — so a run reported a clean bill of health over a metric set nobody chose. A
+    release gate that quietly narrows what it measures is worse than one that refuses,
+    because only the refusal is visible.
+    """
+
+    def __init__(self, missing: Sequence[str]) -> None:
+        self.missing = tuple(missing)
+        super().__init__(
+            f"Tier 2 cannot score {', '.join(self.missing)}: no embedding model is "
+            "configured. §10.13 requires all four metrics, so this refuses rather than "
+            "reporting a partial run as a complete one. Set EMBEDDING_MODEL."
         )
 
 
@@ -158,14 +192,30 @@ class Sample:
 
 @dataclass(frozen=True, slots=True)
 class LanguageScores:
-    """One language's judged means."""
+    """One language's judged means, each beside the count it was computed over.
+
+    **`samples` is not the denominator of any mean, and conflating the two was a real
+    reporting defect.** A metric is skipped for a sample the judge could not score — most
+    often a turn that retrieved nothing, which `ragas` refuses outright with
+    "retrieved_contexts cannot be empty". Reporting `samples: 106` beside a mean taken
+    over 67 invites exactly the wrong reading of a release gate, so the count each mean
+    was actually computed over travels with it in `scored`.
+    """
 
     samples: int
+    """Samples offered to the judge for this language — the run's size, not a denominator."""
+
     scores: dict[str, float] = field(default_factory=dict)
+    scored: dict[str, int] = field(default_factory=dict)
+    """Per metric, how many samples produced a score. The denominator of `scores`."""
 
     def as_json(self) -> dict[str, object]:
         return {
             "samples": self.samples,
+            "scored": {name: self.scored.get(name, 0) for name in sorted(self.scores)},
+            "unscored": {
+                name: self.samples - self.scored.get(name, 0) for name in sorted(self.scores)
+            },
             **{name: round(value, 4) for name, value in sorted(self.scores.items())},
         }
 
@@ -179,6 +229,12 @@ class Report:
     judge_model: str
     per_language: dict[str, LanguageScores]
     agreement: dict[str, float] = field(default_factory=dict)
+    metrics: tuple[str, ...] = METRICS
+    """The metrics this run was configured to score.
+
+    Carried so `failures` can tell "scored badly" apart from "never ran", which are the
+    same colour on a report that only lists what it managed to compute.
+    """
 
     @property
     def sample_count(self) -> int:
@@ -191,12 +247,37 @@ class Report:
         return sum(scores.samples for scores in self.per_language.values())
 
     def failures(self, thresholds: dict[str, float]) -> tuple[str, ...]:
-        """Which thresholds this run did not meet, per language (§22.1)."""
+        """Everything that makes this run not a pass, per language (§22.1, §10.13).
+
+        **Three distinct ways to fail, and silence used to mean only the first.** A metric
+        below its floor is the obvious one. The other two are absences, and a gate that
+        reported them as green is a gate that opens when it stops measuring:
+
+        - a metric the run was configured to score that produced no number at all, and
+        - a metric with no configured floor.
+
+        The second is what made §32.45's "gates releases" untrue in practice: the manifest
+        carried no `tier2_*` key, every lookup returned `None`, and `breaches: []` meant
+        "nothing was checked" while reading as "everything passed". §22.1 makes the two
+        languages equal, so each is required to carry every metric independently — an
+        English-only pass is not a pass.
+        """
         breaches: list[str] = []
-        for language, scores in sorted(self.per_language.items()):
-            for metric, value in sorted(scores.scores.items()):
+        for language in sorted(self.per_language):
+            scores = self.per_language[language]
+            if scores.samples == 0:
+                breaches.append(f"{language} has no samples; §22.1 requires both languages")
+                continue
+            for metric in sorted(self.metrics):
                 floor = thresholds.get(f"tier2_{metric}")
-                if floor is not None and value < floor:
+                if floor is None:
+                    breaches.append(f"{language}.{metric} has no configured tier2_{metric} floor")
+                    continue
+                if metric not in scores.scores:
+                    breaches.append(f"{language}.{metric} produced no score")
+                    continue
+                value = scores.scores[metric]
+                if value < floor:
                     breaches.append(f"{language}.{metric} {value:.4f} < {floor:.4f}")
         return tuple(breaches)
 
@@ -205,7 +286,8 @@ class Report:
             "version": self.version,
             "at": self.at.isoformat(),
             "judge_model": self.judge_model,
-            "judge_calls": self.sample_count * len(METRICS),
+            "metrics": list(self.metrics),
+            "judge_calls": self.sample_count * len(self.metrics),
             "agreement": {
                 language: round(rate, 4) for language, rate in sorted(self.agreement.items())
             },
@@ -248,6 +330,90 @@ def require_validated_judge(directory: Path, languages: Sequence[str]) -> dict[s
     return agreement
 
 
+@dataclass(slots=True)
+class JudgeUsage:
+    """What the judge's calls actually cost, as the provider reported them (§18.9 Group D).
+
+    **Reported, not estimated**, which is the specific property Phase 12's own test list
+    asks for: "Tier 2's recorded token counts equal the provider's own reported usage for
+    the same run, so the figure is a measurement and not an estimate."
+    """
+
+    calls: int = 0
+    input_tokens: int = 0
+    cached_input_tokens: int = 0
+    output_tokens: int = 0
+
+    def add(self, block: Any) -> None:
+        """Accumulate one response's `usage` block.
+
+        A missing or unparseable block adds nothing rather than a guess. `cached_tokens`
+        is subtracted from `prompt_tokens` because §25.2's `input_tokens` is the **uncached
+        remainder** — adding the two would bill the cached portion twice.
+        """
+        if block is None:
+            return
+        prompt = int(getattr(block, "prompt_tokens", 0) or 0)
+        completion = int(getattr(block, "completion_tokens", 0) or 0)
+        details = getattr(block, "prompt_tokens_details", None)
+        cached = int(getattr(details, "cached_tokens", 0) or 0) if details is not None else 0
+        self.calls += 1
+        self.input_tokens += max(prompt - cached, 0)
+        self.cached_input_tokens += cached
+        self.output_tokens += completion
+
+    def as_json(self) -> dict[str, Any]:
+        return {
+            "calls": self.calls,
+            "input_tokens": self.input_tokens,
+            "cached_input_tokens": self.cached_input_tokens,
+            "output_tokens": self.output_tokens,
+        }
+
+
+class MeasuredClient:
+    """Instruments an `AsyncOpenAI` in place so what `ragas` spends is measured (§32.72).
+
+    **In place rather than as a proxy, and that is not a style preference.** `ragas` hands
+    the client to `instructor`, which requires a genuine `OpenAI` or `AsyncOpenAI` and
+    rejects anything else by `isinstance` — "Client must be an instance of one of: OpenAI,
+    AsyncOpenAI". An earlier forwarding wrapper was refused at `llm_factory`, so the judge
+    could not be constructed at all and no Tier-2 run could reach a live provider. Passing
+    the same object `instructor` will accept is the whole point of this shape.
+
+    **`client` is what the judge is built on**, and it is the very instance handed in — so
+    anything `ragas` reaches for still exists, including whatever a future release reaches
+    for, because nothing is being stood in front of it.
+
+    Both surfaces are instrumented because both cost money: three of the four metrics are
+    LLM calls and answer relevancy additionally embeds. Measuring only the first would
+    report a Tier-2 run as cheaper than it was.
+    """
+
+    def __init__(self, inner: Any) -> None:
+        self.client = inner
+        self.usage = JudgeUsage()
+        self._instrument(inner.chat.completions)
+        self._instrument(inner.embeddings)
+
+    def _instrument(self, surface: Any) -> None:
+        """Replace one `create` with a coroutine that records the response's `usage`.
+
+        The bound method is captured rather than looked up again, so instrumenting twice
+        would stack rather than recurse — and the accumulator is closed over rather than
+        read from `self`, because the client outlives the reference the caller keeps.
+        """
+        original = surface.create
+        usage = self.usage
+
+        async def create(*args: Any, **kwargs: Any) -> Any:
+            response = await original(*args, **kwargs)
+            usage.add(getattr(response, "usage", None))
+            return response
+
+        surface.create = create
+
+
 def build_judge(*, client: Any, model: str, embedding_model: str | None) -> dict[str, Any]:
     """The four `ragas` metrics, over Eulen's own provider client.
 
@@ -257,9 +423,11 @@ def build_judge(*, client: Any, model: str, embedding_model: str | None) -> dict
     endpoint the product runs on, which is what makes a Tier-2 number describe *this*
     deployment.
 
-    Answer relevancy needs an embedding model and the other three do not, so it is omitted
-    rather than faked when none is configured — a relevancy score computed against an absent
-    embedder would be a number with nothing behind it.
+    Answer relevancy needs an embedding model and the other three do not. When none is
+    configured this **raises** rather than quietly returning three metrics: a relevancy
+    score computed against an absent embedder would be a number with nothing behind it,
+    but a report that silently dropped the metric was worse — it looked complete. §10.13
+    names four metrics, so a run that cannot produce four is not a Tier-2 run.
     """
     from ragas.embeddings.base import embedding_factory
     from ragas.llms import llm_factory
@@ -270,26 +438,27 @@ def build_judge(*, client: Any, model: str, embedding_model: str | None) -> dict
         Faithfulness,
     )
 
-    judge = llm_factory(model, provider="openai", client=client)
+    judge = llm_factory(model, provider="openai", client=client, max_tokens=JUDGE_MAX_TOKENS)
     metrics: dict[str, Any] = {
         FAITHFULNESS: Faithfulness(llm=judge),
         CONTEXT_PRECISION: ContextPrecisionWithReference(llm=judge),
         CONTEXT_RECALL: ContextRecall(llm=judge),
     }
-    if embedding_model is not None:
-        # `embedding_factory` is a compatibility shim: it returns the modern
-        # `BaseRagasEmbedding` for a `provider`/`client` call and the legacy interface for
-        # the older argument shapes, so its declared type is the union of both. The metric
-        # takes only the modern one, and the cast records that this call site asks for it —
-        # rather than relaxing the type checker for the whole module over one shim.
-        embeddings = cast(
-            "Any", embedding_factory(provider="openai", model=embedding_model, client=client)
-        )
-        metrics[ANSWER_RELEVANCY] = AnswerRelevancy(llm=judge, embeddings=embeddings)
+    if embedding_model is None:
+        raise MetricsUnavailableError([ANSWER_RELEVANCY])
+    # `embedding_factory` is a compatibility shim: it returns the modern
+    # `BaseRagasEmbedding` for a `provider`/`client` call and the legacy interface for the
+    # older argument shapes, so its declared type is the union of both. The metric takes
+    # only the modern one, and the cast records that this call site asks for it — rather
+    # than relaxing the type checker for the whole module over one shim.
+    embeddings = cast(
+        "Any", embedding_factory(provider="openai", model=embedding_model, client=client)
+    )
+    metrics[ANSWER_RELEVANCY] = AnswerRelevancy(llm=judge, embeddings=embeddings)
     return metrics
 
 
-async def _score_one(name: str, metric: Any, sample: Sample) -> float | None:
+async def score_one(name: str, metric: Any, sample: Sample) -> float | None:
     """One metric over one sample, or `None` where the judge could not answer.
 
     Each metric's `ascore` takes exactly the arguments it needs, which is why this is a
@@ -352,14 +521,16 @@ async def judge(
         totals: dict[str, list[float]] = {name: [] for name in metrics}
         for sample in subset:
             for name, metric in metrics.items():
-                value = await _score_one(name, metric, sample)
+                value = await score_one(name, metric, sample)
                 if value is not None:
                     totals[name].append(value)
         per_language[language] = LanguageScores(
             samples=len(subset),
             scores={name: sum(values) / len(values) for name, values in totals.items() if values},
+            scored={name: len(values) for name, values in totals.items() if values},
         )
     return Report(
+        metrics=tuple(sorted(metrics)),
         version=version,
         at=datetime.now(UTC),
         judge_model=judge_model,
@@ -378,11 +549,15 @@ __all__ = [
     "MINIMUM_AGREEMENT",
     "ArabicJudgeUnvalidatedError",
     "JudgeNotCalibratedError",
+    "JudgeUsage",
     "LanguageScores",
+    "MeasuredClient",
+    "MetricsUnavailableError",
     "Report",
     "Sample",
     "build_judge",
     "judge",
     "read_agreement",
     "require_validated_judge",
+    "score_one",
 ]

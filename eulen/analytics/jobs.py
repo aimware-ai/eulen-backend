@@ -1,0 +1,422 @@
+"""§23 and §25's background work: the outbox drain, health telemetry, usage rollups, and
+the account export.
+
+Four jobs, and each one is on the queue its shape belongs to (§24.1):
+
+| Job | Queue | Why |
+|---|---|---|
+| `deliver_outbound_events` | scheduled | A recurring drain; delivery is at-least-once (§23.3) |
+| `snapshot_health` | scheduled | §25.3's metrics, and §23.2's `system.health_snapshot` |
+| `roll_usage_windows` | scheduled | §4.5's usage rollups, and §23.2's `usage.window_summary` |
+| `run_account_export` | long-running | A complete account record is minutes, not seconds (§25.4) |
+
+**Every one is idempotent, because §24.3 assumes at-least-once execution.** The drain
+claims rows and reuses `event_id` verbatim, so a redelivery is Track A's idempotency
+problem to solve and it is given the key to solve it with. The two rollup jobs mint their
+outbox events with a **deterministic id derived from the window**, so a job that ran twice
+produces one event rather than two — which is what `Outbox.record`'s optional `event_id`
+exists for. The export returns an already-finished row untouched.
+
+**Each recurring job schedules its own successor before doing any work**, following
+`security/jobs.py`: the dispatcher deletes a due-work row once enqueued, so scheduling at
+the end would lose the schedule on a failure that exhausted ARQ's retries.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any, Final
+
+from sqlalchemy import select
+
+from eulen.accounts.credits import CreditService
+from eulen.accounts.entitlements import effective_tier
+from eulen.accounts.metering import Pool
+from eulen.accounts.models import User
+from eulen.accounts.subscriptions import Subscription
+from eulen.analytics import account_export, metrics
+from eulen.analytics.models import AccountExport
+from eulen.analytics.outbox import EventType, Outbox
+from eulen.analytics.sender import DrainResult, OutboxSender
+from eulen.analytics.streams import AnalyticsStreams, UsageRollup
+from eulen.data.engine import Database
+from eulen.data.objects import ObjectStorage
+from eulen.data.scheduling import DueWorkRepository
+from eulen.inference.admission import AdmissionController
+from eulen.retention import notifications
+from eulen.retention.models import NotificationCategory
+from eulen.retention.notifications import Notifier
+
+logger = logging.getLogger(__name__)
+
+DELIVER_OUTBOUND_EVENTS: Final = "deliver_outbound_events"
+SNAPSHOT_HEALTH: Final = "snapshot_health"
+ROLL_USAGE_WINDOWS: Final = "roll_usage_windows"
+RUN_ACCOUNT_EXPORT: Final = "run_account_export"
+"""The four job names, each the same string in the ARQ registry and in `due_work.kind`."""
+
+CONTEXT_ANALYTICS: Final = "analytics"
+"""Key under which the worker parks these jobs' collaborators."""
+
+DRAIN_INTERVAL: Final = timedelta(seconds=30)
+"""How often the outbox is drained when it is not backed up.
+
+Half a minute, because §23.1 calls the Track A feed "low-volume" and there is no latency
+requirement on it at all — Track A's own nightly reconciliation (§23.4) is the backstop,
+so the drain is about being usually-prompt rather than about being fast.
+"""
+
+DRAIN_FOLLOW_UP: Final = timedelta(seconds=1)
+"""How soon a full batch's successor becomes due.
+
+A backlog drains at batch-per-second rather than batch-per-`DRAIN_INTERVAL`, which is what
+keeps a burst — a plan-change storm, a resumed outage — from taking half an hour to clear.
+"""
+
+HEALTH_INTERVAL: Final = timedelta(minutes=15)
+"""How often §25.3's metrics are computed and §23.2's health snapshot is emitted.
+
+Frequent enough that a regression is noticed within a working session, infrequent enough
+that the aggregate queries below are not themselves a load on the database they measure.
+"""
+
+USAGE_ROLLUP_INTERVAL: Final = timedelta(hours=1)
+"""How often §4.5's usage rollups are streamed and §23.2's window summary emitted.
+
+Hourly against a 5-hour and a 5-day window (§18.1): fine enough to see a window fill and
+drain, coarse enough that a rollup is not a per-student query every minute.
+"""
+
+USAGE_ROLLUP_BATCH: Final = 500
+"""Students one rollup pass covers before scheduling a successor."""
+
+
+@dataclass(frozen=True, slots=True)
+class AnalyticsJobs:
+    """What §23 and §25's jobs need, built once per worker process."""
+
+    database: Database
+    storage: ObjectStorage
+    streams: AnalyticsStreams
+    sender: OutboxSender
+    credits: CreditService
+    admission: AdmissionController | None = None
+    """§25.3's queue metrics live in Redis. Optional because the five Postgres-derived
+    metrics are worth computing in a deployment that cannot reach it, and because
+    reporting a queue depth of zero from an unreachable Redis would be a fabricated
+    number rather than a missing one."""
+
+    notifier: Notifier | None = None
+    """§17.4's deliverer, for the usage-window notice §18.8 requires **ahead of** the block.
+
+    It lives on this job rather than on a retention one because the warning must be
+    computed from the same numbers the rollup reports: two passes over the buckets an hour
+    apart could tell a student they are fine and tell Track A they are nearly out, and the
+    one that disagreed would be whichever ran second.
+
+    Optional, because the rollup's other half — §4.5's stream and §23.2's summary — is
+    worth producing in a process that has no notifier wired.
+    """
+
+
+def _jobs(ctx: dict[str, Any]) -> AnalyticsJobs:
+    jobs = ctx[CONTEXT_ANALYTICS]
+    if not isinstance(jobs, AnalyticsJobs):  # pragma: no cover — wiring defect
+        raise RuntimeError("The worker context carries no analytics collaborators.")
+    return jobs
+
+
+# --------------------------------------------------------------------- the outbox ---
+
+
+async def deliver_outbound_events(ctx: dict[str, Any]) -> str:
+    """Drain §23.3's outbox once (§23.2, §32.63).
+
+    Schedules its successor first — immediately where this batch filled up, on the
+    ordinary interval otherwise — then claims and delivers.
+
+    **An unconfigured Track A drains nothing and that is correct.** Rows rest as `pending`
+    until the shared secret is exchanged out of band (§29.3), which is the state Phase 3
+    deliberately left them in: an event written before its sender exists is delivered once
+    the sender does.
+    """
+    jobs = _jobs(ctx)
+    now = datetime.now(UTC)
+
+    async with jobs.database.session() as session:
+        await DueWorkRepository(session).ensure_scheduled(
+            DELIVER_OUTBOUND_EVENTS, now + DRAIN_INTERVAL, reference=DELIVER_OUTBOUND_EVENTS
+        )
+
+    async with jobs.database.session() as session:
+        result: DrainResult = await jobs.sender.drain(session, now)
+
+    if result.claimed >= jobs.sender.batch:
+        # A batch that filled up means a backlog. Schedule an immediate successor under a
+        # window-specific reference so it coexists with the recurring row rather than
+        # colliding with it on `(kind, reference)`.
+        async with jobs.database.session() as session:
+            await DueWorkRepository(session).ensure_scheduled(
+                DELIVER_OUTBOUND_EVENTS,
+                now + DRAIN_FOLLOW_UP,
+                reference=f"{DELIVER_OUTBOUND_EVENTS}:{now.isoformat()}",
+            )
+
+    logger.info(
+        "Outbox drained",
+        extra={
+            "claimed": result.claimed,
+            "delivered": result.delivered,
+            "delivery_failed": result.failed,
+            "retrying": result.retrying,
+        },
+    )
+    return f"{result.delivered}/{result.claimed}"
+
+
+# ---------------------------------------------------------------- health snapshot ---
+
+
+async def snapshot_health(ctx: dict[str, Any]) -> str:
+    """Compute §25.3's metrics, alert on a breach, and tell Track A (§23.2).
+
+    The two halves are one job on purpose. §25.3's metrics and §23.2's
+    `system.health_snapshot` are the same measurement seen from inside and from outside,
+    and computing them separately would let Aimware's own alerting and Track A's reporting
+    disagree about the same fifteen minutes.
+
+    **The outbox event carries a deterministic id derived from the window**, so a retried
+    job produces one event rather than two — `Outbox.record`'s own note about a caller
+    supplying an id when the event has a natural idempotency key.
+    """
+    jobs = _jobs(ctx)
+    now = datetime.now(UTC)
+
+    async with jobs.database.session() as session:
+        await DueWorkRepository(session).ensure_scheduled(
+            SNAPSHOT_HEALTH, now + HEALTH_INTERVAL, reference=SNAPSHOT_HEALTH
+        )
+
+    async with jobs.database.session() as session:
+        snapshot = await metrics.collect(session, jobs.admission, now=now)
+    breaches = metrics.report(snapshot)
+
+    window = _window_key(now, HEALTH_INTERVAL)
+    async with jobs.database.session() as session:
+        await Outbox(session).record(
+            EventType.SYSTEM_HEALTH_SNAPSHOT,
+            now,
+            snapshot.as_json(),
+            event_id=f"health:{window}",
+        )
+    return f"{len(breaches)}"
+
+
+def _window_key(now: datetime, interval: timedelta) -> str:
+    """A stable name for the window `now` falls in.
+
+    Floored to the interval so two runs inside one window agree on the name — which is
+    what makes the derived `event_id` an idempotency key rather than a timestamp with
+    extra steps.
+    """
+    seconds = int(interval.total_seconds())
+    floored = int(now.timestamp()) // seconds * seconds
+    return datetime.fromtimestamp(floored, tz=UTC).isoformat()
+
+
+# ----------------------------------------------------------------- usage rollups ---
+
+
+async def roll_usage_windows(ctx: dict[str, Any]) -> str:
+    """Stream §4.5's usage rollups and emit §23.2's `usage.window_summary`.
+
+    **Both pools per student** (§18.2). The general pool and the separate web-search quota
+    are two independent budgets, and a rollup that summed them would report a student as
+    comfortable while they are blocked on one of them — the exact conflation §18.2's UI
+    rule exists to prevent, arriving in the analytics layer instead.
+
+    **Nothing about money leaves here.** §23.2 keeps revenue out of Track A's vocabulary
+    because Stripe is its own feed and the sole source of truth for it; this event carries
+    remaining and capacity per pool, and the tier as a label.
+    """
+    jobs = _jobs(ctx)
+    now = datetime.now(UTC)
+    window = _window_key(now, USAGE_ROLLUP_INTERVAL)
+
+    async with jobs.database.session() as session:
+        await DueWorkRepository(session).ensure_scheduled(
+            ROLL_USAGE_WINDOWS, now + USAGE_ROLLUP_INTERVAL, reference=ROLL_USAGE_WINDOWS
+        )
+
+    async with jobs.database.session() as session:
+        subscriptions = list(
+            (
+                await session.execute(
+                    select(Subscription)
+                    .join(User, User.id == Subscription.user_id)
+                    .where(User.deleted_at.is_(None))
+                    .order_by(Subscription.user_id)
+                    .limit(USAGE_ROLLUP_BATCH)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+        rows: list[UsageRollup] = []
+        summaries: list[dict[str, Any]] = []
+        approaching: list[tuple[uuid.UUID, str]] = []
+        for subscription in subscriptions:
+            usage = await jobs.credits.usage(session, subscription, now)
+            tier = effective_tier(subscription).value
+            for pool in (Pool.GENERAL, Pool.WEB_SEARCH):
+                budget = usage.budget(pool)
+                rows.append(
+                    UsageRollup(
+                        occurred_at=now,
+                        user_id=str(subscription.user_id),
+                        tier=tier,
+                        pool=pool.value,
+                        remaining_5h=budget.remaining_5h,
+                        remaining_5d=budget.remaining_5d,
+                        capacity_5h=budget.capacity_5h,
+                        capacity_5d=budget.capacity_5d,
+                    )
+                )
+                # Either window, because §18.8's block names the **binding** one: a student
+                # comfortable on the 5-day window and nearly out on the 5-hour one is about
+                # to be stopped, and saying otherwise would be true and useless.
+                if notifications.approaching(
+                    budget.remaining_5h, budget.capacity_5h
+                ) or notifications.approaching(budget.remaining_5d, budget.capacity_5d):
+                    approaching.append((subscription.user_id, pool.value))
+            summaries.append(
+                {
+                    "user_id": str(subscription.user_id),
+                    "tier": tier,
+                    "general_remaining_5h": str(usage.general.remaining_5h),
+                    "general_remaining_5d": str(usage.general.remaining_5d),
+                    "web_search_remaining_5h": str(usage.web_search.remaining_5h),
+                    "web_search_remaining_5d": str(usage.web_search.remaining_5d),
+                }
+            )
+
+    await jobs.streams.usage.append(*rows)
+    await _warn_approaching(jobs, approaching, window=window, at=now)
+
+    if summaries:
+        async with jobs.database.session() as session:
+            await Outbox(session).record(
+                EventType.USAGE_WINDOW_SUMMARY,
+                now,
+                {"window": window, "accounts": summaries},
+                event_id=f"usage:{window}",
+            )
+    return f"{len(summaries)}"
+
+
+async def _warn_approaching(
+    jobs: AnalyticsJobs,
+    approaching: Sequence[tuple[uuid.UUID, str]],
+    *,
+    window: str,
+    at: datetime,
+) -> None:
+    """§18.8's disclosure, delivered before the wall rather than after it (§17.4).
+
+    **One notice per student per pool per rollup window.** The 5-hour window refills
+    continuously, so a student who is genuinely near the end stays near it for a while —
+    and an hourly reminder of the same fact is precisely the re-engagement noise §17.4's
+    "rare and factual by default" forecloses. The window key is the guard.
+
+    A deployment with no notifier does the rollup and skips the notice, which is honest:
+    the summary and the stream are still produced, and nothing claims a student was warned.
+    """
+    if jobs.notifier is None:
+        return
+    for user_id, pool in approaching:
+        await jobs.notifier.raise_for(
+            user_id,
+            category=NotificationCategory.USAGE_WINDOW,
+            # `reset` is false: this is the approach, not the refill. §17.4's category
+            # carries both facts and the copy chooses on this flag.
+            payload={"pool": pool, "window": window, "reset": False},
+            at=at,
+        )
+
+
+# --------------------------------------------------------------- account export ---
+
+
+async def run_account_export(ctx: dict[str, Any], export_id: str) -> str:
+    """Assemble §25.4's archive for one account.
+
+    **The audit row already exists** — the endpoint committed it before dispatching this
+    job — so nothing here can produce an unaudited export. What this adds is the archive,
+    the soft-deleted flag, and a terminal state.
+
+    A failure writes a durable reason on the row rather than raising into silence (§24.3),
+    because an audit row stuck at `running` forever is indistinguishable from an export
+    still in flight.
+    """
+    jobs = _jobs(ctx)
+    identifier = uuid.UUID(export_id)
+    at = datetime.now(UTC)
+
+    async with jobs.database.session() as session:
+        row = await session.get(AccountExport, identifier)
+        if row is None:
+            return "missing"
+        try:
+            completed = await account_export.run(session, jobs.storage, row, at=at)
+        except account_export.SubjectNotFoundError:
+            await account_export.fail(session, row, reason="subject_not_found", at=at)
+            return "subject_not_found"
+        except Exception as error:
+            await account_export.fail(session, row, reason=type(error).__name__, at=at)
+            raise
+        status = completed.status.value
+    return status
+
+
+# ------------------------------------------------------------------- schedules ---
+
+
+async def ensure_analytics_schedules(database: Database, now: datetime) -> None:
+    """Make sure §23 and §25's recurring rows exist (§24.4).
+
+    Called by the dispatcher at startup — a bootstrap and a self-heal, exactly as
+    `ensure_system_schedules` is. All three are due immediately: an outbox with pending
+    rows should drain on the first poll after a deploy rather than half a minute later,
+    and a fresh deployment's first health snapshot is the one that proves the pipeline
+    works at all.
+    """
+    async with database.session() as session:
+        repository = DueWorkRepository(session)
+        for kind in (DELIVER_OUTBOUND_EVENTS, SNAPSHOT_HEALTH, ROLL_USAGE_WINDOWS):
+            if await repository.ensure_scheduled(kind, now, reference=kind):
+                logger.info("System schedule created", extra={"due_work_kind": kind})
+
+
+__all__ = [
+    "CONTEXT_ANALYTICS",
+    "DELIVER_OUTBOUND_EVENTS",
+    "DRAIN_FOLLOW_UP",
+    "DRAIN_INTERVAL",
+    "HEALTH_INTERVAL",
+    "ROLL_USAGE_WINDOWS",
+    "RUN_ACCOUNT_EXPORT",
+    "SNAPSHOT_HEALTH",
+    "USAGE_ROLLUP_BATCH",
+    "USAGE_ROLLUP_INTERVAL",
+    "AnalyticsJobs",
+    "deliver_outbound_events",
+    "ensure_analytics_schedules",
+    "roll_usage_windows",
+    "run_account_export",
+    "snapshot_health",
+]

@@ -62,6 +62,7 @@ from eulen.accounts.ledger import (
 )
 from eulen.accounts.metering import ACTION_POOL, Action, Pool, Window
 from eulen.accounts.subscriptions import Subscription
+from eulen.analytics.activity import Activity
 from eulen.analytics.tinybird import CostEvent, CostLedgerStream
 
 logger = logging.getLogger(__name__)
@@ -471,9 +472,14 @@ class CreditService:
         )
 
     async def record_platform_call(
-        self, *, purpose: Purpose, call: ModelCall, at: datetime
+        self,
+        *,
+        purpose: Purpose,
+        call: ModelCall,
+        at: datetime,
+        activity: Activity = Activity.PRODUCT,
     ) -> None:
-        """Record a model call with no triggering turn (§18.9).
+        """Record a model call with no triggering turn (§18.9, §32.72).
 
         §18.9's register is the complete list of these: a weekly recap generation, a
         readiness probe against the inference endpoint, a citation-enforcement
@@ -483,11 +489,22 @@ class CreditService:
 
         It reaches the Tinybird stream and **no bucket**: there is no student to charge,
         and inventing one would be the opposite of the founder attribution rule.
+
+        **`activity` is §32.72's second recording path, and it belongs here rather than on
+        the two student-attributed methods** (§18.9 Group D). This is the one method in
+        metering that already records a call with no student, which is exactly the shape a
+        Group D activity has — so an activity that runs *inside* the application, as
+        §10.13's Tier 2 does, reaches the stream through the platform-call path it already
+        matches instead of through a parallel one. It defaults to `product` because that
+        is what every request-path platform call is, and `CostEvent` refuses the
+        combination that would be wrong: a student-attributed row carrying a development
+        activity cannot be constructed at all.
         """
         await self._stream.record(
             CostEvent(
                 occurred_at=at,
                 purpose=purpose.value,
+                activity=activity,
                 user_id=None,
                 reservation_id=None,
                 action=None,

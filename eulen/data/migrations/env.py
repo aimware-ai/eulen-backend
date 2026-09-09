@@ -49,6 +49,7 @@ from eulen.agent.models import (
     StudyGroupMember,
     TaskRun,
 )
+from eulen.analytics.models import AccountExport
 from eulen.analytics.outbox import OutboundEvent
 from eulen.billing.models import OveragePurchase, StripeEvent
 from eulen.chat.attachments import Attachment, MessageAttachment
@@ -64,6 +65,12 @@ from eulen.knowledge.models import (
     RetrievalEvent,
 )
 from eulen.memory.models import UserMemory
+from eulen.retention.models import (
+    DailyActivity,
+    Notification,
+    NotificationPreference,
+    Recap,
+)
 from eulen.security.abuse import DeviceSignal
 from eulen.security.email_domains import DisposableDomain
 from eulen.workspace.models import (
@@ -79,6 +86,7 @@ from eulen.workspace.models import (
 )
 
 MAPPED_MODELS = (
+    AccountExport,
     Attachment,
     Card,
     CardSet,
@@ -89,6 +97,7 @@ MAPPED_MODELS = (
     CouncilTake,
     CreditBucket,
     CreditLedgerEntry,
+    DailyActivity,
     DeepResearchRun,
     DeviceSignal,
     DisposableDomain,
@@ -106,9 +115,12 @@ MAPPED_MODELS = (
     Message,
     MessageAttachment,
     MessageCitation,
+    Notification,
+    NotificationPreference,
     OutboundEvent,
     OverageBalance,
     OveragePurchase,
+    Recap,
     ReferenceImportRecord,
     ReferenceManagerConnection,
     RetrievalEvent,

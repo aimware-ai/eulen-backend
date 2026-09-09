@@ -1,0 +1,25 @@
+{
+  "what": "How eval/gold/v1/answers.jsonl was produced (§32.45's generation pass).",
+  "tool": "python -m tools.gold_answers",
+  "generated_on": "2026-09-09",
+  "path": "the shipping TurnRunner.prepare/run, one thread per pair, one account per silo",
+  "inference_model": "deepseek-ai/DeepSeek-V4-Flash-0731",
+  "embedding_model": "BAAI/bge-m3",
+  "embedding_note": "1024 dimensions, matching EMBEDDING_DIMENSIONS. Chosen over multilingual-e5-large because e5 needs query:/passage: prefixes this codebase does not add and would underperform silently. It enables answer_relevancy in the judge and the memory/query embedding on the turn; the gold corpus itself carries no stored chunk embeddings, so the book-library vector arm is inactive in this harness and its lexical arm is what ranks.",
+  "retrieval_descent_timeout_seconds": 8.0,
+  "descent_note": "The production default, unchanged. An earlier run used 45s on the belief that 8s was too tight; that was wrong. Measured: the concurrent academic fan-out completes in 2-5s, and English regenerated at 8s grounded 82/106 against 81/106 at 45s. The original timeouts were cold DNS/TLS on a session's first calls, not a design limit.",
+  "relevance_floor": 0.05,
+  "crossref_note": "Run after the Crossref select fix. Before it, every Crossref search returned HTTP 400 and the academic rung silently ran on three providers; Arabic grounding rose from 67/106 to 92/106 once it was repaired.",
+  "counts": {
+    "total": 212,
+    "by_language": {
+      "ar": 106,
+      "en": 106
+    },
+    "grounded_by_language": {
+      "ar": 92,
+      "en": 82
+    }
+  },
+  "failures": 0
+}

@@ -22,9 +22,11 @@ from __future__ import annotations
 
 import logging
 import uuid
+from datetime import UTC, datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.analytics.streams import RetrievalTelemetry, record_retrieval_events
 from eulen.knowledge.models import RetrievalEvent
 from eulen.knowledge.sources import Consultation
 
@@ -44,6 +46,11 @@ async def record(
     turn: §10.2's classification decided no retrieval was needed, nothing was consulted,
     and five rows recording a decision nobody acted on would make the `not_checked`
     distribution mostly noise about greetings.
+
+    **The same rows also stream to §4.5's retrieval-telemetry sink** (Phase 12). Postgres
+    answers "what did this turn consult"; the stream is what makes §25.3's capability-state
+    *distribution* — a question about millions of turns — answerable at all. The append is
+    after the flush and cannot fail it, on the same posture the rest of this module takes.
     """
     for outcome in consultation.outcomes:
         session.add(
@@ -59,6 +66,22 @@ async def record(
         )
     if consultation.outcomes:
         await session.flush()
+        at = datetime.now(UTC)
+        await record_retrieval_events(
+            *(
+                RetrievalTelemetry(
+                    occurred_at=at,
+                    generation_id=str(generation_id),
+                    source=outcome.source.value,
+                    rung=outcome.rung,
+                    state=str(getattr(outcome.state, "value", outcome.state)),
+                    latency_ms=outcome.latency_ms,
+                    result_count=outcome.result_count,
+                    not_checked_reason=outcome.not_checked_reason,
+                )
+                for outcome in consultation.outcomes
+            )
+        )
     return len(consultation.outcomes)
 
 

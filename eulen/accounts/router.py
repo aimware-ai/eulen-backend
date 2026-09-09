@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
+from zoneinfo import available_timezones
 
 from fastapi import APIRouter, Request, Response, status
 
@@ -54,6 +55,20 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1", tags=["session"])
 
 
+def is_known_timezone(name: str) -> bool:
+    """Whether `name` is a real IANA zone (§14.2, §17.2).
+
+    Checked against `zoneinfo`'s own set rather than by constructing a `ZoneInfo`, because
+    construction caches and a route that accepted arbitrary strings would let a caller
+    populate that cache. The set is computed once by the standard library and read here.
+
+    §14.2 refuses a task whose timezone is unknown; a *stored* preference that only failed
+    later would move the same refusal somewhere nobody is looking — a streak quietly
+    computed in UTC rather than a settings edit that says no.
+    """
+    return name in available_timezones()
+
+
 async def _me(database: Database, user: User) -> MeResponse:
     """Render one account in its own language.
 
@@ -82,6 +97,7 @@ async def _me(database: Database, user: User) -> MeResponse:
         preferred_language=user.preferred_language,
         web_search_enabled=user.web_search_enabled,
         reasoning_default=user.reasoning_default,
+        timezone=user.timezone,
         created_at=user.created_at,
     )
 
@@ -170,6 +186,8 @@ async def update_preferences(
         principal.entitlements.capabilities, patch.reasoning_default
     ):
         raise errors.not_entitled()
+    if patch.timezone is not None and not is_known_timezone(patch.timezone):
+        raise errors.invalid_scope(f"{patch.timezone!r} is not a known IANA timezone.")
 
     database = runtime_of(request).database
     async with database.session() as session:
@@ -180,6 +198,7 @@ async def update_preferences(
             language=patch.preferred_language,
             reasoning_default=patch.reasoning_default,
             web_search_enabled=patch.web_search_enabled,
+            timezone_name=patch.timezone,
         )
         session.expunge(merged)
 

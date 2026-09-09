@@ -116,6 +116,14 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/reference-managers/mendeley/callback",
         "/v1/reference-managers/{vendor}/sync",
         "/v1/reference-managers/endnote/import",
+        # Phase 12 — §26.2's Dashboard and Notifications areas (§17.1, §17.4). The
+        # notification-preference routes have no row of their own in §26.2's table; they
+        # are what §17.4's "each category independently toggleable" needs, mounted inside
+        # the Notifications area rather than as a surface of their own.
+        "/v1/dashboard",
+        "/v1/notifications",
+        "/v1/notifications/preferences",
+        "/v1/notifications/{notification_id}",
     }
 
 
@@ -135,16 +143,22 @@ def test_the_machine_only_surfaces_stay_out_of_the_published_schema(
         "/webhooks/stripe",
         "/internal/v1/admin/institutions",
         "/internal/v1/agent/skill-publications",
+        # Phase 12: §23.4's reconciliation counterpart and §25.4's account export. Neither
+        # is product API either — one is Track A's, one is an operator's.
+        "/internal/v1/events",
+        "/internal/v1/exports/accounts",
     ):
         assert path not in documented
 
     # Mounted, though: each answers its own refusal rather than a `404`. The webhook has
     # no signing secret in this profile, so it is honestly unavailable (§32.44); the
     # administrative endpoints have no signature on the request, so they are refused
-    # (§15.4, §19.6).
+    # (§15.4, §19.6, §23.4, §25.4).
     assert client.post("/webhooks/stripe", content=b"{}").status_code == 503
     assert client.post("/internal/v1/admin/institutions", json={}).status_code == 401
     assert client.get("/internal/v1/agent/skill-publications").status_code == 401
+    assert client.get("/internal/v1/events?since=2026-01-01&until=2026-01-02").status_code == 401
+    assert client.get("/internal/v1/exports/accounts").status_code == 401
 
 
 def test_the_openapi_document_is_generated(client: TestClient) -> None:

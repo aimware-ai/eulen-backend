@@ -90,10 +90,20 @@ def test_tier_two_refuses_arabic_without_a_recorded_judge_agreement(
 ) -> None:
     """§32.45's obligation reaches the command line: the run errors rather than footnoting
     numbers that look like evidence and are not."""
-    (tmp_path / gold_set.MANIFEST_FILE).write_text(
+    _minimal_gold(tmp_path)
+
+    status, payload = _run(capsys, ["--tier", "2", "--gold", str(tmp_path)])
+
+    assert status == retrieval_eval.EXIT_UNRUNNABLE
+    assert "judge_agreement.json" in str(payload["error"])
+
+
+def _minimal_gold(directory: Path) -> None:
+    """The smallest valid gold set on disk, with no `answers.jsonl`."""
+    (directory / gold_set.MANIFEST_FILE).write_text(
         json.dumps({"version": "v", "description": "d"}), encoding="utf-8"
     )
-    (tmp_path / gold_set.CORPUS_FILE).write_text(
+    (directory / gold_set.CORPUS_FILE).write_text(
         json.dumps(
             {
                 "id": "d",
@@ -108,7 +118,7 @@ def test_tier_two_refuses_arabic_without_a_recorded_judge_agreement(
         + "\n",
         encoding="utf-8",
     )
-    (tmp_path / gold_set.PAIRS_FILE).write_text(
+    (directory / gold_set.PAIRS_FILE).write_text(
         "\n".join(
             json.dumps(row)
             for row in (
@@ -132,21 +142,21 @@ def test_tier_two_refuses_arabic_without_a_recorded_judge_agreement(
         encoding="utf-8",
     )
 
-    status, payload = _run(capsys, ["--tier", "2", "--gold", str(tmp_path)])
-
-    assert status == retrieval_eval.EXIT_UNRUNNABLE
-    assert "judge_agreement.json" in str(payload["error"])
-
 
 def test_tier_two_needs_answers_a_generation_pass_produced(
     capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     """Tier 2 judges *answers*, so a generation pass has to have produced them — generating
     them inside the harness would mean the judge scored a pipeline assembled for the
-    occasion rather than the one that ships."""
-    gold = gold_set.default_directory(_repository_root())
+    occasion rather than the one that ships.
 
-    status, payload = _run(capsys, ["--tier", "2", "--gold", str(gold), "--language", "en"])
+    **Over a gold directory this test builds**, not the repository's own: the real set now
+    carries an `answers.jsonl` that `tools/gold_answers.py` wrote, so asserting the refusal
+    against it would only hold until the day a generation pass had been run.
+    """
+    _minimal_gold(tmp_path)
+
+    status, payload = _run(capsys, ["--tier", "2", "--gold", str(tmp_path), "--language", "en"])
 
     assert status == retrieval_eval.EXIT_UNRUNNABLE
     assert "answers.jsonl" in str(payload["error"])
@@ -218,6 +228,20 @@ MINIMAL_PAIRS = (
 )
 
 
+TIER_ONE_FLOORS: dict[str, float] = {
+    "recall_at_k": 0.5,
+    "ndcg_at_k": 0.0,
+    "silo_correctness": 0.0,
+    "citation_verifiability": 0.0,
+    "capability_correctness": 1.0,
+}
+"""Every floor Tier 1 checks.
+
+A partial mapping is no longer a partial gate — an absent floor is a breach — so a fixture
+that means "this run should pass" has to say so for every metric.
+"""
+
+
 def _write_gold(directory: Path, *, thresholds: dict[str, float]) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     (directory / gold_set.MANIFEST_FILE).write_text(
@@ -246,7 +270,7 @@ def test_tier_one_scores_a_set_end_to_end(
     — the database lifecycle, the per-language report, the exit code — and the committed
     set's real numbers are what the CI gate measures.
     """
-    gold = _write_gold(tmp_path / "tiny", thresholds={"recall_at_k": 0.5})
+    gold = _write_gold(tmp_path / "tiny", thresholds=TIER_ONE_FLOORS)
 
     status, payload = _run(capsys, ["--tier", "1", "--gold", str(gold)], database_url=postgres_url)
 
@@ -262,7 +286,7 @@ def test_an_unreachable_threshold_is_a_breach_rather_than_a_crash(
     capsys: pytest.CaptureFixture[str], tmp_path: Path, postgres_url: str
 ) -> None:
     """Exit `1`: a quality regression, and a build that should fail."""
-    gold = _write_gold(tmp_path / "strict", thresholds={"recall_at_k": 1.01})
+    gold = _write_gold(tmp_path / "strict", thresholds={**TIER_ONE_FLOORS, "recall_at_k": 1.01})
 
     status, payload = _run(capsys, ["--tier", "1", "--gold", str(gold)], database_url=postgres_url)
 

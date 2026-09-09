@@ -332,6 +332,55 @@ async def test_the_polite_pool_contact_is_sent_when_configured() -> None:
     assert "mailto=ops%40eulen.ai" in seen[0]
 
 
+async def test_crossref_does_not_ask_for_a_select_the_route_rejects() -> None:
+    """**A regression test for a provider that was dead in production.**
+
+    `/works` publishes 59 selectable fields and `language` is not one of them, so asking
+    for it made Crossref answer `400 select-not-available` to *every* search — the rung
+    silently ran on three providers instead of four, and nothing said so. The valid
+    selects are asserted positively too, so trimming the list later fails here rather than
+    in production.
+    """
+    seen: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(str(request.url))
+        return httpx2.Response(200, json={"message": {"items": []}})
+
+    await CrossrefProvider(client(handler), contact_email=None).search(
+        "x", language="en", limit=5, timeout=1.0
+    )
+
+    selected = seen[0].split("select=")[1].split("&")[0]
+    assert "language" not in selected
+    assert selected == "DOI%2Ctitle%2Cabstract%2Cissued%2Cis-referenced-by-count%2CURL"
+
+
+async def test_crossref_falls_back_to_the_requested_language() -> None:
+    """Dropping `language` from `select` must not silently mislabel a record: the record
+    keeps whatever Crossref returns, and the requested language is the documented fallback
+    for the ones that carry none."""
+    payload = {
+        "message": {
+            "items": [
+                {
+                    "DOI": "10.1/x",
+                    "title": ["A paper"],
+                    "abstract": "<jats:p>A real abstract about mitosis.</jats:p>",
+                    "URL": "https://example.test/x",
+                }
+            ]
+        }
+    }
+
+    found = await CrossrefProvider(client(json_response(payload)), contact_email=None).search(
+        "mitosis", language="ar", limit=5, timeout=1.0
+    )
+
+    assert len(found) == 1
+    assert found[0].language == "ar"
+
+
 async def test_crossref_is_available_without_a_contact_address() -> None:
     """A contact address is politeness rather than authentication, and disabling the source
     on a missing configuration value would disable §32.40's exclusion — not a trade this

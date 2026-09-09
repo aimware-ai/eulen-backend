@@ -25,6 +25,14 @@ green.
 **Tier 2 refuses to score Arabic until the judge is validated** (§32.45). See
 `eulen/knowledge/evaluation/tier2.py`: an unvalidated Arabic judge produces numbers that look
 like evidence and are not, so the run errors rather than footnoting them.
+
+**Tier 2's spend is §18.9 Group D, and it reaches §25.2's stream through the
+*in-application* path** (§32.72). Unlike the offline scripts in `tools/spend.py`, Tier 2
+drives the configured provider, so its cost is recorded through the same
+`CreditService.record_platform_call` a citation regeneration or a readiness probe uses —
+with `activity = retrieval_eval_tier2` set, and with the token counts the provider itself
+reported rather than a count of calls multiplied by an assumption. `MeasuredClient` is what
+makes the second half true.
 """
 
 from __future__ import annotations
@@ -34,13 +42,22 @@ import asyncio
 import json
 import sys
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
 
+import httpx2
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from config import Environment, load_settings
+from config.base import AppSettings
+from eulen.accounts.buckets import BucketEngine
+from eulen.accounts.credits import CreditService
+from eulen.accounts.ledger import ModelCall, Purpose
+from eulen.analytics.activity import Activity
+from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.data.engine import Database, normalise_database_url
+from eulen.data.redis import RedisConnection
 from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.evaluation import tier1, tier2
 
@@ -167,11 +184,13 @@ async def _run_tier2(directory: Path, languages: tuple[str, ...]) -> tuple[int, 
 
     from openai import AsyncOpenAI
 
-    client = AsyncOpenAI(
-        api_key=settings.inference_api_key or "", base_url=settings.inference_base_url
+    # Wrapped, because `ragas` drives the client itself and the only place the provider's
+    # own `usage` block can be observed is between the SDK and the judge (§32.72).
+    client = tier2.MeasuredClient(
+        AsyncOpenAI(api_key=settings.inference_api_key or "", base_url=settings.inference_base_url)
     )
     metrics = tier2.build_judge(
-        client=client,
+        client=client.client,
         model=settings.inference_model,
         embedding_model=settings.embedding_model,
     )
@@ -198,9 +217,50 @@ async def _run_tier2(directory: Path, languages: tuple[str, ...]) -> tuple[int, 
         judge_model=settings.inference_model,
         agreement=agreement,
     )
+    spend = await _record_tier2_spend(settings, client.usage)
     breaches = report.failures(gold.manifest.thresholds)
-    payload: dict[str, object] = {"tier": 2, **report.as_json(), "breaches": list(breaches)}
+    payload: dict[str, object] = {
+        "tier": 2,
+        **report.as_json(),
+        "spend": spend,
+        "breaches": list(breaches),
+    }
     return (EXIT_BREACH if breaches else EXIT_OK), payload
+
+
+async def _record_tier2_spend(settings: AppSettings, usage: tier2.JudgeUsage) -> dict[str, object]:
+    """File the judge's measured tokens against `activity = retrieval_eval_tier2` (§32.72).
+
+    **The in-application path, not the offline recorder.** §32.72 splits Group D by who
+    makes the call: Tier 2 drives the configured provider, so it records through §25.2's
+    existing platform-call path with an activity set. That path is `CreditService`'s, and
+    building one here reaches it without a second copy of the pricing or the row shape.
+
+    The service is constructed with a bucket engine it never touches: `record_platform_call`
+    moves no bucket by definition — there is no student — and handing it the real engine
+    would only give it something it must not use.
+    """
+    async with httpx2.AsyncClient() as http:
+        metering = CreditService(
+            settings,
+            BucketEngine(RedisConnection(settings)),
+            build_cost_ledger_stream(settings, http),
+            overage_purchasable=False,
+        )
+        call = ModelCall(
+            purpose=Purpose.CHAT,
+            input_tokens=usage.input_tokens,
+            cached_input_tokens=usage.cached_input_tokens,
+            output_tokens=usage.output_tokens,
+        )
+        if usage.calls:
+            await metering.record_platform_call(
+                purpose=Purpose.CHAT,
+                call=call,
+                at=datetime.now(UTC),
+                activity=Activity.RETRIEVAL_EVAL_TIER2,
+            )
+    return {"activity": Activity.RETRIEVAL_EVAL_TIER2.value, **usage.as_json()}
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -261,7 +321,11 @@ def main(argv: list[str] | None = None) -> int:
     except gold_set.GoldSetError as invalid:
         print(json.dumps({"error": str(invalid)}))  # noqa: T201
         return EXIT_UNRUNNABLE
-    except (tier2.ArabicJudgeUnvalidatedError, tier2.JudgeNotCalibratedError) as unvalidated:
+    except (
+        tier2.ArabicJudgeUnvalidatedError,
+        tier2.JudgeNotCalibratedError,
+        tier2.MetricsUnavailableError,
+    ) as unvalidated:
         print(json.dumps({"tier": 2, "error": str(unvalidated)}))  # noqa: T201
         return EXIT_UNRUNNABLE
 

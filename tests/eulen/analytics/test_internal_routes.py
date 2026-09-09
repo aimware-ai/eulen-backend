@@ -1,0 +1,394 @@
+"""§23.4's reconciliation counterpart and §25.4's export surface, over the real API.
+
+**Two surfaces, two credentials, and the separation is the point.** The reconciliation
+endpoint is authenticated by Track A's own shared secret, because its counterparty is
+Track A; the export is authenticated by the operator secret §19.6's provisioning surface
+already uses. Sharing one would hand Track A the ability to assemble a student's complete
+record — which is what `test_track_as_secret_does_not_open_the_export_surface` holds.
+
+**Envelopes come back verbatim** (§23.4, §32.64): "a reconciliation source that reshapes
+its data cannot be reconciled against". Nothing here maps, renames or filters a field, and
+the test compares against the stored payload rather than against a re-derived one.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import time
+import uuid
+from datetime import UTC, datetime, timedelta
+
+import httpx2
+import pytest
+from fastapi import FastAPI
+
+from eulen.analytics.outbox import EventType, Outbox
+from eulen.analytics.router import ADMIN_SIGNATURE_HEADER
+from eulen.analytics.runtime import STATE_ATTRIBUTE as ANALYTICS_STATE
+from eulen.analytics.runtime import AnalyticsRuntime
+from eulen.analytics.signing import SIGNATURE_HEADER
+from tests.conftest import ADMIN_API_SECRET
+
+TRACK_A_SECRET = "track-a-shared-secret-for-the-suite"
+EVENTS = "/internal/v1/events"
+EXPORTS = "/internal/v1/exports/accounts"
+
+
+def signed(secret: str, body: bytes = b"") -> str:
+    """§23.2's header, built here rather than imported.
+
+    Written out for the reason `test_sender.py`'s receiver is: reusing Eulen's own signer
+    would make the route pass if both halves were wrong in the same way.
+    """
+    issued = int(time.time())
+    digest = hmac.new(
+        secret.encode("utf-8"), f"{issued}.".encode() + body, hashlib.sha256
+    ).hexdigest()
+    return f"t={issued},v1={digest}"
+
+
+@pytest.fixture
+def internal_app(api_app: FastAPI) -> FastAPI:
+    """The real application with a Track A secret configured.
+
+    Swapped onto the assembled runtime rather than into settings, so what is exercised is
+    the wiring `create_app` produced (the suite's `api_settings` deliberately carries no
+    Track A secret — §29.3 keeps every outbound integration unreachable in CI).
+    """
+    from dataclasses import replace
+
+    runtime = getattr(api_app.state, ANALYTICS_STATE)
+    assert isinstance(runtime, AnalyticsRuntime)
+    setattr(api_app.state, ANALYTICS_STATE, replace(runtime, track_a_secret=TRACK_A_SECRET))
+    return api_app
+
+
+@pytest.fixture
+async def internal(internal_app: FastAPI) -> httpx2.AsyncClient:
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=internal_app), base_url="http://testserver"
+    ) as client:
+        yield client
+
+
+async def queue_events(app: FastAPI, count: int) -> list[dict[str, object]]:
+    """Write `count` outbox rows and return their stored envelopes."""
+    runtime = getattr(app.state, ANALYTICS_STATE)
+    assert isinstance(runtime, AnalyticsRuntime)
+    payloads: list[dict[str, object]] = []
+    async with runtime.database.session() as session:
+        outbox = Outbox(session)
+        for index in range(count):
+            event = await outbox.record(
+                EventType.USER_REGISTERED,
+                datetime(2026, 9, 1, tzinfo=UTC) + timedelta(seconds=index),
+                {"user_id": str(uuid.uuid4()), "institutional_email_detected": False},
+            )
+            payloads.append(dict(event.payload))
+        await session.commit()
+    return payloads
+
+
+def window() -> dict[str, str]:
+    return {"since": "2026-08-31T00:00:00Z", "until": "2026-09-02T00:00:00Z"}
+
+
+# ------------------------------------------------------------- the reconciliation ---
+
+
+async def test_the_reconciliation_endpoint_refuses_an_unsigned_request(
+    internal: httpx2.AsyncClient,
+) -> None:
+    """A bearer token is not the mechanism here; a signed request is (§23.4)."""
+    assert (await internal.get(EVENTS, params=window())).status_code == 401
+
+
+async def test_it_refuses_a_signature_from_the_wrong_secret(
+    internal: httpx2.AsyncClient,
+) -> None:
+    """The operator secret is not Track A's, and neither opens the other's surface."""
+    response = await internal.get(
+        EVENTS, params=window(), headers={SIGNATURE_HEADER: signed(ADMIN_API_SECRET)}
+    )
+
+    assert response.status_code == 401
+
+
+async def test_it_returns_the_stored_envelopes_verbatim(
+    internal: httpx2.AsyncClient, internal_app: FastAPI
+) -> None:
+    """§23.4: "exactly what was or should have been sent — never a differently-shaped
+    summary"."""
+    stored = await queue_events(internal_app, 3)
+
+    response = await internal.get(
+        EVENTS, params=window(), headers={SIGNATURE_HEADER: signed(TRACK_A_SECRET)}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["events"] == stored
+
+
+async def test_every_event_is_returned_whatever_its_delivery_status(
+    internal: httpx2.AsyncClient, internal_app: FastAPI
+) -> None:
+    """A reconciliation asks what Track A *should* have received.
+
+    An endpoint that returned only the rows Eulen believes it delivered would agree with
+    Eulen's own bookkeeping by construction — the exact failure a backstop exists to catch.
+    """
+    await queue_events(internal_app, 2)
+    runtime = getattr(internal_app.state, ANALYTICS_STATE)
+    async with runtime.database.session() as session:
+        from sqlalchemy import update
+
+        from eulen.analytics.outbox import DeliveryStatus, OutboundEvent
+
+        await session.execute(update(OutboundEvent).values(status=DeliveryStatus.FAILED.value))
+        await session.commit()
+
+    response = await internal.get(
+        EVENTS, params=window(), headers={SIGNATURE_HEADER: signed(TRACK_A_SECRET)}
+    )
+
+    assert len(response.json()["events"]) == 2
+
+
+async def test_the_cursor_resumes_without_skipping_or_repeating(
+    internal: httpx2.AsyncClient, internal_app: FastAPI
+) -> None:
+    """Cursor-based, as §26.3 requires everywhere — and over `(occurred_at, event_id)`,
+    because two events written in one transaction share an instant."""
+    stored = await queue_events(internal_app, 5)
+    headers = {SIGNATURE_HEADER: signed(TRACK_A_SECRET)}
+
+    first = (await internal.get(EVENTS, params={**window(), "limit": 2}, headers=headers)).json()
+    second = (
+        await internal.get(
+            EVENTS,
+            params={**window(), "limit": 2, "cursor": first["next_cursor"]},
+            headers=headers,
+        )
+    ).json()
+    third = (
+        await internal.get(
+            EVENTS,
+            params={**window(), "limit": 2, "cursor": second["next_cursor"]},
+            headers=headers,
+        )
+    ).json()
+
+    walked = first["events"] + second["events"] + third["events"]
+    assert walked == stored
+    assert third["next_cursor"] is None
+
+
+async def test_a_malformed_cursor_is_a_validation_error_rather_than_a_500(
+    internal: httpx2.AsyncClient,
+) -> None:
+    """A client bug, answered as one."""
+    response = await internal.get(
+        EVENTS,
+        params={**window(), "cursor": "not-a-cursor"},
+        headers={SIGNATURE_HEADER: signed(TRACK_A_SECRET)},
+    )
+
+    assert response.status_code == 422
+
+
+async def test_an_unconfigured_track_a_refuses_every_read(
+    api: httpx2.AsyncClient,
+) -> None:
+    """Absent secret means unavailable, never open (§32.44).
+
+    The suite's own application carries no Track A secret, which is the state §29.3
+    describes: the one integration with no live counterparty.
+    """
+    response = await api.get(
+        EVENTS, params=window(), headers={SIGNATURE_HEADER: signed(TRACK_A_SECRET)}
+    )
+
+    assert response.status_code == 401
+
+
+# --------------------------------------------------------------- the export surface ---
+
+
+async def test_the_export_surface_is_refused_without_the_operator_signature(
+    internal: httpx2.AsyncClient,
+) -> None:
+    """§25.4's first control: service-authenticated, never reachable with a student JWT —
+    and not reachable without a signature either."""
+    assert (await internal.get(EXPORTS)).status_code == 401
+    assert (
+        await internal.post(EXPORTS, json={"subject_user_id": str(uuid.uuid4())})
+    ).status_code == 401
+
+
+async def test_track_as_secret_does_not_open_the_export_surface(
+    internal: httpx2.AsyncClient,
+) -> None:
+    """One secret for both would hand Track A the ability to assemble a student's complete
+    record."""
+    response = await internal.get(EXPORTS, headers={ADMIN_SIGNATURE_HEADER: signed(TRACK_A_SECRET)})
+
+    assert response.status_code == 401
+
+
+async def test_a_requested_export_is_audited_before_it_runs(
+    internal: httpx2.AsyncClient, internal_app: FastAPI
+) -> None:
+    """§25.4's ordering, over the wire: `202`, and an audit row already in `requested`.
+
+    The archive is assembled asynchronously — a complete account record is not a
+    request-time operation — and the trace exists whether or not the job ever runs.
+    """
+    runtime = getattr(internal_app.state, ANALYTICS_STATE)
+    async with runtime.database.session() as session:
+        from eulen.accounts.models import User
+
+        user = User(email="student@example.edu.jo", email_verified_at=datetime.now(UTC))
+        session.add(user)
+        await session.flush()
+        subject = user.id
+        await session.commit()
+
+    body = {
+        "subject_user_id": str(subject),
+        "requested_by": "ops@aimware",
+        "reason": "quality complaint",
+    }
+    import json
+
+    raw = json.dumps(body).encode("utf-8")
+    response = await internal.post(
+        EXPORTS,
+        content=raw,
+        headers={
+            ADMIN_SIGNATURE_HEADER: signed(ADMIN_API_SECRET, raw),
+            "Content-Type": "application/json",
+        },
+    )
+
+    assert response.status_code == 202
+    assert response.json()["status"] == "requested"
+    assert response.json()["download_url"] is None
+    assert response.json()["reason"] == "quality complaint"
+
+
+async def test_the_export_request_requires_a_stated_reason(
+    internal: httpx2.AsyncClient,
+) -> None:
+    """§25.4 names the control "Purpose and audit", and a purpose nobody has to state is a
+    purpose nobody states."""
+    import json
+
+    raw = json.dumps(
+        {"subject_user_id": str(uuid.uuid4()), "requested_by": "ops@aimware", "reason": ""}
+    ).encode("utf-8")
+    response = await internal.post(
+        EXPORTS,
+        content=raw,
+        headers={
+            ADMIN_SIGNATURE_HEADER: signed(ADMIN_API_SECRET, raw),
+            "Content-Type": "application/json",
+        },
+    )
+
+    assert response.status_code == 422
+
+
+async def test_neither_internal_surface_is_in_the_published_schema(
+    internal: httpx2.AsyncClient,
+) -> None:
+    """Neither is product API: one is Track A's, one is an operator's (§26.1)."""
+    documented = set((await internal.get("/openapi.json")).json()["paths"])
+
+    assert EVENTS not in documented
+    assert EXPORTS not in documented
+
+
+async def test_an_export_can_be_read_back_and_listed(
+    internal: httpx2.AsyncClient, internal_app: FastAPI
+) -> None:
+    """The audit trail is readable, which is the reason it exists (§25.4).
+
+    "Who assembled a complete record of this person, and why" is a question somebody
+    eventually asks, and it must be answerable without reading a log archive that has since
+    rotated.
+    """
+    import json
+
+    runtime = getattr(internal_app.state, ANALYTICS_STATE)
+    async with runtime.database.session() as session:
+        from eulen.accounts.models import User
+
+        user = User(email="student@example.edu.jo", email_verified_at=datetime.now(UTC))
+        session.add(user)
+        await session.flush()
+        subject = user.id
+        await session.commit()
+
+    raw = json.dumps(
+        {
+            "subject_user_id": str(subject),
+            "requested_by": "ops@aimware",
+            "reason": "reconstructing a turn",
+        }
+    ).encode("utf-8")
+    created = (
+        await internal.post(
+            EXPORTS,
+            content=raw,
+            headers={
+                ADMIN_SIGNATURE_HEADER: signed(ADMIN_API_SECRET, raw),
+                "Content-Type": "application/json",
+            },
+        )
+    ).json()
+
+    read = await internal.get(
+        f"{EXPORTS}/{created['id']}", headers={ADMIN_SIGNATURE_HEADER: signed(ADMIN_API_SECRET)}
+    )
+    listed = await internal.get(
+        EXPORTS,
+        params={"subject_user_id": str(subject)},
+        headers={ADMIN_SIGNATURE_HEADER: signed(ADMIN_API_SECRET)},
+    )
+
+    assert read.status_code == 200
+    assert read.json()["reason"] == "reconstructing a turn"
+    assert [row["id"] for row in listed.json()] == [created["id"]]
+
+
+async def test_an_unknown_export_is_not_found(internal: httpx2.AsyncClient) -> None:
+    assert (
+        await internal.get(
+            f"{EXPORTS}/{uuid.uuid4()}",
+            headers={ADMIN_SIGNATURE_HEADER: signed(ADMIN_API_SECRET)},
+        )
+    ).status_code == 404
+
+
+def test_the_default_reconciliation_window_is_yesterday() -> None:
+    """Exported so the contract test double and the reconciliation harness agree on what
+    "yesterday" means without either of them choosing."""
+    from eulen.analytics.router import default_window
+
+    since, until = default_window(datetime(2026, 9, 7, 3, 30, tzinfo=UTC))
+
+    assert since == datetime(2026, 9, 6, tzinfo=UTC)
+    assert until == datetime(2026, 9, 7, tzinfo=UTC)
+
+
+def test_a_cursor_round_trips_and_a_foreign_one_does_not() -> None:
+    """Opaque on purpose: a cursor a caller can construct is a cursor a caller will
+    construct, and then its encoding is API surface."""
+    from eulen.analytics.router import Cursor
+
+    original = Cursor(occurred_at=datetime(2026, 9, 6, 12, tzinfo=UTC), event_id="e-1")
+
+    assert Cursor.decode(original.encode()) == original
+    assert Cursor.decode("!!!not-base64!!!") is None
+    assert Cursor.decode("") is None

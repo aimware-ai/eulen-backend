@@ -57,7 +57,7 @@ logger = logging.getLogger(__name__)
 
 
 class StoragePrefix(StrEnum):
-    """§4.3's four object classes, one key prefix each.
+    """§4.3's four object classes, plus §25.4's, one key prefix each.
 
     The trailing slash is part of the value. It is what makes a prefix a folder to every
     S3 console, every lifecycle rule and every `list_objects_v2` call, and leaving it to
@@ -78,19 +78,36 @@ class StoragePrefix(StrEnum):
     TEMPORARY = "tmp/"
     """Ingestion intermediates (§10.3)."""
 
+    ACCOUNT_EXPORT = "acct/"
+    """§25.4's platform-side full-account archives (§32.69).
+
+    **Its own prefix rather than a corner of `exp/`, because §25.4 says so and because
+    the two are not the same kind of object.** `exp/` holds artifacts a student asked for
+    and may download through an ownership check; this holds a complete record of one
+    person, assembled by an operator, which no student token may ever reach. One prefix
+    for both would put a bulk-PII archive inside the namespace the product's own download
+    path enumerates, and the separation is what keeps a mistake there from becoming a
+    disclosure.
+
+    Its lifecycle *matches* `exp/`'s seven days (§25.4), which is a different statement
+    from sharing it: the source data is retained indefinitely and the extract is not.
+    """
+
 
 RETENTION: Final[dict[StoragePrefix, timedelta | None]] = {
     StoragePrefix.ATTACHMENT: None,
     StoragePrefix.PAGE_IMAGE: None,
     StoragePrefix.EXPORT: timedelta(days=7),
     StoragePrefix.TEMPORARY: timedelta(days=1),
+    StoragePrefix.ACCOUNT_EXPORT: timedelta(days=7),
 }
 """What the bucket's lifecycle rules are configured to do, per prefix.
 
 `None` means retained indefinitely, which is the decided posture for user content:
 data retention is indefinite and there is no scheduled purge job anywhere in this
-backend (§4.6). The two finite entries are regenerable artifacts and ingestion
-temporaries — neither is user content, which is exactly why they may expire.
+backend (§4.6). The three finite entries are regenerable artifacts, ingestion
+temporaries and §25.4's short-lived account archives — none of them is the record
+itself, which is exactly why they may expire.
 
 §4.3 words the temporary rule as twenty-four hours. S3 object expiration is expressed in
 whole days and evaluated at a day boundary, so the configured rule is one day and an

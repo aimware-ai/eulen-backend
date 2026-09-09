@@ -19,7 +19,13 @@ then boilerplate extraction (§32.60).
 **Phase 3 ships the signup-side half.** Turnstile verification at §6.3's checkpoint,
 the email-domain classification of §5.1 and its scheduled list refresh, device-signal
 correlation and its escalation ladder, and the Redis-backed rate limiter. §21.4's
-retrieval-side choke point arrives in Phase 8, and §21's review in Phase 12.
+retrieval-side choke point arrives in Phase 8.
+
+**Phase 12 adds §21.7's transport and application hardening** — explicitly configured
+CORS and a strict security-header set, in `headers.py`. It is here rather than in
+`observability` for the reason this package exists: it is a security control, and
+`observability` holds the layer everything emits through rather than any policy of its
+own.
 
 **Nothing here decides what a student is told.** This package returns decisions — a
 ladder rung, a classification, an allow-or-not — and the `accounts` package renders the
@@ -56,12 +62,18 @@ from eulen.security.email_domains import (
     is_institutional,
     parse_domain_list,
 )
+from eulen.security.headers import (
+    SECURITY_HEADERS,
+    SecurityHeadersMiddleware,
+    cors_middleware,
+)
 from eulen.security.ratelimit import RateLimitDecision, RateLimiter
 from eulen.security.turnstile import TOKEN_HEADER, TurnstileVerifier
 
 __all__ = [
     "ASN_HEADER",
     "DEVICE_SIGNAL_HEADER",
+    "SECURITY_HEADERS",
     "TOKEN_HEADER",
     "AbuseSignal",
     "Correlation",
@@ -76,8 +88,10 @@ __all__ = [
     "RateLimitDecision",
     "RateLimiter",
     "RequestFingerprint",
+    "SecurityHeadersMiddleware",
     "TurnstileVerifier",
     "client_address",
+    "cors_middleware",
     "email_domain",
     "fetch_domain_list",
     "fingerprint_from",

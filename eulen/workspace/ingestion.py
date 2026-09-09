@@ -180,9 +180,7 @@ class LibraryIngestor:
             raise ObjectNotUploadedError(key)
         return await self.storage.get(key)
 
-    async def _fail(
-        self, library_item_id: uuid.UUID, reason: str
-    ) -> LibraryIngestionResult:
+    async def _fail(self, library_item_id: uuid.UUID, reason: str) -> LibraryIngestionResult:
         async with self.database.session() as session:
             item = await session.get(LibraryItem, library_item_id)
             if item is not None:

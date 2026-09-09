@@ -138,6 +138,20 @@ class EventKind(StrEnum):
     reason for this mechanism to exist: "agent tasks produce results with no client
     attached at all", of which a Deep Research run is the first concrete case)."""
 
+    NOTIFICATION = "notification"
+    """One of §17.4's notifications, on the per-user channel (Phase 12).
+
+    Carries the durable row's id, its category and its facts — never a rendered sentence.
+    The authored bilingual copy is resolved from `users.preferred_language` where it is
+    read (§22.1), and a stored sentence would freeze one language into a stream event that
+    a client in the other language then has to ignore.
+
+    **Published only on `NotificationStream`, never on a generation's own buffer.** A
+    notification is a fact about the account rather than about one answer, and putting it
+    on a generation's stream would deliver it exactly once, to whoever happened to be
+    watching that turn.
+    """
+
     DONE = "done"
     """The generation finished. Carries the assistant message id."""
 
@@ -333,6 +347,19 @@ def research_progress(*, batches_completed: int, confidence: float) -> Event:
     return Event(
         kind=EventKind.RESEARCH_PROGRESS,
         data={"batches_completed": batches_completed, "confidence": confidence},
+    )
+
+
+def notification_event(*, notification_id: str, category: str, payload: Mapping[str, Any]) -> Event:
+    """§17.4's in-app delivery of one durable notification (Phase 12).
+
+    Named with a suffix because `notification` alone would collide with the module's own
+    vocabulary at every call site — `NotificationStream.publish(user, notification(...))`
+    reads as though the stream were being handed itself.
+    """
+    return Event(
+        kind=EventKind.NOTIFICATION,
+        data={"id": notification_id, "category": category, "payload": dict(payload)},
     )
 
 

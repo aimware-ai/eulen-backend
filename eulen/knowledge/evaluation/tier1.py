@@ -153,6 +153,13 @@ class Report:
         English scores rose by more than its Arabic scores fell would pass an aggregate gate
         while shipping an Arabic regression — which is the exact failure the per-language
         split exists to catch, so the gate reads the split rather than the total.
+
+        **A missing floor is a breach, not a pass.** `thresholds.get` returning `None` used
+        to mean "skip this metric", so deleting a key from the manifest silently stopped
+        the gate from checking it while the build stayed green. That is the same defect
+        Tier 2 carried live (see `tier2.Report.failures`); it is latent here only because
+        the manifest happens to carry every key today. A gate that opens when it stops
+        measuring is worth removing before it costs something.
         """
         breaches: list[str] = []
         for language, scores in sorted(self.per_language.items()):
@@ -163,10 +170,14 @@ class Report:
                 ("citation_verifiability", scores.citation_verifiability),
             ):
                 floor = thresholds.get(metric)
-                if floor is not None and value < floor:
+                if floor is None:
+                    breaches.append(f"{language}.{metric} has no configured floor")
+                elif value < floor:
                     breaches.append(f"{language}.{metric} {value:.4f} < {floor:.4f}")
         floor = thresholds.get("capability_correctness")
-        if floor is not None and self.capability_correctness < floor:
+        if floor is None:
+            breaches.append("capability_correctness has no configured floor")
+        elif self.capability_correctness < floor:
             breaches.append(
                 f"capability_correctness {self.capability_correctness:.4f} < {floor:.4f}"
             )
@@ -269,8 +280,8 @@ async def load_corpus(session: AsyncSession, gold: GoldSet) -> None:
             title=document.title,
             language=document.language,
             licence_cleared_at=datetime.now(UTC) if document.licence_cleared else None,
-            university_id=_scope_id(document.university),
-            major_id=_scope_id(document.major),
+            university_id=scope_id(document.university),
+            major_id=scope_id(document.major),
             # The gold set names documents and chunks by its own string ids and the schema
             # keys them by UUID; deriving one from the other (UUIDv5) is what lets a
             # labelled pair point at a row without the JSON file knowing anything about
@@ -301,7 +312,7 @@ async def _load_scopes(session: AsyncSession, gold: GoldSet) -> None:
     creating the rows behind them would fail at the first insert — and one that dropped the
     constraint to avoid that would be measuring a schema the product does not have.
 
-    Named from the set's own strings and keyed by the same derived id `_scope_id` produces,
+    Named from the set's own strings and keyed by the same derived id `scope_id` produces,
     so the labelling in `corpus.jsonl` and the rows in Postgres cannot disagree.
     """
     universities = {document.university for document in gold.documents if document.university}
@@ -309,14 +320,14 @@ async def _load_scopes(session: AsyncSession, gold: GoldSet) -> None:
     for name in sorted(universities):
         session.add(
             University(
-                id=_scope_id(name),
+                id=scope_id(name),
                 match_key=f"gold:{name.casefold()}",
                 canonical_name_en=name,
             )
         )
     for name in sorted(majors):
         session.add(
-            Major(id=_scope_id(name), match_key=f"gold:{name.casefold()}", canonical_name_en=name)
+            Major(id=scope_id(name), match_key=f"gold:{name.casefold()}", canonical_name_en=name)
         )
     await session.flush()
 
@@ -330,7 +341,7 @@ def document_uuid(gold_id: str) -> uuid.UUID:
     return uuid.uuid5(uuid.NAMESPACE_URL, f"eulen-gold-document:{gold_id}")
 
 
-def _scope_id(name: str | None) -> uuid.UUID | None:
+def scope_id(name: str | None) -> uuid.UUID | None:
     """A stable id for a named silo.
 
     The gold set names universities and majors as strings because that is what a human
@@ -366,7 +377,7 @@ async def score(session: AsyncSession, gold: GoldSet, *, k: int = DEFAULT_K) -> 
         passages = await ranking.rank(
             candidates,
             query=pair.query,
-            silo=Silo(university_id=_scope_id(pair.university), major_id=_scope_id(pair.major)),
+            silo=Silo(university_id=scope_id(pair.university), major_id=scope_id(pair.major)),
             reranker=NoReranker(),
             disclosure=SourceKind.BOOK_LIBRARY.disclosure,
             top_k=k,
@@ -544,6 +555,7 @@ __all__ = [
     "load_corpus",
     "ndcg",
     "recall",
+    "scope_id",
     "score",
     "silo_correct",
 ]

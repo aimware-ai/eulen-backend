@@ -50,6 +50,16 @@ from eulen.accounts.credits import CreditService
 from eulen.agent.jobs import CONTEXT_AGENT, run_council, run_deep_research
 from eulen.agent.runtime import build_agent_runtime
 from eulen.agent.tasks import CONTEXT_TASKS, TaskCollaborators, run_scheduled_task
+from eulen.analytics.jobs import (
+    CONTEXT_ANALYTICS,
+    AnalyticsJobs,
+    deliver_outbound_events,
+    roll_usage_windows,
+    run_account_export,
+    snapshot_health,
+)
+from eulen.analytics.sender import OutboxSender
+from eulen.analytics.streams import build_streams, register_streams
 from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.billing.factories import build_overage_rate, build_stripe_gateway
 from eulen.billing.jobs import (
@@ -84,6 +94,14 @@ from eulen.knowledge.ingestion.jobs import (
 from eulen.knowledge.ingestion.runtime import build_ingestion_runtime
 from eulen.knowledge.runtime import build_knowledge_runtime
 from eulen.observability import configure_observability
+from eulen.retention.jobs import (
+    CONTEXT_RETENTION,
+    RetentionJobs,
+    generate_weekly_recaps,
+    record_activity,
+)
+from eulen.retention.mail import build_mailer
+from eulen.retention.runtime import build_notifier
 from eulen.security.jobs import (
     CONTEXT_DATABASE,
     CONTEXT_HTTP,
@@ -187,6 +205,7 @@ QUEUE_FUNCTIONS: Final[dict[JobQueue, tuple[Any, ...]]] = {
         extract_memory,
         generate_title,
         embed_memory,
+        record_activity,
     ),
     JobQueue.LONG_RUNNING: (
         ingest_attachment,
@@ -197,12 +216,17 @@ QUEUE_FUNCTIONS: Final[dict[JobQueue, tuple[Any, ...]]] = {
         import_mendeley,
         import_reference_file,
         render_export,
+        run_account_export,
     ),
     JobQueue.SCHEDULED: (
         refresh_disposable_domains,
         sweep_stripe_events,
         refresh_retractions,
         run_scheduled_task,
+        generate_weekly_recaps,
+        deliver_outbound_events,
+        snapshot_health,
+        roll_usage_windows,
     ),
     JobQueue.BATCH: (ingest_book_library,),
 }
@@ -342,6 +366,12 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     # inference client, admission semaphore or knowledge registry (§0.3).
     agent_stream = GenerationStream(redis)
     agent_notifications = NotificationStream(redis)
+    # §17.4's deliverer, shared by Council, agent tasks and §17's own jobs. One object,
+    # because a notification that reached the stream from one construction and the mailer
+    # from another would be two half-deliveries (`retention/runtime.py`).
+    notifier = build_notifier(
+        ctx[CONTEXT_DATABASE], agent_notifications, build_mailer(settings, ctx[CONTEXT_HTTP])
+    )
     ctx[CONTEXT_AGENT] = build_agent_runtime(
         settings,
         ctx[CONTEXT_DATABASE],
@@ -349,6 +379,7 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         knowledge,
         agent_stream,
         agent_notifications,
+        notifier,
         None,
     )
     ctx[CONTEXT_TASKS] = TaskCollaborators(
@@ -359,6 +390,7 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         knowledge=knowledge,
         firecrawl=knowledge.firecrawl,
         notifications=agent_notifications,
+        notifier=notifier,
         settings=settings,
         credits=metering,
     )
@@ -390,9 +422,47 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         embed=batch_embedder,
     )
 
+    # §17's two jobs. The notifier is built from the same three collaborators the `api`
+    # process gives it — a notification that reached the stream from one process and the
+    # mailer from another would be two half-deliveries (`retention/runtime.py`).
+    ctx[CONTEXT_RETENTION] = RetentionJobs(
+        database=ctx[CONTEXT_DATABASE],
+        notifier=notifier,
+        # §18.9 Group A's path to the provider: the recap's phrasing call has no
+        # triggering turn, so it goes through `MeteredInference.platform` on the same
+        # metered layer everything else uses (§0.3).
+        metered=inference.metered,
+    )
+
+    # §23 and §25.4. `register_streams` connects §4.5's memory-event and retrieval-
+    # telemetry sinks to the write paths a worker job takes — the memory judge writes
+    # facts here, and a scheduled agent task retrieves here — which is the same
+    # registration the `api` process performs for its own paths.
+    streams = build_streams(settings, ctx[CONTEXT_HTTP])
+    register_streams(streams)
+    ctx[CONTEXT_ANALYTICS] = AnalyticsJobs(
+        database=ctx[CONTEXT_DATABASE],
+        storage=storage,
+        streams=streams,
+        sender=OutboxSender(
+            ctx[CONTEXT_HTTP],
+            webhook_url=settings.track_a_webhook_url,
+            secret=settings.track_a_shared_secret,
+        ),
+        credits=metering,
+        admission=inference.metered.admission,
+        # §18.8's disclosure ahead of the block reaches a student from the same pass that
+        # reports their windows to Track A — two passes an hour apart could disagree, and
+        # the one that did would be whichever ran second.
+        notifier=notifier,
+    )
+
 
 async def on_shutdown(ctx: dict[str, Any]) -> None:
     """Release what `on_startup` built."""
+    # Unregistered before the HTTP client it holds is closed, so no in-flight job can
+    # append to a stream over a client that is going away.
+    register_streams(None)
     database = ctx.get(CONTEXT_DATABASE)
     if isinstance(database, Database):
         await database.dispose()

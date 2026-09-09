@@ -26,6 +26,11 @@ Measuring cost must not be able to stop a student's turn: the Postgres ledger is
 transactional record either way, and a dropped analytics row costs a gap in an aggregate
 rather than an unmetered action. Ingestion failures are logged and swallowed for exactly
 that reason, and the reconciliation is what notices the gap.
+
+**Every row carries `activity` as well as `purpose`** (§32.72, §4.5). The second
+dimension is what makes §18.9's register — product cost and the eight Group D development
+activities alike — one `GROUP BY` on one stream rather than two systems. See
+`eulen/analytics/activity.py` for why it is a dimension and not a `purpose`.
 """
 
 from __future__ import annotations
@@ -40,6 +45,7 @@ from typing import Any, Final
 import httpx2
 
 from config.base import AppSettings
+from eulen.analytics.activity import Activity, ActivityMisattributedError
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +95,37 @@ class CostEvent:
     action: str | None = None
     """The metered action that caused the call, where there was one."""
 
+    activity: Activity = Activity.PRODUCT
+    """§32.72's second dimension: which piece of work this spend belongs to.
+
+    Defaulted to `product` rather than required, because that is what every call on the
+    request path is and there are far more of those than there will ever be development
+    runs. The default is safe in the one direction that matters: a call that forgets to
+    say is counted as product cost, which overstates the product and understates
+    development — the direction that cannot make a margin look better than it is.
+    """
+
+    def __post_init__(self) -> None:
+        """Refuse a student-attributed row that claims a development activity (§32.72).
+
+        **This is the acceptance criterion "no student turn can carry any other value",
+        implemented rather than documented.** A `user_id` means a student's turn caused
+        this call; a Group D activity means it was development spend with no student at
+        all. A row asserting both is not a row with a wrong label — it is two mutually
+        exclusive facts, and it would corrupt §18.9's register in the one way that cannot
+        be corrected afterwards, because by the time anyone reads the aggregate the row
+        is already in an append-only store.
+
+        Raising here rather than in each recording path is deliberate: this is the one
+        place every row passes through, so no future caller can route around it.
+        """
+        if self.user_id is not None and self.activity is not Activity.PRODUCT:
+            raise ActivityMisattributedError(
+                f"A cost row attributed to a student cannot carry activity "
+                f"{self.activity.value!r}. §18.9 Group D spend has no student, and "
+                "§32.72 makes `product` the only value a request-path call may carry."
+            )
+
     def as_row(self) -> dict[str, Any]:
         """The NDJSON row.
 
@@ -97,10 +134,16 @@ class CostEvent:
         something trustworthy across millions of rows — round-tripping them through a
         binary float on the way into an analytics store would introduce exactly the
         drift the sum exists to measure.
+
+        **One row shape, whichever path produced it** (§32.72). The in-application
+        platform-call path and the offline development-spend recorder both build a
+        `CostEvent` and both serialise through here, so a reader cannot tell which wrote
+        a row and no aggregate has to union two sources.
         """
         return {
             "occurred_at": self.occurred_at.isoformat(),
             "purpose": self.purpose,
+            "activity": self.activity.value,
             "user_id": self.user_id,
             "reservation_id": self.reservation_id,
             "action": self.action,
@@ -121,6 +164,48 @@ class DailyTotals:
     cached_input_tokens: int
     output_tokens: int
     real_cost_usd: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class ActivityTotals:
+    """One `activity`'s spend over a window — §18.9's register, as a number (§32.72).
+
+    Carries the same measures the register is stated in. Nothing here is per-user: a
+    Group D activity has no student, and the `product` row aggregates every student
+    together, so a per-user breakdown would be a different question answered by the
+    Postgres ledger.
+    """
+
+    activity: Activity
+    calls: int
+    input_tokens: int
+    cached_input_tokens: int
+    output_tokens: int
+    real_cost_usd: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class AuxiliaryShare:
+    """What the auxiliary work around real turns actually cost (§18.3, §33.1 item 2).
+
+    The raw material for `w_aux`'s first calibration, kept as measured quantities rather
+    than as a coefficient: turning dollars into credits needs the baseline that *defines*
+    a credit (§18.3), which is metering's to state and not this stream's.
+    """
+
+    turns: int
+    """Distinct reservations seen in the window — the denominator."""
+
+    auxiliary_calls: int
+    """How many auxiliary calls those turns caused. Reported beside the cost because a
+    coefficient that moved because the *number* of auxiliary calls changed is a different
+    finding from one that moved because each got more expensive."""
+
+    auxiliary_cost_usd: Decimal
+    primary_cost_usd: Decimal
+    """Everything that was not auxiliary — the turns' own generations. Carried so the
+    overhead can be read as a ratio as well as an absolute, which is the form §18.3's
+    "effective messages per window" question is actually asked in."""
 
 
 class CostLedgerStream:
@@ -211,23 +296,9 @@ class CostLedgerStream:
             "AND user_id IS NOT NULL "
             "FORMAT JSON"
         )
-        try:
-            response = await self._client.get(
-                f"{self._api_url}{QUERY_PATH}",
-                params={"q": query},
-                headers=self._headers(),
-                timeout=QUERY_TIMEOUT,
-            )
-            response.raise_for_status()
-            payload = response.json()
-        except (httpx2.HTTPError, httpx2.InvalidURL, ValueError) as error:
-            logger.warning(
-                "Cost-ledger reconciliation query failed",
-                extra={"analytics_error": type(error).__name__},
-            )
+        rows = await self._rows(query)
+        if rows is None:
             return None
-
-        rows = payload.get("data") if isinstance(payload, dict) else None
         if not rows:
             return DailyTotals(
                 day=day,
@@ -246,6 +317,136 @@ class CostLedgerStream:
             output_tokens=int(row.get("output_tokens") or 0),
             real_cost_usd=Decimal(str(row.get("real_cost_usd") or "0")),
         )
+
+    async def activity_totals(self, *, since: date, until: date) -> tuple[ActivityTotals, ...]:
+        """§18.9's register over a window, one row per `activity` (§32.72).
+
+        **This is what turns the register from an inventory into a number.** Every Group D
+        activity is summable on its own and against the others, and `product` sits beside
+        them on the same stream — so "what did the product cost" and "what did developing
+        it cost" are one `GROUP BY` apart, which is the specific property §32.72 ruled out
+        a per-activity datasource in order to keep.
+
+        `until` is inclusive, because the caller thinks in whole days and a half-open
+        upper bound on a date is the kind of off-by-one nobody notices in an aggregate.
+
+        Returns an empty tuple when Tinybird is not configured or does not answer, which
+        a caller reports as "no measurement" rather than as "no spend". The two are not
+        the same fact and a zero would assert the wrong one.
+        """
+        if not self.is_configured:
+            return ()
+
+        query = (
+            "SELECT activity, count() AS calls, "
+            "sum(input_tokens) AS input_tokens, "
+            "sum(cached_input_tokens) AS cached_input_tokens, "
+            "sum(output_tokens) AS output_tokens, "
+            "sum(toDecimal128(real_cost_usd, 10)) AS real_cost_usd "
+            f"FROM {self._datasource} "
+            f"WHERE toDate(occurred_at) >= toDate('{since.isoformat()}') "
+            f"AND toDate(occurred_at) <= toDate('{until.isoformat()}') "
+            "GROUP BY activity ORDER BY activity FORMAT JSON"
+        )
+        rows = await self._rows(query)
+        if rows is None:
+            return ()
+
+        totals: list[ActivityTotals] = []
+        for row in rows:
+            name = str(row.get("activity") or "")
+            if name not in set(Activity):
+                # A value this deployment does not know is a row written by a newer
+                # build, not a value to coerce into `product`. Skipping it keeps the
+                # register honest about what it can classify; folding it into a known
+                # member would silently misattribute somebody else's spend.
+                logger.warning("Unrecognised cost activity skipped", extra={"activity": name})
+                continue
+            totals.append(
+                ActivityTotals(
+                    activity=Activity(name),
+                    calls=int(row.get("calls") or 0),
+                    input_tokens=int(row.get("input_tokens") or 0),
+                    cached_input_tokens=int(row.get("cached_input_tokens") or 0),
+                    output_tokens=int(row.get("output_tokens") or 0),
+                    real_cost_usd=Decimal(str(row.get("real_cost_usd") or "0")),
+                )
+            )
+        return tuple(totals)
+
+    async def auxiliary_share(
+        self, *, since: date, until: date, auxiliary_purposes: frozenset[str]
+    ) -> AuxiliaryShare | None:
+        """`w_aux`'s measured input: auxiliary spend against the turns that caused it
+        (§18.3, §33.1 item 2).
+
+        §18.3 initialises the auxiliary coefficient at 0.4 credits and §33.1 item 2 says
+        it is "measured directly from §25.2's ledger as soon as real traffic exists".
+        This is that measurement's raw material, and it is available from this stream
+        alone: every auxiliary call carries the **triggering turn's** `reservation_id`
+        (§18.6), so grouping the stream by purpose over a set of reservations separates
+        what a turn's own generation cost from what the work around it cost.
+
+        Restricted to user-attributed rows, because `w_aux` is a coefficient on a
+        student's turn. A platform-borne call has no turn to be an overhead *of*.
+
+        Returns `None` when Tinybird is not configured or does not answer — an
+        unmeasured coefficient, not a measured zero.
+        """
+        if not self.is_configured:
+            return None
+
+        auxiliary = ", ".join(f"'{purpose}'" for purpose in sorted(auxiliary_purposes))
+        query = (
+            "SELECT countDistinct(reservation_id) AS turns, "
+            f"sumIf(toDecimal128(real_cost_usd, 10), purpose IN ({auxiliary})) "
+            "AS auxiliary_cost_usd, "
+            f"sumIf(toDecimal128(real_cost_usd, 10), purpose NOT IN ({auxiliary})) "
+            "AS primary_cost_usd, "
+            f"countIf(purpose IN ({auxiliary})) AS auxiliary_calls "
+            f"FROM {self._datasource} "
+            f"WHERE toDate(occurred_at) >= toDate('{since.isoformat()}') "
+            f"AND toDate(occurred_at) <= toDate('{until.isoformat()}') "
+            "AND user_id IS NOT NULL AND reservation_id IS NOT NULL "
+            "FORMAT JSON"
+        )
+        rows = await self._rows(query)
+        if rows is None:
+            return None
+        row = rows[0] if rows else {}
+        return AuxiliaryShare(
+            turns=int(row.get("turns") or 0),
+            auxiliary_calls=int(row.get("auxiliary_calls") or 0),
+            auxiliary_cost_usd=Decimal(str(row.get("auxiliary_cost_usd") or "0")),
+            primary_cost_usd=Decimal(str(row.get("primary_cost_usd") or "0")),
+        )
+
+    async def _rows(self, query: str) -> list[dict[str, Any]] | None:
+        """Run one aggregate and return its rows, or `None` where it could not be run.
+
+        Shared by the three read paths above rather than repeated in each, because the
+        failure posture is the same in all three and is the part that is easy to get
+        subtly different: a query that could not run must be distinguishable from one
+        that ran and found nothing (§32.44), and a read that raised would turn a missing
+        measurement into a failed job.
+        """
+        try:
+            response = await self._client.get(
+                f"{self._api_url}{QUERY_PATH}",
+                params={"q": query},
+                headers=self._headers(),
+                timeout=QUERY_TIMEOUT,
+            )
+            response.raise_for_status()
+            payload = response.json()
+        except (httpx2.HTTPError, httpx2.InvalidURL, ValueError) as error:
+            logger.warning(
+                "Cost-ledger aggregate failed",
+                extra={"analytics_error": type(error).__name__},
+            )
+            return None
+        data = payload.get("data") if isinstance(payload, dict) else None
+        return [row for row in data if isinstance(row, dict)] if isinstance(data, list) else []
 
 
 def build_cost_ledger_stream(settings: AppSettings, http: httpx2.AsyncClient) -> CostLedgerStream:

@@ -1,0 +1,204 @@
+"""§18.9's register, and §33.1 item 2's `w_aux` calibration, read from §25.2's ledger.
+
+```
+uv run python -m tools.ledger --report register --days 30
+uv run python -m tools.ledger --report w-aux --days 30
+```
+
+**Two reports over one stream, which is the whole point of §32.72's design.** `register`
+groups the cost-ledger stream by `activity`, so §18.9's inventory of platform-borne and
+development spend reads as a number — every Group D activity summable on its own,
+`product` summable beside them, and the two one `GROUP BY` apart rather than two systems.
+`w-aux` groups the same stream by `purpose` over the reservations real turns opened, which
+is what turns §18.3's assumed 0.4 coefficient into a measurement.
+
+**Neither report invents a figure it could not measure.** An unconfigured or unreachable
+Tinybird produces "unmeasured", never zero: §25.2 exists to convert assumptions into
+measurements, and a report that silently substituted a default for a missing answer would
+be reintroducing the assumption at the last step.
+
+**`w-aux` returns to the founders rather than being applied.** §33.1 item 2 is explicit:
+"if the measured value moves effective headroom far from §4.8.1's generosity principle,
+that returns to the founders — it becomes a bucket-sizing question, not a coefficient
+question." So this prints the measured coefficient and the gap against the configured
+value, and changes nothing. `CREDIT_WEIGHT_AUXILIARY` stays a configuration value a person
+sets deliberately.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import sys
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any, Final
+
+import httpx2
+
+from config import Environment, load_settings
+from eulen.accounts.ledger import AUXILIARY_PURPOSES, baseline_cost
+from eulen.analytics.activity import DEVELOPMENT_ACTIVITIES, Activity
+from eulen.analytics.tinybird import build_cost_ledger_stream
+from tools.spend import rates_from
+
+EXIT_OK: Final = 0
+EXIT_UNMEASURED: Final = 2
+"""Two outcomes, and the second is not a failure of the run — it is the honest report that
+there was nothing to measure. Collapsing them would make an unconfigured sink look like a
+product that cost nothing."""
+
+DEFAULT_DAYS: Final = 30
+"""How far back a report looks by default.
+
+A month: long enough that a one-off Group D activity run three weeks ago is still in the
+window, and short enough that `w_aux` reflects the traffic mix the product has now rather
+than the mix it had at launch.
+"""
+
+
+async def register(*, days: int) -> tuple[int, dict[str, Any]]:
+    """§18.9's register over the window, one row per `activity` (§32.72).
+
+    **Product and development cost side by side.** §18.9's closing observation is that
+    "the tier COGS ceilings cover Group E and the per-turn portion of nothing else", so
+    the number that matters is the relationship between them — which is only readable when
+    both are in the same table.
+    """
+    settings = load_settings(Environment.LOCAL)
+    until = datetime.now(UTC).date()
+    since = until - timedelta(days=days)
+
+    async with httpx2.AsyncClient() as http:
+        stream = build_cost_ledger_stream(settings, http)
+        if not stream.is_configured:
+            return EXIT_UNMEASURED, {
+                "report": "register",
+                "error": (
+                    "ANALYTICS_API_URL and ANALYTICS_TOKEN are not both set, so §25.2's "
+                    "stream cannot be read. There is nothing to report — which is not the "
+                    "same fact as nothing having been spent."
+                ),
+            }
+        totals = await stream.activity_totals(since=since, until=until)
+
+    measured = {total.activity: total for total in totals}
+    product = measured.get(Activity.PRODUCT)
+    development = sum(
+        (
+            measured[activity].real_cost_usd
+            for activity in DEVELOPMENT_ACTIVITIES
+            if activity in measured
+        ),
+        Decimal(0),
+    )
+    return EXIT_OK, {
+        "report": "register",
+        "since": since.isoformat(),
+        "until": until.isoformat(),
+        # Every member, including the ones with no rows. §18.9's register is an inventory
+        # before it is a measurement, and an activity that has not run yet is a zero with
+        # a name rather than an absence a reader has to notice.
+        "activities": [_activity_row(activity, measured) for activity in Activity],
+        "product_cost_usd": str(product.real_cost_usd if product is not None else Decimal(0)),
+        "development_cost_usd": str(development),
+    }
+
+
+def _activity_row(activity: Activity, measured: dict[Activity, Any]) -> dict[str, Any]:
+    """One line of the register, zeroed where the activity has not run."""
+    total = measured.get(activity)
+    return {
+        "activity": activity.value,
+        "group": "product" if activity is Activity.PRODUCT else "development",
+        "calls": total.calls if total is not None else 0,
+        "input_tokens": total.input_tokens if total is not None else 0,
+        "cached_input_tokens": total.cached_input_tokens if total is not None else 0,
+        "output_tokens": total.output_tokens if total is not None else 0,
+        "real_cost_usd": str(total.real_cost_usd if total is not None else Decimal(0)),
+    }
+
+
+async def w_aux(*, days: int) -> tuple[int, dict[str, Any]]:
+    """§33.1 item 2's first calibration of the auxiliary overhead coefficient (§18.3).
+
+    **Measured, not estimated.** Every auxiliary call carries the triggering turn's
+    `reservation_id` (§18.6), so the stream separates what a turn's own generation cost
+    from what the work around it cost. Dividing the auxiliary cost per turn by the cost of
+    one Low-reasoning message — the baseline that *defines* a credit — gives the
+    coefficient in the same unit §18.3 states it in.
+
+    The comparison against the configured value is the finding. §33.1 item 2 routes a
+    large divergence back to the founders as a bucket-sizing question, so this reports the
+    gap and applies nothing.
+    """
+    settings = load_settings(Environment.LOCAL)
+    until = datetime.now(UTC).date()
+    since = until - timedelta(days=days)
+    baseline = baseline_cost(rates_from(settings))
+
+    async with httpx2.AsyncClient() as http:
+        stream = build_cost_ledger_stream(settings, http)
+        share = await stream.auxiliary_share(
+            since=since,
+            until=until,
+            auxiliary_purposes=frozenset(purpose.value for purpose in AUXILIARY_PURPOSES),
+        )
+
+    if share is None or share.turns == 0:
+        return EXIT_UNMEASURED, {
+            "report": "w-aux",
+            "since": since.isoformat(),
+            "until": until.isoformat(),
+            "error": (
+                "No settled turns in the window, or §25.2's stream is unreachable. "
+                "§33.1 item 2 measures this coefficient from real traffic; there is none "
+                "to measure yet."
+            ),
+        }
+
+    configured = Decimal(str(settings.credit_weight_auxiliary))
+    measured = (
+        (share.auxiliary_cost_usd / Decimal(share.turns) / baseline) if baseline > 0 else Decimal(0)
+    )
+    return EXIT_OK, {
+        "report": "w-aux",
+        "since": since.isoformat(),
+        "until": until.isoformat(),
+        "turns": share.turns,
+        "auxiliary_calls": share.auxiliary_calls,
+        "auxiliary_calls_per_turn": round(share.auxiliary_calls / share.turns, 3),
+        "auxiliary_cost_usd": str(share.auxiliary_cost_usd),
+        "primary_cost_usd": str(share.primary_cost_usd),
+        "one_credit_usd": str(baseline),
+        "configured_w_aux": str(configured),
+        "measured_w_aux": str(measured.quantize(Decimal("0.0001"))),
+        # The gap is the finding, and it is reported rather than acted on: §33.1 item 2
+        # sends a large one back to the founders as a bucket-sizing question.
+        "divergence": str((measured - configured).quantize(Decimal("0.0001"))),
+        "purposes_counted": sorted(purpose.value for purpose in AUXILIARY_PURPOSES),
+    }
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="ledger", description="§18.9's register and §33.1 item 2's w_aux calibration."
+    )
+    parser.add_argument("--report", choices=("register", "w-aux"), default="register")
+    parser.add_argument("--days", type=int, default=DEFAULT_DAYS)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    arguments = _parser().parse_args(argv)
+    if arguments.report == "register":
+        status, payload = asyncio.run(register(days=arguments.days))
+    else:
+        status, payload = asyncio.run(w_aux(days=arguments.days))
+    print(json.dumps(payload, ensure_ascii=False, indent=2))  # noqa: T201 — this is a CLI
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(main())

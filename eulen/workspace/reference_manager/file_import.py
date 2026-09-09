@@ -48,9 +48,7 @@ def parse_ris(data: bytes) -> tuple[ImportedEntry, ...]:
 
 
 def _from_ris(record: dict[str, object]) -> ImportedEntry:
-    authors = tuple(
-        Author(literal=str(name)) for name in _as_list(record.get("authors"))
-    )
+    authors = tuple(Author(literal=str(name)) for name in _as_list(record.get("authors")))
     year_raw = record.get("year") or record.get("publication_year")
     return ImportedEntry(
         title=str(record.get("title") or record.get("primary_title") or "Untitled"),

@@ -23,6 +23,7 @@ from eulen.inference.runtime import InferenceRuntime
 from eulen.inference.structured import StructuredOutput
 from eulen.knowledge.external.firecrawl import FirecrawlClient
 from eulen.knowledge.runtime import KnowledgeRuntime
+from eulen.retention.notifications import Notifier
 
 STATE_ATTRIBUTE: Final = "agent"
 """Where the runtime lives on `app.state`."""
@@ -46,6 +47,18 @@ class AgentRuntime:
     tasks produce results with no client attached at all")."""
 
     notifications: NotificationStream
+    """§7.5's per-user channel, for a run's own terminal event — a Deep Research run the
+    student is watching finishing, say. Distinct from `notifier` below: this puts an event
+    on a stream, and that records a durable §17.4 notification."""
+
+    notifier: Notifier
+    """§17.4's two-channel deliverer (Phase 12).
+
+    A Council session becoming ready and an agent task producing a result are two of
+    §17.4's six categories, so both are **durable rows** rather than stream events that a
+    closed laptop deletes — §17.4 requires a student who was offline to see them on
+    return."""
+
     settings: AppSettings
     queue: ArqRedis | None = None
 
@@ -68,6 +81,7 @@ def build_agent_runtime(
     knowledge: KnowledgeRuntime,
     stream: GenerationStream,
     notifications: NotificationStream,
+    notifier: Notifier,
     queue: ArqRedis | None,
 ) -> AgentRuntime:
     """Assemble Phase 10's collaborators from the settings surface and the runtimes
@@ -84,6 +98,7 @@ def build_agent_runtime(
         firecrawl=knowledge.firecrawl,
         stream=stream,
         notifications=notifications,
+        notifier=notifier,
         settings=settings,
         queue=queue,
     )

@@ -42,11 +42,13 @@ from arq.connections import ArqRedis
 
 from config import get_settings
 from config.base import AppSettings, ServiceRole
+from eulen.analytics.jobs import ensure_analytics_schedules
 from eulen.billing.jobs import ensure_billing_schedules
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWork, DueWorkRepository
 from eulen.knowledge.external.jobs import ensure_knowledge_schedules
 from eulen.observability import configure_observability
+from eulen.retention.jobs import ensure_retention_schedules
 from eulen.security.jobs import ensure_system_schedules
 from eulen.worker import JobQueue, redis_settings
 
@@ -222,6 +224,14 @@ async def serve(settings: AppSettings) -> None:
     # deployment that waited a day would spend that day able to ground answers in withdrawn
     # papers.
     await ensure_knowledge_schedules(database, seeded_at)
+    # §23.3's outbox drain, §25.3's metrics and §4.5's usage rollups, all due immediately:
+    # an outbox holding pending rows should drain on the first poll after a deploy rather
+    # than half a minute later, and a fresh deployment's first health snapshot is the one
+    # that proves the pipeline works at all.
+    await ensure_analytics_schedules(database, seeded_at)
+    # §17.3's weekly recap sweep, due at the coming Monday rather than immediately: a
+    # fresh deployment has no week of history to summarise.
+    await ensure_retention_schedules(database, seeded_at)
     queue = await create_pool(redis_settings(settings))
     dispatcher = Dispatcher(database, queue, dispatcher_identity())
 

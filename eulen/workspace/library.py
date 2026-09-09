@@ -100,10 +100,14 @@ async def delete_item(session: AsyncSession, owner_user_id: uuid.UUID, item_id: 
     item = await get_item(session, owner_user_id, item_id)
     if item.kind is not LibraryItemKind.BOOKMARK:
         chunk_ids = (
-            await session.execute(
-                select(CorpusChunk.id).where(CorpusChunk.document_id == item.id)
+            (
+                await session.execute(
+                    select(CorpusChunk.id).where(CorpusChunk.document_id == item.id)
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         if chunk_ids:
             await session.execute(
                 delete(CorpusChunkEmbedding).where(CorpusChunkEmbedding.chunk_id.in_(chunk_ids))
@@ -193,9 +197,16 @@ async def pin_passage(
     """Save one cited passage as a new, personal document — never the whole source
     (§16.1).
 
-    Copies the chunk's own text and page, never its `bbox`: a highlight rectangle
-    addresses a rendered page image of the *original* document, and this new document
-    has no page image of its own for it to point at.
+    Copies the chunk's own text and **neither its page nor its `bbox`**: a highlight
+    rectangle addresses a rendered page image of the *original* document, and this new
+    document has no page image of its own for it to point at.
+
+    Neither rather than the page alone, because §10.4 makes `(document_id, page, bbox)`
+    the addressing primitive and the schema's own check constraint holds the two together
+    (§32.38) — a page whose rectangle was lost addresses nothing and cannot satisfy
+    §10.12's second check. A pinned passage is therefore an unpaginated chunk of its own
+    document, and the original's page survives on `message_citations` where it is still
+    checkable.
     """
     chunk, source_document = await _owned_citation(session, owner_user_id, message_citation_id)
 
@@ -214,7 +225,6 @@ async def pin_passage(
         document,
         body=chunk.text,
         order_index=0,
-        page=chunk.page,
         english_configuration=english_configuration,
         arabic_configuration=arabic_configuration,
     )

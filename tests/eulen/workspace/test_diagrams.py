@@ -42,7 +42,7 @@ def test_an_oversized_specification_is_refused() -> None:
     "spec",
     [
         "flowchart TD\nclick A callback",
-        "flowchart TD\nA --> B\nclick A href \"https://example.com\"",
+        'flowchart TD\nA --> B\nclick A href "https://example.com"',
         "flowchart TD\n<script>alert(1)</script>",
         "%%{init: {'theme':'dark'}}%%\nflowchart TD\nA-->B",
     ],

@@ -100,6 +100,13 @@ class CrossrefProvider:
         `select` narrows the response to the fields Eulen reads. Crossref's full work records
         are large — reference lists, funder records, licence arrays — and asking for all of
         it would spend bandwidth and parse time on data nothing here consumes.
+
+        **`language` is deliberately not selected, and must not be added back.** The
+        `/works` route publishes 59 selectable fields and language is not among them;
+        asking for it makes Crossref answer `400 select-not-available` to *every* search,
+        which silently removed this provider from the stack entirely. Crossref still
+        returns the field on unselected records, so `_as_candidate` keeps its existing
+        fallback to the requested language for the records that omit it.
         """
         if not query.strip():
             return ()
@@ -110,7 +117,7 @@ class CrossrefProvider:
             params=self._params(
                 query=query,
                 rows=max(1, min(limit, 100)),
-                select="DOI,title,abstract,issued,is-referenced-by-count,URL,language",
+                select="DOI,title,abstract,issued,is-referenced-by-count,URL",
             ),
             timeout=timeout,
         )

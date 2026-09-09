@@ -16,6 +16,7 @@ from __future__ import annotations
 import ast
 import json
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -317,10 +318,43 @@ def test_the_report_gates_per_language_rather_than_in_aggregate() -> None:
         capability=(),
     )
 
-    breaches = report.failures({"recall_at_k": 0.5})
+    floors = {
+        "recall_at_k": 0.5,
+        "ndcg_at_k": 0.0,
+        "silo_correctness": 0.0,
+        "citation_verifiability": 0.0,
+        "capability_correctness": 0.0,
+    }
+
+    breaches = report.failures(floors)
 
     assert any(breach.startswith("ar.") for breach in breaches)
     assert not any(breach.startswith("en.") for breach in breaches)
+
+
+def test_tier_one_treats_a_missing_floor_as_a_breach() -> None:
+    """A gate that stops checking a metric must not stay green. Deleting a key from the
+    manifest used to silently disable that metric's floor — the same defect Tier 2 carried
+    live, latent here only because the manifest happens to carry every key."""
+    scores = tier1.Scores(
+        pairs=1,
+        recall_at_k=1.0,
+        ndcg_at_k=1.0,
+        silo_correctness=1.0,
+        citation_verifiability=1.0,
+    )
+    report = tier1.Report(
+        version="test",
+        at=datetime.now(UTC),
+        k=8,
+        per_language={"en": scores, "ar": scores},
+        overall=scores,
+        capability=(),
+    )
+
+    breaches = report.failures({})
+
+    assert any("has no configured floor" in breach for breach in breaches)
 
 
 async def test_the_capability_fixtures_force_each_condition() -> None:
@@ -514,17 +548,19 @@ def test_the_judge_is_built_over_eulens_own_client() -> None:
     assert set(metrics) == set(tier2.METRICS)
 
 
-def test_answer_relevancy_is_omitted_rather_than_faked_without_an_embedder() -> None:
+def test_the_judge_refuses_rather_than_scoring_three_of_four_metrics() -> None:
     """A relevancy score computed against an absent embedder would be a number with nothing
-    behind it."""
+    behind it — but **omitting the metric silently was worse**, because the run then
+    reported three metrics as a complete Tier-2 pass. §10.13 names four, so a judge that
+    cannot produce four refuses and the caller reports a broken gate."""
     from openai import AsyncOpenAI
 
     client = AsyncOpenAI(api_key="x" * 32, base_url="https://inference.invalid/v1")
 
-    metrics = tier2.build_judge(client=client, model="a-model", embedding_model=None)
+    with pytest.raises(tier2.MetricsUnavailableError) as raised:
+        tier2.build_judge(client=client, model="a-model", embedding_model=None)
 
-    assert tier2.ANSWER_RELEVANCY not in metrics
-    assert tier2.FAITHFULNESS in metrics
+    assert raised.value.missing == (tier2.ANSWER_RELEVANCY,)
 
 
 # --------------------------------------------------------------- the dependency line ---
@@ -550,3 +586,189 @@ def test_ragas_reaches_no_module_but_the_judge() -> None:
                 offenders.append(f"{path.name} imports {names}")
 
     assert not offenders, offenders
+
+
+class TestMeasuredClient:
+    """§32.72's spend measurement, and the `isinstance` contract it has to keep."""
+
+    def _client(self) -> object:
+        from openai import AsyncOpenAI
+
+        return AsyncOpenAI(api_key="unused", base_url="https://example.invalid/v1")
+
+    def test_the_judge_is_built_on_an_instance_ragas_will_accept(self) -> None:
+        """**A regression test for a bug that made Tier 2 unrunnable.** `ragas` hands the
+        client to `instructor`, which rejects anything that is not an `OpenAI` or
+        `AsyncOpenAI` by `isinstance` — a forwarding proxy was refused at `llm_factory`
+        with "Client must be an instance of one of: OpenAI, AsyncOpenAI", so the judge
+        could not be constructed and no Tier-2 run could reach a live provider.
+        """
+        from openai import AsyncOpenAI
+
+        inner = self._client()
+
+        measured = tier2.MeasuredClient(inner)
+
+        assert measured.client is inner
+        assert isinstance(measured.client, AsyncOpenAI)
+
+    async def test_a_completion_is_counted_against_the_run(self) -> None:
+        """Instrumenting in place must still measure, or the fix above would have traded
+        a broken run for a free one."""
+        inner = self._client()
+        measured = tier2.MeasuredClient(inner)
+
+        class _Details:
+            cached_tokens = 4
+
+        class _Usage:
+            prompt_tokens = 10
+            completion_tokens = 3
+            prompt_tokens_details = _Details()
+
+        class _Response:
+            usage = _Usage()
+
+        async def _create(**_: object) -> object:
+            return _Response()
+
+        measured.client.chat.completions.create = _create  # type: ignore[assignment]
+        # Re-instrumented so the stub sits *under* the accounting, exactly where a real
+        # SDK call would.
+        measured._instrument(measured.client.chat.completions)
+
+        await measured.client.chat.completions.create()
+
+        assert measured.usage.calls == 1
+        assert measured.usage.input_tokens == 6
+        assert measured.usage.cached_input_tokens == 4
+        assert measured.usage.output_tokens == 3
+
+
+def test_the_judge_is_given_room_to_answer() -> None:
+    """**A regression test for a silent metric.** Faithfulness returns a verdict per claim,
+    so its structured output grows with the answer; at the adapter's default ceiling a
+    realistic Arabic answer truncated and `instructor` raised `IncompleteOutputException`.
+    `score_one` catches that and returns `None`, so the metric vanished from the report
+    while the run still looked successful.
+    """
+    assert tier2.JUDGE_MAX_TOKENS >= 4096
+
+
+class TestTierTwoGate:
+    """§10.13's release gate — the three ways a run is not a pass."""
+
+    def _report(
+        self,
+        per_language: dict[str, tier2.LanguageScores],
+        metrics: tuple[str, ...] = tier2.METRICS,
+    ) -> tier2.Report:
+        return tier2.Report(
+            version="v1",
+            at=datetime.now(UTC),
+            judge_model="m",
+            per_language=per_language,
+            metrics=metrics,
+        )
+
+    def _floors(self, value: float = 0.5) -> dict[str, float]:
+        return {f"tier2_{name}": value for name in tier2.METRICS}
+
+    def test_a_metric_below_its_floor_is_a_breach(self) -> None:
+        scores = dict.fromkeys(tier2.METRICS, 0.9)
+        scores[tier2.FAITHFULNESS] = 0.4
+        report = self._report(
+            {
+                language: tier2.LanguageScores(
+                    samples=10, scores=scores, scored=dict.fromkeys(tier2.METRICS, 10)
+                )
+                for language in ("ar", "en")
+            }
+        )
+
+        breaches = report.failures(self._floors())
+
+        assert any("faithfulness 0.4000 < 0.5000" in breach for breach in breaches)
+
+    def test_a_missing_floor_is_a_breach_rather_than_a_pass(self) -> None:
+        """**The defect this replaces.** The manifest carried no `tier2_*` key, every
+        lookup returned `None`, and `breaches: []` read as "everything passed" when it
+        meant "nothing was checked"."""
+        report = self._report(
+            {
+                language: tier2.LanguageScores(
+                    samples=10,
+                    scores=dict.fromkeys(tier2.METRICS, 0.9),
+                    scored=dict.fromkeys(tier2.METRICS, 10),
+                )
+                for language in ("ar", "en")
+            }
+        )
+
+        breaches = report.failures({})
+
+        assert len(breaches) == len(tier2.METRICS) * 2
+        assert all("no configured tier2_" in breach for breach in breaches)
+
+    def test_a_metric_that_produced_no_score_is_a_breach(self) -> None:
+        """A metric that never ran is not a metric that passed — otherwise a gate opens
+        precisely when it stops measuring."""
+        partial = {name: 0.9 for name in tier2.METRICS if name != tier2.ANSWER_RELEVANCY}
+        report = self._report(
+            {
+                language: tier2.LanguageScores(
+                    samples=10, scores=partial, scored=dict.fromkeys(partial, 10)
+                )
+                for language in ("ar", "en")
+            }
+        )
+
+        breaches = report.failures(self._floors())
+
+        assert [b for b in breaches if "answer_relevancy produced no score" in b]
+
+    def test_a_language_with_no_samples_is_a_breach(self) -> None:
+        """§22.1 makes the languages equal, so an English-only pass is not a pass."""
+        report = self._report(
+            {
+                "en": tier2.LanguageScores(
+                    samples=10,
+                    scores=dict.fromkeys(tier2.METRICS, 0.9),
+                    scored=dict.fromkeys(tier2.METRICS, 10),
+                ),
+                "ar": tier2.LanguageScores(samples=0),
+            }
+        )
+
+        breaches = report.failures(self._floors())
+
+        assert any("ar has no samples" in breach for breach in breaches)
+
+    def test_a_complete_run_over_its_floors_passes(self) -> None:
+        report = self._report(
+            {
+                language: tier2.LanguageScores(
+                    samples=10,
+                    scores=dict.fromkeys(tier2.METRICS, 0.9),
+                    scored=dict.fromkeys(tier2.METRICS, 10),
+                )
+                for language in ("ar", "en")
+            }
+        )
+
+        assert report.failures(self._floors()) == ()
+
+
+def test_a_mean_is_reported_beside_the_count_it_was_taken_over() -> None:
+    """**A regression test for a misleading denominator.** The report printed
+    `samples: 106` beside a mean computed over 67, because `ragas` refuses a sample whose
+    `retrieved_contexts` is empty and `score_one` returns `None` for it."""
+    scores = tier2.LanguageScores(
+        samples=106, scores={tier2.FAITHFULNESS: 0.75}, scored={tier2.FAITHFULNESS: 67}
+    )
+
+    rendered = scores.as_json()
+
+    assert rendered["samples"] == 106
+    assert rendered["scored"] == {tier2.FAITHFULNESS: 67}
+    assert rendered["unscored"] == {tier2.FAITHFULNESS: 39}

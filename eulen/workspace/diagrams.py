@@ -181,10 +181,7 @@ _PALETTE: Final[tuple[str, ...]] = (
 
 def _escape(text: str) -> str:
     return (
-        text.replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace('"', "&quot;")
+        text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
     )
 
 
@@ -309,7 +306,7 @@ def _render_pie(chart: ChartSpec) -> str:
         label = chart.categories[index] if index < len(chart.categories) else ""
         parts.append(
             f'<path d="M {centre_x:.1f} {centre_y:.1f} L {x1:.1f} {y1:.1f} '
-            f"A {radius:.1f} {radius:.1f} 0 {large_arc} 1 {x2:.1f} {y2:.1f} Z\" "
+            f'A {radius:.1f} {radius:.1f} 0 {large_arc} 1 {x2:.1f} {y2:.1f} Z" '
             f'fill="{colour}"><title>{_escape(label)}</title></path>'
         )
         angle = end_angle
@@ -417,7 +414,7 @@ def _mermaid_page(spec_text: str) -> str:
     security level, and leaves the resulting `<svg>` in `#diagram` for extraction."""
     encoded = _script_safe_json(spec_text)
     return (
-        "<!doctype html><html><body><div id=\"diagram\"></div>"
+        '<!doctype html><html><body><div id="diagram"></div>'
         f'<script src="{_MERMAID_SCRIPT_URL}"></script>'
         "<script>"
         "mermaid.initialize({startOnLoad: false, securityLevel: 'strict'});"

@@ -229,9 +229,7 @@ async def render_export(ctx: dict[str, Any], export_id: str) -> str:
         owner_id = export.user_id
 
     try:
-        data, content_type = await _render(
-            jobs, subject_kind, subject_id, export_format, owner_id
-        )
+        data, content_type = await _render(jobs, subject_kind, subject_id, export_format, owner_id)
     except _ExportError as error:
         async with jobs.database.session() as session:
             export = await session.get(Export, identifier)

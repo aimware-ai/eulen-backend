@@ -27,12 +27,19 @@ from config import Environment, get_settings, load_settings
 from config.base import AppSettings, ServiceRole
 from eulen.agent.jobs import run_council, run_deep_research
 from eulen.agent.tasks import run_scheduled_task
+from eulen.analytics.jobs import (
+    deliver_outbound_events,
+    roll_usage_windows,
+    run_account_export,
+    snapshot_health,
+)
 from eulen.billing.jobs import process_stripe_event, sweep_stripe_events
 from eulen.chat.jobs import embed_memory, extract_memory, generate_title
 from eulen.data.engine import Database
 from eulen.data.redis import NAMESPACE, KeyRole, RedisNotConfiguredError
 from eulen.knowledge.external.jobs import refresh_retractions
 from eulen.knowledge.ingestion.jobs import ingest_attachment, ingest_book_library
+from eulen.retention.jobs import generate_weekly_recaps, record_activity
 from eulen.security.jobs import (
     CONTEXT_DATABASE,
     CONTEXT_HTTP,
@@ -107,12 +114,21 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
     a paper — and Phase 10's scheduled-task dispatch (§14.2), the one job on this queue
     that is not a system-owned recurring sweep but a per-student row the generic
     due-work mechanism claims all the same.
+
+    Phase 12 adds four: §17.3's weekly recap sweep, §23.3's outbox drain — the "outbox-
+    style retries" §24.1 already anticipated — §25.3's metrics snapshot, and §4.5's usage
+    rollup. Every one is a recurring system-owned row seeded by the dispatcher at startup
+    (§24.4), and every one schedules its own successor before it does any work.
     """
     assert QUEUE_FUNCTIONS[JobQueue.SCHEDULED] == (
         refresh_disposable_domains,
         sweep_stripe_events,
         refresh_retractions,
         run_scheduled_task,
+        generate_weekly_recaps,
+        deliver_outbound_events,
+        snapshot_health,
+        roll_usage_windows,
     )
 
 
@@ -124,12 +140,17 @@ def test_the_post_turn_queue_carries_the_work_that_follows_an_answer() -> None:
     adds are built around: §11.3 puts memory extraction "asynchronously, after the turn
     completes — never in the response path", and a title and an embedding are both work a
     student is already reading an answer while it happens.
+
+    Phase 12's activity roll joins them (§17.2): it is one upsert keyed on the local day,
+    and it belongs here rather than in the turn because a streak must never be something a
+    student waits on.
     """
     assert QUEUE_FUNCTIONS[JobQueue.POST_TURN] == (
         process_stripe_event,
         extract_memory,
         generate_title,
         embed_memory,
+        record_activity,
     )
 
 
@@ -144,6 +165,10 @@ def test_the_long_running_queue_carries_the_interactive_attachment_path() -> Non
     11's Library ingestion, reference-manager import and export renders join it for the
     same reason again (§24.1: "...attachment ingestion, exports, reference-manager
     import. Minutes.").
+
+    Phase 12's account export joins them (§25.4): assembling one account's complete record
+    is minutes of queries and a zip, and the one thing it must not be is a request-time
+    operation.
     """
     assert QUEUE_FUNCTIONS[JobQueue.LONG_RUNNING] == (
         ingest_attachment,
@@ -154,6 +179,7 @@ def test_the_long_running_queue_carries_the_interactive_attachment_path() -> Non
         import_mendeley,
         import_reference_file,
         render_export,
+        run_account_export,
     )
 
 

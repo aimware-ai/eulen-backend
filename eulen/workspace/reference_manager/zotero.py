@@ -192,15 +192,19 @@ def _from_zotero_item(item: dict[str, object]) -> ImportedEntry:
     data = item.get("data")
     fields = data if isinstance(data, dict) else {}
     creators = fields.get("creators")
-    authors = tuple(
-        Author(
-            given=str(creator.get("firstName", "")),
-            family=str(creator.get("lastName", "")),
-            literal=str(creator.get("name", "")),
+    authors = (
+        tuple(
+            Author(
+                given=str(creator.get("firstName", "")),
+                family=str(creator.get("lastName", "")),
+                literal=str(creator.get("name", "")),
+            )
+            for creator in creators
+            if isinstance(creator, dict)
         )
-        for creator in creators
-        if isinstance(creator, dict)
-    ) if isinstance(creators, list) else ()
+        if isinstance(creators, list)
+        else ()
+    )
     date = str(fields.get("date", ""))
     year = _year_from_date(date)
     return ImportedEntry(

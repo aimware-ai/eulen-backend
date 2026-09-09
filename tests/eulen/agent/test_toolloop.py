@@ -142,9 +142,7 @@ async def test_a_slow_tool_times_out_honestly() -> None:
         await asyncio.sleep(10)
         return "never"
 
-    tools = ToolRunSet(
-        (ToolExecution(definition=TOOL_DEFINITION, run=slow, timeout_seconds=0.01),)
-    )
+    tools = ToolRunSet((ToolExecution(definition=TOOL_DEFINITION, run=slow, timeout_seconds=0.01),))
     turn = _ScriptedTurn(
         [
             _completion(content="", tool_calls=(_call("search", '{"query": "x"}'),)),

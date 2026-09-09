@@ -1202,6 +1202,18 @@ class AppSettings(BaseSettings):
     analytics_token: str | None = None
     """Tinybird ingestion token."""
 
+    analytics_memory_events_datasource: str = "eulen_memory_events"
+    """Tinybird datasource receiving §11.6's memory event log (§4.5).
+
+    A default rather than a required variable, for the reason the cost-ledger datasource
+    name is one: it is part of the schema Eulen owns rather than a per-deployment fact."""
+
+    analytics_retrieval_datasource: str = "eulen_retrieval_events"
+    """Tinybird datasource receiving §10.11's per-turn source states (§4.5)."""
+
+    analytics_usage_rollup_datasource: str = "eulen_usage_rollups"
+    """Tinybird datasource receiving §18.1's window rollups (§4.5, §17.1)."""
+
     track_a_webhook_url: str | None = None
     """Track A's receiver, `POST /webhooks/eulen/`. One-way and push-only: Eulen sends
     and consumes nothing back (§2.3, §23.2)."""

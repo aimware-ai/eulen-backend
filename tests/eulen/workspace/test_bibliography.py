@@ -97,9 +97,7 @@ def test_an_embedded_newline_cannot_forge_a_ris_tag_line() -> None:
     """RIS is line-oriented — one `TAG  - value` per line — so a title carrying its own
     newline followed by something that looks like a tag must not become a second, real
     field once serialised."""
-    citable = bibliography.citable_from(
-        _library_item(title="Real Title\nAU  - Someone Else"), None
-    )
+    citable = bibliography.citable_from(_library_item(title="Real Title\nAU  - Someone Else"), None)
     ris = bibliography.to_ris(citable)
     lines = ris.splitlines()
     tag_lines = [line for line in lines if line.startswith("AU  - ")]

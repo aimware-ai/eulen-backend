@@ -54,7 +54,7 @@ from eulen.agent.models import (
 )
 from eulen.chat import service as chat_service
 from eulen.chat.models import MessageRole, Thread
-from eulen.chat.streaming import NotificationStream, done
+from eulen.chat.streaming import NotificationStream
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWork
 from eulen.inference.admission import AdmissionController
@@ -68,6 +68,9 @@ from eulen.knowledge import passages, retrieval
 from eulen.knowledge.external.firecrawl import FirecrawlClient
 from eulen.knowledge.runtime import KnowledgeRuntime
 from eulen.knowledge.sources import SourceRequest
+from eulen.retention import recap
+from eulen.retention.models import NotificationCategory
+from eulen.retention.notifications import Notifier
 
 logger = logging.getLogger(__name__)
 
@@ -166,9 +169,7 @@ async def _schedule_run(session: AsyncSession, task: ScheduledTask, *, at: datet
     dispatcher's own idempotent-enqueue guarantee, layered on top of `task_runs`' own
     unique constraint on the same pair.
     """
-    run = TaskRun(
-        task_id=task.id, scheduled_instant=at, status=TaskRunStatus.RUNNING
-    )
+    run = TaskRun(task_id=task.id, scheduled_instant=at, status=TaskRunStatus.RUNNING)
     session.add(run)
     await session.flush()
     session.add(
@@ -248,6 +249,14 @@ class TaskCollaborators:
     knowledge: KnowledgeRuntime
     firecrawl: FirecrawlClient
     notifications: NotificationStream
+    notifier: Notifier
+    """§17.4's two-channel deliverer (Phase 12).
+
+    A task result is one of §17.4's six categories, and §14.3's degraded state is the same
+    category carrying a different fact — deliberately not a seventh, because a student's
+    preference is about hearing from their tasks at all, and splitting it would let
+    somebody silence the failures while keeping the successes."""
+
     settings: AppSettings
     credits: CreditService
 
@@ -308,24 +317,36 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
     try:
         if kind is TaskKind.RECURRING_MONITORING:
             outcome = await _run_monitoring(
-                collaborators, task_id=task_id, url=monitoring_url or "",
-                known_fingerprint=known_fingerprint, thread_id=thread_id,
-                language=language, subscription=subscription,
+                collaborators,
+                task_id=task_id,
+                url=monitoring_url or "",
+                known_fingerprint=known_fingerprint,
+                thread_id=thread_id,
+                language=language,
+                subscription=subscription,
             )
         elif kind is TaskKind.DEADLINE_PREP:
             outcome = await _run_deadline_prep(
-                collaborators, thread_id=thread_id,
-                instruction=instruction, language=language, subscription=subscription,
+                collaborators,
+                thread_id=thread_id,
+                instruction=instruction,
+                language=language,
+                subscription=subscription,
             )
         else:
             outcome = await _run_parallel_research(
-                collaborators, thread_id=thread_id,
-                instruction=instruction, user=user, subscription=subscription,
+                collaborators,
+                thread_id=thread_id,
+                instruction=instruction,
+                user=user,
+                subscription=subscription,
             )
     except Exception:
         logger.exception("Scheduled task run failed", extra={"scheduled_task_id": str(task_id)})
         await _finish_run(
-            collaborators.database, run_id, status=TaskRunStatus.FAILED,
+            collaborators.database,
+            run_id,
+            status=TaskRunStatus.FAILED,
             failure_reason="An internal error stopped this run.",
         )
         await _advance(
@@ -337,7 +358,8 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
         return "failed"
 
     await _finish_run(
-        collaborators.database, run_id,
+        collaborators.database,
+        run_id,
         status=TaskRunStatus.SUCCEEDED,
         result_ref=outcome.result_ref,
         surfaced=outcome.surfaced,
@@ -350,9 +372,21 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
         max_monitoring_failures=collaborators.settings.monitoring_max_consecutive_failures,
         failed=outcome.failure_reason is not None,
     )
-    if outcome.surfaced:
-        await collaborators.notifications.publish(
-            str(user.id), done(message_id=outcome.result_ref or str(task_id))
+    if outcome.surfaced or outcome.failure_reason is not None:
+        # §14.3's honest failure state reaches the student as a notification of its own
+        # rather than as silence: "a task that cannot locate its target records the reason
+        # and surfaces a degraded state — never 'nothing new'". A run that genuinely found
+        # nothing surfaces nothing, which is §14.1's default and a different fact.
+        await collaborators.notifier.raise_for(
+            user.id,
+            category=NotificationCategory.AGENT_TASK_RESULT,
+            payload={
+                "task_id": str(task_id),
+                "task": recap.label(instruction),
+                "result_ref": outcome.result_ref,
+                "degraded": outcome.failure_reason is not None,
+            },
+            at=datetime.now(UTC),
         )
     return "ok"
 
@@ -555,8 +589,13 @@ async def _run_parallel_research(
         return _RunOutcome(surfaced=False, failure_reason="No thread to research into.")
     async with collaborators.database.session() as session:
         run = await deep_research.start(
-            session, user=user, subscription=subscription, thread_id=thread_id,
-            query=instruction, confirmed=True, credit_service=collaborators.credits,
+            session,
+            user=user,
+            subscription=subscription,
+            thread_id=thread_id,
+            query=instruction,
+            confirmed=True,
+            credit_service=collaborators.credits,
             settings=collaborators.settings,
         )
         run_id = run.id

@@ -45,35 +45,72 @@ depends_on: str | Sequence[str] | None = None
 # which is invisible until the second column that needs the same type fails.
 
 LIBRARY_ITEM_KIND = postgresql.ENUM(
-    "upload", "pinned_passage", "reference_import", "bookmark",
-    name="library_item_kind", create_type=False,
+    "upload",
+    "pinned_passage",
+    "reference_import",
+    "bookmark",
+    name="library_item_kind",
+    create_type=False,
 )
 LIBRARY_INGEST_STATUS = postgresql.ENUM(
-    "pending", "processing", "ready", "failed",
-    name="library_ingest_status", create_type=False,
+    "pending",
+    "processing",
+    "ready",
+    "failed",
+    name="library_ingest_status",
+    create_type=False,
 )
 REFERENCE_MANAGER_VENDOR = postgresql.ENUM(
-    "zotero", "mendeley", "endnote", name="reference_manager_vendor", create_type=False,
+    "zotero",
+    "mendeley",
+    "endnote",
+    name="reference_manager_vendor",
+    create_type=False,
 )
 EDITOR_KIND = postgresql.ENUM("doc", "sheet", "slides", name="editor_kind", create_type=False)
 REVISION_ORIGIN = postgresql.ENUM("user", "assistant", name="revision_origin", create_type=False)
 CARD_SET_KIND = postgresql.ENUM("flashcards", "quiz", name="card_set_kind", create_type=False)
 CARD_SET_CREATOR = postgresql.ENUM(
-    "user", "skill", "agent_task", name="card_set_creator", create_type=False,
+    "user",
+    "skill",
+    "agent_task",
+    name="card_set_creator",
+    create_type=False,
 )
 CARD_KIND = postgresql.ENUM(
-    "flashcard", "multiple_choice", "short_answer", name="card_kind", create_type=False,
+    "flashcard",
+    "multiple_choice",
+    "short_answer",
+    name="card_kind",
+    create_type=False,
 )
 EXPORT_SUBJECT_KIND = postgresql.ENUM(
-    "document", "library_item", "card_set", "message", "council_session",
-    name="export_subject_kind", create_type=False,
+    "document",
+    "library_item",
+    "card_set",
+    "message",
+    "council_session",
+    name="export_subject_kind",
+    create_type=False,
 )
 EXPORT_FORMAT = postgresql.ENUM(
-    "docx", "pdf", "xlsx", "pptx", "csv", "bibtex", "ris",
-    name="export_format", create_type=False,
+    "docx",
+    "pdf",
+    "xlsx",
+    "pptx",
+    "csv",
+    "bibtex",
+    "ris",
+    name="export_format",
+    create_type=False,
 )
 EXPORT_STATUS = postgresql.ENUM(
-    "pending", "processing", "ready", "failed", name="export_status", create_type=False,
+    "pending",
+    "processing",
+    "ready",
+    "failed",
+    name="export_status",
+    create_type=False,
 )
 
 _ALL_ENUMS: tuple[postgresql.ENUM, ...] = (
@@ -109,9 +146,7 @@ def upgrade() -> None:
         sa.Column("normalised_title", sa.Text(), nullable=False),
         sa.Column("year", sa.Integer(), nullable=True),
         sa.Column("title", sa.Text(), nullable=False),
-        sa.Column(
-            "authors", postgresql.JSONB(), server_default=sa.text("'[]'"), nullable=False
-        ),
+        sa.Column("authors", postgresql.JSONB(), server_default=sa.text("'[]'"), nullable=False),
         sa.Column("venue", sa.Text(), nullable=True),
         sa.Column("url", sa.Text(), nullable=True),
         sa.Column("item_type", sa.Text(), nullable=True),
@@ -126,9 +161,7 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id", name="pk_reference_import_records"),
     )
-    op.create_index(
-        "ix_reference_import_records_user_id", "reference_import_records", ["user_id"]
-    )
+    op.create_index("ix_reference_import_records_user_id", "reference_import_records", ["user_id"])
     op.create_index(
         "ix_reference_import_records_user_id_doi", "reference_import_records", ["user_id", "doi"]
     )
@@ -209,9 +242,7 @@ def upgrade() -> None:
     op.create_index(
         "ix_library_items_user_id_created_at", "library_items", ["user_id", "created_at"]
     )
-    op.create_index(
-        "ix_library_items_tags", "library_items", ["tags"], postgresql_using="gin"
-    )
+    op.create_index("ix_library_items_tags", "library_items", ["tags"], postgresql_using="gin")
 
     # ---------------------------------------------------------------------- Writer ---
 
@@ -278,9 +309,7 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id", name="pk_document_citations"),
     )
-    op.create_index(
-        "ix_document_citations_revision_id", "document_citations", ["revision_id"]
-    )
+    op.create_index("ix_document_citations_revision_id", "document_citations", ["revision_id"])
 
     # ------------------------------------------------------- Flashcards and quizzes ---
 
@@ -357,9 +386,7 @@ def downgrade() -> None:
 
     op.drop_index("ix_document_citations_revision_id", table_name="document_citations")
     op.drop_table("document_citations")
-    op.drop_index(
-        "ix_document_revisions_document_id_created_at", table_name="document_revisions"
-    )
+    op.drop_index("ix_document_revisions_document_id_created_at", table_name="document_revisions")
     op.drop_table("document_revisions")
     op.drop_index("ix_documents_user_id_updated_at", table_name="documents")
     op.drop_index("ix_documents_user_id", table_name="documents")
@@ -379,9 +406,7 @@ def downgrade() -> None:
         "ix_reference_import_records_user_id_normalised_title_year",
         table_name="reference_import_records",
     )
-    op.drop_index(
-        "ix_reference_import_records_user_id_doi", table_name="reference_import_records"
-    )
+    op.drop_index("ix_reference_import_records_user_id_doi", table_name="reference_import_records")
     op.drop_index("ix_reference_import_records_user_id", table_name="reference_import_records")
     op.drop_table("reference_import_records")
 

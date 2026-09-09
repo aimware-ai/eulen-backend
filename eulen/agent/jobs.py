@@ -67,6 +67,7 @@ async def run_council(ctx: dict[str, Any], session_id: str) -> str:
         credit_service=runtime.credits,
         stream=runtime.stream,
         notifications=runtime.notifications,
+        notifier=runtime.notifier,
         settings=runtime.settings,
     )
     await council.execute(uuid.UUID(session_id), collaborators)

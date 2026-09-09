@@ -143,14 +143,18 @@ def _next_marker(link_header: str) -> str | None:
 
 def _from_mendeley_document(document: dict[str, object]) -> ImportedEntry:
     authors_field = document.get("authors")
-    authors = tuple(
-        Author(
-            given=str(author.get("first_name", "")),
-            family=str(author.get("last_name", "")),
+    authors = (
+        tuple(
+            Author(
+                given=str(author.get("first_name", "")),
+                family=str(author.get("last_name", "")),
+            )
+            for author in authors_field
+            if isinstance(author, dict)
         )
-        for author in authors_field
-        if isinstance(author, dict)
-    ) if isinstance(authors_field, list) else ()
+        if isinstance(authors_field, list)
+        else ()
+    )
     identifiers = document.get("identifiers")
     doi = None
     if isinstance(identifiers, dict):

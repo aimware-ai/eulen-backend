@@ -1,0 +1,107 @@
+"""The `activity` dimension: which piece of work spent this money (§32.72, §18.9 Group D).
+
+**A second, independent dimension on the cost-ledger stream — never additional members of
+§9.4's closed `purpose` enum.** `purpose` answers *what kind of model call is this on the
+request path*; `activity` answers *which piece of development, evaluation or calibration
+work incurred this spend*. The two are orthogonal, every row carries both, and product
+cost and development cost are therefore one `GROUP BY` apart rather than two systems.
+**[DECIDED — founder, 2026-08-27]**
+
+**Why a dimension rather than more purposes**, in §32.72's own order:
+
+1. `purpose` is a native Postgres enum on `generations.purpose`, and a Group D activity
+   creates no generation row. Extending it would be an `ALTER TYPE` adding values to a
+   column those values can never appear in.
+2. One `evaluation` member would not satisfy §18.9 anyway. "Summed independently" means
+   telling the OCR bake-off apart from the load test.
+3. The two questions are genuinely orthogonal: a Tier-2 judge call is `purpose = chat`-
+   shaped work performed for `activity = retrieval_eval_tier2`.
+4. `credit_ledger` is untouched. Group D spend has no student, no metered action and no
+   bucket, so it never reaches Postgres — this dimension lives only on §25.2's per-call
+   stream, and adding it needed **no database migration at all**.
+
+**Declared closed and in full from the outset**, for the reason §9.4 declares `purpose`
+once: a value added later leaves every earlier row unclassifiable. The eight development
+activities are §18.9 Group D's register exactly, plus `product` — the value every
+request-path call carries and the only one a student's turn can.
+
+**That last property is enforced structurally, not by convention.** `CostEvent` refuses
+to exist with a `user_id` and a non-`product` activity, and the development-spend
+recorder refuses to be built for `product`. Neither path can produce the other's rows by
+accident, which is what makes §18.9's register a measurement rather than a filing habit.
+"""
+
+from __future__ import annotations
+
+from enum import StrEnum
+from typing import Final
+
+
+class Activity(StrEnum):
+    """§32.72's closed dimension. Nine members: Group D's eight, plus `product`.
+
+    The values are wire values on the Tinybird stream, so renaming one silently
+    reclassifies every historical row that carried it. They are stable API surface in the
+    same sense §26.3's error codes are, and for the same reason.
+    """
+
+    PRODUCT = "product"
+    """Every request-path call. The default, and the only value a student's turn can
+    carry (§32.72)."""
+
+    RETRIEVAL_EVAL_TIER2 = "retrieval_eval_tier2"
+    """§10.13's LLM-judge tier, nightly and per release candidate. The one recurring
+    member of Group D, and the one that runs *inside* the application."""
+
+    OCR_BAKEOFF = "ocr_bakeoff"
+    """§10.3.4's Arabic parsing acceptance gate (§33.1 item 1)."""
+
+    LOAD_TEST = "load_test"
+    """§33.1 item 3's 256K latency and throughput run."""
+
+    PREFIX_CACHE_MEASUREMENT = "prefix_cache_measurement"
+    """§33.1 item 4's cached-input pricing and Council-layout comparison."""
+
+    PAPER_RETRIEVAL_COMPARISON = "paper_retrieval_comparison"
+    """§33.1 item 6, Firecrawl `read_paper` against Elicit."""
+
+    WEB_SEARCH_EVALUATION = "web_search_evaluation"
+    """§33.1 item 7's bilingual provider comparison."""
+
+    DSPY_COMPILATION = "dspy_compilation"
+    """§9.7's offline prompt compilation."""
+
+    PIXEL_RETRIEVAL_EXPERIMENT = "pixel_retrieval_experiment"
+    """§33.1 item 5, if it is ever run.
+
+    Declared although the experiment is not scheduled (§33.1 places it under "not
+    scheduled"), because the whole point of an up-front closed enum is that spend which
+    happens before its member exists cannot be classified afterwards.
+    """
+
+
+DEVELOPMENT_ACTIVITIES: Final[frozenset[Activity]] = frozenset(
+    activity for activity in Activity if activity is not Activity.PRODUCT
+)
+"""§18.9 Group D, as a set.
+
+Derived from the enum rather than listed a second time: a hand-kept copy is exactly what
+lets a ninth member be added without becoming summable, which is the failure §18.9's
+"tagged so it can be summed independently" exists to prevent.
+"""
+
+
+class ActivityMisattributedError(ValueError):
+    """A cost row was built with an `activity` its recording path may not carry.
+
+    Two directions, one error, because they are the same mistake seen from either side:
+    student-attributed spend claiming to be development work, and development spend
+    claiming to be product cost. Either one silently corrupts §18.9's register, and
+    neither is recoverable afterwards — the row is already written.
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+
+
+__all__ = ["DEVELOPMENT_ACTIVITIES", "Activity", "ActivityMisattributedError"]

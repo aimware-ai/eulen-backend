@@ -631,4 +631,10 @@ paths = [
     # go **down** -- §10.3.1's furniture discard removes text that would otherwise be indexed,
     # retrieved and paid for on every turn that matched it.
     "eulen/knowledge/ingestion/chunking.py",
+    # Phase 12's one entry. §17.3's weekly recap is the only surface in this phase that
+    # puts text in front of the model — the Dashboard, notifications, the outbox and the
+    # metrics all read rows and author nothing. Its declaration matters because the call
+    # is §18.9 Group A: platform cost, one per eligible student per week, with no student
+    # to charge it to, so nobody's credit balance would ever surface a regression in it.
+    "eulen/retention/recap.py",
 ]

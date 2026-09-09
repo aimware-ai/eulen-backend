@@ -60,8 +60,10 @@ async def test_a_new_entry_creates_a_library_item_and_a_paper_document(
     assert result.skipped_duplicates == 0
 
     items = (
-        await session.execute(select(LibraryItem).where(LibraryItem.user_id == user.id))
-    ).scalars().all()
+        (await session.execute(select(LibraryItem).where(LibraryItem.user_id == user.id)))
+        .scalars()
+        .all()
+    )
     assert len(items) == 1
     assert items[0].kind is LibraryItemKind.REFERENCE_IMPORT
 
@@ -71,8 +73,10 @@ async def test_a_new_entry_creates_a_library_item_and_a_paper_document(
     assert document.owner_user_id == user.id
 
     chunks = (
-        await session.execute(select(CorpusChunk).where(CorpusChunk.document_id == document.id))
-    ).scalars().all()
+        (await session.execute(select(CorpusChunk).where(CorpusChunk.document_id == document.id)))
+        .scalars()
+        .all()
+    )
     assert len(chunks) == 1
     assert "The Structure of Scientific Revolutions" in chunks[0].text
 
@@ -105,10 +109,14 @@ async def test_the_same_doi_imported_twice_is_deduplicated(session: AsyncSession
     assert second.skipped_duplicates == 1
 
     records = (
-        await session.execute(
-            select(ReferenceImportRecord).where(ReferenceImportRecord.user_id == user.id)
+        (
+            await session.execute(
+                select(ReferenceImportRecord).where(ReferenceImportRecord.user_id == user.id)
+            )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     assert len(records) == 1
 
 
@@ -171,9 +179,7 @@ async def test_two_different_students_importing_the_same_doi_each_get_their_own_
 
 async def test_max_entries_bounds_one_import_run(session: AsyncSession) -> None:
     user = await _user(session)
-    entries = tuple(
-        ImportedEntry(title=f"Paper {index}", year=2020 + index) for index in range(5)
-    )
+    entries = tuple(ImportedEntry(title=f"Paper {index}", year=2020 + index) for index in range(5))
 
     result = await reference_service.import_entries(
         session,

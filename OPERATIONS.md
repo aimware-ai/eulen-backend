@@ -1,0 +1,400 @@
+# Eulen — Operational Runbook
+
+**Status:** Phase 12 deliverable (`EULEN_BACKEND_IMPLEMENTATION_PLAN.md` §12, "operational
+runbook; secret-rotation procedure")
+**Applies to:** the Eulen backend as deployed under `EULEN_BACKEND_ARCHITECTURE.md` §30
+**Document role:** This document introduces no architecture. Where it states a rule, that
+rule is already in the architecture and is cited; where it states a *procedure*, the
+procedure is this document's, and it is written against the code as it exists.
+
+---
+
+## 1. What runs, and where
+
+Five processes from one codebase (§30.1, §32.1), declared in `Procfile`:
+
+| Process | Command | What it is | Replicas |
+|---|---|---|---|
+| `api` | `uvicorn eulen.main:create_app --factory` | §26's HTTP + SSE surface | Scaled horizontally |
+| `scheduler` | `python -m eulen.scheduler` | §24.4's due-work dispatcher | 1–2, safe under both |
+| `worker-post-turn` | `python -m eulen.worker post_turn` | Seconds, must not block a response | Scaled with turn volume |
+| `worker-long-running` | `python -m eulen.worker long_running` | Minutes, a student is waiting | Scaled with agentic volume |
+| `worker-scheduled` | `python -m eulen.worker scheduled` | Everything the dispatcher hands over | 1–2 |
+| `ingest` | `python -m eulen.knowledge.ingest` | The batch book-library image, run-and-release | On demand |
+
+**One worker process consumes one queue** (§24.2). The queue is an argument to the entry
+point rather than an environment variable, because it is a fact about which command ran.
+A process draining more than one would put a batch of textbooks ahead of an upload
+somebody is looking at.
+
+**Two scheduler replicas are safe by construction** (§32.8). The claim is a single
+`FOR UPDATE SKIP LOCKED` statement with a lease; there is no leader election and no lock
+key, and running exactly one replica is not a requirement.
+
+### Dependency groups per image
+
+```
+uv sync --frozen --group ingest      # api, worker-long-running, worker-batch, ingest
+uv sync --frozen                     # scheduler, worker-post-turn
+```
+
+`api` installs the ingest group because §32.44 makes availability an **import probe** in
+the process that answers it, and `api` is what answers `GET /v1/capabilities/attachments`.
+An `api` image without the group publishes a product with no attachments.
+
+---
+
+## 2. Health, readiness, and what each state means
+
+| Probe | Meaning | Codes |
+|---|---|---|
+| `GET /health` | The process can serve a request at all | `200` always, while alive |
+| `GET /health/ready` | Every dependency is reachable | `200` ready, `503` degraded |
+
+Readiness distinguishes **"not configured"** from **"configured but failing"** (§25.5) —
+the same four-state honesty §10.11 applies to retrieval, applied to infrastructure. In
+production a *missing* dependency is impossible by then: `config/production.py` narrows
+the required variables, so the process exits during settings construction rather than
+starting beside a gap.
+
+**A degraded instance should be taken out of rotation, not restarted.** The status code is
+the signal a load balancer reads; a restart against an unreachable Postgres produces a
+crash loop instead of a drained instance.
+
+---
+
+## 3. The recurring schedules
+
+All of them are rows in one `due_work` table (§24.4, §32.8) — there is no cron anywhere.
+The dispatcher seeds them at startup, which is a bootstrap *and* a self-heal: a row lost
+to a job that exhausted its retries comes back on the next restart.
+
+| Job | Interval | Seeded due | What it does |
+|---|---|---|---|
+| `refresh_disposable_domains` | 24h (configurable) | Immediately | §5.1's abuse signal list |
+| `sweep_stripe_events` | Configured | Immediately | §19.2's webhook sweeper |
+| `refresh_retractions` | Configured | Immediately | §32.40's retraction exclusion |
+| `deliver_outbound_events` | 30s | Immediately | §23.3's Track A outbox drain |
+| `snapshot_health` | 15m | Immediately | §25.3's metrics + §23.2's health event |
+| `roll_usage_windows` | 1h | Immediately | §4.5's usage rollups + §23.2's window summary |
+| `generate_weekly_recaps` | Weekly | Next Monday 00:00 UTC | §17.3's recap sweep |
+
+**Every one schedules its own successor before it does any work.** The dispatcher deletes
+a row once it has been enqueued, so a job that scheduled at the end would lose its schedule
+entirely on a failure that exhausted ARQ's retries.
+
+### Checking a schedule
+
+```sql
+SELECT kind, reference, next_run_at, attempts, last_error, claimed_by
+FROM due_work ORDER BY next_run_at;
+```
+
+A row with a rising `attempts` and a `last_error` is a job that cannot be *dispatched* —
+Redis unreachable, usually. A row that is absent entirely is one whose job exhausted its
+retries; restart the `scheduler` and it is re-seeded.
+
+---
+
+## 4. Monitored metrics, and what to do about each
+
+`snapshot_health` computes §25.3's set every fifteen minutes, logs the whole snapshot at
+`info`, and logs a breach at `error` — which Sentry's logging integration turns into an
+event. There is no second alerting system.
+
+| Metric | Threshold | What it means | First action |
+|---|---|---|---|
+| Citation verification failure rate | > 5% | Retrieval or prompt regression (§10.12) | Run `tools.retrieval_eval --tier 1`; compare against the gold set's own floors |
+| Same, **per language** | > 5% on `ar` | An Arabic regression English numbers hide (§22.1) | Same, restricted to `--language ar` |
+| Estimated-vs-settled divergence | > 0.25 credits | A weight or `w_aux` has stopped describing reality (§18.6) | `tools.ledger --report w-aux`; a large gap is §33.1 item 2's founder question |
+| Retrieval `error`-state share | > 10% | A source failing quietly (§10.11) | Check the capability-state distribution in the snapshot; `error` is never `empty` |
+| Cached-vs-uncached ratio | Falling | A prefix-cache regression — a silent cost increase (§9.4) | Look for a prepended message; §32.32 requires auxiliary calls to append |
+| Queue depth / in-flight | Rising | Capacity pressure (§20) | Re-run `tools.load_test`; the semaphore is sized on measured numbers |
+| OCR routing rate / parse confidence | Moving together | The ingestion cost model drifting (§10.3.3) | Confidence falling with a flat routing rate is a parser regression, not a triage one |
+
+**Two of these are reported differently from how §25.3 words them, and both differences are
+honesty rather than convenience.** Ingestion *precision and recall* need labelled ground
+truth, which a production corpus does not have — `quality.score_triage` publishes the real
+ratio at gate time and what is live is the routing rate. Per-language *retrieval scores*
+are `recall@k` and `nDCG@k` against the gold set, which only the Tier 1 harness computes;
+the live counterpart is the citation-verification rate split by language.
+
+---
+
+## 5. Incident procedures
+
+### The Track A outbox is backing up
+
+Symptom: `outbound_events` with `status = 'pending'` and a rising `attempts`.
+
+```sql
+SELECT status, count(*), max(attempts), max(last_error)
+FROM outbound_events GROUP BY status;
+```
+
+- `last_error = 'http_429'` or `'http_503'` — Track A is rate-limiting or has no secret
+  configured yet (§23.2). Both are retried with bounded exponential backoff to a six-hour
+  ceiling. **Do nothing**; the drain schedules an immediate successor whenever a batch
+  fills, so a backlog clears at batch-per-second once the receiver recovers.
+- `status = 'failed'` — Track A answered `400`. **This is terminal by contract** and means
+  a sender-side bug: retrying the same body fails identically. Read the envelope, fix the
+  producer, and requeue by inserting a *new* row — never by resetting the old one's status,
+  because `event_id` is Track A's idempotency key and a redelivered id is a no-op there.
+- Nothing at all is being attempted — check `TRACK_A_WEBHOOK_URL` and
+  `TRACK_A_SHARED_SECRET`. Absent means the sender declines quietly and burns no attempts,
+  which is the correct resting state before the secret is exchanged (§29.3).
+
+**Track A's own nightly reconciliation is the backstop** (§23.4). It reads
+`GET /internal/v1/events` and picks up anything the drain missed, so an outbox outage is a
+delay rather than a loss.
+
+### The inference provider is failing
+
+§20.5 handles this without intervention: a provider failure is an honest retryable error,
+the reservation is released so **nothing is charged**, and the circuit breaker shifts
+admission into a queued posture rather than failing every request individually. Load is
+absorbed by queueing (§20.1), never by a hard failure.
+
+What to check: `/health/ready` distinguishes an unconfigured provider from a failing one.
+If the breaker is open, students see §20.3's `queued` event — which carries no ETA and no
+position, deliberately, so there is nothing for a client to render incorrectly.
+
+### Redis is unreachable
+
+- **Credit buckets** degrade to a Postgres re-read rather than granting unlimited usage
+  (§4.4). Balances are mirrored on every settle, so the worst case is a slightly stale
+  balance, never an unmetered turn.
+- **Generation streams** stop reattaching; assembled content is still written to `messages`
+  on completion, so a reader loses live streaming and not the answer.
+- **Rate limiting** fails open. That is the correct direction for an infrastructure
+  control (§6.4) and is not a credit-metering bypass — metering is Postgres-backed.
+- **The dispatcher** cannot enqueue; rows are released with backoff and `last_error` set,
+  so work retries rather than disappearing.
+
+### A student reports a wrong or missing answer
+
+Reconstruct what the turn actually saw:
+
+```
+POST /internal/v1/exports/accounts     # signed with ADMIN_API_SECRET
+GET  /internal/v1/exports/accounts/{id}
+```
+
+The archive holds `messages` **including soft-deleted rows**, `generations`,
+`message_citations` and `user_memories` **including superseded rows** (§25.4). It is
+audited before it runs, its artifact expires after seven days, and credentials are excluded
+by §21.1's own predicate. **Every run leaves a row in `account_exports` naming who ran it
+and why** — that is a control, not bookkeeping, so state a real reason.
+
+---
+
+## 6. Secret rotation
+
+**Every secret is an environment variable and none is in source control** (§21.1, §32.66).
+Rotation is therefore: set the new value, restart the processes that read it, revoke the
+old value at the provider. The order matters where a credential is verified rather than
+presented — those rows say so.
+
+| Secret | Read by | Rotation | Blast radius during rotation |
+|---|---|---|---|
+| `DATABASE_URL` | all | Change the role's password, then redeploy | Full outage until every process restarts |
+| `REDIS_URL` | all but `ingest` | Rotate the instance credential, redeploy | See "Redis is unreachable" above — degraded, not down |
+| `INFERENCE_API_KEY` | `api`, workers | Mint a new provider key, redeploy, revoke the old | Generations fail honestly and release their reservations (§20.5) |
+| `STRIPE_SECRET_KEY` | `api`, `worker-post-turn` | Roll in Stripe, redeploy, revoke | Checkout and portal refuse with `billing_unavailable`; **nothing is charged** |
+| `STRIPE_WEBHOOK_SECRET` | `api` | **Add** the new endpoint secret in Stripe first, redeploy, then remove the old | A mismatch rejects webhooks; the sweeper (`sweep_stripe_events`) is the backstop |
+| `TRACK_A_SHARED_SECRET` | `api`, `worker-scheduled` | **Coordinate with Track A** — it verifies signatures and authenticates §23.4 reads | Deliveries fail with `http_401`-shaped retries and drain once both sides agree; nothing is lost |
+| `ADMIN_API_SECRET` | `api` | Change and redeploy | §19.6's provisioning and §25.4's export are refused until operators have the new value |
+| `OBJECT_STORAGE_*` | `api`, workers, `ingest` | Issue a new R2 token, redeploy, revoke | Uploads and presigned reads fail; existing objects are untouched |
+| `EMAIL_API_KEY` | `api`, workers | Rotate in Resend, redeploy | Notification email is skipped; **the durable row still exists** (§17.4) |
+| `TURNSTILE_SECRET_KEY` | `api` | Rotate in Cloudflare, redeploy | §6.3's checkpoint refuses; signup is affected, sign-in is not |
+| `SENTRY_DSN` | all | Rotate, redeploy | Error reporting is disabled and nothing else changes |
+| `ANALYTICS_TOKEN` | `api`, workers | Rotate in Tinybird, redeploy | Every stream is a skipped sink; the Postgres ledger is unaffected (§25.2) |
+| `INGESTION_OCR_API_KEY` | ingest images | Rotate, redeploy | Scanned-document ingestion fails; born-digital is unaffected |
+| `ELICIT_API_KEY`, `FIRECRAWL_API_KEY`, `WEB_SEARCH_API_KEY`, `OPENALEX_API_KEY`, `SPRINGER_NATURE_API_KEY`, `PUBMED_API_KEY` | `api`, workers | Rotate, redeploy | A skipped rung of §10.1.1's hierarchy, never a failure |
+| `ZOTERO_CLIENT_SECRET`, `MENDELEY_CLIENT_SECRET` | `api`, `worker-long-running` | Rotate at the vendor, redeploy | New connections fail; §16.1's file import is unaffected |
+
+**Two rules that apply to every row.**
+
+1. **A blank value is never treated as unset** (§32.66). Clearing a variable to "disable"
+   something fails settings construction in production rather than silently degrading.
+2. **A rotated secret never appears in a log or a Sentry event.** The redactor snapshots
+   the live configured values at startup and scrubs them from free text (§25.1) — which
+   means a process that has *not* been restarted is still scrubbing the **old** value.
+   Restart before assuming the new one is protected.
+
+---
+
+## 7. Launch-readiness runs
+
+§33.1's empirical items, and the tool that settles each. Every one records its own spend
+against §32.72's `activity` dimension, so `tools.ledger --report register` reproduces
+§18.9's register afterwards.
+
+| Item | Command | What it decides |
+|---|---|---|
+| 33.1/3 — 256K load test | `uv run python -m tools.load_test --concurrency 2 4 8 16 --prompt-tokens 24000` | §20.2's semaphore size, and whether 256K is practical. **Measured 2026-09-09** — `eval/launch/load_test.json` |
+| 33.1/4 — prefix cache | `uv run python -m tools.prefix_cache --replays 4 --panelists 3` | **Measured 2026-09-09** — `eval/launch/prefix_cache.json`. Council's trailing-role layout caches **62.4%** of input; a per-panelist system prompt caches **0%**. §32.32's "single largest cost lever" quantified. Whether the route *prices* cached input differently is still unpublished, so it is billed at the full input rate |
+| 33.1/2 — `w_aux` | `uv run python -m tools.ledger --report w-aux --days 30` | §18.3's coefficient, measured |
+| §18.9's register | `uv run python -m tools.ledger --report register --days 30` | Product cost against development cost |
+| §10.13 Tier 1 | `uv run python -m tools.retrieval_eval --tier 1` | Merge gate; per language |
+| §32.45 generation pass | `uv run python -m tools.gold_answers` | Writes `answers.jsonl` — the answers Tier 2 judges |
+| §32.45 judge validation | `uv run python -m tools.judge_validation emit` then `agree` | The Arabic judge's agreement rate |
+| §10.13 Tier 2 | `uv run python -m tools.retrieval_eval --tier 2` | Release gate; **refuses Arabic until the judge is validated** |
+
+**Two of these return to the founders rather than being applied.** A `w_aux` measurement
+that moves effective headroom far from §4.8.1's generosity principle is a bucket-sizing
+question (§33.1 item 2), and any outcome that would change a user-visible entitlement or
+price is outside the standing selection rule's authority (§33.1's preamble).
+
+### The Arabic Tier-2 judge gate — measured, and what the number does and does not say
+
+`tools.retrieval_eval --tier 2` refuses to score Arabic until
+`eval/gold/v1/judge_agreement.json` records an agreement rate, and refuses again below 0.70
+(§32.45). **That file exists and was written from a measurement.**
+
+| | |
+|---|---|
+| Agreement | **0.8365** (133 of 159 judgments) |
+| Statistic | Three-band judgment agreement (see below) |
+| Sample | 40 grounded Arabic samples, evenly spaced, **four metrics each** |
+| Judge | `deepseek-ai/DeepSeek-V4-Flash-0731` with `BAAI/bge-m3` embeddings |
+| Second rater | **Claude Opus 5, not a person** (founder decision, 2026-09-08) |
+| Raw evidence | `eval/gold/v1/validation/` |
+
+**How it was measured.** Both raters scored the same judgments from the same sheet, without
+the second rater seeing the judge's scores. Agreement is the proportion placed in the same
+band of three — low `[0, ⅓)`, medium `[⅓, ⅔)`, high `[⅔, 1]`. Banding because
+`MINIMUM_AGREEMENT`'s stated meaning is "seven in ten", which needs a countable event;
+thirds rather than a tolerance window because a window width could be widened until the
+gate opened. The statistic was fixed before any score existed.
+
+**One metric is materially weaker, and the gate file says so.**
+
+| Metric | Agreement | Spearman | Judge mean | Rater mean |
+|---|---|---|---|---|
+| `context_precision` | 1.00 | 0.75 | 0.797 | 0.821 |
+| `context_recall` | 1.00 | 1.00 | 0.831 | 0.825 |
+| `faithfulness` | 0.85 | 0.14 | 0.792 | 0.945 |
+| `answer_relevancy` | **0.50** | 0.69 | 0.537 | 0.783 |
+
+`answer_relevancy` falls **below the 0.70 floor on its own**, and
+`judge_agreement.json` publishes that in `below_floor_metrics` rather than leaving it in
+the evidence directory. The cause is specific and not a judge defect: `ragas` computes
+relevancy by regenerating questions from the answer and comparing them to the original
+question, and this gold set is **title-as-query** — so the metric scores structurally lower
+than a reader judging "does this address the title". Spearman 0.69 says the two rank the
+samples alike and disagree on level.
+
+**Treat Arabic `answer_relevancy` as uncalibrated on this gold set.** The other three
+metrics are validated. This resolves when the set grows real question-shaped queries
+(`eval/gold/README.md` records that as what v1 is not yet).
+
+`faithfulness` is the reverse case: high band agreement (0.85) on a low rank correlation
+(0.14), because both raters put most samples in the top band while ordering them
+differently. The judge is systematically harsher than the second rater (0.792 vs 0.945).
+
+**When to re-run it.** The rate is recorded beside the gold set because it is only
+meaningful for the set it was measured over. Re-run after a change to the gold set, to
+`INFERENCE_MODEL`, to `EMBEDDING_MODEL`, or to the judge prompts.
+
+### §33.1 item 3 — the 256K operating point, measured
+
+`eval/launch/load_test.json`, 2026-09-09, `deepseek-ai/DeepSeek-V4-Flash-0731`, prompts of
+23,086 tokens (RAG-loaded, not toy), 40 requests per level.
+
+| concurrency | throughput/s | p50 | p95 | failures |
+|---|---|---|---|---|
+| 8 | 2.70 | 2.61 | 5.29 | 0 |
+| 16 | 4.03 | 2.11 | 9.30 | 0 |
+| 32 | 5.98 | 2.40 | 4.56 | 0 |
+| 64 | 4.91 | 2.06 | 7.67 | 0 |
+| 128 | 5.96 | 2.69 | 4.55 | 0 |
+| 200 | 7.85 | 1.96 | 3.36 | 0 |
+
+**Two things this settles.** RAG-loaded prompts at this size are practical — **zero
+failures at every level, including at the configured semaphore of 200** — and p50 latency
+stays flat near 2s throughout rather than collapsing. `INFERENCE_MAX_CONCURRENCY = 200` is
+therefore not disproven by measurement and stays as founder-decided.
+
+**What it does not settle.** Throughput flattens from about 32 concurrent (~6/s) and the
+dip at 64 is small-sample noise, not an inversion. This is one client against a shared
+route with 40 requests a level, so it bounds *admission* safely; it is not a measurement of
+DeepInfra's capacity. Re-run from a deployment host before treating the plateau as the
+provider's.
+
+### Retrieval's descent budget stays at the 8-second default
+
+An earlier evidence run used `RETRIEVAL_DESCENT_TIMEOUT_SECONDS=45` on the belief that 8s
+could not ground a turn from this environment. **That was wrong and the default is
+unchanged.** Measured:
+
+- the concurrent academic fan-out completes in **2–5s** (four providers, `asyncio.gather`);
+- English regenerated at 8s grounded **82/106**, against **81/106** at 45s.
+
+The original failures were cold DNS/TLS on a session's first calls, compounded by a
+Crossref defect that removed a whole provider from the stack. Both are fixed; the latency
+contract a student experiences is intact.
+
+---
+
+## 7a. The §21 security review
+
+§12 requires "security review across §21 in full". This is that review, one row per
+subsection, stating where the control lives and what was checked. It is a record of a
+pass, not a claim that the surface is unattackable.
+
+| § | Control | Where it lives | Checked |
+|---|---|---|---|
+| 21.1 | API key and credential protection | `observability/redaction.py`, `knowledge/external/scrub.py` | Credentials resolve per request from a reference, never a literal; every tool exception is scrubbed before it can reach the model or a log; the redactor snapshots live configured secrets and strips them from free text; §25.4's export reuses the *same* predicate |
+| 21.2 | Anti-scraping / anti-cloning | `accounts/errors.py`, `security/ratelimit.py` | No error distinguishes rejection causes a prober could walk; "does not exist" and "is not yours" share one code; no response names a model, a vendor, a retrieval tier, a silo or a tool |
+| 21.3 | Prompt injection and jailbreak defence | `inference/prompt.py`, `knowledge/external/boundary.py` | Externally fetched content enters as ordinary user-role content and never as instruction; the tool-selection function receives no skill- or reasoning-derived input (§32.33, §32.50) |
+| 21.4 | The retrieval-side choke point | `knowledge/external/{guard,antibot,sanitize,boundary}.py` | One pipeline: `fetch → anti-bot gate → sanitize → trafilatura → chunk`; SSRF guard resolves-then-validates-then-pins against DNS rebinding |
+| 21.5 | Memory poisoning | `memory/lifecycle.py` | Only the student's own authored turns are extraction candidates; `safety_sensitive` can never override a guardrail |
+| 21.6 | Upload safety | `knowledge/ingestion/{hardening,sniff}.py` | Declared MIME type never trusted; PDFs structurally sanitised; code files never executed |
+| 21.7 | Transport and application hardening | `security/headers.py`, `observability/sentry.py` | **Phase 12's own addition.** CORS explicitly configured and never permissive, credentials off; strict header set including a CSP that forbids framing and every resource load; HSTS only over TLS; Sentry scrubbing configured before first deploy |
+
+**Three findings from this pass, and what was done about each.**
+
+1. **CORS and the security headers did not exist.** §21.7 is Phase 12's row in the coverage
+   map and they are now implemented, with the middleware written against the raw ASGI
+   interface so §7.5's SSE is not buffered.
+2. **`GET /v1/library/items/pin` raised on every paginated passage.** Copying the source
+   chunk's `page` without its `bbox` violates §10.4's mandatory-together constraint. Fixed
+   by copying neither, which is what the function's own docstring already reasoned toward:
+   the new document has no page image for a rectangle to point at.
+3. **The account-export surface needed a credential of its own.** It is authenticated by
+   `ADMIN_API_SECRET` rather than by Track A's shared secret, because one secret for both
+   would hand Track A the ability to assemble a student's complete record.
+
+---
+
+## 8. Migrations and rollback
+
+**Expand-migrate-contract, run as a release step rather than at boot** (§30.4). Every
+migration is backward-compatible with the previous application version, so a rollback never
+needs a down-migration against live data.
+
+```
+uv run alembic upgrade head        # release step, before the new version serves
+uv run alembic downgrade -1        # development only
+```
+
+A rollback is a deploy of the previous image, not a database operation. The schema the new
+version added is one the old version ignores.
+
+---
+
+## 9. What this backend deliberately does not do
+
+Stated so nobody looks for it during an incident.
+
+- **No scheduled purge job anywhere** (§4.6). Data retention is indefinite. The only
+  scheduled deletions are the object-storage lifecycle rules on `exp/`, `tmp/` and `acct/`,
+  none of which is user content.
+- **No user-facing archive-everything export** (§4.6). §25.4's export is internal-only.
+- **No `robots.txt` consultation** (§32.61), and no bypassing of an authentication or
+  paywall boundary. Eulen identifies itself honestly and obeys `429`/`Retry-After`.
+- **No revenue event to Track A** (§23.2). Stripe is Track A's own feed and the sole source
+  of truth for money.
+- **No ETA and no queue position** on a queued turn (§20.3) — neither is computed, so no
+  future client can render one.

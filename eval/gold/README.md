@@ -17,11 +17,12 @@ uv run python -m tools.retrieval_eval --tier 2     # nightly and per release can
 
 | File | What it holds |
 |---|---|
-| `manifest.json` | The version, what the set is, and the thresholds Tier 1 gates on |
+| `manifest.json` | The version, what the set is, and the thresholds **Tier 1 and Tier 2** gate on |
 | `corpus.jsonl` | One document per line, with its chunks, its real source and its licence |
 | `pairs.jsonl` | One labelled query per line: the query, its relevant chunks, and a verbatim supporting quote |
-| `judge_agreement.json` | Written by the Arabic judge validation (§32.45). **Absent until that validation has been run**, and Tier 2 refuses to score Arabic while it is |
-| `answers.jsonl` | Answers produced by a real generation pass, for Tier 2 to judge. Written by the nightly run, not committed |
+| `judge_agreement.json` | Written by the Arabic judge validation (§32.45). Tier 2 refuses to score Arabic while it is absent, or while the recorded rate is below 0.70 |
+| `answers.jsonl` | Answers produced by a real generation pass, for Tier 2 to judge. Written by `tools.gold_answers`. **Committed**, because the published agreement rate cannot be recomputed without the samples it was measured over |
+| `validation/` | The Arabic judge validation's raw evidence — both raters' per-judgment scores, the sheet they scored, the brief they scored against, the agreement arithmetic, and how the answers were generated |
 
 ## What v1 is
 

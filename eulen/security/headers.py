@@ -1,0 +1,162 @@
+"""§21.7's transport and application hardening: CORS and strict security headers.
+
+**CORS is explicitly configured for the known client origins and never left permissive**
+(§21.7). The default is an empty allow-list, which is the correct default and not an
+oversight: this API is consumed by Eulen's own clients at origins a deployment knows, and
+a wildcard on an API that authenticates with a bearer token is an invitation for any page
+on the internet to make authenticated requests with a token it phished. An empty list
+means *no* cross-origin browser client — a same-origin deployment, or a native client,
+neither of which CORS governs at all.
+
+**`allow_credentials` is deliberately off.** Eulen authenticates with an `Authorization`
+header, never a cookie (§5.3 — the identity provider issues the token and this backend
+mints no session credential of its own). Turning credentials on would permit cookies this
+product does not use, and it would make a wildcard origin impossible anyway — so leaving
+it off costs nothing and closes the one configuration where a misconfigured origin becomes
+a session-riding vulnerability.
+
+**The headers are the small set that actually does something for a JSON API**, and each
+one is here for a reason rather than as boilerplate:
+
+| Header | What it stops |
+|---|---|
+| `X-Content-Type-Options` | A browser deciding a JSON error body is HTML and running it |
+| `Referrer-Policy` | A `/v1/threads/{id}` path leaking into a third party's logs |
+| `Cross-Origin-Opener-Policy` | A cross-origin opener keeping a handle on a Eulen window |
+| `Content-Security-Policy` | Framing, and any resource load from an API response |
+| `Strict-Transport-Security` | A downgrade to plaintext on a subsequent request |
+
+**`frame-ancestors 'none'` is in the CSP rather than in `X-Frame-Options`**, which is
+obsolete and which the CSP directive supersedes in every browser this product targets.
+Both would be two statements of one policy, and the day they disagree is a day nobody
+notices.
+
+**HSTS is sent only where the request arrived over TLS.** A header telling a browser to
+speak HTTPS to `localhost` for a year is how a developer machine breaks in a way that is
+extremely annoying to undo, and the header is meaningless over plaintext anyway.
+
+**The docs and the OpenAPI schema are exempt from the CSP.** `/docs` is a real HTML page
+that loads Swagger's own script and stylesheet, and `default-src 'none'` would leave it
+blank. That is a deliberate carve-out for two paths that serve no student data rather than
+a relaxation of the policy: every `/v1` response keeps the strict header.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Final
+
+from fastapi import FastAPI
+from starlette.middleware.cors import CORSMiddleware
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+SECURITY_HEADERS: Final[dict[str, str]] = {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+}
+"""Applied to every response this backend produces, except the two documentation paths."""
+
+HSTS_HEADER: Final = "Strict-Transport-Security"
+HSTS_VALUE: Final = "max-age=31536000; includeSubDomains"
+"""One year, including subdomains. §21.7 requires TLS everywhere; this is the part a
+browser can enforce on the deployment's behalf."""
+
+DOCUMENTATION_PATHS: Final[frozenset[str]] = frozenset({"/docs", "/openapi.json"})
+"""The two paths the strict CSP is not applied to. See the module docstring."""
+
+ALLOWED_METHODS: Final[tuple[str, ...]] = ("GET", "POST", "PATCH", "DELETE", "OPTIONS")
+"""The methods §26's surface actually uses. `PUT` is absent because no route accepts one,
+and a method list that named more than the API offers would be a claim rather than a
+policy."""
+
+ALLOWED_HEADERS: Final[tuple[str, ...]] = (
+    "Authorization",
+    "Content-Type",
+    "Idempotency-Key",
+    "Last-Event-ID",
+    "X-Turnstile-Token",
+)
+"""Request headers a browser client is permitted to send.
+
+Named rather than wildcarded, and each one is a header §26 actually defines:
+`Idempotency-Key` on every mutating cost-incurring endpoint (§26.3), `Last-Event-ID` on
+both SSE routes (§7.5), and Turnstile's token at §6.3's checkpoints. The two signed
+machine surfaces are absent deliberately — an operator's tooling and Track A are not
+browsers, and a browser has no business sending either signature.
+"""
+
+
+class SecurityHeadersMiddleware:
+    """Adds §21.7's headers to every response.
+
+    A raw ASGI middleware rather than `BaseHTTPMiddleware`, because this application
+    streams: `BaseHTTPMiddleware` wraps the response body in an anyio task pair, which
+    buffers SSE and turns a chat turn that should arrive token by token into one that
+    arrives at the end. Editing the `http.response.start` message leaves the body stream
+    untouched.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        path = str(scope.get("path", ""))
+        secure = str(scope.get("scheme", "")) == "https"
+
+        async def send_with_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers: list[tuple[bytes, bytes]] = list(message.get("headers", []))
+                for name, value in SECURITY_HEADERS.items():
+                    if name == "Content-Security-Policy" and path in DOCUMENTATION_PATHS:
+                        continue
+                    headers.append((name.lower().encode("latin-1"), value.encode("latin-1")))
+                if secure:
+                    headers.append(
+                        (HSTS_HEADER.lower().encode("latin-1"), HSTS_VALUE.encode("latin-1"))
+                    )
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
+
+def cors_middleware(app: FastAPI, origins: Sequence[str]) -> None:
+    """Register §21.7's CORS policy, or none at all where no origin is configured.
+
+    **No origins means the middleware is not added**, rather than added with an empty list.
+    The two behave identically for a browser, and not adding it is the honest statement:
+    this deployment permits no cross-origin browser client, and there is no middleware
+    sitting in the stack implying otherwise.
+    """
+    if not origins:
+        return
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(origins),
+        allow_credentials=False,
+        allow_methods=list(ALLOWED_METHODS),
+        allow_headers=list(ALLOWED_HEADERS),
+        # `Last-Event-ID` is a *request* header a browser sends on an SSE reconnect, but
+        # the id itself travels in the event stream — so nothing needs exposing beyond the
+        # correlation id an operator quotes in a support conversation.
+        expose_headers=["X-Correlation-ID"],
+        max_age=600,
+    )
+
+
+__all__ = [
+    "ALLOWED_HEADERS",
+    "ALLOWED_METHODS",
+    "DOCUMENTATION_PATHS",
+    "HSTS_HEADER",
+    "HSTS_VALUE",
+    "SECURITY_HEADERS",
+    "SecurityHeadersMiddleware",
+    "cors_middleware",
+]

@@ -41,7 +41,11 @@ async def _book_document_with_chunk(session: AsyncSession) -> CorpusChunk:
         document,
         body="Sorting algorithms compare and exchange elements.",
         order_index=0,
+        # `page` and `bbox` travel together on a paginated chunk (§10.4, §32.38): a page
+        # whose rectangle was lost addresses nothing and cannot satisfy §10.12's second
+        # check, and the schema's own constraint says so.
         page=42,
+        bbox={"x0": 72.0, "y0": 108.0, "x1": 523.0, "y1": 141.0},
         english_configuration="english",
         arabic_configuration="arabic",
     )

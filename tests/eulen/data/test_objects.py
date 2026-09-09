@@ -60,12 +60,19 @@ def _unique_bytes() -> bytes:
 # ------------------------------------------------------------------- pure functions ---
 
 
-def test_the_four_prefixes_of_section_4_3_are_four() -> None:
+def test_the_four_prefixes_of_section_4_3_are_four_plus_section_25_4s() -> None:
+    """§4.3's four, and the fifth §25.4 asks for by name.
+
+    The fifth is not a convenience: §25.4 requires the platform-side account archive to
+    land "in its own storage prefix", separate from the `exp/` namespace the product's own
+    download path enumerates, and only its *lifecycle* is shared.
+    """
     assert {prefix.name for prefix in StoragePrefix} == {
         "ATTACHMENT",
         "PAGE_IMAGE",
         "EXPORT",
         "TEMPORARY",
+        "ACCOUNT_EXPORT",
     }
 
 
@@ -89,8 +96,11 @@ def test_every_prefix_declares_its_retention() -> None:
 
     export = RETENTION[StoragePrefix.EXPORT]
     temporary = RETENTION[StoragePrefix.TEMPORARY]
+    account = RETENTION[StoragePrefix.ACCOUNT_EXPORT]
     assert export is not None and export.days == 7
     assert temporary is not None and temporary.days == 1
+    # §25.4: "deleted after 7 days, matching §4.3's `exp/` lifecycle."
+    assert account is not None and account.days == 7
 
 
 def test_a_key_is_its_prefix_and_nothing_but_the_digest() -> None:

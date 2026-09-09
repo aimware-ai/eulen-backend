@@ -30,6 +30,16 @@ reaches the assembler.
 so categorised can never override a guardrail, so it is withheld from the turn rather
 than ranked into it. §12.2 of the blueprint settles that the conflict is resolved
 silently — no error, no "your memory was overridden" surface.
+
+**Every mutation streams a memory event** (§11.6, §4.5, Phase 12). "Memory events
+(created/edited/superseded/deleted) stream to Tinybird as an append-only log; Tinybird is
+**never** the live store the panel reads and writes." The log carries the transition, the
+category and the actor — never the fact's text, because a student's hard delete (§4.6)
+must not leave a copy of what they deleted in an analytics store nobody would think to
+purge. It is emitted here rather than at each of the three call sites for the reason
+`analytics/streams.py` records: those sites reach this module through three different
+runtimes, and a nullable analytics parameter on every memory mutation would be the price
+of a sink whose entire failure mode is a missing row.
 """
 
 from __future__ import annotations
@@ -46,9 +56,59 @@ from sqlalchemy import delete as sql_delete
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.analytics.streams import record_memory_event
 from eulen.memory.models import MemoryCategory, MemoryStatus, UserMemory
 
 logger = logging.getLogger(__name__)
+
+ACTOR_STUDENT: Final = "student"
+ACTOR_SYSTEM: Final = "system"
+"""§4.6's distinction, as the log's own field.
+
+"A **system-initiated** memory supersession sets `status='superseded'` rather than
+deleting. That is not an exception to the hard-delete rule — it is a different operation
+with a different actor." A log that could not tell the two apart could audit neither.
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class _Recorded:
+    """One memory's identity, read off the row before it stops existing."""
+
+    user_id: uuid.UUID
+    memory_id: uuid.UUID
+    category: MemoryCategory
+
+    @staticmethod
+    def of(memory: UserMemory) -> _Recorded:
+        return _Recorded(user_id=memory.user_id, memory_id=memory.id, category=memory.category)
+
+
+async def _log(memory: UserMemory, *, action: str, actor: str) -> None:
+    await _log_recorded(_Recorded.of(memory), action=action, actor=actor)
+
+
+async def _log_recorded(recorded: _Recorded, *, action: str, actor: str) -> None:
+    await record_memory_event(
+        occurred_at=datetime.now(UTC),
+        user_id=str(recorded.user_id),
+        memory_id=str(recorded.memory_id),
+        action=action,
+        category=recorded.category.value,
+        actor=actor,
+    )
+
+
+def _actor(source_turn_id: uuid.UUID | None) -> str:
+    """Who wrote this fact.
+
+    A `source_turn_id` means §11.3's lifecycle judge extracted it from a turn — system-
+    initiated. Its absence means the student wrote it in the panel themselves, which is the
+    one path `memory/router.py` takes when it files a fact with a null provenance
+    (§11.2).
+    """
+    return ACTOR_SYSTEM if source_turn_id is not None else ACTOR_STUDENT
+
 
 KEYWORD_WEIGHT: Final = 0.5
 VECTOR_WEIGHT: Final = 0.35
@@ -236,6 +296,7 @@ async def add(
     )
     session.add(memory)
     await session.flush()
+    await _log(memory, action="created", actor=_actor(source_turn_id))
     return memory
 
 
@@ -250,13 +311,19 @@ async def edit(session: AsyncSession, memory: UserMemory, *, content: str) -> Us
     memory.content = content
     memory.embedding = None
     await session.flush()
+    await _log(memory, action="edited", actor=ACTOR_STUDENT)
     return memory
 
 
 async def delete(session: AsyncSession, memory: UserMemory) -> None:
     """A student's own delete — a real `DELETE`, never a soft flag (§4.6, §11.4)."""
+    recorded = _Recorded.of(memory)
     await session.execute(sql_delete(UserMemory).where(UserMemory.id == memory.id))
     await session.flush()
+    # Read off the row **before** the delete: the instance is stale afterwards, and a
+    # deletion that could not be logged because the thing it deleted is gone would be the
+    # one memory event the audit trail most needs.
+    await _log_recorded(recorded, action="deleted", actor=ACTOR_STUDENT)
     logger.info("Memory deleted by its owner", extra={"memory_id": str(memory.id)})
 
 
@@ -270,6 +337,7 @@ async def supersede(session: AsyncSession, memory: UserMemory) -> UserMemory:
     """
     memory.status = MemoryStatus.SUPERSEDED
     await session.flush()
+    await _log(memory, action="superseded", actor=ACTOR_SYSTEM)
     return memory
 
 

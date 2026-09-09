@@ -61,7 +61,7 @@ from enum import StrEnum
 from pydantic import BaseModel
 
 from eulen.accounts.credits import CreditService, refusal_error
-from eulen.accounts.entitlements import entitlements_for
+from eulen.accounts.entitlements import QueuePriority, entitlements_for
 from eulen.accounts.ledger import ModelCall, Purpose, Reservation
 from eulen.accounts.metering import ACTION_POOL, Action
 from eulen.accounts.subscriptions import Subscription
@@ -245,6 +245,38 @@ class Turn:
         self._calls.append(call)
 
 
+class PlatformWork:
+    """Model calls with no triggering turn, recorded against no student (§18.9 Group A).
+
+    Deliberately smaller than `Turn`: no `parse`, no `stream`, and no `Attribution`. A
+    Group A call has one attribution and it is not a choice, so offering the parameter
+    would offer a way to get it wrong; and the two calls §18.9 names — a recap's phrasing
+    and a readiness probe — are both single, short, non-streamed completions.
+    """
+
+    def __init__(self, *, client: InferenceClient, admission: AdmissionController) -> None:
+        self._client = client
+        self._admission = admission
+        self._calls: list[tuple[Purpose, ModelCall]] = []
+
+    @property
+    def calls(self) -> tuple[tuple[Purpose, ModelCall], ...]:
+        """Every call made, for the platform-cost stream. Never settled against a bucket."""
+        return tuple(self._calls)
+
+    async def complete(self, request: InferenceRequest) -> Completion:
+        """One admitted, recorded platform call."""
+        async with self._admission.admit(QueuePriority.STANDARD):
+            try:
+                completion = await self._client.complete(request)
+            except ProviderError:
+                await self._admission.record_failure()
+                raise
+            await self._admission.record_success()
+        self._calls.append((request.purpose, completion.usage.as_model_call(request.purpose)))
+        return completion
+
+
 class MeteredInference:
     """§18's metering and §20's admission, composed around the provider client.
 
@@ -391,6 +423,33 @@ class MeteredInference:
                     at=recorded_at,
                 )
             for purpose, call in turn.platform_calls:
+                await self._credits.record_platform_call(purpose=purpose, call=call, at=recorded_at)
+
+    @asynccontextmanager
+    async def platform(self) -> AsyncIterator[PlatformWork]:
+        """Run a model call that no student turn triggered (§18.9 Group A).
+
+        **The one shape §18.9 Group A has and the other groups do not: no reservation, no
+        subscription, no bucket, and no student to attribute to.** The weekly recap's
+        phrasing call (§17.3) is the concrete case — "that call has no triggering turn, so
+        it is platform cost" — and a readiness probe that touches the inference endpoint
+        (§25.5) is the other.
+
+        It cannot reuse `turn` or `attributed`, and the reason is structural rather than
+        stylistic: both take a `Subscription` and a `Reservation`, and a Group A call has
+        neither. Passing a synthesised one would be inventing a student, which is exactly
+        what the founder attribution rule forbids in the other direction.
+
+        **Admitted at the Standard class** (§20.2). A platform call must never displace a
+        student's turn in the queue: the recap is generated on a schedule and nobody is
+        waiting on it, while every request in front of it has somebody who is.
+        """
+        work = PlatformWork(client=self._client, admission=self._admission)
+        try:
+            yield work
+        finally:
+            recorded_at = datetime.now(UTC)
+            for purpose, call in work.calls:
                 await self._credits.record_platform_call(purpose=purpose, call=call, at=recorded_at)
 
     async def _settle(self, subscription: Subscription, turn: Turn) -> None:

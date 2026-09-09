@@ -38,7 +38,8 @@ from eulen.accounts.metering import (
 )
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
-from eulen.analytics.tinybird import CostLedgerStream
+from eulen.analytics.activity import Activity
+from eulen.analytics.tinybird import CostEvent, CostLedgerStream
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
 from eulen.inference.client import (
@@ -499,3 +500,65 @@ async def test_a_stream_that_fails_midway_releases_the_turn(
 
     assert reservation_id is not None
     assert (await ledger_row(database, reservation_id)).status is LedgerStatus.RELEASED
+
+
+# -------------------------------------------------- §18.9 Group A: no triggering turn ---
+
+
+async def test_a_platform_call_reaches_the_stream_and_no_bucket(
+    database: Database,
+    redis: RedisConnection,
+    api_settings: AppSettings,
+) -> None:
+    """§18.9 Group A's one shape: no reservation, no subscription, no student.
+
+    The weekly recap's phrasing call (§17.3) and a readiness probe against the inference
+    endpoint (§25.5) are the two concrete cases. Neither can go through `turn` or
+    `attributed` — both take a `Subscription` and a `Reservation`, and synthesising one
+    would be inventing a student, which is what the founder attribution rule forbids in the
+    other direction.
+    """
+    recorded: list[CostEvent] = []
+
+    class _Capturing(CostLedgerStream):
+        async def record(self, *events: CostEvent) -> bool:
+            recorded.extend(events)
+            return True
+
+    capturing = _Capturing(httpx2.AsyncClient(), api_url=None, token=None, datasource="unused")
+    service = metered(
+        database,
+        redis,
+        CreditService(api_settings, BucketEngine(redis), capturing, overage_purchasable=False),
+        lambda _: httpx.Response(
+            200, json=completion_payload(prompt_tokens=11, completion_tokens=5)
+        ),
+    )
+
+    async with service.platform() as work:
+        completion = await work.complete(chat(Purpose.AGENT_TASK))
+
+    assert completion.usage.output_tokens == 5
+    assert len(recorded) == 1
+    assert recorded[0].user_id is None
+    assert recorded[0].reservation_id is None
+    assert recorded[0].action is None
+    assert recorded[0].purpose == Purpose.AGENT_TASK.value
+    # `product`, because this is the request-path enum's default and a Group A call is
+    # still Eulen's own product cost — §32.72's development activities are a different
+    # axis entirely.
+    assert recorded[0].activity is Activity.PRODUCT
+
+
+async def test_a_failed_platform_call_records_nothing_and_raises(
+    database: Database, redis: RedisConnection, metering: CreditService
+) -> None:
+    """A recap that could not be phrased is silence, which is §17.3's own default — but the
+    caller is told, so it does not store an empty one."""
+    service = metered(
+        database, redis, metering, lambda _: httpx.Response(503, json={"error": "down"})
+    )
+
+    with pytest.raises(ProviderError):
+        async with service.platform() as work:
+            await work.complete(chat(Purpose.AGENT_TASK))

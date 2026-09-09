@@ -352,10 +352,17 @@ def _stream(
 
 
 async def _dispatch_post_turn(request: Request, prepared: Prepared) -> None:
-    """Enqueue what happens after the answer (§11.3, §18.3).
+    """Enqueue what happens after the answer (§11.3, §17.2, §18.3).
 
-    Never inside the turn, and never able to fail it: an unreachable broker costs a fact
-    or a thread's name, which is the degradation §11.6 already takes as its posture.
+    Never inside the turn, and never able to fail it: an unreachable broker costs a fact,
+    a thread's name or a day on a streak, which is the degradation §11.6 already takes as
+    its posture.
+
+    §17.2's activity roll is keyed on the **generation**, not the message, because the
+    streak counts "a message sent and answered" — and the generation is the only row that
+    knows whether the second half happened. The job re-reads its status and declines for a
+    turn that failed, was cancelled, or is somehow still streaming, so dispatching here
+    unconditionally cannot inflate a streak.
     """
     runtime = runtime_of(request)
     if runtime.queue is None:
@@ -364,6 +371,7 @@ async def _dispatch_post_turn(request: Request, prepared: Prepared) -> None:
     try:
         await runtime.queue.enqueue_job("extract_memory", str(prepared.user_message_id))
         await runtime.queue.enqueue_job("generate_title", str(prepared.thread.id))
+        await runtime.queue.enqueue_job("record_activity", str(prepared.generation_id))
     except OSError:
         logger.warning("Post-turn work could not be enqueued", exc_info=True)
 

@@ -70,6 +70,8 @@ from eulen.inference.prompt import region_a
 from eulen.inference.reasoning import ReasoningEffort, effort_for
 from eulen.inference.structured import StructuredOutput
 from eulen.inference.wire import Message as WireMessage
+from eulen.retention.models import NotificationCategory
+from eulen.retention.notifications import Notifier
 
 logger = logging.getLogger(__name__)
 
@@ -171,6 +173,7 @@ class RunCollaborators:
         credit_service: CreditService,
         stream: GenerationStream,
         notifications: NotificationStream,
+        notifier: Notifier,
         settings: AppSettings,
     ) -> None:
         self.database = database
@@ -180,6 +183,7 @@ class RunCollaborators:
         self.credits = credit_service
         self.stream = stream
         self.notifications = notifications
+        self.notifier = notifier
         self.settings = settings
 
 
@@ -289,7 +293,15 @@ async def execute(session_id: uuid.UUID, collaborators: RunCollaborators) -> Non
                 calls=turn.calls,
                 at=datetime.now(UTC),
             )
-        await collaborators.notifications.publish(str(user_id), done(message_id=str(session_id)))
+        # §17.4's `council_ready`: a **durable** notification, not only a stream event.
+        # A session finishes minutes after it was started and the student may well have
+        # closed the tab, which is exactly the case §17.4 requires a durable row for.
+        await collaborators.notifier.raise_for(
+            user_id,
+            category=NotificationCategory.COUNCIL_READY,
+            payload={"council_session_id": str(session_id)},
+            at=datetime.now(UTC),
+        )
 
 
 async def _take(

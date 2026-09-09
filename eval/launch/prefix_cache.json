@@ -1,0 +1,42 @@
+{
+  "activity": "prefix_cache_measurement",
+  "measured_prefix_tokens": 3952,
+  "cold_per_measurement": true,
+  "cache_block_tokens": 1024,
+  "measurements": [
+    {
+      "layout": "identical_replay",
+      "calls": 4,
+      "uncached_input_tokens": 4516,
+      "cached_input_tokens": 10752,
+      "output_tokens": 256,
+      "cached_share": 0.7042
+    },
+    {
+      "layout": "council_trailing_role",
+      "calls": 3,
+      "uncached_input_tokens": 4329,
+      "cached_input_tokens": 7168,
+      "output_tokens": 192,
+      "cached_share": 0.6235
+    },
+    {
+      "layout": "council_system_prompt",
+      "calls": 3,
+      "uncached_input_tokens": 11503,
+      "cached_input_tokens": 0,
+      "output_tokens": 192,
+      "cached_share": 0.0
+    }
+  ],
+  "cached_input_priced_separately": false,
+  "spend": {
+    "activity": "prefix_cache_measurement",
+    "calls": 10,
+    "input_tokens": 20348,
+    "cached_input_tokens": 17920,
+    "output_tokens": 640,
+    "real_cost_usd": "0.0031766400",
+    "recorded_to_stream": false
+  }
+}

@@ -62,9 +62,7 @@ from eulen.chat import service as chat_service
 from eulen.data.engine import Database
 
 router = APIRouter(prefix="/v1", tags=["agent"])
-internal_router = APIRouter(
-    prefix="/internal/v1/agent", tags=["internal"], include_in_schema=False
-)
+internal_router = APIRouter(prefix="/internal/v1/agent", tags=["internal"], include_in_schema=False)
 
 
 # --------------------------------------------------------------------- Deep Research ---
@@ -284,9 +282,7 @@ async def patch_task(
         return _task_response(task)
 
 
-@router.delete(
-    "/tasks/{task_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Cancel a task"
-)
+@router.delete("/tasks/{task_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Cancel a task")
 async def delete_task(
     request: Request, principal: ConsumingPrincipalDep, task_id: uuid.UUID
 ) -> None:

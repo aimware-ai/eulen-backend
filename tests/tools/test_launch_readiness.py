@@ -1,0 +1,473 @@
+"""§33.1's launch-readiness instruments, and the spend recorder all three share.
+
+**None of these can be run against a live provider in CI** (§29.3 exercises the inference
+provider against recorded fixtures), so what is asserted here is everything that does not
+need one: the prompt construction, the measurement arithmetic, the refusals, and the
+reports. The provider round trip is the part a founder runs by hand at launch, and
+`OPERATIONS.md` §7 carries the commands.
+
+**Every one records its spend under its own `activity`** (§32.72). That is asserted in
+`tests/eulen/analytics/test_activity.py`, which holds the dimension's acceptance criteria;
+what is asserted here is that each tool reaches for the right member.
+"""
+
+from __future__ import annotations
+
+import json
+from decimal import Decimal
+from typing import Any
+
+import httpx2
+import pytest
+
+from config import Environment, load_settings
+from eulen.analytics.activity import Activity
+from tools import ledger, load_test, prefix_cache, spend
+
+
+class FakeUsage:
+    """The provider's `usage` block, in the OpenAI-compatible shape the route speaks."""
+
+    def __init__(self, prompt: int, completion: int, cached: int = 0) -> None:
+        self.prompt_tokens = prompt
+        self.completion_tokens = completion
+        self.prompt_tokens_details = _Details(cached) if cached else None
+
+
+class _Details:
+    def __init__(self, cached: int) -> None:
+        self.cached_tokens = cached
+
+
+# ------------------------------------------------------------------ the recorder ---
+
+
+def test_usage_is_read_from_the_providers_own_block() -> None:
+    """§12's standard: "recorded token counts equal the provider's own reported usage".
+
+    `input_tokens` is the **uncached remainder**, because `TokenRates.cost_usd` prices
+    cached input separately and adding the two would bill the cached portion twice.
+    """
+    measured = spend.usage_from(FakeUsage(prompt=1_332, completion=64, cached=1_024))
+
+    assert measured.input_tokens == 308
+    assert measured.cached_input_tokens == 1_024
+    assert measured.output_tokens == 64
+
+
+def test_a_missing_usage_block_yields_nothing_rather_than_a_guess() -> None:
+    """A fabricated number is the one thing that cannot satisfy a measurement."""
+    assert spend.usage_from(None).empty is True
+
+
+def test_usage_accumulates_across_calls() -> None:
+    total = spend.Usage(input_tokens=10, output_tokens=5) + spend.Usage(
+        input_tokens=1, cached_input_tokens=2, output_tokens=3
+    )
+
+    assert (total.input_tokens, total.cached_input_tokens, total.output_tokens) == (11, 2, 8)
+
+
+def test_the_rates_come_from_the_one_configuration_surface() -> None:
+    """A recorder with its own pricing would eventually disagree with the ledger it is
+    meant to be summable against."""
+    settings = load_settings(Environment.TEST)
+    rates = spend.rates_from(settings)
+
+    assert rates.input_per_million == Decimal(str(settings.inference_input_price_per_million))
+    assert rates.cached_input_per_million is None
+
+
+def test_the_run_report_stands_whether_or_not_the_sink_was_reachable() -> None:
+    """§32.72's obligation: an activity run before the mechanism is reachable still records
+    its own spend in its run report."""
+    settings = load_settings(Environment.TEST)
+    recorder = spend.recorder(settings, httpx2.AsyncClient(), Activity.OCR_BAKEOFF)
+
+    report = recorder.report()
+
+    assert report["activity"] == "ocr_bakeoff"
+    assert report["recorded_to_stream"] is False
+    assert report["calls"] == 0
+
+
+# ------------------------------------------------------------------- the load test ---
+
+
+def test_the_prompt_is_sized_with_eulens_own_tokenizer() -> None:
+    """The number on the command line is the number the provider sees.
+
+    Prose rather than random padding, because a tokenizer compresses natural language and
+    does not compress noise — a prompt padded with noise would reach the requested token
+    count at a fraction of a real RAG payload's character count.
+    """
+    from eulen.inference.tokens import count_text
+
+    prompt = load_test.build_prompt(4_000)
+    measured = count_text(prompt)
+
+    assert 3_500 < measured < 4_500
+    assert load_test.QUESTION in prompt
+
+
+def test_a_level_result_reports_percentiles_and_throughput() -> None:
+    """§20.4's question is where throughput stops rising and latency starts."""
+    result = load_test.LevelResult(
+        concurrency=4, requests=4, failures=0, wall_seconds=2.0, latencies=[1.0, 2.0, 3.0, 4.0]
+    )
+
+    payload = result.as_json()
+
+    assert payload["throughput_per_second"] == 2.0
+    assert payload["latency_seconds"]["p50"] == 3.0
+    assert payload["latency_seconds"]["max"] == 4.0
+
+
+def test_a_level_with_no_completions_reports_no_latency_rather_than_zero() -> None:
+    """Zero latency would claim every request was instant."""
+    payload = load_test.LevelResult(
+        concurrency=1, requests=1, failures=1, wall_seconds=1.0
+    ).as_json()
+
+    assert payload["latency_seconds"]["p50"] is None
+    assert payload["throughput_per_second"] == 0.0
+
+
+def test_the_load_test_refuses_when_no_provider_is_configured() -> None:
+    """A load test with nothing to load is a broken instrument, not a passing run."""
+    assert load_test.main(["--requests", "1"]) == load_test.EXIT_UNRUNNABLE
+
+
+# --------------------------------------------------------------- the prefix cache ---
+
+
+def test_a_prefix_below_one_cache_block_is_refused() -> None:
+    """§33.1 item 4: a prefix below 1,024 tokens reports zero cached input however often it
+    is replayed — "a threshold rather than an absence".
+
+    A measurement taken under it answers nothing, so the run refuses rather than producing
+    a confident zero.
+    """
+    assert (
+        prefix_cache.main(["--prefix-tokens", str(prefix_cache.CACHE_BLOCK_TOKENS - 1)])
+        == prefix_cache.EXIT_UNRUNNABLE
+    )
+
+
+def test_the_cached_share_is_none_where_nothing_was_measured() -> None:
+    measurement = prefix_cache.Measurement(label="identical_replay", calls=0, usage=spend.Usage())
+
+    assert measurement.cached_share is None
+    assert measurement.as_json()["cached_share"] is None
+
+
+def test_the_cached_share_is_the_multiplier_a_rate_would_apply_to() -> None:
+    """The response reports tokens, not money — so what the run produces is the share, and
+    a published rate turns it into a saving."""
+    measurement = prefix_cache.Measurement(
+        label="council_trailing_role",
+        calls=3,
+        usage=spend.Usage(input_tokens=924, cached_input_tokens=3_072, output_tokens=192),
+    )
+
+    assert measurement.cached_share == pytest.approx(3_072 / 3_996)
+
+
+def test_the_panelist_roles_differ_so_the_comparison_measures_a_layout() -> None:
+    """A comparison in which every panelist sent identical bytes would measure
+    deduplication rather than §32.32's layout."""
+    assert len(set(prefix_cache.ROLE_INSTRUCTIONS)) == len(prefix_cache.ROLE_INSTRUCTIONS)
+
+
+def test_the_shared_prefix_is_built_above_the_cache_block() -> None:
+    from eulen.inference.tokens import count_text
+
+    assert count_text(prefix_cache.build_prefix(4_096)) > prefix_cache.CACHE_BLOCK_TOKENS
+
+
+# ------------------------------------------------------------------ the ledger ---
+
+
+def stream_over(rows: list[dict[str, Any]]) -> Any:
+    """A configured cost-ledger stream whose SQL endpoint answers with `rows`.
+
+    Substituted for `build_cost_ledger_stream` rather than patching the HTTP client
+    globally: what the tool must get right is the arithmetic over what the stream returns,
+    and a global patch would also intercept clients these tests do not own.
+    """
+    from eulen.analytics.tinybird import CostLedgerStream
+
+    def respond(_request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json={"data": rows})
+
+    return CostLedgerStream(
+        httpx2.AsyncClient(transport=httpx2.MockTransport(respond)),
+        api_url="https://api.tinybird.example",
+        token="p.test",
+        datasource="eulen_cost_ledger",
+    )
+
+
+async def test_the_register_lists_every_activity_including_the_ones_that_never_ran(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§18.9's register is an inventory before it is a measurement.
+
+    An activity that has not run yet is a zero with a name rather than an absence a reader
+    has to notice.
+    """
+    monkeypatch.setattr(
+        ledger, "load_settings", lambda _environment: load_settings(Environment.TEST)
+    )
+    monkeypatch.setattr(
+        ledger,
+        "build_cost_ledger_stream",
+        lambda _settings, _http: stream_over(
+            [
+                {"activity": "product", "calls": 10, "real_cost_usd": "1.25"},
+                {"activity": "load_test", "calls": 4, "real_cost_usd": "0.50"},
+            ]
+        ),
+    )
+
+    status, payload = await ledger.register(days=30)
+
+    assert status == ledger.EXIT_OK
+    assert len(payload["activities"]) == len(Activity)
+    assert payload["product_cost_usd"] == "1.25"
+    assert payload["development_cost_usd"] == "0.50"
+
+
+async def test_the_register_reports_no_measurement_rather_than_zero(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ "There is nothing to report" is not the same fact as "nothing was spent"."""
+    monkeypatch.setattr(
+        ledger, "load_settings", lambda _environment: load_settings(Environment.TEST)
+    )
+
+    status, payload = await ledger.register(days=30)
+
+    assert status == ledger.EXIT_UNMEASURED
+    assert "error" in payload
+
+
+async def test_w_aux_is_measured_against_the_same_baseline_the_settle_path_divides_by(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A calibration that divided by a different baseline would produce a coefficient that
+    never reconciles against the ledger it came from."""
+    settings = load_settings(Environment.TEST)
+    monkeypatch.setattr(ledger, "load_settings", lambda _environment: settings)
+
+    from eulen.accounts.ledger import baseline_cost
+
+    # Ten turns whose auxiliary calls cost exactly four credits in total, where a credit is
+    # the cost of one Low-reasoning message (§18.3) — so the measured coefficient is 0.4.
+    auxiliary = baseline_cost(spend.rates_from(settings)) * Decimal(4)
+    monkeypatch.setattr(
+        ledger,
+        "build_cost_ledger_stream",
+        lambda _settings, _http: stream_over(
+            [
+                {
+                    "turns": 10,
+                    "auxiliary_calls": 30,
+                    "auxiliary_cost_usd": str(auxiliary),
+                    "primary_cost_usd": "1.0",
+                }
+            ]
+        ),
+    )
+
+    status, payload = await ledger.w_aux(days=30)
+
+    assert status == ledger.EXIT_OK
+    assert payload["measured_w_aux"] == "0.4000"
+    assert payload["auxiliary_calls_per_turn"] == 3.0
+    # Reported, never applied: §33.1 item 2 routes a large gap back to the founders.
+    assert payload["configured_w_aux"] == str(Decimal(str(settings.credit_weight_auxiliary)))
+    assert set(payload["purposes_counted"]) == {
+        "router",
+        "memory_lifecycle",
+        "compaction",
+        "title",
+        "skill_suggestion",
+    }
+
+
+async def test_w_aux_reports_no_measurement_where_there_is_no_traffic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§33.1 item 2 measures from real traffic; there is none to measure yet."""
+    monkeypatch.setattr(
+        ledger, "load_settings", lambda _environment: load_settings(Environment.TEST)
+    )
+
+    status, payload = await ledger.w_aux(days=30)
+
+    assert status == ledger.EXIT_UNMEASURED
+    assert "error" in payload
+
+
+def test_the_ledger_cli_prints_json(capsys: pytest.CaptureFixture[str]) -> None:
+    """JSON on stdout, for the reason `tools/retrieval_eval.py` records: the two readers are
+    a person scanning a log and a job archiving the run."""
+    status = ledger.main(["--report", "register", "--days", "1"])
+    printed = json.loads(capsys.readouterr().out)
+
+    assert status == ledger.EXIT_UNMEASURED
+    assert printed["report"] == "register"
+
+
+# ------------------------------------------- the orchestration, over a fake SDK client ---
+
+
+class FakeCompletions:
+    """`client.chat.completions`, answering with a fixed `usage` block.
+
+    §29.3 exercises the inference provider against recorded fixtures rather than a live
+    account, and the two instruments below are no exception: what is asserted is the
+    orchestration — the concurrency, the replay order, the accumulation — not the provider.
+    """
+
+    def __init__(self, owner: FakeClient) -> None:
+        self._owner = owner
+
+    async def create(self, **kwargs: Any) -> Any:
+        self._owner.calls.append(kwargs)
+        if self._owner.fails:
+            raise RuntimeError("provider unreachable")
+
+        class _Completion:
+            usage = FakeUsage(prompt=1_332, completion=64, cached=1_024)
+
+        return _Completion()
+
+
+class FakeChat:
+    def __init__(self, owner: FakeClient) -> None:
+        self.completions = FakeCompletions(owner)
+
+
+class FakeClient:
+    """An `AsyncOpenAI` stand-in recording every request it was given."""
+
+    def __init__(self, *, fails: bool = False, **_kwargs: Any) -> None:
+        self.fails = fails
+        self.calls: list[dict[str, Any]] = []
+        self.chat = FakeChat(self)
+        self.closed = False
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+def configured(monkeypatch: pytest.MonkeyPatch, module: Any, *, fails: bool = False) -> list[Any]:
+    """Point a tool at a configured provider whose SDK client is a fake."""
+    import openai
+
+    settings = load_settings(Environment.TEST).model_copy(
+        update={
+            "inference_base_url": "https://provider.example/v1",
+            "inference_model": "a-model",
+            "inference_api_key": "sk-test",
+        }
+    )
+    monkeypatch.setattr(module, "load_settings", lambda _environment: settings)
+    built: list[Any] = []
+
+    def make(**kwargs: Any) -> FakeClient:
+        client = FakeClient(fails=fails, **kwargs)
+        built.append(client)
+        return client
+
+    monkeypatch.setattr(openai, "AsyncOpenAI", make)
+    return built
+
+
+async def test_the_load_test_walks_every_level_and_reports_its_spend(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One row per concurrency level, because §20.4's question is where the knee is and one
+    level cannot show a knee."""
+    clients = configured(monkeypatch, load_test)
+
+    status, payload = await load_test.run(levels=(1, 2), prompt_tokens=2_048, requests=4)
+
+    assert status == load_test.EXIT_OK
+    assert [level["concurrency"] for level in payload["levels"]] == [1, 2]
+    assert all(level["failures"] == 0 for level in payload["levels"])
+    assert len(clients[0].calls) == 8
+    # §18.9 Group D: recorded under its own activity, with the provider's own counts.
+    assert payload["spend"]["activity"] == "load_test"
+    assert payload["spend"]["calls"] == 8
+    assert payload["spend"]["cached_input_tokens"] == 8 * 1_024
+
+
+async def test_a_failing_provider_is_counted_rather_than_raised(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A load test measures failure as well as latency; a run that aborted on the first
+    error would report nothing about the level it was probing."""
+    configured(monkeypatch, load_test, fails=True)
+
+    status, payload = await load_test.run(levels=(2,), prompt_tokens=1_024, requests=2)
+
+    assert status == load_test.EXIT_OK
+    assert payload["levels"][0]["failures"] == 2
+    assert payload["spend"]["calls"] == 0
+
+
+async def test_the_prefix_cache_run_measures_the_replay_and_both_council_layouts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§33.1 item 4's two remaining questions, as far as the API can answer them.
+
+    The Council comparison is §32.32's claim with a number behind it: the same panel, once
+    with the role appended and once with it prepended as a distinct system prompt.
+    """
+    clients = configured(monkeypatch, prefix_cache)
+
+    status, payload = await prefix_cache.run(replays=2, panelists=2, prefix_tokens=2_048)
+
+    assert status == prefix_cache.EXIT_OK
+    assert [row["layout"] for row in payload["measurements"]] == [
+        "identical_replay",
+        "council_trailing_role",
+        "council_system_prompt",
+    ]
+    # The trailing-role layout sends the shared prefix as one user message and the role as
+    # a second; the system-prompt layout puts a distinct system message in front of it.
+    trailing = clients[0].calls[2]["messages"]
+    prepended = clients[0].calls[4]["messages"]
+    assert [message["role"] for message in trailing] == ["user", "user"]
+    assert [message["role"] for message in prepended] == ["system", "user"]
+    assert payload["spend"]["activity"] == "prefix_cache_measurement"
+    # Tokens, not money: whether the route *prices* cached input differently is a pricing
+    # question the response cannot answer, so the run states the current assumption.
+    assert payload["cached_input_priced_separately"] is False
+
+
+def test_the_prefix_cache_cli_prints_json(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    configured(monkeypatch, prefix_cache)
+
+    status = prefix_cache.main(["--replays", "1", "--panelists", "1"])
+    printed = json.loads(capsys.readouterr().out)
+
+    assert status == prefix_cache.EXIT_OK
+    assert printed["cache_block_tokens"] == prefix_cache.CACHE_BLOCK_TOKENS
+
+
+def test_the_load_test_cli_prints_json(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    configured(monkeypatch, load_test)
+
+    status = load_test.main(["--concurrency", "1", "--requests", "1"])
+    printed = json.loads(capsys.readouterr().out)
+
+    assert status == load_test.EXIT_OK
+    assert printed["activity"] == "load_test"

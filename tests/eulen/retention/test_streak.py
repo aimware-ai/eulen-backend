@@ -1,0 +1,306 @@
+"""§17.2's streak: the student's own day, counted from what actually happened.
+
+Three properties carry the whole surface and each would fail silently if it broke:
+
+1. **A message sent *and answered*.** A generation that failed, was cancelled or is still
+   streaming is not a study interaction, and counting one would inflate a number the
+   student is shown.
+2. **The student's local day, not UTC's.** §17.2: "a day boundary computed in UTC would
+   break a streak for a student studying at 1am local time, which would be a fabricated
+   loss."
+3. **The roll counts rather than increments.** §24.3 assumes at-least-once execution, so
+   the job runs twice sooner or later — and an increment would fabricate a turn that
+   §17.3's recap then reports back to the student.
+
+And one property that is an absence: **there is no notification for a broken streak**, and
+`NotificationCategory` contains no member that could express one (§17.2, §17.4).
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from eulen.accounts.models import User
+from eulen.chat.models import Generation, GenerationStatus, Message, MessageRole, Thread
+from eulen.retention import streak as streaks
+from eulen.retention.models import DailyActivity, NotificationCategory
+
+AMMAN = "Asia/Amman"
+"""Jordan's zone — the product's primary audience (`AIMWARE_CONCEPT.md` §4.3.1), and three
+hours ahead of UTC, which is what makes the 1am case §17.2 names reproducible."""
+
+
+async def account(session: AsyncSession, *, timezone: str | None = AMMAN) -> User:
+    user = User(
+        email="student@example.edu.jo", email_verified_at=datetime.now(UTC), timezone=timezone
+    )
+    session.add(user)
+    await session.flush()
+    return user
+
+
+async def turn(
+    session: AsyncSession,
+    user: User,
+    *,
+    at: datetime,
+    status: GenerationStatus = GenerationStatus.COMPLETE,
+) -> Generation:
+    """One turn whose generation reached `status` at `at`."""
+    thread = Thread(user_id=user.id)
+    session.add(thread)
+    await session.flush()
+    message = Message(
+        thread_id=thread.id,
+        role=MessageRole.ASSISTANT,
+        content="An answer",
+        branch_root_id=uuid.uuid4(),
+        sequence=1,
+    )
+    session.add(message)
+    await session.flush()
+    generation = Generation(
+        user_id=user.id,
+        message_id=message.id,
+        status=status,
+        purpose="chat",
+        reasoning_effort="high",
+        created_at=at,
+    )
+    session.add(generation)
+    await session.flush()
+    return generation
+
+
+# --------------------------------------------------------------- the local day ---
+
+
+def test_a_1am_local_session_is_counted_on_the_local_day() -> None:
+    """§17.2's own example, and the reason the roll is not computed in UTC.
+
+    A student in Amman studying at 1am on the 7th is at 22:00 UTC on the 6th. A UTC day
+    boundary would file the session on the previous day — and a streak that "broke" because
+    of it would be a fabricated loss.
+    """
+    at = datetime(2026, 9, 6, 22, 0, tzinfo=UTC)
+
+    assert streaks.local_day(at, streaks.resolve_zone(AMMAN)) == date(2026, 9, 7)
+    assert streaks.local_day(at, streaks.resolve_zone(None)) == date(2026, 9, 6)
+
+
+def test_an_unrecognised_zone_falls_back_rather_than_refusing() -> None:
+    """Unlike §14.2's scheduler, which refuses one outright — and the difference is what
+    each is deciding.
+
+    A task refusing to be created because its timezone is unknown is an honest refusal a
+    student can act on. A turn that has already been answered must still be counted;
+    dropping it would silently shorten a streak to protect a label.
+    """
+    assert streaks.resolve_zone("Mars/Olympus") is UTC
+    assert streaks.resolve_zone(None) is UTC
+
+
+# ------------------------------------------------------- what counts as qualifying ---
+
+
+async def test_only_a_completed_generation_rolls_the_day(session: AsyncSession) -> None:
+    """ "A message sent and answered. Not app opens, not idle sessions"."""
+    user = await account(session)
+    at = datetime.now(UTC)
+    await turn(session, user, at=at, status=GenerationStatus.FAILED)
+
+    assert await streaks.record_turn(session, user.id, at=at, timezone_name=AMMAN) is None
+
+    await turn(session, user, at=at, status=GenerationStatus.COMPLETE)
+    rolled = await streaks.record_turn(session, user.id, at=at, timezone_name=AMMAN)
+
+    assert rolled is not None
+    assert rolled.turns == 1
+
+
+async def test_the_roll_counts_rather_than_increments_so_a_retry_cannot_inflate_it(
+    session: AsyncSession,
+) -> None:
+    """§24.3's at-least-once execution, made safe.
+
+    An increment would fabricate a turn — and §17.3's recap reports the figure straight
+    back to the student as "messages exchanged".
+    """
+    user = await account(session)
+    at = datetime.now(UTC)
+    await turn(session, user, at=at)
+    await turn(session, user, at=at)
+
+    first = await streaks.record_turn(session, user.id, at=at, timezone_name=AMMAN)
+    second = await streaks.record_turn(session, user.id, at=at, timezone_name=AMMAN)
+
+    assert first is not None and second is not None
+    assert first.turns == second.turns == 2
+
+
+async def test_the_zone_the_day_was_computed_in_is_recorded_on_the_row(
+    session: AsyncSession,
+) -> None:
+    """So a streak that looks wrong is diagnosable rather than mysterious."""
+    user = await account(session, timezone=None)
+    at = datetime.now(UTC)
+    await turn(session, user, at=at)
+
+    rolled = await streaks.record_turn(session, user.id, at=at, timezone_name=None)
+
+    assert rolled is not None
+    assert rolled.timezone is None
+
+
+# ---------------------------------------------------------------- counting back ---
+
+
+async def roll(session: AsyncSession, user: User, *days: date) -> None:
+    for day in days:
+        session.add(DailyActivity(user_id=user.id, local_day=day, turns=1, timezone=AMMAN))
+    await session.flush()
+
+
+async def test_consecutive_days_count_and_a_gap_ends_the_streak(session: AsyncSession) -> None:
+    user = await account(session)
+    at = datetime.now(UTC)
+    today = streaks.local_day(at, streaks.resolve_zone(AMMAN))
+    await roll(
+        session,
+        user,
+        today,
+        today - timedelta(days=1),
+        today - timedelta(days=2),
+        # A gap: the day before this one is missing, so the streak stops at three.
+        today - timedelta(days=4),
+    )
+
+    current = await streaks.current(session, user.id, at=at, timezone_name=AMMAN)
+
+    assert current.days == 3
+    assert current.last_active_day == today
+    assert current.active_today is True
+
+
+async def test_today_not_yet_studied_does_not_break_a_live_streak(
+    session: AsyncSession,
+) -> None:
+    """The day is not over. A streak that ended yesterday is still live; one that ended the
+    day before is not."""
+    user = await account(session)
+    at = datetime.now(UTC)
+    today = streaks.local_day(at, streaks.resolve_zone(AMMAN))
+    await roll(session, user, today - timedelta(days=1), today - timedelta(days=2))
+
+    current = await streaks.current(session, user.id, at=at, timezone_name=AMMAN)
+
+    assert current.days == 2
+    assert current.active_today is False
+
+
+async def test_a_broken_streak_is_stated_plainly_with_the_last_active_day(
+    session: AsyncSession,
+) -> None:
+    """§17.2: "a broken streak is stated plainly if the student looks for it".
+
+    Zero alone would be unusable copy — "you last studied on Thursday" needs the day, which
+    is why `Streak` carries three fields rather than a number.
+    """
+    user = await account(session)
+    at = datetime.now(UTC)
+    today = streaks.local_day(at, streaks.resolve_zone(AMMAN))
+    await roll(session, user, today - timedelta(days=5))
+
+    current = await streaks.current(session, user.id, at=at, timezone_name=AMMAN)
+
+    assert current.days == 0
+    assert current.last_active_day == today - timedelta(days=5)
+
+
+async def test_an_account_that_has_never_studied_has_no_last_active_day(
+    session: AsyncSession,
+) -> None:
+    """`None` rather than a date, because there is no day to name."""
+    user = await account(session)
+
+    current = await streaks.current(session, user.id, at=datetime.now(UTC), timezone_name=AMMAN)
+
+    assert current.days == 0
+    assert current.last_active_day is None
+
+
+# ------------------------------------------------------------------ milestones ---
+
+
+def test_a_milestone_fires_only_on_the_day_the_rung_was_reached() -> None:
+    """`active_today` is what makes it "just reached" rather than "is currently at".
+
+    Without it, every Dashboard read on a 30-day streak would look like a fresh milestone
+    and the notification would fire once per view.
+    """
+    reached = streaks.Streak(days=7, last_active_day=date(2026, 9, 7), active_today=True)
+    standing = streaks.Streak(days=7, last_active_day=date(2026, 9, 6), active_today=False)
+
+    assert streaks.milestone_reached(reached) == 7
+    assert streaks.milestone_reached(standing) is None
+
+
+def test_a_day_that_is_not_a_rung_is_not_a_milestone() -> None:
+    """§17.4's "rare and factual by default": a ladder, not every day."""
+    assert (
+        streaks.milestone_reached(
+            streaks.Streak(days=8, last_active_day=date(2026, 9, 7), active_today=True)
+        )
+        is None
+    )
+
+
+def test_the_ladder_gets_sparser_rather_than_firing_forever() -> None:
+    """A student on day 400 has proved the habit; telling them so weekly would be
+    re-engagement pressure wearing a milestone's clothes (§17.4)."""
+    gaps = [
+        later - earlier
+        for earlier, later in zip(streaks.MILESTONES, streaks.MILESTONES[1:], strict=False)
+    ]
+
+    assert gaps == sorted(gaps)
+    assert gaps[-1] > gaps[0]
+
+
+# ------------------------------------------------------ the notification that is not ---
+
+
+def test_no_notification_category_can_express_a_broken_streak() -> None:
+    """§17.2's enforcement mechanism, asserted rather than described.
+
+    "The backend emits no notification on streak break — that is enforced by the
+    notification category enum simply not containing one."
+    """
+    names = {category.value for category in NotificationCategory}
+
+    assert "streak_milestone" in names
+    assert not any("break" in name or "broken" in name or "lost" in name for name in names)
+
+
+# ------------------------------------------------------------- the recap's window ---
+
+
+async def test_active_days_is_inclusive_at_both_ends(session: AsyncSession) -> None:
+    """A half-open bound on a date is the off-by-one that silently drops a Sunday."""
+    user = await account(session)
+    monday = date(2026, 8, 31)
+    await roll(session, user, monday, monday + timedelta(days=6))
+
+    days = await streaks.active_days(
+        session, user.id, since=monday, until=monday + timedelta(days=6)
+    )
+
+    assert [day.local_day for day in days] == [monday, monday + timedelta(days=6)]
+
+
+def test_the_zone_helper_returns_a_real_zone_for_a_known_name() -> None:
+    assert streaks.resolve_zone(AMMAN) == ZoneInfo(AMMAN)

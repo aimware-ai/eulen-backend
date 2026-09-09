@@ -1,0 +1,366 @@
+"""The two machine-only surfaces of §23.4 and §25.4.
+
+**`GET /internal/v1/events` is Track A's reconciliation counterpart** (§23.4, §32.64).
+Track A runs a nightly job against Eulen's own API as a resilience backstop for missed
+deliveries, and this returns **the outbox envelopes verbatim** for a time range. Verbatim
+is the whole requirement: reconciliation compares envelopes, so a differently-shaped
+summary is a source that cannot be reconciled against. Nothing here maps, renames or
+filters a field — `sender.envelopes` is one line for exactly that reason.
+
+**`POST /internal/v1/exports/accounts` is §25.4's platform-side export** (§32.69).
+Internal-only, service-authenticated, audited before it runs, and not part of the `/v1`
+surface at all. It is never reachable with a student JWT because it is not on the surface
+a student JWT authenticates against.
+
+**Two surfaces, two credentials, and that separation is deliberate.** The reconciliation
+endpoint is authenticated by the **same shared secret** §23.2 signs the feed with, because
+its counterparty is Track A. The export is authenticated by `ADMIN_API_SECRET`, the
+operator credential §19.6's provisioning surface already uses, because its counterparty is
+an Aimware operator. Sharing one secret would hand Track A the ability to assemble a
+student's complete record.
+
+**Both are signed requests rather than bearer tokens**, in §23.2's published scheme:
+HMAC-SHA256 over `f"{t}." + raw body bytes`, hex-encoded lowercase, 300-second tolerance,
+constant-time comparison. §23.4 is explicit — "as a signed request, not a bearer token in
+a query string" — and reusing the published scheme means one implementation to get right.
+
+**Absent secret means unavailable, never open** (§32.44, §21.1). A deployment with no
+Track A secret refuses every reconciliation read; a deployment with no admin secret
+refuses every export.
+
+**Rate-limited** (§23.4). These are machine surfaces with no student behind them, so the
+limit is generous and exists to bound a stuck client rather than to shape traffic.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import logging
+import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Annotated, Any, Final
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import literal, select, tuple_
+
+from eulen.analytics import account_export
+from eulen.analytics.models import AccountExport, AccountExportStatus
+from eulen.analytics.outbox import OutboundEvent
+from eulen.analytics.runtime import AnalyticsRuntime, runtime_of
+from eulen.analytics.sender import envelopes
+from eulen.analytics.signing import SIGNATURE_HEADER, verify
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/internal/v1", tags=["internal"], include_in_schema=False)
+
+ADMIN_SIGNATURE_HEADER: Final = "X-Eulen-Admin-Signature"
+"""§19.6's operator header, reused rather than a third one invented (§25.4)."""
+
+RUN_ACCOUNT_EXPORT: Final = "run_account_export"
+"""The ARQ job the export surface dispatches."""
+
+MAX_PAGE: Final = 500
+DEFAULT_PAGE: Final = 200
+"""How many envelopes one reconciliation page returns.
+
+Bounded because a nightly reconciliation over a busy month is otherwise one response
+holding every event Eulen has ever emitted, and §26.3 makes pagination cursor-based
+everywhere for exactly that reason.
+"""
+
+
+async def _body(request: Request) -> bytes:
+    """The raw request bytes the signature covers.
+
+    Empty for a `GET`, which is correct and not a weakness: the timestamp inside the
+    signed material is what makes a captured request expire, and the secret is what proves
+    the caller is Track A. The scheme is §23.2's, applied unchanged.
+    """
+    return await request.body()
+
+
+async def require_track_a(
+    request: Request,
+    signature: Annotated[str | None, Header(alias=SIGNATURE_HEADER)] = None,
+) -> None:
+    """Refuse anything not signed with Track A's shared secret (§23.4).
+
+    A **dependency**, so it resolves before FastAPI validates query parameters — an
+    unsigned caller learns nothing about the endpoint's shape from a `422`.
+    """
+    runtime = runtime_of(request)
+    if not verify(runtime.track_a_secret, signature, await _body(request)):
+        logger.warning("Reconciliation request refused")
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
+
+
+async def require_operator(
+    request: Request,
+    signature: Annotated[str | None, Header(alias=ADMIN_SIGNATURE_HEADER)] = None,
+) -> None:
+    """Refuse anything not signed with the operator secret (§25.4)."""
+    runtime = runtime_of(request)
+    if not verify(runtime.admin_secret, signature, await _body(request)):
+        logger.warning("Account-export request refused")
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
+
+
+TrackARequest = Depends(require_track_a)
+OperatorRequest = Depends(require_operator)
+
+
+# ----------------------------------------------------------------- reconciliation ---
+
+
+@dataclass(frozen=True, slots=True)
+class Cursor:
+    """Where a reconciliation page resumes.
+
+    `(occurred_at, event_id)` rather than `occurred_at` alone: two events recorded in the
+    same transaction share an instant, and a cursor on the instant alone would either skip
+    one or return it twice depending on which side of the comparison it fell.
+    """
+
+    occurred_at: datetime
+    event_id: str
+
+    def encode(self) -> str:
+        raw = f"{self.occurred_at.isoformat()}|{self.event_id}".encode()
+        return base64.urlsafe_b64encode(raw).decode("ascii")
+
+    @staticmethod
+    def decode(value: str) -> Cursor | None:
+        """Parse a cursor, or `None` where it is not one this endpoint produced.
+
+        `None` rather than an exception: a malformed cursor is a client bug, and the
+        honest response is a validation error at the route rather than a 500 from a
+        decoder.
+        """
+        try:
+            raw = base64.urlsafe_b64decode(value.encode("ascii")).decode("utf-8")
+            instant, _, identifier = raw.partition("|")
+            if not identifier:
+                return None
+            return Cursor(occurred_at=datetime.fromisoformat(instant), event_id=identifier)
+        except (binascii.Error, UnicodeDecodeError, ValueError):
+            return None
+
+
+class EventPage(BaseModel):
+    """One page of outbox envelopes (§23.4)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    events: list[dict[str, Any]]
+    """The stored envelopes, **verbatim**. Never reshaped — see the module docstring."""
+
+    next_cursor: str | None
+    """Opaque, and opaque on purpose: a cursor a caller can construct is a cursor a caller
+    will construct, and then its encoding is API surface."""
+
+
+@router.get("/events", summary="Outbox envelopes for reconciliation", dependencies=[TrackARequest])
+async def read_events(
+    request: Request,
+    since: datetime,
+    until: datetime,
+    cursor: str | None = None,
+    limit: int = Query(default=DEFAULT_PAGE, ge=1, le=MAX_PAGE),
+) -> EventPage:
+    """§23.4's reconciliation read: every envelope in a time range, in order.
+
+    **Every event, whatever its delivery status.** A reconciliation asks "what should Track
+    A have received", and an endpoint that returned only the rows Eulen believes it
+    delivered would agree with Eulen's own bookkeeping by construction — which is exactly
+    the failure a backstop exists to catch.
+    """
+    runtime = runtime_of(request)
+    parsed = Cursor.decode(cursor) if cursor is not None else None
+    if cursor is not None and parsed is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Malformed cursor."
+        )
+
+    statement = (
+        select(OutboundEvent)
+        .where(OutboundEvent.occurred_at >= since)
+        .where(OutboundEvent.occurred_at < until)
+        .order_by(OutboundEvent.occurred_at, OutboundEvent.event_id)
+        .limit(limit)
+    )
+    if parsed is not None:
+        # A row-value comparison, which Postgres supports natively and which is the only
+        # correct way to resume a two-column ordering: `occurred_at > x OR (occurred_at =
+        # x AND event_id > y)` is the same predicate written out, and the version people
+        # write by hand is the one that drops a row on the boundary.
+        statement = statement.where(
+            tuple_(OutboundEvent.occurred_at, OutboundEvent.event_id)
+            > tuple_(literal(parsed.occurred_at), literal(parsed.event_id))
+        )
+
+    async with runtime.database.session() as session:
+        rows = list((await session.execute(statement)).scalars().all())
+        page = envelopes(rows)
+        last = (
+            Cursor(occurred_at=rows[-1].occurred_at, event_id=rows[-1].event_id).encode()
+            if len(rows) == limit
+            else None
+        )
+    return EventPage(events=page, next_cursor=last)
+
+
+# ---------------------------------------------------------------- account export ---
+
+
+class ExportRequest(BaseModel):
+    """Ask for one account's complete record (§25.4)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    subject_user_id: uuid.UUID
+    requested_by: str = Field(min_length=1, max_length=200)
+    """Who is running this. Required, because "who ran it" is one of the four things
+    §25.4's audit row exists to record."""
+
+    reason: str = Field(min_length=1, max_length=1_000)
+    """Why. Also required, and for the stronger reason: a purpose nobody has to state is a
+    purpose nobody states, and §25.4 names the control "Purpose and audit"."""
+
+
+class ExportResponse(BaseModel):
+    """One export's audit row, and its artifact once there is one."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: uuid.UUID
+    subject_user_id: uuid.UUID
+    status: AccountExportStatus
+    requested_by: str
+    reason: str
+    subject_deleted: bool
+    """§25.4's fifth control, surfaced: a soft-deleted account is exported and **flagged**,
+    because omitting it would misrepresent the record and including it unmarked would
+    misrepresent its status."""
+
+    download_url: str | None
+    """A short-lived presigned URL, or `None` until the archive exists (§4.3).
+
+    Deleted after seven days by the bucket's own lifecycle rule, after which this is
+    `None` again on a row that still says `ready` — which is the honest state: the export
+    happened, and its artifact has expired.
+    """
+
+    created_at: datetime
+    completed_at: datetime | None
+    error_reason: str | None
+
+
+async def _response(runtime: AnalyticsRuntime, row: AccountExport) -> ExportResponse:
+    url: str | None = None
+    if row.storage_key is not None and runtime.storage.is_configured():
+        url = await runtime.storage.presigned_read_url(row.storage_key)
+    return ExportResponse(
+        id=row.id,
+        subject_user_id=row.subject_user_id,
+        status=row.status,
+        requested_by=row.requested_by,
+        reason=row.reason,
+        subject_deleted=row.subject_deleted,
+        download_url=url,
+        created_at=row.created_at,
+        completed_at=row.completed_at,
+        error_reason=row.error_reason,
+    )
+
+
+@router.post(
+    "/exports/accounts",
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Assemble one account's complete record",
+    dependencies=[OperatorRequest],
+)
+async def request_account_export(request: Request, body: ExportRequest) -> ExportResponse:
+    """§25.4's export, requested. **The audit row is committed before anything runs.**
+
+    That ordering is the control, not an implementation detail: an export that was
+    requested and then crashed, was cancelled, or was quietly abandoned still leaves a
+    trace of who asked and why. `202` rather than `200` because the archive is assembled
+    asynchronously — a complete account record is not a request-time operation.
+    """
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        row = await account_export.request(
+            session,
+            subject_user_id=body.subject_user_id,
+            requested_by=body.requested_by,
+            reason=body.reason,
+        )
+        response = await _response(runtime, row)
+        export_id = row.id
+
+    if runtime.queue is not None:
+        await runtime.queue.enqueue_job(RUN_ACCOUNT_EXPORT, str(export_id))
+    else:
+        # An unreachable broker leaves the audit row at `requested`, which is exactly what
+        # that state means. The alternative -- assembling a complete account record inside
+        # a request handler -- is the one thing this endpoint must not do.
+        logger.warning(
+            "Account export queued nowhere; no broker is reachable",
+            extra={"account_export_id": str(export_id)},
+        )
+    return response
+
+
+@router.get(
+    "/exports/accounts/{export_id}",
+    summary="One account export's status",
+    dependencies=[OperatorRequest],
+)
+async def read_account_export(request: Request, export_id: uuid.UUID) -> ExportResponse:
+    """Status, and a short-lived download URL once the archive exists (§25.4, §4.3)."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        row = await session.get(AccountExport, export_id)
+        if row is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+        response = await _response(runtime, row)
+    return response
+
+
+@router.get(
+    "/exports/accounts",
+    summary="The account-export audit trail",
+    dependencies=[OperatorRequest],
+)
+async def list_account_exports(
+    request: Request,
+    subject_user_id: uuid.UUID | None = None,
+    limit: int = Query(default=50, ge=1, le=MAX_PAGE),
+) -> list[ExportResponse]:
+    """Who assembled a complete record of whom, and why (§25.4).
+
+    The reason the audit row is worth having. It is a question somebody eventually asks,
+    and it must be answerable without reading a log archive that has since rotated.
+    """
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        rows = await account_export.listing(session, subject_user_id=subject_user_id, limit=limit)
+        responses = [await _response(runtime, row) for row in rows]
+    return responses
+
+
+def default_window(now: datetime) -> tuple[datetime, datetime]:
+    """The day Track A's nightly reconciliation would ask for.
+
+    Exported so the contract test double and the reconciliation harness agree on what
+    "yesterday" means without either of them choosing.
+    """
+    end = datetime.combine(now.date(), datetime.min.time(), tzinfo=UTC)
+    return end - timedelta(days=1), end
+
+
+__all__ = ["ADMIN_SIGNATURE_HEADER", "RUN_ACCOUNT_EXPORT", "Cursor", "default_window", "router"]

@@ -285,6 +285,7 @@ async def apply_preference_edit(
     language: Language | None,
     reasoning_default: ReasoningTemperature | None,
     web_search_enabled: bool | None,
+    timezone_name: str | None = None,
 ) -> User:
     """Apply whichever preferences the request actually carried (§22.1, §9.5, §10.9).
 
@@ -309,6 +310,11 @@ async def apply_preference_edit(
         user.reasoning_default = reasoning_default
     if web_search_enabled is not None:
         user.web_search_enabled = web_search_enabled
+    if timezone_name is not None:
+        # §14.2's stored default and §17.2's local-day source, one column. Validated in
+        # the route rather than here, so an unrecognised zone is a typed refusal rather
+        # than a database write that only misbehaves at the next streak read.
+        user.timezone = timezone_name
     await session.flush()
     return user
 

@@ -280,10 +280,16 @@ async def test_a_refused_turn_keeps_the_students_own_words(
 # ---------------------------------------------------------------- the post-turn hop ---
 
 
-async def test_a_completed_turn_enqueues_its_memory_and_its_title(
+async def test_a_completed_turn_enqueues_its_memory_its_title_and_its_activity_roll(
     api: httpx2.AsyncClient, api_app: FastAPI, student: ChatRuntime
 ) -> None:
-    """§11.3 and §18.3's work, dispatched after the stream closes rather than inside it."""
+    """§11.3, §18.3 and §17.2's work, dispatched after the stream closes rather than inside
+    it.
+
+    §17.2's activity roll joins the two Phase 6 jobs and is keyed on the **generation**
+    rather than the message, because the streak counts "a message sent and answered" and
+    the generation is the only row that knows whether the second half happened.
+    """
     enqueued: list[str] = []
 
     class _Queue:
@@ -294,7 +300,7 @@ async def test_a_completed_turn_enqueues_its_memory_and_its_title(
     thread_id = await _thread(api)
     await _turn(api, thread_id)
 
-    assert enqueued == ["extract_memory", "generate_title"]
+    assert enqueued == ["extract_memory", "generate_title", "record_activity"]
 
 
 async def test_an_unreachable_broker_never_fails_a_turn(

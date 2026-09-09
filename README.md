@@ -4,7 +4,7 @@ Seed repository for **Eulen**, the Track B backend project of Aimware Labs.
 
 ## Status
 
-**Phases 1 through 9 of `EULEN_BACKEND_IMPLEMENTATION_PLAN.md` are
+**All twelve phases of `EULEN_BACKEND_IMPLEMENTATION_PLAN.md` are
 implemented.** Phase 1 built the foundation, toolchain and deployable skeleton —
 a typed, tested, observable FastAPI service. Phase 2 added the persistence
 spine: Postgres with pgvector through SQLAlchemy 2.x async and Alembic, Redis
@@ -167,11 +167,16 @@ Phase 7 added grounding, and the citation promise stopped being a prompt:
   zero-inference and **wired as a merge gate in CI**, reporting `recall@k`,
   `nDCG@k`, silo-fallback correctness, citation verifiability and
   capability-state correctness **separately per language**; Tier 2 the `ragas`
-  LLM judge, nightly and per release candidate, refusing to score Arabic until
-  the judge's agreement with human scoring is recorded. The versioned gold set
-  in `eval/gold/v1` holds 212 pairs over 216 real open-access documents, half
-  English and half Arabic, and `eval/gold/README.md` states plainly what it is
-  not yet.
+  LLM judge over all four of `faithfulness`, `answer_relevancy`,
+  `context_precision` and `context_recall`, nightly and per release candidate,
+  refusing to score Arabic until the judge's agreement is recorded and refusing
+  to run at all if it cannot produce every metric. Both tiers gate on floors in
+  `eval/gold/v1/manifest.json`, and a **missing** floor is a breach rather than
+  a pass, so a gate cannot go green by ceasing to measure. The versioned gold
+  set in `eval/gold/v1` holds 212 pairs over 216 real open-access documents,
+  half English and half Arabic, with the answers Tier 2 judges, the Arabic
+  judge's agreement rate and its raw evidence committed beside them;
+  `eval/gold/README.md` states plainly what the set is not yet.
 
 Phase 8 filled the three rungs beneath the internal ones, and put a single
 security boundary in front of all of them:
@@ -291,12 +296,75 @@ opposite latency, quality and cost profiles:
   with an empty corpus**: a run against no manifest ingests nothing and exits
   zero, which is §10.1.1 making the scanning operation genuinely non-blocking.
 
+Phase 10 added the Escape-tier agentic layer — Deep Research with its
+statistical stop condition, Council with panelists that differ by a trailing
+role message rather than by a system prompt (§32.32), agent tasks over §14.2's
+five scheduling semantics, skills with structurally capped privilege (§32.50),
+and study groups. Phase 11 added the workspace — Library, Writer's three
+sub-editors over structured JSON with attributable assistant edits (§32.54),
+flashcards and quizzes, diagrams as validated specifications (§32.70), and
+export with correct Arabic shaping in DOCX, XLSX, PPTX and PDF.
+
+Phase 12 added the remaining user-facing surfaces, the Track A feed, and the
+gates that permit go-live:
+
+- **The Dashboard** (§17.1) — the widget set by tier, with **no payload at all
+  for Idle** rather than an empty one, because until agent tasks and a real
+  usage history exist there is nothing genuine to put on it. Every widget whose
+  source is empty is *absent* rather than zeroed, and the usage widget reads
+  **live** bucket state through the same `CreditService` a turn is admitted
+  against — a stale remaining-credits number would defeat §18.8's whole purpose.
+- **The streak** (§17.2) — consecutive days with a message sent *and answered*,
+  computed in the **student's local day** from a stored timezone, because a UTC
+  boundary would fabricate a broken streak for a 1am session. The roll *counts*
+  rather than increments, so §24.3's at-least-once execution cannot inflate a
+  number the student is shown. **No notification exists for a broken streak**,
+  and the category enum containing no such member is the mechanism.
+- **The weekly recap** (§17.3) — a fixed weekly sweep over the seven days prior,
+  where a week with nothing worth reporting produces **no recap and no
+  notification**: silence is the default and there is no hollow "quiet week"
+  path in the code. The measured facts are stored beside the one phrased
+  paragraph, so "everything in it actually happened" is checkable afterwards.
+- **Notifications** (§17.4, §32.56) — the closed six-category enum, durable rows
+  so an offline student sees them on return, and two transport-agnostic
+  channels: §7.5's SSE stream and email behind a `Mailer` interface. A muted
+  category produces nothing at all, and an unreachable channel costs a delivery
+  rather than the fact.
+- **The `activity` dimension** (§32.72, §18.9 Group D) — a second, independent
+  axis on §25.2's cost stream, closed at nine values, so every development
+  activity is summable on its own and product cost sits beside it one
+  `GROUP BY` away. A student-attributed row **cannot be constructed** carrying a
+  development activity, and the offline recorder cannot write `product`.
+- **The Track A feed** (§23.2, §23.3, §32.63) — the outbox drained at least once
+  with `event_id` reused verbatim on retry, signed with HMAC-SHA256 over the
+  **raw body bytes** that are actually sent, a `400` terminal and alerted, and
+  §23.4's reconciliation counterpart returning outbox envelopes verbatim.
+- **§4.5's remaining three streams** — the memory event log, retrieval telemetry
+  and usage rollups, all through one append-only mechanism that never raises.
+- **§25.3's monitored metrics**, alerted at the log level Sentry promotes, and
+  honest about the two it cannot compute the way §25.3 words them.
+- **§25.4's platform-side account export** — internal-only, service-
+  authenticated, **audited before it runs**, credential-scrubbed by §21.1's own
+  predicate, seven-day artifacts under their own storage prefix, and
+  soft-deleted accounts included **and flagged**.
+- **§21.7's transport hardening** — explicitly configured CORS that is never
+  permissive, and a security-header set applied by a raw ASGI middleware so SSE
+  is not buffered.
+- **Launch-readiness instruments** — `tools/load_test.py` for §33.1 item 3,
+  `tools/prefix_cache.py` for item 4 including §32.32's Council layout
+  comparison, and `tools/ledger.py` reproducing §18.9's register and measuring
+  `w_aux` from the ledger. Each records its own spend under its own `activity`.
+  Items 1, 3 and 4 have been **run**, and their reports are committed under
+  `eval/ocr/` and `eval/launch/`; item 2 waits on a configured analytics sink
+  and real traffic. `OPERATIONS.md` carries the runbook, the measured results
+  and the secret-rotation procedure.
+
 Alongside the service, the repository holds the decision and specification
 documents that define Eulen — competitive research, the product/UX blueprint,
 Eulen's voice specification, the memory architecture, the unit-economics
-model, the backend architecture and the twelve-phase implementation plan —
-plus one executable Python package (`economics/`) that makes the economics
-model runnable and testable.
+model, the backend architecture, the twelve-phase implementation plan and the
+operational runbook — plus one executable Python package (`economics/`) that
+makes the economics model runnable and testable.
 
 ## What is Eulen
 
@@ -468,6 +536,9 @@ uv run mypy                              # --strict
 uv run python -m tools.model_experience  # the §9.8 declaration rule
 uv run coverage run -m pytest && uv run coverage report
 uv run python -m tools.retrieval_eval --tier 1   # §10.13's merge gate
+uv run python -m tools.gold_answers              # the answers Tier 2 judges
+uv run python -m tools.judge_validation emit     # §32.45's Arabic judge validation
+uv run python -m tools.retrieval_eval --tier 2   # §10.13's release gate
 uv run --group ingest python -m tools.ocr_bakeoff --set eval/ocr/<name>  # §33.1 item 1
 ```
 
@@ -642,6 +713,18 @@ pricing/paywall psychology and retention psychology respectively. Both are
 directional inspiration only, subordinate to decided architecture and to the
 honesty standard `CLAUDE.md` §1 sets, and each carries its own provenance
 caveat.
+
+### `OPERATIONS.md`
+
+The operational runbook and the secret-rotation procedure — Phase 12's own
+deliverable (§12). It states what runs and where, what `/health/ready`'s three
+states mean, every recurring schedule and what it does, §25.3's monitored
+metrics with the first action for each alert, the incident procedures for a
+backing-up outbox, a failing provider and an unreachable Redis, a rotation row
+per secret with its blast radius, and the commands that settle §33.1's
+empirical items. It introduces no architecture: where it states a rule the rule
+is cited, and where it states a procedure the procedure is written against the
+code as it exists.
 
 ### `economics/`
 

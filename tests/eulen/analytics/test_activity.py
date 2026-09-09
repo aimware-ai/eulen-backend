@@ -1,0 +1,402 @@
+"""§32.72's `activity` dimension: the acceptance criteria, as tests (§18.9 Group D).
+
+Phase 12's plan names five tests for this dimension and every one of them is here:
+
+1. The enum is closed and covers Group D exactly — asserted against §18.9's register
+   rather than against a copy of it.
+2. A request-path call cannot be recorded with a non-`product` activity.
+3. Each activity is independently summable over a seeded stream.
+4. The offline recorder and the in-application path produce byte-identical row shapes.
+5. An unconfigured Tinybird skips the sink without failing the activity, exactly as it
+   does for product spend.
+
+Tier 2's own criterion — recorded token counts equal to the provider's reported usage —
+lives in `tests/eulen/knowledge/test_evaluation.py`, beside the judge it measures.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import UTC, date, datetime
+from decimal import Decimal
+
+import httpx2
+import pytest
+
+from eulen.accounts.ledger import Purpose, TokenRates
+from eulen.analytics.activity import (
+    DEVELOPMENT_ACTIVITIES,
+    Activity,
+    ActivityMisattributedError,
+)
+from eulen.analytics.tinybird import CostEvent, CostLedgerStream
+from tests.conftest import REPOSITORY_ROOT
+from tools.spend import DevelopmentSpend, Usage
+
+API_URL = "https://api.tinybird.example"
+TOKEN = "p.test-token"
+DATASOURCE = "eulen_cost_ledger"
+
+RATES = TokenRates(
+    input_per_million=Decimal("0.08"),
+    output_per_million=Decimal("0.18"),
+    cached_input_per_million=None,
+)
+
+
+def stream(transport: httpx2.MockTransport, *, configured: bool = True) -> CostLedgerStream:
+    return CostLedgerStream(
+        httpx2.AsyncClient(transport=transport),
+        api_url=API_URL if configured else None,
+        token=TOKEN if configured else None,
+        datasource=DATASOURCE,
+    )
+
+
+def capturing() -> tuple[httpx2.MockTransport, list[str]]:
+    """A transport that records every appended body."""
+    bodies: list[str] = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        bodies.append(request.content.decode("utf-8"))
+        return httpx2.Response(202, json={"successful_rows": 1})
+
+    return httpx2.MockTransport(respond), bodies
+
+
+# ------------------------------------------------ 1. the enum is closed and complete ---
+
+
+GROUP_D_ROW = re.compile(r"^\|\s*[^|]+\|\s*`(?P<activity>[a-z0-9_]+)`\s*\|", re.MULTILINE)
+"""One row of §18.9's Group D table, whose second column is the `activity` value.
+
+Parsed out of the architecture document rather than restated here, because the plan's
+acceptance criterion is explicit that the enum is "asserted against §18.9's register rather
+than against a copy of it" — and a copy is precisely what would keep passing after the
+register gained a ninth activity.
+"""
+
+
+def group_d_activities() -> set[str]:
+    """The eight `activity` values §18.9's Group D table names.
+
+    The table's own header cell is literally `` `activity` ``, so it matches the row
+    pattern and is dropped by name — the alternative is a pattern that has to know the
+    header is the first line, which breaks the moment the table gains a caption.
+    """
+    architecture = (REPOSITORY_ROOT / "EULEN_BACKEND_ARCHITECTURE.md").read_text(encoding="utf-8")
+    start = architecture.index("**Group D — development, evaluation and calibration spend**")
+    end = architecture.index("**Group E — structurally unbilled populations**", start)
+    found = {match.group("activity") for match in GROUP_D_ROW.finditer(architecture[start:end])}
+    return found - {"activity"}
+
+
+def test_the_enum_covers_group_d_exactly_plus_product() -> None:
+    """§32.72's shape: Group D's eight activities, plus the value every request carries."""
+    register = group_d_activities()
+
+    assert len(register) == 8, register
+    assert {activity.value for activity in DEVELOPMENT_ACTIVITIES} == register
+    assert {activity.value for activity in Activity} == register | {"product"}
+
+
+def test_product_is_not_a_development_activity() -> None:
+    """The two halves of the dimension never overlap.
+
+    §18.9's register is only summable "one `GROUP BY` apart" if the product's own value is
+    outside the development set — otherwise a total over Group D would include the product.
+    """
+    assert Activity.PRODUCT not in DEVELOPMENT_ACTIVITIES
+
+
+# ------------------------------- 2. a student's turn can carry no other value ----------
+
+
+def test_a_student_attributed_row_cannot_carry_a_development_activity() -> None:
+    """§32.72's acceptance criterion, enforced where every row passes rather than at three
+    call sites that could each forget it."""
+    with pytest.raises(ActivityMisattributedError):
+        CostEvent(
+            occurred_at=datetime(2026, 9, 6, tzinfo=UTC),
+            purpose=Purpose.CHAT.value,
+            activity=Activity.LOAD_TEST,
+            user_id="11111111-1111-1111-1111-111111111111",
+            reservation_id="22222222-2222-2222-2222-222222222222",
+            action="low_reasoning_message",
+            input_tokens=800,
+            cached_input_tokens=0,
+            output_tokens=700,
+            real_cost_usd=Decimal("0.00019"),
+        )
+
+
+def test_a_student_attributed_row_carries_product_by_default() -> None:
+    """The default is safe in the one direction that matters: a call that forgets to say
+    is counted as product cost, which overstates the product rather than understating it."""
+    row = CostEvent(
+        occurred_at=datetime(2026, 9, 6, tzinfo=UTC),
+        purpose=Purpose.CHAT.value,
+        user_id="11111111-1111-1111-1111-111111111111",
+        reservation_id="22222222-2222-2222-2222-222222222222",
+        action="low_reasoning_message",
+        input_tokens=800,
+        cached_input_tokens=0,
+        output_tokens=700,
+        real_cost_usd=Decimal("0.00019"),
+    )
+
+    assert row.activity is Activity.PRODUCT
+    assert row.as_row()["activity"] == "product"
+
+
+def test_the_development_recorder_refuses_to_write_product() -> None:
+    """The other direction of the same mistake.
+
+    A recorder that could write `product` would let an experiment's spend hide inside the
+    product's, which is the one direction §18.9's register cannot be corrected in.
+    """
+    transport, _ = capturing()
+    with pytest.raises(ActivityMisattributedError):
+        DevelopmentSpend(stream(transport), RATES, activity=Activity.PRODUCT)
+
+
+def test_a_platform_row_may_carry_a_development_activity() -> None:
+    """A Group D activity has no student, which is exactly what makes it recordable."""
+    row = CostEvent(
+        occurred_at=datetime(2026, 9, 6, tzinfo=UTC),
+        purpose=Purpose.CHAT.value,
+        activity=Activity.OCR_BAKEOFF,
+        input_tokens=1_000,
+        cached_input_tokens=0,
+        output_tokens=200,
+        real_cost_usd=Decimal("0.000116"),
+    )
+
+    assert row.as_row()["activity"] == "ocr_bakeoff"
+    assert row.as_row()["user_id"] is None
+
+
+# ---------------------------------------- 3. each activity is independently summable ---
+
+
+def totals_transport(rows: list[dict[str, object]]) -> httpx2.MockTransport:
+    """A Tinybird SQL endpoint answering with `rows`."""
+
+    def respond(_request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json={"data": rows})
+
+    return httpx2.MockTransport(respond)
+
+
+async def test_every_activity_is_summable_on_its_own_over_a_seeded_stream() -> None:
+    """§18.9's register, as a number rather than an inventory."""
+    seeded = [
+        {
+            "activity": "product",
+            "calls": 1_200,
+            "input_tokens": 960_000,
+            "cached_input_tokens": 120_000,
+            "output_tokens": 840_000,
+            "real_cost_usd": "0.2352",
+        },
+        {
+            "activity": "ocr_bakeoff",
+            "calls": 86,
+            "input_tokens": 86_000,
+            "cached_input_tokens": 0,
+            "output_tokens": 17_200,
+            "real_cost_usd": "0.0100",
+        },
+        {
+            "activity": "load_test",
+            "calls": 128,
+            "input_tokens": 3_072_000,
+            "cached_input_tokens": 0,
+            "output_tokens": 16_384,
+            "real_cost_usd": "0.2487",
+        },
+    ]
+
+    totals = await stream(totals_transport(seeded)).activity_totals(
+        since=date(2026, 8, 6), until=date(2026, 9, 6)
+    )
+    by_activity = {total.activity: total for total in totals}
+
+    assert by_activity[Activity.OCR_BAKEOFF].calls == 86
+    assert by_activity[Activity.LOAD_TEST].real_cost_usd == Decimal("0.2487")
+    # Product and development cost summable together, on one stream.
+    assert sum(total.real_cost_usd for total in totals) == Decimal("0.4939")
+
+
+async def test_an_unrecognised_activity_is_skipped_rather_than_folded_into_a_known_one() -> None:
+    """A row written by a newer build is not a row to misattribute.
+
+    Coercing it into `product` would silently move somebody else's spend into the
+    product's column, which is the failure the closed enum exists to prevent.
+    """
+    totals = await stream(
+        totals_transport(
+            [
+                {"activity": "product", "calls": 1, "real_cost_usd": "0.1"},
+                {"activity": "some_future_experiment", "calls": 9, "real_cost_usd": "9.9"},
+            ]
+        )
+    ).activity_totals(since=date(2026, 9, 1), until=date(2026, 9, 6))
+
+    assert [total.activity for total in totals] == [Activity.PRODUCT]
+
+
+async def test_an_unconfigured_stream_reports_no_measurement_rather_than_zero() -> None:
+    """ "No measurement" and "no spend" are different facts (§32.44)."""
+    transport, _ = capturing()
+
+    assert (
+        await stream(transport, configured=False).activity_totals(
+            since=date(2026, 9, 1), until=date(2026, 9, 6)
+        )
+        == ()
+    )
+
+
+# ------------------------------------------- 4. one row shape, whichever path wrote it ---
+
+
+async def test_the_offline_recorder_and_the_in_application_path_write_the_same_shape() -> None:
+    """§32.72: "Both produce identical rows; only the caller differs."
+
+    Compared as **key sets and types**, not as values — the two paths necessarily differ in
+    `activity`, and the point of the criterion is that a reader of the datasource cannot
+    tell which wrote a row from its shape.
+    """
+    transport, bodies = capturing()
+    recorder = DevelopmentSpend(stream(transport), RATES, activity=Activity.DSPY_COMPILATION)
+    await recorder.record(Usage(input_tokens=1_000, output_tokens=250))
+
+    in_application = CostEvent(
+        occurred_at=datetime(2026, 9, 6, tzinfo=UTC),
+        purpose=Purpose.CHAT.value,
+        input_tokens=1_000,
+        cached_input_tokens=0,
+        output_tokens=250,
+        real_cost_usd=RATES.cost_usd(input_tokens=1_000, cached_input_tokens=0, output_tokens=250),
+    )
+
+    offline_row = json.loads(bodies[0])
+    application_row = in_application.as_row()
+
+    assert offline_row.keys() == application_row.keys()
+    assert {key: type(value) for key, value in offline_row.items()} == {
+        key: type(value) for key, value in application_row.items()
+    }
+    # And the offline row is a Group D row: no student, no reservation, no metered action.
+    assert offline_row["user_id"] is None
+    assert offline_row["reservation_id"] is None
+    assert offline_row["action"] is None
+    assert offline_row["activity"] == "dspy_compilation"
+
+
+async def test_the_offline_recorder_prices_with_the_settle_paths_own_rates() -> None:
+    """ "Product and development cost are one `GROUP BY` apart" is only true if both are
+    priced identically."""
+    transport, bodies = capturing()
+    recorder = DevelopmentSpend(stream(transport), RATES, activity=Activity.WEB_SEARCH_EVALUATION)
+    await recorder.record(Usage(input_tokens=800, cached_input_tokens=0, output_tokens=700))
+
+    expected = RATES.cost_usd(input_tokens=800, cached_input_tokens=0, output_tokens=700)
+
+    assert json.loads(bodies[0])["real_cost_usd"] == str(expected)
+    assert recorder.cost_usd == expected
+
+
+# ---------------------------- 5. an unconfigured sink skips without failing the activity ---
+
+
+async def test_an_unconfigured_sink_skips_the_append_without_failing_the_run() -> None:
+    """Exactly as it does for product spend (§32.44).
+
+    An offline experiment must not fail because an analytics endpoint is absent — and its
+    own run report still carries the total, which is §32.72's obligation for any activity
+    run before the mechanism was reachable.
+    """
+    transport, bodies = capturing()
+    recorder = DevelopmentSpend(
+        stream(transport, configured=False), RATES, activity=Activity.LOAD_TEST
+    )
+
+    assert await recorder.record(Usage(input_tokens=10, output_tokens=5)) is False
+    assert bodies == []
+    assert recorder.report()["recorded_to_stream"] is False
+    assert recorder.report()["input_tokens"] == 10
+
+
+async def test_an_unreachable_sink_is_swallowed_and_the_total_still_stands() -> None:
+    """A failed append costs a gap in an aggregate, never the work being measured."""
+
+    def refuse(_request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(500)
+
+    recorder = DevelopmentSpend(
+        stream(httpx2.MockTransport(refuse)), RATES, activity=Activity.PAPER_RETRIEVAL_COMPARISON
+    )
+
+    assert await recorder.record(Usage(input_tokens=10, output_tokens=5)) is False
+    assert recorder.calls == 1
+    assert recorder.total.input_tokens == 10
+
+
+async def test_an_empty_usage_block_records_nothing() -> None:
+    """A call the provider reported no usage for is not a call to file a zero-cost row
+    against — §12's own standard is that these counts are measurements."""
+    transport, bodies = capturing()
+    recorder = DevelopmentSpend(stream(transport), RATES, activity=Activity.LOAD_TEST)
+
+    assert await recorder.record(Usage()) is False
+    assert bodies == []
+    assert recorder.calls == 0
+
+
+# ------------------------------------------------------- the migration-free property ---
+
+
+def test_the_dimension_reaches_no_postgres_column() -> None:
+    """§32.72: "`credit_ledger` is untouched... adding it needs no database migration."
+
+    Asserted against the **mapped schema** rather than against the migration sources,
+    because the schema is what the claim is about: Group D spend has no student, no metered
+    action and no bucket, so it never reaches Postgres — and a column named `activity`
+    anywhere in it would be schema for rows that cannot exist.
+    """
+    import importlib
+    import pkgutil
+
+    import eulen
+    from eulen.data.base import Base
+
+    # Every application module, so `Base.metadata` is the complete schema rather than
+    # whatever this test happened to pull in — `tests/eulen/test_package_layout.py` walks
+    # the tree the same way and for the same reason.
+    for module in pkgutil.walk_packages(eulen.__path__, f"{eulen.__name__}."):
+        if ".migrations" not in module.name:
+            importlib.import_module(module.name)
+
+    offenders = [
+        f"{table}.{column.name}"
+        for table, definition in Base.metadata.tables.items()
+        for column in definition.columns
+        if column.name == "activity"
+    ]
+
+    assert not offenders, offenders
+
+
+def test_the_purpose_enum_gained_no_group_d_member() -> None:
+    """§32.72's first reason for a dimension rather than more purposes.
+
+    "`purpose` is a native Postgres enum on `generations.purpose`, and a Group D activity
+    creates no generation row. Extending it would mean an `ALTER TYPE` migration adding
+    values to a column those values can never appear in."
+    """
+    assert {purpose.value for purpose in Purpose}.isdisjoint(
+        activity.value for activity in DEVELOPMENT_ACTIVITIES
+    )

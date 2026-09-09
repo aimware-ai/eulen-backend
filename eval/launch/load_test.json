@@ -1,0 +1,97 @@
+{
+  "activity": "load_test",
+  "model": "deepseek-ai/DeepSeek-V4-Flash-0731",
+  "configured_max_concurrency": 200,
+  "requested_prompt_tokens": 24000,
+  "measured_prompt_tokens": 23086,
+  "requests_per_level": 40,
+  "levels": [
+    {
+      "concurrency": 8,
+      "requests": 40,
+      "failures": 0,
+      "wall_seconds": 14.811,
+      "throughput_per_second": 2.7008,
+      "latency_seconds": {
+        "mean": 2.589,
+        "p50": 2.605,
+        "p95": 5.287,
+        "max": 5.539
+      }
+    },
+    {
+      "concurrency": 16,
+      "requests": 40,
+      "failures": 0,
+      "wall_seconds": 9.914,
+      "throughput_per_second": 4.0348,
+      "latency_seconds": {
+        "mean": 3.021,
+        "p50": 2.112,
+        "p95": 9.303,
+        "max": 9.314
+      }
+    },
+    {
+      "concurrency": 32,
+      "requests": 40,
+      "failures": 0,
+      "wall_seconds": 6.684,
+      "throughput_per_second": 5.9848,
+      "latency_seconds": {
+        "mean": 2.677,
+        "p50": 2.395,
+        "p95": 4.561,
+        "max": 6.646
+      }
+    },
+    {
+      "concurrency": 64,
+      "requests": 40,
+      "failures": 0,
+      "wall_seconds": 8.144,
+      "throughput_per_second": 4.9116,
+      "latency_seconds": {
+        "mean": 3.068,
+        "p50": 2.059,
+        "p95": 7.673,
+        "max": 8.13
+      }
+    },
+    {
+      "concurrency": 128,
+      "requests": 40,
+      "failures": 0,
+      "wall_seconds": 6.707,
+      "throughput_per_second": 5.9639,
+      "latency_seconds": {
+        "mean": 2.733,
+        "p50": 2.691,
+        "p95": 4.545,
+        "max": 6.681
+      }
+    },
+    {
+      "concurrency": 200,
+      "requests": 40,
+      "failures": 0,
+      "wall_seconds": 5.097,
+      "throughput_per_second": 7.8476,
+      "latency_seconds": {
+        "mean": 2.091,
+        "p50": 1.963,
+        "p95": 3.363,
+        "max": 5.097
+      }
+    }
+  ],
+  "spend": {
+    "activity": "load_test",
+    "calls": 240,
+    "input_tokens": 95984,
+    "cached_input_tokens": 5445376,
+    "output_tokens": 11263,
+    "real_cost_usd": "0.4453361400",
+    "recorded_to_stream": false
+  }
+}

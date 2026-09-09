@@ -1,0 +1,520 @@
+"""§17.4's notifications: durable first, delivered second, and never re-engagement bait.
+
+Four properties, and each is the mechanism rather than a convention:
+
+1. **The category enum is closed, and what it does not contain is load-bearing.** No
+   member expresses a broken streak (§17.2), and none exists purely to drive
+   re-engagement (§17.4).
+2. **The durable row is the notification; the channels are deliveries of it.** An
+   unreachable mail provider or an unreachable Redis costs a delivery, never the fact.
+3. **A muted category produces nothing at all** — no row, no stream event, no email.
+   Writing a row for a category somebody silenced would leave it waiting to interrupt them
+   later, which is the same interruption by a slower route.
+4. **Every category's copy exists in both languages** (§22.1). There is no way to declare
+   a user-visible string here while writing only one of them.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import UTC, datetime
+
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from eulen.accounts.models import Language, User
+from eulen.chat.streaming import EventKind, notification_event
+from eulen.retention import copy as retention_copy
+from eulen.retention import notifications
+from eulen.retention.mail import RESEND_ENDPOINT, NullMailer, ResendMailer, build_mailer
+from eulen.retention.models import (
+    Notification,
+    NotificationCategory,
+    NotificationChannel,
+)
+
+
+async def account(session: AsyncSession, *, language: Language = Language.EN) -> User:
+    user = User(
+        email="student@example.edu.jo",
+        email_verified_at=datetime.now(UTC),
+        preferred_language=language,
+    )
+    session.add(user)
+    await session.flush()
+    return user
+
+
+# ------------------------------------------------------------------ the closed enum ---
+
+
+def test_the_category_enum_is_exactly_section_17_4s_six() -> None:
+    """§17.4 names six, and the enum being closed is what enforces "no notification
+    category exists purely to drive re-engagement"."""
+    assert {category.value for category in NotificationCategory} == {
+        "streak_milestone",
+        "agent_task_result",
+        "council_ready",
+        "weekly_recap",
+        "usage_window",
+        "billing",
+    }
+
+
+def test_every_category_has_copy_in_both_languages() -> None:
+    """§22.1's first binding consequence: there is no English-only path.
+
+    A category added without copy is a `KeyError` here rather than an email that sends an
+    empty message.
+    """
+    for category in NotificationCategory:
+        for language in Language:
+            values = {"days": 7, "task": "Watch the syllabus page", "degraded": False}
+            assert retention_copy.subject(category, language, **values)
+            assert retention_copy.body(category, language, **values)
+
+
+def test_the_streak_copy_states_the_count_and_nothing_about_losing_it() -> None:
+    """§17.2's rule reaching the one place a model or a writer could supply enthusiasm.
+
+    No "don't lose it" clause anywhere: a broken streak is never pushed as a loss, and copy
+    that pre-emptively warns about one is the same pressure applied earlier.
+    """
+    english = retention_copy.body(NotificationCategory.STREAK_MILESTONE, Language.EN, days=7)
+
+    assert "7" in english
+    for forbidden in ("don't lose", "keep it", "streak alive", "!"):
+        assert forbidden not in english.lower()
+
+
+def test_a_degraded_task_reads_differently_from_one_that_found_nothing() -> None:
+    """§14.3: a task that cannot locate its target surfaces a degraded state, "never
+    'nothing new'" — two opposite facts that one sentence would blur."""
+    result = retention_copy.body(
+        NotificationCategory.AGENT_TASK_RESULT, Language.EN, task="Watch it", degraded=False
+    )
+    degraded = retention_copy.body(
+        NotificationCategory.AGENT_TASK_RESULT, Language.EN, task="Watch it", degraded=True
+    )
+
+    assert result != degraded
+    assert "couldn't reach" in degraded
+
+
+def test_the_billing_copy_names_no_amount() -> None:
+    """Stripe is the sole source of truth for money (§19.1).
+
+    A notification that summarised an amount would be a second source for it — one that
+    could disagree, in an email, about somebody's card.
+    """
+    english = retention_copy.body(NotificationCategory.BILLING, Language.EN)
+
+    assert "$" not in english
+    assert not any(character.isdigit() for character in english)
+
+
+# ---------------------------------------------------------------- durable delivery ---
+
+
+class RecordingStream:
+    """A notification stream that records what was published, and can be made to fail."""
+
+    def __init__(self, *, fails: bool = False) -> None:
+        self.published: list[tuple[str, object]] = []
+        self.fails = fails
+
+    async def publish(self, user_id: str, event: object) -> object:
+        if self.fails:
+            raise ConnectionError("redis is unreachable")
+        self.published.append((user_id, event))
+        return event
+
+
+class RecordingMailer:
+    """A mailer that records what it was asked to send."""
+
+    def __init__(self, *, configured: bool = True, sends: bool = True) -> None:
+        self._configured = configured
+        self._sends = sends
+        self.sent: list[tuple[str, str, str]] = []
+
+    @property
+    def is_configured(self) -> bool:
+        return self._configured
+
+    async def send(self, *, to: str, subject: str, body: str) -> bool:
+        self.sent.append((to, subject, body))
+        return self._sends
+
+
+def notifier(database: object, stream: object, mailer: object) -> notifications.Notifier:
+    return notifications.Notifier(database, stream, mailer)  # type: ignore[arg-type]
+
+
+async def test_a_notification_is_a_durable_row_and_both_deliveries(
+    database: object, session: AsyncSession
+) -> None:
+    """§17.4: durable rows so a student who was offline sees them on return."""
+    user = await account(session)
+    await session.commit()
+    stream = RecordingStream()
+    mailer = RecordingMailer()
+
+    row = await notifier(database, stream, mailer).raise_for(
+        user.id,
+        category=NotificationCategory.WEEKLY_RECAP,
+        payload={"recap_id": str(uuid.uuid4())},
+        at=datetime.now(UTC),
+    )
+
+    assert row is not None
+    assert len(stream.published) == 1
+    assert len(mailer.sent) == 1
+    listed = await notifications.listing(session, user.id)
+    assert [entry.category for entry in listed] == [NotificationCategory.WEEKLY_RECAP]
+
+
+async def test_an_unreachable_stream_costs_the_ping_and_not_the_fact(
+    database: object, session: AsyncSession
+) -> None:
+    """The row is durable by the time the stream is touched, so a Redis outage costs the
+    student an immediate ping and nothing else."""
+    user = await account(session)
+    await session.commit()
+
+    row = await notifier(database, RecordingStream(fails=True), RecordingMailer()).raise_for(
+        user.id,
+        category=NotificationCategory.COUNCIL_READY,
+        payload={"council_session_id": str(uuid.uuid4())},
+        at=datetime.now(UTC),
+    )
+
+    assert row is not None
+    assert len(await notifications.listing(session, user.id)) == 1
+
+
+async def test_an_unconfigured_mailer_sends_nothing_and_fails_nothing(
+    database: object, session: AsyncSession
+) -> None:
+    """§32.44: absent means the channel is unavailable, never that the notification is."""
+    user = await account(session)
+    await session.commit()
+    mailer = RecordingMailer(configured=False)
+
+    row = await notifier(database, RecordingStream(), mailer).raise_for(
+        user.id,
+        category=NotificationCategory.BILLING,
+        payload={},
+        at=datetime.now(UTC),
+    )
+
+    assert row is not None
+    assert mailer.sent == []
+    stored = (await notifications.listing(session, user.id))[0]
+    assert stored.emailed_at is None
+
+
+async def test_a_sent_email_is_recorded_on_the_row(database: object, session: AsyncSession) -> None:
+    """`emailed_at` records which of the two deliveries actually happened."""
+    user = await account(session)
+    await session.commit()
+    at = datetime.now(UTC)
+
+    await notifier(database, RecordingStream(), RecordingMailer()).raise_for(
+        user.id, category=NotificationCategory.USAGE_WINDOW, payload={"reset": False}, at=at
+    )
+
+    stored = (await notifications.listing(session, user.id))[0]
+    assert stored.emailed_at is not None
+
+
+async def test_a_soft_deleted_account_is_told_nothing(
+    database: object, session: AsyncSession
+) -> None:
+    """§4.6 hides the account from Eulen's future responses, and an email to a deleted
+    account is exactly such a response."""
+    user = await account(session)
+    user.deleted_at = datetime.now(UTC)
+    await session.commit()
+    mailer = RecordingMailer()
+
+    row = await notifier(database, RecordingStream(), mailer).raise_for(
+        user.id, category=NotificationCategory.WEEKLY_RECAP, payload={}, at=datetime.now(UTC)
+    )
+
+    assert row is None
+    assert mailer.sent == []
+
+
+# -------------------------------------------------------------------- preferences ---
+
+
+async def test_notifications_are_on_by_default_with_no_rows_stored(
+    session: AsyncSession,
+) -> None:
+    """§17.4: "rare and factual by default, each category independently toggleable".
+
+    An account that has never opened its settings has no rows at all, so the common case
+    is an empty result rather than twelve rows per student.
+    """
+    user = await account(session)
+
+    stored = await notifications.preferences(session, user.id)
+
+    assert len(stored) == len(NotificationCategory)
+    assert all(row.in_app and row.email for row in stored)
+
+
+async def test_a_muted_category_produces_no_row_at_all(
+    database: object, session: AsyncSession
+) -> None:
+    """The honest reading of "independently toggleable": a row written for a muted category
+    would sit in `GET /v1/notifications` waiting to interrupt later."""
+    user = await account(session)
+    await notifications.set_preference(
+        session,
+        user.id,
+        category=NotificationCategory.STREAK_MILESTONE,
+        channel=NotificationChannel.IN_APP,
+        enabled=False,
+    )
+    await session.commit()
+    stream = RecordingStream()
+    mailer = RecordingMailer()
+
+    row = await notifier(database, stream, mailer).raise_for(
+        user.id,
+        category=NotificationCategory.STREAK_MILESTONE,
+        payload={"days": 7},
+        at=datetime.now(UTC),
+    )
+
+    assert row is None
+    assert stream.published == []
+    assert mailer.sent == []
+    assert await notifications.listing(session, user.id) == []
+
+
+async def test_muting_email_alone_keeps_the_durable_row(
+    database: object, session: AsyncSession
+) -> None:
+    """The two channels are independent: a student who wants no email still has a record."""
+    user = await account(session)
+    await notifications.set_preference(
+        session,
+        user.id,
+        category=NotificationCategory.WEEKLY_RECAP,
+        channel=NotificationChannel.EMAIL,
+        enabled=False,
+    )
+    await session.commit()
+    mailer = RecordingMailer()
+
+    row = await notifier(database, RecordingStream(), mailer).raise_for(
+        user.id, category=NotificationCategory.WEEKLY_RECAP, payload={}, at=datetime.now(UTC)
+    )
+
+    assert row is not None
+    assert mailer.sent == []
+
+
+async def test_toggling_the_same_switch_twice_writes_one_row(session: AsyncSession) -> None:
+    """An upsert on `(user_id, category, channel)`, so a student cannot race themselves into
+    a unique violation."""
+    user = await account(session)
+
+    await notifications.set_preference(
+        session,
+        user.id,
+        category=NotificationCategory.BILLING,
+        channel=NotificationChannel.EMAIL,
+        enabled=False,
+    )
+    await notifications.set_preference(
+        session,
+        user.id,
+        category=NotificationCategory.BILLING,
+        channel=NotificationChannel.EMAIL,
+        enabled=True,
+    )
+    stored = {row.category: row for row in await notifications.preferences(session, user.id)}
+
+    assert stored[NotificationCategory.BILLING].email is True
+
+
+# ----------------------------------------------------------------------- reading ---
+
+
+async def test_marking_read_is_idempotent_and_never_un_reads(session: AsyncSession) -> None:
+    """When a student read something is a fact about the past — the same rule §4.6's
+    account soft delete follows."""
+    user = await account(session)
+    row = Notification(user_id=user.id, category=NotificationCategory.COUNCIL_READY, payload={})
+    session.add(row)
+    await session.flush()
+    first = datetime.now(UTC)
+
+    await notifications.mark_read(session, user.id, row.id, at=first)
+    await notifications.mark_read(session, user.id, row.id, at=datetime.now(UTC))
+
+    assert row.read_at == first
+
+
+async def test_another_students_notification_is_not_found(session: AsyncSession) -> None:
+    """The tenant filter is in the query rather than a check after it (§32.21)."""
+    owner = await account(session)
+    row = Notification(user_id=owner.id, category=NotificationCategory.BILLING, payload={})
+    session.add(row)
+    await session.flush()
+
+    stranger = await notifications.mark_read(session, uuid.uuid4(), row.id, at=datetime.now(UTC))
+
+    assert stranger is None
+
+
+async def test_unread_only_is_what_a_badge_counts(session: AsyncSession) -> None:
+    """Counting client-side would mean fetching every notification a student ever had."""
+    user = await account(session)
+    unread = Notification(user_id=user.id, category=NotificationCategory.WEEKLY_RECAP, payload={})
+    read = Notification(
+        user_id=user.id,
+        category=NotificationCategory.BILLING,
+        payload={},
+        read_at=datetime.now(UTC),
+    )
+    session.add_all([unread, read])
+    await session.flush()
+
+    assert len(await notifications.listing(session, user.id, unread_only=True)) == 1
+    assert len(await notifications.listing(session, user.id)) == 2
+
+
+# ------------------------------------------------------------------- the SSE event ---
+
+
+def test_the_stream_event_carries_facts_rather_than_a_rendered_sentence() -> None:
+    """A stored sentence would freeze one language into a stream event a client in the
+    other language then has to ignore (§22.1)."""
+    event = notification_event(
+        notification_id="n-1", category="streak_milestone", payload={"days": 7}
+    )
+
+    assert event.kind is EventKind.NOTIFICATION
+    assert event.data == {"id": "n-1", "category": "streak_milestone", "payload": {"days": 7}}
+
+
+# ----------------------------------------------------------------------- the mailer ---
+
+
+def test_the_null_mailer_is_an_honest_unavailable_rather_than_a_none() -> None:
+    """ "Not configured" is a state the system has and should be able to name — a `None`
+    collaborator makes every caller responsible for remembering it (§32.44)."""
+    assert NullMailer().is_configured is False
+
+
+async def test_the_null_mailer_sends_nothing_and_says_so() -> None:
+    assert await NullMailer().send(to="a@b.c", subject="s", body="b") is False
+
+
+async def test_an_unreachable_provider_is_a_failed_send_rather_than_an_exception() -> None:
+    """A transactional email is the second of two channels for the same fact, and an
+    exception would fail a job whose durable half already succeeded."""
+    import httpx2
+
+    def refuse(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ConnectError("unreachable", request=request)
+
+    mailer = ResendMailer(
+        httpx2.AsyncClient(transport=httpx2.MockTransport(refuse)),
+        api_key="re_test",
+        from_address="eulen@example.com",
+    )
+
+    assert await mailer.send(to="student@example.edu.jo", subject="s", body="b") is False
+
+
+@pytest.mark.parametrize(
+    ("api_key", "from_address", "configured"),
+    [
+        ("re_test", "eulen@example.com", True),
+        (None, "eulen@example.com", False),
+        ("re_test", None, False),
+    ],
+)
+def test_the_mailer_needs_both_a_key_and_a_sender(
+    api_key: str | None, from_address: str | None, configured: bool
+) -> None:
+    import httpx2
+
+    mailer = ResendMailer(httpx2.AsyncClient(), api_key=api_key, from_address=from_address)
+
+    assert mailer.is_configured is configured
+
+
+async def test_a_configured_mailer_posts_the_message_to_the_provider() -> None:
+    """§32.15's launch implementation, over a recorded contract rather than a live account.
+
+    Plain text in both languages, and that is a §22.1 decision rather than a shortcut: HTML
+    would need `dir="rtl"` for Arabic and not for English — two templates, of which one gets
+    tested. A mail client's own bidi algorithm renders both equally well.
+    """
+    import httpx2
+
+    seen: list[dict[str, object]] = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        seen.append(
+            {
+                "url": str(request.url),
+                "auth": request.headers.get("Authorization"),
+                "body": json.loads(request.content),
+            }
+        )
+        return httpx2.Response(200, json={"id": "re_1"})
+
+    mailer = ResendMailer(
+        httpx2.AsyncClient(transport=httpx2.MockTransport(respond)),
+        api_key="re_test",
+        from_address="eulen@example.com",
+    )
+
+    sent = await mailer.send(
+        to="student@example.edu.jo", subject="ملخّص أسبوعك", body="تم تلخيص أسبوعك."
+    )
+
+    assert sent is True
+    assert seen[0]["url"] == RESEND_ENDPOINT
+    assert seen[0]["auth"] == "Bearer re_test"
+    body = seen[0]["body"]
+    assert isinstance(body, dict)
+    assert body["to"] == ["student@example.edu.jo"]
+    # Text, never HTML — see the docstring.
+    assert "html" not in body
+    assert body["text"] == "تم تلخيص أسبوعك."
+
+
+async def test_a_rejected_send_is_reported_rather_than_raised() -> None:
+    """A transactional email is the second of two channels for the same fact."""
+    import httpx2
+
+    mailer = ResendMailer(
+        httpx2.AsyncClient(
+            transport=httpx2.MockTransport(lambda _request: httpx2.Response(422, json={}))
+        ),
+        api_key="re_test",
+        from_address="eulen@example.com",
+    )
+
+    assert await mailer.send(to="a@b.c", subject="s", body="b") is False
+
+
+def test_the_process_mailer_is_null_where_nothing_is_configured() -> None:
+    """§32.44: "not configured" is a state the system has and should be able to name."""
+    import httpx2
+
+    from config import Environment, load_settings
+
+    assert build_mailer(load_settings(Environment.TEST), httpx2.AsyncClient()).is_configured is (
+        False
+    )
