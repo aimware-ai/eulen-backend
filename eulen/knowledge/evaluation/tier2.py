@@ -431,12 +431,9 @@ def build_judge(*, client: Any, model: str, embedding_model: str | None) -> dict
     """
     from ragas.embeddings.base import embedding_factory
     from ragas.llms import llm_factory
-    from ragas.metrics.collections import (
-        AnswerRelevancy,
-        ContextPrecisionWithReference,
-        ContextRecall,
-        Faithfulness,
-    )
+    from ragas.metrics.collections import ContextPrecisionWithReference, ContextRecall, Faithfulness
+
+    from eulen.knowledge.evaluation.relevancy import CalibratedAnswerRelevancy
 
     judge = llm_factory(model, provider="openai", client=client, max_tokens=JUDGE_MAX_TOKENS)
     metrics: dict[str, Any] = {
@@ -454,7 +451,11 @@ def build_judge(*, client: Any, model: str, embedding_model: str | None) -> dict
     embeddings = cast(
         "Any", embedding_factory(provider="openai", model=embedding_model, client=client)
     )
-    metrics[ANSWER_RELEVANCY] = AnswerRelevancy(llm=judge, embeddings=embeddings)
+    # `CalibratedAnswerRelevancy` rather than `ragas`'s class directly: the stock question
+    # generation drifts into English and into generic phrasing on Arabic answers, which
+    # cost more agreement with a human rater than anything the answers themselves did.
+    # See `relevancy.py` for what was measured and what was rejected.
+    metrics[ANSWER_RELEVANCY] = CalibratedAnswerRelevancy(llm=judge, embeddings=embeddings)
     return metrics
 
 

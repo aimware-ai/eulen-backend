@@ -254,7 +254,7 @@ price is outside the standing selection rule's authority (§33.1's preamble).
 
 | | |
 |---|---|
-| Agreement | **0.8365** (133 of 159 judgments) |
+| Agreement | **0.8688** (139 of 160 judgments) |
 | Statistic | Three-band judgment agreement (see below) |
 | Sample | 40 grounded Arabic samples, evenly spaced, **four metrics each** |
 | Judge | `deepseek-ai/DeepSeek-V4-Flash-0731` with `BAAI/bge-m3` embeddings |
@@ -268,34 +268,62 @@ band of three — low `[0, ⅓)`, medium `[⅓, ⅔)`, high `[⅔, 1]`. Banding 
 thirds rather than a tolerance window because a window width could be widened until the
 gate opened. The statistic was fixed before any score existed.
 
-**One metric is materially weaker, and the gate file says so.**
+**Every metric now clears the floor on its own**, so `below_floor_metrics` is empty:
 
 | Metric | Agreement | Spearman | Judge mean | Rater mean |
 |---|---|---|---|---|
-| `context_precision` | 1.00 | 0.75 | 0.797 | 0.821 |
-| `context_recall` | 1.00 | 1.00 | 0.831 | 0.825 |
-| `faithfulness` | 0.85 | 0.14 | 0.792 | 0.945 |
-| `answer_relevancy` | **0.50** | 0.69 | 0.537 | 0.783 |
+| `context_precision` | 0.95 | 0.76 | 0.791 | 0.821 |
+| `context_recall` | 0.95 | 0.95 | 0.823 | 0.825 |
+| `answer_relevancy` | 0.80 | 0.64 | 0.736 | 0.783 |
+| `faithfulness` | 0.775 | 0.36 | 0.764 | 0.944 |
 
-`answer_relevancy` falls **below the 0.70 floor on its own**, and
-`judge_agreement.json` publishes that in `below_floor_metrics` rather than leaving it in
-the evidence directory. The cause is specific and not a judge defect: `ragas` computes
-relevancy by regenerating questions from the answer and comparing them to the original
-question, and this gold set is **title-as-query** — so the metric scores structurally lower
-than a reader judging "does this address the title". Spearman 0.69 says the two rank the
-samples alike and disagree on level.
+**`answer_relevancy` was 0.50 and is now 0.80** — see §7b for the four defects behind that
+and for the change that was measured, rejected and left out. The three other metrics moved
+by a few points between the two runs in both directions; nothing in that change touches
+them, and that spread is what one judge run differs from another by. Read it as the noise
+floor on every number in this table.
 
-**Treat Arabic `answer_relevancy` as uncalibrated on this gold set.** The other three
-metrics are validated. This resolves when the set grows real question-shaped queries
-(`eval/gold/README.md` records that as what v1 is not yet).
-
-`faithfulness` is the reverse case: high band agreement (0.85) on a low rank correlation
-(0.14), because both raters put most samples in the top band while ordering them
-differently. The judge is systematically harsher than the second rater (0.792 vs 0.945).
+`faithfulness` is worth watching: high band agreement (0.775) on a low rank correlation
+(0.36), because both raters put most samples in the top band while ordering them
+differently, and the judge is markedly harsher than the rater (0.764 against 0.944).
 
 **When to re-run it.** The rate is recorded beside the gold set because it is only
 meaningful for the set it was measured over. Re-run after a change to the gold set, to
 `INFERENCE_MODEL`, to `EMBEDDING_MODEL`, or to the judge prompts.
+
+### 7b. Arabic `answer_relevancy` — how 0.50 became 0.80
+
+The metric was not reading Arabic badly. It was **feeding itself bad inputs**, and every
+one of the four causes was measured before it was changed
+(`eulen/knowledge/evaluation/relevancy.py` carries the detail):
+
+| Cause | Effect |
+|---|---|
+| Generic generated questions — "what is the objective of the mentioned study?" | cosine collapsed to ~0.45; the largest single cause |
+| English drift on Arabic answers | ~0.05 of cosine |
+| Source framing and stray `[1]` citation markers in the generated question | dilutes the subject with boilerplate |
+| `user_input` compared as a bare title against an interrogative | **0.0824** measured, on every sample |
+
+The fix is a `ragas` subclass, not a fork: the scoring, the embeddings and the noncommittal
+rule stay theirs, and only the two inputs the metric hands itself changed.
+
+**Confirmed off the samples it was developed on.** 0.750 on the development sample, **0.725
+on forty grounded Arabic samples it had never seen**, 0.800 through the production path.
+Three iterations against one set of forty is exactly how a principled change stops
+generalising, so the held-out figure is the one to trust.
+
+**One change scored higher and was rejected.** Swapping the judge's embedding to
+`intfloat/multilingual-e5-large` reached 0.850. Its Spearman was unchanged (0.713 against
+`bge-m3`'s 0.724) and its bands collapsed to `{low: 5, high: 35}` with **nothing in the
+middle** — it had not learned to judge, it had shifted the scale until more samples landed
+in whichever band the rater used most, and it lost the ability to say "partly relevant"
+doing it. Agreement is reported beside rank correlation precisely so that trade is visible.
+
+**A gold-set defect found on the way, not yet fixed.** `ar-065` is **Persian, not Arabic**
+— it is `بازنمایی عدم قطعیت در رمان دیلمزاد` — and is labelled `ar`. This is the failure
+§10.7.1 predicts: DOAJ reports the *journal's* declared language, not the article's. One
+pair of 106. It is reported rather than edited because changing the set silently would
+invalidate Tier 1's thresholds, which were calibrated over it.
 
 ### §33.1 item 3 — the 256K operating point, measured
 

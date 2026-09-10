@@ -566,14 +566,25 @@ def test_the_judge_refuses_rather_than_scoring_three_of_four_metrics() -> None:
 # --------------------------------------------------------------- the dependency line ---
 
 
+JUDGE_MODULES = frozenset({"tier2.py", "relevancy.py"})
+"""The only modules permitted to import `ragas`.
+
+Both are Tier 2's judge and neither is reachable from a request. `relevancy.py` joined
+`tier2.py` when §32.45's Arabic calibration moved the repaired metric out of the harness
+and into a module of its own; the boundary is still "the judge, and nothing else", which
+is why `tier1.py` and `gold.py` are deliberately not on this list — Tier 1 is the
+zero-inference tier and must stay that way.
+"""
+
+
 def test_ragas_reaches_no_module_but_the_judge() -> None:
     """§27 excludes the langchain family from the *application*, and `ragas` brings it
     transitively. The exclusion is about what Eulen's request path is built on, so the
-    boundary is one module — asserted against the source tree rather than remembered.
+    boundary is the judge — asserted against the source tree rather than remembered.
     """
     offenders: list[str] = []
     for path in sorted((REPOSITORY_ROOT / "eulen").rglob("*.py")):
-        if path.name == "tier2.py":
+        if path.name in JUDGE_MODULES:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):

@@ -1,0 +1,1085 @@
+{
+  "what": "answer_relevancy over every answer in both languages, measured with the calibrated metric. The basis for tier2_answer_relevancy in manifest.json.",
+  "measured_on": "2026-09-10",
+  "means": {
+    "ar": 0.6632,
+    "en": 0.5624
+  },
+  "previous_means": {
+    "ar": 0.5376,
+    "en": 0.522
+  },
+  "derived_floor": 0.46,
+  "previous_floor": 0.42,
+  "note": "The metric needs no retrieved contexts, so its denominator is the whole set rather than the grounded subset the other three metrics use. English is now the worse language: the repaired generation step fixed Arabic-specific failures, so Arabic gained 0.126 against English's 0.040.",
+  "judge_model": "deepseek-ai/DeepSeek-V4-Flash-0731",
+  "embedding_model": "BAAI/bge-m3",
+  "usage": {
+    "calls": 1272,
+    "input_tokens": 366128,
+    "cached_input_tokens": 508416,
+    "output_tokens": 37546
+  },
+  "scores": [
+    {
+      "pair_id": "ar-000",
+      "language": "ar",
+      "value": 0.8613391619861535
+    },
+    {
+      "pair_id": "ar-001",
+      "language": "ar",
+      "value": 0.8124516856834688
+    },
+    {
+      "pair_id": "ar-002",
+      "language": "ar",
+      "value": 0.8850934607305149
+    },
+    {
+      "pair_id": "ar-003",
+      "language": "ar",
+      "value": 0.968054687226938
+    },
+    {
+      "pair_id": "ar-004",
+      "language": "ar",
+      "value": 0.757622205319609
+    },
+    {
+      "pair_id": "ar-005",
+      "language": "ar",
+      "value": 0.9598283354129725
+    },
+    {
+      "pair_id": "ar-006",
+      "language": "ar",
+      "value": 0.9181831563576179
+    },
+    {
+      "pair_id": "ar-007",
+      "language": "ar",
+      "value": 0.7408412214491987
+    },
+    {
+      "pair_id": "ar-008",
+      "language": "ar",
+      "value": 0.4641357205301367
+    },
+    {
+      "pair_id": "ar-009",
+      "language": "ar",
+      "value": 0.7463494458685617
+    },
+    {
+      "pair_id": "ar-010",
+      "language": "ar",
+      "value": 0.9705409765876704
+    },
+    {
+      "pair_id": "ar-011",
+      "language": "ar",
+      "value": 0.6481927955669967
+    },
+    {
+      "pair_id": "ar-012",
+      "language": "ar",
+      "value": 0.0
+    },
+    {
+      "pair_id": "ar-013",
+      "language": "ar",
+      "value": 0.8638978574490049
+    },
+    {
+      "pair_id": "ar-014",
+      "language": "ar",
+      "value": 0.9753759285789484
+    },
+    {
+      "pair_id": "ar-015",
+      "language": "ar",
+      "value": 0.7990400474339828
+    },
+    {
+      "pair_id": "ar-016",
+      "language": "ar",
+      "value": 0.0
+    },
+    {
+      "pair_id": "ar-017",
+      "language": "ar",
+      "value": 0.8848557142059502
+    },
+    {
+      "pair_id": "ar-018",
+      "language": "ar",
+      "value": 0.9087435383853748
+    },
+    {
+      "pair_id": "ar-019",
+      "language": "ar",
+      "value": 0.8783902499935422
+    },
+    {
+      "pair_id": "ar-020",
+      "language": "ar",
+      "value": 0.6697506633581956
+    },
+    {
+      "pair_id": "ar-021",
+      "language": "ar",
+      "value": 0.0
+    },
+    {
+      "pair_id": "ar-022",
+      "language": "ar",
+      "value": 0.7878977356812307
+    },
+    {
+      "pair_id": "ar-023",
+      "language": "ar",
+      "value": 0.7794586838011407
+    },
+    {
+      "pair_id": "ar-024",
+      "language": "ar",
+      "value": 0.8789328806333928
+    },
+    {
+      "pair_id": "ar-025",
+      "language": "ar",
+      "value": 0.7549472881475339
+    },
+    {
+      "pair_id": "ar-026",
+      "language": "ar",
+      "value": 0.7510347419792179
+    },
+    {
+      "pair_id": "ar-027",
+      "language": "ar",
+      "value": 0.0
+    },
+    {
+      "pair_id": "ar-028",
+      "language": "ar",
+      "value": 0.9999993177913699
+    },
+    {
+      "pair_id": "ar-029",
+      "language": "ar",
+      "value": 0.9524769550324422
+    },
+    {
+      "pair_id": "ar-030",
+      "language": "ar",
+      "value": 0.9752582232870771
+    },
+    {
+      "pair_id": "ar-031",
+      "language": "ar",
+      "value": 0.6251770028290838
+    },
+    {
+      "pair_id": "ar-032",
+      "language": "ar",
+      "value": 0.7049902603302337
+    },
+    {
+      "pair_id": "ar-033",
+      "language": "ar",
+      "value": 0.8971118298375881
+    },
+    {
+      "pair_id": "ar-034",
+      "language": "ar",
+      "value": 0.9566160791545596
+    },
+    {
+      "pair_id": "ar-035",
+      "language": "ar",
+      "value": 0.9941108584133675
+    },
+    {
+      "pair_id": "ar-036",
+      "language": "ar",
+      "value": 0.7177540898738037
+    },
+    {
+      "pair_id": "ar-037",
+      "language": "ar",
+      "value": 0.0
+    },
+    {
+      "pair_id": "ar-038",
+      "language": "ar",
+      "value": 0.8540949427070034
+    },
+    {
+      "pair_id": "ar-040",
+      "language": "ar",
+      "value": 0.634061671358012
+    },
+    {
+      "pair_id": "ar-041",
+      "language": "ar",
+      "value": 0.6495471956328608
+    },
+    {
+      "pair_id": "ar-042",
+      "language": "ar",
+      "value": 0.9641471417521288
+    },
+    {
+      "pair_id": "ar-043",
+      "language": "ar",
+      "value": 0.833832822725347
+    },
+    {
+      "pair_id": "ar-044",
+      "language": "ar",
+      "value": 0.0
+    },
+    {
+      "pair_id": "ar-045",
+      "language": "ar",
+      "value": 0.0
+    },
+    {
+      "pair_id": "ar-046",
+      "language": "ar",
+      "value": 0.7489101269615243
+    },
+    {
+      "pair_id": "ar-047",
+      "language": "ar",
+      "value": 0.0
+    },
+    {
+      "pair_id": "ar-048",
+      "language": "ar",
+      "value": 0.931577365336156
+    },
+    {
+      "pair_id": "ar-049",
+      "language": "ar",
+      "value": 0.8588993800335031
+    },
+    {
+      "pair_id": "ar-050",
+      "language": "ar",
+      "value": 0.6635124508216136
+    },
+    {
+      "pair_id": "ar-051",
+      "language": "ar",
+      "value": 0.0
+    },
+    {
+      "pair_id": "ar-052",
+      "language": "ar",
+      "value": 0.8938204331910509
+    },
+    {
+      "pair_id": "ar-053",
+      "language": "ar",
+      "value": 0.9103474390907859
+    },
+    {
+      "pair_id": "ar-054",
+      "language": "ar",
+      "value": 0.0
+    },
+    {
+      "pair_id": "ar-055",
+      "language": "ar",
+      "value": 0.7689811285147078
+    },
+    {
+      "pair_id": "ar-056",
+      "language": "ar",
+      "value": 0.0
+    },
+    {
+      "pair_id": "ar-057",
+      "language": "ar",
+      "value": 0.9481540631395626
+    },
+    {
+      "pair_id": "ar-058",
+      "language": "ar",
+      "value": 0.0
+    },
+    {
+      "pair_id": "ar-059",
+      "language": "ar",
+      "value": 0.9576910460309516
+    },
+    {
+      "pair_id": "ar-060",
+      "language": "ar",
+      "value": 0.7065363611245177
+    },
+    {
+      "pair_id": "ar-061",
+      "language": "ar",
+      "value": 0.8933897846066926
+    },
+    {
+      "pair_id": "ar-062",
+      "language": "ar",
+      "value": 0.7521354755859707
+    },
+    {
+      "pair_id": "ar-063",
+      "language": "ar",
+      "value": 0.0
+    },
+    {
+      "pair_id": "ar-064",
+      "language": "ar",
+      "value": 0.7583615971262926
+    },
+    {
+      "pair_id": "ar-065",
+      "language": "ar",
+      "value": 0.8947378455350963
+    },
+    {
+      "pair_id": "ar-066",
+      "language": "ar",
+      "value": 0.7680040714574253
+    },
+    {
+      "pair_id": "ar-067",
+      "language": "ar",
+      "value": 0.6231905161337622
+    },
+    {
+      "pair_id": "ar-068",
+      "language": "ar",
+      "value": 0.0
+    },
+    {
+      "pair_id": "ar-069",
+      "language": "ar",
+      "value": 0.6894700858400794
+    },
+    {
+      "pair_id": "ar-070",
+      "language": "ar",
+      "value": 0.7610676802234383
+    },
+    {
+      "pair_id": "ar-071",
+      "language": "ar",
+      "value": 0.0
+    },
+    {
+      "pair_id": "ar-072",
+      "language": "ar",
+      "value": 0.7974556412680727
+    },
+    {
+      "pair_id": "ar-073",
+      "language": "ar",
+      "value": 0.633921879480547
+    },
+    {
+      "pair_id": "ar-074",
+      "language": "ar",
+      "value": 0.9036754110031993
+    },
+    {
+      "pair_id": "ar-075",
+      "language": "ar",
+      "value": 0.8061523890792449
+    },
+    {
+      "pair_id": "ar-076",
+      "language": "ar",
+      "value": 0.7860261064139765
+    },
+    {
+      "pair_id": "ar-077",
+      "language": "ar",
+      "value": 0.9285118999085963
+    },
+    {
+      "pair_id": "ar-078",
+      "language": "ar",
+      "value": 0.8208554014010955
+    },
+    {
+      "pair_id": "ar-080",
+      "language": "ar",
+      "value": 0.0
+    },
+    {
+      "pair_id": "ar-081",
+      "language": "ar",
+      "value": 0.6752085802410129
+    },
+    {
+      "pair_id": "ar-082",
+      "language": "ar",
+      "value": 0.851433563669755
+    },
+    {
+      "pair_id": "ar-083",
+      "language": "ar",
+      "value": 0.8150635015257389
+    },
+    {
+      "pair_id": "ar-084",
+      "language": "ar",
+      "value": 0.7470030331111129
+    },
+    {
+      "pair_id": "ar-085",
+      "language": "ar",
+      "value": 0.57693159409293
+    },
+    {
+      "pair_id": "ar-086",
+      "language": "ar",
+      "value": 0.7968797098847379
+    },
+    {
+      "pair_id": "ar-087",
+      "language": "ar",
+      "value": 0.7501335647460681
+    },
+    {
+      "pair_id": "ar-088",
+      "language": "ar",
+      "value": 0.0
+    },
+    {
+      "pair_id": "ar-089",
+      "language": "ar",
+      "value": 0.9663997548046984
+    },
+    {
+      "pair_id": "ar-090",
+      "language": "ar",
+      "value": 0.8751060948368051
+    },
+    {
+      "pair_id": "ar-091",
+      "language": "ar",
+      "value": 0.7745923267359274
+    },
+    {
+      "pair_id": "ar-092",
+      "language": "ar",
+      "value": 0.0
+    },
+    {
+      "pair_id": "ar-093",
+      "language": "ar",
+      "value": 0.8019653195716098
+    },
+    {
+      "pair_id": "ar-094",
+      "language": "ar",
+      "value": 0.9687944695193317
+    },
+    {
+      "pair_id": "ar-095",
+      "language": "ar",
+      "value": 0.7078104571070744
+    },
+    {
+      "pair_id": "ar-096",
+      "language": "ar",
+      "value": 0.9940157163827749
+    },
+    {
+      "pair_id": "ar-097",
+      "language": "ar",
+      "value": 0.9763531535471577
+    },
+    {
+      "pair_id": "ar-098",
+      "language": "ar",
+      "value": 0.8408433009466751
+    },
+    {
+      "pair_id": "ar-099",
+      "language": "ar",
+      "value": 0.9289401212619648
+    },
+    {
+      "pair_id": "ar-100",
+      "language": "ar",
+      "value": 0.0
+    },
+    {
+      "pair_id": "ar-101",
+      "language": "ar",
+      "value": 0.5879400615751696
+    },
+    {
+      "pair_id": "ar-102",
+      "language": "ar",
+      "value": 0.840313281290737
+    },
+    {
+      "pair_id": "ar-103",
+      "language": "ar",
+      "value": 0.924058133136629
+    },
+    {
+      "pair_id": "ar-104",
+      "language": "ar",
+      "value": 0.8461062030410152
+    },
+    {
+      "pair_id": "ar-105",
+      "language": "ar",
+      "value": 0.6586445125858887
+    },
+    {
+      "pair_id": "ar-106",
+      "language": "ar",
+      "value": 0.0
+    },
+    {
+      "pair_id": "ar-107",
+      "language": "ar",
+      "value": 0.7610844344830752
+    },
+    {
+      "pair_id": "en-000",
+      "language": "en",
+      "value": 0.7436370187956823
+    },
+    {
+      "pair_id": "en-001",
+      "language": "en",
+      "value": 0.0
+    },
+    {
+      "pair_id": "en-002",
+      "language": "en",
+      "value": 0.0
+    },
+    {
+      "pair_id": "en-003",
+      "language": "en",
+      "value": 0.0
+    },
+    {
+      "pair_id": "en-004",
+      "language": "en",
+      "value": 0.6904593436746155
+    },
+    {
+      "pair_id": "en-005",
+      "language": "en",
+      "value": 0.8507535083632566
+    },
+    {
+      "pair_id": "en-006",
+      "language": "en",
+      "value": 0.8303342728973643
+    },
+    {
+      "pair_id": "en-007",
+      "language": "en",
+      "value": 0.7808116573811908
+    },
+    {
+      "pair_id": "en-008",
+      "language": "en",
+      "value": 0.7576667386321371
+    },
+    {
+      "pair_id": "en-009",
+      "language": "en",
+      "value": 0.7227999834456565
+    },
+    {
+      "pair_id": "en-010",
+      "language": "en",
+      "value": 0.8193076492624359
+    },
+    {
+      "pair_id": "en-011",
+      "language": "en",
+      "value": 0.8365720815710816
+    },
+    {
+      "pair_id": "en-012",
+      "language": "en",
+      "value": 0.8732345991210412
+    },
+    {
+      "pair_id": "en-013",
+      "language": "en",
+      "value": 0.8427529483312505
+    },
+    {
+      "pair_id": "en-014",
+      "language": "en",
+      "value": 0.0
+    },
+    {
+      "pair_id": "en-015",
+      "language": "en",
+      "value": 0.7948406884744141
+    },
+    {
+      "pair_id": "en-016",
+      "language": "en",
+      "value": 0.0
+    },
+    {
+      "pair_id": "en-017",
+      "language": "en",
+      "value": 0.799100931314933
+    },
+    {
+      "pair_id": "en-018",
+      "language": "en",
+      "value": 0.7126186376667111
+    },
+    {
+      "pair_id": "en-019",
+      "language": "en",
+      "value": 0.7982097898427641
+    },
+    {
+      "pair_id": "en-020",
+      "language": "en",
+      "value": 0.6284987188016472
+    },
+    {
+      "pair_id": "en-021",
+      "language": "en",
+      "value": 0.8273550569993748
+    },
+    {
+      "pair_id": "en-022",
+      "language": "en",
+      "value": 0.7440856369603258
+    },
+    {
+      "pair_id": "en-023",
+      "language": "en",
+      "value": 0.6047211052125966
+    },
+    {
+      "pair_id": "en-024",
+      "language": "en",
+      "value": 0.0
+    },
+    {
+      "pair_id": "en-025",
+      "language": "en",
+      "value": 0.7571574087237835
+    },
+    {
+      "pair_id": "en-026",
+      "language": "en",
+      "value": 0.0
+    },
+    {
+      "pair_id": "en-027",
+      "language": "en",
+      "value": 0.0
+    },
+    {
+      "pair_id": "en-028",
+      "language": "en",
+      "value": 0.8979608890864842
+    },
+    {
+      "pair_id": "en-029",
+      "language": "en",
+      "value": 0.806767072720048
+    },
+    {
+      "pair_id": "en-030",
+      "language": "en",
+      "value": 0.0
+    },
+    {
+      "pair_id": "en-031",
+      "language": "en",
+      "value": 0.681468103226937
+    },
+    {
+      "pair_id": "en-032",
+      "language": "en",
+      "value": 0.6567339288180912
+    },
+    {
+      "pair_id": "en-033",
+      "language": "en",
+      "value": 0.7673628432924372
+    },
+    {
+      "pair_id": "en-034",
+      "language": "en",
+      "value": 0.0
+    },
+    {
+      "pair_id": "en-035",
+      "language": "en",
+      "value": 0.9098167490492415
+    },
+    {
+      "pair_id": "en-036",
+      "language": "en",
+      "value": 0.0
+    },
+    {
+      "pair_id": "en-037",
+      "language": "en",
+      "value": 0.0
+    },
+    {
+      "pair_id": "en-038",
+      "language": "en",
+      "value": 0.6922305371956655
+    },
+    {
+      "pair_id": "en-040",
+      "language": "en",
+      "value": 0.7753701643190126
+    },
+    {
+      "pair_id": "en-041",
+      "language": "en",
+      "value": 0.8036804483168299
+    },
+    {
+      "pair_id": "en-042",
+      "language": "en",
+      "value": 0.7735833495554431
+    },
+    {
+      "pair_id": "en-043",
+      "language": "en",
+      "value": 0.0
+    },
+    {
+      "pair_id": "en-044",
+      "language": "en",
+      "value": 0.7661949516631493
+    },
+    {
+      "pair_id": "en-045",
+      "language": "en",
+      "value": 0.0
+    },
+    {
+      "pair_id": "en-046",
+      "language": "en",
+      "value": 0.8069725168609584
+    },
+    {
+      "pair_id": "en-047",
+      "language": "en",
+      "value": 0.7625453769733129
+    },
+    {
+      "pair_id": "en-048",
+      "language": "en",
+      "value": 0.6207935945094251
+    },
+    {
+      "pair_id": "en-049",
+      "language": "en",
+      "value": 0.7078934707171447
+    },
+    {
+      "pair_id": "en-050",
+      "language": "en",
+      "value": 0.693796716363368
+    },
+    {
+      "pair_id": "en-051",
+      "language": "en",
+      "value": 0.0
+    },
+    {
+      "pair_id": "en-052",
+      "language": "en",
+      "value": 0.8663552256660911
+    },
+    {
+      "pair_id": "en-053",
+      "language": "en",
+      "value": 0.9521192694924503
+    },
+    {
+      "pair_id": "en-054",
+      "language": "en",
+      "value": 0.0
+    },
+    {
+      "pair_id": "en-055",
+      "language": "en",
+      "value": 0.5811948231970168
+    },
+    {
+      "pair_id": "en-056",
+      "language": "en",
+      "value": 0.9375032896117116
+    },
+    {
+      "pair_id": "en-057",
+      "language": "en",
+      "value": 0.6023580716027322
+    },
+    {
+      "pair_id": "en-058",
+      "language": "en",
+      "value": 0.0
+    },
+    {
+      "pair_id": "en-059",
+      "language": "en",
+      "value": 0.0
+    },
+    {
+      "pair_id": "en-060",
+      "language": "en",
+      "value": 0.6367410023488919
+    },
+    {
+      "pair_id": "en-061",
+      "language": "en",
+      "value": 0.7845295733378612
+    },
+    {
+      "pair_id": "en-062",
+      "language": "en",
+      "value": 0.7554052367190248
+    },
+    {
+      "pair_id": "en-063",
+      "language": "en",
+      "value": 0.0
+    },
+    {
+      "pair_id": "en-064",
+      "language": "en",
+      "value": 0.0
+    },
+    {
+      "pair_id": "en-065",
+      "language": "en",
+      "value": 0.8002700176147909
+    },
+    {
+      "pair_id": "en-066",
+      "language": "en",
+      "value": 0.6746880902605122
+    },
+    {
+      "pair_id": "en-067",
+      "language": "en",
+      "value": 0.6437986346898388
+    },
+    {
+      "pair_id": "en-068",
+      "language": "en",
+      "value": 0.0
+    },
+    {
+      "pair_id": "en-069",
+      "language": "en",
+      "value": 0.9226130906163773
+    },
+    {
+      "pair_id": "en-070",
+      "language": "en",
+      "value": 0.5529807857855488
+    },
+    {
+      "pair_id": "en-071",
+      "language": "en",
+      "value": 0.8512512092604752
+    },
+    {
+      "pair_id": "en-072",
+      "language": "en",
+      "value": 0.5610103562651498
+    },
+    {
+      "pair_id": "en-073",
+      "language": "en",
+      "value": 0.83303241946779
+    },
+    {
+      "pair_id": "en-074",
+      "language": "en",
+      "value": 0.0
+    },
+    {
+      "pair_id": "en-075",
+      "language": "en",
+      "value": 0.8513858950951191
+    },
+    {
+      "pair_id": "en-076",
+      "language": "en",
+      "value": 0.0
+    },
+    {
+      "pair_id": "en-077",
+      "language": "en",
+      "value": 0.0
+    },
+    {
+      "pair_id": "en-078",
+      "language": "en",
+      "value": 0.8129341315509552
+    },
+    {
+      "pair_id": "en-080",
+      "language": "en",
+      "value": 0.7507579332458046
+    },
+    {
+      "pair_id": "en-081",
+      "language": "en",
+      "value": 0.7612561688923933
+    },
+    {
+      "pair_id": "en-082",
+      "language": "en",
+      "value": 0.596950406972396
+    },
+    {
+      "pair_id": "en-083",
+      "language": "en",
+      "value": 0.7128109167124529
+    },
+    {
+      "pair_id": "en-084",
+      "language": "en",
+      "value": 0.689109339865337
+    },
+    {
+      "pair_id": "en-085",
+      "language": "en",
+      "value": 0.8076692719746005
+    },
+    {
+      "pair_id": "en-086",
+      "language": "en",
+      "value": 0.7880159034440372
+    },
+    {
+      "pair_id": "en-087",
+      "language": "en",
+      "value": 0.0
+    },
+    {
+      "pair_id": "en-088",
+      "language": "en",
+      "value": 0.8982879510509947
+    },
+    {
+      "pair_id": "en-089",
+      "language": "en",
+      "value": 0.6981624270778936
+    },
+    {
+      "pair_id": "en-090",
+      "language": "en",
+      "value": 0.5896441600564483
+    },
+    {
+      "pair_id": "en-091",
+      "language": "en",
+      "value": 0.6244791025714297
+    },
+    {
+      "pair_id": "en-092",
+      "language": "en",
+      "value": 0.6531599333406125
+    },
+    {
+      "pair_id": "en-093",
+      "language": "en",
+      "value": 0.8663301551484178
+    },
+    {
+      "pair_id": "en-094",
+      "language": "en",
+      "value": 0.782948010550895
+    },
+    {
+      "pair_id": "en-095",
+      "language": "en",
+      "value": 0.6398166342753826
+    },
+    {
+      "pair_id": "en-096",
+      "language": "en",
+      "value": 0.9673676805477797
+    },
+    {
+      "pair_id": "en-097",
+      "language": "en",
+      "value": 0.7726112369833218
+    },
+    {
+      "pair_id": "en-098",
+      "language": "en",
+      "value": 0.5522501314099015
+    },
+    {
+      "pair_id": "en-099",
+      "language": "en",
+      "value": 0.652269804858617
+    },
+    {
+      "pair_id": "en-100",
+      "language": "en",
+      "value": 0.6775594321838946
+    },
+    {
+      "pair_id": "en-101",
+      "language": "en",
+      "value": 0.0
+    },
+    {
+      "pair_id": "en-102",
+      "language": "en",
+      "value": 0.7048402632257663
+    },
+    {
+      "pair_id": "en-103",
+      "language": "en",
+      "value": 0.8309421058919252
+    },
+    {
+      "pair_id": "en-104",
+      "language": "en",
+      "value": 0.0
+    },
+    {
+      "pair_id": "en-105",
+      "language": "en",
+      "value": 0.7619413674509988
+    },
+    {
+      "pair_id": "en-106",
+      "language": "en",
+      "value": 0.7828365524679893
+    },
+    {
+      "pair_id": "en-107",
+      "language": "en",
+      "value": 0.8943024764375996
+    }
+  ]
+}
