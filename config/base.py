@@ -660,20 +660,40 @@ class AppSettings(BaseSettings):
 
     # -- Provider token pricing, for the cost ledger (§25.2) ---------------------------
 
-    inference_input_price_per_million: float = Field(default=0.08, ge=0.0)
-    """USD per million input tokens (§9.1). DeepInfra's observed rate."""
+    inference_input_price_per_million: float = Field(default=0.06, ge=0.0)
+    """USD per million input tokens (§9.1).
+
+    **DeepInfra's published standard-tier rate for the configured model**, read from its
+    own API on 2026-09-10 (`/v1/openai/models`, `metadata.pricing.input_tokens`) and
+    corroborated by the model's public pricing page. It replaces an earlier 0.08, which
+    was 33% high: erring upward is the safe direction for a refusal, but §25.2 exists to
+    turn assumptions into measurements, and a rate the provider publishes is not an
+    assumption. See `eval/launch/deepinfra_cached_pricing.json`."""
 
     inference_output_price_per_million: float = Field(default=0.18, ge=0.0)
-    """USD per million output tokens (§9.1). DeepInfra's observed rate."""
+    """USD per million output tokens (§9.1). DeepInfra's published standard-tier rate for
+    the configured model, confirmed unchanged on 2026-09-10."""
 
-    inference_cached_input_price_per_million: float | None = None
-    """USD per million cached input tokens, or absent (§9.1, §33.1 item 4).
+    inference_cached_input_price_per_million: float | None = 0.015
+    """USD per million cached input tokens (§9.1, §33.1 item 4).
 
-    Absent by default, and deliberately: DeepInfra's cache-read rate is **not broken out
-    in the sourced pricing**, so §33.1 item 4 lists establishing whether cached input is
-    priced differently at all as an experiment. Until it is run, cached input is billed
-    at the ordinary input rate -- which assumes no discount and therefore never
-    understates a cost. Setting this variable is how that experiment's answer lands."""
+    **§33.1 item 4's remaining half, now settled.** The item asked whether DeepInfra
+    *prices* cached input differently at all; it does, and the rate is a quarter of the
+    input rate. Established 2026-09-10 from DeepInfra's own API
+    (`metadata.pricing.cache_read_tokens = 0.015`, the model tagged `prompt_cache`) and
+    corroborated by its catalogue, which expresses the same figure as a 0.25 multiplier,
+    and by the model's public pricing page. Evidence:
+    `eval/launch/deepinfra_cached_pricing.json`.
+
+    **There is no cache-*write* charge for this model.** `rate_per_input_token_cache_write`
+    and the explicit-cache fields are null for `-0731`, so populating the prefix cache is
+    free -- which is what makes §32.32's trailing-role Council layout a saving rather than
+    a trade. The sibling non-`-0731` model does charge for retention; it is a different
+    model and its rates do not apply here.
+
+    Left as `float | None` rather than made required: a deployment on another route has no
+    reason to inherit this number, and `None` still means "bill cached input at the full
+    input rate", which overstates a cost and never understates one."""
 
     # --------------------------------------------------------- billing (§19) — P4 ---
 
@@ -851,7 +871,21 @@ class AppSettings(BaseSettings):
     script -- an English title beside the Arabic one, transliterated author names, a DOI, a
     chemical formula, a citation -- while an English false positive carries essentially no
     Arabic. §33.1 item 8 is the standing instruction to tune this against §10.13's gold set,
-    which is why it is a variable rather than a literal."""
+    which is why it is a variable rather than a literal.
+
+    **Tuned 2026-09-10, and 0.25 stands** (`tools/language_threshold.py`,
+    `eval/launch/language_threshold.json`). Over the gold set's 216 labelled documents the
+    lowest genuine Arabic record scores 0.679 and the highest non-Arabic one scores **0.0**
+    -- not low, absent -- so every threshold in [0.01, 0.67] makes no error, and 0.25 makes
+    none: no false positive, no false negative. It sits 0.43 below the nearest genuine Arabic
+    record and 0.25 above the nearest impostor. Moving it to the interval's midpoint would buy
+    margin on the side with no pressure at all and spend it on the side that has some.
+
+    **The wild is the reason the check exists, and it was measured too.** Of 150 records
+    drawn live from DOAJ's Arabic-designated journals, **59 -- 39.3% -- are not Arabic**, and
+    0.25 drops every one. §10.7.1 previously rested this on one anecdote ("the first sampled
+    article was Indonesian"); it is now a rate. The check does not separate Arabic from
+    Persian, which shares the script, and §10.7.1 does not ask it to."""
 
     # ----------------------------------------------------- ingestion (§10.3) — P9 ---
 

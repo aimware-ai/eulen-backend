@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from typing import Any
 
 import httpx2
 import pytest
@@ -24,6 +25,7 @@ from eulen.knowledge.external.providers.arxiv import ArxivProvider
 from eulen.knowledge.external.providers.crossref import CrossrefProvider
 from eulen.knowledge.external.providers.doaj import DoajProvider
 from eulen.knowledge.external.providers.elicit import (
+    BASE_URL,
     PAPERS_ENDPOINT,
     TRIALS_ENDPOINT,
     ElicitProvider,
@@ -578,13 +580,26 @@ async def test_springer_uses_the_open_access_collection_and_needs_a_key() -> Non
 
 
 ELICIT_PAPER = {
-    "id": "elicit-1",
+    "elicitId": "elicit-1",
     "title": "A clinical study",
+    "authors": ["A. Author"],
     "abstract": "This randomised trial evaluated an intervention in 240 participants.",
     "doi": "10.1001/elicit.1",
+    "pmid": None,
+    "venue": "A Journal",
     "year": 2023,
-    "citationCount": 12,
+    "citedByCount": 12,
+    "urls": ["https://example.test/paper-1"],
+    "studyTypeTags": [],
+    "journalQuartile": None,
+    "fullTextUrl": None,
 }
+"""One `Paper` exactly as Elicit's published OpenAPI document shapes it (API 2.0.0).
+
+**This fixture used to describe a paper Elicit never returns** — `id`, `citationCount` and a
+`results` wrapper, none of which are in the schema — and the tests passed against it. That
+is how a client that could not reach the host, sent the wrong count field, and dropped every
+DOI-less paper still had a green suite. The fields now follow the schema's own names."""
 
 
 async def test_elicit_is_a_skipped_rung_without_a_contract() -> None:
@@ -612,7 +627,7 @@ async def test_elicit_calls_only_the_two_raw_retrieval_endpoints() -> None:
 
     def handler(request: httpx2.Request) -> httpx2.Response:
         seen.append(str(request.url))
-        return httpx2.Response(200, json={"results": [ELICIT_PAPER]})
+        return httpx2.Response(200, json={"papers": [ELICIT_PAPER]})
 
     provider = ElicitProvider(client(handler), api_key="k")
     await provider.search("x", language="en", limit=5, timeout=1.0)
@@ -629,13 +644,73 @@ async def test_elicit_stores_the_abstract_span_actually_retrieved() -> None:
     So the citation enforcer verifies against the abstract span, never against an assumed full
     text — which is what stops a grounded answer implying access Eulen does not have.
     """
-    provider = ElicitProvider(client(json_response({"results": [ELICIT_PAPER]})), api_key="k")
+    provider = ElicitProvider(client(json_response({"papers": [ELICIT_PAPER]})), api_key="k")
 
     candidates = await provider.search("trial", language="en", limit=5, timeout=1.0)
 
     assert candidates[0].text == ELICIT_PAPER["abstract"]
     assert candidates[0].signals is not None
     assert candidates[0].signals.citation_count == 12
+
+
+def test_elicit_is_addressed_at_the_server_its_contract_declares() -> None:
+    """**A regression test for a client that could not reach its host.** `api.elicit.com`
+    fails DNS resolution; the published OpenAPI document's `servers[0].url` is
+    `https://elicit.com/api/v2`."""
+    assert BASE_URL == "https://elicit.com/api/v2"
+    assert PAPERS_ENDPOINT == "https://elicit.com/api/v2/search/papers"
+    assert TRIALS_ENDPOINT == "https://elicit.com/api/v2/search/trials"
+
+
+async def test_elicit_is_asked_for_a_count_under_the_schemas_name() -> None:
+    """The request schema names the count `maxResults`; `limit` is not in it, so the count
+    this client asked for was never the one applied."""
+    bodies: list[dict[str, Any]] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        bodies.append(json.loads(request.content))
+        return httpx2.Response(200, json={"papers": [ELICIT_PAPER]})
+
+    await ElicitProvider(client(handler), api_key="k").search(
+        "x", language="en", limit=7, timeout=1.0
+    )
+
+    assert bodies[0] == {"query": "x", "maxResults": 7}
+
+
+async def test_a_paper_without_a_doi_keeps_its_identity() -> None:
+    """**A regression test for silent loss.** `doi` is nullable in the schema; `elicitId` is
+    not. Reading only a DOI left such a paper with no key, and it was dropped — the very
+    papers a DOI-keyed source cannot supply."""
+    paper = {**ELICIT_PAPER, "doi": None}
+
+    found = await ElicitProvider(client(json_response({"papers": [paper]})), api_key="k").search(
+        "x", language="en", limit=5, timeout=1.0
+    )
+
+    assert len(found) == 1
+    assert found[0].external_ids == {"elicit": "elicit-1"}
+
+
+async def test_a_papers_link_comes_from_the_fields_the_schema_has() -> None:
+    """The schema has `fullTextUrl` and an array `urls` and no `url`, so a `url` lookup
+    never matched a paper and a DOI-less paper was left with no link."""
+    no_doi = {**ELICIT_PAPER, "doi": None}
+    # A distinct identifier, so the two records are not deduplicated as one paper.
+    with_full_text = {
+        **no_doi,
+        "elicitId": "elicit-2",
+        "fullTextUrl": "https://example.test/full.pdf",
+    }
+    provider = ElicitProvider(
+        client(json_response({"papers": [no_doi, with_full_text]})), api_key="k"
+    )
+
+    found = await provider.search("x", language="en", limit=5, timeout=1.0)
+
+    urls = {candidate.external_ids["elicit"]: candidate.url for candidate in found}
+    assert urls["elicit-1"] == "https://example.test/paper-1"
+    assert urls["elicit-2"] == "https://example.test/full.pdf"
 
 
 def test_the_synthesis_endpoints_are_not_reachable_from_this_module() -> None:

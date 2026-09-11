@@ -1,0 +1,268 @@
+{
+  "item": "EULEN_BACKEND_ARCHITECTURE.md §33.1 item 5 — pixel-space retrieval as a ranking signal",
+  "activity": "pixel_retrieval_experiment",
+  "at": "2026-09-10",
+  "status": "BLOCKED_ON_INPUT",
+  "conclusion": "b",
+  "status_detail": "Model capability verified end to end on real Arabic pages; blocked only on a human-curated bilingual book-page corpus with visual-content queries.",
+  "requirement": {
+    "verbatim": "Pixel-space retrieval as a ranking signal | Whether OCR-then-chunk is the right pipeline (§32.13's documented non-comparison) | A bounded experiment on ~50 books in both languages: visual embeddings for ranking, OCR text for quoting. The one bounded case: the served model is text-only, so an outcome requiring a vision-capable model would touch the [DECIDED] provider/model pairing (§4.2.1) and returns to the founders rather than being adopted",
+    "source": "EULEN_BACKEND_ARCHITECTURE.md:2777",
+    "what_the_non_comparison_is": "The OCR-then-chunk book-library pipeline was chosen without a documented comparison against visual (page-image) retrieval. EULEN_REPO_RESEARCH_SYNTHESIS.md §2.13 (lines 535-580) records it, and doc/repo-research/GROUP3_PIXELRAG_UNLIMITEDOCR.md §4.3 (lines 861-881) states the same thing. The evidence behind it is PixelRAG (arXiv:2606.28344). At token parity with 1024-token text chunks it reports +9.1 points on table-evidence questions and +7.9 on paragraph-evidence questions. That win was measured end to end with a vision-language reader consuming pixels. The synthesis's disposition is 'document, don't switch'. It also says the hybrid (pixels for ranking, OCR text for quoting and reading) is the one option Eulen can take without touching the provider/model question, and that PixelRAG never evaluated it.",
+    "reference_correction": "The cross-reference '§32.13' in §33.1 item 5 does not resolve. EULEN_BACKEND_ARCHITECTURE.md §32.13 (line 2349) is 'Grobid for the academic-reference lane' and says nothing about visual retrieval. The documented non-comparison is EULEN_REPO_RESEARCH_SYNTHESIS.md §2.13. Similarly, '§4.2.1' refers to ../aimware-backend/AIMWARE_CONCEPT.md §4.2.1 'Base Model'. This document has no §4.2.1 of its own (its §4.2 is 'Schema domains'). The companion-document table at lines 10-12 establishes that convention.",
+    "experiment_shape": {
+      "corpus": "~50 books, both languages (§22.1 makes English and Arabic equal, so both halves are required), as rendered page images",
+      "arm_under_test": "Rank pages by a visual embedding: a text query is embedded into the same space as page images, and pages are ordered by similarity.",
+      "baseline_arm": "The shipped OCR-then-chunk pipeline, meaning OCR text chunks ranked by the configured text embedder (EMBEDDING_MODEL=BAAI/bge-m3, 1024-d) plus the lexical arm and reranker. Running the visual signal as an added arm fused with these is also in scope, because the item says 'ranking signal', not 'replacement'.",
+      "quoting": "Every arm returns the OCR text of the selected page or region for citation and for the text-only generator. Pixels never reach the served model. This is what keeps §10.12's verbatim-substring citation contract intact.",
+      "measure": "Page-level recall@k and nDCG@k per language. Report separately for queries whose evidence is a table or figure versus running prose, because that split is where PixelRAG's gain is concentrated.",
+      "model_class": {
+        "late_interaction_multi_vector": "ColPali / ColQwen2 / ColQwen2.5 (vidore/*; multilingual variants tsystems/colqwen2.5-3b-multilingual-v1.0, Metric-AI/ColQwen2.5-*-multilingual). The synthesis names these as the class that is affordable at Eulen's scale (GROUP3 §3.5, lines 796-818).",
+        "single_vector_visual_document_embedders": "Qwen3-VL-Embedding-2B/8B (GROUP3 §3.5, lines 820-826; 2048-d natively, MRL to 64) and nvidia/llama-nemotron-embed-vl-1b-v2 (found in the DeepInfra catalogue this session; 2048-d, single vector via mean pooling).",
+        "excluded": "General-photo CLIP encoders. They map captions to natural images, not text-dense pages to queries (see deepinfra_visual_embedding_availability)."
+      }
+    }
+  },
+  "adoptability": {
+    "question": "Would adopting a visual-embedding ranker require changing the served generation model, which is the case that returns to the founders, or does it touch only the retrieval stack?",
+    "answer": "Only the retrieval stack. The experiment as specified cannot produce an outcome that requires a vision-capable served model, because its design routes OCR text, not pixels, to the generator. So the bounded case is not triggered by the hybrid. It would be triggered only by a different experiment in which the generator reads pixels, which is PixelRAG's end-to-end configuration, and that is not what §33.1 item 5 specifies.",
+    "section_4_2_1_text": {
+      "location": "../aimware-backend/AIMWARE_CONCEPT.md:156-160",
+      "heading": "#### 4.2.1 Base Model",
+      "quote_1": "Eulen runs on a managed third-party inference provider serving an existing model — not a self-hosted, Aimware-trained fine-tune. No training of any kind occurs, and no training infrastructure exists. [DECIDED]",
+      "quote_2": "The pairing is DeepInfra serving DeepSeek-V4-Flash-0731 (eulen-backend/economics/eulen_economics/providers.py), and the founders have elevated this specific pairing to a fixed architectural commitment: Eulen runs on DeepInfra serving DeepSeek-V4-Flash-0731. ... [DECIDED — DeepInfra serving DeepSeek-V4-Flash-0731 is the fixed provider/model pairing]"
+    },
+    "reading_from_the_text": [
+      "What §4.2.1 fixes is the Base Model, the model a conversation is served by. Its heading names that role, and its decided object is one specific pairing: 'DeepInfra serving DeepSeek-V4-Flash-0731'. A visual embedder does not replace or augment DeepSeek-V4-Flash-0731. It never generates a token of any answer, so the pairing is unchanged.",
+      "The item's own premise, 'the served model is text-only', is about that generator. The architecture uses 'served model' in the singular: 'One model, no selector' (EULEN_BACKEND_ARCHITECTURE.md:75, citing §4.2.1). The catalogue agrees. deepseek-ai/DeepSeek-V4-Flash-0731 carries tags ['chat','prompt_cache','reasoning'] and no 'vision' or 'vlm' tag, while 53 other models carry both (authenticated /v1/openai/models, this session).",
+      "The architecture already records the embedding model as a separate item from the pairing, with a weaker tag. Line 170 reads 'Inference provider / model | DeepInfra serving DeepSeek-V4-Flash-0731 | [DECIDED — §4.2.1]'. Line 180 reads 'Embeddings | Provider-served embedding model, dimension ≤ 2000 | [ARCHITECTURE — §32.14]'. The code separates them too. eulen/inference/client.py:651-653 says 'the generation model and the embedding model are two separate configuration values (§30.3)'. A visual embedder belongs to line 180's slot, not line 170's.",
+      "The quote_1 conditions hold. nvidia/llama-nemotron-embed-vl-1b-v2 is an existing model, served by the same managed provider (DeepInfra) through the same credential, and used as-is. That requires no training, no fine-tune and no self-hosting.",
+      "The project has already adopted vision models on the ingestion side without a founder return. The adopted OCR engine, Azure AI Document Intelligence prebuilt-layout, reads page pixels. It was entered as a second vendor by configuration (eval/ocr/README.md:21-25, 88-93). The same bake-off scored the VLMs paddleocr-vl and qwen3-vl through INFERENCE_BASE_URL (README.md:27-40, 101-105). GROUP3_PIXELRAG_UNLIMITEDOCR.md:911-913 states the principle explicitly: 'running an OCR model on a GPU is not a violation of §4.2.1's no-self-hosting rule, which governs the conversational LLM'. If any vision-capable model touched the pairing, the adopted OCR engine would have touched it too."
+    ],
+    "contrary_readings_and_why_they_fail": [
+      {
+        "reading": "EULEN_BACKEND_IMPLEMENTATION_PLAN.md:521 — '33.1/5 Pixel-space retrieval | Not scheduled | Adoption would need a vision-capable model, touching a [DECIDED] pairing. Runs only if the founders want that door open'",
+        "why_it_fails": "It treats the retrieval-side encoder as if it were the generator. The item's own design, 'visual embeddings for ranking, OCR text for quoting', exists to keep the generator text-only. The source research names this hybrid as the option that avoids the provider question (EULEN_REPO_RESEARCH_SYNTHESIS.md:564-566, GROUP3:300-302). The plan's note is stale against the architecture it schedules. It is recorded here and not edited (read-only scope)."
+      },
+      {
+        "reading": "The encoder is itself a VLM (Eagle VLM: Llama 3.2 1B plus a SigLip2 image encoder, per its readme), so it is 'a vision-capable model'.",
+        "why_it_fails": "The item's clause is conditioned on 'the served model is text-only' and ties the concern to 'the [DECIDED] provider/model pairing (§4.2.1)'. The pairing names one model, and the encoder is not it. Read literally as 'any model that sees pixels', the clause would also cover the adopted Azure OCR engine and the scored VLM OCR candidates, and neither was treated as touching §4.2.1."
+      },
+      {
+        "reading": "The synthesis and GROUP3 call the provider/model pairing [OPEN].",
+        "why_it_fails": "That is stale. It has since been DECIDED (EULEN_REPO_RESEARCH_SYNTHESIS.md:902 records it as 'Resolved — fixed to DeepInfra serving DeepSeek-V4-Flash-0731'). The resolution changes nothing here, because the hybrid never touched that question in either state."
+      }
+    ],
+    "when_the_bounded_case_would_fire": "Only if the result showed that the ranking gain is not realised unless the generator reads the page image. For example, if OCR text of correctly ranked table pages still yields wrong answers that pixels would fix. That finding would require a vision-capable served model, which means a change to the DeepInfra/DeepSeek-V4-Flash-0731 pairing, and it returns to the founders per §33 (EULEN_BACKEND_ARCHITECTURE.md:2767).",
+    "non_decided_constraints_an_adoption_would_meet": [
+      "§32.14 caps embeddings at ≤ 2000 dimensions (line 2357). This is [ARCHITECTURE], not [DECIDED], so it can be revisited, but it binds today. llama-nemotron-embed-vl-1b-v2 emits 2048 dimensions (readme: 'Image/Text Embedding (2D) - embedding of 2048 dimensions'), and its readme makes no Matryoshka/MRL claim (0 occurrences). DeepInfra's request schema exposes a 'dimensions' parameter (32-8192), but whether it truncates this particular model, and at what quality cost, is unverified. The experiment must therefore score the dimension an adoption would store: ≤ 2000 via truncation, or 2048 on halfvec, which GROUP3:323-326 records as HNSW-indexable to 4000.",
+      "A separate vector table or column keyed by model. corpus_chunk_embeddings is vector(1024) with model in the primary key (eulen/knowledge/models.py:73-89), and page-level image vectors of a different dimension cannot share it.",
+      "Rendered page images are already retained for the book library (EULEN_BACKEND_ARCHITECTURE.md:275, object-storage prefix 'page/'), so the visual arm's production input already exists and no new capture is needed."
+    ]
+  },
+  "deepinfra_visual_embedding_availability": {
+    "method": {
+      "calls": [
+        "GET https://api.deepinfra.com/v1/openai/models, authenticated with INFERENCE_API_KEY read from .env into a shell variable and never echoed. HTTP 200, 191 models.",
+        "GET https://api.deepinfra.com/models/list, public. HTTP 200, 373 entries.",
+        "GET https://api.deepinfra.com/models/{name}, public per-model detail with in_schema/out_schema/doc_blocks, for all 31 entries of type 'embeddings'.",
+        "GET the llama-nemotron-embed-vl-1b-v2 readme at the URL the model detail's meta.readme gives (shared.deepinfra.com)."
+      ],
+      "no_post_made": "No embedding, inference or other POST call was made (read-only GET constraint). No account, deployment or resource was created."
+    },
+    "search": {
+      "authenticated_list": "Tag counts over 191 models: chat 106, reasoning 69, vlm 53, vision 53, prompt_cache 52, reasoning_effort 38, image-gen 28, embed 25, tts 13, video-gen 12, stt 7. Of the 25 'embed'-tagged models, only three mention images anywhere in id or description: nvidia/llama-nemotron-embed-vl-1b-v2, sentence-transformers/clip-ViT-B-32, sentence-transformers/clip-ViT-B-32-multilingual-v1.",
+      "public_catalogue": "Type counts over 373 entries: text-generation 220, text-to-image 50, text-to-video 31, embeddings 31, text-to-speech 20, automatic-speech-recognition 14, reranker 4, zero-shot-image-classification 2, text-to-music 1. Among embeddings plus zero-shot-image-classification, five descriptions mention images: the three above plus openai/clip-vit-large-patch14-336 and openai/clip-vit-base-patch32 (zero-shot classifiers, billed per second, not embedding endpoints).",
+      "late_interaction_search": "A regex over the name and description of all 373 public entries and all 191 authenticated entries matched no model for colpali, colqwen, colsmol, colidefics, vidore, jina-clip, jina-embeddings-v4, nomic-embed-vision/multimodal, vdr-, siglip, gme-qwen, visrag, dse-qwen, qwen3-vl-embed, voyage-multimodal or cohere embed. Its only hit was nvidia/llama-nemotron-embed-vl-1b-v2. The only multi-vector output on the provider is text ColBERT, from BAAI/bge-m3-multi and bge-m3-multi-8k (schema properties 'colbert','dense','sparse'). That is text late interaction, not visual."
+    },
+    "schema_finding": "The per-model 'image' input field is not model-specific evidence. 29 of the 31 embedding models share one byte-identical in_schema (sha1 prefix 686470e0b669), and it declares 'image: binary. image to embed. image file bytes in supported format (jpg, png)' plus 'multimodal_inputs'. Text-only models such as BAAI/bge-m3, the all-MiniLM models and the e5 family carry it too. The other two, bge-m3-multi and bge-m3-multi-8k, have a different schema with no image field. So image support has to be read from each model's own documentation, not from the schema. The image field lives on DeepInfra's native /v1/inference/{model} endpoint. The OpenAI-compatible embeddings path that eulen/inference/client.py:664 calls takes only strings.",
+    "candidates": [
+      {
+        "model": "nvidia/llama-nemotron-embed-vl-1b-v2",
+        "in_authenticated_list": true,
+        "in_public_catalogue": true,
+        "deprecated": null,
+        "class": "single-vector visual document embedder (bi-encoder, mean-pooled)",
+        "evidence_of_image_input": "Model-specific, from its own documentation. The catalogue description says 'designed to transform text queries and document images into dense vector representations'. The readme says 'Input Type(s): Image, Text' and 'The model can embed document pages in the form of image, text, or combined image–text inputs', and that it is evaluated on ViDoRe V1/V2/V3.",
+        "output_dimensions": 2048,
+        "tokens_per_page_image": "about 1792 (up to 6 tiles plus 1 thumbnail at 256 tokens each; readme)",
+        "price": "$0.01 per million input tokens (authenticated metadata.pricing)",
+        "arabic_evidence": "None for image retrieval. The readme mentions 'Arabic', 'multilingual' and 'languages' 0 times. Its only cross-language claim is text-retrieval evaluation on MIRACL (multi-language) and MLQA (cross-language). Arabic page-image retrieval quality is therefore an open empirical question, and it is exactly what the experiment's Arabic half would answer.",
+        "licence": "NVIDIA Open Model License Agreement plus the Llama 3.2 Community License, 'ready for commercial use' (readme). Needs a §28 licensing-register entry before any adoption.",
+        "verdict": "In class and callable on the provisioned vendor. Suitable for running the experiment."
+      },
+      {
+        "model": "sentence-transformers/clip-ViT-B-32",
+        "verdict": "Excluded. It is a general image-caption encoder ('image search, zero-shot image classification ... zero-shot ImageNet'), and its text side is capped at max_tokens 77 in the catalogue. It is not a document-page retriever."
+      },
+      {
+        "model": "sentence-transformers/clip-ViT-B-32-multilingual-v1",
+        "verdict": "Excluded. It is a multilingual DistilBERT text student distilled into the same CLIP-ViT-B-32 image space, so its image side is still the general-photo CLIP encoder."
+      }
+    ],
+    "also_found_not_required": "nvidia/llama-nemotron-rerank-vl-1b-v2 (public catalogue, type 'reranker') is a visual reranker companion. It is NOT in the authenticated /v1/openai/models list.",
+    "not_served": "No ColPali, ColQwen2/2.5 or Qwen3-VL-Embedding model is served by DeepInfra. Testing the late-interaction class would mean self-hosting a GPU model. §4.2.1 does not bar that for a non-generation model (GROUP3:911-913), but it is new infrastructure, it is outside this task, and nothing was provisioned.",
+    "unverified": "Whether DeepInfra's native endpoint actually accepts a page image for nvidia/llama-nemotron-embed-vl-1b-v2 and returns a 2048-d vector, how it bills image tiles, and whether 'dimensions' truncates this model. Each of these needs one POST, which was outside this session's GET-only authority."
+  },
+  "corpus_gap": {
+    "required": "~50 books in both languages as page images, plus a query set with page-level relevance labels. Without labels no ranking can be scored. The labels must include table- and figure-evidence queries, because that is the content class the non-comparison is about.",
+    "eval_ocr_acceptance_v1": {
+      "in_this_worktree": "No. Only eval/ocr/README.md and eval/ocr/acceptance-v1/report.json are tracked. pages/ and cases.json are gitignored (.gitignore:25-26) and are materialised per run by tools/ocr_corpus.py.",
+      "materialised_copy_inspected": "C:/Users/moh19/OneDrive/Desktop/aimware/eulen-backend/eval/ocr/acceptance-v1/ (main checkout, read-only)",
+      "images": "86 PNGs, 30 MB total, one per case",
+      "cases": "86 total: Arabic 48, English 38; typeset 34, table 20, handwritten 32",
+      "by_bucket": [
+        {
+          "bucket": "ar-digital",
+          "n": 12,
+          "median_px": "612x792",
+          "source": "ahmedheakl/arocrbench_hindawi",
+          "what": "Born-digital Arabic book pages. Hindawi books are CC-BY upstream."
+        },
+        {
+          "bucket": "ar-scanned",
+          "n": 10,
+          "median_px": "594x899",
+          "source": "ahmedheakl/arocrbench_historicalbooks",
+          "what": "Scans of historical Arabic books (12 requested, 10 filled)"
+        },
+        {
+          "bucket": "ar-tables",
+          "n": 10,
+          "median_px": "1200x800",
+          "source": "ahmedheakl/arocrbench_tables",
+          "what": "Rendered Arabic financial/data tables"
+        },
+        {
+          "bucket": "ar-handwritten",
+          "n": 16,
+          "median_px": "2110x132",
+          "source": "ahmedheakl/arocrbench_khatt",
+          "what": "Single handwritten text lines, not pages"
+        },
+        {
+          "bucket": "en-typeset",
+          "n": 12,
+          "median_px": "1438x1816",
+          "source": "getomni-ai/ocr-benchmark",
+          "what": "Letters, forms and reports, including phone photographs. Not book pages."
+        },
+        {
+          "bucket": "en-tables",
+          "n": 10,
+          "median_px": "1359x913",
+          "source": "getomni-ai/ocr-benchmark",
+          "what": "English document tables"
+        },
+        {
+          "bucket": "en-handwritten",
+          "n": 16,
+          "median_px": "1835x128",
+          "source": "Teklia/IAM-line",
+          "what": "Single handwritten text lines, not pages"
+        }
+      ],
+      "fields_per_case": "id, language, modality, source, truth, truth_rows. There is no book or document identifier, no page number and no query or relevance field.",
+      "usable_as_book_pages": "22 Arabic (12 born-digital plus 10 historical scans) and 0 English. Each page is an isolated sample from an unrecorded book, so a 'book' cannot be reconstructed from this set.",
+      "full_page_images_of_any_kind": 54
+    },
+    "eval_gold_v1": {
+      "corpus": "eval/gold/v1/corpus.jsonl: 216 documents (108 en, 108 ar). All are tagged kind='book', but every one is a 'DOAJ open-access article' by its source field.",
+      "content": "405 text chunks in total (1-2 per document, abstract-length). Fields: chunks, id, kind, language, licence, licence_cleared, major, source, title, university. No page images, no PDFs, no page numbers.",
+      "queries": "212 title-as-query pairs (manifest.json), labelled to text chunks rather than to pages",
+      "usable_for_visual_ranking": "No. There is nothing to render or embed as an image."
+    },
+    "measured_gap": {
+      "books_as_page_images_required": "~50 (about 25 per language)",
+      "books_as_page_images_held": 0,
+      "arabic_book_pages_held": 22,
+      "english_book_pages_held": 0,
+      "page_level_relevance_labels_held": 0,
+      "summary": "The requirement is book-scale (at GROUP3:331's working figure of ~500 pages per book, about 25,000 pages). The largest page-image set in reach is 54 unrelated single pages, 22 of them Arabic book pages and none of them English book pages, with no queries. The real book-library scans that §33.1 item 1 names 'do not exist yet' (eval/ocr/README.md:205-210), because the scanning operation is outside the engineering critical path (plan §0.5, §10.1.1)."
+    }
+  },
+  "reduced_scope_considered": {
+    "what_could_run_today": "A known-item test over the 54 full-page acceptance-v1 images. Use a verbatim sentence from each page's own truth text as its query, then compare nemotron-embed-vl image ranking against bge-m3 ranking over the OCR text.",
+    "what_it_would_establish": "That the native endpoint accepts images for this model, and a coarse floor on whether an Arabic text query lands near its own Arabic page image at all.",
+    "why_it_does_not_qualify_as_conclusion_a": [
+      "It has no English book pages, so it cannot answer the question 'in both languages' (§22.1). The English pages are letters and forms.",
+      "54 candidates saturate recall@k for any competent method, so it cannot separate the arms.",
+      "Verbatim-sentence queries are lexical by construction and favour the OCR-text arm. They cannot show the thing under test, which is signal that OCR discards on tables and figures.",
+      "There is no book structure, so within-book discrimination (the hard case in a real library, many similar pages from one text) is absent."
+    ],
+    "disposition": "This is a feasibility smoke test for the experiment, not the experiment. It is recorded as the precondition in unblock.precondition."
+  },
+  "why_not_c_moot": "Its adoptable outcome is not barred. A visual ranking arm is adoptable under §33's selection rule (EULEN_BACKEND_ARCHITECTURE.md:2767) because it contradicts no current [DECIDED] constraint (see adoptability) and changes no user-visible entitlement or price. It is existing-model, same-vendor, retrieval-side spend.",
+  "why_not_a_runnable": "The only page-image material in reach fails the item's two defining requirements, book scale and both languages, and it has no relevance labels (see reduced_scope_considered).",
+  "cost_estimate_when_unblocked": {
+    "per_page": "about 1792 tokens × $0.01/M = about $0.0000179 per page image, which is about $0.18 per 10,000 pages",
+    "at_25000_pages": "about $0.45",
+    "basis": "Catalogue price and the readme's tiling figure, both read this session. How DeepInfra bills image tiles is unverified until the precondition call. The 25,000-page figure uses GROUP3's own ~500 pages/book assumption, not a measurement.",
+    "conclusion": "Cost is not what blocks this item"
+  },
+  "unblock": {
+    "missing_input": "A bilingual book-page corpus, about 25 Arabic and about 25 English books rendered as page images, with book/page identifiers, the OCR text the shipped pipeline produces for each page, and a query set with page-level relevance labels in both languages that includes table- and figure-evidence queries.",
+    "who_can_supply_it": "The book-scanning operation, whose output does not exist yet (eval/ocr/README.md:205-210). Alternatively, open-licence books, with each licence cleared per §28 before use. One lead is already in the repository: Hindawi, the CC-BY upstream of acceptance-v1's ar-digital bucket (cases.json provenance). No English source has been verified.",
+    "precondition": "Before embedding at scale, make one authorised POST to https://api.deepinfra.com/v1/inference/nvidia/llama-nemotron-embed-vl-1b-v2 with a single acceptance-v1 page as 'image'. It confirms that the model accepts a page image, that the vector length is 2048, what the tile billing is, and whether 'dimensions' truncates. Tag the spend activity='pixel_retrieval_experiment' (§32.72)."
+  },
+  "next_action": "Commission the missing input: about 25 Arabic and 25 English books as page images with a page-level, table/figure-inclusive query set, from the scanning operation or licence-cleared open books. Run the hybrid experiment only once that set exists, gated on one authorised POST confirming that nvidia/llama-nemotron-embed-vl-1b-v2 accepts a page image on DeepInfra.",
+  "documentation_inconsistencies_found_not_edited": [
+    "EULEN_BACKEND_IMPLEMENTATION_PLAN.md:521 says 'Adoption would need a vision-capable model'. That contradicts the item's own ranking-only design (see adoptability.contrary_readings_and_why_they_fail).",
+    "EULEN_REPO_RESEARCH_SYNTHESIS.md §2.13 and GROUP3 §1.5/§4.3 still call the provider/model pairing [OPEN]. The same synthesis at line 902 records it as resolved."
+  ],
+  "sources": [
+    "EULEN_BACKEND_ARCHITECTURE.md:10-12, 75, 170, 180-181, 275, 1346, 1582, 2349-2354, 2357-2360, 2735, 2767, 2777",
+    "../aimware-backend/AIMWARE_CONCEPT.md:156-160 (§4.2.1), 476 (§4.14)",
+    "EULEN_REPO_RESEARCH_SYNTHESIS.md:535-580 (§2.13), 902",
+    "doc/repo-research/GROUP3_PIXELRAG_UNLIMITEDOCR.md:296-302, 323-335, 796-826, 861-881, 899-914",
+    "EULEN_BACKEND_IMPLEMENTATION_PLAN.md:521",
+    "eulen/inference/client.py:642-667; eulen/knowledge/models.py:73-89; eulen/knowledge/rerank.py:1-32",
+    "eval/ocr/README.md:21-40, 88-105, 186-221; .gitignore:21-26",
+    "eulen-backend/eval/ocr/acceptance-v1/cases.json and pages/ (main checkout, materialised, gitignored)",
+    "eval/gold/v1/corpus.jsonl, eval/gold/v1/manifest.json",
+    "https://api.deepinfra.com/v1/openai/models (authenticated GET, 2026-09-10)",
+    "https://api.deepinfra.com/models/list and https://api.deepinfra.com/models/{name} (public GET, 2026-09-10)",
+    "shared.deepinfra.com readme for nvidia/llama-nemotron-embed-vl-1b-v2 (public GET, 2026-09-10)"
+  ],
+  "model_capability_verified": {
+    "verified_on": "2026-09-10",
+    "what": "The one claim the investigation left open — whether DeepInfra actually accepts a page image for nvidia/llama-nemotron-embed-vl-1b-v2 — settled with authenticated calls on two real Arabic pages from eval/ocr/acceptance-v1.",
+    "request_contract": {
+      "route": "POST https://api.deepinfra.com/v1/inference/nvidia/llama-nemotron-embed-vl-1b-v2",
+      "shape": "{\"multimodal_inputs\": [{\"role\": \"user\", \"content\": [{\"type\": \"image_url\", \"image_url\": {\"url\": \"data:image/png;base64,...\"}}]}]}",
+      "how_established": "Read from the provider's own validator rather than guessed. `multimodal_inputs` is forwarded to vLLM's /v1/embeddings as chat `messages`; a malformed object is rejected with the union of accepted ChatCompletion*MessageParam types, each requiring `role` and `content`."
+    },
+    "shapes_that_do_not_work": {
+      "openai_compatible_embeddings_route": "POST /v1/openai/embeddings with a base64 data URI in `input` returns 400 — the URI is tokenised as text (10,241 tokens against a 10,240 context), so the model never sees an image.",
+      "native_image_field": "{\"image\": <data URI>} passes schema validation (it is one of three mutually exclusive inputs) but fails downstream with 'You must pass at least one prompt'."
+    },
+    "results": {
+      "ar-digital-000.png": {
+        "status": 200,
+        "dimensions": 2048,
+        "input_tokens": 1796
+      },
+      "ar-digital-001.png": {
+        "status": 200,
+        "dimensions": 2048,
+        "input_tokens": 1796
+      },
+      "cosine_between_the_two_pages": 0.7974,
+      "vectors_identical": false,
+      "dimensions_1024_supported": true
+    },
+    "consequences": [
+      "Different pages give different vectors, so the model encodes page content rather than returning a constant — the minimum for it to be a ranking signal at all.",
+      "`dimensions` accepts 1024, so the vector fits both §32.14's <=2000 ceiling and the existing EMBEDDING_DIMENSIONS=1024 column without a schema change. The dimension concern recorded above is resolved.",
+      "1,796 tokens per page matches the estimate recorded above (about 1,792)."
+    ],
+    "what_remains_blocked": "Only the corpus. The model side is established end to end; the experiment still needs ~50 books per language as page images with human-authored page-level queries, including table and figure questions. Queries derived from the page text would favour the OCR arm by construction — the synthesised-gold-set failure §32.45 rules out — so they cannot be generated here without deciding the comparison in advance."
+  },
+  "documentation_inconsistencies_fixed": {
+    "fixed_on": "2026-09-11",
+    "items": [
+      "EULEN_BACKEND_ARCHITECTURE.md:2777 cites '§32.13's documented non-comparison'. §32.13 is Grobid, and the non-comparison is EULEN_REPO_RESEARCH_SYNTHESIS.md §2.13.",
+      "EULEN_BACKEND_ARCHITECTURE.md:1582 lists pixel_retrieval_experiment under '§33 item 10'. §32.72's table (line 2735) and §33.1 number it item 5."
+    ]
+  }
+}

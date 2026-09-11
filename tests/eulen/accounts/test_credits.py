@@ -367,11 +367,20 @@ async def test_settling_above_the_reservation_is_absorbed_never_charged_back(
 
 
 async def test_the_measured_overrun_is_still_recorded(
-    metering: CreditService, database: Database, student: uuid.UUID
+    metering: CreditService,
+    database: Database,
+    student: uuid.UUID,
+    api_settings: AppSettings,
 ) -> None:
     """Absorbing the cost does not mean discarding the measurement: the gap between
     estimated and settled is the monitored metric that says `w_aux` or a weight has
-    stopped describing reality (§25.3)."""
+    stopped describing reality (§25.3).
+
+    The expected dollar cost is derived from the configured rates rather than written as a
+    literal. What this asserts is that the real cost of the calls is *recorded*; a literal
+    tied it to one provider's price list, so correcting that price to what DeepInfra
+    publishes (§33.1 item 4) broke a test about something else entirely.
+    """
     subscription = plan(student)
     now = datetime.now(UTC)
     async with database.session() as session:
@@ -390,7 +399,11 @@ async def test_the_measured_overrun_is_still_recorded(
     entry = await _entry(database, admission.reservation.id)
     assert entry.settled_credits == Decimal("10.000000")
     assert entry.estimated_credits == Decimal("1.400000")
-    assert entry.real_cost_usd == Decimal("0.0019000000")
+    expected = (
+        Decimal(8000) * Decimal(str(api_settings.inference_input_price_per_million))
+        + Decimal(7000) * Decimal(str(api_settings.inference_output_price_per_million))
+    ) / Decimal(1_000_000)
+    assert entry.real_cost_usd == expected
 
 
 async def test_auxiliary_calls_settle_against_the_triggering_turn(

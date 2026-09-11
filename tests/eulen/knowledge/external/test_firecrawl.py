@@ -14,10 +14,12 @@ markdown exists. §32.60 requires *one* choke point for every externally fetched
 
 from __future__ import annotations
 
+import inspect
 from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
+from firecrawl.v2.methods.aio import research
 
 from eulen.knowledge.external.firecrawl import (
     CHANGE_TRACKING_FORMAT,
@@ -57,10 +59,24 @@ class StubSdk:
         return self.map_data
 
     async def search_papers(self, query: str, **kwargs: Any) -> Any:
+        _bind_like_the_sdk(research.search_papers, query, **kwargs)
         return self.papers
 
     async def read_paper(self, paper_id: str, query: str, **kwargs: Any) -> Any:
+        _bind_like_the_sdk(research.read_paper, paper_id, query, **kwargs)
         return self.passages
+
+
+def _bind_like_the_sdk(terminal: Any, *args: Any, **kwargs: Any) -> None:
+    """Fail on the keyword arguments the real SDK would fail on.
+
+    `AsyncFirecrawl.search_papers` and `read_paper` take `**kwargs` and forward them to
+    keyword-only functions in `firecrawl.v2.methods.aio.research`. A stub that accepted any
+    keyword let `limit=` pass here while it raised `TypeError` on every production call —
+    so the stub binds against the terminal function's *own* signature, and a wrong name
+    fails in the test exactly where it would fail in the product.
+    """
+    inspect.signature(terminal).bind(None, *args, **kwargs)
 
 
 def build(sdk: StubSdk | None) -> FirecrawlClient:

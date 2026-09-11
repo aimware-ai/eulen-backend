@@ -10,12 +10,13 @@ answered on 2026-08-25: the route *does* report cached input separately, in whol
 1,024 cached". Two questions remain, and this run answers both as far as they can be
 answered:
 
-1. **Whether the route *prices* cached input differently.** It cannot be read from the API:
-   the response reports tokens, not money. What this run produces is the measured cached
-   share, which is the multiplier a rate would apply to — so the moment a rate is published
-   or negotiated, `INFERENCE_CACHED_INPUT_PRICE_PER_MILLION` is set and the saving follows
-   from these numbers. Until then cached input is billed at the full input rate, which can
-   overstate a cost and never understate one.
+1. **Whether the route *prices* cached input differently.** It cannot be read from a
+   completion: the response reports tokens, not money. It is published instead — $0.015/M
+   cached against $0.06/M uncached, in the catalogue's `metadata.pricing`
+   (`eval/launch/deepinfra_cached_pricing.json`) — and `INFERENCE_CACHED_INPUT_PRICE_PER_MILLION`
+   carries it, so this run prices each layout's input and reports the saving in dollars.
+   Unset, cached input is billed at the full input rate, which can overstate a cost and
+   never understate one.
 2. **The Council layout comparison** (§32.32, §13.3). §32.32 makes panelists differ by a
    **trailing role message** rather than by a system prompt, and calls it "the single
    largest cost lever on this surface". That is a claim with a number behind it, and this
@@ -40,14 +41,23 @@ import json
 import sys
 import uuid
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any, Final
 
 import httpx2
 
 from config import Environment, load_settings
+from eulen.accounts.ledger import TokenRates
 from eulen.analytics.activity import Activity
 from eulen.inference.tokens import count_text
-from tools.spend import CACHE_BLOCK_TOKENS, DevelopmentSpend, Usage, recorder, usage_from
+from tools.spend import (
+    CACHE_BLOCK_TOKENS,
+    DevelopmentSpend,
+    Usage,
+    rates_from,
+    recorder,
+    usage_from,
+)
 
 EXIT_OK: Final = 0
 EXIT_UNRUNNABLE: Final = 2
@@ -92,9 +102,27 @@ class Measurement:
         total = self.usage.input_tokens + self.usage.cached_input_tokens
         return None if total == 0 else self.usage.cached_input_tokens / total
 
-    def as_json(self) -> dict[str, Any]:
+    def input_cost_usd(self, rates: TokenRates) -> Decimal:
+        """What this layout's *input* cost, cached tokens at their own rate.
+
+        Input only, deliberately. The layouts differ in how much of the prompt the route
+        can serve from cache and in nothing else; folding output in would dilute the one
+        thing being compared with a number that is the same either way.
+        """
+        cached_rate = (
+            rates.cached_input_per_million
+            if rates.cached_input_per_million is not None
+            else rates.input_per_million
+        )
+        million = Decimal(1_000_000)
+        return (
+            Decimal(self.usage.input_tokens) * Decimal(str(rates.input_per_million)) / million
+            + Decimal(self.usage.cached_input_tokens) * Decimal(str(cached_rate)) / million
+        )
+
+    def as_json(self, rates: TokenRates | None = None) -> dict[str, Any]:
         share = self.cached_share
-        return {
+        rendered: dict[str, Any] = {
             "layout": self.label,
             "calls": self.calls,
             "uncached_input_tokens": self.usage.input_tokens,
@@ -102,6 +130,9 @@ class Measurement:
             "output_tokens": self.usage.output_tokens,
             "cached_share": None if share is None else round(share, 4),
         }
+        if rates is not None:
+            rendered["input_cost_usd"] = str(self.input_cost_usd(rates))
+        return rendered
 
 
 def build_prefix(prefix_tokens: int, *, nonce: str = "") -> str:
@@ -205,6 +236,7 @@ async def run(*, replays: int, panelists: int, prefix_tokens: int) -> tuple[int,
         }
 
     settings = load_settings(Environment.LOCAL)
+    rates = rates_from(settings)
     if settings.inference_base_url is None or settings.inference_model is None:
         return EXIT_UNRUNNABLE, {
             "error": "The inference provider is not configured, so there is nothing to measure."
@@ -248,7 +280,14 @@ async def run(*, replays: int, panelists: int, prefix_tokens: int) -> tuple[int,
         "measured_prefix_tokens": count_text(prefixes["replay"]),
         "cold_per_measurement": True,
         "cache_block_tokens": CACHE_BLOCK_TOKENS,
-        "measurements": [measurement.as_json() for measurement in measurements],
+        "input_prices_per_million": {
+            "uncached": str(rates.input_per_million),
+            "cached": None
+            if rates.cached_input_per_million is None
+            else str(rates.cached_input_per_million),
+        },
+        "measurements": [measurement.as_json(rates) for measurement in measurements],
+        "council_saving": _council_saving(measurements, rates),
         # Stated rather than computed, because it cannot be computed here: the response
         # reports tokens, not money. §33.1 item 4's remaining question is a *pricing*
         # question, and the honest output is the measured share plus the current billing
@@ -256,6 +295,35 @@ async def run(*, replays: int, panelists: int, prefix_tokens: int) -> tuple[int,
         "cached_input_priced_separately": settings.inference_cached_input_price_per_million
         is not None,
         "spend": spend.report(),
+    }
+
+
+def _council_saving(measurements: list[Measurement], rates: TokenRates) -> dict[str, Any] | None:
+    """§32.32's claim, in money rather than in token counts.
+
+    The item this tool answers decides "the size of Council's cost saving", and a cached
+    share is only half of that: the other half is what a cached token costs, which was
+    unknown until DeepInfra's rate was established. With both, the two layouts are
+    directly comparable on the same fan-out.
+    """
+    by_label = {m.label: m for m in measurements}
+    trailing = by_label.get("council_trailing_role")
+    prompted = by_label.get("council_system_prompt")
+    if trailing is None or prompted is None:
+        return None
+    trailing_cost = trailing.input_cost_usd(rates)
+    prompted_cost = prompted.input_cost_usd(rates)
+    if prompted_cost <= 0:
+        return None
+    return {
+        "what": (
+            "Input cost of one Council fan-out under each layout (§32.32), on the same "
+            "panel and the same shared prefix."
+        ),
+        "trailing_role_usd": str(trailing_cost),
+        "system_prompt_usd": str(prompted_cost),
+        "saved_usd": str(prompted_cost - trailing_cost),
+        "saved_share": round(float((prompted_cost - trailing_cost) / prompted_cost), 4),
     }
 
 

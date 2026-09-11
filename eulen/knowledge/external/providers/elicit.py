@@ -51,7 +51,16 @@ from eulen.knowledge.external.providers import (
 from eulen.knowledge.models import DocumentKind
 
 NAME: Final = "elicit"
-BASE_URL: Final = "https://api.elicit.com"
+BASE_URL: Final = "https://elicit.com/api/v2"
+"""The server Elicit's own OpenAPI document declares (`docs.elicit.com/openapi.json`,
+`servers[0].url`, API version 2.0.0).
+
+**`https://api.elicit.com` does not exist** — it fails DNS resolution — and it was this
+module's value until §33.1 item 6 checked it, so every Elicit call failed before reaching
+the network while the rung reported an ordinary provider error. Written from the published
+contract rather than inferred from a working call, because no key exists to make one; the
+contract is the stronger source for a hostname anyway.
+"""
 
 PAPERS_ENDPOINT: Final = f"{BASE_URL}/search/papers"
 TRIALS_ENDPOINT: Final = f"{BASE_URL}/search/trials"
@@ -119,7 +128,9 @@ class ElicitProvider:
             self._client,
             NAME,
             endpoint,
-            body={"query": query.strip(), "limit": max(1, min(limit, 50))},
+            # `maxResults`, the name the published request schema gives the count. `limit`
+            # is not in it, so the count this module asked for was never the one applied.
+            body={"query": query.strip(), "maxResults": max(1, min(limit, 50))},
             headers=self._headers(),
             timeout=timeout,
         )
@@ -165,7 +176,11 @@ def _as_candidate(item: object, *, language: str) -> ExternalCandidate | None:
 
     doi = normalise_doi(text_field(item, "doi", "DOI"))
     external: dict[str, str] = {}
-    elicit_id = text_field(item, "id", "paperId", "paper_id", "nctId", "nct_id")
+    # `elicitId` first: it is the `Paper` schema's own identifier and is present on every
+    # record, where `doi` is nullable. Without it a paper with no DOI had no identity at
+    # all, `signals.key` was `None`, and the record was dropped — silently, for exactly the
+    # papers a DOI-keyed source cannot supply. `nctId` is the `Trial` schema's equivalent.
+    elicit_id = text_field(item, "elicitId", "id", "paperId", "paper_id", "nctId", "nct_id")
     if elicit_id:
         external["elicit"] = elicit_id
     signals = CredibilitySignals(
@@ -184,11 +199,28 @@ def _as_candidate(item: object, *, language: str) -> ExternalCandidate | None:
         text=abstract,
         language=text_field(item, "language") or language,
         kind=DocumentKind.PAPER,
-        url=text_field(item, "url", "pdfUrl", "pdf_url")
-        or (f"https://doi.org/{doi}" if doi else ""),
+        url=_link(item) or (f"https://doi.org/{doi}" if doi else ""),
         signals=signals,
         external_ids=external,
     )
+
+
+def _link(item: dict[str, Any]) -> str:
+    """Where a reader can open the record: the schema's own best link, then its first URL.
+
+    The `Paper` schema has no `url` field — it has `fullTextUrl` and an array `urls` — so a
+    lookup of `url` never matched a paper and every one fell back to its DOI, leaving a
+    DOI-less paper with no link at all. `Trial` does carry `url`, and is still read.
+    """
+    direct = text_field(item, "fullTextUrl", "url", "pdfUrl", "pdf_url")
+    if direct:
+        return direct
+    urls = item.get("urls")
+    if isinstance(urls, list):
+        for candidate in urls:
+            if isinstance(candidate, str) and candidate.strip():
+                return candidate.strip()
+    return ""
 
 
 __all__ = ["BASE_URL", "NAME", "PAPERS_ENDPOINT", "TRIALS_ENDPOINT", "ElicitProvider"]

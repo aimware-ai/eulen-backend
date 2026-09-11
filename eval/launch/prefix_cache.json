@@ -1,42 +1,56 @@
 {
   "activity": "prefix_cache_measurement",
-  "measured_prefix_tokens": 3952,
+  "measured_prefix_tokens": 3951,
   "cold_per_measurement": true,
   "cache_block_tokens": 1024,
+  "input_prices_per_million": {
+    "uncached": "0.06",
+    "cached": "0.015"
+  },
   "measurements": [
     {
       "layout": "identical_replay",
       "calls": 4,
-      "uncached_input_tokens": 4516,
-      "cached_input_tokens": 10752,
-      "output_tokens": 256,
-      "cached_share": 0.7042
+      "uncached_input_tokens": 8096,
+      "cached_input_tokens": 7168,
+      "output_tokens": 254,
+      "cached_share": 0.4696,
+      "input_cost_usd": "0.00059328"
     },
     {
       "layout": "council_trailing_role",
       "calls": 3,
-      "uncached_input_tokens": 4329,
+      "uncached_input_tokens": 4326,
       "cached_input_tokens": 7168,
       "output_tokens": 192,
-      "cached_share": 0.6235
+      "cached_share": 0.6236,
+      "input_cost_usd": "0.00036708"
     },
     {
       "layout": "council_system_prompt",
       "calls": 3,
-      "uncached_input_tokens": 11503,
+      "uncached_input_tokens": 11500,
       "cached_input_tokens": 0,
-      "output_tokens": 192,
-      "cached_share": 0.0
+      "output_tokens": 186,
+      "cached_share": 0.0,
+      "input_cost_usd": "0.00069"
     }
   ],
-  "cached_input_priced_separately": false,
+  "council_saving": {
+    "what": "Input cost of one Council fan-out under each layout (§32.32), on the same panel and the same shared prefix.",
+    "trailing_role_usd": "0.00036708",
+    "system_prompt_usd": "0.00069",
+    "saved_usd": "0.00032292",
+    "saved_share": 0.468
+  },
+  "cached_input_priced_separately": true,
   "spend": {
     "activity": "prefix_cache_measurement",
     "calls": 10,
-    "input_tokens": 20348,
-    "cached_input_tokens": 17920,
-    "output_tokens": 640,
-    "real_cost_usd": "0.0031766400",
+    "input_tokens": 23922,
+    "cached_input_tokens": 14336,
+    "output_tokens": 632,
+    "real_cost_usd": "0.0017641200",
     "recorded_to_stream": false
   }
 }

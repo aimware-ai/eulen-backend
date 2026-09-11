@@ -213,9 +213,16 @@ class FirecrawlClient:
 
         Returns identifiers rather than content, because `read_paper` is the call that
         answers a question and this one only decides which papers to ask.
+
+        **`k`, not `limit`, and the difference was fatal.** The SDK's public method takes
+        `**kwargs` and forwards them to `firecrawl.v2.methods.aio.research.search_papers`,
+        whose parameters are keyword-only and name the count `k`. Passing `limit` therefore
+        cleared the outer signature and raised `TypeError` one frame down — on every call,
+        before any request left the process — so this rung could never have returned a
+        paper. Found by §33.1 item 6; `limit` stays this module's own name for the count.
         """
         raw = await asyncio.wait_for(
-            self._require().search_papers(query, limit=limit), timeout=self._timeout
+            self._require().search_papers(query, k=limit), timeout=self._timeout
         )
         identifiers: list[str] = []
         for item in _sequence(raw):
@@ -234,8 +241,9 @@ class FirecrawlClient:
         spellings are accepted because the SDK normalises some keys and not others, and a
         reader that knew only one would silently return empty passages.
         """
+        # `k`, for the reason `search_papers` above gives: `limit` raised `TypeError`.
         raw = await asyncio.wait_for(
-            self._require().read_paper(paper_id, question, limit=limit), timeout=self._timeout
+            self._require().read_paper(paper_id, question, k=limit), timeout=self._timeout
         )
         passages: list[PaperPassage] = []
         for item in _sequence(raw):

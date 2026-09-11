@@ -1,0 +1,499 @@
+{
+  "what": "§33.1 item 9 — OpenAlex metered API vs. self-hosted bulk snapshot, settled on a measured invocation rate against verified current pricing (§10.7.2, §18.9 Group F).",
+  "produced_on": "2026-09-10",
+  "verdict": "STAY ON THE METERED API. Do not build the snapshot.",
+  "part_a_invocation_rate": {
+    "question": "How often does a turn cause a billed OpenAlex search?",
+    "code_level_facts": {
+      "one_consultation_is_one_billed_call": {
+        "claim": "One academic-rung consultation produces exactly one billed OpenAlex `search`.",
+        "evidence": [
+          "eulen/knowledge/external/academic.py :: AcademicSource._harvest — one `provider.search(...)` per available provider per rung consultation, fanned out concurrently via asyncio.gather. OpenAlex is one entry in that list, so it is called once, not once per result.",
+          "eulen/knowledge/external/providers/openalex.py :: OpenAlexProvider.search — `self._searches += 1` executes once per call, after get_json returns. Its docstring states the same: 'one per `search`, which is one per rung consultation rather than one per result'.",
+          "eulen/knowledge/runtime.py :: build_academic_providers — OpenAlexProvider is 1 of 7 providers (OpenAlex, DOAJ, Crossref, PubMed, arXiv, Springer, Elicit) inside the single ACADEMIC rung."
+        ]
+      },
+      "no_result_cache_on_the_academic_rung": {
+        "claim": "Nothing dedupes or caches OpenAlex search results, so repeat queries are repeat billed calls.",
+        "evidence": "eulen/knowledge/runtime.py — WebCache is constructed only for websearch.WebSearchSource. The Router's Redis cache (`router_cache_seconds`) caches the *classification*, not provider responses. AcademicSource holds no cache."
+      },
+      "gates_that_decide_whether_the_rung_is_consulted": {
+        "evidence_file": "eulen/knowledge/retrieval.py :: descend",
+        "gates_in_evaluation_order": [
+          "grounding.needed — the router's `needs_retrieval` (eulen/knowledge/routing.py:169). A turn the router says needs no retrieval consults no rung at all.",
+          "satisfied_higher — if book_library + personal_material already returned top_k passages, academic is recorded NOT_CHECKED and never called.",
+          "budget — rung_ceiling (default 3) and the 8.0s descent deadline (MINIMUM_RUNG_SECONDS = 0.25).",
+          "router_did_not_select — routing.Decision.sources may narrow the eligible set (routing.py:177, sources.selected).",
+          "source_unavailable — OpenAlexProvider.available() is False when no API key is configured; the rung itself stays available through the six key-less providers."
+        ],
+        "note_on_rung_ceiling": "ACADEMIC is rung 3 of 5 and retrieval_rung_ceiling defaults to 3 (config/base.py:428), so the academic rung is the last rung reachable in a default deployment: paper_passages and web_search are skipped as RUNG_CEILING_REACHED whenever all three higher rungs were consulted."
+      },
+      "settings_at_the_measured_run": {
+        "retrieval_top_k": 8,
+        "retrieval_rung_ceiling": 3,
+        "retrieval_descent_timeout_seconds": 8.0,
+        "retrieval_candidate_limit": 50,
+        "retrieval_relevance_floor": 0.05,
+        "source": "config/base.py lines 409, 419, 428, 438, 447; confirmed against eval/gold/v1/validation/generation.json"
+      }
+    },
+    "measurement": {
+      "corpus": "eval/gold/v1/answers.jsonl — 212 real production turns (106 ar, 106 en) generated 2026-09-09 through the shipping TurnRunner.prepare/run path (eval/gold/v1/validation/generation.json).",
+      "denominator": "212 turns. One turn = one student message that reached TurnRunner.run. NOT sessions, NOT queries-per-turn.",
+      "why_the_rate_had_to_be_derived_rather_than_read": "tools/gold_answers.py builds a `rung_states` map (`{source}:{state}` counts, lines 341/400/442) and a `passages_by_rung` map, but the run summary carrying them was NOT committed. eval/gold/v1/validation/generation.json records only totals, grounding counts and notes. Nothing under eval/ contains the string `rung_states`, `passages_by_rung`, `academic:ok` or `academic:empty` (grep over all .json/.jsonl/.md). The rate below is therefore derived from passage provenance in answers.jsonl plus the descent's own rules, not read off a counter.",
+      "derivation": {
+        "method": "For every one of the 212 rows, each entry in `retrieved_contexts` was tested for exact-text membership in the gold corpus (eval/gold/v1/corpus.jsonl — 216 documents, 405 chunks, loaded into the book_library rung by tier1.load_corpus). A passage matching a gold chunk could have come from book_library (rung 1); a passage matching nothing in the gold corpus can only have come from an external rung, and under rung_ceiling=3 that rung is ACADEMIC.",
+        "ordering_check": "retrieval.descend accumulates in rung order and take() preserves it, so book_library passages occupy a leading prefix. All 7 mixed turns confirm the pattern: ar-024 Gxx, ar-030 Gx, ar-054 Gxx, ar-096 Gxxxxx, en-004 GGGxxxxx, en-073 GGGGGGxx (G = gold-corpus text, x = external). Only ar-094 (xGxxxxxx) has a G after an x, which is the expected case of an academic-rung DOAJ hit whose abstract is byte-identical to the gold chunk — the gold corpus was itself built from DOAJ open-access articles.",
+        "classification": {
+          "turns_with_at_least_one_non_gold_passage": {
+            "count": 160,
+            "ar": 84,
+            "en": 76,
+            "reading": "ACADEMIC rung provably consulted and returned CapabilityState.OK."
+          },
+          "turns_with_1_to_7_passages_all_gold": {
+            "count": 1,
+            "detail": "one ar turn, n=1 passage",
+            "reading": "gathered (1) < top_k (8), so the descent could not stop at rung 2 — academic was consulted and contributed nothing."
+          },
+          "turns_with_exactly_8_passages_all_gold": {
+            "count": 13,
+            "ar": 7,
+            "en": 6,
+            "reading": "AMBIGUOUS. Consistent with book_library filling top_k and academic recorded NOT_CHECKED/SATISFIED_HIGHER. Treated as NOT consulted (the conservative choice for the central estimate)."
+          },
+          "ungrounded_turns": {
+            "count": 38,
+            "ar": 14,
+            "en": 24,
+            "reading": "AMBIGUOUS in the file, but strongly implied consulted. Three independent lines of evidence: (1) passages.block() renders a per-consulted-rung STATE_NOTES list only when rungs were actually consulted, and at least 25 of the 38 answers visibly echo it — e.g. en-076 'the literature databases couldn't be reached', ar-005 'the search of peer-reviewed and pre-publication literature returned no result', en-078 'Nothing in the material retrieved for this turn answered your question'; manual reading of the 13 keyword misses moves several more into this class (en-011, ar-022 both reference retrieved material in other words). (2) generation.json's crossref_note: repairing a provider *inside the academic rung* moved Arabic grounding 67/106 -> 92/106, which is only possible if the rung was being consulted on those turns. (3) generation.json's descent_note attributes English grounding (82/106 at 8s vs 81/106 at 45s) to academic fan-out latency."
+          }
+        }
+      },
+      "result": {
+        "hard_lower_bound": {
+          "consultations": 160,
+          "rate_per_turn": 0.755,
+          "basis": "provable from passage provenance alone"
+        },
+        "central_estimate": {
+          "consultations": 199,
+          "rate_per_turn": 0.939,
+          "basis": "212 minus the 13 all-gold-at-top_k turns; the 38 ungrounded turns counted as consulted on the three lines of evidence above"
+        },
+        "upper_bound": {
+          "consultations": 212,
+          "rate_per_turn": 1.0,
+          "basis": "every turn in this corpus is an academic-literature question"
+        },
+        "figure_used_downstream": 0.94,
+        "units": "billed OpenAlex search calls per student turn, when an OpenAlex API key is configured"
+      },
+      "honest_limitations_of_this_traffic_mix": [
+        "Every one of the 212 queries is a paper title used as the query (title-as-query, manifest.json). Real Eulen traffic contains greetings, follow-ups, rephrase requests and course-material questions — for all of which the router's `needs_retrieval` is False or the book_library rung satisfies top_k, and neither consults OpenAlex. This corpus is therefore an UPPER-BOUND traffic mix, not a representative one.",
+        "The academic-question share of production traffic is unknown. A production rate of 0.94 searches/turn would require 100% of turns to be literature questions. If academic questions are (say) 25% of real turns, the production rate is ~0.23 searches/turn.",
+        "The 216-document gold corpus is a far thinner book_library than a real deployment's, and its chunk embeddings are absent (generation.json embedding_note), so its vector arm was inactive and only its lexical arm ranked. A real, embedded book library would satisfy top_k more often and consult the academic rung LESS often. This biases the measured rate high.",
+        "The router's per-turn decisions (needs_retrieval, sources narrowing) were not recorded in the committed evidence, so the split between 'academic consulted and empty' and 'router never asked' on the 38 ungrounded turns is inferred, not counted.",
+        "Whether OPENALEX_API_KEY was set during the 2026-09-09 run is not recoverable from the repository (settings are not committed, and secrets were not read). If it was unset, OpenAlexProvider.available() returned False and zero calls were actually billed — the measured rate is the rate of academic-rung consultations, which is what would bill once a key is provisioned."
+      ]
+    },
+    "counted": {
+      "what": "Academic-rung consultations counted from the per-rung states tools.gold_answers printed for the three production-default runs that produced the committed answers.jsonl. Supersedes the 0.94 central estimate above, which was bounded 0.755-1.00 because these counts had not been committed.",
+      "runs": [
+        {
+          "run": "English, all 106 pairs",
+          "turns": 106,
+          "academic_rung_states": {
+            "error": 14,
+            "not_checked": 6,
+            "ok": 76
+          },
+          "academic_consultations": 90
+        },
+        {
+          "run": "Arabic, ar-083..ar-107 (25 pairs, first resume)",
+          "turns": 25,
+          "academic_rung_states": {
+            "error": 1,
+            "not_checked": 1,
+            "ok": 22
+          },
+          "academic_consultations": 23
+        },
+        {
+          "run": "Arabic, ar-000..ar-082 (81 pairs, second resume)",
+          "turns": 81,
+          "academic_rung_states": {
+            "empty": 1,
+            "error": 10,
+            "not_checked": 6,
+            "ok": 63
+          },
+          "academic_consultations": 74
+        }
+      ],
+      "turns": 212,
+      "academic_consultations": 187,
+      "searches_per_turn": 0.8821,
+      "config": "RETRIEVAL_DESCENT_TIMEOUT_SECONDS=8.0, EMBEDDING_MODEL=BAAI/bge-m3",
+      "note": "OpenAlex itself was not called in these runs — it requires a key and none is configured — so this counts how often the rung that would call it was walked, which is the number a keyed deployment would be billed on. An `error` consultation is counted: the fan-out issues every provider's request before the deadline can expire, so a timed-out rung has still spent its calls."
+    }
+  },
+  "part_b_metered_pricing": {
+    "assumption_under_test": "$1 per 1,000 searches (EULEN_BACKEND_ARCHITECTURE.md §33.1 item 9, §10.7.2, §18.9)",
+    "verdict": "VERIFIED, exactly. No correction needed.",
+    "operator": "OurResearch",
+    "effective_since": "February 2026 (usage-based pricing announced 2026-02-24; API keys announced required January 2026)",
+    "per_call_prices": {
+      "single_work_lookup_by_doi_or_id": {
+        "usd_per_call": 0.0,
+        "note": "free — the credibility-refresh path (OpenAlexProvider.lookup) costs nothing"
+      },
+      "list_or_filter": {
+        "usd_per_call": 0.0001,
+        "usd_per_1000": 0.1
+      },
+      "search": {
+        "usd_per_call": 0.001,
+        "usd_per_1000": 1.0,
+        "note": "this is the call OpenAlexProvider.search makes — it passes `search=` plus a `filter=`"
+      },
+      "pdf_or_xml_download": {
+        "usd_per_call": 0.01,
+        "usd_per_1000": 10.0
+      }
+    },
+    "free_allowance": {
+      "usd_per_day_per_account": 1.0,
+      "resets": "midnight UTC",
+      "payment_method_required": false,
+      "equivalent_free_search_calls_per_day": 1000,
+      "equivalent_free_search_calls_per_month": 30440,
+      "also_covers": "unlimited single-work lookups, 10,000 list/filter calls, 100 PDF/XML downloads per day"
+    },
+    "api_key": {
+      "mandatory_for_production": true,
+      "cost": "free",
+      "obtained_at": "openalex.org/settings/api",
+      "note": "keyless demo calls still succeed but are explicitly not the supported production route — which is exactly the correction §10.7.2 records, and why OpenAlexProvider.available() returns False without a key"
+    },
+    "beyond_the_free_allowance": {
+      "pay_as_you_go": "prepaid usage in $1 increments, self-serve; drawn down only after the daily free budget; expires 3 months after the most recent purchase",
+      "annual_plans": [
+        {
+          "tier": "Member",
+          "usd_per_year": 5000,
+          "daily_api_budget_usd": 20,
+          "stated_annual_usage_value_usd": 7300
+        },
+        {
+          "tier": "Member+",
+          "usd_per_year": 10000,
+          "daily_api_budget_usd": 100,
+          "stated_annual_usage_value_usd": 36500,
+          "extra": "daily sync"
+        },
+        {
+          "tier": "Partner",
+          "usd_per_year": "20000+",
+          "daily_api_budget_usd": "200+",
+          "extra": "full support"
+        }
+      ]
+    },
+    "rate_limits": "No per-second or per-day request-rate cap is stated on the current pricing or blog pages; the daily *budget* is the binding limit. Could not be established beyond that.",
+    "sources": [
+      {
+        "url": "https://blog.openalex.org/openalex-api-new-features-and-usage-based-pricing/",
+        "retrieved": "2026-09-10",
+        "supports": "per-call price table (lookup $0, list/filter $0.0001, search $0.001, download $0.01), $1/day free allowance and its call equivalents, API key requirement, Feb 2026 effective date"
+      },
+      {
+        "url": "https://help.openalex.org/access/pricing/",
+        "retrieved": "2026-09-10",
+        "supports": "$1/day free allowance resetting midnight UTC, prepaid $1 increments with 3-month expiry, Member/Member+/Partner annual plan prices and daily budgets"
+      },
+      {
+        "url": "https://help.openalex.org/hc/en-us/articles/24397762024087-Pricing",
+        "retrieved": "2026-09-10",
+        "supports": "annual plan tiers and daily budgets (cross-check)"
+      }
+    ]
+  },
+  "part_c_snapshot": {
+    "distribution": {
+      "bucket": "s3://openalex",
+      "prefixes": [
+        "data/jsonl/",
+        "data/parquet/"
+      ],
+      "anonymous_access": true,
+      "aws_account_required": false,
+      "sync_command": "aws s3 sync \"s3://openalex\" \"openalex-snapshot\" --no-sign-request",
+      "download_cost_to_eulen_usd": 0.0,
+      "note": "The AWS Open Data program covers the egress, stated by OpenAlex as about $70 per full download."
+    },
+    "size": {
+      "measured_directly": {
+        "what": "works entity, JSON Lines (gzip) — the only entity academic search needs",
+        "manifest": "https://openalex.s3.amazonaws.com/data/jsonl/works/manifest.json",
+        "snapshot_dated": "2026-06-26",
+        "objects": 510,
+        "records": 510372821,
+        "compressed_bytes": 665688383258,
+        "compressed_gb_decimal": 665.69,
+        "measured_on": "2026-09-10",
+        "method": "read the public manifest directly from the bucket; summed entry counts and content_length"
+      },
+      "published_figures_for_cross_check": {
+        "jsonl_all_entities_compressed": "~750 GB (works alone: ~670 GB)",
+        "parquet_all_entities_compressed": "~780 GB",
+        "records_all_entities": "about 649 million (June 2026 release)",
+        "full_bucket_sync_including_both_formats_and_legacy": "well over 660 GB",
+        "uncompressed": "OpenAlex states only 'several terabytes' for decompressed JSON Lines — no exact figure published"
+      },
+      "sampled_object_sizes_bytes": [
+        366650,
+        186919258,
+        32621724,
+        188462682,
+        30584083
+      ],
+      "sampled_from": "https://openalex.s3.amazonaws.com/?list-type=2&prefix=data/&max-keys=5 (2026-09-10)"
+    },
+    "refresh_cadence": {
+      "free_public_snapshot": "quarterly",
+      "paid_daily_snapshot": "a full snapshot rebuilt every day, published to dated folders — requires an active annual plan (Member, $5,000/year, is the cheapest)",
+      "staleness_consequence": "On the free route the corpus is up to ~3 months behind. For a product whose academic rung is sold as current peer-reviewed and preprint literature (SourceKind.ACADEMIC.disclosure), that is a quality regression, not only a cost trade."
+    },
+    "storage_cost": {
+      "provider": "Cloudflare R2 — the project's S3-compatible store at launch (config/base.py:184; EULEN_BACKEND_ARCHITECTURE.md line 83)",
+      "published_rates_2026_09_10": {
+        "standard_storage_usd_per_gb_month": 0.015,
+        "infrequent_access_storage_usd_per_gb_month": 0.01,
+        "class_a_ops_usd_per_million": 4.5,
+        "class_b_ops_usd_per_million": 0.36,
+        "egress": "free",
+        "free_tier_per_month": {
+          "storage_gb_month": 10,
+          "class_a_requests": 1000000,
+          "class_b_requests": 10000000
+        }
+      },
+      "computed": {
+        "works_only_665_69_gb_usd_per_month_gross": 9.99,
+        "works_only_usd_per_month_net_of_10gb_free_tier": 9.84,
+        "full_jsonl_750_gb_usd_per_month_gross": 11.25,
+        "refresh_operations": {
+          "put_requests_per_works_refresh": 511,
+          "refreshes_per_year_free_route": 4,
+          "class_a_requests_per_year": 2044,
+          "usd_per_year": 0.0,
+          "why_zero": "2,044 Class A requests/year is far inside R2's 1,000,000/month free allowance"
+        },
+        "ingest_transfer_cost_usd": 0.0,
+        "operative_monthly_figure_usd": 9.99
+      },
+      "secondary_comparison": {
+        "aws_s3_standard_us_east_1_usd_per_gb_month_first_50tb": 0.023,
+        "works_only_on_s3_standard_usd_per_month": 15.31,
+        "caveat": "This rate could not be read off the AWS S3 pricing page itself — its rate tables did not render to text. It is taken from secondary 2026 pricing write-ups and should be treated as indicative, not authoritative. R2 is the project's actual store, so the R2 figure is the one used."
+      },
+      "sources": [
+        {
+          "url": "https://help.openalex.org/access/snapshot/",
+          "retrieved": "2026-09-10",
+          "supports": "bucket/prefix, free anonymous download, ~750 GB JSONL / works ~670 GB / ~780 GB Parquet, 649M records June 2026, quarterly free release vs daily paid rebuild, AWS Open Data covers ~$70/download"
+        },
+        {
+          "url": "https://help.openalex.org/download/overview",
+          "retrieved": "2026-09-10",
+          "supports": "same figures, cross-check"
+        },
+        {
+          "url": "https://help.openalex.org/tutorials/download-the-snapshot/",
+          "retrieved": "2026-09-10",
+          "supports": "sync command, 'well over 660 GB', quarterly cadence, free transfer"
+        },
+        {
+          "url": "https://openalex.s3.amazonaws.com/data/jsonl/works/manifest.json",
+          "retrieved": "2026-09-10",
+          "supports": "direct measurement: 510 objects, 510,372,821 records, 665,688,383,258 bytes, snapshot 2026-06-26"
+        },
+        {
+          "url": "https://developers.cloudflare.com/r2/pricing/",
+          "retrieved": "2026-09-10",
+          "supports": "R2 Standard $0.015/GB-month, Class A $4.50/M, Class B $0.36/M, free egress, free-tier allowances"
+        }
+      ]
+    },
+    "the_cost_the_r2_figure_does_not_cover": {
+      "statement": "R2 stores bytes; it does not answer a search. §10.7.2's actual proposal is to load the snapshot into the existing Postgres index. That is where the recurring cost of the snapshot option really sits, and it is 8.3x the R2 rate per GB before any index overhead.",
+      "supabase_disk_rate_usd_per_gb_month": 0.125,
+      "supabase_included_disk_gb": 8,
+      "supabase_pro_base_usd_per_month": 25,
+      "supabase_source": {
+        "url": "https://supabase.com/pricing",
+        "retrieved": "2026-09-10"
+      },
+      "parametric_consequence": "Every 100 GB of loaded, indexed works data costs $12.50/month on Supabase disk — more than the entire R2 cost of the raw 665.69 GB dump. OpenAlex publishes no size for the decompressed works data beyond 'several terabytes', and Eulen has produced no projection of a reduced schema (id, doi, title, abstract, language, year, cited_by_count) plus its GIN full-text indexes for 510M works. Without that number the snapshot's real monthly cost cannot be stated — only bounded from below at $9.99 (R2 alone), which is not a number anyone should decide on.",
+      "additional_uncosted_work": [
+        "a quarterly refresh pipeline (download, decompress, diff against merged_ids, upsert 510M rows) — engineering time and worker compute, not priced here",
+        "Supabase IOPS/throughput above the Pro plan's included 3,000 IOPS / 125 MB/s ($0.024 per IOPS, $0.095 per MB/s) during bulk loads",
+        "the §10.7.1 language re-verification pass over ~510M records at ingestion — the saving the snapshot buys per query, paid once per refresh instead"
+      ]
+    }
+  },
+  "comparison": {
+    "assumptions": {
+      "invocation_rate_searches_per_turn": 0.94,
+      "search_price_usd": 0.001,
+      "free_search_calls_per_day": 1000,
+      "days_per_month": 30.44,
+      "billing_model": "the free allowance is per DAY, so monthly cost = sum over days of max(0, searches_that_day - 1000) * $0.001; a uniform daily distribution is assumed",
+      "snapshot_monthly_cost_usd": 9.99,
+      "snapshot_cost_basis": "R2 Standard storage of the measured 665.69 GB works snapshot ONLY. Excludes the Postgres/index cost that actually makes it searchable — see part_c.the_cost_the_r2_figure_does_not_cover."
+    },
+    "table": [
+      {
+        "turns_per_month": 10000,
+        "searches_per_month": 9400,
+        "searches_per_day": 309,
+        "billable_per_day": 0,
+        "metered_usd_per_month": 0.0,
+        "snapshot_r2_usd_per_month": 9.99,
+        "cheaper": "metered"
+      },
+      {
+        "turns_per_month": 30000,
+        "searches_per_month": 28200,
+        "searches_per_day": 926,
+        "billable_per_day": 0,
+        "metered_usd_per_month": 0.0,
+        "snapshot_r2_usd_per_month": 9.99,
+        "cheaper": "metered"
+      },
+      {
+        "turns_per_month": 50000,
+        "searches_per_month": 47000,
+        "searches_per_day": 1544,
+        "billable_per_day": 544,
+        "metered_usd_per_month": 16.56,
+        "snapshot_r2_usd_per_month": 9.99,
+        "cheaper": "snapshot on R2 alone; metered once the Postgres cost is counted"
+      },
+      {
+        "turns_per_month": 100000,
+        "searches_per_month": 94000,
+        "searches_per_day": 3088,
+        "billable_per_day": 2088,
+        "metered_usd_per_month": 63.56,
+        "snapshot_r2_usd_per_month": 9.99,
+        "cheaper": "snapshot on R2 alone; undetermined once the Postgres cost is counted"
+      },
+      {
+        "turns_per_month": 250000,
+        "searches_per_month": 235000,
+        "searches_per_day": 7720,
+        "billable_per_day": 6720,
+        "metered_usd_per_month": 204.56,
+        "snapshot_r2_usd_per_month": 9.99,
+        "cheaper": "snapshot"
+      },
+      {
+        "turns_per_month": 500000,
+        "searches_per_month": 470000,
+        "searches_per_day": 15440,
+        "billable_per_day": 14440,
+        "metered_usd_per_month": 439.56,
+        "snapshot_r2_usd_per_month": 9.99,
+        "cheaper": "snapshot"
+      },
+      {
+        "turns_per_month": 1000000,
+        "searches_per_month": 940000,
+        "searches_per_day": 30880,
+        "billable_per_day": 29880,
+        "metered_usd_per_month": 909.56,
+        "snapshot_r2_usd_per_month": 9.99,
+        "cheaper": "snapshot"
+      }
+    ],
+    "at_the_measured_rate_note": "There is no single 'monthly cost at the measured rate' because the measurement gives searches PER TURN, not turns per month, and Eulen has no live traffic yet. The table is the measured rate applied across candidate volumes."
+  },
+  "break_even": {
+    "zero_cost_ceiling": {
+      "searches_per_day": 1000,
+      "searches_per_month": 30440,
+      "turns_per_month_at_0_94": 32383,
+      "meaning": "Below roughly 32,000 academic-eligible turns per month the metered API costs NOTHING — the $1/day free allowance covers it entirely. At any volume beneath this the snapshot cannot win on cost at all, because it is being compared against zero."
+    },
+    "against_r2_storage_only_9_99_usd": {
+      "searches_per_day": 1328,
+      "searches_per_month": 40425,
+      "turns_per_month_at_0_94": 43006,
+      "meaning": "Metered cost equals the R2 bill for the raw dump at ~1,330 OpenAlex searches/day (~43,000 academic-eligible turns/month). This is the LOWEST possible break-even, because it charges the snapshot for storage only."
+    },
+    "against_full_jsonl_11_25_usd": {
+      "searches_per_day": 1370,
+      "searches_per_month": 41690,
+      "turns_per_month_at_0_94": 44351
+    },
+    "against_the_5000_usd_per_year_member_plan_for_a_daily_snapshot": {
+      "monthly_equivalent_usd": 416.67,
+      "searches_per_day": 14687,
+      "turns_per_month_at_0_94": 475600,
+      "meaning": "If the snapshot has to be fresh — and for a literature product it does — the cheapest path to a daily rebuild is the $5,000/year Member plan, and the metered API only becomes more expensive than that above roughly 475,000 academic-eligible turns per month. The Member plan also includes a $20/day API budget, i.e. 20,000 searches/day, which alone covers ~638,000 turns/month at the measured rate."
+    },
+    "sensitivity_to_the_invocation_rate": {
+      "at_hard_lower_bound_0_755": {
+        "zero_cost_ceiling_turns_per_month": 40318,
+        "break_even_vs_r2_turns_per_month": 53543
+      },
+      "at_upper_bound_1_00": {
+        "zero_cost_ceiling_turns_per_month": 30440,
+        "break_even_vs_r2_turns_per_month": 40425
+      },
+      "note": "The invocation rate's uncertainty band (0.755-1.00) moves the break-even by about a third. The traffic-mix uncertainty (what share of real turns are literature questions) moves it by several-fold and is much larger."
+    },
+    "counted_rate": {
+      "searches_per_turn": 0.8821,
+      "zero_cost_ceiling_turns_per_month": 34509,
+      "against_r2_storage_turns_per_month": 45835,
+      "meaning": "At the counted rate the free $1/day allowance covers about 34,509 academic-eligible turns a month, and metered cost does not reach the raw snapshot's R2 bill until about 45,835. Both are higher than the estimate's figures, so the verdict only strengthens."
+    }
+  },
+  "recommendation": {
+    "decision": "Keep the metered OpenAlex API. Do not build the self-hosted snapshot for launch.",
+    "reasons": [
+      "At any plausible launch volume the metered API is FREE. The $1/day allowance covers ~32,000 academic-eligible turns per month at the measured 0.94 searches/turn — and the measured rate is an upper bound taken from a 100%-literature-question corpus, so real traffic reaches that ceiling later, not sooner.",
+      "The snapshot's own cost floor is $9.99/month before it can answer a single query. The comparison at launch is therefore $9.99 against $0.00, and the snapshot loses outright.",
+      "The R2 figure is not the snapshot's real cost. Making 510M works searchable means Supabase disk at $0.125/GB-month — 8.3x the R2 rate — plus GIN indexes, plus a quarterly refresh pipeline. None of that is costed, and all of it is recurring.",
+      "The free snapshot is quarterly. A corpus up to three months stale sits badly against SourceKind.ACADEMIC's disclosure of current peer-reviewed and preprint literature (§10.8's well-evidenced-never-exhaustive framing constrains what Eulen may claim, and staleness makes it harder to honour, not easier). A daily rebuild costs $5,000/year — which the metered API does not exceed until roughly 475,000 academic-eligible turns/month.",
+      "OpenAlex is 1 of 7 providers in the academic rung (runtime.py:build_academic_providers), and six of them need no key at all. The rung is not load-bearing on OpenAlex, so the metered dependency's blast radius is 'fewer providers answered', which is exactly what AcademicSource.available() already handles.",
+      "The snapshot's genuine non-cost benefit — moving §10.7.1's language re-verification from per-query to once-at-ingestion — does not buy back the difference. LanguageVerifier runs locally over titles and abstracts already in hand; it is not a metered call and not the descent's bottleneck (generation.json measures the whole concurrent academic fan-out at 2-5s)."
+    ],
+    "revisit_trigger": {
+      "condition": "sustained OpenAlex billed-search volume above ~1,300/day (roughly 43,000 academic-eligible turns/month), measured from OpenAlexProvider.searches in production rather than re-derived",
+      "before_deciding_then": [
+        "record `rung_states` per turn in production telemetry (retrieval_events already carries the capability state per rung — query it rather than inferring from passage provenance as this analysis had to)",
+        "produce a real size estimate for the reduced works schema plus its full-text indexes in Postgres, and price it at Supabase's $0.125/GB-month",
+        "price the quarterly refresh pipeline's engineering and worker cost",
+        "compare a middle option first: OpenAlex's $5,000/year Member plan buys a $20/day API budget (20,000 searches/day, ~638,000 turns/month) AND the daily-rebuilt snapshot, and is likely cheaper than self-hosting long before self-hosting becomes cheaper than pay-as-you-go"
+      ]
+    },
+    "documentation_drift_noticed": "EULEN_BACKEND_ARCHITECTURE.md §10.7.2 says 'the full ~480M-work dataset'. The 2026-06-26 works manifest measures 510,372,821 records, and OpenAlex's current help pages state ~649 million records across all entity types. Not a decision-changing error; flagged, not edited."
+  },
+  "could_not_establish": [
+    "The exact number of academic-rung consultations across the 212 turns. tools/gold_answers.py computes it (`rung_states`) but the run summary carrying it was not committed, and nothing under eval/ contains those keys. The rate is bounded at 0.755-1.00 per turn with a central estimate of 0.94; it is not counted.",
+    "Which of the 38 ungrounded turns had the academic rung consulted-and-empty versus never asked (router `needs_retrieval` = False, or `sources` narrowing). Inferred from the model's echo of passages.block()'s STATE_NOTES text (>=25 of 38 clearly echo it) plus generation.json's crossref_note, not counted.",
+    "Whether the 13 all-gold-at-top_k turns were book_library satisfying top_k (academic skipped) or the academic rung returning DOAJ abstracts byte-identical to the gold chunks. Counted conservatively as skipped.",
+    "Whether OPENALEX_API_KEY was configured during the 2026-09-09 generation run. Settings are not committed and no secret was read. If unset, zero calls were actually billed and the figure above is the rate that WOULD bill once a key is provisioned.",
+    "The academic-question share of real Eulen traffic. There is no production traffic yet. The 212-turn corpus is 100% literature questions, so the measured rate is an upper bound on the production rate — possibly by a large factor.",
+    "The uncompressed size of the OpenAlex works data. OpenAlex publishes only 'several terabytes' for the decompressed JSON Lines and gives no per-entity decompressed figure.",
+    "The size of a reduced, indexed works table in Postgres — the number that actually decides the snapshot's monthly cost. No projection exists, and inventing one was refused. This is the single largest gap in the comparison, and it can only make the snapshot look worse than the $9.99 floor used above.",
+    "OpenAlex's request-rate limits (calls per second or per day) under the new pricing. Neither the pricing page nor the February 2026 blog post states one; only the daily budget is documented.",
+    "AWS S3's own current per-GB rate from an authoritative first-party page — the S3 pricing page's rate tables did not render to text. The $0.023/GB-month figure used for the secondary comparison comes from third-party 2026 write-ups and is marked indicative. It does not affect the recommendation, since the project stores on R2.",
+    "The engineering cost of building and operating a quarterly refresh pipeline. Not estimated here."
+  ]
+}

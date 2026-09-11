@@ -233,8 +233,10 @@ against §32.72's `activity` dimension, so `tools.ledger --report register` repr
 | Item | Command | What it decides |
 |---|---|---|
 | 33.1/3 — 256K load test | `uv run python -m tools.load_test --concurrency 2 4 8 16 --prompt-tokens 24000` | §20.2's semaphore size, and whether 256K is practical. **Measured 2026-09-09** — `eval/launch/load_test.json` |
-| 33.1/4 — prefix cache | `uv run python -m tools.prefix_cache --replays 4 --panelists 3` | **Measured 2026-09-09** — `eval/launch/prefix_cache.json`. Council's trailing-role layout caches **62.4%** of input; a per-panelist system prompt caches **0%**. §32.32's "single largest cost lever" quantified. Whether the route *prices* cached input differently is still unpublished, so it is billed at the full input rate |
-| 33.1/2 — `w_aux` | `uv run python -m tools.ledger --report w-aux --days 30` | §18.3's coefficient, measured |
+| 33.1/4 — prefix cache | `uv run python -m tools.prefix_cache --replays 4 --panelists 3` | **Measured 2026-09-10** — `eval/launch/prefix_cache.json`. Council's trailing-role layout caches **62.4%** of input; a per-panelist system prompt caches **0%**. Cached input is priced at **$0.015/M against $0.06/M** (`eval/launch/deepinfra_cached_pricing.json`), so the trailing-role layout cuts a fan-out's input cost by **46.8%** |
+| 33.1/2 — `w_aux`, before traffic | `uv run python -m tools.aux_overhead --turns 40 --out eval/launch/aux_overhead.json` | §18.3's coefficient over real turns, from §25.2's own cost events — see below |
+| 33.1/2 — `w_aux`, from traffic | `uv run python -m tools.ledger --report w-aux --days 30` | The same coefficient from Tinybird, once real students exist |
+| 33.1/8 — language threshold | `uv run python -m tools.language_threshold --out eval/launch/language_threshold.json` | Sweeps §10.7.1's accept threshold over the gold set and a live DOAJ sample |
 | §18.9's register | `uv run python -m tools.ledger --report register --days 30` | Product cost against development cost |
 | §10.13 Tier 1 | `uv run python -m tools.retrieval_eval --tier 1` | Merge gate; per language |
 | §32.45 generation pass | `uv run python -m tools.gold_answers` | Writes `answers.jsonl` — the answers Tier 2 judges |
@@ -245,6 +247,23 @@ against §32.72's `activity` dimension, so `tools.ledger --report register` repr
 that moves effective headroom far from §4.8.1's generosity principle is a bucket-sizing
 question (§33.1 item 2), and any outcome that would change a user-visible entitlement or
 price is outside the standing selection rule's authority (§33.1's preamble).
+
+### §33.1 — where every item stands (2026-09-11)
+
+Each row's evidence is a committed file, and each status is what that file supports — an
+item is only "settled" where something was measured.
+
+| # | Status | Result | Evidence |
+|---|---|---|---|
+| 1 — OCR gate | **Settled**; standing input outstanding | Azure Document Intelligence adopted: ar typeset 0.931, handwriting bar 0.793 ≥ 0.75, 1/86 failed. The Jordanian scans and ~10 digital Arabic PDFs are not in the set — produced by the scanning operation, non-gating by decision (limitation 3) | `eval/ocr/README.md`, `acceptance-v1/report.json` |
+| 2 — `w_aux` | **Measured before traffic; founder question** | **2.7273** against the configured 0.4, over 40 real turns (20 per language). `CREDIT_WEIGHT_AUXILIARY` unchanged — see below | `eval/launch/aux_overhead.json` |
+| 3 — 256K | **Settled** | 0 failures at every level to 200 concurrent; `INFERENCE_MAX_CONCURRENCY=200` stands | `eval/launch/load_test.json` |
+| 4 — prefix cache | **Settled** | 62.4% of Council input cached; cached input $0.015/M; **46.8%** of a fan-out's input cost saved. `INFERENCE_INPUT_PRICE_PER_MILLION` corrected 0.08 → **0.06**, the published rate | `eval/launch/prefix_cache.json`, `deepinfra_cached_pricing.json` |
+| 5 — pixel retrieval | **Blocked on input**; not scheduled (plan §14) | The model works end to end on real Arabic pages (2,048 dims, 1,024 supported, 1,796 tokens/page, distinct pages distinct vectors). Needs a human-curated book-page corpus with human-written visual queries; generated queries would favour the OCR arm by construction | `eval/launch/pixel_retrieval.json` |
+| 6 — Firecrawl vs Elicit | **Blocked on credentials and contract** | Both clients were broken on every call and are fixed. Needs a Firecrawl key, an Elicit Pro seat (the existing account is Basic, which has no API), and Elicit's written answer on API Terms §3.2(b), which bars using outputs to evaluate an AI system | `eval/launch/firecrawl_vs_elicit.json` |
+| 7 — web-search provider | **Blocked on credentials** | Neither provider answers without a key; no key exists in the environment or in an existing session. Brave requires a payment card | `eval/launch/websearch_provider.json` |
+| 8 — language threshold | **Settled; 0.25 stands** | Zero errors at 0.25 on 216 gold records; clean interval 0.01–0.67. 59 of 150 live DOAJ "Arabic" records (39.3%) are not Arabic, all rejected | `eval/launch/language_threshold.json` |
+| 9 — OpenAlex | **Settled; stay metered** | 0.88 academic consultations per turn (187/212, counted); the $1/day allowance covers ~34,500 turns a month, so the snapshot cannot win on cost at launch volume | `eval/launch/openalex_metered_vs_snapshot.json` |
 
 ### The Arabic Tier-2 judge gate — measured, and what the number does and does not say
 
@@ -324,6 +343,41 @@ doing it. Agreement is reported beside rank correlation precisely so that trade 
 §10.7.1 predicts: DOAJ reports the *journal's* declared language, not the article's. One
 pair of 106. It is reported rather than edited because changing the set silently would
 invalidate Tier 1's thresholds, which were calibrated over it.
+
+### §33.1 item 2 — `w_aux` is 2.73, not 0.4, and that is the founders' question
+
+`tools.aux_overhead` drove 40 gold-set turns (20 English, 20 Arabic) through the real
+`TurnRunner` and the worker's post-turn jobs, and collected §25.2's own cost events over
+Tinybird's Events API contract in-process. The arithmetic is `tools.ledger --report w-aux`'s:
+auxiliary cost per turn over the cost of one credit.
+
+| | credits per turn |
+|---|---|
+| `memory_lifecycle` | 1.2017 |
+| `title` | 0.8446 |
+| `router` | 0.6810 |
+| **`w_aux`** | **2.7273** (median 2.70, p90 3.20) |
+
+Exactly three auxiliary calls per turn, as designed; compaction and skill suggestion did not
+fire on single-turn threads. The calls are output-heavy (a title averages ~690 output
+tokens) because the internal rung is wire `low`, not `none` — **by founder decision**
+(2026-08-25, `eulen/inference/reasoning.py`), so this is the decided design costing what it
+costs, not a defect to fix.
+
+**It is not a fresh-thread artifact.** Every gold turn opens a thread and is titled; a
+follow-up in an existing thread makes no title call, and without the `title` line the
+coefficient is still **1.88** — 4.7x the configured value.
+
+**What is at stake.** Today a turn reserves its weight plus 0.4, and settlement absorbs
+anything above the reservation (§18.6), so students pay 0.4 and Aimware absorbs the rest.
+Setting `w_aux` to the measurement would make a Low turn reserve 3.73 credits instead of 1.4,
+a Medium turn (the default dial) 5.23 instead of 2.9 — about 2.7x fewer Low turns and 1.8x
+fewer Medium turns per window. That trade between margin and §4.8.1's generosity is exactly
+what §33.1 item 2 returns to the founders, so `CREDIT_WEIGHT_AUXILIARY` is unchanged.
+
+**Re-measure from production** with `tools.ledger --report w-aux --days 30` once real
+students exist: this traffic is academic, single-turn and freshly titled, and a real mix
+will differ.
 
 ### §33.1 item 3 — the 256K operating point, measured
 

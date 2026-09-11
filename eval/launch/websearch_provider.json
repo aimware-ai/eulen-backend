@@ -1,0 +1,351 @@
+{
+  "item": "EULEN_BACKEND_ARCHITECTURE.md §33.1 item 7 — web-search provider, Arabic side (Tavily vs. Brave, §32.11)",
+  "activity": "web_search_evaluation",
+  "at": "2026-09-10",
+  "status": "BLOCKED_ON_CREDENTIAL",
+  "status_detail": "No first-party measurement was performed and none was possible. Both providers reject unauthenticated requests (probed live, see access.keyless_path), and no web-search credential is configured in this deployment. What this file records is the measure definition, the access terms for both providers, the empirical proof that no keyless path exists, the third-party evidence that does exist (and precisely what it cannot answer), and the one-step unblock. The item remains OPEN; §32.11's Tavily-primary default stands unchanged and unvalidated in Arabic.",
+  "correction_to_premise": {
+    "assumed": "TAVILY_API_KEY and BRAVE_API_KEY are unset in .env.",
+    "actual": "Those two variable names are not read by this codebase at all. config/base.py declares a single pair — web_search_provider (WEB_SEARCH_PROVIDER, values 'tavily' | 'brave', config/base.py:79-83, :739) and web_search_api_key (WEB_SEARCH_API_KEY, config/base.py:742-744) — with env_prefix='' and case_sensitive=False (config/base.py:127-131). Neither variable, nor any string matching 'tavily', 'brave' or 'search', appears anywhere in the deployment's .env.",
+    "why_it_matters": [
+      "The unblock step is setting WEB_SEARCH_API_KEY (and WEB_SEARCH_PROVIDER), not TAVILY_API_KEY/BRAVE_API_KEY — setting the latter would have no effect on the running backend.",
+      "One credential variable serving both providers means the *application* can only hold one provider's key at a time. A head-to-head comparison needs both keys live simultaneously, so the harness must take its two keys from its own arguments or its own two variables rather than from settings.web_search_api_key — or the operator must run it twice with the variable swapped. This is a real constraint on how the harness is written, discovered in config, not a preference."
+    ]
+  },
+  "what_the_code_actually_calls": {
+    "source": "eulen/knowledge/external/websearch.py",
+    "call_site": "WebSearchSource._consult",
+    "query_string": "request.hint.strip() if request.hint else request.query — §10.2's scope_hint where the classifier produced one, the student's raw turn otherwise.",
+    "limit": "max(MAX_FETCHES, request.wanted); MAX_FETCHES is 3.",
+    "timeout": "request.deadline_seconds * TAVILY_TIMEOUT_MARGIN (0.8).",
+    "tavily": {
+      "transport": "tavily-python AsyncTavilyClient over a DEDICATED httpx.AsyncClient (not the shared httpx2 one). The dedication is a security requirement, not style: the SDK writes its Authorization header and base_url into whatever client it is handed, so sharing would put the Tavily credential on every outbound request the backend makes (§21.1); and it catches httpx.TimeoutException, which is not httpx2.TimeoutException.",
+      "parameters_passed": [
+        "query",
+        "max_results"
+      ],
+      "parameters_not_passed": [
+        "language",
+        "filter_by_language",
+        "country",
+        "topic",
+        "search_depth"
+      ],
+      "effective_defaults": "search_depth=basic (1 API credit/request), topic=general, language=null, country=null — i.e. no linguistic or geographic boost at all.",
+      "response_mapping": "payload['results'] -> SearchResult(url, title, snippet=item['content'])"
+    },
+    "brave": {
+      "transport": "raw HTTP over the SHARED httpx2 client (no first-party SDK exists). GET https://api.search.brave.com/res/v1/web/search",
+      "parameters_passed": [
+        "q",
+        "count"
+      ],
+      "headers": [
+        "X-Subscription-Token",
+        "Accept: application/json",
+        "User-Agent (from FetchPolicy)"
+      ],
+      "parameters_not_passed": [
+        "search_lang",
+        "country",
+        "ui_lang",
+        "freshness",
+        "extra_snippets"
+      ],
+      "effective_defaults": "no content-language filter and no country target.",
+      "response_mapping": "payload['web']['results'] -> SearchResult(url, title, snippet=item['description'])",
+      "error_mapping": "status >= 400 raises WebSearchError carrying no response body."
+    },
+    "shared_downstream": "Everything after discovery is provider-independent by construction: guard.normalise_url, WebCache, FetchLadder (§32.43), boundary.extract (§21.4 choke point), materialise_all, then Reranker. Only the first three results (MAX_FETCHES) are ever fetched.",
+    "parity_already_in_place": "Both providers are constructed from one FetchPolicy — same timeout, same User-Agent. The module docstring states this is what §33.1 item 7's 'scored on the same measure' requires, and it is a precondition of the measure below rather than the measure itself."
+  },
+  "measure": {
+    "principle": "Because the entire post-discovery path is shared, a provider can only be discriminated by which URLs it chooses and how fast it returns them. The measure is therefore defined at the discovery boundary and at the one place the code turns discovery into a product outcome — the OK-vs-EMPTY branch in WebSearchSource.search. It mirrors §10.13's existing two-tier design: a computed Tier-1 that costs nothing and is deterministic, and a judged Tier-2 that costs model calls and is recorded to §25.2 under the already-declared activity 'web_search_evaluation' (eulen/analytics/activity.py:68).",
+    "unit_of_measurement": "one query, per language, per provider, per arm.",
+    "tier1_computed": [
+      {
+        "name": "rung_yield",
+        "definition": "Fraction of queries for which the rung would return at least one passage — i.e. at least one of the first 3 discovered URLs survives normalise_url, the FetchLadder, boundary.extract and materialise_all.",
+        "why": "This is literally the CapabilityState.OK vs CapabilityState.EMPTY branch in WebSearchSource.search. It is the single scalar the product decision turns on: a provider whose Arabic results are three login walls produces an EMPTY rung, and that is a provider failure even though the ladder is shared.",
+        "range": "0.0-1.0, higher better",
+        "primary": true
+      },
+      {
+        "name": "reachable_at_3",
+        "definition": "Mean count (0-3) of the first 3 discovered URLs that yield a non-empty ExtractedDocument.",
+        "why": "Decomposes rung_yield. Provider-attributable even though the ladder is shared, because it is a property of which URLs were chosen (paywalled, JS-only, block-paged, dead).",
+        "range": "0.0-3.0, higher better"
+      },
+      {
+        "name": "language_match_at_3",
+        "definition": "Fraction of the extracted documents whose language matches the query's language, adjudicated by the repo's own LanguageVerifier (eulen/knowledge/external/language.py, LanguageVerifier.verify(language, title=, abstract=)), counting its abstentions separately rather than as either outcome.",
+        "why": "THE Arabic-side discriminator, and the reason §33.1 item 7 exists at all. Neither vendor publishes it and no third-party benchmark measures it. Using Eulen's own verifier rather than a new detector also means this run exercises the same component §33.1 item 8 tunes, so the two items inform each other instead of using two different notions of 'is this Arabic'.",
+        "range": "0.0-1.0, higher better"
+      },
+      {
+        "name": "discovery_latency_ms",
+        "definition": "Wall time of provider.search() alone, excluding all fetches. Report p50 and p95 per language.",
+        "why": "§32.11 rules on latency using two vendor claims that have never been checked from this deployment's network position — Tavily's '180 ms p50' and Brave's '50 req/s'. TAVILY_TIMEOUT_MARGIN (0.8) exists precisely because discovery must leave room for the fetches, so the real p95 is a design input, not trivia. Arabic queries are measured separately because a provider serving Arabic from a colder index may be slower on exactly the language that matters.",
+        "range": "milliseconds, lower better"
+      }
+    ],
+    "tier2_judged": [
+      {
+        "name": "graded_relevance_at_3",
+        "definition": "Each discovered (title, snippet, url) graded 0-3 by the Tier-2 judge model already configured for §10.13 — 3 = directly answers the query, 2 = on-topic and useful, 1 = related but not useful, 0 = off-topic or spam. Report mean and mean-of-top-1, per language.",
+        "why": "The reranker cannot supply this: Reranker.rerank returns reordered passages and exposes no score (eulen/knowledge/rerank.py:60-62), so ordering can serve as a tie-break but not as a scalar. A judged grade is the repo's existing answer to that gap, and the spend activity for it was declared in advance (§18.9 Group D).",
+        "cost": "recorded to §25.2's stream via DevelopmentSpend with activity=Activity.WEB_SEARCH_EVALUATION; not billed to any student and never reaching credit_ledger.",
+        "range": "0.0-3.0, higher better"
+      }
+    ],
+    "arms": {
+      "why_two": "A material finding from reading the code against both vendors' current API references: Eulen passes NO language or locale parameter to either provider, while both offer one. Tavily has `language` (soft boost) plus `filter_by_language` (hard filter), defaulting to null; Brave has `search_lang`, `country` and `ui_lang`. SourceRequest.language (a BCP-47 primary subtag) is available at the call site and is already used for the ExternalCandidate a few lines below. Tavily's own guidance is that ranking is optimised when the query and the `language` parameter match — so a one-arm run at defaults could easily conclude 'Arabic search is weak' when the true finding is 'Eulen never told either provider the query was Arabic'.",
+      "A_as_integrated": "Exactly what websearch.py sends today: Tavily {query, max_results}; Brave {q, count}. This is what ships, so it is the baseline the decision must beat.",
+      "B_language_hinted": "Tavily {query, max_results, language: <request.language>} (soft boost only — filter_by_language is deliberately excluded, since a hard filter returns fewer or zero results and an EMPTY rung is worse than an imperfect one); Brave {q, count, search_lang: <request.language>}. Country is left unset in both, because §10.5's silo is a university/major scope, not a geographic one, and pinning country=JO would confound the language question with a locale question.",
+      "decision_consequence": "If arm B beats arm A materially for BOTH providers, item 7's real outcome is a code change (plumb language through the WebSearch protocol) rather than a provider swap — and the harness must be able to report that, or it will answer the wrong question. Note this would change WebSearch.search's signature and both implementations, which is why it should not be guessed at before the measurement."
+    },
+    "selection_rule": {
+      "governing": "§33.1's standing rule (founder direction 2026-08-21): adopt whichever option delivers the highest efficiency, confidence and accuracy on its stated measure; no further approval required.",
+      "ordering": "1) higher Arabic rung_yield; 2) tie-break on Arabic graded_relevance_at_3; 3) tie-break on Arabic discovery p95.",
+      "arabic_veto": "A provider that wins English but loses Arabic materially does not win. §22.1 makes the languages equal and §32.11's caveat is explicit that an English-only evaluation is insufficient by definition — that asymmetry is the whole reason this item is separate from a general provider choice.",
+      "bounds_on_authority": "Neither outcome touches a user-visible entitlement or price, and neither contradicts a current [DECIDED] constraint, so the result is directly actionable: it sets WEB_SEARCH_PROVIDER. Adopting Brave additionally imports Brave's attribution obligation (see access.brave.attribution_requirement), which is a product-surface commitment and should be surfaced rather than absorbed silently."
+    },
+    "sizing": {
+      "query_set": "50 Arabic + 50 English, realistic Jordanian-curriculum queries in the shape §33.1 item 6 uses for the paper-retrieval comparison — i.e. what a student actually types, not paper titles.",
+      "why_not_reuse_the_gold_set": "eval/gold/v1 is 212 title-as-query pairs over 216 DOAJ open-access documents (eval/gold/v1/manifest.json). Its queries ARE paper titles, chosen so relevance labels could be exact. Paper titles are not web-search queries and would measure the academic rung's question, not this one. No bilingual web-search query set exists in this repository today.",
+      "calls": "100 queries x 2 arms x 2 providers = 400 discovery calls; up to 1,200 URL fetches; up to 1,200 Tier-2 judgements.",
+      "power_note": "At n=50 per language per cell, a rung_yield difference below roughly 0.15 is not distinguishable from noise. State that on the face of the report, the way eval/launch/tier2_calibration.json states its unscored counts — a narrow win must not be reported as a decision."
+    }
+  },
+  "access": {
+    "keyless_path": {
+      "conclusion": "NONE. Neither provider offers a keyless or anonymous endpoint. Established by live unauthenticated probe on 2026-09-10, not by assumption.",
+      "probes": [
+        {
+          "provider": "brave",
+          "request": "GET https://api.search.brave.com/res/v1/web/search?q=test&count=3 with no X-Subscription-Token header",
+          "http_status": 422,
+          "response_body": "{\"error\":{\"code\":\"VALIDATION\",\"detail\":\"Unable to validate request parameter(s)\",\"meta\":{\"errors\":[{\"input\":null,\"loc\":[\"header\",\"x-subscription-token\"],\"msg\":\"Field required\",\"type\":\"missing\"}]},\"status\":422},\"type\":\"ErrorResponse\"}",
+          "reading": "The subscription token is a required header at the schema level. There is no anonymous mode."
+        },
+        {
+          "provider": "tavily",
+          "request": "POST https://api.tavily.com/search with {\"query\":\"test\",\"max_results\":3} and no Authorization header",
+          "http_status": 401,
+          "response_body": "{\"detail\":{\"error\":\"Unauthorized: missing or invalid API key.\"}}",
+          "reading": "Hard 401. There is no anonymous mode."
+        }
+      ],
+      "rejected_alternatives": [
+        "Scraping search.brave.com's HTML instead of the API: it is not the product under evaluation (different ranking surface, different result shape), it would violate Brave's terms, and a measurement of a surface Eulen will never call answers nothing about §32.11.",
+        "Substituting a third search API that does have a keyless tier: item 7 names Tavily and Brave because §32.11 already ruled out the alternatives (SerpApi on undisclosed latency and hourly limits; Exa as primary on undisclosed standard-tier latency; Bing as retired, HTTP 410 since 2025-08-11). A proxy provider would not settle the item."
+      ]
+    },
+    "tavily": {
+      "signup_url": "https://app.tavily.com  (entry point: https://www.tavily.com/pricing)",
+      "free_tier": "Researcher plan — 1,000 API credits per month.",
+      "credit_card_required": false,
+      "credit_card_evidence": "tavily.com/pricing states 'No credit card required' on the free plan.",
+      "credit_reset": "Credits reset on the first day of each month.",
+      "credit_cost_per_call": "search_depth=basic (the default this codebase gets, since it passes no search_depth) = 1 credit per request. advanced = 2.",
+      "paid_rate": "Pay-as-you-go $0.008 per credit, no minimum commitment; Project plan 4,000 credits/month.",
+      "rate_limit": "not stated on the pricing page.",
+      "cost_of_the_full_run": "200 discovery calls (100 queries x 2 arms) = 200 of the 1,000 free monthly credits. $0.00 out of pocket.",
+      "blocked_because": "requires the user to provision a key. One account, email or Google/GitHub OAuth, no card."
+    },
+    "brave": {
+      "signup_url": "https://api-dashboard.search.brave.com/  (pricing: https://brave.com/search/api/)",
+      "free_tier": "$5 in free credits every month, automatically applied, on the Search plan.",
+      "credit_card_required": true,
+      "credit_card_evidence": "brave.com/search/api states a card is required as an anti-fraud measure and 'not charged for free plans'. THIS IS THE MATERIAL CAVEAT — see change_of_terms below.",
+      "change_of_terms": {
+        "what": "Brave removed the zero-cost free tier it had run since May 2023, effective February 2026, replacing it with $5/month of credits on a metered plan. Developers who previously had 2,000 free queries/month (raised to 5,000 under the August 2025 AI Grounding update) now get roughly 1,000 searches' worth of credit.",
+        "billing": "The card on file is now an active billing instrument. The prior assurance — 'For free plans, the card is only used to confirm your identity and will not be charged' — no longer holds once the monthly credits are exhausted.",
+        "spending_cap": "No spending cap is listed on Brave's public pricing page once monthly credits are depleted.",
+        "attribution": "Attribution to Brave on the project's website / about pages is required to keep the $5 monthly credit.",
+        "source": "https://www.implicator.ai/brave-drops-free-search-api-tier-puts-all-developers-on-metered-billing/ (published 2026-06-08). LABEL: third-party trade reporting, not a Brave first-party statement. Brave's own pricing page still presents the $5 monthly credit as a free tier and does not restate the no-charge assurance. Both readings are recorded because they disagree in emphasis, and the disagreement is itself the thing the user should know before putting a card down.",
+        "consequence_for_this_run": "The 400-call comparison costs about $1.00 against the $5 credit — comfortably inside it. The exposure is not this run; it is that adopting Brave as the production provider means an uncapped metered account on a per-turn agentic call path, which §18.2's separate web-search quota bounds on Eulen's side but Brave does not bound on theirs."
+      },
+      "paid_rate": "Search $5 per 1,000 requests, 50 queries/second. Answers $4 per 1,000 requests plus $5 per million input/output tokens, 2 queries/second. Eulen calls the Search (raw results) endpoint, not Answers.",
+      "rate_limit_caveat": "The 50 q/s figure is stated for the Search plan; the pricing page does not separately state whether the $5-credit allocation carries the same per-second limit. Do not assume it does.",
+      "cost_of_the_full_run": "200 discovery calls x ~$0.005 = ~$1.00, against the $5 monthly credit. $0.00 out of pocket if credits are unspent, but a card must be on file.",
+      "blocked_because": "requires the user to provision a key AND to put a payment card on file."
+    },
+    "other_run_costs": {
+      "fetch_ladder": "Up to 1,200 URL fetches. §32.43's lower rungs are plain HTTP and free; the upper rungs (Firecrawl, browser) cost real money per page (§18.9 Group F). Either cap the ladder to its free rungs for the run — which is legitimate here, because reachable_at_3 should measure what an ordinary fetch can read, and letting a paid rung rescue a bad URL would flatter whichever provider returns more hostile pages — or budget for it explicitly.",
+      "tier2_judge": "Up to 1,200 judgements, recorded to §25.2 under activity 'web_search_evaluation'. For scale: eval/launch/tier2_calibration.json's run was 2,860 judge calls."
+    }
+  },
+  "third_party_evidence": {
+    "preamble": "None of the following is a first-party measurement, and none of it answers the Arabic question. It is recorded so the decision is not made in the dark, and labelled so it is never mistaken for the run this item requires.",
+    "items": [
+      {
+        "label": "THIRD-PARTY, INDEPENDENT, ENGLISH-ONLY",
+        "source": "AIMultiple, 'Agentic Search: Benchmark 8 Search APIs for Agents', https://aimultiple.com/agentic-search (page updated 2026-05-25; data collected December 2024 - January 2025)",
+        "method": "100 real-world AI/LLM queries drawn from AIMultiple's own top-500 organic search queries, across six categories (research 24, factual verification 20, technical documentation 20, real-time events 10, comparative 16, tool discovery 10). Measure: Agent Score = Mean Relevant x Quality, where Mean Relevant is the average number of relevant results out of 5 retrieved and Quality is a 1-5 grade (5 = authoritative, directly answers query).",
+        "results": {
+          "brave": {
+            "mean_relevant": 4.28,
+            "ci": "4.09-4.47",
+            "quality": 3.48,
+            "quality_ci": "3.37-3.60",
+            "agent_score": 14.89,
+            "agent_score_ci": "13.80-15.93",
+            "rank": 1
+          },
+          "firecrawl": {
+            "agent_score": 14.58,
+            "agent_score_ci": "13.12-15.98",
+            "rank": 2
+          },
+          "exa": {
+            "agent_score": 14.39,
+            "agent_score_ci": "13.25-15.50",
+            "rank": 3
+          },
+          "parallel_search_pro": {
+            "agent_score": 14.21,
+            "agent_score_ci": "13.07-15.47",
+            "rank": 4
+          },
+          "tavily": {
+            "mean_relevant": 4.18,
+            "ci": "3.99-4.37",
+            "quality": 3.27,
+            "quality_ci": "3.14-3.40",
+            "agent_score": 13.67,
+            "agent_score_ci": "12.62-14.76",
+            "rank": 5
+          },
+          "parallel_search_base": {
+            "agent_score": 13.5,
+            "rank": 6
+          },
+          "perplexity": {
+            "agent_score": 12.96,
+            "rank": 7
+          },
+          "serpapi": {
+            "agent_score": 12.28,
+            "rank": 8
+          }
+        },
+        "latency": "669 ms (Brave, fastest of the eight) to 13.6 s (Parallel Pro, slowest).",
+        "what_it_supports": "Brave edges Tavily on English answer quality (14.89 vs 13.67) and is the fastest of the eight measured. Brave's measured 669 ms is the only independent latency number available for either provider.",
+        "what_it_cannot_support": "The confidence intervals for Brave (13.80-15.93) and Tavily (12.62-14.76) OVERLAP, so the ranking is not a significant separation. Decisively: the authors state they 'removed non-English queries' during filtering. This benchmark contains ZERO evidence about Arabic and by construction cannot be used to close item 7. It also predates Brave's February 2026 plan change and the data is from Dec 2024 - Jan 2025."
+      },
+      {
+        "label": "VENDOR-PUBLISHED (Tavily's own), REUSABLE AS TOOLING, ENGLISH-ONLY",
+        "source": "https://github.com/tavily-ai/tavily-search-evals — MIT licensed",
+        "what_it_is": "An open harness that benchmarks Tavily, Exa, Brave, Google (via Serper), Perplexity Search, Perplexity and GPTR against the full SimpleQA dataset (answers extracted by GPT-4.1, graded by the official SimpleQA classifier) and against a generated dynamic dataset scored for document relevance with QuotientAI.",
+        "why_recorded": "It is the closest thing to an off-the-shelf Tavily-vs-Brave harness, and its MIT licence means its query-shaping is readable prior art.",
+        "why_it_is_not_the_answer": "It is published by one of the two parties being compared, so its measure selection is not neutral. It contains no Arabic or non-English query set. It requires SIX keys to run (TAVILY, BRAVE, OPENAI, EXA, PERPLEXITY, SERPER) — more provisioning than the item needs, not less. And it scores answer accuracy after an LLM post-processing step, not the discovery-boundary properties (reachability, language match, rung yield) that actually discriminate providers inside Eulen's shared pipeline."
+      },
+      {
+        "label": "FIRST-PARTY VENDOR STATEMENT (Brave), DIRECTLY RELEVANT TO THE ARABIC SIDE",
+        "source": "https://brave.com/blog/search-independence/ (2023-04-27)",
+        "quote": "This removal of all Bing API calls may have an effect for certain queries, or for some regional or language-specific results, so we encourage users to submit feedback as often as possible.",
+        "context": "Brave Search reached 100% index independence by removing its remaining Bing API calls (~7% of query results at the time); its independence score had risen from 87% to 93% within a year of the June 2021 launch, when ~13% of queries needed third parties.",
+        "why_it_matters": "This is Brave itself naming regional and language-specific results as the place independence costs quality. Brave is the only fully independent Western index available at scale since Bing's retirement, which is its strength on privacy and terms and precisely the reason its non-English depth is an open question rather than an assumed one. It raises rather than settles the Arabic question, and it is the single strongest reason not to adopt Brave on the English benchmark alone.",
+        "scope_caveat": "The post concerns the consumer Brave Search product; the API was announced separately in the same post. Whether the API serves the identical index is not stated there."
+      },
+      {
+        "label": "THIRD-PARTY, INDIRECT, NOT ABOUT THESE APIs",
+        "finding": "No authoritative benchmark comparing Tavily and Brave — or any commercial web-search API — on Arabic query quality was found. The multilingual retrieval literature (MIRACL's 18 languages including Arabic, MIRAGE-Bench, arXiv:2403.18350 on Arabic semantic search for RAG) evaluates embedding models and RAG stacks over fixed corpora such as Wikipedia. It does not evaluate live web-search APIs and cannot substitute for this item.",
+        "why_recorded": "So a later reader does not repeat the search. The absence is itself the finding: §33.1 item 7 cannot be closed by citation, only by running it. That is exactly the condition §32.11's caveat anticipated."
+      }
+    ],
+    "net_reading": "The only independent head-to-head gives Brave a statistically inconclusive edge on English and the fastest measured latency — while Brave's own blog names language-specific results as its known soft spot and its commercial terms hardened in February 2026. Tavily's latency claim (180 ms p50) remains vendor-stated and unverified, but its access terms are strictly easier (no card, 1,000 free credits). Nothing here favours overturning §32.11's Tavily-primary default without the Arabic run, and nothing here closes the item."
+  },
+  "harness": {
+    "decision": "NOT WRITTEN — deliberately.",
+    "shape_if_written": "tools/websearch_eval.py, matching the convention of tools/ocr_bakeoff.py, tools/prefix_cache.py and tools/load_test.py: an offline script with a --set/--out pair, writing a report JSON beside this file, recording model spend through the DevelopmentSpend recorder with activity=Activity.WEB_SEARCH_EVALUATION.",
+    "why_not_now": [
+      "It cannot be validated. Its entire body is two HTTP integrations that cannot be exercised without keys. A wrong Brave parameter name or a wrong Tavily kwarg would sit undetected in the repository looking finished — which is worse than absent, because the next reader would trust it.",
+      "A real design question is still open ahead of it. Arm B requires a language hint, and WebSearch.search's signature carries none. Writing the harness now forces either a hard-coded guess at that plumbing or a speculative configurability parameter — both forbidden by CLAUDE.md §2 ('nothing speculative', 'no flexibility that wasn't requested') and by the global zero-placeholder standard. The measurement is what should decide the signature, not the reverse.",
+      "The expensive artifact is the query set, not the runner. ocr_bakeoff.py states the repository's own convention on this: 'The case set is data, not code.' A bilingual, Jordanian-curriculum web-search query set does not exist here (eval/gold/v1 is title-as-query over DOAJ papers, a different question). One day of writing 100 good bilingual queries is worth more than one hour of writing a runner that cannot run, and the queries are useful to §33.1 item 6 as well.",
+      "Every existing tools/ harness in this repository was written against a live dependency and shipped alongside the report JSON of a real run. An unrunnable harness would be the first exception, and CLAUDE.md's precedence order makes simplicity the default lens rather than anticipation."
+    ],
+    "what_was_written_instead": "This file. It is the measurement's specification and the access record — the parts that are knowable today and that would otherwise have to be rediscovered.",
+    "when_to_write_it": "The hour a Tavily key exists. Building it then costs roughly an hour, is testable on the first call, and the arm-B signature question can be answered by measurement instead of guessed."
+  },
+  "unblock": {
+    "one_step": "Create a Tavily account at https://app.tavily.com (email or Google/GitHub OAuth, NO credit card) and set WEB_SEARCH_API_KEY to the tvly- key it issues. That alone makes half the comparison runnable and turns on Eulen's web-search rung for the first time.",
+    "full_comparison_needs_both": [
+      {
+        "order": 1,
+        "provider": "tavily",
+        "action": "Sign up at https://app.tavily.com, copy the API key from the dashboard.",
+        "cost": "$0. 1,000 free credits/month, no card.",
+        "sets": "WEB_SEARCH_API_KEY (and WEB_SEARCH_PROVIDER=tavily to make Tavily the live provider; it is also the default when the provider is unset).",
+        "commitment_incurred": "an account. No payment instrument, no spend."
+      },
+      {
+        "order": 2,
+        "provider": "brave",
+        "action": "Sign up at https://api-dashboard.search.brave.com/, subscribe to the Search plan, and add a payment card — the card is mandatory even on the credited plan.",
+        "cost": "~$1.00 for the full run, covered by the $5 monthly credit. $0 out of pocket if credits are unspent.",
+        "sets": "a SECOND variable for the harness's own use — do NOT overwrite WEB_SEARCH_API_KEY, since the comparison needs both keys live at once and that variable is what the running backend reads.",
+        "commitment_incurred": "an account, a payment card that is an active billing instrument with no published spending cap, and — to keep the $5 monthly credit — an attribution to Brave on Eulen's website/about pages. That attribution is a product-surface commitment, so it should be decided rather than absorbed by an engineering run.",
+        "note": "If putting a card down is unacceptable, item 7 cannot be settled as written. The honest fallback is to record that Brave was not evaluable on the available terms and that Tavily stands as §32.11's default unchallenged — which is a weaker but truthful closure, not a measurement."
+      }
+    ],
+    "then": [
+      "Write ~50 Arabic and ~50 English realistic Jordanian-curriculum queries as data (eval/websearch/<name>/queries.json), the shape §33.1 item 6 uses. Roughly half a day to a day, and the same set serves item 6.",
+      "Write tools/websearch_eval.py against the live keys (~1 hour, testable on the first call).",
+      "Run both arms. Discovery is 400 calls and takes minutes; the ~1,200 fetches dominate at roughly 1-3 hours depending on concurrency and whether the paid ladder rungs are enabled; the Tier-2 judge pass adds roughly half an hour.",
+      "Write the result over this file, replacing status BLOCKED_ON_CREDENTIAL with the measurement, and set WEB_SEARCH_PROVIDER per §33.1's standing selection rule."
+    ],
+    "total_effort_once_unblocked": "under one working day, of which the query set is most of it.",
+    "hard_rules_observed": "No account was created, no signup submitted, no terms accepted, no payment instrument provisioned, and no provider contacted beyond unauthenticated probes of public endpoints and reads of public documentation. No result, score or benchmark in this file is fabricated; every number is either read from the cited source or observed in the probes recorded above."
+  },
+  "consequences_for_the_architecture": [
+    {
+      "finding": "Neither provider is sent a language or locale parameter, though both support one and SourceRequest.language is available at the call site.",
+      "where": "eulen/knowledge/external/websearch.py — TavilySearch.search and BraveSearch.search; the value is present in WebSearchSource._consult as request.language.",
+      "implication": "Item 7's answer may be 'pass the language' rather than 'change provider'. It is a candidate finding, not a change to make now — making it before the measurement would be the speculative change the measurement exists to justify.",
+      "action": "none taken."
+    },
+    {
+      "finding": "One WEB_SEARCH_API_KEY variable serves both providers, so the application cannot hold both keys at once.",
+      "where": "config/base.py:742-744; eulen/knowledge/runtime.py:214-219.",
+      "implication": "Correct for production (one provider is live at a time, which is the point of the interface) and a constraint on the harness, which must source its two keys independently of settings.",
+      "action": "recorded; no change proposed."
+    },
+    {
+      "finding": "Brave's commercial terms changed materially in February 2026 (metered card billing, no published spending cap, mandatory attribution for the credit). §32.11's ruling predates this and weighs Brave on '50 req/s on its raw Search tier' alone.",
+      "implication": "Even a Brave win on the Arabic measure carries a term §32.11 did not consider. This belongs in the decision, not only in the measurement.",
+      "action": "recorded here so the run's outcome is read against the current terms rather than the 2025 ones."
+    }
+  ],
+  "sources": [
+    "https://www.tavily.com/pricing",
+    "https://app.tavily.com",
+    "https://docs.tavily.com/documentation/api-reference/endpoint/search",
+    "https://brave.com/search/api/",
+    "https://api-dashboard.search.brave.com/",
+    "https://api-dashboard.search.brave.com/app/documentation/web-search/query",
+    "https://brave.com/blog/search-independence/",
+    "https://www.implicator.ai/brave-drops-free-search-api-tier-puts-all-developers-on-metered-billing/",
+    "https://aimultiple.com/agentic-search",
+    "https://github.com/tavily-ai/tavily-search-evals",
+    "EULEN_BACKEND_ARCHITECTURE.md §32.11, §33.1 item 7, §18.9 Group D, §10.13, §22.1",
+    "doc/ACADEMIC_SOURCE_RESEARCH.md §4.2",
+    "eulen/knowledge/external/websearch.py",
+    "eulen/knowledge/external/language.py",
+    "eulen/knowledge/rerank.py",
+    "eulen/analytics/activity.py:68",
+    "config/base.py:79-83, :127-131, :739-744",
+    "eulen/knowledge/runtime.py:202-238",
+    "eval/gold/v1/manifest.json"
+  ],
+  "existing_session_check": {
+    "checked_on": "2026-09-11",
+    "how": "The operator's own Chrome profile, read-only: each provider's dashboard was opened and where it landed was recorded. No account was created, no terms were accepted, no key was created, and no credential passed through the session. `.env` was checked by variable name only.",
+    "firecrawl": "https://www.firecrawl.dev/app redirected to /signin — no existing session.",
+    "tavily": "https://app.tavily.com/home redirected to auth.tavily.com login — no existing session.",
+    "brave": "https://api-dashboard.search.brave.com/app/keys redirected to /login — no existing session.",
+    "elicit": "Signed in, on the Basic plan. The account's own plan table shows 'API access' unavailable on Basic and available on Pro and Scale — so the existing account cannot call the API without a paid upgrade, which is a purchase for the operator to make.",
+    "env": "No FIRECRAWL_*, WEB_SEARCH_*, TAVILY_*, BRAVE_* or ELICIT_* variable is set in the configured environment."
+  }
+}

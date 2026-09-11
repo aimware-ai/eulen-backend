@@ -21,6 +21,7 @@ import httpx2
 import pytest
 
 from config import Environment, load_settings
+from eulen.accounts.ledger import TokenRates
 from eulen.analytics.activity import Activity
 from tools import ledger, load_test, prefix_cache, spend
 
@@ -75,7 +76,21 @@ def test_the_rates_come_from_the_one_configuration_surface() -> None:
     rates = spend.rates_from(settings)
 
     assert rates.input_per_million == Decimal(str(settings.inference_input_price_per_million))
-    assert rates.cached_input_per_million is None
+    assert rates.cached_input_per_million == Decimal(
+        str(settings.inference_cached_input_price_per_million)
+    )
+
+
+def test_cached_input_is_priced_below_uncached() -> None:
+    """§33.1 item 4's pricing half, settled 2026-09-10 from DeepInfra's own API: cached
+    input is billed at $0.015 against $0.06. A configured cached rate at or above the input
+    rate would mean the setting had drifted from what the provider publishes."""
+    settings = load_settings(Environment.TEST)
+
+    assert settings.inference_cached_input_price_per_million is not None
+    assert settings.inference_cached_input_price_per_million < (
+        settings.inference_input_price_per_million
+    )
 
 
 def test_the_run_report_stands_whether_or_not_the_sink_was_reachable() -> None:
@@ -149,7 +164,7 @@ def test_a_prefix_below_one_cache_block_is_refused() -> None:
     a confident zero.
     """
     assert (
-        prefix_cache.main(["--prefix-tokens", str(prefix_cache.CACHE_BLOCK_TOKENS - 1)])
+        prefix_cache.main(["--prefix-tokens", str(spend.CACHE_BLOCK_TOKENS - 1)])
         == prefix_cache.EXIT_UNRUNNABLE
     )
 
@@ -173,6 +188,68 @@ def test_the_cached_share_is_the_multiplier_a_rate_would_apply_to() -> None:
     assert measurement.cached_share == pytest.approx(3_072 / 3_996)
 
 
+def _rates(cached: str | None) -> TokenRates:
+    return TokenRates(
+        input_per_million=Decimal("0.06"),
+        output_per_million=Decimal("0.18"),
+        cached_input_per_million=None if cached is None else Decimal(cached),
+    )
+
+
+def test_cached_input_is_costed_at_its_own_rate() -> None:
+    """§33.1 item 4's pricing half. DeepInfra bills cached input at $0.015 against $0.06,
+    so a million cached tokens is a quarter the cost of a million uncached ones."""
+    measurement = prefix_cache.Measurement(
+        label="council_trailing_role",
+        calls=3,
+        usage=spend.Usage(input_tokens=1_000_000, cached_input_tokens=1_000_000),
+    )
+
+    assert measurement.input_cost_usd(_rates("0.015")) == Decimal("0.075")
+
+
+def test_an_unset_cached_rate_bills_at_the_full_input_rate() -> None:
+    """Absent a published rate, cached input is charged as uncached — which can overstate a
+    cost and never understate one."""
+    measurement = prefix_cache.Measurement(
+        label="council_trailing_role",
+        calls=3,
+        usage=spend.Usage(input_tokens=1_000_000, cached_input_tokens=1_000_000),
+    )
+
+    assert measurement.input_cost_usd(_rates(None)) == Decimal("0.12")
+
+
+def test_the_council_saving_compares_the_two_layouts_in_money() -> None:
+    """The item decides "the size of Council's cost saving", which a cached share alone
+    cannot state: it takes the share and the rate together."""
+    trailing = prefix_cache.Measurement(
+        label="council_trailing_role",
+        calls=3,
+        usage=spend.Usage(input_tokens=400_000, cached_input_tokens=600_000),
+    )
+    prompted = prefix_cache.Measurement(
+        label="council_system_prompt",
+        calls=3,
+        usage=spend.Usage(input_tokens=1_000_000, cached_input_tokens=0),
+    )
+
+    saving = prefix_cache._council_saving([trailing, prompted], _rates("0.015"))
+
+    assert saving is not None
+    assert Decimal(saving["trailing_role_usd"]) == Decimal("0.033")
+    assert Decimal(saving["system_prompt_usd"]) == Decimal("0.06")
+    assert saving["saved_share"] == 0.45
+
+
+def test_no_saving_is_claimed_without_both_layouts() -> None:
+    only_one = prefix_cache.Measurement(
+        label="council_trailing_role", calls=3, usage=spend.Usage(input_tokens=1)
+    )
+
+    assert prefix_cache._council_saving([only_one], _rates("0.015")) is None
+
+
 def test_the_panelist_roles_differ_so_the_comparison_measures_a_layout() -> None:
     """A comparison in which every panelist sent identical bytes would measure
     deduplication rather than §32.32's layout."""
@@ -182,7 +259,7 @@ def test_the_panelist_roles_differ_so_the_comparison_measures_a_layout() -> None
 def test_the_shared_prefix_is_built_above_the_cache_block() -> None:
     from eulen.inference.tokens import count_text
 
-    assert count_text(prefix_cache.build_prefix(4_096)) > prefix_cache.CACHE_BLOCK_TOKENS
+    assert count_text(prefix_cache.build_prefix(4_096)) > spend.CACHE_BLOCK_TOKENS
 
 
 # ------------------------------------------------------------------ the ledger ---
@@ -444,9 +521,10 @@ async def test_the_prefix_cache_run_measures_the_replay_and_both_council_layouts
     assert [message["role"] for message in trailing] == ["user", "user"]
     assert [message["role"] for message in prepended] == ["system", "user"]
     assert payload["spend"]["activity"] == "prefix_cache_measurement"
-    # Tokens, not money: whether the route *prices* cached input differently is a pricing
-    # question the response cannot answer, so the run states the current assumption.
-    assert payload["cached_input_priced_separately"] is False
+    # The response reports tokens, not money, so the run states which pricing it costed
+    # against. §33.1 item 4 established a separate cached rate, which is now configured.
+    assert payload["cached_input_priced_separately"] is True
+    assert payload["council_saving"] is not None
 
 
 def test_the_prefix_cache_cli_prints_json(
@@ -458,7 +536,7 @@ def test_the_prefix_cache_cli_prints_json(
     printed = json.loads(capsys.readouterr().out)
 
     assert status == prefix_cache.EXIT_OK
-    assert printed["cache_block_tokens"] == prefix_cache.CACHE_BLOCK_TOKENS
+    assert printed["cache_block_tokens"] == spend.CACHE_BLOCK_TOKENS
 
 
 def test_the_load_test_cli_prints_json(

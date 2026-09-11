@@ -1,0 +1,640 @@
+{
+  "item": "§33.1 item 8 — Arabic language-verification threshold",
+  "corpus": {
+    "documents": 216,
+    "arabic": 108,
+    "other": 108,
+    "arabic_ratio_min": 0.6791,
+    "arabic_ratio_median": 1.0,
+    "other_ratio_max": 0.0,
+    "other_ratio_median": 0.0
+  },
+  "configured_threshold": 0.25,
+  "at_configured_threshold": {
+    "threshold": 0.25,
+    "false_positives": 0,
+    "false_negatives": 0,
+    "errors": 0
+  },
+  "clean_interval": {
+    "low": 0.01,
+    "high": 0.67
+  },
+  "margin_below_configured": 0.4291,
+  "margin_above_configured": 0.25,
+  "sweep": [
+    {
+      "threshold": 0.0,
+      "false_positives": 108,
+      "false_negatives": 0,
+      "errors": 108
+    },
+    {
+      "threshold": 0.01,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.02,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.03,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.04,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.05,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.06,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.07,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.08,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.09,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.1,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.11,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.12,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.13,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.14,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.15,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.16,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.17,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.18,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.19,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.2,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.21,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.22,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.23,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.24,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.25,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.26,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.27,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.28,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.29,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.3,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.31,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.32,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.33,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.34,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.35,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.36,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.37,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.38,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.39,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.4,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.41,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.42,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.43,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.44,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.45,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.46,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.47,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.48,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.49,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.5,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.51,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.52,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.53,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.54,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.55,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.56,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.57,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.58,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.59,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.6,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.61,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.62,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.63,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.64,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.65,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.66,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.67,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "errors": 0
+    },
+    {
+      "threshold": 0.68,
+      "false_positives": 0,
+      "false_negatives": 1,
+      "errors": 1
+    },
+    {
+      "threshold": 0.69,
+      "false_positives": 0,
+      "false_negatives": 1,
+      "errors": 1
+    },
+    {
+      "threshold": 0.7,
+      "false_positives": 0,
+      "false_negatives": 1,
+      "errors": 1
+    },
+    {
+      "threshold": 0.71,
+      "false_positives": 0,
+      "false_negatives": 1,
+      "errors": 1
+    },
+    {
+      "threshold": 0.72,
+      "false_positives": 0,
+      "false_negatives": 1,
+      "errors": 1
+    },
+    {
+      "threshold": 0.73,
+      "false_positives": 0,
+      "false_negatives": 1,
+      "errors": 1
+    },
+    {
+      "threshold": 0.74,
+      "false_positives": 0,
+      "false_negatives": 1,
+      "errors": 1
+    },
+    {
+      "threshold": 0.75,
+      "false_positives": 0,
+      "false_negatives": 1,
+      "errors": 1
+    },
+    {
+      "threshold": 0.76,
+      "false_positives": 0,
+      "false_negatives": 1,
+      "errors": 1
+    },
+    {
+      "threshold": 0.77,
+      "false_positives": 0,
+      "false_negatives": 1,
+      "errors": 1
+    },
+    {
+      "threshold": 0.78,
+      "false_positives": 0,
+      "false_negatives": 1,
+      "errors": 1
+    },
+    {
+      "threshold": 0.79,
+      "false_positives": 0,
+      "false_negatives": 2,
+      "errors": 2
+    },
+    {
+      "threshold": 0.8,
+      "false_positives": 0,
+      "false_negatives": 2,
+      "errors": 2
+    },
+    {
+      "threshold": 0.81,
+      "false_positives": 0,
+      "false_negatives": 2,
+      "errors": 2
+    },
+    {
+      "threshold": 0.82,
+      "false_positives": 0,
+      "false_negatives": 2,
+      "errors": 2
+    },
+    {
+      "threshold": 0.83,
+      "false_positives": 0,
+      "false_negatives": 2,
+      "errors": 2
+    },
+    {
+      "threshold": 0.84,
+      "false_positives": 0,
+      "false_negatives": 2,
+      "errors": 2
+    },
+    {
+      "threshold": 0.85,
+      "false_positives": 0,
+      "false_negatives": 2,
+      "errors": 2
+    },
+    {
+      "threshold": 0.86,
+      "false_positives": 0,
+      "false_negatives": 2,
+      "errors": 2
+    },
+    {
+      "threshold": 0.87,
+      "false_positives": 0,
+      "false_negatives": 3,
+      "errors": 3
+    },
+    {
+      "threshold": 0.88,
+      "false_positives": 0,
+      "false_negatives": 3,
+      "errors": 3
+    },
+    {
+      "threshold": 0.89,
+      "false_positives": 0,
+      "false_negatives": 5,
+      "errors": 5
+    },
+    {
+      "threshold": 0.9,
+      "false_positives": 0,
+      "false_negatives": 5,
+      "errors": 5
+    },
+    {
+      "threshold": 0.91,
+      "false_positives": 0,
+      "false_negatives": 8,
+      "errors": 8
+    },
+    {
+      "threshold": 0.92,
+      "false_positives": 0,
+      "false_negatives": 9,
+      "errors": 9
+    },
+    {
+      "threshold": 0.93,
+      "false_positives": 0,
+      "false_negatives": 10,
+      "errors": 10
+    },
+    {
+      "threshold": 0.94,
+      "false_positives": 0,
+      "false_negatives": 11,
+      "errors": 11
+    },
+    {
+      "threshold": 0.95,
+      "false_positives": 0,
+      "false_negatives": 11,
+      "errors": 11
+    },
+    {
+      "threshold": 0.96,
+      "false_positives": 0,
+      "false_negatives": 11,
+      "errors": 11
+    },
+    {
+      "threshold": 0.97,
+      "false_positives": 0,
+      "false_negatives": 13,
+      "errors": 13
+    },
+    {
+      "threshold": 0.98,
+      "false_positives": 0,
+      "false_negatives": 17,
+      "errors": 17
+    },
+    {
+      "threshold": 0.99,
+      "false_positives": 0,
+      "false_negatives": 22,
+      "errors": 22
+    },
+    {
+      "threshold": 1.0,
+      "false_positives": 0,
+      "false_negatives": 28,
+      "errors": 28
+    }
+  ],
+  "doaj_live_sample": {
+    "what": "Records from DOAJ's Arabic-designated journals — the upstream signal §10.7.1 calls a proxy for the article's own language.",
+    "sampled": 150,
+    "median_ratio": 0.7344,
+    "not_arabic_at_configured_threshold": 59,
+    "share_not_arabic": 0.3933
+  }
+}
