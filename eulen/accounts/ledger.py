@@ -171,11 +171,10 @@ class TokenRates:
     cached_input_per_million: Decimal | None
     """Absent means cached input is billed at the ordinary input rate.
 
-    §33.1 item 4 records that DeepInfra's cache-read rate is not broken out in the
-    sourced pricing, so whether cached input is priced differently *at all* is an open
-    experiment. Falling back to the full input rate assumes no discount, which can
-    overstate a cost but can never understate one — the correct direction for a figure
-    the margin math depends on.
+    §33.1 item 4 settled that DeepInfra does price cached input separately, and the
+    configured rate carries it. Falling back to the full input rate when it is unset
+    assumes no discount, which can overstate a cost but can never understate one — the
+    correct direction for a figure the margin math depends on.
     """
 
     def cost_usd(
@@ -258,15 +257,21 @@ class Settlement:
 
     reservation_id: uuid.UUID
     settled_credits: Decimal
+    """What the calls settled here measurably cost — the figure the recalibration reads.
+    Not what the student paid: that is `charged_credits`."""
+
     real_cost_usd: Decimal
+    charged_credits: Decimal
+    """What the student paid for this action: the reservation less `returned_credits`."""
+
     returned_credits: Decimal
     """The difference returned to the bucket. Zero when the settlement met or exceeded
     the reservation — §18.6 absorbs an overrun rather than charging it back."""
 
     absorbed_credits: Decimal
-    """How much the settlement exceeded the reservation by, absorbed rather than
-    charged. Recorded because a persistently non-zero value is the signal that `w_aux`
-    or a weight has stopped describing reality (§25.3)."""
+    """How much the measured cost exceeded what was charged, absorbed rather than charged.
+    Recorded because a persistently non-zero value is the signal that `w_aux` or a weight
+    has stopped describing reality (§25.3)."""
 
 
 async def open_reservation(
@@ -349,20 +354,32 @@ async def settle(
     reservation: Reservation,
     calls: tuple[ModelCall, ...],
     rates: TokenRates,
+    auxiliary: Decimal,
     at: datetime,
 ) -> Settlement | None:
     """Reconcile a reservation against what the work really cost (§18.6).
 
-    `calls` is every model call the action caused — the generation and each auxiliary
-    call, each carrying this reservation's id (§18.6). Their token counts sum onto the
-    one ledger row, and their per-`purpose` detail is what the Tinybird stream carries
-    separately.
+    `calls` is every model call the action caused before it settled — the generation and
+    the in-turn auxiliary calls, each carrying this reservation's id (§18.6). Their token
+    counts sum onto the one ledger row, and their per-`purpose` detail is what the
+    Tinybird stream carries separately.
 
     **Settled credits are derived from real dollars, not re-estimated from weights.**
     The credit is defined as the cost of one Low-reasoning message (§18.3), so dividing
     the measured dollar cost by that baseline is what makes `settled_credits` a
     measurement rather than a second guess. That division is the whole reason the ledger
     can later say whether the weights were right.
+
+    **A user turn is charged its own work plus the flat `w_aux` — `auxiliary` here.**
+    §18.3 has every user turn *debit* `w_aux` for the auxiliary calls it causes, and most
+    of those run after this point: the memory judge and the title are post-turn jobs that
+    move no bucket because `w_aux` already paid for them (founder, 2026-08-26). Returning
+    the allowance with the rest of an unused estimate would leave that work paid for by
+    nobody and make `w_aux` inert at any value. So the generation is settled against
+    reality — `min(weight, measured non-auxiliary cost)`, an underrun returned and an
+    overrun absorbed (§18.6) — and the allowance is kept. The in-turn auxiliary calls (the
+    router, compaction) are inside it, not charged a second time at cost. An action that
+    is not a user turn carries no allowance and is settled on everything it measured.
 
     Returns `None` when the reservation is not open — a settlement delivered twice, or
     delivered after a release. Idempotent rather than an error, because §24.3 assumes
@@ -390,12 +407,29 @@ async def settle(
         (real_cost / baseline).quantize(_CREDIT_QUANTUM) if baseline > 0 else reservation.credits
     )
 
-    returned = reservation.credits - settled
-    absorbed = Decimal(0)
-    if returned < 0:
-        # §18.6's asymmetry: an overrun is absorbed, never charged back.
-        absorbed = -returned
-        returned = Decimal(0)
+    if reservation.action in USER_TURN_ACTIONS:
+        # Never more than was reserved, so a coefficient raised between reservation and
+        # settlement cannot charge a student beyond the admission they were given.
+        allowance = min(auxiliary, reservation.credits)
+        own_work = [call for call in calls if call.purpose not in AUXILIARY_PURPOSES]
+        own_cost = rates.cost_usd(
+            input_tokens=sum(call.input_tokens for call in own_work),
+            cached_input_tokens=sum(call.cached_input_tokens for call in own_work),
+            output_tokens=sum(call.output_tokens for call in own_work),
+        )
+        measured = (
+            (own_cost / baseline).quantize(_CREDIT_QUANTUM)
+            if baseline > 0
+            else reservation.credits - allowance
+        )
+    else:
+        allowance = Decimal(0)
+        measured = settled
+
+    # §18.6's asymmetry: an overrun on the weight is absorbed, never charged back.
+    charged = min(reservation.credits - allowance, measured) + allowance
+    returned = reservation.credits - charged
+    absorbed = max(Decimal(0), settled - charged)
 
     entry.status = LedgerStatus.SETTLED
     entry.settled_credits = settled
@@ -408,7 +442,7 @@ async def settle(
 
     if absorbed > 0:
         logger.info(
-            "Settled cost exceeded the reservation and was absorbed",
+            "Settled cost exceeded what was charged and was absorbed",
             extra={
                 "reservation_id": str(reservation.id),
                 "absorbed_credits": str(absorbed),
@@ -420,6 +454,7 @@ async def settle(
         reservation_id=reservation.id,
         settled_credits=settled,
         real_cost_usd=real_cost,
+        charged_credits=charged,
         returned_credits=returned,
         absorbed_credits=absorbed,
     )

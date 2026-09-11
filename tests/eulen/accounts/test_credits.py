@@ -7,7 +7,8 @@ leave them charged for work that did not happen.
 
 The settlement asymmetry is asserted in both directions, because they are deliberately
 different: a settled cost below the reservation returns the difference, and a settled cost
-above it is absorbed rather than charged back (§18.6).
+above it is absorbed rather than charged back (§18.6). What a user turn's `w_aux` pays for
+mostly runs after it settles, so that allowance is kept rather than returned (§18.3).
 """
 
 from __future__ import annotations
@@ -59,6 +60,16 @@ def plan(user_id: uuid.UUID, tier: Tier = Tier.MACH) -> Subscription:
     return Subscription(user_id=user_id, tier=tier, status=SubscriptionStatus.ACTIVE)
 
 
+def auxiliary(settings: AppSettings) -> Decimal:
+    """`w_aux` as configured, so no figure below restates the coefficient as a literal."""
+    return Decimal(str(settings.credit_weight_auxiliary))
+
+
+def turn(settings: AppSettings, weight: float) -> Decimal:
+    """What a user turn of `weight` reserves: the weight plus `w_aux` (§18.5)."""
+    return Decimal(str(weight)) + auxiliary(settings)
+
+
 async def _entry(database: Database, reservation_id: uuid.UUID) -> CreditLedgerEntry:
     async with database.session() as session:
         found = await session.execute(
@@ -73,7 +84,7 @@ async def _entry(database: Database, reservation_id: uuid.UUID) -> CreditLedgerE
 
 
 async def test_a_reservation_carries_the_action_weight_plus_w_aux(
-    metering: CreditService, database: Database, student: uuid.UUID
+    metering: CreditService, database: Database, student: uuid.UUID, api_settings: AppSettings
 ) -> None:
     """§18.5: the reservation carries the estimated weight **plus `w_aux`**, so the
     auxiliary calls a turn is about to cause are covered by the same admission check
@@ -85,11 +96,11 @@ async def test_a_reservation_carries_the_action_weight_plus_w_aux(
 
     assert admission.allowed
     assert admission.reservation is not None
-    assert admission.reservation.credits == Decimal("1.4")
+    assert admission.reservation.credits == turn(api_settings, api_settings.credit_weight_low)
 
 
 async def test_admission_debits_the_bucket_before_the_work_starts(
-    metering: CreditService, database: Database, student: uuid.UUID
+    metering: CreditService, database: Database, student: uuid.UUID, api_settings: AppSettings
 ) -> None:
     """§18.5: credits are reserved before any expensive work begins, not debited after.
 
@@ -103,11 +114,13 @@ async def test_admission_debits_the_bucket_before_the_work_starts(
         await metering.reserve(session, subscription, action=Action.HIGH_REASONING_MESSAGE, now=now)
         after = await metering.usage(session, subscription, now)
 
-    assert before.general.remaining_5h - after.general.remaining_5h == Decimal("6.4")
+    assert before.general.remaining_5h - after.general.remaining_5h == turn(
+        api_settings, api_settings.credit_weight_high
+    )
 
 
 async def test_a_reservation_writes_a_ledger_row(
-    metering: CreditService, database: Database, student: uuid.UUID
+    metering: CreditService, database: Database, student: uuid.UUID, api_settings: AppSettings
 ) -> None:
     """A row written before the work starts is what makes a process that dies mid-turn
     recoverable: it names exactly what is owed back."""
@@ -119,7 +132,7 @@ async def test_a_reservation_writes_a_ledger_row(
 
     entry = await _entry(database, admission.reservation.id)
     assert entry.status is LedgerStatus.RESERVED
-    assert entry.estimated_credits == Decimal("1.400000")
+    assert entry.estimated_credits == turn(api_settings, api_settings.credit_weight_low)
     assert entry.settled_credits is None
     assert entry.pool is Pool.GENERAL
 
@@ -242,7 +255,7 @@ async def test_an_exhausted_window_says_which_one_and_when_it_returns(
 
 
 async def test_a_refusal_still_discloses_both_budgets(
-    metering: CreditService, database: Database, student: uuid.UUID
+    metering: CreditService, database: Database, student: uuid.UUID, api_settings: AppSettings
 ) -> None:
     """§18.8's disclosure obligation does not pause when a request is refused — a client
     that has just been blocked is exactly the one that needs the remaining budget."""
@@ -257,7 +270,7 @@ async def test_a_refusal_still_discloses_both_budgets(
             session, subscription, action=Action.LOW_REASONING_MESSAGE, now=now
         )
 
-    assert blocked.usage.general.remaining_5h < Decimal("1.4")
+    assert blocked.usage.general.remaining_5h < turn(api_settings, api_settings.credit_weight_low)
     # The other pool is untouched, and the response says so rather than reporting one
     # combined figure (§18.2).
     assert blocked.usage.web_search.remaining_5h == Decimal("73")
@@ -304,9 +317,11 @@ async def test_the_fraction_remaining_tracks_the_tighter_window(
 
 
 async def test_settling_below_the_reservation_returns_the_difference(
-    metering: CreditService, database: Database, student: uuid.UUID
+    metering: CreditService, database: Database, student: uuid.UUID, api_settings: AppSettings
 ) -> None:
-    """§18.6: the difference between estimate and reality goes back to the bucket."""
+    """§18.6: the difference between the weight and reality goes back to the bucket — and
+    `w_aux` does not, because §18.3 has the turn *debit* it for the auxiliary work that runs
+    after the answer."""
     subscription = plan(student)
     now = datetime.now(UTC)
     async with database.session() as session:
@@ -316,7 +331,7 @@ async def test_settling_below_the_reservation_returns_the_difference(
         assert admission.reservation is not None
         after_reserve = await metering.usage(session, subscription, now)
 
-        # A turn that cost one baseline message rather than the 6.4 credits reserved.
+        # A turn that cost one baseline message rather than the weight reserved for it.
         settlement = await metering.settle(
             session,
             subscription,
@@ -327,14 +342,16 @@ async def test_settling_below_the_reservation_returns_the_difference(
         after_settle = await metering.usage(session, subscription, now)
 
     assert settlement is not None
+    returned = Decimal(str(api_settings.credit_weight_high)) - Decimal(1)
     assert settlement.settled_credits == Decimal("1.000000")
-    assert settlement.returned_credits == Decimal("5.4")
+    assert settlement.charged_credits == Decimal(1) + auxiliary(api_settings)
+    assert settlement.returned_credits == returned
     assert settlement.absorbed_credits == Decimal("0")
-    assert after_settle.general.remaining_5h - after_reserve.general.remaining_5h == Decimal("5.4")
+    assert after_settle.general.remaining_5h - after_reserve.general.remaining_5h == returned
 
 
 async def test_settling_above_the_reservation_is_absorbed_never_charged_back(
-    metering: CreditService, database: Database, student: uuid.UUID
+    metering: CreditService, database: Database, student: uuid.UUID, api_settings: AppSettings
 ) -> None:
     """§18.6's deliberate asymmetry: a student is admitted on the reservation, and
     discovering afterwards that a turn cost more corrects the coefficient for the next
@@ -352,7 +369,7 @@ async def test_settling_above_the_reservation_is_absorbed_never_charged_back(
             session,
             subscription,
             reservation=admission.reservation,
-            # Ten baseline messages' worth of tokens against a 1.4-credit reservation.
+            # Ten baseline messages' worth of tokens against a Low turn's reservation.
             calls=(ModelCall(purpose=Purpose.CHAT, input_tokens=8000, output_tokens=7000),),
             at=now,
         )
@@ -360,8 +377,9 @@ async def test_settling_above_the_reservation_is_absorbed_never_charged_back(
 
     assert settlement is not None
     assert settlement.settled_credits == Decimal("10.000000")
+    assert settlement.charged_credits == admission.reservation.credits
     assert settlement.returned_credits == Decimal("0")
-    assert settlement.absorbed_credits == Decimal("8.6")
+    assert settlement.absorbed_credits == Decimal(10) - admission.reservation.credits
     # Nothing further was taken from the bucket.
     assert after_settle.general.remaining_5h == after_reserve.general.remaining_5h
 
@@ -398,7 +416,7 @@ async def test_the_measured_overrun_is_still_recorded(
 
     entry = await _entry(database, admission.reservation.id)
     assert entry.settled_credits == Decimal("10.000000")
-    assert entry.estimated_credits == Decimal("1.400000")
+    assert entry.estimated_credits == turn(api_settings, api_settings.credit_weight_low)
     expected = (
         Decimal(8000) * Decimal(str(api_settings.inference_input_price_per_million))
         + Decimal(7000) * Decimal(str(api_settings.inference_output_price_per_million))
@@ -450,6 +468,105 @@ async def test_auxiliary_calls_settle_against_the_triggering_turn(
     assert len(rows) == 1
 
 
+async def test_the_auxiliary_allowance_pays_for_the_work_after_the_answer(
+    metering: CreditService, database: Database, student: uuid.UUID, api_settings: AppSettings
+) -> None:
+    """**The defect this pins was `w_aux` being refunded.** The memory judge and the title
+    run after the turn settles and move no bucket, because `w_aux` is meant to have paid for
+    them (founder, 2026-08-26). Settlement used to return the allowance with the rest of an
+    unused estimate, so that work was paid for by nobody and the coefficient changed no
+    charge at any value.
+
+    The in-turn router call is inside the allowance too: settling with it charges exactly
+    what settling without it does.
+    """
+    subscription = plan(student)
+    now = datetime.now(UTC)
+    generation = ModelCall(purpose=Purpose.CHAT, input_tokens=800, output_tokens=700)
+    router = ModelCall(purpose=Purpose.ROUTER, input_tokens=544, output_tokens=458)
+    settlements = []
+    async with database.session() as session:
+        for calls in ((generation,), (generation, router)):
+            admission = await metering.reserve(
+                session, subscription, action=Action.MEDIUM_REASONING_MESSAGE, now=now
+            )
+            assert admission.reservation is not None
+            settlement = await metering.settle(
+                session, subscription, reservation=admission.reservation, calls=calls, at=now
+            )
+            assert settlement is not None
+            settlements.append(settlement)
+
+    without_router, with_router = settlements
+    assert without_router.charged_credits == Decimal(1) + auxiliary(api_settings)
+    assert without_router.returned_credits == Decimal(str(api_settings.credit_weight_medium)) - 1
+    assert with_router.charged_credits == without_router.charged_credits
+    # The router is still measured — the recalibration reads it — just not charged twice.
+    assert with_router.settled_credits > without_router.settled_credits
+
+
+async def test_an_action_that_is_not_a_turn_carries_no_allowance(
+    metering: CreditService, database: Database, student: uuid.UUID
+) -> None:
+    """Attachment processing is work a turn contains, so it reserves no `w_aux` and keeps
+    none: it is charged what it measurably cost, and the rest goes back."""
+    subscription = plan(student)
+    now = datetime.now(UTC)
+    async with database.session() as session:
+        admission = await metering.reserve(
+            session, subscription, action=Action.ATTACHMENT_PROCESSING, now=now
+        )
+        assert admission.reservation is not None
+        settlement = await metering.settle(
+            session,
+            subscription,
+            reservation=admission.reservation,
+            calls=(ModelCall(purpose=Purpose.CHAT, input_tokens=800, output_tokens=700),),
+            at=now,
+        )
+
+    assert settlement is not None
+    assert settlement.charged_credits == Decimal("1.000000")
+    assert settlement.returned_credits == admission.reservation.credits - 1
+
+
+async def test_a_coefficient_raised_before_settlement_cannot_charge_beyond_admission(
+    metering: CreditService,
+    database: Database,
+    student: uuid.UUID,
+    api_settings: AppSettings,
+    redis: RedisConnection,
+) -> None:
+    """A student is admitted on a reservation, and that is the most they can be charged
+    (§18.5). A deployment that raises `w_aux` between a turn's reservation and its
+    settlement must not reach past it."""
+    subscription = plan(student)
+    now = datetime.now(UTC)
+    stream = CostLedgerStream(httpx2.AsyncClient(), api_url=None, token=None, datasource="unused")
+    raised = CreditService(
+        api_settings.model_copy(update={"credit_weight_auxiliary": 50.0}),
+        BucketEngine(redis),
+        stream,
+        overage_purchasable=True,
+    )
+    async with database.session() as session:
+        admission = await metering.reserve(
+            session, subscription, action=Action.LOW_REASONING_MESSAGE, now=now
+        )
+        assert admission.reservation is not None
+        settlement = await raised.settle(
+            session,
+            subscription,
+            reservation=admission.reservation,
+            calls=(ModelCall(purpose=Purpose.CHAT, input_tokens=80, output_tokens=70),),
+            at=now,
+        )
+
+    assert settlement is not None
+    assert settlement.charged_credits == admission.reservation.credits
+    assert settlement.returned_credits == Decimal(0)
+
+
 async def test_settling_twice_changes_nothing(
     metering: CreditService, database: Database, student: uuid.UUID
 ) -> None:
@@ -480,7 +597,7 @@ async def test_settling_twice_changes_nothing(
 
 
 async def test_a_failed_operation_never_leaves_a_student_charged(
-    metering: CreditService, database: Database, student: uuid.UUID
+    metering: CreditService, database: Database, student: uuid.UUID, api_settings: AppSettings
 ) -> None:
     """§29.2's non-optional test, and §18.5's promise.
 
@@ -505,13 +622,13 @@ async def test_a_failed_operation_never_leaves_a_student_charged(
         )
         after = await metering.usage(session, subscription, now)
 
-    assert returned == Decimal("6.4")
+    assert returned == turn(api_settings, api_settings.credit_weight_high)
     assert after.general.remaining_5h == before.general.remaining_5h
     assert after.general.remaining_5d == before.general.remaining_5d
 
 
 async def test_a_cancelled_run_returns_the_reservation_minus_work_performed(
-    metering: CreditService, database: Database, student: uuid.UUID
+    metering: CreditService, database: Database, student: uuid.UUID, api_settings: AppSettings
 ) -> None:
     """§18.5: "a cancelled or failed generation releases its reservation minus work
     actually performed" — a cancelled Deep Research run that had already spent a third of
@@ -534,12 +651,13 @@ async def test_a_cancelled_run_returns_the_reservation_minus_work_performed(
         )
         after = await metering.usage(session, subscription, now)
 
-    assert returned == Decimal("20.4")  # 30 + 0.4 reserved, 10 performed
+    # The Council weight plus `w_aux` reserved, 10 performed.
+    assert returned == turn(api_settings, api_settings.credit_weight_council) - Decimal(10)
     assert before.general.remaining_5h - after.general.remaining_5h == Decimal("10")
 
 
 async def test_releasing_twice_does_not_refund_twice(
-    metering: CreditService, database: Database, student: uuid.UUID
+    metering: CreditService, database: Database, student: uuid.UUID, api_settings: AppSettings
 ) -> None:
     """The property that matters more here than anywhere else in the metering path: a
     retried failure handler must not credit a student for the same failure twice."""
@@ -567,7 +685,7 @@ async def test_releasing_twice_does_not_refund_twice(
         )
         after_second = await metering.usage(session, subscription, now)
 
-    assert first == Decimal("6.4")
+    assert first == turn(api_settings, api_settings.credit_weight_high)
     assert second == Decimal("0")
     assert after_second.general.remaining_5h == after_first.general.remaining_5h
 

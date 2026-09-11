@@ -15,8 +15,11 @@ from eulen.accounts.ledger import ModelCall, Purpose, TokenRates, Weights
 from eulen.accounts.metering import ACTION_POOL, USER_TURN_ACTIONS, Action, Pool
 
 
-def weights(auxiliary: str = "0.4") -> Weights:
+def weights(auxiliary: str | None = None) -> Weights:
+    """The configured weights, with `w_aux` overridable; the configured value by default."""
     settings = load_settings(Environment.TEST)
+    if auxiliary is None:
+        auxiliary = str(settings.credit_weight_auxiliary)
     return Weights(
         per_action={
             Action.LOW_REASONING_MESSAGE: Decimal(str(settings.credit_weight_low)),
@@ -64,7 +67,7 @@ def test_a_user_turn_carries_the_auxiliary_weight(action: Action) -> None:
     """§18.3: every user-initiated turn additionally debits `w_aux`, covering the router,
     the memory lifecycle judge, compaction, title generation and skill suggestion."""
     resolved = weights()
-    assert resolved.credits_for(action) == resolved.per_action[action] + Decimal("0.4")
+    assert resolved.credits_for(action) == resolved.per_action[action] + resolved.auxiliary
 
 
 @pytest.mark.parametrize("action", [Action.ATTACHMENT_PROCESSING, Action.WEB_SEARCH_CALL])
@@ -93,19 +96,21 @@ def test_the_auxiliary_weight_is_additive_not_a_multiplier() -> None:
 
 def test_the_auxiliary_weight_is_configuration_not_a_constant() -> None:
     """§18.3 and §32.68: `w_aux` is "a coefficient, held in the same configuration source
-    as the bucket capacities, not a constant in code". §33.1 item 2 expects the measured
-    value anywhere between 0.2 and 0.8, so moving it must move the charge."""
+    as the bucket capacities, not a constant in code". §33.1 item 2 recalibrates it from
+    measurement, so moving it must move the charge."""
     assert weights("0.2").credits_for(Action.LOW_REASONING_MESSAGE) == Decimal("1.2")
     assert weights("0.8").credits_for(Action.LOW_REASONING_MESSAGE) == Decimal("1.8")
 
 
 def test_the_documented_headroom_consequence_holds() -> None:
-    """§18.3 states the consequence plainly and this pins it: at `w_aux = 0.4` a
-    Low-reasoning turn costs 1.4 credits, so Idle's 292-credit 5-hour window buys roughly
-    208 messages instead of 292."""
-    per_turn = weights().credits_for(Action.LOW_REASONING_MESSAGE)
-    assert per_turn == Decimal("1.4")
-    assert int(Decimal(292) / per_turn) == 208
+    """§18.3 states the consequence plainly and this pins it: at the calibrated
+    `w_aux = 1.2` a Low-reasoning turn reserves 2.2 credits, so Idle's 292-credit 5-hour
+    window admits at least 132 of them — and a Medium turn reserves 3.7."""
+    resolved = weights()
+    low = resolved.credits_for(Action.LOW_REASONING_MESSAGE)
+    assert low == Decimal("2.2")
+    assert int(Decimal(292) / low) == 132
+    assert resolved.credits_for(Action.MEDIUM_REASONING_MESSAGE) == Decimal("3.7")
 
 
 # ------------------------------------------------------------------- pool mapping ---

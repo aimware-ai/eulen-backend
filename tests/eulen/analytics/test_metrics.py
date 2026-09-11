@@ -45,11 +45,33 @@ def now() -> datetime:
     return datetime.now(UTC) + timedelta(minutes=1)
 
 
+W_AUX = Decimal("0.4")
+"""A `w_aux` for the snapshot to be computed under. Any value serves: the divergence
+tests state their estimates relative to it."""
+
+
 async def account(session: AsyncSession) -> User:
     user = User(email="student@example.edu.jo", email_verified_at=datetime.now(UTC))
     session.add(user)
     await session.flush()
     return user
+
+
+def settled_row(
+    user: User, action: Action, estimated: Decimal, settled: Decimal
+) -> CreditLedgerEntry:
+    """A ledger row settled an hour ago, inside the snapshot's window."""
+    return CreditLedgerEntry(
+        user_id=user.id,
+        reservation_id=uuid.uuid4(),
+        action=action,
+        pool=Pool.GENERAL,
+        status=LedgerStatus.SETTLED,
+        estimated_credits=estimated,
+        settled_credits=settled,
+        from_overage=False,
+        settled_at=datetime.now(UTC) - timedelta(hours=1),
+    )
 
 
 async def chunk(session: AsyncSession, *, language: str) -> CorpusChunk:
@@ -133,7 +155,7 @@ async def test_a_window_with_nothing_in_it_reports_no_measurement(
     session: AsyncSession,
 ) -> None:
     """`None`, never `0.0`. Reporting zero would say "nothing failed"."""
-    snapshot = await metrics.collect(session, None, now=now())
+    snapshot = await metrics.collect(session, None, now=now(), auxiliary=W_AUX)
 
     assert snapshot.citation_failures.value is None
     assert snapshot.settlement_divergence is None
@@ -168,7 +190,7 @@ async def test_the_citation_failure_rate_is_measured_and_split_by_language(
     await answered(session, user, language="en", verified=[True] * 20)
     await answered(session, user, language="ar", verified=[False, False, True])
 
-    snapshot = await metrics.collect(session, None, now=now())
+    snapshot = await metrics.collect(session, None, now=now(), auxiliary=W_AUX)
 
     assert snapshot.citation_failures.denominator == 23
     assert snapshot.citation_failures_by_language["en"].value == pytest.approx(0.0)
@@ -187,27 +209,38 @@ async def test_the_divergence_is_absolute_so_opposite_errors_cannot_cancel(
     """§18.6 absorbs an overrun and returns an underrun, so signed divergence would report
     a healthy zero for weights that are wrong in both directions."""
     user = await account(session)
-    for estimated, settled in ((Decimal("1.4"), Decimal("2.4")), (Decimal("1.4"), Decimal("0.4"))):
-        session.add(
-            CreditLedgerEntry(
-                user_id=user.id,
-                reservation_id=uuid.uuid4(),
-                action=Action.LOW_REASONING_MESSAGE,
-                pool=Pool.GENERAL,
-                status=LedgerStatus.SETTLED,
-                estimated_credits=estimated,
-                settled_credits=settled,
-                from_overage=False,
-                settled_at=datetime.now(UTC) - timedelta(hours=1),
-            )
-        )
+    # A Low turn reserves its 1.0 weight plus `w_aux`; one settles a credit over the weight
+    # and one a credit under it, so a signed mean would read a healthy zero.
+    for settled in (Decimal("2.0"), Decimal("0.0")):
+        session.add(settled_row(user, Action.LOW_REASONING_MESSAGE, Decimal(1) + W_AUX, settled))
     await session.flush()
 
-    snapshot = await metrics.collect(session, None, now=now())
+    snapshot = await metrics.collect(session, None, now=now(), auxiliary=W_AUX)
 
     assert snapshot.settlements == 2
     assert snapshot.settlement_divergence == Decimal("1")
     assert any("estimated_vs_settled" in breach for breach in snapshot.breaches())
+
+
+async def test_a_turn_is_compared_on_its_weight_not_its_auxiliary_allowance(
+    session: AsyncSession,
+) -> None:
+    """What `w_aux` pays for mostly runs after the ledger row settles, so the row can never
+    show it. A turn whose weight was exactly right must read as no divergence however large
+    the allowance — or the alert fires on every turn and stops meaning anything. An action
+    that is not a turn carries no allowance and is compared on its whole estimate."""
+    user = await account(session)
+    large = Decimal("5")
+    session.add(
+        settled_row(user, Action.MEDIUM_REASONING_MESSAGE, Decimal("2.5") + large, Decimal("2.5"))
+    )
+    session.add(settled_row(user, Action.ATTACHMENT_PROCESSING, Decimal("84.21"), Decimal("84.21")))
+    await session.flush()
+
+    snapshot = await metrics.collect(session, None, now=now(), auxiliary=large)
+
+    assert snapshot.settlement_divergence == Decimal("0")
+    assert not any("estimated_vs_settled" in breach for breach in snapshot.breaches())
 
 
 # --------------------------------------------------------------- the cached ratio ---
@@ -222,7 +255,7 @@ async def test_the_cached_input_ratio_is_a_live_measurement(session: AsyncSessio
     generation.usage_cached_input_tokens = 1_024
     await session.flush()
 
-    snapshot = await metrics.collect(session, None, now=now())
+    snapshot = await metrics.collect(session, None, now=now(), auxiliary=W_AUX)
 
     assert snapshot.cached_input_ratio.numerator == 1_024
     assert snapshot.cached_input_ratio.denominator == 1_332
@@ -254,7 +287,7 @@ async def test_the_capability_state_distribution_includes_the_skipped_rungs(
         )
     await session.flush()
 
-    snapshot = await metrics.collect(session, None, now=now())
+    snapshot = await metrics.collect(session, None, now=now(), auxiliary=W_AUX)
 
     assert snapshot.capability_states == {"ok": 1, "not_checked": 1, "error": 1}
     # A third of consultations erroring is well past the ceiling, and `error` is the state

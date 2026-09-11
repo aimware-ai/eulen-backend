@@ -640,23 +640,30 @@ class AppSettings(BaseSettings):
     """One web-search call, drawn from the separate quota rather than the general pool
     (§18.2, §18.3)."""
 
-    credit_weight_auxiliary: float = Field(default=0.4, ge=0.0)
+    credit_weight_auxiliary: float = Field(default=1.2, ge=0.0)
     """`w_aux` -- the additive per-turn auxiliary weight (§18.3, §32.68).
 
     Covers the model calls a user turn causes but did not request: the router on every
     turn, the memory lifecycle judge, compaction when it fires, title generation on a
-    thread's first turn, and skill suggestion.
+    thread's first turn, and skill suggestion. Settlement keeps it as a flat charge while
+    settling the turn's own work against reality (`ledger.settle`), because most of that
+    work runs after the turn settles.
 
     **Additive, never a multiplier.** The auxiliary work does not scale with reasoning
     tier -- the router runs at `off` effort whether the turn is Low or High -- so a
     multiplier would overcharge High-reasoning turns for work that costs the same on
     every turn.
 
-    0.4 is an order-of-magnitude estimate, and §33.1 item 2 is explicit that "the real
-    value could plausibly land anywhere between 0.2 and 0.8, and nothing but measurement
-    will settle it". §25.2's ledger is what settles it; if the measured value moves
-    effective headroom far from §4.8.1's generosity principle, that returns to the
-    founders as a bucket-sizing question rather than a coefficient one."""
+    **1.2, calibrated 2026-09-11 from measurement** (`eval/launch/aux_calibration.json`,
+    `uv run python -m tools.aux_calibration`). The initial 0.4 was an order-of-magnitude
+    estimate; 40 real turns measured the auxiliary work at 2.73 credits on a fresh thread
+    and 1.88 on a follow-up. 1.2 is the lowest value, rounded up to one decimal, at which
+    the heaviest measured turn costs no more per charged credit than `credit_cost_usd` --
+    the figure every tier's capacity was sized against -- and it stays below the lightest
+    turn's auxiliary cost, so no turn is charged more for that work than it costs. A Medium
+    turn is charged 3.23 credits instead of 2.9: ~10% fewer Medium turns per window. Taking
+    the full 2.73 would cost ~39% and overcharge every follow-up. Re-run the calibration
+    when `tools.ledger --report w-aux` measures production traffic."""
 
     # -- Provider token pricing, for the cost ledger (§25.2) ---------------------------
 

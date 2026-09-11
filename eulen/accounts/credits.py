@@ -358,7 +358,12 @@ class CreditService:
         never depend on an analytics endpoint being reachable.
         """
         settlement = await settle(
-            session, reservation=reservation, calls=calls, rates=self._rates, at=at
+            session,
+            reservation=reservation,
+            calls=calls,
+            rates=self._rates,
+            auxiliary=self._weights.auxiliary,
+            at=at,
         )
         if settlement is None:
             return None

@@ -202,7 +202,9 @@ async def snapshot_health(ctx: dict[str, Any]) -> str:
         )
 
     async with jobs.database.session() as session:
-        snapshot = await metrics.collect(session, jobs.admission, now=now)
+        snapshot = await metrics.collect(
+            session, jobs.admission, now=now, auxiliary=jobs.credits.weights.auxiliary
+        )
     breaches = metrics.report(snapshot)
 
     window = _window_key(now, HEALTH_INTERVAL)

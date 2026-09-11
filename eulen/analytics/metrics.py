@@ -52,7 +52,7 @@ from typing import Any, Final
 from sqlalchemy import Float, case, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts.metering import CreditLedgerEntry, LedgerStatus
+from eulen.accounts.metering import USER_TURN_ACTIONS, CreditLedgerEntry, LedgerStatus
 from eulen.chat.models import Generation, GenerationStatus, Message, MessageCitation
 from eulen.inference.admission import AdmissionController
 from eulen.knowledge.models import CorpusDocument, RetrievalEvent
@@ -83,10 +83,11 @@ DIVERGENCE_CEILING: Final = Decimal("0.25")
 """Mean absolute estimated-vs-settled divergence, in credits, above which it alerts
 (§18.6, §25.3).
 
-A quarter of a credit on a unit defined as one Low-reasoning message. §18.3 initialises
-`w_aux` at 0.4, so a mean divergence of this size means the auxiliary coefficient — or a
-weight — has stopped describing reality by more than half of what it is meant to cover,
-which is precisely the finding §33.1 item 2 returns to the founders.
+A quarter of a credit on a unit defined as one Low-reasoning message — a quarter of the
+smallest weight there is. It measures the *weights*: a user turn is compared without its
+`w_aux`, because what that allowance pays for mostly runs after the ledger row settles
+(see `_divergence`). A drifting `w_aux` is caught by `tools.ledger --report w-aux`
+instead, against §33.1 item 2's calibration.
 """
 
 ERROR_STATE_CEILING: Final = 0.10
@@ -196,6 +197,7 @@ async def collect(
     admission: AdmissionController | None,
     *,
     now: datetime,
+    auxiliary: Decimal,
     window: timedelta = DEFAULT_WINDOW,
 ) -> Snapshot:
     """Compute §25.3's metrics over the trailing window.
@@ -204,6 +206,9 @@ async def collect(
     Postgres, and a caller with no Redis — a test, a migration-time check — should get the
     five it can compute rather than an exception. The two queue counts are zero in that
     case, which is honest: there is no queue to be deep.
+
+    `auxiliary` is the configured `w_aux`, required rather than defaulted: a default of zero
+    would silently restore the permanent false divergence `_divergence` exists to avoid.
     """
     since = now - window
     citations = await _citation_failures(session, since=since, until=now)
@@ -212,7 +217,9 @@ async def collect(
         window_seconds=int(window.total_seconds()),
         citation_failures=citations[0],
         citation_failures_by_language=citations[1],
-        settlement_divergence=await _divergence(session, since=since, until=now),
+        settlement_divergence=await _divergence(
+            session, since=since, until=now, auxiliary=auxiliary
+        ),
         settlements=await _settlements(session, since=since, until=now),
         cached_input_ratio=await _cached_ratio(session, since=since, until=now),
         capability_states=await _capability_states(session, since=since, until=now),
@@ -257,20 +264,29 @@ async def _citation_failures(
     return Rate(numerator=failed, denominator=total), per_language
 
 
-async def _divergence(session: AsyncSession, *, since: datetime, until: datetime) -> Decimal | None:
+async def _divergence(
+    session: AsyncSession, *, since: datetime, until: datetime, auxiliary: Decimal
+) -> Decimal | None:
     """§18.6's estimated-vs-settled divergence, as a mean absolute credit difference.
 
     **Absolute rather than signed**, deliberately. §18.6 absorbs an overrun and returns an
     underrun, so signed divergence would let the two cancel and report a healthy zero for
     weights that are wrong in both directions on different actions — which is the specific
     way this metric could quietly stop working.
+
+    **A user turn is compared on its weight, without `w_aux`.** The ledger row settles when
+    the answer finishes, and most of what `w_aux` pays for — the memory judge, the title —
+    runs after that and never reaches the row (founder, 2026-08-26). Comparing the whole
+    reservation would report the post-turn share as a gap on every turn at any value of the
+    coefficient. `w_aux` is measured where those calls are visible: §25.2's per-call stream,
+    through `tools.ledger --report w-aux`.
     """
+    weight = CreditLedgerEntry.estimated_credits - case(
+        (CreditLedgerEntry.action.in_(sorted(USER_TURN_ACTIONS)), auxiliary),
+        else_=Decimal(0),
+    )
     mean = await session.scalar(
-        select(
-            func.avg(
-                func.abs(CreditLedgerEntry.settled_credits - CreditLedgerEntry.estimated_credits)
-            )
-        )
+        select(func.avg(func.abs(CreditLedgerEntry.settled_credits - weight)))
         .where(CreditLedgerEntry.status == LedgerStatus.SETTLED)
         .where(CreditLedgerEntry.settled_at >= since)
         .where(CreditLedgerEntry.settled_at < until)

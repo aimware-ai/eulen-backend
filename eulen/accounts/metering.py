@@ -56,7 +56,7 @@ CREDIT_SCALE: Final = 6
 """Precision of every credit column.
 
 `numeric`, never a float, and §4.2 says so for `credit_buckets.balance`. Credits are
-debited in fractional amounts — `w_aux` is 0.4, a web-search call is 31.58 — and a
+debited in fractional amounts — `w_aux` is 1.2, a web-search call is 31.58 — and a
 binary float accumulates a residue over thousands of debits that eventually shows up as
 a balance that will not reach zero, or one that overdraws by a hundredth of a credit.
 Six decimal places is well past the smallest weight in the model and still far inside
