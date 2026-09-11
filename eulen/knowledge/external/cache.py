@@ -43,6 +43,7 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.knowledge.external.boundary import ExtractedDocument
@@ -144,6 +145,11 @@ class WebCache:
         text alone.** Rewriting identical text would touch a row, invalidate nothing useful
         and cost a write per turn on the most-visited pages in the corpus — which are exactly
         the pages a shared cache exists for.
+
+        **Two turns can fetch one uncached page at the same moment**, and both find no entry.
+        The insert is therefore a SAVEPOINT: the second waits on the primary key until the
+        first commits, loses that insert, and refreshes the entry that won — rather than
+        failing the rung and discarding every page it had already read.
         """
         key = url_hash(document.url)
         digest = document.content_hash
@@ -151,7 +157,7 @@ class WebCache:
         expires = now + self._ttl
 
         if entry is None:
-            entry = WebCacheEntry(
+            created = WebCacheEntry(
                 url_hash=key,
                 url=normalise_url(document.url),
                 content_hash=digest,
@@ -160,9 +166,16 @@ class WebCache:
                 firecrawl_change_status=document.change_status,
                 expires_at=expires,
             )
-            session.add(entry)
-            await session.flush()
-            return entry
+            try:
+                async with session.begin_nested():
+                    session.add(created)
+            except IntegrityError:
+                entry = await session.get(WebCacheEntry, key)
+                if entry is None:
+                    # Not the race: whatever was violated is not a row this key can find.
+                    raise
+            else:
+                return created
 
         unchanged = (
             entry.content_hash == digest or document.change_status == ChangeStatus.SAME.value

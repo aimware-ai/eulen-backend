@@ -52,6 +52,7 @@ from datetime import datetime
 from typing import Any, Final
 
 from sqlalchemy import ColumnElement, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.knowledge.external.models import SourceRecord
@@ -256,6 +257,13 @@ class CredibilityStore:
         `retracted` is the one exception: it is `True`-sticky within a write, because a
         provider that does not mention a retraction has not withdrawn one. Clearing it is the
         scheduled sweep's job, where a full re-read of Crossref's answer is the evidence.
+
+        **Two turns can meet one new paper at the same moment**, and both find nothing to
+        merge into. The insert is therefore a SAVEPOINT: the second one waits on the unique
+        DOI index until the first commits, loses exactly that insert, and merges into the row
+        that won — so its provider's signals are kept rather than the caller's whole
+        transaction being failed by a paper somebody else catalogued first. Under Postgres's
+        READ COMMITTED the re-read is a new snapshot, so the winner's row is visible to it.
         """
         key = signals.key
         if key is None:
@@ -274,9 +282,16 @@ class CredibilityStore:
                 year=signals.year,
                 fetched_at=now,
             )
-            session.add(record)
-            await session.flush()
-            return record
+            try:
+                async with session.begin_nested():
+                    session.add(record)
+            except IntegrityError:
+                existing = (await self.load(session, (key,))).get(key)
+                if existing is None:
+                    # Not the race: whatever was violated is not a row this key can find.
+                    raise
+            else:
+                return record
 
         if doi and not existing.doi:
             existing.doi = doi
@@ -304,9 +319,12 @@ class CredibilityStore:
         merely corrective: a paper Eulen has never retrieved but that Crossref has just
         retracted is excluded the first time it is encountered, instead of grounding one
         answer before the next sweep catches it.
+
+        Written in DOI order: a turn's `_rank` writes in key order too, so the sweep and a
+        turn touching the same rows take their locks in the same order and cannot deadlock.
         """
         marked = 0
-        for value in dois:
+        for value in sorted(dois, key=lambda raw: normalise_doi(raw) or ""):
             doi = normalise_doi(value)
             if doi is None:
                 continue

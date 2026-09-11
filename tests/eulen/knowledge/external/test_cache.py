@@ -14,14 +14,17 @@ for a page that demonstrably had something and has been taken down.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import inspect
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.data.engine import Database
 from eulen.knowledge.external.boundary import ExtractedDocument, chunk_text
 from eulen.knowledge.external.cache import ChangeStatus, WebCache, url_hash
 from eulen.knowledge.external.models import WebCacheEntry
+from tests.conftest import until_waiting_on_a_lock
 
 NOW = datetime(2026, 8, 28, 12, 0, tzinfo=UTC)
 BODY = "Photosynthesis converts light energy into chemical energy in chloroplasts. " * 8
@@ -221,3 +224,28 @@ async def test_expired_entries_are_listed_oldest_first(session: AsyncSession) ->
     lapsed = await store.expired(session, now=NOW + timedelta(hours=2), limit=10)
 
     assert lapsed == ("https://example.org/old",)
+
+
+async def test_two_turns_caching_one_page_at_once_both_succeed(database: Database) -> None:
+    """**A shared cache is written concurrently by construction.** Two turns that fetched
+    one uncached page both find no entry; the second waits on the key until the first
+    commits, and must then refresh that entry — not fail the web rung and discard every page
+    it had already read."""
+    store = cache()
+    url = "https://example.org/popular"
+
+    async def second_turn() -> WebCacheEntry:
+        async with database.session() as session:
+            return await store.store(session, document(url, BODY), now=NOW + timedelta(minutes=1))
+
+    async with database.session() as first:
+        await store.store(first, document(url, BODY), now=NOW)
+        racing = asyncio.create_task(second_turn())
+        await until_waiting_on_a_lock(database)
+    refreshed = await racing
+
+    assert refreshed.url_hash == url_hash(url)
+    async with database.session() as session:
+        entry = await session.get(WebCacheEntry, url_hash(url))
+    assert entry is not None
+    assert entry.fetched_at == NOW + timedelta(minutes=1)

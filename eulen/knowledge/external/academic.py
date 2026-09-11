@@ -286,9 +286,14 @@ class AcademicSource:
             if not admissible:
                 return ()
 
-            for candidate in admissible:
-                if candidate.signals is not None:
-                    await self._store.upsert(session, candidate.signals, now=now)
+            # In key order, not result order: two turns sharing papers then lock the shared
+            # rows in the same sequence, so one waits for the other instead of both waiting
+            # on each other. Nothing reads the order back — `records` is re-loaded by key.
+            for signals in sorted(
+                (candidate.signals for candidate in admissible if candidate.signals is not None),
+                key=lambda signals: signals.key or "",
+            ):
+                await self._store.upsert(session, signals, now=now)
             records = await self._store.load(
                 session, [key for candidate in admissible if (key := _key_of(candidate))]
             )

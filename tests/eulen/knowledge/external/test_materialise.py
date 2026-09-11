@@ -14,6 +14,7 @@ that holds for the extracted text and is false for everything downstream of it.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
 
@@ -21,7 +22,9 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.data.engine import Database
 from eulen.knowledge import ranking
+from eulen.knowledge.external import materialise as materialise_module
 from eulen.knowledge.external.materialise import (
     ExternalCandidate,
     materialise,
@@ -31,6 +34,7 @@ from eulen.knowledge.external.models import document_identity
 from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.sources import SourceKind
+from tests.conftest import until_waiting_on_a_lock
 
 NOW = datetime(2026, 8, 28, 12, 0, tzinfo=UTC)
 
@@ -294,6 +298,101 @@ async def test_one_bad_candidate_does_not_cost_the_batch(session: AsyncSession) 
         document_identity("doi:10.1/a"),
         document_identity("doi:10.1/c"),
     }
+
+
+async def test_a_candidate_the_database_refuses_does_not_poison_the_batch(
+    session: AsyncSession,
+) -> None:
+    """**The failure the test above cannot reach.** An empty body returns before any write;
+    a row Postgres refuses fails the *flush*, and without a SAVEPOINT that leaves the whole
+    session unusable — every later candidate, and the caller's commit, fail with it. A NUL
+    byte is the realistic case: Postgres `text` cannot store one, and scraped text has them.
+    """
+    passages = await materialise_all(
+        session,
+        [
+            candidate("doi:10.1/a"),
+            candidate("doi:10.1/b", title="A title with a \x00 in it"),
+            candidate("doi:10.1/c"),
+        ],
+        disclosure=SourceKind.ACADEMIC.disclosure,
+        english_configuration="english",
+        arabic_configuration="arabic",
+        now=NOW,
+    )
+    await session.commit()
+
+    assert {p.document_id for p in passages} == {
+        document_identity("doi:10.1/a"),
+        document_identity("doi:10.1/c"),
+    }
+    assert await session.get(CorpusDocument, document_identity("doi:10.1/b")) is None
+
+
+async def test_writes_go_in_identity_order_and_passages_come_back_in_the_callers(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Identity order is what stops two turns with overlapping results deadlocking on each
+    other's rows; the caller's order is what the web and paper rungs rerank from."""
+    written: list[str] = []
+    real = materialise_module.materialise
+
+    async def recording(
+        session: AsyncSession, item: ExternalCandidate, **options: object
+    ) -> tuple[Passage, ...]:
+        written.append(item.canonical_id)
+        return await real(session, item, **options)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(materialise_module, "materialise", recording)
+
+    passages = await materialise_all(
+        session,
+        [candidate("doi:10.9/z"), candidate("doi:10.1/a")],
+        disclosure=SourceKind.ACADEMIC.disclosure,
+        english_configuration="english",
+        arabic_configuration="arabic",
+        now=NOW,
+    )
+
+    assert written == ["doi:10.1/a", "doi:10.9/z"]
+    assert passages[0].document_id == document_identity("doi:10.9/z")
+    assert passages[-1].document_id == document_identity("doi:10.1/a")
+
+
+async def test_a_document_another_turn_is_writing_is_reused_rather_than_lost(
+    database: Database,
+) -> None:
+    """**Two turns meeting one uncached paper at the same moment.** The second finds no
+    document, inserts, and waits on the primary key until the first commits. It must then
+    reuse what the first wrote — not log a failure and lose the passage."""
+    item = candidate("doi:10.1/shared")
+
+    async def second_turn() -> tuple[Passage, ...]:
+        async with database.session() as session:
+            return await materialise_all(
+                session,
+                [item],
+                disclosure=SourceKind.ACADEMIC.disclosure,
+                english_configuration="english",
+                arabic_configuration="arabic",
+                now=NOW,
+            )
+
+    async with database.session() as first:
+        await write(first, item)
+        racing = asyncio.create_task(second_turn())
+        await until_waiting_on_a_lock(database)
+    passages = await racing
+
+    assert passages
+    assert {p.document_id for p in passages} == {document_identity("doi:10.1/shared")}
+    async with database.session() as session:
+        documents = await session.scalar(
+            select(func.count())
+            .select_from(CorpusDocument)
+            .where(CorpusDocument.id == document_identity("doi:10.1/shared"))
+        )
+    assert documents == 1
 
 
 @pytest.mark.parametrize("kind", [DocumentKind.PAPER, DocumentKind.WEB])

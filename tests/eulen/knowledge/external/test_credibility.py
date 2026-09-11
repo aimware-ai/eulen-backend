@@ -13,23 +13,30 @@ relevance signal wearing a credibility label, and the ceiling is what stops that
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
 
 import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.data.engine import Database
 from eulen.knowledge.external.credibility import (
     CITATION_BOOST_CEILING,
     DOAJ_BOOST,
     RECENCY_BOOST_CEILING,
     CredibilitySignals,
+    CredibilityStore,
     adjustment,
     excluded,
     normalise_doi,
 )
 from eulen.knowledge.external.models import SourceRecord
+from tests.conftest import until_waiting_on_a_lock
 
 NOW_YEAR = 2026
+NOW = datetime(2026, 9, 11, 12, 0, tzinfo=UTC)
 
 
 def record(**fields: object) -> SourceRecord:
@@ -238,3 +245,67 @@ def test_the_scheme_prefix_stops_two_identifier_spaces_colliding() -> None:
 def test_a_source_with_no_identifier_at_all_is_not_storable() -> None:
     """A row nothing can look up is a row that only grows."""
     assert CredibilitySignals().key is None
+
+
+# ------------------------------------------------------------ concurrent encounters ---
+
+
+async def test_two_turns_meeting_one_new_paper_keep_both_providers_signals(
+    database: Database,
+) -> None:
+    """**The race §33.1 item 2's measurement hit** (`uq_source_records_doi`, 2026-09-11).
+
+    Both turns look the DOI up, both find nothing, both insert. The second waits on the
+    unique index until the first commits, and then must merge into the winner's row —
+    keeping its own provider's signal — and leave its transaction usable, rather than
+    failing the rung over a paper somebody else catalogued first.
+    """
+    store = CredibilityStore()
+
+    async def second_turn() -> None:
+        async with database.session() as session:
+            await store.upsert(session, CredibilitySignals(doi="10.1/race", in_doaj=True), now=NOW)
+            # The same transaction goes on to write, which a poisoned session could not.
+            await store.upsert(session, CredibilitySignals(doi="10.1/after"), now=NOW)
+
+    async with database.session() as first:
+        await store.upsert(first, CredibilitySignals(doi="10.1/race", citation_count=12), now=NOW)
+        racing = asyncio.create_task(second_turn())
+        await until_waiting_on_a_lock(database)
+    await racing
+
+    async with database.session() as session:
+        rows = (
+            (await session.execute(select(SourceRecord).where(SourceRecord.doi == "10.1/race")))
+            .scalars()
+            .all()
+        )
+        after = await store.load(session, ["doi:10.1/after"])
+    assert len(rows) == 1
+    assert rows[0].citation_count == 12
+    assert rows[0].in_doaj is True
+    assert "doi:10.1/after" in after
+
+
+async def test_the_retraction_sweep_writes_in_doi_order(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The order `_rank` writes in too, so the sweep and a turn cannot deadlock on shared
+    rows by taking their locks in opposite orders."""
+    written: list[str | None] = []
+    real = CredibilityStore.upsert
+
+    async def recording(
+        self: CredibilityStore, session: AsyncSession, signals: CredibilitySignals, *, now: datetime
+    ) -> SourceRecord | None:
+        written.append(signals.doi)
+        return await real(self, session, signals, now=now)
+
+    monkeypatch.setattr(CredibilityStore, "upsert", recording)
+
+    marked = await CredibilityStore().set_retracted(
+        session, ["https://doi.org/10.9/Z", "10.1/a", "10.5/m"], now=NOW
+    )
+
+    assert marked == 3
+    assert written == ["10.1/a", "10.5/m", "10.9/z"]

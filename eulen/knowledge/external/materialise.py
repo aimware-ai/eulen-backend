@@ -47,6 +47,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.knowledge import corpus
@@ -243,19 +244,27 @@ async def materialise_all(
     skipped rung rather than a failed process, and the same reasoning holds one level down:
     four usable results out of five is four usable results, and discarding them because a
     fifth had a malformed record would let one bad row from a provider veto a turn.
+
+    **Each candidate is its own SAVEPOINT**, which is what makes that paragraph true: a
+    failed flush otherwise poisons the whole session, so one failure would be logged and
+    every later candidate — and the caller's commit — would then fail with it.
+
+    **Written in identity order, returned in the caller's.** Two turns meeting overlapping
+    results lock the shared document rows in the same sequence, so one waits for the other
+    rather than each waiting on the other. The rungs' own order is kept because the web and
+    paper rungs hand the result straight to the reranker.
     """
-    passages: list[Passage] = []
-    for candidate in candidates:
+    written: dict[int, tuple[Passage, ...]] = {}
+    for index in sorted(range(len(candidates)), key=lambda i: candidates[i].canonical_id):
+        candidate = candidates[index]
         try:
-            passages.extend(
-                await materialise(
-                    session,
-                    candidate,
-                    disclosure=disclosure,
-                    english_configuration=english_configuration,
-                    arabic_configuration=arabic_configuration,
-                    now=now,
-                )
+            written[index] = await _materialise_isolated(
+                session,
+                candidate,
+                disclosure=disclosure,
+                english_configuration=english_configuration,
+                arabic_configuration=arabic_configuration,
+                now=now,
             )
         except Exception:
             logger.warning(
@@ -263,7 +272,41 @@ async def materialise_all(
                 exc_info=True,
                 extra={"external_source": candidate.canonical_id.split(":", 1)[0]},
             )
-    return tuple(passages)
+    return tuple(passage for index in sorted(written) for passage in written[index])
+
+
+async def _materialise_isolated(
+    session: AsyncSession,
+    candidate: ExternalCandidate,
+    *,
+    disclosure: str,
+    english_configuration: str,
+    arabic_configuration: str,
+    now: datetime,
+) -> tuple[Passage, ...]:
+    """`materialise` in a SAVEPOINT, once more if another turn wrote the document first.
+
+    A retry rather than a loop, because the race resolves in one step: the losing insert
+    waited on the document's primary key until the winner committed, so a second attempt
+    finds that document and takes the reuse path. A second conflict is not this race, and
+    propagates.
+    """
+
+    async def attempt() -> tuple[Passage, ...]:
+        async with session.begin_nested():
+            return await materialise(
+                session,
+                candidate,
+                disclosure=disclosure,
+                english_configuration=english_configuration,
+                arabic_configuration=arabic_configuration,
+                now=now,
+            )
+
+    try:
+        return await attempt()
+    except IntegrityError:
+        return await attempt()
 
 
 __all__ = ["ExternalCandidate", "MaterialisedPassage", "materialise", "materialise_all"]

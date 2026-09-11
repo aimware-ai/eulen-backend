@@ -18,18 +18,22 @@ model-visible block says which sources were consulted.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
+import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.data.engine import Database
 from eulen.knowledge import passages as passage_rendering
 from eulen.knowledge import retrieval
 from eulen.knowledge.external.academic import AcademicSource
 from eulen.knowledge.external.credibility import CredibilitySignals, CredibilityStore
 from eulen.knowledge.external.language import LanguageVerifier
 from eulen.knowledge.external.materialise import ExternalCandidate
+from eulen.knowledge.external.models import SourceRecord
 from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
 from eulen.knowledge.rerank import NoReranker
 from eulen.knowledge.sources import (
@@ -39,6 +43,7 @@ from eulen.knowledge.sources import (
     SourceRequest,
     UnavailableSource,
 )
+from tests.conftest import until_waiting_on_a_lock
 
 RETRACTED_DOI = "10.1016/j.retracted.2019.01"
 SOUND_DOI = "10.1016/j.sound.2024.07"
@@ -420,6 +425,64 @@ async def test_the_fuller_abstract_wins_a_deduplication(
 
     stored = " ".join(passage.text for passage in outcome.passages)
     assert "pre-registered cohort" in stored
+
+
+# ------------------------------------------------------------- concurrent turns ---
+
+
+async def test_a_paper_another_turn_is_cataloguing_still_grounds(database: Database) -> None:
+    """**The failure §33.1 item 2's measurement hit, reproduced through the real rung.**
+
+    Two students' turns met one new paper at once. The second's credibility write lost the
+    race on `uq_source_records_doi`, the error escaped `_rank`, and the whole academic rung
+    was recorded as failed — for a paper that was sitting in the database. Here the first
+    turn holds its write open until the second is provably blocked behind it.
+    """
+    source = academic(
+        StubProvider("stub", candidates=(candidate(SOUND_DOI, "A replication", SOUND_TEXT),)),
+        database=database,
+    )
+
+    async with database.session() as first:
+        await CredibilityStore().upsert(
+            first, CredibilitySignals(doi=SOUND_DOI, citation_count=40), now=datetime.now(UTC)
+        )
+        racing = asyncio.create_task(source.search(request()))
+        await until_waiting_on_a_lock(database)
+    outcome = await racing
+
+    assert outcome.state is CapabilityState.OK
+    assert "1,200 participants" in " ".join(passage.text for passage in outcome.passages)
+
+
+async def test_the_rung_writes_credibility_in_key_order(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Providers return papers in their own order, so two turns sharing papers would
+    otherwise lock the shared rows in opposite orders and wait on each other."""
+    written: list[str | None] = []
+    real = CredibilityStore.upsert
+
+    async def recording(
+        self: CredibilityStore, session: AsyncSession, signals: CredibilitySignals, *, now: datetime
+    ) -> SourceRecord | None:
+        written.append(signals.key)
+        return await real(self, session, signals, now=now)
+
+    monkeypatch.setattr(CredibilityStore, "upsert", recording)
+    later, earlier = "10.9/zeta.2024", "10.1/alpha.2024"
+    provider = StubProvider(
+        "stub",
+        candidates=(
+            candidate(later, "A replication", SOUND_TEXT),
+            candidate(earlier, "The original finding", RETRACTED_TEXT),
+        ),
+    )
+
+    outcome = await academic(provider, database=database).search(request())
+
+    assert outcome.state is CapabilityState.OK
+    assert written == [f"doi:{earlier}", f"doi:{later}"]
 
 
 def test_phase_eight_changed_the_reasons_and_not_the_states() -> None:

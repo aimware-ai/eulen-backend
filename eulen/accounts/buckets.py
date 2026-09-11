@@ -50,6 +50,7 @@ from typing import Final
 
 from redis.commands.core import AsyncScript
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.metering import (
@@ -104,25 +105,68 @@ async def _stored(session: AsyncSession, pool: Pool, user_id: uuid.UUID) -> list
     return list(general.scalars().all())
 
 
-def _new_row(
+async def _ensure_stored(
+    session: AsyncSession,
     pool: Pool,
-    *,
     user_id: uuid.UUID,
-    window: Window,
-    balance: Decimal,
-    last_refill_at: datetime,
+    *,
     capacities: Capacities,
-) -> BucketRow:
-    """A fresh mirror row for `pool`'s window."""
-    fields = {
-        "user_id": user_id,
-        "window": window,
-        "balance": balance,
-        "last_refill_at": last_refill_at,
-        "capacity": capacities.capacity(window),
-        "refill_per_second": capacities.refill_per_second(window),
-    }
-    return WebSearchQuota(**fields) if pool is Pool.WEB_SEARCH else CreditBucket(**fields)
+    now: datetime,
+) -> tuple[dict[Window, BucketRow], OverageBalance]:
+    """This account's mirror rows for `pool` and its overage row, created where absent.
+
+    A missing window starts **full at `now`**, which is the only defensible initial
+    state: a token bucket that started empty would refuse a student's first message for
+    five hours. A missing overage row starts at zero — it is topped up by purchase only.
+
+    **Created with `ON CONFLICT DO NOTHING`, then read back**, the way `reference.py`
+    creates its rows. A new account's first requests arrive together — the client reads
+    its budget as the student sends — and both find nothing. A plain insert fails the
+    second request on the unique key; this one waits for the first to commit, inserts
+    nothing, and reads the rows that won, so both requests see one set of buckets.
+    """
+    stored = {row.window: row for row in await _stored(session, pool, user_id)}
+    missing = [window for window in (Window.FIVE_HOURS, Window.FIVE_DAYS) if window not in stored]
+    if missing:
+        model = WebSearchQuota if pool is Pool.WEB_SEARCH else CreditBucket
+        await session.execute(
+            insert(model)
+            .values(
+                [
+                    {
+                        "id": uuid.uuid4(),
+                        "user_id": user_id,
+                        "window": window,
+                        "balance": capacities.capacity(window),
+                        "last_refill_at": now,
+                        "capacity": capacities.capacity(window),
+                        "refill_per_second": capacities.refill_per_second(window),
+                    }
+                    for window in missing
+                ]
+            )
+            .on_conflict_do_nothing(index_elements=["user_id", "window"])
+        )
+        stored = {row.window: row for row in await _stored(session, pool, user_id)}
+
+    overage = await _overage_row(session, user_id)
+    if overage is None:
+        await session.execute(
+            insert(OverageBalance)
+            .values(id=uuid.uuid4(), user_id=user_id, balance=Decimal(0))
+            .on_conflict_do_nothing(index_elements=["user_id"])
+        )
+        overage = await _overage_row(session, user_id)
+
+    if overage is None or any(window not in stored for window in missing):  # pragma: no cover
+        # Each row was just inserted, or a concurrent writer's insert won.
+        raise RuntimeError("A metering mirror row vanished between its insert and its read.")
+    return stored, overage
+
+
+async def _overage_row(session: AsyncSession, user_id: uuid.UUID) -> OverageBalance | None:
+    found = await session.execute(select(OverageBalance).where(OverageBalance.user_id == user_id))
+    return found.scalars().first()
 
 
 class Outcome(StrEnum):
@@ -553,42 +597,16 @@ class BucketEngine:
         capacities: Capacities,
         now: datetime,
     ) -> _Seed:
-        """Read the Postgres mirror, creating full buckets for an account with none.
-
-        A first-time account starts full at `now`, which is the only defensible initial
-        state: a token bucket that started empty would refuse a student's first message
-        for five hours.
-        """
-        stored = {row.window: row for row in await _stored(session, pool, user_id)}
-
-        balance: dict[Window, Decimal] = {}
-        instant: dict[Window, datetime] = {}
-        for window in (Window.FIVE_HOURS, Window.FIVE_DAYS):
-            row = stored.get(window)
-            if row is None:
-                row = _new_row(
-                    pool,
-                    user_id=user_id,
-                    window=window,
-                    balance=capacities.capacity(window),
-                    last_refill_at=now,
-                    capacities=capacities,
-                )
-                session.add(row)
-            balance[window] = row.balance
-            instant[window] = row.last_refill_at
-
-        overage = (
-            (await session.execute(select(OverageBalance).where(OverageBalance.user_id == user_id)))
-            .scalars()
-            .first()
+        """Read the Postgres mirror, creating full buckets for an account with none."""
+        stored, overage = await _ensure_stored(
+            session, pool, user_id, capacities=capacities, now=now
         )
-        if overage is None:
-            overage = OverageBalance(user_id=user_id, balance=Decimal(0))
-            session.add(overage)
-
-        await session.flush()
-        return _Seed(balance=balance, instant=instant, overage=overage.balance)
+        windows = (Window.FIVE_HOURS, Window.FIVE_DAYS)
+        return _Seed(
+            balance={window: stored[window].balance for window in windows},
+            instant={window: stored[window].last_refill_at for window in windows},
+            overage=overage.balance,
+        )
 
     async def mirror(
         self,
@@ -609,34 +627,16 @@ class BucketEngine:
         real one — mirroring at reservation time would persist a balance that the very
         next operation is about to correct.
         """
-        stored = {row.window: row for row in await _stored(session, pool, user_id)}
+        stored, balance_row = await _ensure_stored(
+            session, pool, user_id, capacities=capacities, now=now
+        )
 
         for window in (Window.FIVE_HOURS, Window.FIVE_DAYS):
-            row = stored.get(window)
-            if row is None:
-                session.add(
-                    _new_row(
-                        pool,
-                        user_id=user_id,
-                        window=window,
-                        balance=state.remaining[window],
-                        last_refill_at=now,
-                        capacities=capacities,
-                    )
-                )
-                continue
+            row = stored[window]
             row.balance = state.remaining[window]
             row.last_refill_at = now
             row.capacity = capacities.capacity(window)
             row.refill_per_second = capacities.refill_per_second(window)
 
-        balance_row = (
-            (await session.execute(select(OverageBalance).where(OverageBalance.user_id == user_id)))
-            .scalars()
-            .first()
-        )
-        if balance_row is None:
-            session.add(OverageBalance(user_id=user_id, balance=overage))
-        else:
-            balance_row.balance = overage
+        balance_row.balance = overage
         await session.flush()

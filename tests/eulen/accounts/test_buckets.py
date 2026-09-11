@@ -27,6 +27,7 @@ from eulen.accounts.metering import CreditBucket, OverageBalance, Pool, WebSearc
 from eulen.accounts.models import User
 from eulen.data.engine import Database
 from eulen.data.redis import KeyRole, RedisConnection, namespaced_key
+from tests.conftest import until_waiting_on_a_lock
 
 pytestmark = pytest.mark.usefixtures("database", "redis")
 
@@ -117,9 +118,8 @@ async def test_concurrent_requests_cannot_overdraw_a_bucket(
     is asserted with genuine concurrency rather than in sequence.
 
     The bucket is warmed with a zero-cost read first, so the burst exercises the deduct
-    rather than twenty simultaneous cold seeds racing to insert the same mirror row —
-    a real request path always reads or spends once before it can be concurrent with
-    itself.
+    rather than the cold seed. Cold seeds racing each other are a real path too — see
+    `test_a_new_accounts_first_requests_arriving_together_both_succeed`.
     """
     limits = capacities("100", "100")
     now = datetime.now(UTC)
@@ -149,6 +149,66 @@ async def test_concurrent_requests_cannot_overdraw_a_bucket(
         final = await engine.read(session, account, pool=Pool.GENERAL, capacities=limits, now=now)
     assert final.state.remaining[Window.FIVE_HOURS] == Decimal("0")
     assert final.state.remaining[Window.FIVE_DAYS] == Decimal("0")
+
+
+async def test_a_new_accounts_first_requests_arriving_together_both_succeed(
+    engine: BucketEngine, database: Database, account: uuid.UUID
+) -> None:
+    """**The cold seed's race, which §33.1 item 2's measurement hit** (2026-09-11:
+    `uq_credit_buckets_user_id_window`, and a student's turn failed with it).
+
+    A new account's first requests arrive together — the client reads the budget as the
+    student sends — and every one of them finds Redis cold and Postgres empty. Here one
+    request has created its rows and not yet committed; the other must wait for it, then
+    use those rows, rather than fail on the unique key.
+    """
+    limits = capacities("100", "325")
+    now = datetime.now(UTC)
+
+    async def second_request() -> Outcome:
+        async with database.session() as session:
+            result = await engine.spend(
+                session,
+                account,
+                pool=Pool.GENERAL,
+                cost=Decimal("10"),
+                capacities=limits,
+                now=now,
+            )
+            return result.outcome
+
+    async with database.session() as first:
+        first.add(
+            CreditBucket(
+                user_id=account,
+                window=Window.FIVE_HOURS,
+                balance=Decimal("100"),
+                last_refill_at=now,
+                capacity=Decimal("100"),
+                refill_per_second=limits.refill_per_second(Window.FIVE_HOURS),
+            )
+        )
+        first.add(OverageBalance(user_id=account, balance=Decimal(0)))
+        await first.flush()
+        racing = asyncio.create_task(second_request())
+        await until_waiting_on_a_lock(database)
+    outcome = await racing
+
+    assert outcome is Outcome.ALLOWED_FROM_WINDOW
+    async with database.session() as session:
+        buckets = (
+            (await session.execute(select(CreditBucket).where(CreditBucket.user_id == account)))
+            .scalars()
+            .all()
+        )
+        overage = (
+            (await session.execute(select(OverageBalance).where(OverageBalance.user_id == account)))
+            .scalars()
+            .all()
+        )
+    assert {row.window for row in buckets} == set(Window)
+    assert len(buckets) == 2
+    assert len(overage) == 1
 
 
 # ------------------------------------------------------- most-restrictive-wins ---

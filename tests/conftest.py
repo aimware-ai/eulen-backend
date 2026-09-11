@@ -244,6 +244,37 @@ async def session(database: Database) -> AsyncIterator[AsyncSession]:
         yield open_session
 
 
+LOCK_WAIT_TIMEOUT_SECONDS = 10.0
+
+
+async def until_waiting_on_a_lock(database: Database) -> None:
+    """Return once some session in this database is blocked waiting on a lock.
+
+    How a race test proves it staged the interleaving it claims to. Holding the first
+    transaction open and starting the second is not enough on its own — the second might
+    not have reached its conflicting write yet — so this asks Postgres rather than sleeping
+    and hoping. Raises if nothing ever blocks: a race test whose race never happened would
+    otherwise pass for the wrong reason.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + LOCK_WAIT_TIMEOUT_SECONDS
+    while True:
+        async with database.session() as probe:
+            waiting = (
+                await probe.execute(
+                    text(
+                        "SELECT count(*) FROM pg_stat_activity "
+                        "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+                    )
+                )
+            ).scalar_one()
+        if waiting:
+            return
+        if loop.time() > deadline:
+            raise AssertionError("No session ever blocked on a lock; the race was not staged.")
+        await asyncio.sleep(0.02)
+
+
 # --------------------------------------------------------------------- real Redis ---
 
 
