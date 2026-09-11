@@ -17,6 +17,7 @@ import hashlib
 import hmac
 import time
 import uuid
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 
 import httpx2
@@ -65,7 +66,7 @@ def internal_app(api_app: FastAPI) -> FastAPI:
 
 
 @pytest.fixture
-async def internal(internal_app: FastAPI) -> httpx2.AsyncClient:
+async def internal(internal_app: FastAPI) -> AsyncIterator[httpx2.AsyncClient]:
     async with httpx2.AsyncClient(
         transport=httpx2.ASGITransport(app=internal_app), base_url="http://testserver"
     ) as client:

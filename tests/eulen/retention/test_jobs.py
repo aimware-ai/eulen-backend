@@ -32,6 +32,7 @@ from eulen.chat.models import Generation, GenerationStatus, Message, MessageRole
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWork
 from eulen.retention import jobs as retention_jobs
+from eulen.retention import recap as recaps
 from eulen.retention.models import DailyActivity, Notification, NotificationCategory, Recap
 from eulen.retention.streak import MILESTONES, local_day, resolve_zone
 
@@ -82,7 +83,9 @@ class RefusingInference:
 
 def jobs(database: Database, notifier: Any, metered: Any = None) -> retention_jobs.RetentionJobs:
     return retention_jobs.RetentionJobs(
-        database=database, notifier=notifier, metered=metered or RefusingInference()
+        database=database,
+        notifier=notifier,
+        metered=metered or RefusingInference(),  # type: ignore[arg-type]
     )
 
 
@@ -282,7 +285,7 @@ async def test_only_students_who_studied_in_the_window_are_selected(session: Asy
     implemented where it costs nothing rather than after a model call has been spent."""
     active = await account(session)
     quiet = await account(session)
-    week_start, week_end = retention_jobs.recaps.week_bounds(date(2026, 9, 7))
+    week_start, week_end = recaps.week_bounds(date(2026, 9, 7))
     await studied(session, active, week_start, days=3)
     await session.flush()
 
@@ -300,7 +303,7 @@ async def test_a_student_whose_week_is_already_written_is_not_selected_again(
     """What makes the sweep re-runnable, and what stops a full batch's successor from
     regenerating the batch before it."""
     user = await account(session)
-    week_start, week_end = retention_jobs.recaps.week_bounds(date(2026, 9, 7))
+    week_start, week_end = recaps.week_bounds(date(2026, 9, 7))
     await studied(session, user, week_start, days=3)
     session.add(
         Recap(
@@ -351,7 +354,7 @@ async def test_a_failed_phrasing_call_produces_no_recap_and_no_notification(
     """§17.3 makes silence the default, so a provider failure degrades to exactly the
     product's own default rather than to an error somebody has to handle."""
     user = await account(session)
-    week_start, _ = retention_jobs.recaps.week_bounds(datetime.now(UTC).date())
+    week_start, _ = recaps.week_bounds(datetime.now(UTC).date())
     await studied(session, user, week_start, days=4)
     await session.commit()
     notifier = RecordingNotifier()
@@ -374,7 +377,7 @@ async def test_an_idle_student_gets_no_recap_even_after_studying(
     and only the resolver knows that means Idle today (§32.58).
     """
     user = await account(session, tier=Tier.IDLE)
-    week_start, _ = retention_jobs.recaps.week_bounds(datetime.now(UTC).date())
+    week_start, _ = recaps.week_bounds(datetime.now(UTC).date())
     await studied(session, user, week_start, days=5)
     await session.commit()
     notifier = RecordingNotifier()
@@ -471,7 +474,7 @@ async def test_a_week_with_something_in_it_produces_one_recap_and_one_notificati
     generator's return value.
     """
     user = await account(session)
-    week_start, _ = retention_jobs.recaps.week_bounds(datetime.now(UTC).date())
+    week_start, _ = recaps.week_bounds(datetime.now(UTC).date())
     await studied(session, user, week_start, days=4)
     await session.commit()
     notifier = RecordingNotifier()
@@ -503,7 +506,7 @@ async def test_a_second_sweep_over_the_same_week_produces_nothing(
 ) -> None:
     """§24.3's at-least-once execution: neither a second recap nor a second notification."""
     user = await account(session)
-    week_start, _ = retention_jobs.recaps.week_bounds(datetime.now(UTC).date())
+    week_start, _ = recaps.week_bounds(datetime.now(UTC).date())
     await studied(session, user, week_start, days=4)
     await session.commit()
     notifier = RecordingNotifier()
@@ -524,7 +527,7 @@ async def test_an_unusable_phrasing_stores_no_recap(
     """A blank summary would be the hollow "quiet week" §17.3 forbids, arriving through a
     provider that answered with nothing."""
     user = await account(session)
-    week_start, _ = retention_jobs.recaps.week_bounds(datetime.now(UTC).date())
+    week_start, _ = recaps.week_bounds(datetime.now(UTC).date())
     await studied(session, user, week_start, days=2)
     await session.commit()
     notifier = RecordingNotifier()
@@ -543,7 +546,7 @@ async def test_a_deleted_account_is_skipped_by_the_sweep(
     """§4.6 hides the account from Eulen's future responses, and a recap is one."""
     user = await account(session)
     user.deleted_at = datetime.now(UTC)
-    week_start, _ = retention_jobs.recaps.week_bounds(datetime.now(UTC).date())
+    week_start, _ = recaps.week_bounds(datetime.now(UTC).date())
     await studied(session, user, week_start, days=3)
     await session.commit()
 
@@ -560,7 +563,7 @@ async def test_a_full_batch_schedules_an_immediate_successor(
     """The sweep walks the eligible population in bounded pieces rather than holding one
     job open across thousands of model calls and a 900-second timeout."""
     monkeypatch.setattr(retention_jobs, "RECAP_BATCH", 1)
-    week_start, _ = retention_jobs.recaps.week_bounds(datetime.now(UTC).date())
+    week_start, _ = recaps.week_bounds(datetime.now(UTC).date())
     for _ in range(2):
         user = await account(session)
         await studied(session, user, week_start, days=2)
@@ -591,7 +594,7 @@ async def test_a_missing_user_row_is_skipped_rather_than_raised(
     """A student selected by the eligibility query and gone by generation time is ordinary
     under §24.3's at-least-once execution."""
     user = await account(session)
-    week_start, week_end = retention_jobs.recaps.week_bounds(datetime.now(UTC).date())
+    week_start, week_end = recaps.week_bounds(datetime.now(UTC).date())
     await studied(session, user, week_start, days=2)
     await session.commit()
 

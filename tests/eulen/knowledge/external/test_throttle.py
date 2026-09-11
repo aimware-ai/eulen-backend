@@ -14,6 +14,7 @@ correctly, to be left alone.
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -29,6 +30,16 @@ from eulen.knowledge.external.throttle import (
 )
 
 NOW = datetime(2026, 8, 28, 12, 0, tzinfo=UTC)
+
+
+def unique_host(name: str) -> str:
+    """A host no earlier run has touched.
+
+    The `redis` fixture never flushes — the instance is shared — so each test namespaces its
+    own keys. A fixed host carried the previous run's cooldown and spent budget into the
+    next: re-running this file within a minute failed two of its tests.
+    """
+    return f"{name}-{uuid.uuid4().hex[:12]}.example"
 
 
 # ------------------------------------------------------------------ Retry-After ---
@@ -80,11 +91,12 @@ async def test_a_host_that_asks_to_be_left_alone_is_left_alone(
     the header names an instant, and a rate has no way to represent one.
     """
     throttle = HostThrottle(redis, requests_per_minute=100, penalty=timedelta(seconds=30))
+    slow = unique_host("slow")
 
-    assert (await throttle.acquire("https://slow.example/a")).allowed
+    assert (await throttle.acquire(f"https://{slow}/a")).allowed
 
-    applied = await throttle.penalise("https://slow.example/a", retry_after="45")
-    decision = await throttle.acquire("https://slow.example/b")
+    applied = await throttle.penalise(f"https://{slow}/a", retry_after="45")
+    decision = await throttle.acquire(f"https://{slow}/b")
 
     assert applied == timedelta(seconds=45)
     assert not decision.allowed
@@ -96,10 +108,12 @@ async def test_a_cooldown_is_per_host(redis: RedisConnection) -> None:
     university does not stop the rest of the source stack."""
     throttle = HostThrottle(redis, requests_per_minute=100, penalty=timedelta(seconds=30))
 
-    await throttle.penalise("https://busy.example/a")
+    busy, other = unique_host("busy"), unique_host("other")
 
-    assert not (await throttle.acquire("https://busy.example/b")).allowed
-    assert (await throttle.acquire("https://other.example/b")).allowed
+    await throttle.penalise(f"https://{busy}/a")
+
+    assert not (await throttle.acquire(f"https://{busy}/b")).allowed
+    assert (await throttle.acquire(f"https://{other}/b")).allowed
 
 
 async def test_an_unstated_duration_falls_back_to_the_configured_penalty(
@@ -108,7 +122,7 @@ async def test_an_unstated_duration_falls_back_to_the_configured_penalty(
     """The host said "too many" and did not say for how long, which is the common case."""
     throttle = HostThrottle(redis, requests_per_minute=100, penalty=timedelta(seconds=90))
 
-    assert await throttle.penalise("https://terse.example/a") == timedelta(seconds=90)
+    assert await throttle.penalise(f"https://{unique_host('terse')}/a") == timedelta(seconds=90)
 
 
 async def test_an_absurd_retry_after_is_bounded(redis: RedisConnection) -> None:
@@ -120,7 +134,9 @@ async def test_an_absurd_retry_after_is_bounded(redis: RedisConnection) -> None:
     """
     throttle = HostThrottle(redis, requests_per_minute=100, penalty=timedelta(seconds=30))
 
-    assert await throttle.penalise("https://rude.example/a", retry_after="864000") == MAX_COOLDOWN
+    rude = unique_host("rude")
+
+    assert await throttle.penalise(f"https://{rude}/a", retry_after="864000") == MAX_COOLDOWN
 
 
 async def test_the_per_minute_budget_binds(redis: RedisConnection) -> None:
@@ -128,9 +144,11 @@ async def test_the_per_minute_budget_binds(redis: RedisConnection) -> None:
     route to an IP block that breaks recurring monitoring (§14.3)."""
     throttle = HostThrottle(redis, requests_per_minute=2, penalty=timedelta(seconds=30))
 
-    first = await throttle.acquire("https://limited.example/1")
-    second = await throttle.acquire("https://limited.example/2")
-    third = await throttle.acquire("https://limited.example/3")
+    limited = unique_host("limited")
+
+    first = await throttle.acquire(f"https://{limited}/1")
+    second = await throttle.acquire(f"https://{limited}/2")
+    third = await throttle.acquire(f"https://{limited}/3")
 
     assert first.allowed and second.allowed
     assert not third.allowed

@@ -33,9 +33,9 @@ async def test_an_unconfigured_deployment_reports_target_lost_not_unchanged() ->
 async def test_a_page_that_no_longer_fetches_is_target_lost() -> None:
     fake = _FakeFirecrawl(None)
     result = await monitoring.check(
-        fake,
+        fake,  # type: ignore[arg-type]
         "https://example.edu/syllabus",
-        known_fingerprint=None,  # type: ignore[arg-type]
+        known_fingerprint=None,
     )
     assert result.outcome is monitoring.CheckOutcome.TARGET_LOST
     assert result.failure_reason is not None
@@ -53,9 +53,9 @@ async def test_firecrawls_own_removed_verdict_is_target_lost_not_unchanged() -> 
         )
     )
     result = await monitoring.check(
-        fake,
+        fake,  # type: ignore[arg-type]
         "https://example.edu/syllabus",
-        known_fingerprint="anything",  # type: ignore[arg-type]
+        known_fingerprint="anything",
     )
     assert result.outcome is monitoring.CheckOutcome.TARGET_LOST
 
@@ -68,9 +68,9 @@ async def test_a_page_yielding_no_extractable_text_is_target_lost() -> None:
         ScrapedPage(url="https://example.edu/syllabus", html="<html><body></body></html>")
     )
     result = await monitoring.check(
-        fake,
+        fake,  # type: ignore[arg-type]
         "https://example.edu/syllabus",
-        known_fingerprint=None,  # type: ignore[arg-type]
+        known_fingerprint=None,
     )
     assert result.outcome is monitoring.CheckOutcome.TARGET_LOST
 
@@ -80,9 +80,9 @@ async def test_identical_content_is_unchanged_and_a_new_fingerprint_is_changed()
     fake = _FakeFirecrawl(ScrapedPage(url="https://example.edu/syllabus", html=html))
 
     first = await monitoring.check(
-        fake,
+        fake,  # type: ignore[arg-type]
         "https://example.edu/syllabus",
-        known_fingerprint=None,  # type: ignore[arg-type]
+        known_fingerprint=None,
     )
     assert first.outcome is monitoring.CheckOutcome.CHANGED
     assert first.fingerprint is not None

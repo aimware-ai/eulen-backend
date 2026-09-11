@@ -16,6 +16,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from eulen.knowledge.evaluation.gold import GoldPair
 from tools import gold_answers
 
 
@@ -114,16 +115,19 @@ class TestScopeKey:
         """§10.5's boost is read from the *user's* row, so each pair is asked by a student
         in the silo the pair names — `tier1.score` builds its silo the same way."""
 
-        @dataclass(frozen=True)
-        class _Pair:
-            university: str | None
-            major: str | None
+        def pair(university: str | None, major: str | None) -> GoldPair:
+            return GoldPair(
+                id="p",
+                query="q",
+                language="en",
+                relevant_chunk_ids=("c",),
+                supporting_quote="s",
+                university=university,
+                major=major,
+            )
 
-        assert gold_answers._scope_key(_Pair(university="JUST", major="Education")) == (
-            "JUST",
-            "Education",
-        )
-        assert gold_answers._scope_key(_Pair(university=None, major=None)) == (None, None)
+        assert gold_answers._scope_key(pair("JUST", "Education")) == ("JUST", "Education")
+        assert gold_answers._scope_key(pair(None, None)) == (None, None)
 
 
 class TestResume:

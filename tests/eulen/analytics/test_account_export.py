@@ -313,7 +313,10 @@ def test_the_archive_lands_under_its_own_short_lived_prefix() -> None:
     through an ownership check, the other is a complete record of one person that no
     student token may reach.
     """
-    assert StoragePrefix.ACCOUNT_EXPORT is not StoragePrefix.EXPORT
+    # Through `__members__`, which keeps aliases: a member spelled with another's value is
+    # not a second prefix but the first one under a second name.
+    members = StoragePrefix.__members__
+    assert members["ACCOUNT_EXPORT"] is not members["EXPORT"]
     retention = RETENTION[StoragePrefix.ACCOUNT_EXPORT]
     assert retention is not None
     assert retention.days == 7

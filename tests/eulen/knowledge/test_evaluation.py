@@ -643,7 +643,7 @@ class TestMeasuredClient:
         async def _create(**_: object) -> object:
             return _Response()
 
-        measured.client.chat.completions.create = _create  # type: ignore[assignment]
+        measured.client.chat.completions.create = _create
         # Re-instrumented so the stub sits *under* the accounting, exactly where a real
         # SDK call would.
         measured._instrument(measured.client.chat.completions)
