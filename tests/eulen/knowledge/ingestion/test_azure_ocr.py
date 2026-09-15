@@ -23,6 +23,7 @@ from azure.ai.documentintelligence.models import AnalyzeResult
 from azure.core.exceptions import HttpResponseError, ServiceRequestError
 
 from eulen.inference.client import CredentialReference
+from eulen.knowledge.ingestion import azure_ocr
 from eulen.knowledge.ingestion.azure_ocr import (
     ANALYSIS_MODEL,
     API_VERSION,
@@ -139,6 +140,45 @@ def service(monkeypatch: pytest.MonkeyPatch) -> _Service:
     stub = _Service([])
     monkeypatch.setattr(sdk, "DocumentIntelligenceClient", stub.factory)
     return stub
+
+
+class _Clock:
+    """The time the engine reads, advanced only by the engine's own waits — so a deadline test
+    is exact and never actually sleeps."""
+
+    def __init__(self) -> None:
+        self.now = 1_000.0
+        self.slept: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
+    fake = _Clock()
+    monkeypatch.setattr(azure_ocr, "monotonic", fake.monotonic)
+    monkeypatch.setattr(azure_ocr, "sleep", fake.sleep)
+    return fake
+
+
+class _Response:
+    def __init__(self, headers: dict[str, str]) -> None:
+        self.headers = headers
+
+
+def _refused(status: int, headers: dict[str, str] | None = None) -> HttpResponseError:
+    """A refusal as the service sends one, prose and all — the prose must never travel."""
+    failure = HttpResponseError(
+        message="Requests to the Analyze operation have exceeded the rate limit of your tier"
+    )
+    failure.status_code = status
+    failure.response = _Response(headers or {})
+    return failure
 
 
 def _engine(**kwargs: Any) -> AzureDocumentIntelligenceEngine:
@@ -631,6 +671,94 @@ def test_a_malformed_credential_fails_the_parse_rather_than_the_process(
 
     assert "INGESTION_OCR_API_KEY" in str(raised.value)
     assert "not a well formed key" not in str(raised.value)
+
+
+def test_the_client_leaves_retrying_to_the_engine(service: _Service) -> None:
+    """azure-core's default policy waits out any `Retry-After` uncapped, inside a seven-day
+    operation timeout. Left on, it holds a worker for as long as the service asks — which is
+    how a batch run sat at zero CPU for tens of minutes. The engine owns the wait instead."""
+    _engine().recognise((_page(),))
+
+    assert service.constructed[0]["retry_total"] == 0
+
+
+def test_a_throttled_page_waits_as_long_as_the_service_asks_and_is_then_read(
+    service: _Service, clock: _Clock
+) -> None:
+    """Throttling is the ordinary state of a busy tier, not a failure: wait what was asked,
+    then read the page."""
+    service.results = [
+        _refused(429, {"Retry-After": "7"}),
+        _analysis(
+            paragraphs=[{"content": "Cell Structure", "spans": [{"offset": 0, "length": 14}]}]
+        ),
+    ]
+
+    document = _engine().recognise((_page(),))
+
+    assert clock.slept == [7.0]
+    assert len(service.calls) == 2
+    assert document.text == "Cell Structure"
+
+
+def test_a_wait_in_milliseconds_is_read_as_milliseconds(service: _Service, clock: _Clock) -> None:
+    service.results = [_refused(429, {"retry-after-ms": "2500"}), _analysis()]
+
+    _engine().recognise((_page(),))
+
+    assert clock.slept == [2.5]
+
+
+def test_a_wait_beyond_the_deadline_fails_now_rather_than_holding_the_worker(
+    service: _Service, clock: _Clock
+) -> None:
+    """The defect itself. A free tier answers with an hour's `Retry-After`; the page fails at
+    once, naming the status, and nothing sleeps — the ingest ends honestly `failed` instead of
+    a worker that looks alive and does nothing."""
+    service.results = [_refused(429, {"Retry-After": "3600"})]
+
+    with pytest.raises(DocumentParseError) as raised:
+        _engine(timeout_seconds=180).recognise((_page(),))
+
+    assert clock.slept == []
+    assert len(service.calls) == 1
+    assert "429" in str(raised.value)
+    assert "rate limit" not in str(raised.value)
+
+
+def test_throttling_that_states_no_wait_backs_off_and_still_ends_at_the_deadline(
+    service: _Service, clock: _Clock
+) -> None:
+    service.results = [_refused(503) for _ in range(50)]
+
+    with pytest.raises(DocumentParseError, match="503"):
+        _engine(timeout_seconds=30).recognise((_page(),))
+
+    assert clock.slept[:3] == [1.0, 2.0, 4.0]
+    assert sum(clock.slept) < 30
+
+
+def test_a_refusal_waiting_cannot_fix_is_not_retried(service: _Service, clock: _Clock) -> None:
+    """A bad key is the same bad key on the next attempt; retrying it only delays the failure."""
+    service.results = [_refused(401, {"Retry-After": "5"})]
+
+    with pytest.raises(DocumentParseError, match="401"):
+        _engine().recognise((_page(),))
+
+    assert len(service.calls) == 1
+    assert clock.slept == []
+
+
+def test_time_spent_throttled_comes_out_of_the_polling_budget(
+    service: _Service, clock: _Clock
+) -> None:
+    """One deadline per page, not one per phase — otherwise a throttled page could take its
+    whole budget waiting and then its whole budget again polling."""
+    service.results = [_refused(429, {"Retry-After": "20"}), _analysis()]
+
+    _engine(timeout_seconds=60).recognise((_page(),))
+
+    assert service.poller.timeout == 40.0
 
 
 def test_a_transport_failure_is_the_document_s_problem_and_not_a_crash(

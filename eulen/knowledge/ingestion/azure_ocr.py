@@ -55,7 +55,8 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Final
+from time import monotonic, sleep
+from typing import TYPE_CHECKING, Any, Final
 
 from eulen.inference.client import CredentialError, CredentialReference
 from eulen.knowledge.ingestion.ocr import rect_from_polygon
@@ -100,16 +101,36 @@ API_VERSION: Final = "2024-11-30"
 and the published measurement was taken against this one."""
 
 ANALYSIS_TIMEOUT_SECONDS: Final = 180.0
-"""How long one page may take before the analysis is abandoned.
+"""How long one page may take before the analysis is abandoned — submission, any throttling
+wait and polling together.
 
 Generous against a measured mean of 8.7 seconds per page, because the ceiling exists to stop a
 worker thread being held by a request the service will never answer — not to enforce a latency
 budget the batch pipeline does not have. The spread is what makes it generous rather than the
 mean: over the acceptance corpus the same call ranged from 4.6 to 31.6 seconds, and the tail is
 the service's own, not the client's. A shorter poll interval was measured and changes nothing
-(8.27s against 8.11s over eight pages), because the SDK already honours `Retry-After` — which
-is why there is no polling knob here.
+(8.27s against 8.11s over eight pages), because the SDK's poller already honours `Retry-After`
+between status checks — which is why there is no polling knob here.
+
+**The whole analysis, not just the polling.** This used to bound `poller.result()` alone,
+while the submission ran under azure-core's default retry policy: ten retries, each waiting out
+whatever `Retry-After` the service sent, uncapped, inside a seven-day operation timeout. A
+throttled tier answers with exactly such a header, so one scanned page could hold an ingestion
+worker for as long as the service chose — measured, not supposed: a batch run sat at zero CPU
+inside azure-core's `_sleep_for_retry` for tens of minutes on a free-tier account.
 """
+
+RETRYABLE_STATUSES: Final[frozenset[int]] = frozenset({408, 429, 500, 502, 503, 504})
+"""Responses a later attempt can succeed where this one failed — azure-core's own set.
+
+Every other refusal (a bad key, an unreadable image, a quota the account has exhausted) is the
+same refusal on the next attempt, so waiting for it only delays an honest failure.
+"""
+
+MINIMUM_WAIT_SECONDS: Final = 1.0
+BACKOFF_CEILING_SECONDS: Final = 30.0
+"""The wait between attempts when the service states none: one, two, four seconds and so on,
+never longer than this. The deadline, not this ceiling, is what bounds the whole."""
 
 HEADING_ROLES: Final[frozenset[str]] = frozenset({"title", "sectionHeading"})
 """The two paragraph roles this engine's labels are trusted for.
@@ -175,6 +196,30 @@ def _mean(scores: Sequence[float]) -> float | None:
     return min(1.0, max(0.0, sum(scores) / len(scores))) if scores else None
 
 
+def _stated_wait(error: Exception) -> float | None:
+    """The wait a refusal asked for, in seconds, or `None` where it named none.
+
+    Azure states it in milliseconds (`retry-after-ms`, `x-ms-retry-after-ms`) or in seconds
+    (`Retry-After`). A `Retry-After` given as an HTTP date is read as no stated wait, which
+    falls back to backing off — a bounded wait either way.
+    """
+    response = getattr(error, "response", None)
+    headers = getattr(response, "headers", None) or {}
+    for name, per_second in (
+        ("retry-after-ms", 1000.0),
+        ("x-ms-retry-after-ms", 1000.0),
+        ("Retry-After", 1.0),
+    ):
+        value = headers.get(name)
+        if value is None:
+            continue
+        try:
+            return max(0.0, float(value) / per_second)
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
 class AzureDocumentIntelligenceEngine:
     """§10.3.4's selected engine, behind the same protocol every candidate implemented.
 
@@ -236,7 +281,12 @@ class AzureDocumentIntelligenceEngine:
             logger.info("Building a Document Intelligence client")
             self._key = AzureKeyCredential(resolved)
             self._client = DocumentIntelligenceClient(
-                endpoint=self._endpoint, credential=self._key, api_version=API_VERSION
+                endpoint=self._endpoint,
+                credential=self._key,
+                api_version=API_VERSION,
+                # The engine retries, not the SDK: azure-core's policy waits out any
+                # `Retry-After` uncapped, and `_submit` holds every wait to the page's deadline.
+                retry_total=0,
             )
         else:
             self._key.update(resolved)
@@ -258,7 +308,6 @@ class AzureDocumentIntelligenceEngine:
         one: §10.3.3 gate 1 flags a page with no recognised text as `sparse_page`, and
         dropping it would make it indistinguishable from a page nobody scanned.
         """
-        from azure.ai.documentintelligence.models import AnalyzeDocumentRequest
         from azure.core.exceptions import AzureError
 
         if not self._endpoint:
@@ -267,12 +316,10 @@ class AzureDocumentIntelligenceEngine:
         pages: list[ParsedPage] = []
         warnings: list[str] = []
         for image in images:
+            deadline = monotonic() + self._timeout
             try:
-                poller = self._session().begin_analyze_document(
-                    ANALYSIS_MODEL,
-                    AnalyzeDocumentRequest(bytes_source=image.content),
-                )
-                result = poller.result(timeout=self._timeout)
+                poller = self._submit(image, deadline)
+                result = poller.result(timeout=max(0.0, deadline - monotonic()))
                 # `result(timeout=...)` is not a deadline that raises — the SDK joins its
                 # polling thread with that timeout and then returns whatever resource it has,
                 # which for an unfinished analysis deserialises into an `AnalyzeResult` with
@@ -313,6 +360,47 @@ class AzureDocumentIntelligenceEngine:
             # of ingestion log.
             warnings=tuple(dict.fromkeys(warnings)),
         )
+
+    def _submit(self, image: PageImage, deadline: float) -> Any:
+        """Start one page's analysis, waiting out throttling only while the deadline allows.
+
+        A retryable refusal is retried after the wait the service stated, or after a backoff
+        where it stated none. The moment the next wait would pass the page's deadline, the page
+        fails with a `DocumentParseError` naming the status — a worker is never held longer
+        than `timeout_seconds`, whatever the service asks for. Any other refusal propagates to
+        `recognise`, which reports it the same way it always has.
+        """
+        from azure.ai.documentintelligence.models import AnalyzeDocumentRequest
+        from azure.core.exceptions import HttpResponseError
+
+        attempt = 0
+        while True:
+            try:
+                return self._session().begin_analyze_document(
+                    ANALYSIS_MODEL,
+                    AnalyzeDocumentRequest(bytes_source=image.content),
+                )
+            except HttpResponseError as error:
+                status = getattr(error, "status_code", None)
+                if status not in RETRYABLE_STATUSES:
+                    raise
+                stated = _stated_wait(error)
+                wait = max(
+                    MINIMUM_WAIT_SECONDS,
+                    stated if stated is not None else min(BACKOFF_CEILING_SECONDS, 2.0**attempt),
+                )
+                attempt += 1
+                if wait >= deadline - monotonic():
+                    raise DocumentParseError(
+                        self.name,
+                        f"{type(error).__name__} ({status}): throttled, and waiting {wait:.0f}s "
+                        f"more would pass the {self._timeout:.0f}s analysis deadline",
+                    ) from error
+                logger.info(
+                    "Document Intelligence throttled a page; retrying",
+                    extra={"ocr_status": status, "ocr_wait_seconds": wait},
+                )
+                sleep(wait)
 
     def _page(self, result: AnalyzeResult, image: PageImage) -> ParsedPage:
         """One analysed page as §10.4 stores it.
@@ -408,5 +496,6 @@ __all__ = [
     "API_VERSION",
     "AZURE_DOCUMENT_INTELLIGENCE_ENGINE",
     "HEADING_ROLES",
+    "RETRYABLE_STATUSES",
     "AzureDocumentIntelligenceEngine",
 ]
