@@ -1108,6 +1108,7 @@ dev = [
 ingest = [
     { name = "azure-ai-documentintelligence" },
     { name = "docling" },
+    { name = "docling-parse" },
     { name = "pdfplumber" },
     { name = "pypdf" },
 ]
@@ -1179,6 +1180,7 @@ dev = [
 ingest = [
     { name = "azure-ai-documentintelligence", specifier = ">=1.0.2" },
     { name = "docling", specifier = ">=2.123" },
+    { name = "docling-parse", specifier = ">=7.16" },
     { name = "pdfplumber", specifier = ">=0.11" },
     { name = "pypdf", specifier = ">=6.0" },
 ]

@@ -220,6 +220,14 @@ dependencies = [
 # source change, so provisioning GPU batch capacity later is an index line rather than a
 # rewrite.
 #
+# `docling-parse` is Docling's own PDF backend, and it arrives with `docling` regardless. It
+# is named here because §10.3.2's branch imports it directly: the branch measures a text layer
+# with the same backend that is about to read it, because a branch that measures with a
+# different library will eventually disagree with the engine it gates, and a disagreement
+# there is a page paid for twice — in OCR money and in OCR error (`ingestion/branch.py`). A
+# direct import is a direct dependency whatever the transitive graph happens to supply today.
+# Licence: MIT.
+#
 # `pdfplumber` is §33.1 item 1's stated measurement harness — "measured with `pdfplumber`'s
 # char-level output as the harness" — and is used for nothing else: §27 marks it
 # diagnostic/ground-truth, and no retrieval path reads it. Licence: MIT.
@@ -244,6 +252,7 @@ dependencies = [
 # and always was: it publishes no image route at all (§32.44).
 ingest = [
     "docling>=2.123",
+    "docling-parse>=7.16",
     "pdfplumber>=0.11",
     "pypdf>=6.0",
     "azure-ai-documentintelligence>=1.0.2",
@@ -510,6 +519,13 @@ ignore_missing_imports = true
 # all ship type information and need no entry.
 [[tool.mypy.overrides]]
 module = ["pypdfium2.*"]
+ignore_missing_imports = true
+
+# `pyarrow` (§33.1 item 5's corpus builder) ships no `py.typed` marker. Same narrowing: the
+# boundary is `tools/pixel_corpus.py`'s `_read`, which turns every parquet row group it reads
+# into plain `dict` rows before anything else touches them.
+[[tool.mypy.overrides]]
+module = ["pyarrow.*"]
 ignore_missing_imports = true
 
 # The bake-off's own dependencies (§33.1 item 1). `easyocr` and `paddleocr` ship no

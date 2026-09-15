@@ -49,6 +49,17 @@ EXIT_OK: Final = 0
 EXIT_PARTIAL: Final = 1
 EXIT_UNRUNNABLE: Final = 2
 
+EMBEDDING_BATCH: Final = 256
+"""The most chunks one embeddings request carries.
+
+**Measured on the configured route, not assumed:** it answers 1,024 inputs and refuses 2,048
+with a 422 (`eval/launch/pixel_retrieval.json`). A textbook is thousands of chunks, and every
+caller hands this function a whole document — so before the bound, a large book's single
+request was refused, the refusal became `None`, and the book was indexed lexically only
+behind one warning. 256 sits well inside the limit and keeps each request's payload bounded
+whatever the chunk size.
+"""
+
 
 def ingest_settings() -> AppSettings:
     """Settings for this process, with the service role fixed rather than configured."""
@@ -62,16 +73,35 @@ def build_embedder(client: InferenceClient, model: str | None) -> EmbedManyFn | 
     on instead of an exception every call site has to catch (§32.44). A corpus ingested without
     embeddings is a corpus §10.5's lexical arm still ranks — §11.6's degradation applied to the
     two arms rather than a run that failed.
+
+    **Sent in `EMBEDDING_BATCH`-sized requests, and all or nothing.** A document either gets a
+    vector for every chunk or none: half-embedded, its embedded chunks would outrank its own
+    unembedded ones on the vector arm for no reason but which batch they fell in. A reply with
+    a different number of vectors than texts is refused for the same reason — the callers zip
+    vectors onto chunks, and a short reply would put every vector after the gap on the wrong
+    chunk.
     """
     if model is None or not client.is_configured:
         return None
 
     async def embed(texts: Sequence[str]) -> tuple[list[float], ...] | None:
+        vectors: list[list[float]] = []
         try:
-            return await client.embed(texts, model=model)
+            for start in range(0, len(texts), EMBEDDING_BATCH):
+                batch = texts[start : start + EMBEDDING_BATCH]
+                answered = await client.embed(batch, model=model)
+                if len(answered) != len(batch):
+                    logger.warning(
+                        "Embedding answered the wrong number of vectors; the document is "
+                        "indexed lexically only",
+                        extra={"embedding_sent": len(batch), "embedding_received": len(answered)},
+                    )
+                    return None
+                vectors.extend(answered)
         except InferenceError:
             logger.warning("Embedding unavailable; the corpus is indexed lexically only")
             return None
+        return tuple(vectors)
 
     return embed
 

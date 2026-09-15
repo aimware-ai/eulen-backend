@@ -98,6 +98,94 @@ def born_digital_pdf(lines: list[str], *, rotate: int = 0, pages: int = 1) -> by
     return _assemble(objects)
 
 
+def embedded_cmap_pdf(lines: list[str]) -> bytes:
+    """A page whose text layer is present and decodes to nothing readable.
+
+    The font is a Type0 whose `/Encoding` is an **embedded CMap stream** and which carries **no
+    `/ToUnicode`**, so the codes in the content stream are glyph ids and nothing in the file
+    maps them back to characters. pdfminer resolves only predefined CMap names and decodes not
+    one character; PDFium and `docling-parse` hand back the raw codes, which are control
+    characters rather than text.
+
+    **That is §10.3.3 gate 1's actual shape** — a text layer that exists and is worthless — and
+    the fixture exists so the branch is pinned to route it to OCR however the measurement is
+    taken. Measured on real files: the fixture yields 290 characters of which 6 are printable.
+    The font is built by `fontTools`, a box per glyph with a real `cmap`, so the fixture needs
+    no font file from the machine it runs on.
+    """
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+
+    characters = sorted(set("".join(lines)))
+    names = [".notdef", *(f"u{ord(character):04X}" for character in characters)]
+
+    def box() -> object:
+        pen = TTGlyphPen(None)
+        pen.moveTo((50, 0))
+        pen.lineTo((50, 700))
+        pen.lineTo((450, 700))
+        pen.lineTo((450, 0))
+        pen.closePath()
+        return pen.glyph()
+
+    builder = FontBuilder(1000, isTTF=True)
+    builder.setupGlyphOrder(names)
+    builder.setupCharacterMap({ord(c): f"u{ord(c):04X}" for c in characters})
+    builder.setupGlyf({name: box() for name in names})
+    builder.setupHorizontalMetrics(dict.fromkeys(names, (500, 50)))
+    builder.setupHorizontalHeader(ascent=800, descent=-200)
+    builder.setupNameTable({"familyName": "EulenCMap", "styleName": "Regular"})
+    builder.setupOS2(sTypoAscender=800, usWinAscent=800, usWinDescent=200)
+    builder.setupPost()
+    program = io.BytesIO()
+    builder.save(program)
+    font = program.getvalue()
+
+    glyph = {character: names.index(f"u{ord(character):04X}") for character in characters}
+    body = ["BT", f"/F1 {FONT_SIZE:g} Tf", f"{LEFT_MARGIN:g} {FIRST_LINE_BASELINE:g} Td"]
+    body.append(f"{LINE_LEADING:g} TL")
+    for line in lines:
+        body.extend([f"<{''.join(f'{glyph[c]:04X}' for c in line)}> Tj", "T*"])
+    body.append("ET")
+    content = "\n".join(body).encode("ascii")
+    cmap = (
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap "
+        b"/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> def "
+        b"/CMapName /Eulen-Embedded-H def /CMapType 1 def "
+        b"1 begincodespacerange <0000> <FFFF> endcodespacerange "
+        b"1 begincidrange <0000> <FFFF> 0 endcidrange "
+        b"endcmap CMapName currentdict /CMap defineresource pop end end"
+    )
+
+    def stream(dictionary: bytes, data: bytes) -> bytes:
+        return (
+            dictionary[:-2] + f" /Length {len(data)} >>\nstream\n".encode() + data + b"\nendstream"
+        )
+
+    objects: list[bytes] = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+        b"/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        stream(b"<< >>", content),
+        # The Type0 font: an embedded CMap as its encoding, and no /ToUnicode.
+        b"<< /Type /Font /Subtype /Type0 /BaseFont /EulenCMap /Encoding 6 0 R "
+        b"/DescendantFonts [7 0 R] >>",
+        stream(
+            b"<< /Type /CMap /CMapName /Eulen-Embedded-H "
+            b"/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>",
+            cmap,
+        ),
+        b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /EulenCMap "
+        b"/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> "
+        b"/FontDescriptor 8 0 R /CIDToGIDMap /Identity /DW 500 >>",
+        b"<< /Type /FontDescriptor /FontName /EulenCMap /Flags 32 /FontBBox [0 -200 1000 800] "
+        b"/ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 9 0 R >>",
+        stream(f"<< /Length1 {len(font)} >>".encode(), font),
+    ]
+    return _assemble(objects)
+
+
 def imageless_pdf(page_count: int = 1) -> bytes:
     """A PDF whose pages carry no text at all — the scan case, without the pixels.
 

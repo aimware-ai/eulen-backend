@@ -20,11 +20,16 @@ from eulen.knowledge.ingestion.branch import (
     REPLACEMENT_RATIO_CEILING,
     SCRIPT_COVERAGE_FLOOR,
     PageProbe,
+    printable_characters,
     probe_pdf,
     script_coverage,
 )
 from eulen.knowledge.ingestion.quality import score_triage
-from tests.eulen.knowledge.ingestion.conftest import born_digital_pdf, imageless_pdf
+from tests.eulen.knowledge.ingestion.conftest import (
+    born_digital_pdf,
+    embedded_cmap_pdf,
+    imageless_pdf,
+)
 
 DENSE = [
     "Cell Structure and Function",
@@ -86,6 +91,16 @@ def test_a_full_bleed_image_page_routes_to_ocr() -> None:
     """A photograph with a caption: plenty of characters, none of them the page."""
     assert not _probe(image_area_ratio=MAXIMUM_IMAGE_AREA_RATIO + 0.01).carries_text
     assert _probe(image_area_ratio=MAXIMUM_IMAGE_AREA_RATIO).carries_text
+
+
+def test_only_characters_a_reader_could_read_count_towards_the_floor() -> None:
+    """The floor counts letters, digits, punctuation and symbols — not control codes.
+
+    A text layer that does not decode still yields *characters*, and a floor applied to the
+    raw length reads them as content. Counting only what a reader could read is what keeps
+    the floor measuring presence of text rather than presence of bytes.
+    """
+    assert printable_characters("Mitochondria\x00\x01\x02 respire.") == 20
 
 
 # ----------------------------------------------------------------- script coverage ---
@@ -158,6 +173,21 @@ def test_an_arabic_document_whose_layer_decodes_to_latin_is_not_born_digital() -
     exactly what a bad `/ToUnicode` CMap on an Arabic scan looks like from the outside.
     """
     triage = probe_pdf(born_digital_pdf(DENSE), language="ar")
+
+    assert not triage.born_digital
+    assert triage.scanned_pages == (1,)
+
+
+def test_a_text_layer_that_decodes_to_nothing_readable_routes_to_ocr() -> None:
+    """§10.3.3 gate 1's actual shape, against a real file: a layer present and worthless.
+
+    The page is typeset with a Type0 font whose `/Encoding` is an embedded CMap and which
+    carries no `/ToUnicode`, so the codes in the content stream are glyph ids that nothing in
+    the file maps back to characters. What comes back is control codes — 290 characters, 6 of
+    them printable — and a floor applied to the raw length would read five lines of prose and
+    index the garbage.
+    """
+    triage = probe_pdf(embedded_cmap_pdf(DENSE), language="en")
 
     assert not triage.born_digital
     assert triage.scanned_pages == (1,)

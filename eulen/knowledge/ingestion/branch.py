@@ -23,11 +23,15 @@ true on its own for a document that is not what it looks like:
 - **Tagged structure.** A tagged PDF is authored rather than scanned. A positive signal,
   never a negative one: most born-digital PDFs are untagged.
 
-**The measurement uses `pdfplumber`, and that is the use §27 assigns it** — "diagnostic /
-ground-truth harness". Nothing here extracts text *for retrieval*: it counts characters,
-measures image area and reads glyph coverage to decide which engine gets the document.
-`pypdf` reads the catalog for the tagged-structure flag, which is object-level
-manipulation and likewise not its text extraction (§27's own emphasis).
+**The measurement is taken through `docling-parse`, the backend `docling` itself reads a
+PDF's text layer with** (§27's primary structural parser). That is not an incidental choice:
+a branch that measures with a different library than the parser it gates will eventually
+disagree with it, and when it does, the disagreement is invisible — a page the parser could
+have read exactly is paid for twice, in OCR money and in OCR error. Nothing here extracts
+text *for retrieval*: it counts characters, measures image area and reads glyph coverage to
+decide which engine gets the document. `pypdf` reads the catalog for the tagged-structure
+flag, which is object-level manipulation and likewise not its text extraction (§27's own
+emphasis).
 
 **The triage publishes its own precision and recall** (§10.3.3), and `quality.score_triage`
 is where. That ratio *is* the ingestion cost model: a triage running at 42% precision means
@@ -43,6 +47,7 @@ from __future__ import annotations
 import io
 import logging
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Final
 
@@ -84,6 +89,15 @@ is deliberate: that one decides whether a *retrieved candidate* is genuinely Ara
 afford to be strict, while this one decides whether to spend OCR money on a page and must
 not misfire on a legitimately mixed page — an Arabic textbook's glossary, a page of
 chemical formulae, a bilingual table.
+"""
+
+_GLYPH_PLACEHOLDER: Final = re.compile(r"GLYPH<[^>]*>")
+"""What `docling-parse` emits for a glyph it cannot map to a character.
+
+Folded into `REPLACEMENT_CHARACTER` before the ratio is taken, because it is exactly the
+condition §10.3.3's first gate names — a text layer that exists and does not decode — and a
+placeholder left as literal text would read as eight legible characters instead of one
+broken glyph.
 """
 
 _LETTER: Final = re.compile(r"[^\W\d_]", re.UNICODE)
@@ -171,27 +185,51 @@ def _replacement_ratio(text: str) -> float:
     return text.count(REPLACEMENT_CHARACTER) / len(text) if text else 0.0
 
 
+def printable_characters(text: str) -> int:
+    """How many of `text`'s characters a reader could read: letters, digits, punctuation
+    and symbols — not whitespace, control or format characters.
+
+    **The count the floor is applied to.** A text layer that cannot be decoded still yields
+    characters — control codes, spaces — and counting them would call an unreadable page
+    born-digital and index the garbage. A decodable page carries thousands of printable
+    characters; an undecodable one carries a handful.
+    """
+    return sum(1 for character in text if unicodedata.category(character)[0] in "LNPS")
+
+
 def probe_pdf(data: bytes, *, language: str | None = None) -> Triage:
     """Measure a PDF's text layer, page by page (§10.3.2).
 
-    Never raises for a malformed page. A page `pdfplumber` cannot open is recorded as
-    carrying no text, which routes it to OCR — the safe direction, because the alternative
-    is a page silently indexed as empty. A file that cannot be opened at all is a different
-    failure and belongs to the parser that is about to be handed it.
+    **Measured through `docling-parse`, the backend Docling reads a PDF's text layer with**,
+    so the branch and the parser it gates cannot disagree about whether a page has text.
+    They did when this used `pdfplumber`: pdfminer cannot decode a Type0 font whose encoding
+    is an embedded CMap and which carries no `/ToUnicode` — how Prince, which typesets
+    OpenStax and a great many publishers' books, writes one — so 941 of the 945 pages of a
+    born-digital OpenStax textbook read as empty and went to OCR, pages Docling reads in full
+    (`eval/launch/pixel_retrieval.json`). A glyph the backend cannot decode arrives as a
+    `GLYPH<…>` placeholder and is counted as U+FFFD, which is what §10.3.3's first gate is.
+
+    Never raises for a malformed page. A page that cannot be probed is recorded as carrying
+    no text, which routes it to OCR — the safe direction, because the alternative is a page
+    silently indexed as empty. A file that cannot be opened at all is a different failure
+    and belongs to the parser that is about to be handed it.
     """
-    import pdfplumber
+    from docling_parse.pdf_parser import DoclingPdfParser
     from pypdf import PdfReader
 
     probes: list[PageProbe] = []
-    with pdfplumber.open(io.BytesIO(data)) as pdf:
-        for number, page in enumerate(pdf.pages, start=1):
+    document = DoclingPdfParser().load(io.BytesIO(data), lazy=True)
+    try:
+        for number in range(1, document.number_of_pages() + 1):
             try:
-                text = page.extract_text() or ""
-                area = float(page.width) * float(page.height)
+                page = document.get_page(number)
+                text = _GLYPH_PLACEHOLDER.sub(
+                    REPLACEMENT_CHARACTER, "".join(cell.text for cell in page.char_cells)
+                )
+                box = page.dimension.crop_bbox
+                area = abs(box.r - box.l) * abs(box.t - box.b)
                 covered = sum(
-                    abs(float(image["x1"]) - float(image["x0"]))
-                    * abs(float(image["bottom"]) - float(image["top"]))
-                    for image in page.images
+                    resource.rect.to_bounding_box().area() for resource in page.bitmap_resources
                 )
             except Exception:
                 logger.warning(
@@ -210,20 +248,21 @@ def probe_pdf(data: bytes, *, language: str | None = None) -> Triage:
                 )
                 continue
             finally:
-                # `pdfplumber` caches every page's parsed objects, which on a 500-page
-                # textbook is hundreds of megabytes held for a measurement that is already
-                # finished. The batch pipeline runs this over a whole corpus.
-                page.flush_cache()
+                # The backend caches every decoded page; on a 900-page textbook that is a
+                # corpus's worth of memory held for a measurement that is already finished.
+                document.unload_pages((number, number + 1))
 
             probes.append(
                 PageProbe(
                     number=number,
-                    character_count=len(text),
+                    character_count=printable_characters(text),
                     replacement_ratio=_replacement_ratio(text),
                     script_coverage=script_coverage(text, language),
                     image_area_ratio=min(1.0, covered / area) if area > 0 else 1.0,
                 )
             )
+    finally:
+        document.unload()
 
     tagged = False
     try:
@@ -250,6 +289,7 @@ __all__ = [
     "SCRIPT_COVERAGE_FLOOR",
     "PageProbe",
     "Triage",
+    "printable_characters",
     "probe_pdf",
     "script_coverage",
 ]

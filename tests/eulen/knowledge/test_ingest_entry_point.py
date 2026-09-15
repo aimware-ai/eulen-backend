@@ -173,6 +173,79 @@ async def test_a_reachable_provider_returns_vectors() -> None:
     assert vectors == ([0.1, 0.2], [0.3, 0.4])
 
 
+def _route(*, limit: int, short_by: int = 0, seen: list[int] | None = None) -> InferenceClient:
+    """A provider that refuses more than `limit` inputs per request, as the real route does
+    above 1,024, and answers each input with a vector naming the input it came from."""
+    import json
+
+    import httpx
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        texts = json.loads(request.content)["input"]
+        if seen is not None:
+            seen.append(len(texts))
+        if len(texts) > limit:
+            return httpx.Response(422, json={"detail": "too many inputs"})
+        data = [
+            {"object": "embedding", "index": i, "embedding": [float(text.split()[-1])]}
+            for i, text in enumerate(texts[: len(texts) - short_by])
+        ]
+        return httpx.Response(
+            200,
+            json={
+                "object": "list",
+                "data": data,
+                "model": "bge-m3",
+                "usage": {"prompt_tokens": len(texts), "total_tokens": len(texts)},
+            },
+        )
+
+    return InferenceClient(
+        base_url="https://inference.test/v1",
+        model="a-model",
+        credential=_credential(),
+        timeout_seconds=5.0,
+        max_retries=0,
+        attachment_byte_budget=1024,
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(answer)),
+    )
+
+
+async def test_a_textbook_larger_than_one_request_still_gets_every_vector() -> None:
+    """**The defect this bound fixes.** The route refuses more than 1,024 inputs, and a
+    textbook is thousands of chunks: sent whole, the refusal became `None` and the book was
+    indexed lexically only. Batched, every chunk gets its own vector, in order."""
+    seen: list[int] = []
+    embed = ingest.build_embedder(_route(limit=1024, seen=seen), "bge-m3")
+    assert embed is not None
+    chunks = tuple(f"chunk {i}" for i in range(2_600))
+
+    vectors = await embed(chunks)
+
+    assert vectors is not None
+    assert [vector[0] for vector in vectors] == [float(i) for i in range(2_600)]
+    assert max(seen) <= ingest.EMBEDDING_BATCH
+    assert sum(seen) == 2_600
+
+
+async def test_a_reply_short_of_vectors_embeds_nothing() -> None:
+    """Callers zip vectors onto chunks; a short reply would shift every later vector onto
+    the wrong chunk, which is worse than having none."""
+    embed = ingest.build_embedder(_route(limit=1024, short_by=1), "bge-m3")
+    assert embed is not None
+
+    assert await embed(tuple(f"chunk {i}" for i in range(10))) is None
+
+
+async def test_one_refused_batch_embeds_nothing_rather_than_half_a_document() -> None:
+    """All or nothing: a half-embedded book would rank its embedded chunks above its own
+    unembedded ones on the vector arm."""
+    embed = ingest.build_embedder(_route(limit=ingest.EMBEDDING_BATCH - 1), "bge-m3")
+    assert embed is not None
+
+    assert await embed(tuple(f"chunk {i}" for i in range(ingest.EMBEDDING_BATCH + 5))) is None
+
+
 def _credential() -> Any:
     from eulen.inference.client import CredentialReference
 

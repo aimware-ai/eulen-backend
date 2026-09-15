@@ -24,3 +24,12 @@ dist/
 # builder that reproduces a set and the `report.json` that a set produced.
 eval/ocr/*/pages/
 eval/ocr/*/cases.json
+
+# §33.1 item 5's pixel-retrieval corpus. The source PDFs are fetched by `tools/pixel_corpus.py`
+# and everything derived from them — page images, parses, embeddings — is a cache
+# `tools/pixel_retrieval.py` rebuilds. `part-*.json` is how a build resumes after an
+# interruption: each stage's own output, superseded by the manifest that assembles them.
+# `manifest.json` and `report.json` are committed.
+eval/pixel/*/pdfs/
+eval/pixel/*/cache/
+eval/pixel/*/part-*.json
