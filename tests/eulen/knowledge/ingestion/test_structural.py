@@ -134,6 +134,25 @@ def test_a_rotated_page_is_still_addressed_within_the_page(parser: DoclingParser
         assert block.bbox.left + block.bbox.width <= 1.0 + 1e-6
 
 
+def test_the_pdf_pipeline_bounds_what_it_holds_between_stages() -> None:
+    """Read back from the converter the parser actually builds, not from the constant.
+
+    Docling's default queue of 100 pages per stage ran out of memory 18 seconds into a
+    383-page scanned manual; the bound is what lets a worker finish a scanned book at all. A
+    refactor that rebuilt the pipeline options and dropped the line would pass every other test
+    here — the fixtures are two pages — and fail only on the first real scan.
+    """
+    from docling.datamodel.base_models import InputFormat
+
+    from eulen.knowledge.ingestion.structural import PIPELINE_QUEUE_MAX_SIZE
+
+    converter = DoclingParser()._build()
+    options = converter.format_to_options[InputFormat.PDF].pipeline_options
+
+    assert options.queue_max_size == PIPELINE_QUEUE_MAX_SIZE
+    assert PIPELINE_QUEUE_MAX_SIZE < 4
+
+
 # ------------------------------------------------------------------ Office formats ---
 
 

@@ -51,6 +51,30 @@ if TYPE_CHECKING:  # pragma: no cover - import-time typing only
 
 logger = logging.getLogger(__name__)
 
+PIPELINE_QUEUE_MAX_SIZE: Final = 2
+"""How many pages each stage of Docling's threaded PDF pipeline may hold waiting for the next.
+
+**Docling's default of 100 runs a worker out of memory on a scanned book.** The pipeline is six
+threaded stages joined by bounded queues, fed by a decoder far faster than the CPU layout model
+it feeds — so upstream stages race ahead and park decoded pages in every queue, and a page is
+released only once it has been assembled. With 100 slots per queue that is effectively the
+whole document held at once. Measured on `TO_36-1-191` (383 pages of 600-dpi scans, 1,769 MP of
+embedded image): the default exceeded 9.5 GB committed **18 seconds** into the parse, a queue of
+8 and a queue of 4 exceeded it too, and a queue of **2** completes the document on a plateau of
+about 4 GB. Born-digital books never came near the limit, which is why this only surfaced on a
+scanned manual.
+
+What it is not, each measured on the same document: the table model (parsing with it off still
+exceeded the limit), the table batch size, and how often docling-parse releases native memory
+(every 128, 8 and 1 pages gave the same peak). The bound is a scheduling limit only — every page
+still passes through every stage — so it changes when work happens, not what is produced.
+
+**Both of those were measured rather than assumed.** Re-extracted through the full pipeline,
+`TO_1-1-700` (284 pages, 2,034 images) is byte-identical to its extraction under the default —
+638 of 638 chunks — and a 373-page born-digital book parses in 381 seconds either way, so the
+bound costs nothing on the documents that never needed it.
+"""
+
 ENGINE_NAME: Final = "docling"
 """What `corpus_documents.parse_engine` records for a document this parser read.
 
@@ -135,6 +159,8 @@ class DoclingParser:
         # would double the most expensive non-model step in the pipeline.
         options.generate_page_images = False
         options.generate_picture_images = False
+        # See `PIPELINE_QUEUE_MAX_SIZE`: the default holds a scanned book in memory whole.
+        options.queue_max_size = PIPELINE_QUEUE_MAX_SIZE
 
         return DocumentConverter(
             format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)}
