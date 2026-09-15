@@ -123,6 +123,14 @@ cannot be trusted on the others. `Purpose` has no embedding member either, so th
 `eval/launch/pixel_retrieval.json`.
 """
 
+OCR_PRICE_PER_THOUSAND_PAGES: Final = Decimal("10")
+"""USD per 1,000 pages for `prebuilt-layout` on Document Intelligence's S0 tier — the model
+`azure_ocr.py` calls, at the price its `ANALYSIS_MODEL` docstring records it was chosen at.
+
+Pages read while the account was still on the free F0 tier cost nothing; only pages the ledger
+records as billed during this run are priced.
+"""
+
 KS: Final = (1, 5, 10)
 NDCG_K: Final = 10
 RRF_K: Final = 60
@@ -419,6 +427,163 @@ def cached_embedder(
         return vectors
 
     return cached
+
+
+def _dump_page(page: Any) -> dict[str, Any]:
+    """One OCR page with every field the engine returned — nothing a cached run could lose."""
+    return {
+        "number": page.number,
+        "confidence": page.confidence,
+        "replacement_ratio": page.replacement_ratio,
+        "blocks": [
+            {
+                "text": block.text,
+                "kind": block.kind.value,
+                "page": block.page,
+                "bbox": block.bbox.as_json() if block.bbox is not None else None,
+                "confidence": block.confidence,
+            }
+            for block in page.blocks
+        ],
+    }
+
+
+def _load_page(stored: dict[str, Any], *, number: int) -> Any:
+    """A stored OCR page, renumbered to the page it is being reused for.
+
+    An identical rendered image can recur at another page number — a blank verso, a repeated
+    form — and the engine sets a block's `page` to the page it read, so reuse must too.
+    """
+    from eulen.knowledge.geometry import Rect
+    from eulen.knowledge.ingestion.parsers import BlockKind, ParsedBlock, ParsedPage
+
+    return ParsedPage(
+        number=number,
+        confidence=stored["confidence"],
+        replacement_ratio=stored["replacement_ratio"],
+        blocks=tuple(
+            ParsedBlock(
+                text=block["text"],
+                kind=BlockKind(block["kind"]),
+                page=number if block["page"] is not None else None,
+                bbox=Rect.from_json(block["bbox"]) if block["bbox"] is not None else None,
+                confidence=block["confidence"],
+            )
+            for block in stored["blocks"]
+        ),
+    )
+
+
+class CachedOcr:
+    """The configured OCR engine, unchanged, behind a per-page cache and a usage ledger.
+
+    **A billed page is never billed twice.** The pipeline caches per *document*, so a failure
+    on the 140th OCR page of a 143-page manual would otherwise pay for all 143 again on the
+    re-run. This caches each page's result by the SHA-256 of the rendered image — rendering is
+    deterministic, so the same page yields the same key — and calls the engine one page at a
+    time, which is exactly what the engine does internally, so the result is identical.
+
+    Every page the engine is actually asked for is appended to `cache/ocr-ledger.jsonl` as
+    `billed` or `failed`, with its latency: the run's OCR usage and cost are read from that
+    ledger rather than estimated.
+    """
+
+    def __init__(self, engine: Any, directory: Path) -> None:
+        self.engine = engine
+        self.directory = directory
+        self.ledger = _cache(directory, "ocr-ledger.jsonl")
+        self.hits = 0
+
+    @property
+    def name(self) -> str:
+        return str(self.engine.name)
+
+    def available(self) -> bool:
+        return bool(self.engine.available())
+
+    def handles_handwriting(self) -> bool:
+        return bool(self.engine.handles_handwriting())
+
+    def _record(self, **event: Any) -> None:
+        event["at"] = datetime.now(UTC).isoformat(timespec="seconds")
+        with self.ledger.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(event) + "\n")
+
+    def recognise(self, images: Sequence[Any], *, language: str | None = None) -> Any:
+        from eulen.knowledge.ingestion.parsers import ParsedDocument
+
+        pages: list[Any] = []
+        warnings: list[str] = []
+        for image in images:
+            key = hashlib.sha256(image.content).hexdigest()
+            path = _cache(self.directory, "ocr-pages", f"{key}.json")
+            if path.exists():
+                stored = json.loads(path.read_text(encoding="utf-8"))
+                pages.append(_load_page(stored["page"], number=image.number))
+                warnings.extend(stored["warnings"])
+                self.hits += 1
+                continue
+            started = time.monotonic()
+            try:
+                document = self.engine.recognise((image,), language=language)
+            except Exception as error:
+                self._record(
+                    outcome="failed",
+                    page_sha256=key,
+                    seconds=round(time.monotonic() - started, 2),
+                    error=str(error),
+                )
+                raise
+            self._record(
+                outcome="billed", page_sha256=key, seconds=round(time.monotonic() - started, 2)
+            )
+            page = document.pages[0]
+            path.write_text(
+                json.dumps({"page": _dump_page(page), "warnings": list(document.warnings)}),
+                encoding="utf-8",
+            )
+            pages.append(page)
+            warnings.extend(document.warnings)
+        return ParsedDocument(
+            pages=tuple(pages),
+            engine=self.name,
+            born_digital=False,
+            page_count=len(images),
+            warnings=tuple(dict.fromkeys(warnings)),
+        )
+
+
+def with_cached_ocr(pipeline: Any, directory: Path) -> Any:
+    """Put the page cache in front of a pipeline's OCR engine, once."""
+    engine = getattr(pipeline, "_ocr", None)
+    if engine is not None and not isinstance(engine, CachedOcr):
+        pipeline._ocr = CachedOcr(engine, directory)
+    return pipeline
+
+
+def ocr_usage(directory: Path) -> dict[str, Any]:
+    """This corpus's OCR usage and cost, read from the ledger rather than estimated.
+
+    `failed_calls` are counted apart: a refused submission (a 403 or 429) is not billed, so
+    they are not priced — they are reported because an unexpected number of them is the first
+    sign of a run spending retries it did not need.
+    """
+    path = directory / "cache" / "ocr-ledger.jsonl"
+    events = (
+        [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+        if path.exists()
+        else []
+    )
+    billed = sum(1 for event in events if event["outcome"] == "billed")
+    return {
+        "billed_pages": billed,
+        "failed_calls": sum(1 for event in events if event["outcome"] == "failed"),
+        "price_per_thousand_pages_usd": str(OCR_PRICE_PER_THOUSAND_PAGES),
+        "cost_usd": str(
+            (Decimal(billed) * OCR_PRICE_PER_THOUSAND_PAGES / 1000).quantize(Decimal("0.0001"))
+        ),
+        "ledger": "cache/ocr-ledger.jsonl",
+    }
 
 
 async def text_rankings(
@@ -767,7 +932,7 @@ async def run(directory: Path) -> tuple[int, dict[str, Any]]:
             ),
             activity=Activity.PIXEL_RETRIEVAL_EXPERIMENT,
         )
-        pipeline = build_ingestion_runtime(settings, client).pipeline
+        pipeline = with_cached_ocr(build_ingestion_runtime(settings, client).pipeline, directory)
         extractions = await asyncio.to_thread(extract, documents, directory, pipeline)
         text_tally = Tally()
         full_text, product_text = await text_rankings(
@@ -867,6 +1032,7 @@ async def run(directory: Path) -> tuple[int, dict[str, Any]]:
             "visual_embedding_calls": visual.tally.calls,
             "price_per_million_usd": str(EMBEDDING_PRICE_PER_MILLION),
             "ledger": spend.report(),
+            "ocr": ocr_usage(directory),
             "note": (
                 "Provider-reported tokens, priced at DeepInfra's published embedding rate "
                 "rather than at INFERENCE_INPUT_PRICE_PER_MILLION, which carries the chat "

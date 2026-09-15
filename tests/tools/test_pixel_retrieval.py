@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
+import pytest
 
 from tools.pixel_retrieval import (
     RANKING_DEPTH,
@@ -266,6 +267,147 @@ def test_a_language_that_is_worse_but_not_significantly_does_not_block_adoption(
 
 
 # ----------------------------------------------------------------- the cached parse ---
+
+
+class _Engine:
+    """A stand-in OCR engine that counts what it is asked, and can be told to refuse."""
+
+    name = "azure-document-intelligence"
+
+    def __init__(self, *, fail: bool = False) -> None:
+        self.calls: list[int] = []
+        self.fail = fail
+
+    def available(self) -> bool:
+        return True
+
+    def handles_handwriting(self) -> bool:
+        return False
+
+    def recognise(self, images: Any, *, language: str | None = None) -> Any:
+        from eulen.knowledge.geometry import Rect
+        from eulen.knowledge.ingestion.parsers import (
+            BlockKind,
+            DocumentParseError,
+            ParsedBlock,
+            ParsedDocument,
+            ParsedPage,
+        )
+
+        (image,) = images
+        self.calls.append(image.number)
+        if self.fail:
+            raise DocumentParseError(self.name, "HttpResponseError (403)")
+        return ParsedDocument(
+            pages=(
+                ParsedPage(
+                    number=image.number,
+                    confidence=0.91,
+                    replacement_ratio=0.02,
+                    blocks=(
+                        ParsedBlock(
+                            text="TORQUE LIMITS",
+                            kind=BlockKind.TABLE,
+                            page=image.number,
+                            bbox=Rect(top=0.1, left=0.2, width=0.3, height=0.4),
+                            confidence=0.88,
+                        ),
+                        ParsedBlock(text="unplaced", page=None, bbox=None),
+                    ),
+                ),
+            ),
+            engine=self.name,
+            born_digital=False,
+            page_count=1,
+            warnings=("InvalidPage",),
+        )
+
+
+def _image(number: int, content: bytes = b"page-pixels") -> Any:
+    from eulen.knowledge.ingestion.parsers import PageImage
+
+    return PageImage(number=number, content=content, width=10, height=10)
+
+
+def test_a_billed_page_is_never_billed_again(tmp_path: Any) -> None:
+    """The credit discipline itself: the second read of the same page is the cache, not a call."""
+    from tools.pixel_retrieval import CachedOcr, ocr_usage
+
+    engine = _Engine()
+    first = CachedOcr(engine, tmp_path).recognise((_image(4),))
+    again = CachedOcr(engine, tmp_path).recognise((_image(4),))
+
+    assert engine.calls == [4]
+    assert again == first
+    usage = ocr_usage(tmp_path)
+    assert usage["billed_pages"] == 1
+    assert usage["cost_usd"] == "0.0100"
+
+
+def test_a_cached_page_keeps_every_field_the_engine_returned(tmp_path: Any) -> None:
+    from tools.pixel_retrieval import CachedOcr
+
+    live = CachedOcr(_Engine(), tmp_path).recognise((_image(4),))
+    cached = CachedOcr(_Engine(), tmp_path).recognise((_image(4),))
+
+    assert cached.pages == live.pages
+    assert cached.warnings == ("InvalidPage",)
+    assert cached.engine == "azure-document-intelligence"
+    assert not cached.born_digital
+
+
+def test_an_identical_image_reused_at_another_page_carries_that_page_s_number(
+    tmp_path: Any,
+) -> None:
+    """A blank verso recurs; the engine stamps the page it read, so reuse must stamp its own."""
+    from tools.pixel_retrieval import CachedOcr
+
+    CachedOcr(_Engine(), tmp_path).recognise((_image(4),))
+    reused = CachedOcr(_Engine(), tmp_path).recognise((_image(9),))
+
+    page = reused.pages[0]
+    assert page.number == 9
+    assert [block.page for block in page.blocks] == [9, None]
+
+
+def test_a_refused_page_is_ledgered_and_never_cached(tmp_path: Any) -> None:
+    """A refusal must not become a cached blank page — and must be counted, unpriced."""
+    from eulen.knowledge.ingestion.parsers import DocumentParseError
+    from tools.pixel_retrieval import CachedOcr, ocr_usage
+
+    with pytest.raises(DocumentParseError):
+        CachedOcr(_Engine(fail=True), tmp_path).recognise((_image(4),))
+
+    engine = _Engine()
+    CachedOcr(engine, tmp_path).recognise((_image(4),))
+
+    assert engine.calls == [4]
+    usage = ocr_usage(tmp_path)
+    assert (usage["billed_pages"], usage["failed_calls"]) == (1, 1)
+
+
+def test_a_warning_on_every_page_is_reported_once(tmp_path: Any) -> None:
+    from tools.pixel_retrieval import CachedOcr
+
+    document = CachedOcr(_Engine(), tmp_path).recognise(
+        (_image(1, b"a"), _image(2, b"b"), _image(3, b"c"))
+    )
+
+    assert document.warnings == ("InvalidPage",)
+    assert document.page_count == 3
+
+
+def test_the_cache_sits_in_front_of_the_engine_exactly_once(tmp_path: Any) -> None:
+    from types import SimpleNamespace
+
+    from tools.pixel_retrieval import CachedOcr, with_cached_ocr
+
+    pipeline = SimpleNamespace(_ocr=_Engine())
+    with_cached_ocr(pipeline, tmp_path)
+    with_cached_ocr(pipeline, tmp_path)
+
+    assert isinstance(pipeline._ocr, CachedOcr)
+    assert isinstance(pipeline._ocr.engine, _Engine)
 
 
 def test_a_cached_extraction_carries_back_what_the_run_reads_from_it() -> None:
