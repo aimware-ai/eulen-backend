@@ -1577,11 +1577,11 @@ is that value.
 | Item | `activity` | Where | In the tier COGS ceiling? |
 |---|---|---|---|
 | Retrieval evaluation harness, LLM-judge tier | `retrieval_eval_tier2` | §10.13, nightly and per release candidate | **No — recurring** |
-| Arabic OCR/parsing bake-off | `ocr_bakeoff` | §33 item 1 | **No — one-off** |
-| 256K latency/throughput load test | `load_test` | §33 item 6 | **No — one-off** |
-| Prefix-cache measurement | `prefix_cache_measurement` | §33 item 7 | **No — one-off** |
-| Firecrawl `read_paper` vs Elicit comparison | `paper_retrieval_comparison` | §33 item 8 | **No — one-off** |
-| Web-search provider bilingual evaluation | `web_search_evaluation` | §33 item 9 | **No — one-off** |
+| Arabic OCR/parsing bake-off | `ocr_bakeoff` | §33.1 item 1 | **No — one-off** |
+| 256K latency/throughput load test | `load_test` | §33.1 item 3 | **No — one-off** |
+| Prefix-cache measurement | `prefix_cache_measurement` | §33.1 item 4 | **No — one-off** |
+| Firecrawl `read_paper` vs Elicit comparison | `paper_retrieval_comparison` | §33.1 item 6 | **No — one-off** |
+| Web-search provider bilingual evaluation | `web_search_evaluation` | §33.1 item 7 | **No — one-off** |
 | `dspy` offline prompt compilation | `dspy_compilation` | §9.7 | **No — periodic** |
 | Pixel-space retrieval experiment, if run | `pixel_retrieval_experiment` | §33.1 item 5 | **No — one-off** |
 
