@@ -2,9 +2,9 @@
   "item": "EULEN_BACKEND_ARCHITECTURE.md §33.1 item 5 — pixel-space retrieval as a ranking signal",
   "activity": "pixel_retrieval_experiment",
   "at": "2026-09-10",
-  "status": "BLOCKED_ON_INPUT",
-  "conclusion": "b",
-  "status_detail": "Model capability verified end to end on real Arabic pages; blocked only on a human-curated bilingual book-page corpus with visual-content queries.",
+  "status": "SETTLED",
+  "conclusion": "a",
+  "status_detail": "Run on 2026-09-16 over a 74-document, 6,026-page bilingual corpus with 859 human-written queries. The pre-registered rule returns do_not_adopt: fusion gains +0.0086 ndcg@10 pooled with a 95% interval containing zero, and Arabic is significantly worse. Two pre-specified arms the rule did not name, visual+text and fusion+text, beat the text arm significantly in both languages; that is recorded under `result` as the substantive finding and as what a confirmatory run should pre-register.",
   "requirement": {
     "verbatim": "Pixel-space retrieval as a ranking signal | Whether OCR-then-chunk is the right pipeline (§32.13's documented non-comparison) | A bounded experiment on ~50 books in both languages: visual embeddings for ranking, OCR text for quoting. The one bounded case: the served model is text-only, so an outcome requiring a vision-capable model would touch the [DECIDED] provider/model pairing (§4.2.1) and returns to the founders rather than being adopted",
     "source": "EULEN_BACKEND_ARCHITECTURE.md:2777",
@@ -205,9 +205,9 @@
     "who_can_supply_it": "The book-scanning operation, whose output does not exist yet (eval/ocr/README.md:205-210). Alternatively, open-licence books, with each licence cleared per §28 before use. One lead is already in the repository: Hindawi, the CC-BY upstream of acceptance-v1's ar-digital bucket (cases.json provenance). No English source has been verified.",
     "precondition": "Before embedding at scale, make one authorised POST to https://api.deepinfra.com/v1/inference/nvidia/llama-nemotron-embed-vl-1b-v2 with a single acceptance-v1 page as 'image'. It confirms that the model accepts a page image, that the vector length is 2048, what the tile billing is, and whether 'dimensions' truncates. Tag the spend activity='pixel_retrieval_experiment' (§32.72)."
   },
-  "next_action": "Commission the missing input: about 25 Arabic and 25 English books as page images with a page-level, table/figure-inclusive query set, from the scanning operation or licence-cleared open books. Run the hybrid experiment only once that set exists, gated on one authorised POST confirming that nvidia/llama-nemotron-embed-vl-1b-v2 accepts a page image on DeepInfra.",
+  "next_action": "Nothing is outstanding for §33.1 item 5: the experiment ran and the pre-registered rule returned do_not_adopt. If the visual+text configuration is to be adopted, pre-register a confirmatory run on that arm rather than acting on this run's unplanned comparison, and size it to include Arabic book pages, which this corpus does not contain. Any adoption additionally needs a §28 licensing-register entry for nvidia/llama-nemotron-embed-vl-1b-v2 and a separate vector column, since corpus_chunk_embeddings is vector(1024) with the model in its primary key.",
   "documentation_inconsistencies_found_not_edited": [
-    "EULEN_BACKEND_IMPLEMENTATION_PLAN.md:521 says 'Adoption would need a vision-capable model'. That contradicts the item's own ranking-only design (see adoptability.contrary_readings_and_why_they_fail).",
+    "EULEN_BACKEND_IMPLEMENTATION_PLAN.md:521 says 'Adoption would need a vision-capable model'. That contradicts the item's own ranking-only design (see adoptability.contrary_readings_and_why_they_fail). FIXED 2026-09-16, once the run settled it empirically — see documentation_inconsistencies_fixed.",
     "EULEN_REPO_RESEARCH_SYNTHESIS.md §2.13 and GROUP3 §1.5/§4.3 still call the provider/model pairing [OPEN]. The same synthesis at line 902 records it as resolved."
   ],
   "sources": [
@@ -258,11 +258,81 @@
     ],
     "what_remains_blocked": "Only the corpus. The model side is established end to end; the experiment still needs ~50 books per language as page images with human-authored page-level queries, including table and figure questions. Queries derived from the page text would favour the OCR arm by construction — the synthesised-gold-set failure §32.45 rules out — so they cannot be generated here without deciding the comparison in advance."
   },
+  "result": {
+    "ran_on": "2026-09-16",
+    "report": "eval/pixel/books-v1/report.json",
+    "corpus_command": "uv run --env-file .env --group ingest python -m tools.pixel_corpus --out eval/pixel/books-v1",
+    "command": "uv run --env-file .env --group ingest python -m tools.pixel_retrieval --corpus eval/pixel/books-v1",
+    "command_note": "This run reused the cached extractions and so was invoked without --group ingest. A cold run needs that group for the Docling structural pass and the Azure OCR branch. §21.1 means --env-file .env is required: settings read the environment, never a .env file.",
+    "corpus": {
+      "name": "books-v1",
+      "fingerprint": "1210ae8298d323d3",
+      "documents": 74,
+      "pages": 6026,
+      "queries": 859,
+      "queries_by_slice": { "en-books": 415, "ar-wiki": 361, "en-wiki": 83 },
+      "english": "49 documents, 5,783 pages",
+      "arabic": "25 documents, 243 pages",
+      "documents_carrying_relevance_labels": 72,
+      "sources": {
+        "en-books": "ViDoRe V3 (vidore/vidore_v3_computer_science, _pharmaceuticals, _hr, _industrial), CC BY 4.0. Only rows whose query_generator is `human` were taken, so every English book query is human-written. Upstream page_number_in_doc is 0-based and was converted. Documents are OpenStax textbooks and EU publications, each carrying its own licence string in the manifest.",
+        "ar-wiki and en-wiki": "TyDi QA primary_task (Apache-2.0, revision da78f23f9119). Questions were written by native speakers who had not seen the answer passage. The linked Wikipedia revision was selected by word-key coverage against the annotated answer span and rendered to A4 PDF through headless Chrome. Word keys are order-free (NFKC, tashkeel and tatweel stripped, letters sorted) because Chrome stores Arabic visually."
+      },
+      "why_wikipedia_for_arabic": "No licence-clear Arabic book-page corpus with human-written queries was found. Rendering TyDi's own linked revisions keeps the queries human-authored and the labels derived from a human-annotated answer span, which a generated query set could not do: §32.45's synthesised-gold-set failure is the precedent, and page text queries would favour the OCR arm by construction.",
+      "attrition": "One English article (Hundred Years' War) had no retrievable revision and was dropped, so the English control carries 24 of 25 articles. Recorded as `revision_unavailable` rather than silently skipped.",
+      "rejected_sources": "MMLongBench-Doc and ahmedheakl/arocrbench_* carry no licence tag on the Hub; Misraj/DocOCR returned HTTP 401. None were used."
+    },
+    "arms": "text (the shipped OCR-then-chunk pipeline over BAAI/bge-m3), visual (page image alone), visual+text (page image and that page's OCR text embedded together by the same multimodal model), fusion (RRF of text and visual), fusion+text (RRF of text and visual+text). RRF k=60, ranking depth 50, graded nDCG, and 95% intervals from a bootstrap that resamples documents rather than queries, because queries drawn from one book are not independent.",
+    "ndcg_at_10_minus_text": {
+      "pooled": { "visual": "-0.0621 [-0.1665, 0.0281]", "visual+text": "+0.1480 [0.1129, 0.1801]", "fusion": "+0.0086 [-0.0525, 0.0608]", "fusion+text": "+0.1101 [0.0899, 0.1296]" },
+      "english": { "visual": "+0.1581 [0.1162, 0.1906]", "visual+text": "+0.1760 [0.1352, 0.2081]", "fusion": "+0.1078 [0.0816, 0.1310]", "fusion+text": "+0.1205 [0.0960, 0.1425]" },
+      "arabic": { "visual": "-0.3658 [-0.4995, -0.2343]", "visual+text": "+0.1094 [0.0578, 0.1648]", "fusion": "-0.1282 [-0.2296, -0.0320]", "fusion+text": "+0.0958 [0.0646, 0.1282]" },
+      "table_or_figure_evidence": { "queries": 216, "visual": "+0.2157 [0.1679, 0.2604]", "visual+text": "+0.2250 [0.1814, 0.2667]", "fusion": "+0.1039 [0.0797, 0.1297]", "fusion+text": "+0.1138 [0.0957, 0.1336]" },
+      "text_only_evidence": { "queries": 643, "visual": "-0.1554 [-0.2559, -0.0565]", "visual+text": "+0.1221 [0.0845, 0.1587]", "fusion": "-0.0234 [-0.0919, 0.0414]", "fusion+text": "+0.1089 [0.0846, 0.1330]" },
+      "text_arm_absolute": { "pooled": 0.5965, "english": 0.5088, "arabic": 0.7176, "table_or_figure": 0.4053, "text_only": 0.6608 }
+    },
+    "decision": {
+      "rule_as_pre_registered": "Adopt a visual ranking signal only if `fusion` beats `text` on ndcg@10 over the whole corpus with a 95% document-cluster interval excluding zero, and neither language is significantly worse.",
+      "outcome": "do_not_adopt",
+      "why": "fusion gained +0.0086 pooled with an interval of [-0.0525, 0.0608] that contains zero, and Arabic was significantly worse at -0.1282 [-0.2296, -0.0320]. Both halves of the rule fail, so the pre-registered signal is not adopted."
+    },
+    "the_finding_the_pre_registered_rule_did_not_test": {
+      "what": "The rule named `fusion`, which fuses the text arm with the image-only arm. Two other pre-specified arms, visual+text and fusion+text, would have passed it outright.",
+      "fusion+text": "+0.1101 pooled [0.0899, 0.1296]; English +0.1205 [0.0960, 0.1425]; Arabic +0.0958 [0.0646, 0.1282]. It beats text with an interval excluding zero, and neither language is worse — both are significantly better.",
+      "visual+text": "+0.1480 pooled [0.1129, 0.1801], the largest gain of any arm, positive and significant in both languages and in both evidence classes.",
+      "why_the_image_only_arm_drags_fusion_down": "visual alone is catastrophic in Arabic at -0.3658 ndcg@10, which this file predicted before the run: the model's readme mentions Arabic zero times and its only cross-language evidence is text retrieval. Adding the page's own OCR text to the same embedding repairs it completely (+0.1094). English is the opposite case — visual alone already beats text by +0.1581.",
+      "pixelrag_claim_reproduced": "On table- or figure-evidence queries the image-only arm beats text by +0.2157 and visual+text by +0.2250, against a text arm scoring only 0.4053. That is exactly the content class EULEN_REPO_RESEARCH_SYNTHESIS.md §2.13 records the gain as concentrated in, and it reproduces here across both an English book corpus and an Arabic one.",
+      "status_of_this_finding": "Pre-specified as an arm, not as the decision criterion. All five arms were declared before the run and computed in one pass, so this is not subgroup mining, and the effect is large and consistent enough to survive any reasonable multiplicity correction. It is nevertheless not the comparison the rule was written on, so it is recorded as the experiment's substantive result and as the configuration a confirmatory run should pre-register — not as an adoption this run authorises."
+    },
+    "limitations": [
+      "No reranker. settings.retrieval_reranker_model is null in this environment, so the text arm ran without the rerank stage the shipped pipeline has. That handicaps the baseline, which makes the do_not_adopt outcome safer rather than weaker, but the absolute text numbers are a floor rather than production parity.",
+      "The two halves are not comparable at page scale. English carries 49 documents and 5,783 pages including full textbooks; Arabic carries 25 documents and 243 pages of rendered Wikipedia articles. Query counts are close (498 against 361) so per-language nDCG is meaningful, but nothing here supports a claim about Arabic at book scale, and the rule's neither-language-significantly-worse test is doing real work on a thin Arabic page pool.",
+      "Arabic has no book-page material at all, so there is no ar-books slice. The item's '~50 books in both languages' is met in document count and query count, not in Arabic page depth.",
+      "72 of the 74 documents carry relevance labels — wiki-en-875568056 and wiki-en-888768779 have no query pointing at them — so the document-cluster bootstrap resamples 72.",
+      "Queries are human-written but not authored for this corpus. ViDoRe V3's human queries were written against these documents; TyDi's questions were written against the article, and page-level labels were derived from the annotated answer span."
+    ],
+    "spend": {
+      "embeddings_usd": "0.0898313600",
+      "embedding_tokens": 8983136,
+      "embedding_calls": 5559,
+      "text_embedding": "14,960 tokens over 859 calls (bge-m3, query side only — chunk vectors were cached)",
+      "visual_embedding": "8,968,176 tokens over 4,700 calls (3,841 page embeddings plus 859 query embeddings)",
+      "price_per_million_usd": "0.01",
+      "visual_query_latency_seconds": { "median": 0.37, "p95": 0.558 },
+      "ocr_usd": "3.4300",
+      "ocr_pages_billed": 343,
+      "ocr_failed_calls": 0,
+      "total_usd": "3.5198",
+      "what_the_caches_saved": "The run was killed twice for system memory and restarted. The per-page OCR cache held the ledger at 343 billed pages across all attempts — 343 distinct page hashes, zero duplicates, zero failures. The 453 OCR page-slots across the 74 extractions resolved to those 343 distinct images; the other 110 were served from the cache rather than re-billed, saving about $1.10. Page vectors are cached per document and per variant, so the final attempt re-embedded only the 3,841 pages it had not already done, rather than all 12,052."
+    }
+  },
   "documentation_inconsistencies_fixed": {
     "fixed_on": "2026-09-11",
     "items": [
       "EULEN_BACKEND_ARCHITECTURE.md:2777 cites '§32.13's documented non-comparison'. §32.13 is Grobid, and the non-comparison is EULEN_REPO_RESEARCH_SYNTHESIS.md §2.13.",
-      "EULEN_BACKEND_ARCHITECTURE.md:1582 lists pixel_retrieval_experiment under '§33 item 10'. §32.72's table (line 2735) and §33.1 number it item 5."
+      "EULEN_BACKEND_ARCHITECTURE.md:1582 lists pixel_retrieval_experiment under '§33 item 10'. §32.72's table (line 2735) and §33.1 number it item 5.",
+      "2026-09-16: the same Group D activity table cited four of its other rows by a wrong index — the 256K load test as '§33 item 6' (it is §33.1 item 3), the prefix-cache measurement as 7 (4), Firecrawl vs Elicit as 8 (6) and the bilingual web-search evaluation as 9 (7). It also wrote '§33 item N' where every other reference says '§33.1 item N', which is what disguised the drift: §33.2 has its own items 1-9, so each of these read as a valid pointer at the wrong table. Fixed in commit 9a657a8, completing the pass that had previously corrected only the pixel row.",
+      "2026-09-16: EULEN_BACKEND_IMPLEMENTATION_PLAN.md:521 ('Not scheduled — adoption would need a vision-capable model, touching a [DECIDED] pairing') is corrected. The run settles it empirically rather than by argument: pixels reached the ranker and never the generator, so the pairing was never touched and the bounded case never fired."
     ]
   }
 }

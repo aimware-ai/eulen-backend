@@ -518,7 +518,7 @@ Every section of `EULEN_BACKEND_ARCHITECTURE.md` maps to at least one phase. Thi
 | 33.1/2 `w_aux` calibration | **12** | First measurement; returns to founders if headroom moves materially |
 | 33.1/3 256K load test | **12** | Assembler runs a lower practical budget until then |
 | 33.1/4 Prefix-cache measurement | **12** | Blocks nothing; the discipline is free either way |
-| 33.1/5 Pixel-space retrieval | **Not scheduled** | Adoption would need a vision-capable model, touching a `[DECIDED]` pairing. Runs only if the founders want that door open |
+| 33.1/5 Pixel-space retrieval | **Ran 2026-09-16** | Settled empirically; the pre-registered rule returned *do not adopt*. This row previously said adoption would need a vision-capable model: that was wrong, and the run demonstrates it — the ranking-only design routes pixels to the ranker and OCR text to the generator, so the `[DECIDED]` pairing was never touched (`eval/launch/pixel_retrieval.json`) |
 | 33.1/6 Firecrawl `read_paper` vs Elicit | **8** | Bears on 33.2/1 |
 | 33.1/7 Web-search provider, Arabic | **8** | Both behind one protocol until settled |
 | 33.1/8 Arabic language-verification thresholds | **8** | Tuned against Phase 7's gold set |
