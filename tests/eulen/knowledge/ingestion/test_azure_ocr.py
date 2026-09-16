@@ -15,7 +15,7 @@ re-ingested to fix, and nothing fails while it is being written.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 import azure.ai.documentintelligence as sdk
 import pytest
@@ -177,7 +177,10 @@ def _refused(status: int, headers: dict[str, str] | None = None) -> HttpResponse
         message="Requests to the Analyze operation have exceeded the rate limit of your tier"
     )
     failure.status_code = status
-    failure.response = _Response(headers or {})
+    # `_stated_wait` reads three headers off `.response` and nothing else, so a two-field
+    # stand-in is the whole of what this test needs. The cast says so out loud rather than
+    # importing azure-core's private `_HttpResponseCommonAPI` to make the stub satisfy it.
+    failure.response = cast(Any, _Response(headers or {}))
     return failure
 
 

@@ -143,12 +143,17 @@ def test_the_pdf_pipeline_bounds_what_it_holds_between_stages() -> None:
     here — the fixtures are two pages — and fail only on the first real scan.
     """
     from docling.datamodel.base_models import InputFormat
+    from docling.datamodel.pipeline_options import PdfPipelineOptions
 
     from eulen.knowledge.ingestion.structural import PIPELINE_QUEUE_MAX_SIZE
 
     converter = DoclingParser()._build()
     options = converter.format_to_options[InputFormat.PDF].pipeline_options
 
+    # `pipeline_options` is declared `PipelineOptions | None`, and the queue bound lives on
+    # the PDF subclass — so this is the assertion that the PDF format is still configured
+    # with PDF options at all, not a formality to satisfy the type checker.
+    assert isinstance(options, PdfPipelineOptions)
     assert options.queue_max_size == PIPELINE_QUEUE_MAX_SIZE
     assert PIPELINE_QUEUE_MAX_SIZE < 4
 

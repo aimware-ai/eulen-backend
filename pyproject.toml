@@ -528,6 +528,16 @@ ignore_missing_imports = true
 module = ["pyarrow.*"]
 ignore_missing_imports = true
 
+# `fontTools` ships no `py.typed` marker. Same narrowing as every entry above, and the
+# boundary is one function: `tests/eulen/knowledge/ingestion/conftest.py`'s
+# `embedded_cmap_pdf`, which builds §10.3.3 gate 1's fixture — a Type0 font with an
+# embedded CMap and no `/ToUnicode` — and returns `bytes`. Nothing the library hands back
+# leaves that function, and it is a **test** dependency: nothing on the request path
+# imports it, so this override cannot loosen the checking of anything that ships.
+[[tool.mypy.overrides]]
+module = ["fontTools.*"]
+ignore_missing_imports = true
+
 # The bake-off's own dependencies (§33.1 item 1). `easyocr` and `paddleocr` ship no
 # `py.typed`, and `datasets` is the corpus builder's only untyped import. Narrowed to the
 # three, for the same reason every override above is: the boundary is
