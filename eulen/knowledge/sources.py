@@ -296,6 +296,17 @@ class SourceRequest:
     the student actually asked.
     """
 
+    background: bool = False
+    """Whether this consultation is work no student is waiting on (§32.73).
+
+    §32.73's pacing gate lets a background caller spend every token *except* the reserve that
+    keeps a turn its own, because the two kinds of work have different deadlines: a turn has
+    eight seconds and somebody watching, while Deep Research's batches (§12.1), §14.3's
+    recurring monitoring and the retraction sweep all have their own schedule and can take
+    what is left. The default is `False` — interactive — so a new caller is protected by
+    omission rather than exposed by it.
+    """
+
     scope: object | None = None
     """§10.6's explicit per-turn narrowing, or `None` for automatic.
 

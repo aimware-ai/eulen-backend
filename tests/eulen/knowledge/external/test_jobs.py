@@ -21,7 +21,9 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config import Environment, load_settings
 from eulen.data.engine import Database
+from eulen.data.redis import RedisConnection
 from eulen.data.scheduling import DueWork
 from eulen.knowledge.external.credibility import CredibilityStore, excluded
 from eulen.knowledge.external.jobs import (
@@ -32,8 +34,21 @@ from eulen.knowledge.external.jobs import (
     refresh_retractions,
 )
 from eulen.knowledge.external.models import SourceRecord
+from eulen.knowledge.external.pacing import ProviderPacer
 from eulen.knowledge.external.providers import ProviderError
 from eulen.knowledge.external.providers.crossref import CrossrefProvider
+
+
+def unpaced() -> ProviderPacer:
+    """A gate that cannot refuse, so the sweep tests exercise the walk rather than the ceiling.
+
+    An unconfigured `RedisConnection` fails §32.73's gate open (§21.4's posture for an
+    infrastructure control); Crossref is a real vendor with a real policy row.
+    """
+    return ProviderPacer(
+        RedisConnection(load_settings(Environment.TEST).model_copy(update={"redis_url": None}))
+    )
+
 
 RETRACTED = "10.1016/j.retracted.2019.01"
 NOW = datetime(2026, 8, 28, 12, 0, tzinfo=UTC)
@@ -59,6 +74,7 @@ def sweep(database: Database, crossref: CrossrefProvider) -> dict[str, Any]:
         CONTEXT_KNOWLEDGE: RetractionSweep(
             database=database,
             crossref=crossref,
+            pacer=unpaced(),
             interval=timedelta(hours=24),
             timeout_seconds=5.0,
         )

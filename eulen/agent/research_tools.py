@@ -193,6 +193,7 @@ async def _run_search(
         university_id=context.university_id,
         major_id=context.major_id,
         user_id=context.user_id,
+        background=True,
     )
     grounding = await retrieval.descend(
         knowledge.registry,

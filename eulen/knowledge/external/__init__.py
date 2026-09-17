@@ -29,6 +29,7 @@ system prompt.
 | `sanitize` | §21.4's hidden-content stripping: CSS-hidden, `aria-hidden`, zero-width |
 | `boundary` | The choke point itself: the fixed order above, and `trafilatura` |
 | `throttle` | §32.61's per-host limiting, adaptive backoff, and `429`/`Retry-After` |
+| `pacing` | §32.73's vendor policy table, and the gate every content API call passes |
 | `fetch` | §32.43's escalation ladder: `curl-cffi` → Firecrawl hosted → hosted browser over CDP |
 | `firecrawl` | The Firecrawl SDK boundary — hosted only (§32.42), typed at the edge |
 | `cache` | §10.10's shared scraped-content cache, content-scoped and never user-scoped |
@@ -38,7 +39,7 @@ system prompt.
 | `providers/` | One module per API: OpenAlex, DOAJ, Crossref, PubMed/PMC, arXiv, Springer, Elicit |
 | `academic` | Rung 3 — the academic stack, assembled and ranked |
 | `papers` | Rung 4 — Firecrawl `read_paper` / `search_papers`, passage-level where coverage fits |
-| `websearch` | Rung 5 — Tavily primary, Brave secondary, behind one `WebSearch` protocol |
+| `websearch` | Rung 5 — Brave primary, Tavily secondary (§32.11), behind one `WebSearch` protocol |
 | `models` | §4.2's `source_records` and `web_cache`, and the deterministic document identity |
 | `jobs` | §32.40's scheduled retraction sweep |
 

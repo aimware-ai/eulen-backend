@@ -45,7 +45,8 @@ from eulen.knowledge.external.boundary import RawResponse
 from eulen.knowledge.external.cache import WebCache
 from eulen.knowledge.external.fetch import AuthenticationWallError, ThrottledError
 from eulen.knowledge.external.guard import SSRFRejectedError
-from eulen.knowledge.external.websearch import DiscoveryPacing, SearchResult, WebSearchSource
+from eulen.knowledge.external.pacing import POLICIES, ProviderPacer, ProviderPolicy
+from eulen.knowledge.external.websearch import SearchResult, WebSearchSource
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
 from eulen.knowledge.rerank import NoReranker
 from eulen.knowledge.sources import SourceKind, SourceRequest
@@ -139,16 +140,26 @@ async def disabled_student(database: Database) -> uuid.UUID:
         return user.id
 
 
-def unpaced() -> DiscoveryPacing:
+def stub_policies(*, rate: float = 1.0, burst: int = 2) -> dict[str, ProviderPolicy]:
+    """§32.73's table plus the stub vendor.
+
+    **The gate refuses an unknown vendor by design** — a provider added without a policy would
+    silently be unpaced, which is the defect the table exists to close — so a fake provider has
+    to be declared here rather than assumed by name.
+    """
+    return {**POLICIES, "stub": ProviderPolicy(vendor="stub", rate_per_second=rate, burst=burst)}
+
+
+def unpaced() -> ProviderPacer:
     """A pacing gate that cannot refuse, for the tests that are not about pacing.
 
-    An unconfigured `RedisConnection` fails the bucket open (§21.4's posture for an
+    An unconfigured `RedisConnection` fails the gate open (§21.4's posture for an
     infrastructure control), which keeps every test that predates the ceiling testing the
     thing it was written to test.
     """
-    return DiscoveryPacing(
+    return ProviderPacer(
         RedisConnection(load_settings(Environment.TEST).model_copy(update={"redis_url": None})),
-        requests_per_second=5.0,
+        policies=stub_policies(),
     )
 
 
@@ -158,7 +169,7 @@ def rung(
     metering: CreditService,
     provider: StubSearch,
     ladder: StubLadder,
-    pacing: DiscoveryPacing | None = None,
+    pacer: ProviderPacer | None = None,
     ttl_hours: int = 168,
 ) -> WebSearchSource:
     return WebSearchSource(
@@ -168,7 +179,7 @@ def rung(
         database=database,
         reranker=NoReranker(),
         metering=metering,
-        pacing=pacing or unpaced(),
+        pacer=pacer or unpaced(),
         english_configuration="english",
         arabic_configuration="arabic",
     )
@@ -350,8 +361,9 @@ async def test_a_provider_at_its_own_ceiling_is_recorded_and_not_billed(
     """
     from eulen.accounts import subscriptions
 
-    pace = DiscoveryPacing(redis, requests_per_second=0.001)
-    assert await pace.allows("stub")
+    pace = ProviderPacer(redis, policies=stub_policies(rate=0.001, burst=1))
+    async with pace.reserve("stub", timeout_seconds=1.0) as spent:
+        assert spent.allowed
 
     async with database.session() as db:
         subscription = await subscriptions.resolve(db, enabled_student)
@@ -363,7 +375,7 @@ async def test_a_provider_at_its_own_ceiling_is_recorded_and_not_billed(
         metering=metering,
         provider=provider,
         ladder=StubLadder(),
-        pacing=pace,
+        pacer=pace,
     ).search(request(enabled_student))
 
     async with database.session() as db:

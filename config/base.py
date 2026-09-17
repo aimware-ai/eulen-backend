@@ -770,30 +770,26 @@ class AppSettings(BaseSettings):
     """Credential for whichever provider `web_search_provider` selects. One variable,
     not one per vendor, because the provider sits behind one interface (§32.11)."""
 
-    web_search_requests_per_second: float = Field(default=5.0, gt=0.0)
-    """Eulen's own ceiling on discovery calls to the configured search vendor (§32.11).
+    disabled_retrieval_providers: tuple[str, ...] = ()
+    """Outbound content vendors this deployment must not call (§32.44, §32.73).
 
-    **Stated separately from the vendor's published limit, and deliberately far beneath
-    it.** Brave publishes 50 requests/second on the Search tier; Tavily publishes no
-    per-second figure at all, so the stricter thing Eulen can be certain of is the one that
-    is unstated. An order of magnitude of headroom is what turns "we believe we are inside
-    the limit" into "we cannot be outside it whatever the limit is", and it costs nothing
-    the product can feel.
+    **The availability fact §32.44 requires and four of §10.7's providers cannot express.**
+    `doaj`, `crossref`, `arxiv` and `pubmed` need no key, so their `available()` returned
+    `True` unconditionally: no configuration could stop Eulen calling them, and a vendor
+    incident, a lapsed agreement or a legal takedown had no lever short of a code deploy.
+    §32.44's rule that configuration is never *availability* has a mirror image — availability
+    has to be something configuration can decide.
 
-    **Nothing in Eulen's own behaviour approaches it.** §10.9 makes web search one call per
-    turn, §4.10.1 makes it available only to students who enabled it, and §18.2 makes it
-    payable only from the separate web-search quota. This is the bound for the case the
-    product does not design for — a burst of simultaneous turns, or a retry storm — where
-    the alternative is the vendor answering `429` and Eulen recording `error` rungs
-    (§10.11) it did not have to earn. It was 1.5 while the value existed only inside §33.1
-    item 7's benchmark, where its job was to keep the *measurement* off the vendor's limiter
-    rather than to bound production.
+    Names are §32.73's vendor keys: `arxiv`, `doaj`, `pubmed`, `openalex`, `springer`,
+    `elicit`, `crossref`, `brave`, `tavily`, `firecrawl`. An unrecognised name is a boot
+    failure rather than a no-op, because a deployment that believed it had stopped calling a
+    vendor would otherwise still be calling it (§30.3). Supplied as a JSON array, e.g.
+    `["arxiv"]`; the empty default disables nothing.
 
-    Enforced by `WebSearchSource` through the same Redis token bucket §21.4's per-host
-    throttle uses, so the ceiling holds across replicas (§30.1) instead of per process, and
-    the bucket holds about one second of the configured rate so the burst is bounded too. A
-    refusal is `not_checked` with `rate_limited`: Eulen declined to ask, which §10.11 keeps
-    distinct from asking and failing."""
+    What a disabled vendor reports depends on who owns it. Rung 4 and rung 5 have one vendor
+    each, so disabling it makes the rung `source_unavailable`. A disabled academic provider is
+    simply one fewer in rung 3's fan-out, which is the same fact §10.7 already expresses for
+    an unset key — fewer providers answered."""
 
     openalex_api_key: str | None = None
     """OpenAlex credential. Metered since February 2026, so this is a real cost line

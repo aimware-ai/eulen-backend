@@ -27,7 +27,6 @@ and is not relied on for coverage. What it is relied on for is the exclusion abo
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
 from typing import Any, Final
 
 import httpx2
@@ -145,49 +144,47 @@ class CrossrefProvider:
             return None
         return _signals(message)
 
-    async def retracted_dois(
-        self, *, since: str | None = None, timeout: float, page_limit: int = 20
-    ) -> AsyncIterator[str]:
-        """Every DOI Crossref reports as retracted, newest first (§32.40).
+    async def retraction_page(
+        self, *, cursor: str, since: str | None, timeout: float
+    ) -> tuple[tuple[str, ...], str | None]:
+        """One page of §32.40's retraction walk, cursor in and cursor out (§32.73).
 
-        A cursor walk rather than offset paging: Crossref's deep paging is cursor-based, and
-        an offset walk over a set that grows while it is being read skips and repeats rows.
+        **A page at a time rather than a generator that walks the whole set**, because §32.73
+        paces the *caller*: a sweep has to be able to spend a pacing slot between pages, and a
+        generator that owns its own loop cannot be paced from outside — it would either have
+        to sleep internally, which is the provider-local delay this design refuses, or run the
+        whole walk unpaced, which is what it did before.
 
-        `page_limit` bounds the walk. The sweep is incremental — `since` narrows it to what
-        has changed — and an unbounded walk on the first run would pull the entire retraction
-        corpus in one job. Bounding it means the first sweep takes several runs to converge,
-        which is correct for a job that runs daily and wrong only if it never ran again.
+        The caller bounds the walk; `None` for the outgoing cursor means there are no more
+        pages. A cursor that does not advance terminates the walk here rather than looping,
+        because a vendor repeating a cursor would otherwise be an infinite sweep.
         """
-        cursor = "*"
-        for _ in range(page_limit):
-            filters = [RETRACTION_FILTER]
-            if since:
-                filters.append(f"from-update-date:{since}")
-            payload = await get_json(
-                self._client,
-                NAME,
-                WORKS_ENDPOINT,
-                params=self._params(
-                    filter=",".join(filters),
-                    rows=MAX_ROWS,
-                    cursor=cursor,
-                    select="DOI,update-to",
-                ),
-                timeout=timeout,
-            )
-            message = payload.get("message") if isinstance(payload, dict) else None
-            if not isinstance(message, dict):
-                raise ProviderError(NAME, "the response carried no message")
-            items = message.get("items")
-            if not isinstance(items, list) or not items:
-                return
-            for item in items:
-                for doi in _retracted_dois(item):
-                    yield doi
-            next_cursor = text_field(message, "next-cursor")
-            if not next_cursor or next_cursor == cursor:
-                return
-            cursor = next_cursor
+        filters = [RETRACTION_FILTER]
+        if since:
+            filters.append(f"from-update-date:{since}")
+        payload = await get_json(
+            self._client,
+            NAME,
+            WORKS_ENDPOINT,
+            params=self._params(
+                filter=",".join(filters),
+                rows=MAX_ROWS,
+                cursor=cursor,
+                select="DOI,update-to",
+            ),
+            timeout=timeout,
+        )
+        message = payload.get("message") if isinstance(payload, dict) else None
+        if not isinstance(message, dict):
+            raise ProviderError(NAME, "the response carried no message")
+        items = message.get("items")
+        if not isinstance(items, list) or not items:
+            return (), None
+        found = tuple(doi for item in items for doi in _retracted_dois(item))
+        next_cursor = text_field(message, "next-cursor")
+        if not next_cursor or next_cursor == cursor:
+            return found, None
+        return found, next_cursor
 
 
 def _retracted_dois(item: object) -> tuple[str, ...]:

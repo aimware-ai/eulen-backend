@@ -53,11 +53,11 @@ records to §25.2 under `Activity.WEB_SEARCH_EVALUATION`.
 
 **Rate discipline, read from production configuration.** Every outbound call is paced, and
 retries are bounded with exponential backoff and jitter. **The rates are the product's own**
-— `web_search_requests_per_second` for provider calls and `fetch_host_requests_per_minute` for
-same-host fetches, the latter through the very `build_host_throttle` the request path uses —
-rather than numbers this harness keeps to itself. A benchmark paced differently from what ships
-measures something the product does not do, and `--provider-rps` survives only to slow a smoke
-run down. One deliberate asymmetry: the harness *paces* where the product *refuses* (its
+— each vendor's `pacing.POLICIES` row for provider calls and `fetch_host_requests_per_minute`
+for same-host fetches, the latter through the very `build_host_throttle` the request path uses
+— rather than numbers this harness keeps to itself. A benchmark paced differently from what
+ships measures something the product does not do, and `--provider-rps` survives only to slow a
+smoke run down. One deliberate asymmetry: the harness *paces* where the product *refuses* (its
 limiter waits for the next slot, `WebSearchSource` returns `rate_limited`), because a run has
 to complete every call it then counts, and a dropped discovery would silently leave a cell
 short. The published ceilings are far above all of this, and a benchmark that trips a vendor's
@@ -90,6 +90,7 @@ from eulen.knowledge.external.fetch import BrowserFetcher, FetchLadder
 from eulen.knowledge.external.firecrawl import FirecrawlClient
 from eulen.knowledge.external.guard import normalise_url
 from eulen.knowledge.external.language import letter_count, script_ratio
+from eulen.knowledge.external.pacing import policy_for
 from eulen.knowledge.external.throttle import host_of
 from eulen.knowledge.external.websearch import MAX_FETCHES, BraveSearch, TavilySearch, WebSearch
 from eulen.knowledge.runtime import build_fetch_policy, build_host_throttle
@@ -505,10 +506,13 @@ async def run(args: argparse.Namespace) -> int:
         concurrency=args.fetch_concurrency,
         host_rpm=settings.fetch_host_requests_per_minute,
     )
-    # §32.11's production ceiling, not a number the harness keeps for itself. `--provider-rps`
-    # survives only to slow a smoke run down; the default is what ships.
-    provider_rps = args.provider_rps or settings.web_search_requests_per_second
-    limiters = {p.name: RateLimiter(provider_rps) for p in providers}
+    # §32.73's production ceilings, read from the table the product reads rather than from a
+    # copy of it — and per provider rather than one number for both, because Brave's policy
+    # and Tavily's differ exactly as their published limits do. `--provider-rps` survives only
+    # to slow a smoke run down; the default is what ships.
+    rates = {provider.name: policy_for(provider.name).rate_per_second for provider in providers}
+    limiters = {name: RateLimiter(rate) for name, rate in rates.items()}
+    provider_rps = max(rates.values())
     budget = Budget(limit=args.call_budget)
 
     started = datetime.now(UTC)

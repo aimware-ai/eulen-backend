@@ -311,6 +311,7 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     ctx[CONTEXT_KNOWLEDGE] = RetractionSweep(
         database=ctx[CONTEXT_DATABASE],
         crossref=knowledge.crossref,
+        pacer=knowledge.pacer,
         interval=timedelta(hours=settings.retraction_refresh_hours),
         timeout_seconds=settings.fetch_timeout_seconds,
     )

@@ -36,15 +36,17 @@ mapping would silently stop firing on exactly the failure path it exists for. Br
 no SDK and uses the shared client. Both are constructed from one `FetchPolicy`, which is what
 §33.1 item 7's "scored on the same measure" actually requires.
 
-**Eulen's own rate ceiling, stated apart from the vendor's** (§32.11). Discovery is one call
-per turn, only for a student who enabled it, and only from the separate quota — so the product
-never approaches a vendor's capacity. But "the product does not design for it" is not the same
-as "it cannot happen": a burst of simultaneous turns would otherwise reach a vendor unbounded
-and come back as `429`s Eulen spent nothing to earn. `web_search_requests_per_second` bounds
-that through the same Redis token bucket §21.4's per-host throttle uses, so the ceiling belongs
-to the fleet rather than to one replica (§30.1). A refusal is `not_checked` with
-`rate_limited`, and it is decided *before* the credit reservation — Eulen declined to ask, so
-there is no call to charge for and §10.11's distinction between not asking and failing holds.
+**Eulen's own rate ceiling, stated apart from the vendor's** (§32.11, §32.73). Discovery is one
+call per turn, only for a student who enabled it, and only from the separate quota — so the
+product never approaches a vendor's capacity. But "the product does not design for it" is not
+the same as "it cannot happen": a burst of simultaneous turns would otherwise reach a vendor
+unbounded and come back as `429`s Eulen spent nothing to earn. The ceiling now lives in
+`pacing.POLICIES` with every other outbound vendor's, and is enforced by the same fleet-wide
+gate rung 3 uses; the setting this rung used to own was retired so that one number cannot have
+two owners, and the gate also gives this vendor a cooldown on a `429` instead of another call
+next turn. A refusal is `not_checked` with `rate_limited`, and it is decided *before* the credit
+reservation — Eulen declined to ask, so there is no call to charge for and §10.11's distinction
+between not asking and failing holds.
 
 **This is the one user-toggleable source** (§4.10.1, §10.9). A student who has not enabled it
 gets `not_checked` with `not_entitled` — recorded, so an answer that could have been better
@@ -124,7 +126,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import math
 import re
 import time
 import uuid
@@ -143,7 +144,6 @@ from eulen.accounts.credits import CreditService
 from eulen.accounts.metering import Action
 from eulen.accounts.models import User
 from eulen.data.engine import Database
-from eulen.data.redis import RedisConnection
 from eulen.knowledge.external import boundary
 from eulen.knowledge.external.cache import WebCache
 from eulen.knowledge.external.fetch import (
@@ -154,11 +154,11 @@ from eulen.knowledge.external.fetch import (
 )
 from eulen.knowledge.external.guard import SSRFRejectedError, normalise_url
 from eulen.knowledge.external.materialise import ExternalCandidate, materialise_all
+from eulen.knowledge.external.pacing import ProviderPacer
 from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import Reranker
 from eulen.knowledge.sources import SourceKind, SourceOutcome, SourceRequest
-from eulen.security.ratelimit import TokenBucket
 
 logger = logging.getLogger(__name__)
 
@@ -254,14 +254,6 @@ Each fetch is a full trip down §32.43's ladder and through §21.4's pipeline, a
 upper rungs cost real money per page (§18.9 Group F). Three is enough that one blocked or
 empty page does not lose the rung, and few enough that a web-search call has a bounded cost
 the ~31.6-credit weight (§18.3) can honestly represent.
-"""
-
-PROVIDER_SEGMENT: Final = "web-search-provider"
-"""Key segment for §32.11's own rate ceiling, under §4.4's application-cache role.
-
-Separate from `throttle.SEGMENT` on purpose: that one keys *hosts Eulen reads* and this one
-keys *the vendor Eulen asks*, and a deployment's per-host politeness and its vendor ceiling
-are two different promises that would be unreadable if they shared a counter.
 """
 
 
@@ -510,55 +502,13 @@ def _as_results(
     return tuple(found)
 
 
-class DiscoveryPacing:
-    """§32.11's own ceiling on discovery calls to the configured vendor.
-
-    **Not the vendor's limit, and deliberately an order of magnitude below it.** Brave
-    publishes 50 requests/second on the Search tier and Tavily publishes no per-second figure
-    at all, so the binding unknown is the unstated one; `web_search_requests_per_second` is
-    sized against that rather than against the published number, and the derivation lives
-    with the value in `config/base.py`.
-
-    **A token bucket rather than the fixed window §6.4's user limiter uses**, because here
-    the rate *is* the entire obligation — a window admits its whole allowance either side of
-    a boundary, which is twice what Eulen promised a vendor. `security/ratelimit.py` records
-    why the same module carries both mechanisms.
-
-    Redis-backed so the ceiling belongs to the fleet rather than to one replica (§30.1). A
-    per-process limiter under N replicas is an N-times-larger limit that changes whenever the
-    platform scales, which is not a limit.
-    """
-
-    def __init__(self, connection: RedisConnection, *, requests_per_second: float) -> None:
-        self._bucket = TokenBucket(connection, segment=PROVIDER_SEGMENT)
-        self._requests_per_second = requests_per_second
-        self._burst = max(1, math.ceil(requests_per_second))
-        """About one second of the configured rate, so the burst is bounded by capacity
-        rather than by the rate alone: a few turns starting together proceed, a sustained
-        storm does not."""
-
-    async def allows(self, provider: str) -> bool:
-        """Whether one discovery call to `provider` may be made now.
-
-        Keyed by provider as well as by segment, so switching `WEB_SEARCH_PROVIDER` gives the
-        new vendor its own bucket rather than inheriting the old one's spent tokens — the
-        ceiling is a promise made to whichever vendor is configured.
-        """
-        decision = await self._bucket.try_consume(
-            provider,
-            capacity=self._burst,
-            refill_per_second=self._requests_per_second,
-        )
-        return decision.allowed
-
-
 class WebSearchSource:
-    """§10.1.1's rung 5: discovery, then the ladder, then the boundary (§10.9, §18.2).
+    """§10.1.1's rung 5: discovery, then the ladder, then the boundary (§10.9, §18.2, §32.73).
 
-    Holds the provider, the fetch ladder, the shared cache, the metering service and
-    §32.11's own pacing. The metering is here rather than in the descent because §18.2's
-    quota is a property of *this rung* — no other source in the hierarchy draws a pool of its
-    own — and putting it in the descent would make the descent know which rungs cost money.
+    Holds the provider, the fetch ladder, the shared cache, the metering service and §32.73's
+    pacing gate. The metering is here rather than in the descent because §18.2's quota is a
+    property of *this rung* — no other source in the hierarchy draws a pool of its own — and
+    putting it in the descent would make the descent know which rungs cost money.
     """
 
     def __init__(
@@ -570,9 +520,10 @@ class WebSearchSource:
         database: Database,
         reranker: Reranker,
         metering: CreditService,
-        pacing: DiscoveryPacing,
+        pacer: ProviderPacer,
         english_configuration: str,
         arabic_configuration: str,
+        disabled: frozenset[str] = frozenset(),
     ) -> None:
         self._provider = provider
         self._ladder = ladder
@@ -580,9 +531,10 @@ class WebSearchSource:
         self._database = database
         self._reranker = reranker
         self._credits = metering
-        self._pacing = pacing
+        self._pacer = pacer
         self._english = english_configuration
         self._arabic = arabic_configuration
+        self._disabled = disabled
 
     @property
     def kind(self) -> SourceKind:
@@ -596,17 +548,27 @@ class WebSearchSource:
         configuration, while the toggle answers "may Eulen do it for this student", which is
         consent. Collapsing them would record a student's switched-off preference as
         `source_unavailable` — a claim about Eulen's plumbing rather than about their choice.
+
+        **An operator's disabled list is checked here and not folded into the provider.** The
+        four keyless academic providers report `available()` unconditionally, so before
+        `DISABLED_RETRIEVAL_PROVIDERS` existed there was no configuration fact that could stop
+        Eulen calling a vendor — no incident, no legal takedown, no vendor request. This is
+        that fact, and it lives in the rung because §32.44 makes availability a source's own
+        answer.
         """
-        return self._provider.available()
+        return self._provider.available() and self._provider.name not in self._disabled
 
     async def search(self, request: SourceRequest) -> SourceOutcome:
-        """Discover, meter, fetch, extract, rank (§10.9, §18.2, §21.4).
+        """Discover, meter, fetch, extract, rank (§10.9, §18.2, §21.4, §32.73).
 
-        **The provider ceiling is checked before the credit reservation, and that order is
-        the point** (§32.11, §18.5). A call Eulen paced itself out of never reaches the
-        vendor, so it has nothing to charge for: reserving first and settling later would
-        bill a student for a discovery call that was never made, and §18.3's weight is the
-        cost of a call that happened.
+        **The vendor ceiling is taken before the credit reservation, and everything after it
+        runs inside the same context manager** (§32.11, §18.5). A call Eulen paced itself out
+        of never reaches the vendor, so it has nothing to charge for: reserving first and
+        settling later would bill a student for a discovery call that was never made, and
+        §18.3's weight is the cost of a call that happened. Holding the gate open across the
+        call is also what lets this vendor's two refusals — a `429` and a rejected credential
+        — cool it down, because the exception passes through the gate on its way out, before
+        the handler below records `error` for the turn.
         """
         started = time.monotonic()
         permission = await self._permitted(request)
@@ -618,18 +580,32 @@ class WebSearchSource:
                 not_checked_reason=permission,
             )
 
-        if not await self._pacing.allows(self._provider.name):
-            logger.info(
-                "Discovery is at Eulen's own provider ceiling; the rung is skipped",
-                extra={"retrieval_source": self.kind.value},
-            )
-            return SourceOutcome(
-                source=self.kind,
-                rung=0,
-                state=CapabilityState.NOT_CHECKED,
-                not_checked_reason=NotCheckedReason.RATE_LIMITED,
-            )
+        async with self._pacer.reserve(
+            self._provider.name,
+            timeout_seconds=request.deadline_seconds,
+            background=request.background,
+        ) as decision:
+            if not decision.allowed:
+                logger.info(
+                    "Discovery is at Eulen's own provider ceiling; the rung is skipped",
+                    extra={
+                        "retrieval_source": self.kind.value,
+                        "provider_vendor": self._provider.name,
+                        "provider_refusal": (
+                            decision.refusal.value if decision.refusal is not None else ""
+                        ),
+                    },
+                )
+                return SourceOutcome(
+                    source=self.kind,
+                    rung=0,
+                    state=CapabilityState.NOT_CHECKED,
+                    not_checked_reason=NotCheckedReason.RATE_LIMITED,
+                )
+            return await self._consult_metered(request, started)
 
+    async def _consult_metered(self, request: SourceRequest, started: float) -> SourceOutcome:
+        """The credit reservation, the consult, and the settlement (§18.5)."""
         reservation = await self._reserve(request)
         if reservation is None:
             return SourceOutcome(
@@ -912,9 +888,7 @@ __all__ = [
     "BRAVE_SEARCH_LANGUAGES",
     "DISCOVERY_TIMEOUT_MARGIN",
     "MAX_FETCHES",
-    "PROVIDER_SEGMENT",
     "BraveSearch",
-    "DiscoveryPacing",
     "SearchResult",
     "TavilySearch",
     "WebSearch",

@@ -35,6 +35,13 @@ fallback triggers, not terminal conditions: a provider that is unconfigured, rat
 down contributes no candidates and the rung above it records why. The rung, not the
 provider, decides what that means for the descent.
 
+**A timeout, a rejected credential and a rate limit are three different facts**, so they leave
+this package as three different exceptions — `ProviderError`, `ProviderRejectedError` and
+`ProviderRateLimitedError` — and `pacing.ProviderPacer` is what turns the last two into a
+cooldown and a skip rather than another live round trip on the next turn. Collapsing them into
+one `ProviderError` was how a revoked key could cost a request per turn indefinitely and a
+`429` could be re-hit at full rate until a vendor escalated.
+
 **Both Arabic surfaces are re-verified locally before they can ground anything**
 (§10.7.1). `openalex` and `doaj` both expose an Arabic filter and both flags are
 demonstrably noisy; `language.LanguageVerifier` is applied by the rung to every candidate a
@@ -110,6 +117,64 @@ class ProviderError(RuntimeError):
         super().__init__(f"{provider} could not be reached: {detail}.")
 
 
+class ProviderRejectedError(ProviderError):
+    """A provider refused the request on identity or permission grounds — HTTP 401 or 403.
+
+    **Its own type because the remedy is different.** A revoked key, an unapproved plan or a
+    lapsed contract fails *every* turn identically and for as long as nobody notices, so the
+    pacing layer cools the vendor down on the first one rather than paying a live round trip
+    per turn to be told the same thing. The turn that hits it still records `error`: the rung
+    did ask, and the answer was no.
+    """
+
+    def __init__(self, provider: str, status: int) -> None:
+        self.status = status
+        super().__init__(provider, f"HTTP {status} and the request was rejected")
+
+
+class ProviderRateLimitedError(ProviderError):
+    """A provider asked Eulen to slow down — HTTP 429, or a 5xx carrying `Retry-After`.
+
+    **Carries the header rather than interpreting it.** The one parser for both permitted
+    spellings is `throttle.retry_after_delay`, and the component that owns the pacing state is
+    the one entitled to decide how long a vendor is left alone, so this type passes the raw
+    value through and decides nothing.
+    """
+
+    def __init__(self, provider: str, *, status: int, retry_after: str | None) -> None:
+        self.status = status
+        self.retry_after = retry_after
+        super().__init__(provider, f"HTTP {status} and Eulen was asked to slow down")
+
+
+def raise_for_status(provider: str, response: httpx2.Response) -> None:
+    """Turn a provider's error status into the type that says what to do about it.
+
+    Three outcomes rather than one, because they have three different remedies.
+    `ProviderRejected` is a configuration fault and cools the vendor down immediately.
+    `ProviderRateLimited` is an instruction Eulen obeys, with the header passed through
+    untouched. Anything else is an ordinary failure that has to repeat before it changes
+    anything about the pacing state.
+
+    **A 5xx carrying `Retry-After` counts as rate limiting.** RFC 9110 permits the header on
+    any response and names 503 explicitly, and a vendor asking to be left alone should not
+    have to choose one particular status to be understood.
+
+    Called before the body is parsed, so a rate-limit page or an HTML error document never
+    reaches a JSON decoder and surfaces as a parse error that says nothing about what
+    happened.
+    """
+    status = response.status_code
+    if status < 400:
+        return
+    if status in (401, 403):
+        raise ProviderRejectedError(provider, status)
+    retry_after = response.headers.get("retry-after")
+    if status == 429 or (status >= 500 and retry_after):
+        raise ProviderRateLimitedError(provider, status=status, retry_after=retry_after)
+    raise ProviderError(provider, f"HTTP {status}")
+
+
 async def get_json(
     client: httpx2.AsyncClient,
     provider: str,
@@ -132,8 +197,7 @@ async def get_json(
         )
     except Exception as error:
         raise ProviderError(provider, type(error).__name__) from error
-    if response.status_code >= 400:
-        raise ProviderError(provider, f"HTTP {response.status_code}")
+    raise_for_status(provider, response)
     try:
         return response.json()
     except Exception as error:
@@ -156,8 +220,7 @@ async def post_json(
         )
     except Exception as error:
         raise ProviderError(provider, type(error).__name__) from error
-    if response.status_code >= 400:
-        raise ProviderError(provider, f"HTTP {response.status_code}")
+    raise_for_status(provider, response)
     try:
         return response.json()
     except Exception as error:
@@ -180,8 +243,7 @@ async def get_text(
         )
     except Exception as error:
         raise ProviderError(provider, type(error).__name__) from error
-    if response.status_code >= 400:
-        raise ProviderError(provider, f"HTTP {response.status_code}")
+    raise_for_status(provider, response)
     return response.text
 
 
@@ -271,11 +333,14 @@ __all__ = [
     "MAX_ABSTRACT_CHARACTERS",
     "AcademicProvider",
     "ProviderError",
+    "ProviderRateLimitedError",
+    "ProviderRejectedError",
     "clean_abstract",
     "get_json",
     "get_text",
     "int_field",
     "parse_xml",
     "post_json",
+    "raise_for_status",
     "text_field",
 ]

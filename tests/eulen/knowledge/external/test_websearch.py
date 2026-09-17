@@ -25,9 +25,9 @@ from config import Environment, load_settings
 from config.base import WebSearchProvider
 from eulen.data.redis import RedisConnection
 from eulen.knowledge.external.fetch import FetchPolicy
+from eulen.knowledge.external.pacing import ProviderPacer
 from eulen.knowledge.external.websearch import (
     BraveSearch,
-    DiscoveryPacing,
     SearchResult,
     TavilySearch,
     WebSearch,
@@ -49,17 +49,16 @@ def client(handler: Handler) -> httpx2.AsyncClient:
     return httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
 
 
-def unpaced() -> DiscoveryPacing:
+def unpaced() -> ProviderPacer:
     """A pacing gate that cannot refuse anything, for the tests that are not about pacing.
 
-    Built on an unconfigured `RedisConnection`, which fails the bucket open (§21.4's posture
-    for an infrastructure control). This file's subjects are the protocol, the language
-    parameter and the toggle; pacing is exercised against a real broker in
-    `test_websearch_rung.py` and `test_ratelimit.py`.
+    Built on an unconfigured `RedisConnection`, which fails the gate open (§21.4's posture for
+    an infrastructure control). This file's subjects are the protocol, the language parameter
+    and the toggle; pacing is exercised against a real broker in `test_websearch_rung.py` and
+    `test_pacing.py`.
     """
-    return DiscoveryPacing(
-        RedisConnection(load_settings(Environment.TEST).model_copy(update={"redis_url": None})),
-        requests_per_second=5.0,
+    return ProviderPacer(
+        RedisConnection(load_settings(Environment.TEST).model_copy(update={"redis_url": None}))
     )
 
 
@@ -399,7 +398,7 @@ async def test_the_rung_hands_the_provider_the_turns_language() -> None:
         database=None,  # type: ignore[arg-type]
         reranker=None,  # type: ignore[arg-type]
         metering=None,  # type: ignore[arg-type]
-        pacing=unpaced(),
+        pacer=unpaced(),
         english_configuration="english",
         arabic_configuration="arabic",
     )

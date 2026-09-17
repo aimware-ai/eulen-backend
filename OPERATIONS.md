@@ -486,6 +486,54 @@ these settings and builds its per-host throttle through the request path's own c
 
 ---
 
+### Outbound vendor pacing (§32.73)
+
+Every call Eulen makes to a content API passes one gate, whose policy lives in
+`eulen/knowledge/external/pacing.py`: vendor facts in code rather than in the environment
+(§30.3), and one row per vendor with its derivation beside it. Retrieval rungs take their slot
+as interactive work; §32.40's sweep, §14.3's monitoring and Deep Research's batches take theirs
+as *background* and can never spend the reserve a turn needs.
+
+| Vendor | Rate | Burst | Daily | Basis |
+|---|---|---|---|---|
+| OpenAlex | 1/s | 2 | 900 | $1/day ÷ $0.001 a search, less 10% |
+| DOAJ | 1/s | 2 | — | their 2/s "system-wide", halved for the ambiguity |
+| Crossref | 1/s | 2 | — | no published figure; §21.4's norm |
+| PubMed | 3/s | 2 | — | their unkeyed 3/s |
+| arXiv | 1 per 3 s | 1 | — | their stated rule, plus one request in flight |
+| Springer | 100/min | 2 | 400 | their 100/min and 500/day, less 20% |
+| Elicit | 50/min | 2 | — | their 100/min per IP, halved |
+| Brave | 5/s | 5 | — | 50/s published, less an order of magnitude |
+| Tavily | 1/s | 2 | — | no published figure; §21.4's norm |
+| Firecrawl | 1/s | 5 | — | no published figure; §21.4's norm |
+
+**A refusal is a skip, never a wait.** Every penalty is longer than the whole ≤8-second descent
+— 60 seconds by default, 300 for Elicit, which the vendor states as the length of its own block
+— so a wait could not succeed inside a turn. What a refusal looks like depends on who was
+skipped: a refused academic provider is one fewer source in rung 3's fan-out; a refused vendor
+with a rung of its own is `not_checked`/`rate_limited` for that rung; and a rung whose *every*
+provider was refused is `not_checked`/`rate_limited` rather than `error` or `empty`.
+
+**What to do about each `provider_refusal` code on the fan-out log line:**
+
+| Code | Means | First action |
+|---|---|---|
+| `rate` | The vendor's own rate is spent | Nothing at launch volumes. Sustained means the ceiling is below real demand — revisit the row against measured `retrieval_events` |
+| `single_flight` | Another replica holds arXiv's one slot | Nothing. This is arXiv's rule working |
+| `cooldown` | The vendor signalled overload, or refused the credential | A `429`-driven cooldown clears itself. Repeated cooldowns with a `401`/`403` behind them are a key or plan problem, not load |
+| `daily_budget` | A metered allowance is spent for the UTC day | Nothing at launch volumes. Sustained means a free tier is being relied on past its allowance |
+
+**To stop calling a vendor entirely**, set `DISABLED_RETRIEVAL_PROVIDERS` (§32.44) — a JSON
+array of vendor names — rather than editing a rate. An unrecognised name refuses to boot, so a
+typo cannot look like a working disable.
+
+**If the broker is down the gate fails open and logs it.** Retrieval keeps working and the
+vendor ceilings are unprotected until Redis returns, including arXiv's single-connection rule.
+That direction is deliberate (§4.4: Redis is never the system of record) and the log line names
+it, so an incident is visible rather than silent.
+
+---
+
 ## 7a. The §21 security review
 
 §12 requires "security review across §21 in full". This is that review, one row per

@@ -65,6 +65,7 @@ from eulen.inference.reasoning import effort_for
 from eulen.inference.structured import StructuredOutput
 from eulen.inference.wire import Message as WireMessage
 from eulen.knowledge import passages, retrieval
+from eulen.knowledge.external.firecrawl import NAME as FIRECRAWL
 from eulen.knowledge.external.firecrawl import FirecrawlClient
 from eulen.knowledge.runtime import KnowledgeRuntime
 from eulen.knowledge.sources import SourceRequest
@@ -409,9 +410,28 @@ async def _run_monitoring(
     language: Language,
     subscription: Subscription,
 ) -> _RunOutcome:
-    result = await monitoring.check(
-        collaborators.firecrawl, url, known_fingerprint=known_fingerprint
-    )
+    # §32.73: a scheduled check is background work — nobody is watching a turn — so it takes
+    # a pacing slot from §14.3's vendor without ever taking the token a turn needs, and it
+    # cannot compete with the paper-passages rung that shares the same vendor.
+    async with collaborators.knowledge.pacer.reserve(
+        FIRECRAWL,
+        timeout_seconds=collaborators.settings.fetch_timeout_seconds,
+        background=True,
+    ) as decision:
+        if not decision.allowed:
+            # §14.3's degraded state, which is not §14.3's *lost target* state: "we did not
+            # look" and "the page is gone" are different facts and §14.3 forbids reporting the
+            # first as the second.
+            return _RunOutcome(
+                surfaced=False,
+                failure_reason=(
+                    "The monitoring vendor is at Eulen's own ceiling, so this check was "
+                    "skipped rather than run."
+                ),
+            )
+        result = await monitoring.check(
+            collaborators.firecrawl, url, known_fingerprint=known_fingerprint
+        )
 
     async with collaborators.database.session() as session:
         task = await session.get(ScheduledTask, task_id)
@@ -509,6 +529,7 @@ async def _run_deadline_prep(
         embedding=None,
         wanted=knowledge.top_k,
         deadline_seconds=knowledge.descent_seconds,
+        background=True,
     )
     grounding = await retrieval.descend(
         knowledge.registry,
