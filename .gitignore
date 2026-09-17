@@ -4,6 +4,10 @@ __pycache__/
 .pytest_cache/
 *.egg-info/
 .claude/
+# `command-code`'s per-checkout state — permission settings and anything it learns locally.
+# Local tool configuration rather than project configuration, so it stays out of source
+# control for the same reason `.claude/` does.
+.commandcode/
 
 # Backend toolchain artifacts
 .venv/
