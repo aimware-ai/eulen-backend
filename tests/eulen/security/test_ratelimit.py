@@ -102,11 +102,14 @@ async def test_a_burst_does_not_extend_its_own_window(redis: RedisConnection, sc
 async def test_the_window_resets_once_it_elapses(redis: RedisConnection, scope: str) -> None:
     """The other half: a fixed window that never reset would be a permanent ban."""
     limiter = RateLimiter(redis)
-    window = timedelta(milliseconds=300)
+    # A window comfortably longer than a broker round trip: at `300ms` the *second* check could
+    # land after the window had already expired on this broker, which makes the case measure the
+    # network. The property is that a window resets, and its length is incidental to that.
+    window = timedelta(seconds=2)
     assert (await limiter.check(scope, limit=1, window=window)).allowed is True
     assert (await limiter.check(scope, limit=1, window=window)).allowed is False
 
-    await asyncio.sleep(0.4)
+    await asyncio.sleep(2.5)
 
     assert (await limiter.check(scope, limit=1, window=window)).allowed is True
 
@@ -193,18 +196,25 @@ async def test_a_refusal_spends_nothing(redis: RedisConnection, scope: str) -> N
 
 
 async def test_a_bucket_refills_at_the_configured_rate(redis: RedisConnection, scope: str) -> None:
-    """The configured number is a *rate*, not an allowance: 50/s means a token every 20 ms."""
+    """The configured number is a *rate*, not an allowance: half a token a second means one in two.
+
+    **The sleeps here are sized against the broker's round trip, not against a localhost.** This
+    suite runs against a managed instance across the network, so a call costs a hundred-odd
+    milliseconds; at a rate where `rate × round trip` approaches a whole token, a case asserting
+    "one allowed, then refused" measures the network rather than the bucket. Half a token a
+    second leaves a tenth of a token of drift per call, which is the margin these need.
+    """
     bucket = TokenBucket(redis, segment=scope)
     for _ in range(2):
-        await bucket.try_consume("host", capacity=2, refill_per_second=50.0)
+        await bucket.try_consume("host", capacity=2, refill_per_second=0.5)
 
-    await asyncio.sleep(0.09)  # four tokens' worth, clamped to the capacity of two
+    await asyncio.sleep(3.0)  # one and a half tokens' worth
 
     decisions = [
-        await bucket.try_consume("host", capacity=2, refill_per_second=50.0) for _ in range(3)
+        await bucket.try_consume("host", capacity=2, refill_per_second=0.5) for _ in range(3)
     ]
 
-    assert [decision.allowed for decision in decisions] == [True, True, False]
+    assert [decision.allowed for decision in decisions] == [True, False, False]
 
 
 async def test_an_idle_bucket_banks_no_more_than_its_capacity(
@@ -213,15 +223,15 @@ async def test_an_idle_bucket_banks_no_more_than_its_capacity(
     """Without the clamp, a quiet hour would buy an hour's worth of burst — which is exactly
     what the ceiling exists to prevent."""
     bucket = TokenBucket(redis, segment=scope)
-    await bucket.try_consume("host", capacity=2, refill_per_second=50.0)
+    await bucket.try_consume("host", capacity=1, refill_per_second=0.5)
 
-    await asyncio.sleep(0.3)  # would be fifteen tokens if nothing clamped
+    await asyncio.sleep(4.0)  # two tokens' worth, against a capacity of one
 
     decisions = [
-        await bucket.try_consume("host", capacity=2, refill_per_second=50.0) for _ in range(3)
+        await bucket.try_consume("host", capacity=1, refill_per_second=0.5) for _ in range(2)
     ]
 
-    assert [decision.allowed for decision in decisions] == [True, True, False]
+    assert [decision.allowed for decision in decisions] == [True, False]
 
 
 async def test_buckets_are_independent_per_key(redis: RedisConnection, scope: str) -> None:

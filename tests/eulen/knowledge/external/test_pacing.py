@@ -43,7 +43,7 @@ vendor's published one. `POLICIES`' own rows are asserted structurally below."""
 
 
 def pacer(
-    redis: RedisConnection,
+    connection: RedisConnection,
     *,
     rate: float = 1.0,
     burst: int = 2,
@@ -55,7 +55,7 @@ def pacer(
 ) -> ProviderPacer:
     """A gate over the real broker, with the product's table plus one test vendor."""
     return ProviderPacer(
-        redis,
+        connection,
         policies={
             **POLICIES,
             VENDOR: ProviderPolicy(
@@ -184,7 +184,10 @@ async def test_background_work_cannot_spend_the_interactive_reserve(
 ) -> None:
     """**This is how Deep Research's amplification is stopped without a second mechanism.**"""
     await fresh(redis)
-    gate = pacer(redis, rate=100.0, burst=2, reserve=1)
+    # A rate low enough that a broker round trip cannot refill a token: this broker is a
+    # managed instance across the network, so at `100/s` a 20 ms trip would refill 2 tokens and
+    # the bucket would look untouched. The subject here is the reserve, not the refill.
+    gate = pacer(redis, rate=0.001, burst=2, reserve=1)
 
     assert (await take(gate, background=True)).allowed
     assert (await take(gate, background=True)).refusal is PacingRefusal.RATE
@@ -303,12 +306,40 @@ async def test_a_success_clears_the_failure_count(redis: RedisConnection) -> Non
 async def test_an_unconfigured_broker_fails_open() -> None:
     """§21.4's posture: pacing protects third parties from Eulen, and a broker that cannot be
     reached is not a reason for retrieval to stop."""
-    gate = ProviderPacer(
-        RedisConnection(load_settings(Environment.TEST).model_copy(update={"redis_url": None}))
+    connection = RedisConnection(
+        load_settings(Environment.TEST).model_copy(update={"redis_url": None})
     )
+    gate = pacer(connection)
 
     for _ in range(5):
         assert (await take(gate)).allowed
+
+
+async def test_a_slow_refill_never_silently_over_grants(redis: RedisConnection) -> None:
+    """**The two halves of Redis's exponent-notation hazard, both found on a real broker.**
+
+    Redis's Lua reads numbers with `tonumber`, which returns `nil` for exponent notation —
+    `tonumber('1e-06')` is `nil` while `tonumber('0.000001')` is not — and writes them with
+    `tostring`, which *uses* exponent notation for small magnitudes. So at a rate below
+    `0.1/s`, Python's `repr` renders the refill as `1e-06` (the script errors and the gate
+    **fails open**, leaving the vendor silently unpaced), and Lua's own `tostring` renders a
+    trickle of accrued tokens the same way (the balance reads back as `nil`, the bucket looks
+    *fresh*, and it refills to full — the limit over-granting instead of holding).
+
+    An in-process fake sharing a general-purpose Lua interpreter parses `1e-06` happily, which
+    is exactly why this case uses the broker the product uses.
+    """
+    await fresh(redis)
+    gate = pacer(redis, rate=0.0001, burst=2)
+
+    assert (await take(gate)).allowed
+    assert (await take(gate)).allowed
+
+    # A millisecond's worth of this rate would round-trip as `1e-07` before the fix. Twenty is
+    # still five orders of magnitude short of a whole token, so the answer must be no either
+    # way — if the balance reset to full on the way back in, it would be yes.
+    await asyncio.sleep(0.02)
+    assert not (await take(gate)).allowed
 
 
 async def test_the_state_lives_under_the_cache_role_with_a_positive_expiry(
@@ -334,9 +365,7 @@ async def test_concurrent_reservations_cannot_overshoot_the_burst(
     assert sum(1 for decision in decisions if decision.allowed) == 5
 
 
-async def test_this_gate_and_the_shared_token_bucket_agree(
-    redis: RedisConnection, scope: str
-) -> None:
+async def test_this_gate_and_the_shared_token_bucket_agree(redis: RedisConnection) -> None:
     """**The one piece of arithmetic two modules implement.**
 
     `security.ratelimit.TokenBucket` paces §21.4's *page fetches* and this gate paces *vendor
@@ -344,8 +373,11 @@ async def test_this_gate_and_the_shared_token_bucket_agree(
     parameters so the two cannot drift apart unnoticed.
     """
     await fresh(redis)
+    # The shared bucket's key is not the gate's, so it is cleared too: its key outlives a run
+    # by design (the TTL covers a full refill), which would otherwise carry tokens between runs.
+    await redis.client.delete(namespaced_key(KeyRole.CACHE, "test-equivalence", "k"))
     gate = pacer(redis, rate=0.001, burst=3)
-    bucket = TokenBucket(redis, segment=f"{scope}-equivalence")
+    bucket = TokenBucket(redis, segment="test-equivalence")
 
     gated = [(await take(gate)).allowed for _ in range(4)]
     shared = [

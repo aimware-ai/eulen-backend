@@ -164,7 +164,10 @@ async def test_the_budget_is_a_rate_with_a_bounded_burst(redis: RedisConnection)
     `HOST_FETCH_BURST` back to back and then exactly the configured rate, whichever side of
     any boundary the calls land.
     """
-    throttle = HostThrottle(redis, requests_per_minute=600, penalty=timedelta(seconds=30))
+    # A rate whose refill is negligible across one broker round trip. At `600/min` this broker
+    # — a managed instance across the network — refills a token between two of these calls,
+    # which is the bucket working correctly and the case measuring the wrong thing.
+    throttle = HostThrottle(redis, requests_per_minute=12, penalty=timedelta(seconds=30))
     limited = unique_host("burst")
 
     burst = [await throttle.acquire(f"https://{limited}/{n}") for n in range(HOST_FETCH_BURST + 1)]

@@ -76,6 +76,7 @@ from eulen.knowledge.external.providers import (
     ProviderRejectedError,
 )
 from eulen.knowledge.external.throttle import MAX_COOLDOWN, retry_after_delay
+from eulen.security.ratelimit import fixed_decimal
 
 logger = logging.getLogger(__name__)
 
@@ -349,7 +350,8 @@ end
 
 redis.call(
   'HSET', KEYS[1],
-  'tokens', tostring(tokens), 'at', at, 'day', stored_day, 'used', used,
+  'tokens', string.format('%.9f', tokens),
+  'at', at, 'day', stored_day, 'used', used,
   'lease_until', lease_until, 'cooldown_until', cooldown_until, 'fails', fails
 )
 
@@ -368,9 +370,18 @@ return {allowed, reason, hint}
 **A refusal spends nothing.** No token, no unit of the day's allowance, no lease — so a
 cooled-down provider does not creep towards its daily cap while it is not being called.
 
-**`tostring(tokens)` on the way out and not on the way in.** Redis truncates a Lua number to
-an integer when it stores one, so a bucket holding 0.4 of a token would be written as 0 and
-the fraction would be lost on every write; storing it as a string keeps the refill exact.
+**`string.format('%.9f', …)` on the way out, and a fixed-notation string on the way in, and
+both halves are load-bearing.** Redis's Lua reads numbers with `tonumber`, which **does not
+understand exponent notation** — `tonumber('1e-06')` is `nil` while `tonumber('0.000001')` is
+not — and writes them with `tostring`, which *uses* exponent notation for small magnitudes. A
+balance of a millionth of a token would therefore round-trip to `1e-06`, `tonumber` would find
+`nil`, and this script would read that as a fresh bucket and refill it to full: the limit
+over-granting silently instead of holding. Formatting with `%.9f` removes the notation from the
+balance entirely, and `ProviderPacer._take` formats the refill rate the same way for the same
+reason — Python's own `repr` switches to exponent notation below `1e-4`, which is a vendor rate
+of `0.1/s` and below. Both were found by running this against a real broker; an in-process fake
+sharing a general-purpose Lua interpreter parses `1e-06` happily, which is why the notation is
+eliminated rather than relied on.
 
 **The expiry is derived, never a fixed window.** It covers the longest of: the rest of the
 UTC day (so an allowance cannot silently reset early), any active cooldown and any held
@@ -564,7 +575,7 @@ class ProviderPacer:
                 keys=[self._key(policy.vendor)],
                 args=[
                     policy.burst,
-                    policy.rate_per_second / 1000.0,
+                    fixed_decimal(policy.rate_per_second / 1000.0),
                     policy.daily_calls or 0,
                     lease_ms,
                     1 if metered else 0,

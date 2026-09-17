@@ -85,7 +85,7 @@ if tokens >= 1 then
   tokens = tokens - 1
   allowed = 1
 end
-redis.call('HSET', KEYS[1], 'tokens', tostring(tokens), 'at', tostring(at))
+redis.call('HSET', KEYS[1], 'tokens', string.format('%.9f', tokens), 'at', tostring(at))
 redis.call('PEXPIRE', KEYS[1], ttl)
 return allowed
 """
@@ -164,6 +164,28 @@ class BucketDecision:
     over, only a bucket that had not refilled yet."""
 
 
+def fixed_decimal(value: float) -> str:
+    """A float as a decimal string, for arguments that Lua has to read.
+
+    **`repr` is not safe on this wire, and `str` is not either.** Redis's Lua parses numbers
+    with `tonumber`, which returns `nil` for exponent notation — `tonumber('1e-06')` is `nil`
+    while `tonumber('0.000001')` is not — and Python only produces that notation below `1e-4`.
+    A bucket whose refill rate is `0.1 tokens/second` or lower would therefore hand the script
+    a `nil`, the script would fail, and both callers of this module fail *open*: the limit
+    silently stops limiting rather than reporting that it cannot run.
+
+    The mirror image is on the way back, which is why the scripts write balances with
+    `string.format('%.9f', …)` rather than `tostring`: Lua's own `tostring` uses exponent
+    notation for small magnitudes, so a bucket holding `1e-05` of a token — a bucket that has
+    just begun refilling — would read back as `nil`, look *fresh*, and refill to full.
+
+    Both were found by running the suite against a real broker. An in-process fake sharing a
+    general-purpose Lua interpreter parses `1e-06` happily, which is exactly why the notation
+    is eliminated rather than relied upon.
+    """
+    return f"{value:.12f}"
+
+
 class TokenBucket:
     """A limiter that enforces a *rate* rather than counting a window.
 
@@ -222,6 +244,6 @@ class TokenBucket:
         ttl_ms = max(60_000, int(capacity / refill_per_second * 1000) + 1_000)
         allowed = await self._take()(
             keys=[namespaced_key(KeyRole.CACHE, self._segment, *parts)],
-            args=[str(capacity), str(refill_per_second / 1000.0), str(ttl_ms)],
+            args=[str(capacity), fixed_decimal(refill_per_second / 1000.0), str(ttl_ms)],
         )
         return BucketDecision(allowed=bool(int(allowed)))
