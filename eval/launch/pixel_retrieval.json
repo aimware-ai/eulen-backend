@@ -216,6 +216,11 @@
     "cost_usd": "1.2463",
     "not_yet_done": "Production implementation (§28 licensing entry, separate vector column/table) — the confirmatory pre-registration was scoped to the retrieval question only."
   },
+  "embedder_catalogue_resurvey": {
+    "at": "2026-09-17",
+    "file": "eval/launch/pixel_embedding_catalogue_survey.json",
+    "finding": "Exhaustive fresh re-survey of DeepInfra's full current catalogue (194 authenticated models, 377 public entries) for vision-language document-embedding candidates. nvidia/llama-nemotron-embed-vl-1b-v2 remains the only production-viable candidate; no second served model exists in this class. Owner confirmed it as the sole option on 2026-09-17 rather than expanding scope to self-hosted alternatives."
+  },
   "documentation_inconsistencies_found_not_edited": [
     "EULEN_BACKEND_IMPLEMENTATION_PLAN.md:521 says 'Adoption would need a vision-capable model'. That contradicts the item's own ranking-only design (see adoptability.contrary_readings_and_why_they_fail). FIXED 2026-09-16, once the run settled it empirically — see documentation_inconsistencies_fixed.",
     "EULEN_REPO_RESEARCH_SYNTHESIS.md §2.13 and GROUP3 §1.5/§4.3 still call the provider/model pairing [OPEN]. The same synthesis at line 902 records it as resolved."

@@ -1,0 +1,95 @@
+{
+  "item": "§33.1 item 5 — exhaustive re-survey of DeepInfra's current catalogue for vision-language / multimodal document-page embedding candidates",
+  "activity": "pixel_retrieval_experiment",
+  "at": "2026-09-17",
+  "purpose": "Requested check on whether nvidia/llama-nemotron-embed-vl-1b-v2 (the model used in both the books-v1 discovery run and the confirmatory-v1 run) remains the only production-viable candidate on the served provider, done fresh rather than trusting the 2026-09-10 snapshot recorded in eval/launch/pixel_retrieval.json's deepinfra_visual_embedding_availability. Read-only GET calls only; no POST/embedding call was made against any candidate other than the incumbent, which was already measured by the two retrieval runs.",
+  "method": {
+    "calls": [
+      "GET https://api.deepinfra.com/v1/openai/models (authenticated, INFERENCE_API_KEY) — 194 models",
+      "GET https://api.deepinfra.com/models/list (public) — 377 entries",
+      "GET https://api.deepinfra.com/models/{name} and each model's own readme URL, for every candidate the scan below surfaced"
+    ],
+    "scan": "Every embed-tagged authenticated model (25) and every embeddings-type public entry (31) checked for image/visual/multimodal/document-page language in its description. Then, to catch misclassification, the same regex scan ('\\bimage\\b|\\bimages\\b|\\bmultimodal\\b|\\bvisual\\b|\\bvision\\b|\\bpage\\b|document image') was run over all 194 authenticated and all 377 public entries regardless of tag/type.",
+    "why_not_schema_alone": "29 of the 31 embeddings-type entries on DeepInfra share one byte-identical input schema that declares an 'image: binary' field whether or not the model actually processes it — established in the 2026-09-10 investigation and reconfirmed here on the three newest additions (see nemotron_3_embed_family below). Classification is therefore read from each candidate's own README/model card, not from its schema."
+  },
+  "catalogue_totals": {
+    "authenticated_tag_counts": {
+      "chat": 107, "vlm": 53, "vision": 53, "prompt_cache": 53, "reasoning": 69,
+      "tts": 13, "image-gen": 30, "reasoning_effort": 39, "embed": 25, "video-gen": 12, "stt": 7
+    },
+    "public_type_counts": {
+      "text-generation": 221, "text-to-speech": 20, "text-to-image": 53, "embeddings": 31,
+      "text-to-video": 31, "automatic-speech-recognition": 14, "text-to-music": 1,
+      "reranker": 4, "zero-shot-image-classification": 2
+    }
+  },
+  "classification": {
+    "comparable_candidates": [
+      {
+        "model": "nvidia/llama-nemotron-embed-vl-1b-v2",
+        "class": "vision-language document embedding model (bi-encoder)",
+        "status": "The only entry in this class on the current catalogue. Incumbent — already benchmarked twice (books-v1 discovery run, confirmatory-v1 run)",
+        "architecture": "Eagle VLM (SigLip2 400M image encoder + Llama 3.2 1B language model), mean-pooled, ~1.7B parameters",
+        "dimensions": 2048,
+        "context_tokens": 10240,
+        "price_per_million_input_tokens_usd": "0.01",
+        "tags": ["embed"],
+        "deprecated": null,
+        "evaluated_by_vendor_on": "ViDoRe V1, V2, V3; two internal NVIDIA multimodal retrieval benchmarks"
+      }
+    ],
+    "excluded": [
+      {
+        "models": ["sentence-transformers/clip-ViT-B-32", "sentence-transformers/clip-ViT-B-32-multilingual-v1"],
+        "class": "generic CLIP image-caption encoder",
+        "reason": "Trained on image-caption pairs for zero-shot classification / image search, not document pages. Text side capped at 77 tokens (base) / 512 tokens (multilingual variant). No ViDoRe-class or document-retrieval evaluation claimed. Same two candidates excluded in the 2026-09-10 investigation on this same reasoning — reconfirmed, not re-decided on staleness."
+      },
+      {
+        "models": ["nvidia/Nemotron-3-Embed-8B", "nvidia/Nemotron-3-Embed-1B-BF16", "nvidia/Nemotron-3-Embed-1B-NVFP4"],
+        "class": "text-only multilingual embedding model",
+        "reason": "New since the 2026-09-10 snapshot — checked in full rather than assumed excludable. Built on Ministral-3 (a text-only LLM lineage, not a VLM). Each model's own README, fetched directly, describes it exclusively as a text embedder ('versatile text embedding model... transforms text... multilingual text inputs... text-based RAG') with zero mention of images, pages, or documents anywhere in the card — despite the input schema listing the same unused 'image: binary' field every embeddings-type model on the platform carries. Not image-capable at any level; cannot produce a page-image embedding.",
+        "note_for_a_different_purpose": "Strong candidates for the shipped pipeline's *text* embedder (currently BAAI/bge-m3) if that were ever reopened — explicitly evaluated on 34 languages including Arabic, state-of-the-art on the RTEB leaderboard per vendor claim (unverified by Eulen). Irrelevant to this survey's question, which is about page-image embedding."
+      },
+      {
+        "models": ["nvidia/llama-nemotron-rerank-vl-1b-v2"],
+        "class": "multimodal reranker, not an embedder",
+        "reason": "Scores a query against a candidate set jointly (cross-encoder-style); does not produce an independent, corpus-indexable vector. Cannot substitute for the visual/visual+text arms' page-index cosine-ranking mechanism (tools/pixel_retrieval.py:PageIndex). A real second-stage option layered on top of a first-stage embedder — not evaluated here because the task is embedding models specifically, and adding a rerank stage is a separate architectural decision (the shipped text pipeline already has an equivalent slot, retrieval_reranker_model, currently unconfigured in this environment)."
+      },
+      {
+        "models": "~30+ models tagged chat+vlm+vision (Qwen3-VL family, Gemma-3/4 family, Llama-4-Vision family, DeepSeek-V4-Flash-Vision-Exp, MiniMax-M3, GLM-4.6V/5.3-Flash, Kimi-K2.6/K3, Mistral-Small-Vision, etc.)",
+        "class": "generative vision-language models",
+        "reason": "Generate free-form text from image+text input; expose no embedding output at all. Wrong functional class — this is the 'general/generative VLM' category distinguished from 'vision-language embedding model' in the prior answer on this thread. None of these were called."
+      },
+      {
+        "models": ["allenai/olmOCR-2-7B-1025", "allenai/olmOCR-7B-1025", "allenai/olmOCR-7B-0825", "allenai/olmOCR-7B-0725-FP8", "PaddlePaddle/PaddleOCR-VL-0.9B", "deepseek-ai/DeepSeek-OCR"],
+        "class": "OCR-specialised generative VLMs",
+        "reason": "Text-extraction generators, not embedders — already §33.1 item 1's territory (the Arabic OCR/parsing acceptance gate, settled separately, eval/ocr/README.md). Out of scope for a page-embedding comparison."
+      },
+      {
+        "models": "the other 21 embed-tagged authenticated models not named above (BGE-m3 family, E5 family, Qwen3-Embedding family, GTE, MiniLM, etc.)",
+        "class": "text-only embedders",
+        "reason": "No image input capability of any kind; none mention images in their description. This is the shipped pipeline's own model class (BAAI/bge-m3), not a comparison point for the visual arm."
+      },
+      {
+        "models": "~85 image-gen, video-gen and zero-shot-image-classification entries (FLUX family, Veo, Seedance, Bria family, openai/clip-vit-large-patch14-336, openai/clip-vit-base-patch32, etc.)",
+        "class": "wrong task entirely",
+        "reason": "Create images/video, or classify a fixed label set against an image; none produce a corpus-indexable retrieval embedding."
+      }
+    ]
+  },
+  "shortlist_result": {
+    "candidates": 1,
+    "conclusion": "DeepInfra's current catalogue contains exactly one production-viable vision-language document embedding model: the incumbent, nvidia/llama-nemotron-embed-vl-1b-v2. There is no second served candidate to run a head-to-head benchmark against.",
+    "consequence_for_this_request": "A multi-model benchmark cannot be run without either (a) fabricating a comparison against a model this survey shows does not exist in this class on this provider, or (b) provisioning self-hosted infrastructure for a genuinely comparable model class (ColPali / ColQwen2.5 / Qwen3-VL-Embedding — none served by DeepInfra, confirmed again on this pass; unchanged from the 2026-09-10 finding). Per the owner's decision on 2026-09-17, (b) is out of scope for this task and the incumbent is confirmed as the sole production-viable option on the current provider.",
+    "evidence_base_for_the_incumbent": [
+      "eval/pixel/books-v1/report.json — discovery run, 74 documents, 6,026 pages, 859 queries",
+      "eval/pixel/confirmatory-v1/report.json — confirmatory run on an independent 26-document, 230-query corpus, PREREGISTRATION.md",
+      "Both runs already measure retrieval quality (nDCG@10, recall@k, by-language, by-evidence-class), cost, and query latency (median/p95) for this model — see eval/pixel/confirmatory-v1/report.json:visual_arm.query_latency_seconds and :spend for the confirmatory run's own numbers."
+    ]
+  },
+  "owner_decision": {
+    "date": "2026-09-17",
+    "question_put_to_owner": "Confirm the incumbent as the sole production-viable candidate given no second candidate exists on the current catalogue, versus scoping out self-hosted alternatives, versus a deeper single-model measurement pass.",
+    "answer": "Confirm incumbent as sole option — no fabricated multi-model benchmark; this survey and the two prior runs stand as the evidence base."
+  }
+}
