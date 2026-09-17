@@ -205,7 +205,17 @@
     "who_can_supply_it": "The book-scanning operation, whose output does not exist yet (eval/ocr/README.md:205-210). Alternatively, open-licence books, with each licence cleared per §28 before use. One lead is already in the repository: Hindawi, the CC-BY upstream of acceptance-v1's ar-digital bucket (cases.json provenance). No English source has been verified.",
     "precondition": "Before embedding at scale, make one authorised POST to https://api.deepinfra.com/v1/inference/nvidia/llama-nemotron-embed-vl-1b-v2 with a single acceptance-v1 page as 'image'. It confirms that the model accepts a page image, that the vector length is 2048, what the tile billing is, and whether 'dimensions' truncates. Tag the spend activity='pixel_retrieval_experiment' (§32.72)."
   },
-  "next_action": "Nothing is outstanding for §33.1 item 5: the experiment ran and the pre-registered rule returned do_not_adopt. If the visual+text configuration is to be adopted, pre-register a confirmatory run on that arm rather than acting on this run's unplanned comparison, and size it to include Arabic book pages, which this corpus does not contain. Any adoption additionally needs a §28 licensing-register entry for nvidia/llama-nemotron-embed-vl-1b-v2 and a separate vector column, since corpus_chunk_embeddings is vector(1024) with the model in its primary key.",
+  "next_action": "A confirmatory run followed this one on an independent corpus (see confirmatory_run below) and reached ADOPT on visual+text. This run's own do_not_adopt outcome stands unchanged as the discovery-corpus result under the discovery-corpus rule (fusion); it is not edited or superseded here. Adoption still needs a §28 licensing-register entry for nvidia/llama-nemotron-embed-vl-1b-v2 and a separate vector column, since corpus_chunk_embeddings is vector(1024) with the model in its primary key — the confirmatory run did not implement either.",
+  "confirmatory_run": {
+    "status": "ADOPT (visual+text) — 2026-09-17",
+    "preregistration": "eval/pixel/confirmatory-v1/PREREGISTRATION.md",
+    "report": "eval/pixel/confirmatory-v1/report.json",
+    "decision": "eval/pixel/confirmatory-v1/confirmatory_decision.json",
+    "corpus": "26 documents (12 English ViDoRe V3, 14 Arabic TyDi-linked Wikipedia articles), 230 queries, zero document overlap with this run's own 74-document corpus — verified programmatically against this file's manifest",
+    "result_summary": "H1 (fusion+text): pooled +0.1041 ndcg@10 [0.0678, 0.1449], significant, both languages positive. H2 (visual+text): pooled +0.1521 [0.0966, 0.2186], significant, English +0.1952, Arabic +0.1332 (the pre-registered under-powered cell replicated anyway). Tie-break selects visual+text. Naive fusion again failed the original discovery rule (+0.0159, not significant) and the image-only visual arm again collapsed in Arabic alone (-0.2459) — both non-target findings reproduced too.",
+    "cost_usd": "1.2463",
+    "not_yet_done": "Production implementation (§28 licensing entry, separate vector column/table) — the confirmatory pre-registration was scoped to the retrieval question only."
+  },
   "documentation_inconsistencies_found_not_edited": [
     "EULEN_BACKEND_IMPLEMENTATION_PLAN.md:521 says 'Adoption would need a vision-capable model'. That contradicts the item's own ranking-only design (see adoptability.contrary_readings_and_why_they_fail). FIXED 2026-09-16, once the run settled it empirically — see documentation_inconsistencies_fixed.",
     "EULEN_REPO_RESEARCH_SYNTHESIS.md §2.13 and GROUP3 §1.5/§4.3 still call the provider/model pairing [OPEN]. The same synthesis at line 902 records it as resolved."

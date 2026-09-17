@@ -1,0 +1,6346 @@
+{
+ "name": "confirmatory-v1",
+ "built": "2026-09-16T23:34:20+00:00",
+ "fingerprint": "b197906155818fd4",
+ "provenance": {
+  "vidore-industrial": {
+   "dataset": "vidore/vidore_v3_industrial",
+   "revision": "e26c864724f5dd71a3d7d739272d95637764cee9",
+   "kept": 13,
+   "dropped": {
+    "not_human_written": 106,
+    "relevance_outside_selection": 164
+   }
+  },
+  "vidore-pharmaceuticals": {
+   "dataset": "vidore/vidore_v3_pharmaceuticals",
+   "revision": "3abd4aa8a9445fb5538a78a19ba50bd57bd22b5c",
+   "kept": 26,
+   "dropped": {
+    "not_human_written": 182,
+    "relevance_outside_selection": 156
+   }
+  },
+  "vidore-hr": {
+   "dataset": "vidore/vidore_v3_hr",
+   "revision": "0cdf0979f2c5a0fd3e335e6373b9da48a9fe3bc3",
+   "kept": 8,
+   "dropped": {
+    "not_human_written": 151,
+    "relevance_outside_selection": 159
+   }
+  },
+  "vidore-energy": {
+   "dataset": "vidore/vidore_v3_energy",
+   "revision": "caec06d3c73434d635f710f93bcd898331c59f20",
+   "kept": 23,
+   "dropped": {
+    "not_human_written": 114,
+    "relevance_outside_selection": 171
+   }
+  },
+  "tydi-ar": {
+   "dataset": "google-research-datasets/tydiqa",
+   "revision": "da78f23f9119363459acbaf46bf89426ff26c259",
+   "dropped": {
+    "duplicate_question": 3,
+    "minimal_answer_not_on_located_pages": 10
+   }
+  }
+ },
+ "documents": [
+  {
+   "id": "TO_00-25-172CL-1",
+   "language": "en",
+   "title": "TO 00-25-172CL-1",
+   "kind": "report",
+   "pages": 28,
+   "pdf": "pdfs/TO_00-25-172CL-1.pdf",
+   "sha256": "e0a62ae5e76597cad9aa4f76ced71d5e10e5400b2ebab8001fae25cbce8839aa",
+   "licence": "DISTRIBUTION STATEMENT A: : All technical orders (TOs) posted here are approved for public release; distribution is unlimited, as certified by Public Affairs (PA) Case Number displayed on each document. These manuals describe assorted, common industrial and manufacturing processes and practices, plus methods and procedures for USAF equipment modifications and inspections. Reasonable effort is made to ensure accuracy and currency, but neither the site manager nor the USAF is responsible for issues or actions resulting from use of data obtained at this site. Report problems with this page to AFLCMC.LZPTP.RobinsAFTOMS@us.af.mil. Check https://www.robins.af.mil/About-Us/Technical-Orders/",
+   "source": {
+    "dataset": "vidore/vidore_v3_industrial",
+    "revision": "e26c864724f5dd71a3d7d739272d95637764cee9",
+    "file": "TO_00-25-172CL-1.pdf",
+    "url": "https://www.robins.af.mil/Portals/59/documents/technicalorders/00-25-172CL-1.pdf"
+   }
+  },
+  {
+   "id": "TO_00-25-203",
+   "language": "en",
+   "title": "TO 00-25-203",
+   "kind": "report",
+   "pages": 76,
+   "pdf": "pdfs/TO_00-25-203.pdf",
+   "sha256": "de4697494d6af4f64511e6d661aec9b34921b0a6da4684ce2bc5bc0012a9a8ca",
+   "licence": "DISTRIBUTION STATEMENT A: : All technical orders (TOs) posted here are approved for public release; distribution is unlimited, as certified by Public Affairs (PA) Case Number displayed on each document. These manuals describe assorted, common industrial and manufacturing processes and practices, plus methods and procedures for USAF equipment modifications and inspections. Reasonable effort is made to ensure accuracy and currency, but neither the site manager nor the USAF is responsible for issues or actions resulting from use of data obtained at this site. Report problems with this page to AFLCMC.LZPTP.RobinsAFTOMS@us.af.mil. Check https://www.robins.af.mil/About-Us/Technical-Orders/",
+   "source": {
+    "dataset": "vidore/vidore_v3_industrial",
+    "revision": "e26c864724f5dd71a3d7d739272d95637764cee9",
+    "file": "TO_00-25-203.pdf",
+    "url": "https://www.robins.af.mil/Portals/59/documents/technicalorders/00-25-203.pdf?ver=2020-03-24-131226-370"
+   }
+  },
+  {
+   "id": "TO_35-1-3",
+   "language": "en",
+   "title": "TO 35-1-3",
+   "kind": "report",
+   "pages": 104,
+   "pdf": "pdfs/TO_35-1-3.pdf",
+   "sha256": "9d4231d4fc0daa6458095c6a8833c014528f983070a4d3dde359a51987e953b0",
+   "licence": "DISTRIBUTION STATEMENT A: : All technical orders (TOs) posted here are approved for public release; distribution is unlimited, as certified by Public Affairs (PA) Case Number displayed on each document. These manuals describe assorted, common industrial and manufacturing processes and practices, plus methods and procedures for USAF equipment modifications and inspections. Reasonable effort is made to ensure accuracy and currency, but neither the site manager nor the USAF is responsible for issues or actions resulting from use of data obtained at this site. Report problems with this page to AFLCMC.LZPTP.RobinsAFTOMS@us.af.mil. Check https://www.robins.af.mil/About-Us/Technical-Orders/",
+   "source": {
+    "dataset": "vidore/vidore_v3_industrial",
+    "revision": "e26c864724f5dd71a3d7d739272d95637764cee9",
+    "file": "TO_35-1-3.pdf",
+    "url": "https://www.robins.af.mil/Portals/59/documents/technicalorders/35-1-3.pdf?ver=gVbp6KnnicsfJxUACHrGuQ%3D%3D"
+   }
+  },
+  {
+   "id": "TO_00-5-15",
+   "language": "en",
+   "title": "TO 00-5-15",
+   "kind": "report",
+   "pages": 130,
+   "pdf": "pdfs/TO_00-5-15.pdf",
+   "sha256": "cdded0d2cd38f76273cc50b18062d1100ca3f1521e27ddd136cf852256ce929c",
+   "licence": "DISTRIBUTION STATEMENT A: : All technical orders (TOs) posted here are approved for public release; distribution is unlimited, as certified by Public Affairs (PA) Case Number displayed on each document. These manuals describe assorted, common industrial and manufacturing processes and practices, plus methods and procedures for USAF equipment modifications and inspections. Reasonable effort is made to ensure accuracy and currency, but neither the site manager nor the USAF is responsible for issues or actions resulting from use of data obtained at this site. Report problems with this page to AFLCMC.LZPTP.RobinsAFTOMS@us.af.mil. Check https://www.robins.af.mil/About-Us/Technical-Orders/",
+   "source": {
+    "dataset": "vidore/vidore_v3_industrial",
+    "revision": "e26c864724f5dd71a3d7d739272d95637764cee9",
+    "file": "TO_00-5-15.pdf",
+    "url": "https://www.robins.af.mil/Portals/59/18%20April_TO%2000-5-15.pdf"
+   }
+  },
+  {
+   "id": "CDER_New_Drugs_Program_2019_Update",
+   "language": "en",
+   "title": "CDER New Drugs Program 2019 Update",
+   "kind": "slides",
+   "pages": 33,
+   "pdf": "pdfs/CDER_New_Drugs_Program_2019_Update.pdf",
+   "sha256": "b4b772ce6b07346a52929d6ff10797bc9e6d04b48d92310cfec36aea5e0615a2",
+   "licence": "Unless otherwise noted, the contents of the FDA website (www.fda.gov) — both text and graphics — are not copyrighted. They are in the public domain and may be republished, reprinted and otherwise used freely by anyone without the need to obtain permission from FDA. Credit to the U.S. Food and Drug Administration as the source is appreciated but not required. https://www.fda.gov/about-fda/about-website/website-policies#linking",
+   "source": {
+    "dataset": "vidore/vidore_v3_pharmaceuticals",
+    "revision": "3abd4aa8a9445fb5538a78a19ba50bd57bd22b5c",
+    "file": "CDER_New_Drugs_Program_2019_Update.pdf",
+    "url": "https://www.fda.gov/about-fda/center-drug-evaluation-and-research-cder/meeting-presentations-drugs"
+   }
+  },
+  {
+   "id": "CDER_Office_of_Surveillance_and_Epidemiology_2018_Update",
+   "language": "en",
+   "title": "CDER Office of Surveillance and Epidemiology 2018 Update",
+   "kind": "slides",
+   "pages": 41,
+   "pdf": "pdfs/CDER_Office_of_Surveillance_and_Epidemiology_2018_Update.pdf",
+   "sha256": "44091089bbe994fa22819f0a83c5b9144ca2603f1926159cc34586e19ae94059",
+   "licence": "Unless otherwise noted, the contents of the FDA website (www.fda.gov) — both text and graphics — are not copyrighted. They are in the public domain and may be republished, reprinted and otherwise used freely by anyone without the need to obtain permission from FDA. Credit to the U.S. Food and Drug Administration as the source is appreciated but not required. https://www.fda.gov/about-fda/about-website/website-policies#linking",
+   "source": {
+    "dataset": "vidore/vidore_v3_pharmaceuticals",
+    "revision": "3abd4aa8a9445fb5538a78a19ba50bd57bd22b5c",
+    "file": "CDER_Office_of_Surveillance_and_Epidemiology_2018_Update.pdf",
+    "url": "https://www.fda.gov/about-fda/center-drug-evaluation-and-research-cder/meeting-presentations-drugs"
+   }
+  },
+  {
+   "id": "Presentation_CDER_2016_Update_for_Rare_Diseases",
+   "language": "en",
+   "title": "Presentation CDER 2016 Update for Rare Diseases",
+   "kind": "slides",
+   "pages": 29,
+   "pdf": "pdfs/Presentation_CDER_2016_Update_for_Rare_Diseases.pdf",
+   "sha256": "223b501cdf0f1ebd71a7d2a14443d4a1a4283556dd62c97613f67d126b6362c6",
+   "licence": "Unless otherwise noted, the contents of the FDA website (www.fda.gov) — both text and graphics — are not copyrighted. They are in the public domain and may be republished, reprinted and otherwise used freely by anyone without the need to obtain permission from FDA. Credit to the U.S. Food and Drug Administration as the source is appreciated but not required. https://www.fda.gov/about-fda/about-website/website-policies#linking",
+   "source": {
+    "dataset": "vidore/vidore_v3_pharmaceuticals",
+    "revision": "3abd4aa8a9445fb5538a78a19ba50bd57bd22b5c",
+    "file": "Presentation_CDER_2016_Update_for_Rare_Diseases.pdf",
+    "url": "https://www.fda.gov/about-fda/center-drug-evaluation-and-research-cder/meeting-presentations-drugs"
+   }
+  },
+  {
+   "id": "Presentation_Douglas_Throckmorton_FDAs_Role_in_Confronting_the_Opioid_Epidemic",
+   "language": "en",
+   "title": "Presentation Douglas Throckmorton FDAs Role in Confronting the Opioid Epidemic",
+   "kind": "slides",
+   "pages": 31,
+   "pdf": "pdfs/Presentation_Douglas_Throckmorton_FDAs_Role_in_Confronting_the_Opioid_Epidemic.pdf",
+   "sha256": "f6af4efd9399f6bddeea2a8151ca090673eed03afc0d691c7c8da8d59390efa8",
+   "licence": "Unless otherwise noted, the contents of the FDA website (www.fda.gov) — both text and graphics — are not copyrighted. They are in the public domain and may be republished, reprinted and otherwise used freely by anyone without the need to obtain permission from FDA. Credit to the U.S. Food and Drug Administration as the source is appreciated but not required. https://www.fda.gov/about-fda/about-website/website-policies#linking",
+   "source": {
+    "dataset": "vidore/vidore_v3_pharmaceuticals",
+    "revision": "3abd4aa8a9445fb5538a78a19ba50bd57bd22b5c",
+    "file": "Presentation_Douglas_Throckmorton_FDAs_Role_in_Confronting_the_Opioid_Epidemic.pdf",
+    "url": "https://www.fda.gov/about-fda/center-drug-evaluation-and-research-cder/meeting-presentations-drugs"
+   }
+  },
+  {
+   "id": "employment_and_social_developments_in_europe-KE0125067ENN",
+   "language": "en",
+   "title": "employment and social developments in europe-KE0125067ENN",
+   "kind": "report",
+   "pages": 25,
+   "pdf": "pdfs/employment_and_social_developments_in_europe-KE0125067ENN.pdf",
+   "sha256": "1b347c2b832740be3abf136eeedc6f7bbacbf162c33c0227fa611cbfb9e31615",
+   "licence": "cc-by-4.0",
+   "source": {
+    "dataset": "vidore/vidore_v3_hr",
+    "revision": "0cdf0979f2c5a0fd3e335e6373b9da48a9fe3bc3",
+    "file": "employment_and_social_developments_in_europe-KE0125067ENN.pdf",
+    "url": "https://op.europa.eu/en/publication-detail/-/publication/0d3a6893-15b9-11f0-b1a3-01aa75ed71a1/language-en"
+   }
+  },
+  {
+   "id": "a_demographic_perspective_on_the_future_of_european-KJ0125152ENN",
+   "language": "en",
+   "title": "a demographic perspective on the future of european-KJ0125152ENN",
+   "kind": "report",
+   "pages": 20,
+   "pdf": "pdfs/a_demographic_perspective_on_the_future_of_european-KJ0125152ENN.pdf",
+   "sha256": "685ecfda8fa0c1ab537d8120a5dd1f04c703bde671de3c7104a992fd8edf26e0",
+   "licence": "cc-by-4.0",
+   "source": {
+    "dataset": "vidore/vidore_v3_hr",
+    "revision": "0cdf0979f2c5a0fd3e335e6373b9da48a9fe3bc3",
+    "file": "a_demographic_perspective_on_the_future_of_european-KJ0125152ENN.pdf",
+    "url": "https://op.europa.eu/en/publication-detail/-/publication/a73475cb-f4d1-11ef-b7db-01aa75ed71a1"
+   }
+  },
+  {
+   "id": "plan_ressources_photovoltaique_0",
+   "language": "en",
+   "title": "plan ressources photovoltaique 0",
+   "kind": "report",
+   "pages": 112,
+   "pdf": "pdfs/plan_ressources_photovoltaique_0.pdf",
+   "sha256": "37ad019f392ba1d7ddd0bcc4a7d706defeb27ef03ad030b7898e3dc2ac447bc9",
+   "licence": "Etalab 2.0",
+   "source": {
+    "dataset": "vidore/vidore_v3_energy",
+    "revision": "caec06d3c73434d635f710f93bcd898331c59f20",
+    "file": "plan_ressources_photovoltaique_0.pdf",
+    "url": "https://www.ecologie.gouv.fr/sites/default/files/documents/Plan%20ressources%20Photovoltaique.pdf"
+   }
+  },
+  {
+   "id": "actualisation_2022_du_potentiel_hydroelectrique_francais",
+   "language": "en",
+   "title": "actualisation 2022 du potentiel hydroelectrique francais",
+   "kind": "report",
+   "pages": 19,
+   "pdf": "pdfs/actualisation_2022_du_potentiel_hydroelectrique_francais.pdf",
+   "sha256": "e69a4d836f29cd4c92f9e22ab32707f66688b3d2923d53c1a8c5cb270313c562",
+   "licence": "Etalab 2.0",
+   "source": {
+    "dataset": "vidore/vidore_v3_energy",
+    "revision": "caec06d3c73434d635f710f93bcd898331c59f20",
+    "file": "actualisation_2022_du_potentiel_hydroelectrique_francais.pdf",
+    "url": "https://www.ecologie.gouv.fr/sites/default/files/documents/Actualisation%202022%20du%20potentiel%20hydro%C3%A9lectrique%20fran%C3%A7ais%20-%20Synth%C3%A8se.pdf"
+   }
+  },
+  {
+   "id": "wiki-ar-31944888",
+   "language": "ar",
+   "title": "الحرب العالمية الثانية",
+   "kind": "encyclopedia",
+   "pages": 10,
+   "pdf": "pdfs/wiki-ar-31944888.pdf",
+   "sha256": "dfebc41a9acdff112f7028ccf9ffdef2ad065c72e12769122ee8b5420a569c29",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "الحرب العالمية الثانية",
+     "revid": 31944888,
+     "timestamp": "2018-12-06T11:22:25Z",
+     "match": 1.0
+    },
+    "tydi_url": "https://ar.wikipedia.org/wiki/%D8%A7%D9%84%D8%AD%D8%B1%D8%A8%20%D8%A7%D9%84%D8%B9%D8%A7%D9%84%D9%85%D9%8A%D8%A9%20%D8%A7%D9%84%D8%AB%D8%A7%D9%86%D9%8A%D8%A9",
+    "browser": "152.0.7977.83"
+   }
+  },
+  {
+   "id": "wiki-ar-32258870",
+   "language": "ar",
+   "title": "البتراء",
+   "kind": "encyclopedia",
+   "pages": 7,
+   "pdf": "pdfs/wiki-ar-32258870.pdf",
+   "sha256": "75a1b61a37d1ddc6049ea878d09f167dd9bd9241597985b2e95059c157c55d94",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "البتراء",
+     "revid": 32258870,
+     "timestamp": "2018-12-22T17:31:47Z",
+     "match": 1.0
+    },
+    "tydi_url": "https://ar.wikipedia.org/wiki/%D8%A7%D9%84%D8%A8%D8%AA%D8%B1%D8%A7%D8%A1",
+    "browser": "152.0.7977.83"
+   }
+  },
+  {
+   "id": "wiki-ar-32424718",
+   "language": "ar",
+   "title": "مهاتما غاندي",
+   "kind": "encyclopedia",
+   "pages": 7,
+   "pdf": "pdfs/wiki-ar-32424718.pdf",
+   "sha256": "ce9b303cfce17e9e748ede023d9a502589950727a39371903e24e997aef36231",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "مهاتما غاندي",
+     "revid": 32424718,
+     "timestamp": "2018-12-30T22:00:42Z",
+     "match": 0.9652
+    },
+    "tydi_url": "https://ar.wikipedia.org/wiki/%D9%85%D9%87%D8%A7%D8%AA%D9%85%D8%A7%20%D8%BA%D8%A7%D9%86%D8%AF%D9%8A",
+    "browser": "152.0.7977.83"
+   }
+  },
+  {
+   "id": "wiki-ar-31588891",
+   "language": "ar",
+   "title": "إسرائيل",
+   "kind": "encyclopedia",
+   "pages": 6,
+   "pdf": "pdfs/wiki-ar-31588891.pdf",
+   "sha256": "532b15a70d05c6096b20bad52e5814766f5c8e8ef4a16f05b43ebffde5c4498d",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "إسرائيل",
+     "revid": 31588891,
+     "timestamp": "2018-11-17T21:33:55Z",
+     "match": 1.0
+    },
+    "tydi_url": "https://ar.wikipedia.org/wiki/%D8%A5%D8%B3%D8%B1%D8%A7%D8%A6%D9%8A%D9%84",
+    "browser": "152.0.7977.83"
+   }
+  },
+  {
+   "id": "wiki-ar-31692942",
+   "language": "ar",
+   "title": "باكستان",
+   "kind": "encyclopedia",
+   "pages": 12,
+   "pdf": "pdfs/wiki-ar-31692942.pdf",
+   "sha256": "036bc0947bc4339f997604331484dbcd4d4f72130c6a90872a5e733caab1804c",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "باكستان",
+     "revid": 31692942,
+     "timestamp": "2018-11-23T13:47:05Z",
+     "match": 0.9852
+    },
+    "tydi_url": "https://ar.wikipedia.org/wiki/%D8%A8%D8%A7%D9%83%D8%B3%D8%AA%D8%A7%D9%86",
+    "browser": "152.0.7977.83"
+   }
+  },
+  {
+   "id": "wiki-ar-31832991",
+   "language": "ar",
+   "title": "فرنسيس (بابا الفاتيكان)",
+   "kind": "encyclopedia",
+   "pages": 6,
+   "pdf": "pdfs/wiki-ar-31832991.pdf",
+   "sha256": "880ba5fc8acdaff0bbc1d54acd7e71df172b20fac9eda397ac2e5ca3636e34dc",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "فرنسيس (بابا الفاتيكان)",
+     "revid": 31832991,
+     "timestamp": "2018-11-29T08:45:24Z",
+     "match": 1.0
+    },
+    "tydi_url": "https://ar.wikipedia.org/wiki/%D8%A7%D9%84%D8%A8%D8%A7%D8%A8%D8%A7%20%D9%81%D8%B1%D9%86%D8%B3%D9%8A%D8%B3",
+    "browser": "152.0.7977.83"
+   }
+  },
+  {
+   "id": "wiki-ar-31730274",
+   "language": "ar",
+   "title": "الكونغرس الأمريكي",
+   "kind": "encyclopedia",
+   "pages": 11,
+   "pdf": "pdfs/wiki-ar-31730274.pdf",
+   "sha256": "af82b7b6b13edeb1eb213d2460d52c64138aef30e89aaa5fce047680e8abf693",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "الكونغرس الأمريكي",
+     "revid": 31730274,
+     "timestamp": "2018-11-25T14:05:08Z",
+     "match": 0.9902
+    },
+    "tydi_url": "https://ar.wikipedia.org/wiki/%D8%A7%D9%84%D9%83%D9%88%D9%86%D8%BA%D8%B1%D8%B3%20%D8%A7%D9%84%D8%A3%D9%85%D8%B1%D9%8A%D9%83%D9%8A",
+    "browser": "152.0.7977.83"
+   }
+  },
+  {
+   "id": "wiki-ar-32046767",
+   "language": "ar",
+   "title": "غلاف الأرض الجوي",
+   "kind": "encyclopedia",
+   "pages": 8,
+   "pdf": "pdfs/wiki-ar-32046767.pdf",
+   "sha256": "43dd57b05c3ad1ef313b5e70587400fd184a2caa1944318fa0802a64c7611ba7",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "غلاف الأرض الجوي",
+     "revid": 32046767,
+     "timestamp": "2018-12-15T14:22:31Z",
+     "match": 1.0
+    },
+    "tydi_url": "https://ar.wikipedia.org/wiki/%D8%BA%D9%84%D8%A7%D9%81%20%D8%A7%D9%84%D8%A3%D8%B1%D8%B6%20%D8%A7%D9%84%D8%AC%D9%88%D9%8A",
+    "browser": "152.0.7977.83"
+   }
+  },
+  {
+   "id": "wiki-ar-31623254",
+   "language": "ar",
+   "title": "قناة السويس",
+   "kind": "encyclopedia",
+   "pages": 12,
+   "pdf": "pdfs/wiki-ar-31623254.pdf",
+   "sha256": "4dacd07e888e8328f32742c670fc289be7ecaa3585bfa352afe1b8dfdb406a84",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "قناة السويس",
+     "revid": 31623254,
+     "timestamp": "2018-11-18T20:42:24Z",
+     "match": 0.9941
+    },
+    "tydi_url": "https://ar.wikipedia.org/wiki/%D9%82%D9%86%D8%A7%D8%A9%20%D8%A7%D9%84%D8%B3%D9%88%D9%8A%D8%B3",
+    "browser": "152.0.7977.83"
+   }
+  },
+  {
+   "id": "wiki-ar-33401671",
+   "language": "ar",
+   "title": "مصطفى كمال أتاتورك",
+   "kind": "encyclopedia",
+   "pages": 11,
+   "pdf": "pdfs/wiki-ar-33401671.pdf",
+   "sha256": "d9bf5cdd867c53b59cc7ef1e0af6a7a900791e82dc5cfe25ed7d554a366b1605",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "مصطفى كمال أتاتورك",
+     "revid": 33401671,
+     "timestamp": "2019-03-04T15:03:14Z",
+     "match": 1.0
+    },
+    "tydi_url": "https://ar.wikipedia.org/wiki/%D9%85%D8%B5%D8%B7%D9%81%D9%89%20%D9%83%D9%85%D8%A7%D9%84%20%D8%A3%D8%AA%D8%A7%D8%AA%D9%88%D8%B1%D9%83",
+    "browser": "152.0.7977.83"
+   }
+  },
+  {
+   "id": "wiki-ar-32300136",
+   "language": "ar",
+   "title": "الحسين بن علي",
+   "kind": "encyclopedia",
+   "pages": 7,
+   "pdf": "pdfs/wiki-ar-32300136.pdf",
+   "sha256": "4ac4760ef409874798288c2f5cc70f978cd148f5f3fb70ae296ad0bacc795096",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "الحسين بن علي",
+     "revid": 32300136,
+     "timestamp": "2018-12-26T19:22:03Z",
+     "match": 0.9861
+    },
+    "tydi_url": "https://ar.wikipedia.org/wiki/%D8%A7%D9%84%D8%AD%D8%B3%D9%8A%D9%86%20%D8%A8%D9%86%20%D8%B9%D9%84%D9%8A",
+    "browser": "152.0.7977.83"
+   }
+  },
+  {
+   "id": "wiki-ar-31334868",
+   "language": "ar",
+   "title": "حسني مبارك",
+   "kind": "encyclopedia",
+   "pages": 6,
+   "pdf": "pdfs/wiki-ar-31334868.pdf",
+   "sha256": "bb81f525fb6696a25cc7aa18d67bedf34e95c60be7061d79fd9970aacd07b39e",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "حسني مبارك",
+     "revid": 31334868,
+     "timestamp": "2018-11-02T02:49:49Z",
+     "match": 1.0
+    },
+    "tydi_url": "https://ar.wikipedia.org/wiki/%D8%AD%D8%B3%D9%86%D9%8A%20%D9%85%D8%A8%D8%A7%D8%B1%D9%83",
+    "browser": "152.0.7977.83"
+   }
+  },
+  {
+   "id": "wiki-ar-31956784",
+   "language": "ar",
+   "title": "أنغيلا ميركل",
+   "kind": "encyclopedia",
+   "pages": 7,
+   "pdf": "pdfs/wiki-ar-31956784.pdf",
+   "sha256": "31bf76326f933e1adcfdcdf0d20921c7b86e2d0b147fb7ede79fd2f7eef09795",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "أنغيلا ميركل",
+     "revid": 31956784,
+     "timestamp": "2018-12-07T19:47:53Z",
+     "match": 1.0
+    },
+    "tydi_url": "https://ar.wikipedia.org/wiki/%D8%A3%D9%86%D8%BA%D9%8A%D9%84%D8%A7%20%D9%85%D9%8A%D8%B1%D9%83%D9%84",
+    "browser": "152.0.7977.83"
+   }
+  },
+  {
+   "id": "wiki-ar-32011740",
+   "language": "ar",
+   "title": "آر إم إس تيتانيك",
+   "kind": "encyclopedia",
+   "pages": 17,
+   "pdf": "pdfs/wiki-ar-32011740.pdf",
+   "sha256": "49c8989dcb231a8927dc1fdb57a180522685c11aa88bfdaaae2092f85348bf9e",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "آر إم إس تيتانيك",
+     "revid": 32011740,
+     "timestamp": "2018-12-10T17:41:08Z",
+     "match": 1.0
+    },
+    "tydi_url": "https://ar.wikipedia.org/wiki/%D8%A2%D8%B1%20%D8%A5%D9%85%20%D8%A5%D8%B3%20%D8%AA%D9%8A%D8%AA%D8%A7%D9%86%D9%8A%D9%83",
+    "browser": "152.0.7977.83"
+   }
+  }
+ ],
+ "queries": [
+  {
+   "id": "vidore-industrial-7851d8979b75",
+   "language": "en",
+   "text": "What are the seven types of USAF TCTOs?",
+   "evidence": [
+    "other",
+    "table",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "TO_00-5-15",
+     "page": 4,
+     "grade": 1
+    },
+    {
+     "document": "TO_00-5-15",
+     "page": 5,
+     "grade": 1
+    },
+    {
+     "document": "TO_00-5-15",
+     "page": 15,
+     "grade": 2
+    },
+    {
+     "document": "TO_00-5-15",
+     "page": 20,
+     "grade": 2
+    },
+    {
+     "document": "TO_00-5-15",
+     "page": 23,
+     "grade": 2
+    },
+    {
+     "document": "TO_00-5-15",
+     "page": 24,
+     "grade": 1
+    },
+    {
+     "document": "TO_00-5-15",
+     "page": 32,
+     "grade": 1
+    },
+    {
+     "document": "TO_00-5-15",
+     "page": 45,
+     "grade": 2
+    },
+    {
+     "document": "TO_00-5-15",
+     "page": 59,
+     "grade": 2
+    },
+    {
+     "document": "TO_00-5-15",
+     "page": 64,
+     "grade": 2
+    },
+    {
+     "document": "TO_00-5-15",
+     "page": 75,
+     "grade": 1
+    },
+    {
+     "document": "TO_00-5-15",
+     "page": 86,
+     "grade": 1
+    },
+    {
+     "document": "TO_00-5-15",
+     "page": 96,
+     "grade": 1
+    },
+    {
+     "document": "TO_00-5-15",
+     "page": 97,
+     "grade": 1
+    },
+    {
+     "document": "TO_00-5-15",
+     "page": 129,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_industrial",
+    "query_id": 113
+   }
+  },
+  {
+   "id": "vidore-industrial-fec28dff3d85",
+   "language": "en",
+   "text": "What is the difference between the packaging of garments, shoe covers, and wiping cloths as per the USAF technical manuals and orders?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "TO_00-25-203",
+     "page": 58,
+     "grade": 1
+    },
+    {
+     "document": "TO_00-25-203",
+     "page": 59,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_industrial",
+    "query_id": 121
+   }
+  },
+  {
+   "id": "vidore-industrial-77b9d1b3d6db",
+   "language": "en",
+   "text": "What is the minimum temperature required for Briner 2986 to cure in 1 hour as per the USAF technical manuals and orders?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "TO_35-1-3",
+     "page": 93,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_industrial",
+    "query_id": 140
+   }
+  },
+  {
+   "id": "vidore-industrial-067be2e6022d",
+   "language": "en",
+   "text": "Which item should follow the TO 00-25-234 guidelines with handling marked by a specific symbol as per the USAF technical manuals and orders?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "TO_00-25-172CL-1",
+     "page": 8,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_industrial",
+    "query_id": 141
+   }
+  },
+  {
+   "id": "vidore-industrial-70d828f919d9",
+   "language": "en",
+   "text": "Determine all of the authorized HPW Equipment and its respective National stock number.",
+   "evidence": [
+    "table",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "TO_35-1-3",
+     "page": 48,
+     "grade": 1
+    },
+    {
+     "document": "TO_35-1-3",
+     "page": 50,
+     "grade": 2
+    },
+    {
+     "document": "TO_35-1-3",
+     "page": 54,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_industrial",
+    "query_id": 162
+   }
+  },
+  {
+   "id": "vidore-industrial-721840ff6193",
+   "language": "en",
+   "text": "What type of action is issued for any conditions not covered by Immediate or Urgent Action TCTOs?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "TO_00-5-15",
+     "page": 24,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_industrial",
+    "query_id": 167
+   }
+  },
+  {
+   "id": "vidore-industrial-0d42a37cfd2a",
+   "language": "en",
+   "text": "Is grounding mandatory during concurrent fueling and passenger operations?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "TO_00-25-172CL-1",
+     "page": 11,
+     "grade": 1
+    },
+    {
+     "document": "TO_00-25-172CL-1",
+     "page": 16,
+     "grade": 1
+    },
+    {
+     "document": "TO_00-25-172CL-1",
+     "page": 27,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_industrial",
+    "query_id": 169
+   }
+  },
+  {
+   "id": "vidore-industrial-4a5116b84b41",
+   "language": "en",
+   "text": "Which individuals must be used in the verification effort for TCTO field performance according to the USAF technical manuals and orders?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "TO_00-5-15",
+     "page": 17,
+     "grade": 1
+    },
+    {
+     "document": "TO_00-5-15",
+     "page": 18,
+     "grade": 1
+    },
+    {
+     "document": "TO_00-5-15",
+     "page": 36,
+     "grade": 1
+    },
+    {
+     "document": "TO_00-5-15",
+     "page": 38,
+     "grade": 1
+    },
+    {
+     "document": "TO_00-5-15",
+     "page": 76,
+     "grade": 1
+    },
+    {
+     "document": "TO_00-5-15",
+     "page": 79,
+     "grade": 2
+    },
+    {
+     "document": "TO_00-5-15",
+     "page": 84,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_industrial",
+    "query_id": 203
+   }
+  },
+  {
+   "id": "vidore-industrial-c9c4694359c9",
+   "language": "en",
+   "text": "What Authorized HPW Equipment uses a 44 HP engine and a 16.5 fuel tank?",
+   "evidence": [
+    "table",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "TO_35-1-3",
+     "page": 50,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_industrial",
+    "query_id": 229
+   }
+  },
+  {
+   "id": "vidore-industrial-c1fa4e3b20fb",
+   "language": "en",
+   "text": "State the position of the attendant from the cabin crew when passengers are on board as per USAF technical manuals and orders.",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "TO_00-25-172CL-1",
+     "page": 12,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_industrial",
+    "query_id": 251
+   }
+  },
+  {
+   "id": "vidore-industrial-83f47b4e4cb4",
+   "language": "en",
+   "text": "USAF Briner 2905 thickness ratio dry film to wet film.",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "TO_35-1-3",
+     "page": 93,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_industrial",
+    "query_id": 255
+   }
+  },
+  {
+   "id": "vidore-industrial-daabad98b3c1",
+   "language": "en",
+   "text": "Discuss the cleanliness level class range required by the US Air Force contamination control standard for aerospace facilities.",
+   "evidence": [
+    "infographic",
+    "table",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "TO_00-25-203",
+     "page": 11,
+     "grade": 1
+    },
+    {
+     "document": "TO_00-25-203",
+     "page": 13,
+     "grade": 1
+    },
+    {
+     "document": "TO_00-25-203",
+     "page": 15,
+     "grade": 1
+    },
+    {
+     "document": "TO_00-25-203",
+     "page": 16,
+     "grade": 1
+    },
+    {
+     "document": "TO_00-25-203",
+     "page": 19,
+     "grade": 2
+    },
+    {
+     "document": "TO_00-25-203",
+     "page": 21,
+     "grade": 1
+    },
+    {
+     "document": "TO_00-25-203",
+     "page": 22,
+     "grade": 1
+    },
+    {
+     "document": "TO_00-25-203",
+     "page": 23,
+     "grade": 1
+    },
+    {
+     "document": "TO_00-25-203",
+     "page": 26,
+     "grade": 1
+    },
+    {
+     "document": "TO_00-25-203",
+     "page": 27,
+     "grade": 1
+    },
+    {
+     "document": "TO_00-25-203",
+     "page": 29,
+     "grade": 1
+    },
+    {
+     "document": "TO_00-25-203",
+     "page": 32,
+     "grade": 1
+    },
+    {
+     "document": "TO_00-25-203",
+     "page": 33,
+     "grade": 1
+    },
+    {
+     "document": "TO_00-25-203",
+     "page": 35,
+     "grade": 1
+    },
+    {
+     "document": "TO_00-25-203",
+     "page": 61,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_industrial",
+    "query_id": 259
+   }
+  },
+  {
+   "id": "vidore-industrial-0746a25a9848",
+   "language": "en",
+   "text": "Under what circumstances is concurrent servicing not required on commercial aircraft, and who should be contacted for technical questions? ",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "TO_00-25-172CL-1",
+     "page": 1,
+     "grade": 1
+    },
+    {
+     "document": "TO_00-25-172CL-1",
+     "page": 5,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_industrial",
+    "query_id": 1578
+   }
+  },
+  {
+   "id": "vidore-pharmaceuticals-910566be443f",
+   "language": "en",
+   "text": "What are the use cases of the FDA's POCA database?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "CDER_Office_of_Surveillance_and_Epidemiology_2018_Update",
+     "page": 36,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_pharmaceuticals",
+    "query_id": 184
+   }
+  },
+  {
+   "id": "vidore-pharmaceuticals-50c656215106",
+   "language": "en",
+   "text": "What are the approved expedited programs from 2008 to 2016 by CDER for NME?",
+   "evidence": [
+    "table",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "Presentation_CDER_2016_Update_for_Rare_Diseases",
+     "page": 10,
+     "grade": 1
+    },
+    {
+     "document": "Presentation_CDER_2016_Update_for_Rare_Diseases",
+     "page": 11,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_pharmaceuticals",
+    "query_id": 192
+   }
+  },
+  {
+   "id": "vidore-pharmaceuticals-618dc9e85216",
+   "language": "en",
+   "text": "What is a real-life example of the FDA's effort to expand pain treatment alternatives?",
+   "evidence": [
+    "table",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "Presentation_Douglas_Throckmorton_FDAs_Role_in_Confronting_the_Opioid_Epidemic",
+     "page": 19,
+     "grade": 1
+    },
+    {
+     "document": "Presentation_Douglas_Throckmorton_FDAs_Role_in_Confronting_the_Opioid_Epidemic",
+     "page": 25,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_pharmaceuticals",
+    "query_id": 198
+   }
+  },
+  {
+   "id": "vidore-pharmaceuticals-8541a33a16ae",
+   "language": "en",
+   "text": "How do CDER NME NDA approvals shift and trend from 2013 to 2016 regarding year-to-year variations?",
+   "evidence": [
+    "chart",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "CDER_New_Drugs_Program_2019_Update",
+     "page": 4,
+     "grade": 1
+    },
+    {
+     "document": "CDER_New_Drugs_Program_2019_Update",
+     "page": 7,
+     "grade": 2
+    },
+    {
+     "document": "CDER_New_Drugs_Program_2019_Update",
+     "page": 8,
+     "grade": 1
+    },
+    {
+     "document": "CDER_New_Drugs_Program_2019_Update",
+     "page": 10,
+     "grade": 1
+    },
+    {
+     "document": "CDER_New_Drugs_Program_2019_Update",
+     "page": 22,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_pharmaceuticals",
+    "query_id": 207
+   }
+  },
+  {
+   "id": "vidore-pharmaceuticals-e6f439bce7f3",
+   "language": "en",
+   "text": "Is there a rise in CDER NME submissions from 2007 to 2008?",
+   "evidence": [
+    "chart",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "CDER_New_Drugs_Program_2019_Update",
+     "page": 8,
+     "grade": 1
+    },
+    {
+     "document": "CDER_New_Drugs_Program_2019_Update",
+     "page": 11,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_pharmaceuticals",
+    "query_id": 208
+   }
+  },
+  {
+   "id": "vidore-pharmaceuticals-06123be55722",
+   "language": "en",
+   "text": "How did New Molecular Entities approval rates and orphan oncology filings reflect regulatory efficiency and unmet medical needs?",
+   "evidence": [
+    "chart",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "CDER_New_Drugs_Program_2019_Update",
+     "page": 4,
+     "grade": 1
+    },
+    {
+     "document": "CDER_New_Drugs_Program_2019_Update",
+     "page": 8,
+     "grade": 1
+    },
+    {
+     "document": "CDER_New_Drugs_Program_2019_Update",
+     "page": 11,
+     "grade": 1
+    },
+    {
+     "document": "CDER_New_Drugs_Program_2019_Update",
+     "page": 15,
+     "grade": 1
+    },
+    {
+     "document": "CDER_New_Drugs_Program_2019_Update",
+     "page": 16,
+     "grade": 1
+    },
+    {
+     "document": "CDER_New_Drugs_Program_2019_Update",
+     "page": 17,
+     "grade": 1
+    },
+    {
+     "document": "CDER_New_Drugs_Program_2019_Update",
+     "page": 20,
+     "grade": 1
+    },
+    {
+     "document": "CDER_New_Drugs_Program_2019_Update",
+     "page": 23,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_pharmaceuticals",
+    "query_id": 217
+   }
+  },
+  {
+   "id": "vidore-pharmaceuticals-9e855ce43f80",
+   "language": "en",
+   "text": "Traditional development programs with rare approvals.",
+   "evidence": [
+    "table",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "Presentation_CDER_2016_Update_for_Rare_Diseases",
+     "page": 12,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_pharmaceuticals",
+    "query_id": 219
+   }
+  },
+  {
+   "id": "vidore-pharmaceuticals-3338783eff17",
+   "language": "en",
+   "text": "Which draft guidance published in June 2018 by the FDA provides clarity on the instances when a shared system of risk evaluation for drugs is beneficial?",
+   "evidence": [
+    "image",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "CDER_Office_of_Surveillance_and_Epidemiology_2018_Update",
+     "page": 29,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_pharmaceuticals",
+    "query_id": 226
+   }
+  },
+  {
+   "id": "vidore-pharmaceuticals-9c9eaac2a1b4",
+   "language": "en",
+   "text": "What is the percentage difference of CDER NME/BLA rare targeted therapies and CDER NME/BLA common targeted therapies during 1990-1992?",
+   "evidence": [
+    "table",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "Presentation_CDER_2016_Update_for_Rare_Diseases",
+     "page": 19,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_pharmaceuticals",
+    "query_id": 227
+   }
+  },
+  {
+   "id": "vidore-pharmaceuticals-01ac26107c9b",
+   "language": "en",
+   "text": "Does 'unit-of-use packaging' improve opioid analgesic safety?",
+   "evidence": [
+    "infographic",
+    "table",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "Presentation_Douglas_Throckmorton_FDAs_Role_in_Confronting_the_Opioid_Epidemic",
+     "page": 19,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_pharmaceuticals",
+    "query_id": 228
+   }
+  },
+  {
+   "id": "vidore-pharmaceuticals-3a339d3ae9b0",
+   "language": "en",
+   "text": "Identify the variation in the novel endpoints between Rare and non-rare oncology for CDER NME approvals from 2008 to 2016.",
+   "evidence": [
+    "table",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "Presentation_CDER_2016_Update_for_Rare_Diseases",
+     "page": 13,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_pharmaceuticals",
+    "query_id": 230
+   }
+  },
+  {
+   "id": "vidore-pharmaceuticals-236487fc4439",
+   "language": "en",
+   "text": "How did the FDA identify the issues in the label changes study?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "CDER_Office_of_Surveillance_and_Epidemiology_2018_Update",
+     "page": 3,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_pharmaceuticals",
+    "query_id": 234
+   }
+  },
+  {
+   "id": "vidore-pharmaceuticals-26162ff34898",
+   "language": "en",
+   "text": "What are the six active initiatives under the FDA’s New Drugs Regulatory Program?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "CDER_New_Drugs_Program_2019_Update",
+     "page": 26,
+     "grade": 1
+    },
+    {
+     "document": "CDER_New_Drugs_Program_2019_Update",
+     "page": 27,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_pharmaceuticals",
+    "query_id": 240
+   }
+  },
+  {
+   "id": "vidore-pharmaceuticals-ef3e1b06c5fc",
+   "language": "en",
+   "text": "State the characteristics of the integrated assessments of the FDA used to modernize the new drugs regulatory program.",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "CDER_New_Drugs_Program_2019_Update",
+     "page": 26,
+     "grade": 2
+    },
+    {
+     "document": "CDER_New_Drugs_Program_2019_Update",
+     "page": 27,
+     "grade": 2
+    },
+    {
+     "document": "CDER_New_Drugs_Program_2019_Update",
+     "page": 30,
+     "grade": 1
+    },
+    {
+     "document": "CDER_New_Drugs_Program_2019_Update",
+     "page": 31,
+     "grade": 1
+    },
+    {
+     "document": "CDER_New_Drugs_Program_2019_Update",
+     "page": 32,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_pharmaceuticals",
+    "query_id": 245
+   }
+  },
+  {
+   "id": "vidore-pharmaceuticals-1a74d3e32832",
+   "language": "en",
+   "text": "State the opioid categories tracked separately in overdose deaths in the United States between 2000 and 2015.",
+   "evidence": [
+    "chart",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "Presentation_Douglas_Throckmorton_FDAs_Role_in_Confronting_the_Opioid_Epidemic",
+     "page": 4,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_pharmaceuticals",
+    "query_id": 256
+   }
+  },
+  {
+   "id": "vidore-pharmaceuticals-9ca8f58fea26",
+   "language": "en",
+   "text": "What is the percentage difference of non-rare approvals and rare approvals in the traditional development program?",
+   "evidence": [
+    "table",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "Presentation_CDER_2016_Update_for_Rare_Diseases",
+     "page": 12,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_pharmaceuticals",
+    "query_id": 269
+   }
+  },
+  {
+   "id": "vidore-pharmaceuticals-b99480929b82",
+   "language": "en",
+   "text": "What are the four categories of overdose deaths in the U.S. from 1999 to 2016?",
+   "evidence": [
+    "chart",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "CDER_Office_of_Surveillance_and_Epidemiology_2018_Update",
+     "page": 38,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_pharmaceuticals",
+    "query_id": 274
+   }
+  },
+  {
+   "id": "vidore-pharmaceuticals-bcfd01f71960",
+   "language": "en",
+   "text": "FAERS Expedited report count 2011.",
+   "evidence": [
+    "chart",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "CDER_Office_of_Surveillance_and_Epidemiology_2018_Update",
+     "page": 10,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_pharmaceuticals",
+    "query_id": 284
+   }
+  },
+  {
+   "id": "vidore-pharmaceuticals-dc411d0b38fa",
+   "language": "en",
+   "text": "What is the difference in the total number of FAERS reports of 2015 and 2018?",
+   "evidence": [
+    "chart",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "CDER_Office_of_Surveillance_and_Epidemiology_2018_Update",
+     "page": 10,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_pharmaceuticals",
+    "query_id": 288
+   }
+  },
+  {
+   "id": "vidore-pharmaceuticals-00233d007051",
+   "language": "en",
+   "text": "Did the number of NME Breakthrough Therapy Approvals by CDER increase every year from 2014 to 2017?",
+   "evidence": [
+    "chart",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "CDER_New_Drugs_Program_2019_Update",
+     "page": 22,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_pharmaceuticals",
+    "query_id": 292
+   }
+  },
+  {
+   "id": "vidore-pharmaceuticals-93a651e13a38",
+   "language": "en",
+   "text": "Naloxone vs. Medication Assisted Treatment (MAT)",
+   "evidence": [
+    "image",
+    "table",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "Presentation_Douglas_Throckmorton_FDAs_Role_in_Confronting_the_Opioid_Epidemic",
+     "page": 23,
+     "grade": 2
+    },
+    {
+     "document": "Presentation_Douglas_Throckmorton_FDAs_Role_in_Confronting_the_Opioid_Epidemic",
+     "page": 24,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_pharmaceuticals",
+    "query_id": 298
+   }
+  },
+  {
+   "id": "vidore-pharmaceuticals-1578135586ee",
+   "language": "en",
+   "text": "How many rare new molecular entities (NMEs) received FDA approval through the breakthrough therapy program between 2008 and 2016?",
+   "evidence": [
+    "table",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "Presentation_CDER_2016_Update_for_Rare_Diseases",
+     "page": 7,
+     "grade": 1
+    },
+    {
+     "document": "Presentation_CDER_2016_Update_for_Rare_Diseases",
+     "page": 8,
+     "grade": 1
+    },
+    {
+     "document": "Presentation_CDER_2016_Update_for_Rare_Diseases",
+     "page": 10,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_pharmaceuticals",
+    "query_id": 301
+   }
+  },
+  {
+   "id": "vidore-pharmaceuticals-93163871cfb0",
+   "language": "en",
+   "text": "What is the difference between the number of formal meeting requests in the year 2018 and 2010?",
+   "evidence": [
+    "chart"
+   ],
+   "relevant": [
+    {
+     "document": "CDER_New_Drugs_Program_2019_Update",
+     "page": 24,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_pharmaceuticals",
+    "query_id": 313
+   }
+  },
+  {
+   "id": "vidore-pharmaceuticals-16af730e35ba",
+   "language": "en",
+   "text": "Number of CDER approved NMEs without priority review.",
+   "evidence": [
+    "infographic",
+    "table",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "CDER_New_Drugs_Program_2019_Update",
+     "page": 5,
+     "grade": 1
+    },
+    {
+     "document": "CDER_New_Drugs_Program_2019_Update",
+     "page": 13,
+     "grade": 1
+    },
+    {
+     "document": "CDER_New_Drugs_Program_2019_Update",
+     "page": 14,
+     "grade": 1
+    },
+    {
+     "document": "CDER_New_Drugs_Program_2019_Update",
+     "page": 16,
+     "grade": 1
+    },
+    {
+     "document": "CDER_New_Drugs_Program_2019_Update",
+     "page": 18,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_pharmaceuticals",
+    "query_id": 338
+   }
+  },
+  {
+   "id": "vidore-pharmaceuticals-46c54d2cfc8f",
+   "language": "en",
+   "text": "List down the objectives of the New Drugs Regulatory Program Modernization, and the Clinical Offices and Division Names.",
+   "evidence": [
+    "infographic",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "CDER_New_Drugs_Program_2019_Update",
+     "page": 26,
+     "grade": 1
+    },
+    {
+     "document": "CDER_New_Drugs_Program_2019_Update",
+     "page": 29,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_pharmaceuticals",
+    "query_id": 2071
+   }
+  },
+  {
+   "id": "vidore-pharmaceuticals-d4481e85963c",
+   "language": "en",
+   "text": "Discuss the utilization of oncological drugs across different expedited programs and the growth potential of novel endpoints in oncology.",
+   "evidence": [
+    "table"
+   ],
+   "relevant": [
+    {
+     "document": "Presentation_CDER_2016_Update_for_Rare_Diseases",
+     "page": 11,
+     "grade": 1
+    },
+    {
+     "document": "Presentation_CDER_2016_Update_for_Rare_Diseases",
+     "page": 13,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_pharmaceuticals",
+    "query_id": 2072
+   }
+  },
+  {
+   "id": "vidore-hr-3d3581de4a32",
+   "language": "en",
+   "text": "What percentage of older part-time workers are underemployed in the EU?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "employment_and_social_developments_in_europe-KE0125067ENN",
+     "page": 13,
+     "grade": 1
+    },
+    {
+     "document": "employment_and_social_developments_in_europe-KE0125067ENN",
+     "page": 17,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_hr",
+    "query_id": 158
+   }
+  },
+  {
+   "id": "vidore-hr-70bfeff34428",
+   "language": "en",
+   "text": "How did overall household financial conditions improve across the EU?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "employment_and_social_developments_in_europe-KE0125067ENN",
+     "page": 11,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_hr",
+    "query_id": 159
+   }
+  },
+  {
+   "id": "vidore-hr-8a6064ab5dd3",
+   "language": "en",
+   "text": "When did unemployment in the EU reach its lowest point in 2025?",
+   "evidence": [
+    "chart",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "employment_and_social_developments_in_europe-KE0125067ENN",
+     "page": 5,
+     "grade": 2
+    },
+    {
+     "document": "employment_and_social_developments_in_europe-KE0125067ENN",
+     "page": 8,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_hr",
+    "query_id": 192
+   }
+  },
+  {
+   "id": "vidore-hr-a32eb8df2886",
+   "language": "en",
+   "text": "By how many percentage points did the share of households experiencing financial distress change between August 2023 and March 2025?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "employment_and_social_developments_in_europe-KE0125067ENN",
+     "page": 11,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_hr",
+    "query_id": 240
+   }
+  },
+  {
+   "id": "vidore-hr-85273bde1ae7",
+   "language": "en",
+   "text": "What are the average predicted probabilities of underemployment among part-time workers in the EU27 over the 2013-2023 period under the category of educational attainment?",
+   "evidence": [
+    "table",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "employment_and_social_developments_in_europe-KE0125067ENN",
+     "page": 22,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_hr",
+    "query_id": 271
+   }
+  },
+  {
+   "id": "vidore-hr-ed9cae5d0633",
+   "language": "en",
+   "text": "Which demographics make up the majority of underemployed people in the EU?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "employment_and_social_developments_in_europe-KE0125067ENN",
+     "page": 5,
+     "grade": 1
+    },
+    {
+     "document": "employment_and_social_developments_in_europe-KE0125067ENN",
+     "page": 13,
+     "grade": 1
+    },
+    {
+     "document": "employment_and_social_developments_in_europe-KE0125067ENN",
+     "page": 15,
+     "grade": 1
+    },
+    {
+     "document": "employment_and_social_developments_in_europe-KE0125067ENN",
+     "page": 16,
+     "grade": 1
+    },
+    {
+     "document": "employment_and_social_developments_in_europe-KE0125067ENN",
+     "page": 17,
+     "grade": 1
+    },
+    {
+     "document": "employment_and_social_developments_in_europe-KE0125067ENN",
+     "page": 18,
+     "grade": 1
+    },
+    {
+     "document": "employment_and_social_developments_in_europe-KE0125067ENN",
+     "page": 19,
+     "grade": 1
+    },
+    {
+     "document": "employment_and_social_developments_in_europe-KE0125067ENN",
+     "page": 20,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_hr",
+    "query_id": 290
+   }
+  },
+  {
+   "id": "vidore-hr-ccd47e3dff2a",
+   "language": "en",
+   "text": "Who are the main contributors to Part I of the Employment and Social Developments Quarterly Review, and what is the forecast for EU real GDP in 2024 and 2025?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "employment_and_social_developments_in_europe-KE0125067ENN",
+     "page": 3,
+     "grade": 1
+    },
+    {
+     "document": "employment_and_social_developments_in_europe-KE0125067ENN",
+     "page": 5,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_hr",
+    "query_id": 1807
+   }
+  },
+  {
+   "id": "vidore-hr-243836930256",
+   "language": "en",
+   "text": "Provide all ages and education categories of males, which are almost 100% in trends in labour rates between 2014 & 2023, and identify the future result of ageing populations in Europe.",
+   "evidence": [
+    "chart",
+    "table",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "a_demographic_perspective_on_the_future_of_european-KJ0125152ENN",
+     "page": 8,
+     "grade": 1
+    },
+    {
+     "document": "a_demographic_perspective_on_the_future_of_european-KJ0125152ENN",
+     "page": 9,
+     "grade": 1
+    },
+    {
+     "document": "a_demographic_perspective_on_the_future_of_european-KJ0125152ENN",
+     "page": 11,
+     "grade": 1
+    },
+    {
+     "document": "a_demographic_perspective_on_the_future_of_european-KJ0125152ENN",
+     "page": 13,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_hr",
+    "query_id": 1822
+   }
+  },
+  {
+   "id": "vidore-energy-9f94eb0981f0",
+   "language": "en",
+   "text": "Compare the hydropower potential of undeveloped sites and existing weirs in MW and in GWh/year.",
+   "evidence": [
+    "chart",
+    "table",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "actualisation_2022_du_potentiel_hydroelectrique_francais",
+     "page": 4,
+     "grade": 1
+    },
+    {
+     "document": "actualisation_2022_du_potentiel_hydroelectrique_francais",
+     "page": 8,
+     "grade": 1
+    },
+    {
+     "document": "actualisation_2022_du_potentiel_hydroelectrique_francais",
+     "page": 9,
+     "grade": 1
+    },
+    {
+     "document": "actualisation_2022_du_potentiel_hydroelectrique_francais",
+     "page": 11,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_energy",
+    "query_id": 425
+   }
+  },
+  {
+   "id": "vidore-energy-547dcba6fa8c",
+   "language": "en",
+   "text": "Indicate the percentage difference on a global scale between the use of crystalline silicon cells and thin-film technologies.",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 25,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_energy",
+    "query_id": 426
+   }
+  },
+  {
+   "id": "vidore-energy-72b25e3cbb57",
+   "language": "en",
+   "text": "Do silicon crystalline cells represent more than 90% of the global photovoltaic market?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 25,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_energy",
+    "query_id": 439
+   }
+  },
+  {
+   "id": "vidore-energy-67a82b70552f",
+   "language": "en",
+   "text": "Does the use of cadmium in CdTe modules pose a major environmental risk according to the text?",
+   "evidence": [
+    "table",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 8,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 10,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 36,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 41,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 49,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 54,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 56,
+     "grade": 2
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 59,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 65,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 85,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 86,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 88,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 97,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 98,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_energy",
+    "query_id": 451
+   }
+  },
+  {
+   "id": "vidore-energy-68dc46fd148a",
+   "language": "en",
+   "text": "What is the ratio between the amount of aluminum required in kg per m2 for a ground-mounted PV module and that of a standard rooftop-mounted module?",
+   "evidence": [
+    "table"
+   ],
+   "relevant": [
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 36,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_energy",
+    "query_id": 478
+   }
+  },
+  {
+   "id": "vidore-energy-329138edda32",
+   "language": "en",
+   "text": "What is the maximum estimated amount of investments, in euros, required for the local production of ingots, wafers, cells and assembly?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 45,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_energy",
+    "query_id": 485
+   }
+  },
+  {
+   "id": "vidore-energy-609a4f829709",
+   "language": "en",
+   "text": "Give the number of jobs created in France by the installation, development and maintenance of the PV sector.",
+   "evidence": [
+    "table",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 67,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 68,
+     "grade": 2
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 71,
+     "grade": 2
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 105,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_energy",
+    "query_id": 488
+   }
+  },
+  {
+   "id": "vidore-energy-5ea64926caf7",
+   "language": "en",
+   "text": "Hydropower potential of undeveloped sites and existing weirs (MW and GWh/year)",
+   "evidence": [
+    "infographic",
+    "table",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "actualisation_2022_du_potentiel_hydroelectrique_francais",
+     "page": 4,
+     "grade": 1
+    },
+    {
+     "document": "actualisation_2022_du_potentiel_hydroelectrique_francais",
+     "page": 9,
+     "grade": 1
+    },
+    {
+     "document": "actualisation_2022_du_potentiel_hydroelectrique_francais",
+     "page": 11,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_energy",
+    "query_id": 504
+   }
+  },
+  {
+   "id": "vidore-energy-25222c819e02",
+   "language": "en",
+   "text": "Analyze the decline in hydropower potential between 2013 and 2022 by distinguishing undeveloped sites, existing weirs, and the regions most affected.",
+   "evidence": [
+    "chart",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "actualisation_2022_du_potentiel_hydroelectrique_francais",
+     "page": 5,
+     "grade": 2
+    },
+    {
+     "document": "actualisation_2022_du_potentiel_hydroelectrique_francais",
+     "page": 6,
+     "grade": 1
+    },
+    {
+     "document": "actualisation_2022_du_potentiel_hydroelectrique_francais",
+     "page": 7,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_energy",
+    "query_id": 505
+   }
+  },
+  {
+   "id": "vidore-energy-4251a419110f",
+   "language": "en",
+   "text": "Comparison of residual potential in France for virgin sites: 2013 vs 2022",
+   "evidence": [
+    "chart",
+    "table",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "actualisation_2022_du_potentiel_hydroelectrique_francais",
+     "page": 5,
+     "grade": 1
+    },
+    {
+     "document": "actualisation_2022_du_potentiel_hydroelectrique_francais",
+     "page": 10,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_energy",
+    "query_id": 508
+   }
+  },
+  {
+   "id": "vidore-energy-199c4851c9b0",
+   "language": "en",
+   "text": "List the conditions to be met for recycling to effectively reduce the environmental impacts of PV.",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 55,
+     "grade": 2
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 59,
+     "grade": 2
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 77,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 86,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_energy",
+    "query_id": 528
+   }
+  },
+  {
+   "id": "vidore-energy-91f953a19b6e",
+   "language": "en",
+   "text": "What is the total potential in 2013 excluding site 1 (SETEC study)?",
+   "evidence": [
+    "chart"
+   ],
+   "relevant": [
+    {
+     "document": "actualisation_2022_du_potentiel_hydroelectrique_francais",
+     "page": 5,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_energy",
+    "query_id": 536
+   }
+  },
+  {
+   "id": "vidore-energy-2f083c224a5d",
+   "language": "en",
+   "text": "What is the estimated residual hydropower potential in 2022 for existing weirs in France?",
+   "evidence": [
+    "chart",
+    "mixed",
+    "table",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "actualisation_2022_du_potentiel_hydroelectrique_francais",
+     "page": 4,
+     "grade": 2
+    },
+    {
+     "document": "actualisation_2022_du_potentiel_hydroelectrique_francais",
+     "page": 5,
+     "grade": 2
+    },
+    {
+     "document": "actualisation_2022_du_potentiel_hydroelectrique_francais",
+     "page": 8,
+     "grade": 1
+    },
+    {
+     "document": "actualisation_2022_du_potentiel_hydroelectrique_francais",
+     "page": 10,
+     "grade": 1
+    },
+    {
+     "document": "actualisation_2022_du_potentiel_hydroelectrique_francais",
+     "page": 11,
+     "grade": 2
+    },
+    {
+     "document": "actualisation_2022_du_potentiel_hydroelectrique_francais",
+     "page": 14,
+     "grade": 1
+    },
+    {
+     "document": "actualisation_2022_du_potentiel_hydroelectrique_francais",
+     "page": 15,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_energy",
+    "query_id": 541
+   }
+  },
+  {
+   "id": "vidore-energy-51be80bf91e1",
+   "language": "en",
+   "text": "Which segment of the production chain has the highest geographical concentration, and what is its HHI index?",
+   "evidence": [
+    "table",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 45,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 46,
+     "grade": 2
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 53,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_energy",
+    "query_id": 556
+   }
+  },
+  {
+   "id": "vidore-energy-33478d85d42a",
+   "language": "en",
+   "text": "Summarize the technological aspect of photovoltaic cells (materials used and operating process).",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 8,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 13,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 17,
+     "grade": 2
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 40,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_energy",
+    "query_id": 568
+   }
+  },
+  {
+   "id": "vidore-energy-67e0b6a9ae18",
+   "language": "en",
+   "text": "What are the issues surrounding mineral resources in the large-scale deployment of photovoltaics?",
+   "evidence": [
+    "table",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 19,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 54,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 58,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 59,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 61,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 65,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 77,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 85,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 86,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 94,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 96,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 97,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 98,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 99,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_energy",
+    "query_id": 578
+   }
+  },
+  {
+   "id": "vidore-energy-b232bb4ba353",
+   "language": "en",
+   "text": "Comparison of the added value of the photovoltaic supply chain in France: downstream of the chain based on production vs module manufacturing",
+   "evidence": [
+    "table",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 68,
+     "grade": 2
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 71,
+     "grade": 2
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 78,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_energy",
+    "query_id": 580
+   }
+  },
+  {
+   "id": "vidore-energy-f8e7823dae35",
+   "language": "en",
+   "text": "What is the percentage difference globally between the use of crystalline silicon cells and thin-film technologies?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 25,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_energy",
+    "query_id": 588
+   }
+  },
+  {
+   "id": "vidore-energy-d7b7b0b66910",
+   "language": "en",
+   "text": "Changes due to a significant modification in the quantities mobilized by the PV: Tantalum and other materials",
+   "evidence": [
+    "table"
+   ],
+   "relevant": [
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 37,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_energy",
+    "query_id": 599
+   }
+  },
+  {
+   "id": "vidore-energy-fcf7df4c7452",
+   "language": "en",
+   "text": "Has the hydropower potential at undeveloped sites outside List 1 increased between 2013 and 2022?",
+   "evidence": [
+    "chart",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "actualisation_2022_du_potentiel_hydroelectrique_francais",
+     "page": 4,
+     "grade": 2
+    },
+    {
+     "document": "actualisation_2022_du_potentiel_hydroelectrique_francais",
+     "page": 5,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_energy",
+    "query_id": 601
+   }
+  },
+  {
+   "id": "vidore-energy-fa425fda209b",
+   "language": "en",
+   "text": "What percentage of the primary lead production, used in perovskite technology, comes from China?",
+   "evidence": [
+    "mixed",
+    "table",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 43,
+     "grade": 2
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 54,
+     "grade": 2
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 99,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_energy",
+    "query_id": 604
+   }
+  },
+  {
+   "id": "vidore-energy-a9ac512db7f1",
+   "language": "en",
+   "text": "Give the lifespan in years of the photovoltaic panels.",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 45,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 77,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 86,
+     "grade": 2
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_energy",
+    "query_id": 606
+   }
+  },
+  {
+   "id": "vidore-energy-9d3bcacf8532",
+   "language": "en",
+   "text": "Difficulties in recycling crystalline and CdTe photovoltaic panels",
+   "evidence": [
+    "chart",
+    "infographic",
+    "table",
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 24,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 44,
+     "grade": 2
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 48,
+     "grade": 2
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 49,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 50,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 59,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 61,
+     "grade": 1
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 86,
+     "grade": 2
+    },
+    {
+     "document": "plan_ressources_photovoltaique_0",
+     "page": 95,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "vidore/vidore_v3_energy",
+    "query_id": 614
+   }
+  },
+  {
+   "id": "tydi-ar-5cb39f973d21",
+   "language": "ar",
+   "text": "متى إنتهت الحرب العالمية الثانية ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31944888",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 0.84
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-4868912ef157",
+   "language": "ar",
+   "text": "متى كانت الحرب العالمية الثانية؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31944888",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 0.84
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-1ff2a628b218",
+   "language": "ar",
+   "text": "متى اندلعت الحرب العالمية الثانية؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31944888",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 0.84
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-9849755e6356",
+   "language": "ar",
+   "text": "متى بدأة الحرب العالمية الثانية ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31944888",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 0.84
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-021c205fa38b",
+   "language": "ar",
+   "text": "متى إندلعت الحرب العالمية الثانية ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31944888",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 0.84
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-4970ce4a62a1",
+   "language": "ar",
+   "text": "متى وقعت الحرب العالمية الثانية ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31944888",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 0.84
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-e0333722514b",
+   "language": "ar",
+   "text": "اين وقعت اول معركة في الحرب العالمية الثانية؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31944888",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 0.76
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-3a60710784da",
+   "language": "ar",
+   "text": "ما هي الدول المنتصرة في الحرب العالمية الثانية؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31944888",
+     "page": 9,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.64,
+     "tail": 0.56
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-d33b4c0ff849",
+   "language": "ar",
+   "text": "ماهو تاريخ إعلان الإمبراطورية اليابانية الحرب على جمهورية الصين في الحرب العالمية الثانية؟؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31944888",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 0.76
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-df6f3687f107",
+   "language": "ar",
+   "text": "متى انتهت الحرب العالمية الثانية؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31944888",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 0.84
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-4a138411aebf",
+   "language": "ar",
+   "text": "متى إنتهت الحرب العالمية الثانية؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31944888",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 0.84
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-e34ef6b378d7",
+   "language": "ar",
+   "text": "متى حدث قصف لندن ضمن أحداث الحرب العالمية الثانية ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31944888",
+     "page": 4,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.88,
+     "tail": 0.88
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-10bb54a83cba",
+   "language": "ar",
+   "text": "متى هزم هتلر في الحرب العالمية الثانية؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31944888",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 0.92
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-59bdc616d4b3",
+   "language": "ar",
+   "text": "كم تبعد آثر البترا عن العاصمة عمان ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32258870",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.84,
+     "tail": 0.76
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-cf381503b0e6",
+   "language": "ar",
+   "text": "أين تقع آثار البترا ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32258870",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.76,
+     "tail": 0.72
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-616dffb0a35f",
+   "language": "ar",
+   "text": "من قام ببناء البتراء ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32258870",
+     "page": 2,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.72,
+     "tail": 0.6
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-1da3cb56eb57",
+   "language": "ar",
+   "text": "متى تم بناء مدينة البتراء؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32258870",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.72,
+     "tail": 0.72
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-a030169e2603",
+   "language": "ar",
+   "text": "أين تقع آثار البتراء؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32258870",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.76,
+     "tail": 0.72
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-fb22bca5b2d7",
+   "language": "ar",
+   "text": "أين تقع البتراء ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32258870",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.76,
+     "tail": 0.72
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-f2382e98c775",
+   "language": "ar",
+   "text": "في أي عام أُدرجت مدينة البتراء على لائحة التراث العالمي التابعة لليونسكو ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32258870",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.88,
+     "tail": 0.84
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-b9e964332f1c",
+   "language": "ar",
+   "text": "متى بنيت البتراء ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32258870",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.72,
+     "tail": 0.72
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-bc167c58ff6f",
+   "language": "ar",
+   "text": "كم تبعد البتراء عن عمان ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32258870",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.84,
+     "tail": 0.76
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-dd86c0f62415",
+   "language": "ar",
+   "text": "من بنى مدينة البتراء في الأردن ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32258870",
+     "page": 2,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.72,
+     "tail": 0.6
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-fdf1a7e01907",
+   "language": "ar",
+   "text": "متى تم بناء البتراء ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32258870",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.72,
+     "tail": 0.72
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-15bfa01df1d1",
+   "language": "ar",
+   "text": "في أي دولة عربية تقع البتراء؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32258870",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.76,
+     "tail": 0.72
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-36f80e164b85",
+   "language": "ar",
+   "text": "هل البتراء مبنية في داخل جبل ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32258870",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.76,
+     "tail": 0.72
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-7217aeafdbfc",
+   "language": "ar",
+   "text": "متى ولد المهاتما غاندي ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32424718",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 0.76
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-28f69a41775f",
+   "language": "ar",
+   "text": "متى ولد المهاتما غاندي؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32424718",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 0.76
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-d3eaeb3b8c67",
+   "language": "ar",
+   "text": "أين ولد المهاتما غاندي؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32424718",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-9f57a43c9268",
+   "language": "ar",
+   "text": "متى ولد غاندي ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32424718",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 0.76
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-0ed4e82e01af",
+   "language": "ar",
+   "text": "متي توفي موهانداس كرمشاند غاندي؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32424718",
+     "page": 6,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-37471ab5cd7b",
+   "language": "ar",
+   "text": "ما سبب وفاة غاندي؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32424718",
+     "page": 6,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-753d98aed70c",
+   "language": "ar",
+   "text": "متى توفي المهاتما غاندي؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32424718",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 0.76
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-ec66cb28a100",
+   "language": "ar",
+   "text": "من هو غاندي ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32424718",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 0.76
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-c090d5ca772f",
+   "language": "ar",
+   "text": "متى توفي غاندي؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32424718",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 0.76
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-42596662888d",
+   "language": "ar",
+   "text": "متى عاش غاندي؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32424718",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 0.76
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-38f7eedbbdfd",
+   "language": "ar",
+   "text": "ما ديانة غاندي؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32424718",
+     "page": 7,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-3157a3b6fc8c",
+   "language": "ar",
+   "text": "متي ولد موهانداس كرمشاند غاندي؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32424718",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 0.76
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-4784d877311f",
+   "language": "ar",
+   "text": "متى توفي مهاتما غاندي؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32424718",
+     "page": 6,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-07c9d310aa5a",
+   "language": "ar",
+   "text": "متي تأسست دولة إسرائيل؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31588891",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.8,
+     "tail": 0.72
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-0a0bcf1052b3",
+   "language": "ar",
+   "text": "من هي إسرائيل؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31588891",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.8,
+     "tail": 0.72
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-01bc7995bace",
+   "language": "ar",
+   "text": "متي تأسست دولة إسرائيل الصهيونية ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31588891",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.84,
+     "tail": 0.84
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-ffa84d8e681a",
+   "language": "ar",
+   "text": "هل إسرائيل هي دولة دينية ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31588891",
+     "page": 2,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.8,
+     "tail": 0.76
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-c1517421a184",
+   "language": "ar",
+   "text": "ما هي عاصمة إسرائيل ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31588891",
+     "page": 2,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.68,
+     "tail": 0.64
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-cc234141ebc1",
+   "language": "ar",
+   "text": "متى انشئت دولة أسرائيل ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31588891",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.8,
+     "tail": 0.88
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-c498ccf42f6f",
+   "language": "ar",
+   "text": "ماهو تعداد سكان إسرائيل ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31588891",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.8,
+     "tail": 0.72
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-80c65ed53bee",
+   "language": "ar",
+   "text": "هل تعد اللغة العربية أحد اللغات الرسمية في اسرائيل؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31588891",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.8,
+     "tail": 0.72
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-392d7203956b",
+   "language": "ar",
+   "text": "متى تأسست جمهورية باكستان الإسلامية ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31692942",
+     "page": 3,
+     "grade": 1
+    },
+    {
+     "document": "wiki-ar-31692942",
+     "page": 4,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 0.96
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-b561bf1dccbf",
+   "language": "ar",
+   "text": "ما هي اللغة الرسمية في باكستان؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31692942",
+     "page": 3,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-3107a1058505",
+   "language": "ar",
+   "text": "ماهو عدد السكان بباكستان؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31692942",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-1002f424ca96",
+   "language": "ar",
+   "text": "ما معنى اسم باكستان؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31692942",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-0887b28c622e",
+   "language": "ar",
+   "text": "ما هي أكبر لغة يُتحدث بها في الباكستان؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31692942",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.76,
+     "tail": 0.76
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-734b8070bd97",
+   "language": "ar",
+   "text": "من كان أول رئيس لجمهورية باكستان الإسلامية؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31692942",
+     "page": 3,
+     "grade": 1
+    },
+    {
+     "document": "wiki-ar-31692942",
+     "page": 4,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 0.96
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-4cec8f3f5139",
+   "language": "ar",
+   "text": "كم تبلغ مساحة باكستان ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31692942",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-30148c766228",
+   "language": "ar",
+   "text": "ماهى مساحة جمهورية باكستان الإسلامية ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31692942",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-c65076f46bcd",
+   "language": "ar",
+   "text": "ماهي مساحة باكستان؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31692942",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-1bccf9b04f32",
+   "language": "ar",
+   "text": "أين تقع جمهورية باكستان الإسلامية ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31692942",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-1c8e409e7881",
+   "language": "ar",
+   "text": "كم هو عدد أقاليم باكستان؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31692942",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-3b79f22d3a9b",
+   "language": "ar",
+   "text": "متى تأسست دولة باكستان ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31692942",
+     "page": 3,
+     "grade": 1
+    },
+    {
+     "document": "wiki-ar-31692942",
+     "page": 4,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 0.96
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-b3d1c0f4b4ee",
+   "language": "ar",
+   "text": "كم تبلغ مساحة باكستان؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31692942",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-d793dd988a2b",
+   "language": "ar",
+   "text": "متى تولى البابا فرنسيس المنصب؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31832991",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 0.72
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-d7bd06899420",
+   "language": "ar",
+   "text": "أين ولد البابا فرنسيس؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31832991",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.72,
+     "tail": 0.72
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-dac807e1b5c2",
+   "language": "ar",
+   "text": "من هو البابا الحالي؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31832991",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 0.72
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-1504f49be182",
+   "language": "ar",
+   "text": "من هو بابا الكنيسة الرومانية البلجيكية ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31832991",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 0.72
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-7744d159fd65",
+   "language": "ar",
+   "text": "من هو البابا فرنسيس؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31832991",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 0.72
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-fdbc2733d9b6",
+   "language": "ar",
+   "text": "من هو البابا الحالي في روما؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31832991",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 0.72
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-3a7e4faab9f1",
+   "language": "ar",
+   "text": "من هو البابا المسيحي الحالي؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31832991",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 0.72
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-e8f83bd276dc",
+   "language": "ar",
+   "text": "من هو أول بابا يغسل أقدام المسلمين؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31832991",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 0.72
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-d20d3d5f3056",
+   "language": "ar",
+   "text": "متى استلم البابا فرنسيس البابوية الكاثوليكية؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31832991",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 0.72
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-4331120f071b",
+   "language": "ar",
+   "text": "متى عين البابا فرنسيس ك بابا للكنيسة الكاثوليكية؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31832991",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 0.72
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-b1c72102d87a",
+   "language": "ar",
+   "text": "من البابا المسيحي الحالي؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31832991",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 0.72
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-ec26b1c9b7aa",
+   "language": "ar",
+   "text": "من هو أول نائب عربي في الكونغرس الأمريكي؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31730274",
+     "page": 2,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-84c48a75b486",
+   "language": "ar",
+   "text": "متى نشأ الكنغرس الأمريكي؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31730274",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-006b8cab51e3",
+   "language": "ar",
+   "text": "ما هو الكونغرس الأمريكي؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31730274",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.941,
+     "tail": 0.941
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-77836639a8f4",
+   "language": "ar",
+   "text": "ما عدد أعضاء الكونغرس؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31730274",
+     "page": 5,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-cb2cfc64cd1f",
+   "language": "ar",
+   "text": "من كم مقعد يتألف مجلس النواب الأمريكي؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31730274",
+     "page": 5,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-87fdfc53b20b",
+   "language": "ar",
+   "text": "متى تم تأسيس مجلس الشيوخ الأمريكي؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31730274",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-5759ef80e221",
+   "language": "ar",
+   "text": "مم يتألف الكونغرس الأمريكي؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31730274",
+     "page": 5,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-5ee7bae2df4d",
+   "language": "ar",
+   "text": "لماذا تمتلك الولايات المتحدة بيتين من الكونغرس ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31730274",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-ee58e11efbc8",
+   "language": "ar",
+   "text": "من كم مقعد يتكون مجلس النواب الأمريكي؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31730274",
+     "page": 5,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-c95bbab06d34",
+   "language": "ar",
+   "text": "من مؤسس الكونغرس الأمريكي؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31730274",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-b14bad321fb6",
+   "language": "ar",
+   "text": "ما هو الكونغرس؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31730274",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.941,
+     "tail": 0.941
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-2bbef4ed1064",
+   "language": "ar",
+   "text": "هل يحتوي الغلاف الجوي على غاز الهيدروجين؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32046767",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-4937accc1cbc",
+   "language": "ar",
+   "text": "ما عدد طبقات الغلاف الجوي ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32046767",
+     "page": 2,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-2e9d8192319a",
+   "language": "ar",
+   "text": "ما هو عدد طبقات الغلاف الجوي؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32046767",
+     "page": 2,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-aa5cf49a7ef0",
+   "language": "ar",
+   "text": "ما عدد طبقات الغلاف الجوي؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32046767",
+     "page": 2,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-55583be25d38",
+   "language": "ar",
+   "text": "ما هى عدد طبقات الغلاف الجوي ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32046767",
+     "page": 2,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-d9a7b146b274",
+   "language": "ar",
+   "text": "مما يتركب الهواء الجوي ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32046767",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-643897397824",
+   "language": "ar",
+   "text": "ما هي طبقة الغلاف الجوي التي تبدأ من سطح الأرض وتمتد إلى ارتفاع حوالي 10كم؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32046767",
+     "page": 2,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-f701e9f07611",
+   "language": "ar",
+   "text": "كم يشكل الاوكسيجين من الغلاف الجوي؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32046767",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-7f9fafea02b5",
+   "language": "ar",
+   "text": "ما سماكة طبقة الميزوسفير؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32046767",
+     "page": 2,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-aa163db92697",
+   "language": "ar",
+   "text": "ما هي ثالث طبقات الجو بعد الستراتوسفير (المتكور الدوار)؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32046767",
+     "page": 2,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-7ca0272619f9",
+   "language": "ar",
+   "text": "ما هو اسم الطبقة الجوية السفلى الملاصقة للأرض؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32046767",
+     "page": 5,
+     "grade": 1
+    },
+    {
+     "document": "wiki-ar-32046767",
+     "page": 6,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-f721b0cbd9cf",
+   "language": "ar",
+   "text": "كم تبلغ نسبة الأكسجين من الغلاف الجوي ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32046767",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-fb9ca44822bd",
+   "language": "ar",
+   "text": "كم يبلغ طول قناة السويس؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31623254",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.84,
+     "tail": 0.88
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-861fd850e2d1",
+   "language": "ar",
+   "text": "متى حفرت قناة السويس؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31623254",
+     "page": 2,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.88,
+     "tail": 0.64
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-fa8a9d798579",
+   "language": "ar",
+   "text": "متى أنشأت قناة السويس؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31623254",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.88,
+     "tail": 0.84
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-009765920dd3",
+   "language": "ar",
+   "text": "من حفر قناة السويس؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31623254",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.88,
+     "tail": 0.84
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-bfc673542d61",
+   "language": "ar",
+   "text": "متى تم إعلان قرار تأميم قناة السويس ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31623254",
+     "page": 3,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.8,
+     "tail": 0.76
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-f7064013f7cb",
+   "language": "ar",
+   "text": "متى تم تأميم قناة السويس ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31623254",
+     "page": 3,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.8,
+     "tail": 0.76
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-1cd3485ae6ce",
+   "language": "ar",
+   "text": "في أي عام قامت مصر بتأميم قناة السويس؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31623254",
+     "page": 3,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.8,
+     "tail": 0.76
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-2caf6d5d9226",
+   "language": "ar",
+   "text": "من هو منشأ فكرة قناة السويس ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31623254",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.76,
+     "tail": 0.76
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-bca01fe87746",
+   "language": "ar",
+   "text": "متى تم تأميم قناة السويس؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31623254",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.88,
+     "tail": 0.84
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-f98c667f1e61",
+   "language": "ar",
+   "text": "كم يبلغ طول قناة السويس ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31623254",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.84,
+     "tail": 0.88
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-44051a3632d8",
+   "language": "ar",
+   "text": "متى توفي مصطفى كمال أتاتورك؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-33401671",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-2a60bf63829a",
+   "language": "ar",
+   "text": "من هو مصطفى كمال أتاتورك ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-33401671",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-b0f53639aa76",
+   "language": "ar",
+   "text": "متى توفي كمال أتاتورك؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-33401671",
+     "page": 8,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 0.92
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-693021f8d1d0",
+   "language": "ar",
+   "text": "متى ولد مصطفى كمال أتاتورك ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-33401671",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-f60c20d63d82",
+   "language": "ar",
+   "text": "كيف توفي مصطفى كمال أتاتورك ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-33401671",
+     "page": 9,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-5ec5e78c2281",
+   "language": "ar",
+   "text": "متى توفي مصطفى كمال أتاتورك ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-33401671",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-d104a9d8c71d",
+   "language": "ar",
+   "text": "أين ولد مصطفى كمال أتاتورك ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-33401671",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-714e5ecaf8d4",
+   "language": "ar",
+   "text": "متى ولد مصطفى أتاتورك ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-33401671",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-1080dcb2c567",
+   "language": "ar",
+   "text": "متى ولد مصطفى كمال أتاتورك؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-33401671",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-80f247bb1350",
+   "language": "ar",
+   "text": "من هو كمال أتاتورك؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-33401671",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-9ba3024eb4c1",
+   "language": "ar",
+   "text": "في أي عام توفي الرئيس التركي أتاتورك؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-33401671",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-579b4404f568",
+   "language": "ar",
+   "text": "ما اسم أب مصطفى كمال أتاتورك؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-33401671",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-7b804aff96ee",
+   "language": "ar",
+   "text": "أين دفن الحُسين بن علي بن أبي طالب ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32300136",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.76,
+     "tail": 0.76
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-e2f259b92aa7",
+   "language": "ar",
+   "text": "من هي أول زوجة الحسين بن علي؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32300136",
+     "page": 4,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 0.88
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-16a00c1e4484",
+   "language": "ar",
+   "text": "من هو الحسين بن علي؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32300136",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.84,
+     "tail": 0.88
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-fe60e58f6c9b",
+   "language": "ar",
+   "text": "متى ولد الحسين بن علي؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32300136",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.84,
+     "tail": 0.88
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-f627bf50103f",
+   "language": "ar",
+   "text": "من هو الحُسين بن علي بن أبي طالب؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32300136",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.84,
+     "tail": 0.88
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-497c35c8ad82",
+   "language": "ar",
+   "text": "متى توفى الحسين بن علي؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32300136",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.84,
+     "tail": 0.88
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-0330978e02d5",
+   "language": "ar",
+   "text": "من قام بإغتيال الحُسين بن علي بن أبي طالب ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32300136",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.8,
+     "tail": 0.76
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-da655c3be703",
+   "language": "ar",
+   "text": "ما هي المدينة التي قتل فيها الحسين حفيد الرسول محمد صلى االله عليه وسلم ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32300136",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.8,
+     "tail": 0.76
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-89a3a211be95",
+   "language": "ar",
+   "text": "متى ولد الحُسين بن علي بن أبي طالب ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32300136",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.84,
+     "tail": 0.88
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-3c8f26929b44",
+   "language": "ar",
+   "text": "أين ولد الحُسين بن علي بن أبي طالب ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32300136",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.8,
+     "tail": 0.76
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-633f1649c567",
+   "language": "ar",
+   "text": "متي ولد الحُسين بن علي بن أبي طالب ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32300136",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.84,
+     "tail": 0.88
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-a8bed0c488d4",
+   "language": "ar",
+   "text": "متى تسلم حسني مبارك الرئاسة ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31334868",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.88,
+     "tail": 0.72
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-9d2cba100ac5",
+   "language": "ar",
+   "text": "ما عدد أبناء حسني مبارك؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31334868",
+     "page": 3,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.84,
+     "tail": 0.8
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-be38c59af7d9",
+   "language": "ar",
+   "text": "متى تنازل الرئيس السابق حسني مبارك عن السلطة؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31334868",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.8,
+     "tail": 0.8
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-9e60b162a2ea",
+   "language": "ar",
+   "text": "متى تولى حسني مبارك قيادة مصر؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31334868",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.88,
+     "tail": 0.72
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-8b1e3b634ae4",
+   "language": "ar",
+   "text": "من هم أبناء الرئيس المصري السابق حسني مبارك ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31334868",
+     "page": 3,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.84,
+     "tail": 0.8
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-12f1abf4decd",
+   "language": "ar",
+   "text": "متى ولد محمد حسني مبارك ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31334868",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.88,
+     "tail": 0.72
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-acd4b5faa894",
+   "language": "ar",
+   "text": "كم عدد أولاد حسني مبارك ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31334868",
+     "page": 3,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.84,
+     "tail": 0.8
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-208e8a1242d8",
+   "language": "ar",
+   "text": "متى تم خلع الرئيس حسني مبارك عن السلطة ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31334868",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.88,
+     "tail": 0.72
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-0ba143fbe32a",
+   "language": "ar",
+   "text": "في أي سنة تم خلع الزعيم المصري السابق حسني مبارك عن السلطة؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31334868",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.88,
+     "tail": 0.72
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-b2d20b5c5ade",
+   "language": "ar",
+   "text": "متي تمت الإطاحة بالرئيس المصري السابق حسني مبارك ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31334868",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.88,
+     "tail": 0.72
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-6fe4f17db06f",
+   "language": "ar",
+   "text": "متي تولت أنغيلا دوروتيا ميركل رئاسة ألمانيا ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31956784",
+     "page": 2,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 0.76
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-a4706b980d86",
+   "language": "ar",
+   "text": "من هي المستشارة لألمانية الحالية؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31956784",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.76,
+     "tail": 0.84
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-8ed786a7e8de",
+   "language": "ar",
+   "text": "أين ولدة أنغيلا دوروتيا ميركل ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31956784",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 0.8
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-d44a08fb1e67",
+   "language": "ar",
+   "text": "متى استلمت أنغيلا ميركل رئاسة الحكومة الألمانية؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31956784",
+     "page": 2,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 0.84
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-fad60fc0fa1f",
+   "language": "ar",
+   "text": "متي ولدة أنغيلا دوروتيا ميركل ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31956784",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.76,
+     "tail": 0.84
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-210fc30380d3",
+   "language": "ar",
+   "text": "متى ولدت انجلا ميركل؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31956784",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 0.8
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-10d02ef61d9d",
+   "language": "ar",
+   "text": "ماهو منصب آنجيلا ميركل ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31956784",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.76,
+     "tail": 0.84
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-bae53ddfcc1a",
+   "language": "ar",
+   "text": "متى ولدة أنغيلا دوروتيا ميركل ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31956784",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.76,
+     "tail": 0.84
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-71e3d2cfd7f2",
+   "language": "ar",
+   "text": "في أي اختصاص تحمل أنغيلا ميركل شهادة دكتوراه؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31956784",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.8,
+     "tail": 0.88
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-840b6d66ede7",
+   "language": "ar",
+   "text": "في أي عام ولدت أنغيلا ميركل؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31956784",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.76,
+     "tail": 0.84
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-41a23a6554b9",
+   "language": "ar",
+   "text": "متى ولدت رئيسة الوزراء الألمانية أنجيلا ميركل؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31956784",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.76,
+     "tail": 0.84
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-23d43479490d",
+   "language": "ar",
+   "text": "أين تم صناعة سفينة التيتانيك ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32011740",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-e9f5659d8ae6",
+   "language": "ar",
+   "text": "كم بلغ طول التيتانيك ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32011740",
+     "page": 2,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-6bef29276599",
+   "language": "ar",
+   "text": "كم بلغ وزن التايتانيك ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32011740",
+     "page": 6,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-3319f3b4748f",
+   "language": "ar",
+   "text": "ما هي السرعة القصوى لسفينة تيتانيك ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32011740",
+     "page": 2,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-7944f7eecdd4",
+   "language": "ar",
+   "text": "اين تم بناء سفينة التايتنك؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32011740",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-4f25c1c8bf96",
+   "language": "ar",
+   "text": "ما اسم اللبناني الوحيد الذي كان على متن \"تايتانك\"؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32011740",
+     "page": 9,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-d6f438af62fe",
+   "language": "ar",
+   "text": "من كان قائد سفينة التيتانيك ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32011740",
+     "page": 9,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-31bab2e71270",
+   "language": "ar",
+   "text": "كم عدد الركاب والطاقم الذين كانوا على سفينة التيتانيك ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32011740",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-a498ed3b0b46",
+   "language": "ar",
+   "text": "كم بلغ عدد الناجين من حادثة سفينة التايتنك؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32011740",
+     "page": 16,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 0.96
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-a72ff39d6b7a",
+   "language": "ar",
+   "text": "كم كانت تزن التيتانيك ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32011740",
+     "page": 6,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-d3c2b8731e96",
+   "language": "ar",
+   "text": "متى تم العثورعلى حطام سفينة التيتانيك؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32011740",
+     "page": 16,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-b256106e9cc4",
+   "language": "ar",
+   "text": "متى تم غرق سفينة (التايتانيك) الحقيقية؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32011740",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  }
+ ]
+}

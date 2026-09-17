@@ -75,6 +75,30 @@ class VidoreDocument:
     doc_id: str
 
 
+VIDORE_DOCUMENTS_CONFIRMATORY: Final[tuple[VidoreDocument, ...]] = (
+    # §33.1 item 5's confirmatory run (`eval/pixel/confirmatory-v1/PREREGISTRATION.md`): 12
+    # ViDoRe V3 documents, disjoint from every doc_id in VIDORE_DOCUMENTS above, drawn from
+    # four subsets (two never used by books-v1) so the independent corpus is not just "more of
+    # the same" source. Every doc_id was checked against eval/pixel/books-v1/manifest.json
+    # before this list was fixed — see the survey scripts referenced in the pre-registration.
+    VidoreDocument("industrial", "TO_00-25-172CL-1"),
+    VidoreDocument("industrial", "TO_00-25-203"),
+    VidoreDocument("industrial", "TO_35-1-3"),
+    VidoreDocument("industrial", "TO_00-5-15"),
+    VidoreDocument("pharmaceuticals", "CDER_New_Drugs_Program_2019_Update"),
+    VidoreDocument("pharmaceuticals", "CDER_Office_of_Surveillance_and_Epidemiology_2018_Update"),
+    VidoreDocument("pharmaceuticals", "Presentation_CDER_2016_Update_for_Rare_Diseases"),
+    VidoreDocument(
+        "pharmaceuticals",
+        "Presentation_Douglas_Throckmorton_FDAs_Role_in_Confronting_the_Opioid_Epidemic",
+    ),
+    VidoreDocument("hr", "employment_and_social_developments_in_europe-KE0125067ENN"),
+    VidoreDocument("hr", "a_demographic_perspective_on_the_future_of_european-KJ0125152ENN"),
+    VidoreDocument("energy", "plan_ressources_photovoltaique_0"),
+    VidoreDocument("energy", "actualisation_2022_du_potentiel_hydroelectrique_francais"),
+)
+"""The English half of the confirmatory corpus: 12 documents, none shared with books-v1."""
+
 VIDORE_DOCUMENTS: Final[tuple[VidoreDocument, ...]] = (
     # Two university textbooks (OpenStax) and two scholarly books (Springer open access): the
     # book case proper.
@@ -532,9 +556,13 @@ article text, which is the column that makes these shards gigabytes."""
 
 
 def tydi_articles(
-    language: str, *, count: int
+    language: str, *, count: int, exclude_urls: frozenset[str] = frozenset()
 ) -> tuple[list[tuple[str, str, list[Question]]], str, collections.Counter[str]]:
     """The `count` long articles carrying the most answerable questions, with those questions.
+
+    `exclude_urls` removes articles by `document_url` before ranking is applied — used by the
+    confirmatory corpus to guarantee it shares no document with `books-v1`, without disturbing
+    the ranking or selection logic that chose `books-v1`'s own 25 articles per language.
 
     **Two streaming passes, and neither ever holds a shard.** The parquet runs to gigabytes,
     almost all of it other languages' article text, so the first pass counts each article's
@@ -564,7 +592,7 @@ def tydi_articles(
                     continue
                 per_article[row["document_url"]] += 1
 
-    ranked = [url for url, _ in per_article.most_common()]
+    ranked = [url for url, _ in per_article.most_common() if url not in exclude_urls]
     # Four times the articles needed, because the length floor is only checkable on full rows.
     shortlist = pa.array(sorted(set(ranked[: count * 4])))
 
@@ -725,13 +753,15 @@ def _page_keys(path: Path) -> list[collections.Counter[str]]:
         document.close()
 
 
-def _selection(language: str, *, count: int) -> dict[str, Any]:
+def _selection(
+    language: str, *, count: int, exclude_urls: frozenset[str] = frozenset()
+) -> dict[str, Any]:
     """The chosen articles and their questions, in a form that can be kept on disk.
 
     Kept because it is the expensive half: two streaming passes over shards that run to
     gigabytes, for an answer that does not change between attempts.
     """
-    chosen, revision, dropped = tydi_articles(language, count=count)
+    chosen, revision, dropped = tydi_articles(language, count=count, exclude_urls=exclude_urls)
     return {
         "revision": revision,
         "dropped": dict(dropped),
@@ -818,7 +848,14 @@ async def _article(
     }
 
 
-async def build_wikipedia(language: str, pdfs: Path, *, count: int, channel: str) -> dict[str, Any]:
+async def build_wikipedia(
+    language: str,
+    pdfs: Path,
+    *,
+    count: int,
+    channel: str,
+    exclude_urls: frozenset[str] = frozenset(),
+) -> dict[str, Any]:
     """One language's Wikipedia half, banked article by article.
 
     **Per article, not per language.** Printing twenty-five articles takes the better part of an
@@ -832,7 +869,7 @@ async def build_wikipedia(language: str, pdfs: Path, *, count: int, channel: str
     destination = pdfs.parent
     selection = _cached(
         destination / f"part-tydi-{language}-selection.json",
-        partial(_selection, language, count=count),
+        partial(_selection, language, count=count, exclude_urls=exclude_urls),
     )
     host = f"{language}.wikipedia.org"
     documents: list[dict[str, Any]] = []
@@ -879,9 +916,18 @@ async def build_wikipedia(language: str, pdfs: Path, *, count: int, channel: str
     }
 
 
-def _run_wikipedia(language: str, pdfs: Path, *, count: int, channel: str) -> dict[str, Any]:
+def _run_wikipedia(
+    language: str,
+    pdfs: Path,
+    *,
+    count: int,
+    channel: str,
+    exclude_urls: frozenset[str] = frozenset(),
+) -> dict[str, Any]:
     """`build_wikipedia` as a stage: one event loop per language, closed before the next."""
-    return asyncio.run(build_wikipedia(language, pdfs, count=count, channel=channel))
+    return asyncio.run(
+        build_wikipedia(language, pdfs, count=count, channel=channel, exclude_urls=exclude_urls)
+    )
 
 
 # ------------------------------------------------------------------------ the run ---
@@ -921,12 +967,20 @@ def _vidore_part(subset: str, doc_ids: Sequence[str], pdfs: Path) -> dict[str, A
     }
 
 
-def build(destination: Path, *, languages: Sequence[str], channel: str) -> dict[str, Any]:
+def build(
+    destination: Path,
+    *,
+    languages: Sequence[str],
+    channel: str,
+    vidore_documents: Sequence[VidoreDocument] = VIDORE_DOCUMENTS,
+    wikipedia_count: int = WIKIPEDIA_ARTICLES,
+    exclude_urls: frozenset[str] = frozenset(),
+) -> dict[str, Any]:
     pdfs = destination / PDF_DIRECTORY
     pdfs.mkdir(parents=True, exist_ok=True)
 
     subsets: dict[str, list[str]] = collections.defaultdict(list)
-    for item in VIDORE_DOCUMENTS:
+    for item in vidore_documents:
         subsets[item.subset].append(item.doc_id)
 
     parts: dict[str, dict[str, Any]] = {}
@@ -940,7 +994,14 @@ def build(destination: Path, *, languages: Sequence[str], channel: str) -> dict[
         parts[f"tydi-{language}"] = _stage(
             destination,
             f"tydi-{language}",
-            partial(_run_wikipedia, language, pdfs, count=WIKIPEDIA_ARTICLES, channel=channel),
+            partial(
+                _run_wikipedia,
+                language,
+                pdfs,
+                count=wikipedia_count,
+                channel=channel,
+                exclude_urls=exclude_urls,
+            ),
         )
 
     documents = [document for part in parts.values() for document in part["documents"]]
@@ -973,10 +1034,50 @@ def main(argv: list[str] | None = None) -> int:
         default="chrome",
         help="Playwright channel for printing; empty for Playwright's own Chromium.",
     )
+    parser.add_argument(
+        "--vidore-documents",
+        choices=("v1", "confirmatory"),
+        default="v1",
+        help="Which fixed English document list to render — 'confirmatory' is the §33.1 item 5 "
+        "confirmatory-run list, disjoint from 'v1' (books-v1) by doc_id.",
+    )
+    parser.add_argument(
+        "--wikipedia-count",
+        type=int,
+        default=WIKIPEDIA_ARTICLES,
+        help="How many Wikipedia articles to select per language.",
+    )
+    parser.add_argument(
+        "--exclude-manifest",
+        type=Path,
+        default=None,
+        help="An existing corpus manifest.json whose TyDi article URLs must not recur here — "
+        "what guarantees the confirmatory corpus shares no document with books-v1.",
+    )
     arguments = parser.parse_args(argv)
     languages = [code for code in arguments.wikipedia.split(",") if code]
+    vidore_documents = (
+        VIDORE_DOCUMENTS_CONFIRMATORY
+        if arguments.vidore_documents == "confirmatory"
+        else VIDORE_DOCUMENTS
+    )
+    exclude_urls: frozenset[str] = frozenset()
+    if arguments.exclude_manifest is not None:
+        excluded_manifest = json.loads(arguments.exclude_manifest.read_text(encoding="utf-8"))
+        exclude_urls = frozenset(
+            entry["source"]["tydi_url"]
+            for entry in excluded_manifest["documents"]
+            if "tydi_url" in entry.get("source", {})
+        )
     try:
-        manifest = build(arguments.out, languages=languages, channel=arguments.browser_channel)
+        manifest = build(
+            arguments.out,
+            languages=languages,
+            channel=arguments.browser_channel,
+            vidore_documents=vidore_documents,
+            wikipedia_count=arguments.wikipedia_count,
+            exclude_urls=exclude_urls,
+        )
     except Exception as error:
         sys.stderr.write(f"The corpus could not be built: {type(error).__name__}: {error}\n")
         return EXIT_UNRUNNABLE
