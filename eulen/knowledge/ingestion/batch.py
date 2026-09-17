@@ -53,10 +53,10 @@ from eulen.accounts.models import Major, University
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage, StoragePrefix, sha256_digest
 from eulen.knowledge import corpus
-from eulen.knowledge.corpus import EmbedManyFn
+from eulen.knowledge.corpus import EmbedManyFn, PageEmbedFn
 from eulen.knowledge.ingestion import manifest as manifest_reader
 from eulen.knowledge.ingestion.manifest import ManifestEntry
-from eulen.knowledge.ingestion.parsers import DocumentParseError
+from eulen.knowledge.ingestion.parsers import DocumentParseError, PageImage
 from eulen.knowledge.ingestion.pipeline import Extraction, Pipeline
 from eulen.knowledge.ingestion.sniff import UnrecognisedUploadError
 from eulen.knowledge.models import (
@@ -64,6 +64,7 @@ from eulen.knowledge.models import (
     CorpusChunkEmbedding,
     CorpusDocument,
     DocumentKind,
+    PageEmbeddingRole,
 )
 
 logger = logging.getLogger(__name__)
@@ -86,6 +87,7 @@ class DocumentOutcome:
     status: str
     chunks: int = 0
     ocr_pages: int = 0
+    visual_pages: int = 0
     born_digital: bool = True
     reason: str = ""
 
@@ -117,6 +119,13 @@ class BatchReport:
     the born-digital side is money, not just seconds.
     """
 
+    visual_pages: int = 0
+    """Pages the confirmed `visual_text` embedder read across the whole run (§33.1 item
+    5). The same "literally an invoice line" reasoning as `ocr_pages`: the embedder bills
+    per page (`config.base.AppSettings.visual_embedding_price_per_million_usd`), and this
+    is the quantity that reconstructs the run's real cost until this activity gets its own
+    line in §32.72's dimension, exactly as `ocr_pages` does today."""
+
     outcomes: list[DocumentOutcome] = field(default_factory=list)
 
     def record(self, outcome: DocumentOutcome) -> None:
@@ -125,6 +134,7 @@ class BatchReport:
             self.ingested += 1
             self.chunks += outcome.chunks
             self.ocr_pages += outcome.ocr_pages
+            self.visual_pages += outcome.visual_pages
         elif outcome.status == "skipped":
             self.skipped += 1
         else:
@@ -137,6 +147,7 @@ class BatchReport:
             "ingest_failed": self.failed,
             "ingest_chunks": self.chunks,
             "ingest_ocr_pages": self.ocr_pages,
+            "ingest_visual_pages": self.visual_pages,
         }
 
 
@@ -152,6 +163,13 @@ class BookLibraryIngestor:
     arabic_configuration: str
     embedding_model: str | None = None
     embed: EmbedManyFn | None = None
+    visual_model: str | None = None
+    embed_page: PageEmbedFn | None = None
+    visual_concurrency: int = 8
+    """Bounded fan-out over one document's pages (§33.1 item 5), mirroring
+    `tools/pixel_retrieval.py:CONCURRENCY` — unbounded concurrency over a book's hundreds
+    of pages would be the one difference between the confirmed experiment's shape and a
+    burst that trips the provider's own rate limit."""
 
     async def run(self) -> BatchReport:
         """Ingest every entry in the manifest, incrementally (§10.3, plan §0.5).
@@ -267,13 +285,14 @@ class BookLibraryIngestor:
                 StoragePrefix.PAGE_IMAGE, image.content, content_type="image/png"
             )
 
-        written = await self._write(entry, extraction, digest=digest)
+        written, visual_pages = await self._write(entry, extraction, digest=digest)
         logger.info(
             "A textbook was ingested",
             extra={
                 "document_id": str(entry.document_id),
                 "ingestion_chunks": written,
                 "ingestion_ocr_pages": len(extraction.ocr_pages),
+                "ingestion_visual_pages": visual_pages,
                 "ingestion_born_digital": extraction.document.born_digital,
                 "ingestion_licence_cleared": entry.licence_cleared_at is not None,
             },
@@ -283,6 +302,7 @@ class BookLibraryIngestor:
             status="ingested",
             chunks=written,
             ocr_pages=len(extraction.ocr_pages),
+            visual_pages=visual_pages,
             born_digital=extraction.document.born_digital,
         )
 
@@ -298,7 +318,9 @@ class BookLibraryIngestor:
             document = await session.get(CorpusDocument, document_id)
             return document is not None and bool(digest) and document.content_sha256 == digest
 
-    async def _write(self, entry: ManifestEntry, extraction: Extraction, *, digest: str) -> int:
+    async def _write(
+        self, entry: ManifestEntry, extraction: Extraction, *, digest: str
+    ) -> tuple[int, int]:
         """Persist one document and its chunks.
 
         `digest` is the file's own, so the next run can skip this document whether or not the
@@ -353,7 +375,8 @@ class BookLibraryIngestor:
                     )
                 )
             await self._embed(session, written)
-            return len(written)
+            visual_pages = await self._embed_pages(session, document, extraction)
+            return len(written), visual_pages
 
     async def _embed(self, session: AsyncSession, chunks: Sequence[CorpusChunk]) -> None:
         """Embed a document's chunks (§10.4, §18.9 Group C).
@@ -369,6 +392,51 @@ class BookLibraryIngestor:
             return
         for chunk, vector in zip(chunks, vectors, strict=False):
             await corpus.add_embedding(session, chunk, model=self.embedding_model, embedding=vector)
+
+    async def _embed_pages(
+        self, session: AsyncSession, document: CorpusDocument, extraction: Extraction
+    ) -> int:
+        """Embed a document's pages in the confirmed `visual_text` formulation, and return
+        how many pages actually got a vector (§33.1 item 5).
+
+        **Bounded concurrency over the network calls, then sequential writes** — the same
+        two-phase shape `_embed`'s batching gives the text arm, adapted to a route with no
+        batch form of its own (`corpus.PageEmbedFn`'s own docstring). Sequential writes are
+        not an optimisation left undone: one `AsyncSession` is not safe for concurrent use,
+        so every write in this pipeline is already sequential — only the network fan-out
+        can run concurrently.
+
+        **A page that fails to embed is left out of `corpus_page_embeddings`, not treated
+        as a failed document.** `VisualPageSource` already degrades past a page with no
+        vector — the same "flag rather than delete" reasoning §10.3.3 applies to a chunk's
+        quality flags, applied here to a page's visual rankability.
+        """
+        if self.embed_page is None or self.visual_model is None or not extraction.page_images:
+            return 0
+        texts = {page.number: page.text for page in extraction.document.pages}
+        gate = asyncio.Semaphore(self.visual_concurrency)
+        embed_page = self.embed_page
+
+        async def embed_one(image: PageImage) -> tuple[int, list[float] | None]:
+            async with gate:
+                vector = await embed_page(image.content, texts.get(image.number) or None)
+                return image.number, vector
+
+        results = await asyncio.gather(*(embed_one(image) for image in extraction.page_images))
+        embedded = 0
+        for number, vector in results:
+            if vector is None:
+                continue
+            await corpus.add_page_embedding(
+                session,
+                document,
+                page=number,
+                model=self.visual_model,
+                role=PageEmbeddingRole.VISUAL_TEXT,
+                embedding=vector,
+            )
+            embedded += 1
+        return embedded
 
 
 async def _resolve_silo(
@@ -392,13 +460,28 @@ async def _resolve_silo(
 
 
 async def _delete_chunks(session: AsyncSession, document_id: uuid.UUID) -> None:
-    """Remove a document's chunks and embeddings, so a re-ingest replaces rather than
-    appends.
+    """Remove a document's chunks, chunk embeddings and page embeddings, so a re-ingest
+    replaces rather than appends.
 
     Appending would leave the superseded text citable, and a citation that resolves to a
     paragraph the document no longer contains is exactly the failure §10.12 exists to prevent —
     verified, and false.
+
+    **`corpus_page_embeddings` is deleted here too, not only overwritten by the upsert in
+    `_embed_pages`** (§33.1 item 5). `add_page_embedding` upserts by `(document_id, page,
+    model)`, which replaces a page that still exists in the new version — but a re-scan
+    that produced *fewer* pages than before would otherwise leave the extra pages' vectors
+    behind forever: their own `corpus_chunks` rows are gone (deleted below), so
+    `VisualPageSource` would rank a page with no chunk to resolve it to, silently
+    contributing nothing while still costing the ANN index a stale entry. Deleting by
+    `document_id` alone, unconditionally, is what makes "replace, never append" true for
+    this table exactly as it already is for chunks.
     """
+    from eulen.knowledge.models import CorpusPageEmbedding
+
+    await session.execute(
+        delete(CorpusPageEmbedding).where(CorpusPageEmbedding.document_id == document_id)
+    )
     chunk_ids = list(
         (
             await session.execute(

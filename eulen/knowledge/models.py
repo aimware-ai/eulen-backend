@@ -52,7 +52,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any, Final
 
-from pgvector.sqlalchemy import Vector
+from pgvector.sqlalchemy import HALFVEC, Vector
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
@@ -87,6 +87,49 @@ Two vectors of the same dimension are not interchangeable, which is why `model` 
 of this table's primary key rather than a note about it: a query embedded with one model
 and ranked against another's vectors returns confident nonsense.
 """
+
+VISUAL_EMBEDDING_DIMENSIONS: Final = 2048
+"""The dimensionality of `corpus_page_embeddings.embedding` (§33.1 item 5, confirmatory run
+2026-09-17).
+
+**A second, independent dimension from `EMBEDDING_DIMENSIONS`, and deliberately not the
+same number.** `corpus_page_embeddings` holds vectors from `nvidia/llama-nemotron-embed-vl-1b-v2`,
+a vision-language document embedder whose native output is 2048-dimensional — confirmed
+against real API responses from two independent runs, not the vendor's claim alone
+(`eval/pixel/books-v1/cache/page-vectors/` and `eval/pixel/confirmatory-v1/cache/page-vectors/`
+both hold `(pages, 2048)` arrays). No `dimensions` truncation parameter is requested (neither
+experimental run requested one), so production stores exactly what was measured.
+
+**Stored as `halfvec(2048)`, not `vector(2048)`.** §32.14's `<=2000` ceiling is about
+`vector`'s own HNSW-indexability, and this column is a different pgvector type entirely:
+pgvector 0.8.1 (confirmed against the deployed extension version, not assumed from a
+changelog) indexes `halfvec` with HNSW up to 4000 dimensions, so 2048 native dimensions get
+a real approximate-nearest-neighbour index rather than a sequential scan or a truncated,
+unmeasured vector. Half-precision (16-bit) floats halve the storage and index-build cost
+against full `vector` at this width, and a page-ranking cosine similarity does not need
+`vector`'s 32-bit precision to preserve ordering. Two vectors of the same dimension from two
+models are still not interchangeable, which is why `model` is part of this table's primary
+key exactly as it is on `corpus_chunk_embeddings`.
+"""
+
+
+class PageEmbeddingRole(StrEnum):
+    """Which of §33.1 item 5's confirmed formulations produced one row of
+    `corpus_page_embeddings`.
+
+    **A closed enum with one member today, not a free-text tag.** The confirmatory run
+    (`eval/pixel/confirmatory-v1/PREREGISTRATION.md` §10) found `visual+text` — the page
+    image and that page's own extracted text, embedded together — significantly ahead of
+    `text`, `visual` alone, `fusion` and `fusion+text` in both languages; that is the only
+    formulation production ingests. The enum exists rather than an implicit assumption so a
+    future formulation (the confirmatory run's own `fusion+text`, or a later re-run) is a new
+    member and a new set of rows living beside these — never a silent redefinition of what
+    an existing row already means.
+    """
+
+    VISUAL_TEXT = "visual_text"
+    """Page image and that page's own OCR/parsed text, embedded together by the model's
+    combined image+text input. The confirmed production formulation."""
 
 
 class DocumentKind(StrEnum):
@@ -472,6 +515,79 @@ class CorpusChunkEmbedding(Base):
     """
 
 
+class CorpusPageEmbedding(Base):
+    """`corpus_page_embeddings`: the confirmed `visual+text` page-ranking signal, in its own
+    table (§33.1 item 5, `eval/pixel/confirmatory-v1/PREREGISTRATION.md`).
+
+    **Page-keyed, not chunk-keyed, and that is the whole reason this is a second table
+    rather than a second `model` row in `corpus_chunk_embeddings`.** The confirmed
+    formulation ranks *pages* — a page image and that page's own extracted text, embedded
+    together — never chunks; a page commonly holds several chunks, and forcing one vector
+    per chunk would either repeat the same page vector under every one of its chunks' ids
+    (redundant storage, and a re-embedding run touching every chunk row to change one
+    page's vector) or silently redefine what `corpus_chunk_embeddings` addresses. Keeping
+    the two tables separate means book-library retrieval can rank pages against this table
+    and still resolve each ranked page down to its real, citation-ready chunks in
+    `corpus_chunks` — see `eulen/knowledge/library.py`'s `VisualPageSource`.
+
+    **The book library only, by construction rather than by convention.** Nothing filters
+    `document_id` to `DocumentKind.BOOK` here — that would duplicate `corpus_documents.kind`
+    as a second source of truth — but nothing ever writes a row for another kind either:
+    `eulen/knowledge/ingestion/batch.py`'s `BookLibraryIngestor` is the only writer, and it
+    only ever ingests `DocumentKind.BOOK` documents. A personal upload or a fetched web page
+    has no row here and the rung that would rank against it (`personal_material`) does not
+    consult this table at all.
+    """
+
+    __tablename__ = "corpus_page_embeddings"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["document_id"],
+            ["corpus_documents.id"],
+            name="fk_corpus_page_embeddings_document_id_corpus_documents",
+        ),
+        # `(document_id, page, model)` rather than a surrogate key, for the exact reason
+        # `corpus_chunk_embeddings` is keyed by `(chunk_id, model)`: a page has exactly one
+        # vector per model, and a re-embedding run (a model upgrade, or a re-render at a
+        # different resolution) writes the new model's rows alongside the old model's
+        # rather than after them.
+        PrimaryKeyConstraint("document_id", "page", "model", name="pk_corpus_page_embeddings"),
+        Index(
+            "ix_corpus_page_embeddings_embedding",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "halfvec_cosine_ops"},
+        ),
+    )
+
+    document_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+
+    page: Mapped[int] = mapped_column(Integer, nullable=False)
+    """The 1-based page this vector was computed from — `corpus_chunks.page`'s own
+    numbering, so a ranked page resolves to its chunks by an equality join and nothing
+    downstream needs a second addressing scheme."""
+
+    model: Mapped[str] = mapped_column(nullable=False)
+    """Which visual embedding model produced this vector. Part of the key for the same
+    reason it is on `corpus_chunk_embeddings`: two vectors of the same dimension from two
+    models are not interchangeable."""
+
+    role: Mapped[PageEmbeddingRole] = mapped_column(
+        _enum(PageEmbeddingRole, "page_embedding_role"), nullable=False
+    )
+    """Which confirmed formulation this vector is. Part of the row, not the key: a future
+    formulation is a second row per `(document_id, page, model)` rather than a fourth key
+    column every existing row would need to be back-filled with."""
+
+    embedding: Mapped[list[float]] = mapped_column(
+        HALFVEC(VISUAL_EMBEDDING_DIMENSIONS), nullable=False
+    )
+    """Non-null, matching `corpus_chunk_embeddings`'s own reasoning: this row *is* the
+    vector, so a page not yet embedded has no row here, which the book-library rung reads
+    as "not visually rankable yet" and falls back to the existing hybrid ranking rather
+    than treating an unembedded page as a genuine non-match."""
+
+
 class RetrievalEvent(Base):
     """§4.2's `retrieval_events`: what one turn consulted, and what each source said
     (§10.11, §10.1.1).
@@ -547,11 +663,14 @@ class RetrievalEvent(Base):
 
 __all__ = [
     "EMBEDDING_DIMENSIONS",
+    "VISUAL_EMBEDDING_DIMENSIONS",
     "CapabilityState",
     "CorpusChunk",
     "CorpusChunkEmbedding",
     "CorpusDocument",
+    "CorpusPageEmbedding",
     "DocumentKind",
     "NotCheckedReason",
+    "PageEmbeddingRole",
     "RetrievalEvent",
 ]

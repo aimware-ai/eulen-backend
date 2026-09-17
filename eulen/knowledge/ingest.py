@@ -36,9 +36,10 @@ from config import get_settings
 from config.base import AppSettings, ServiceRole
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
-from eulen.inference.client import InferenceClient, InferenceError
-from eulen.inference.runtime import build_inference_client
-from eulen.knowledge.corpus import EmbedManyFn
+from eulen.inference.client import CredentialReference, InferenceClient, InferenceError
+from eulen.inference.runtime import CREDENTIAL_ENTRY_POINT, build_inference_client
+from eulen.inference.visual_embedding import VisualEmbedder, VisualEmbeddingClient
+from eulen.knowledge.corpus import EmbedManyFn, PageEmbedFn
 from eulen.knowledge.ingestion.batch import BatchReport, BookLibraryIngestor
 from eulen.knowledge.ingestion.runtime import build_ingestion_runtime
 from eulen.observability import configure_observability
@@ -106,12 +107,49 @@ def build_embedder(client: InferenceClient, model: str | None) -> EmbedManyFn | 
     return embed
 
 
+def build_page_embedder(embedder: VisualEmbedder, model: str | None) -> PageEmbedFn | None:
+    """How one rendered page becomes the confirmed `visual_text` vector, or `None` where
+    nothing can make one (§33.1 item 5).
+
+    Mirrors `build_embedder`'s own shape and degradation reasoning exactly: `None` rather
+    than a function that raises, so an unconfigured visual embedder is a value
+    `BookLibraryIngestor` branches on, and a document ingested without page embeddings is
+    a document the book library still ranks — through `VisualPageSource`'s fallback to
+    the existing hybrid pipeline, §11.6's degradation applied one layer further out than
+    `build_embedder`'s own lexical-only fallback.
+    """
+    if model is None or not embedder.is_configured:
+        return None
+
+    async def embed_page(image: bytes, text: str | None) -> list[float] | None:
+        try:
+            result = await embedder.embed_document(image=image, text=text)
+        except InferenceError:
+            logger.warning("Visual embedding unavailable; this page is not visually rankable")
+            return None
+        return list(result.vector)
+
+    return embed_page
+
+
 async def run(settings: AppSettings) -> BatchReport:
     """One pass over the manifest (§10.3)."""
     database = Database(settings)
     storage = ObjectStorage(settings)
     client = httpx2.AsyncClient()
     inference = build_inference_client(settings)
+    visual = VisualEmbeddingClient(
+        base_url=settings.visual_embedding_base_url,
+        model=settings.visual_embedding_model,
+        credential=CredentialReference(
+            entry_point=CREDENTIAL_ENTRY_POINT, read=lambda: settings.inference_api_key
+        ),
+        timeout_seconds=settings.visual_embedding_request_timeout_seconds,
+        max_retries=settings.visual_embedding_max_retries,
+        image_long_side=settings.visual_embedding_image_long_side,
+        jpeg_quality=settings.visual_embedding_jpeg_quality,
+        page_text_characters=settings.visual_embedding_page_text_characters,
+    )
     try:
         ingestion = build_ingestion_runtime(settings, client)
         ingestor = BookLibraryIngestor(
@@ -123,10 +161,14 @@ async def run(settings: AppSettings) -> BatchReport:
             arabic_configuration=settings.retrieval_text_search_config_ar,
             embedding_model=settings.embedding_model,
             embed=build_embedder(inference, settings.embedding_model),
+            visual_model=settings.visual_embedding_model,
+            embed_page=build_page_embedder(visual, settings.visual_embedding_model),
+            visual_concurrency=settings.visual_embedding_ingest_concurrency,
         )
         return await ingestor.run()
     finally:
         await inference.aclose()
+        await visual.aclose()
         await client.aclose()
         await database.dispose()
 

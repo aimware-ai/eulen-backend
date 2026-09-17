@@ -38,7 +38,9 @@ from eulen.knowledge.models import (
     CorpusChunk,
     CorpusChunkEmbedding,
     CorpusDocument,
+    CorpusPageEmbedding,
     DocumentKind,
+    PageEmbeddingRole,
 )
 from eulen.knowledge.silos import Coverage, Silo
 
@@ -55,6 +57,20 @@ rather than an exception every call site has to catch. A document with no embedd
 document §10.5's lexical arm still ranks, which is §11.6's degradation rather than an
 ingestion that failed (§32.44).
 """
+
+type PageEmbedFn = Callable[[bytes, str | None], Awaitable[list[float] | None]]
+"""How one rendered page becomes the confirmed `visual_text` vector (§33.1 item 5).
+
+**One page at a time, not batched** — the unavoidable difference from `EmbedManyFn`. The
+confirmed model's route takes one `multimodal_inputs` message per call
+(`eval/launch/pixel_retrieval.json`'s `model_capability_verified`); there is no array
+form to exploit the way the text embeddings route has one. Concurrency is therefore the
+caller's job (`eulen/knowledge/ingestion/batch.py`'s bounded fan-out over a document's
+pages), not this function's.
+
+Returns `None` for a page that could not be embedded, exactly as `EmbedManyFn` does for a
+whole document — a page with no visual vector is a page `VisualPageSource` degrades past
+rather than an ingestion that failed (§32.44)."""
 
 
 async def add_document(
@@ -187,6 +203,36 @@ async def add_embedding(
     return row
 
 
+async def add_page_embedding(
+    session: AsyncSession,
+    document: CorpusDocument,
+    *,
+    page: int,
+    model: str,
+    role: PageEmbeddingRole,
+    embedding: Sequence[float],
+) -> CorpusPageEmbedding:
+    """Attach a page's visual-ranking vector under a named model and formulation
+    (§33.1 item 5, `eulen/knowledge/models.py`'s `CorpusPageEmbedding`).
+
+    Upserted by hand, mirroring `add_embedding`'s own reasoning: page embedding is a bulk
+    ingestion operation, not a hot path, so a dialect-specific `ON CONFLICT` buys nothing
+    §32.67's standard-PostgreSQL discipline would have to spend on.
+    """
+    existing = await session.get(CorpusPageEmbedding, (document.id, page, model))
+    if existing is not None:
+        existing.role = role
+        existing.embedding = list(embedding)
+        await session.flush()
+        return existing
+    row = CorpusPageEmbedding(
+        document_id=document.id, page=page, model=model, role=role, embedding=list(embedding)
+    )
+    session.add(row)
+    await session.flush()
+    return row
+
+
 async def coverage(
     session: AsyncSession,
     *,
@@ -256,9 +302,11 @@ async def chunk_texts(
 
 __all__ = [
     "EmbedManyFn",
+    "PageEmbedFn",
     "add_chunk",
     "add_document",
     "add_embedding",
+    "add_page_embedding",
     "chunk_texts",
     "coverage",
 ]

@@ -2100,6 +2100,7 @@ Five real, verified licence facts about packages Eulen would otherwise adopt on 
 | **Surya / Marker** (Datalab) | Code Apache-2.0; **weights under a modified OpenRAIL-M licence, free only for research/personal use and companies under a $5M funding/revenue threshold** | The OCR bake-off (§10.3.4) | **Flagged to founders before adoption at production scale.** A commercial product past that threshold cannot use the weights under this licence |
 | **MinerU** | **AGPL-3.0** | General document parsing | **Excluded** (§27) |
 | **`llama-parse`** | Proprietary hosted service, per-page pricing | Document parsing | **Excluded on architecture** (§27) |
+| **`nvidia/llama-nemotron-embed-vl-1b-v2`** | **NVIDIA Open Model License Agreement**, plus the **Llama 3.2 Community License** (built with Llama, per the model's own card) — "ready for commercial use" | Book-library page ranking, §33.1 item 5, `eulen/knowledge/library.py`'s `VisualPageSource` | **Adopted, hosted-inference only.** Called through DeepInfra (§10.7's existing provider relationship, same credential as every other inference call) — never downloaded or self-hosted, so no weights are redistributed and no NVIDIA/Llama licence obligation attaches to Eulen's own distribution. Confirmed the only production-viable candidate in its class on the served provider by exhaustive catalogue re-survey (`eval/launch/pixel_embedding_catalogue_survey.json`, 2026-09-17) |
 
 Every dependency added after this document is written carries a licence check as part of its adoption, not after it.
 

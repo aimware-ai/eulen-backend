@@ -44,6 +44,9 @@ from config.base import AppSettings
 from eulen.accounts.credits import CreditService
 from eulen.data.engine import Database
 from eulen.data.redis import Cache, RedisConnection
+from eulen.inference.client import CredentialReference
+from eulen.inference.runtime import CREDENTIAL_ENTRY_POINT
+from eulen.inference.visual_embedding import VisualEmbeddingClient
 from eulen.knowledge import library, rerank
 from eulen.knowledge.external import websearch
 from eulen.knowledge.external.academic import AcademicSource
@@ -163,6 +166,25 @@ def build_knowledge_runtime(
         settings.firecrawl_api_key, timeout_seconds=settings.fetch_timeout_seconds
     )
     crossref = CrossrefProvider(client, contact_email=settings.crossref_contact_email)
+    # §33.1 item 5's confirmed ranking signal, over the same INFERENCE_API_KEY credential
+    # every other provider call resolves per request — a second route on one account, not
+    # a second provider relationship. Built unconditionally, exactly as `reranker` is: an
+    # unconfigured visual_embedding_model makes `is_configured` false and
+    # `VisualPageSource` degrade to the unwrapped hybrid ranking (§32.44), never an
+    # exception a caller here has to branch on.
+    visual_embedder = VisualEmbeddingClient(
+        base_url=settings.visual_embedding_base_url,
+        model=settings.visual_embedding_model,
+        credential=CredentialReference(
+            entry_point=CREDENTIAL_ENTRY_POINT,
+            read=lambda: settings.inference_api_key,
+        ),
+        timeout_seconds=settings.visual_embedding_request_timeout_seconds,
+        max_retries=settings.visual_embedding_max_retries,
+        image_long_side=settings.visual_embedding_image_long_side,
+        jpeg_quality=settings.visual_embedding_jpeg_quality,
+        page_text_characters=settings.visual_embedding_page_text_characters,
+    )
 
     def corpus_rung(
         factory: Callable[..., library.CorpusSource],
@@ -185,7 +207,22 @@ def build_knowledge_runtime(
         )
 
     registry = SourceRegistry()
-    registry.register(corpus_rung(library.book_library))
+    registry.register(
+        library.book_library_visual(
+            database=database,
+            reranker=reranker,
+            embedding_model=settings.embedding_model,
+            english_configuration=settings.retrieval_text_search_config_en,
+            arabic_configuration=settings.retrieval_text_search_config_ar,
+            candidate_limit=settings.retrieval_candidate_limit,
+            relevance_floor=settings.retrieval_relevance_floor,
+            embedder=visual_embedder,
+            visual_model=settings.visual_embedding_model,
+            visual_candidate_limit=settings.retrieval_candidate_limit,
+            visual_relevance_floor=settings.retrieval_relevance_floor,
+            visual_query_timeout_seconds=settings.visual_embedding_query_timeout_seconds,
+        )
+    )
     registry.register(corpus_rung(library.personal_material))
     registry.register(
         AcademicSource(

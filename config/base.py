@@ -465,6 +465,101 @@ class AppSettings(BaseSettings):
     """Which `rerankers` backend loads `retrieval_reranker_model`, where the library
     cannot infer it from the identifier alone. Absent lets the library choose."""
 
+    # ------------------------------------------- book-library visual ranking (§10.5) ---
+    # §33.1 item 5: confirmed on an independent corpus
+    # (`eval/pixel/confirmatory-v1/PREREGISTRATION.md`) after first appearing on the
+    # discovery corpus (`eval/pixel/books-v1/report.json`). See
+    # `eulen/knowledge/library.py`'s `VisualPageSource` for how this degrades to the
+    # existing hybrid ranking when unconfigured or unavailable.
+
+    visual_embedding_base_url: str | None = None
+    """The visual embedder's own native route, distinct from `inference_base_url`
+    (§9.1, §33.1 item 5).
+
+    **A separate endpoint, not the same one with a different path appended.** The
+    confirmed model answers on DeepInfra's native `/v1/inference/{model}` route, not the
+    OpenAI-compatible route `inference_base_url` and `embedding_model` use — the two were
+    tried against each other and the OpenAI-compatible route refused the request
+    (`eval/launch/pixel_retrieval.json`'s `model_capability_verified`:
+    `shapes_that_do_not_work`). Configuration rather than derived from
+    `inference_base_url` by string substitution, because that would assume a URL shape
+    this settings surface does not otherwise commit to (§30.3's provider-agnostic naming)."""
+
+    visual_embedding_model: str | None = None
+    """The vision-language document embedder for book-library page ranking, or absent.
+
+    **Absent means the book library ranks exactly as it did before this feature existed**
+    — the same "configuration is not availability" honesty §32.44 applies to the reranker
+    and the text embedding model. `nvidia/llama-nemotron-embed-vl-1b-v2` is the only
+    production-viable candidate on the served provider, confirmed by an exhaustive
+    catalogue re-survey rather than assumed (`eval/launch/pixel_embedding_catalogue_survey.json`,
+    2026-09-17) — every other embeddings-type model on DeepInfra is either text-only, a
+    general-photo CLIP encoder, or a reranker rather than an embedder. §28's licensing
+    register carries this model's terms."""
+
+    visual_embedding_dimensions: int = Field(default=2048, gt=0, le=4000)
+    """The configured model's native output width — `halfvec`-indexable to 4000
+    dimensions rather than `vector`'s 2000 (§32.14 governs `EMBEDDING_DIMENSIONS`, not
+    this column). 2048 for the confirmed model, verified against real API responses from
+    two independent runs rather than the vendor's claim alone
+    (`eulen/knowledge/models.py`'s `VISUAL_EMBEDDING_DIMENSIONS`). Configuration rather
+    than a bare constant because a future model change moves this and the migration's own
+    `halfvec(N)` together, deliberately — changing it without a new migration would be
+    exactly the drift `tests/eulen/data/test_migrations.py` exists to catch."""
+
+    visual_embedding_price_per_million_usd: float = Field(default=0.01, ge=0.0)
+    """USD per million input tokens, DeepInfra's published rate for the configured model
+    (read 2026-09-10, `eval/launch/pixel_retrieval.json`'s
+    `deepinfra_visual_embedding_availability`) — deliberately not
+    `inference_input_price_per_million`, which carries the chat model's
+    rate and is six times this one (`tools/pixel_retrieval.py`'s own note on the same
+    distinction)."""
+
+    visual_embedding_image_long_side: int = Field(default=1536, gt=0)
+    """The largest side a rendered page is sent at, in pixels — unchanged from the
+    confirmed experimental configuration (`tools/pixel_retrieval.py:IMAGE_LONG_SIDE`).
+    The model tiles into at most six 512-pixel tiles plus a thumbnail, so detail beyond
+    this is discarded by the model itself; sending more would be bandwidth, not signal."""
+
+    visual_embedding_jpeg_quality: int = Field(default=90, ge=1, le=100)
+    """JPEG quality for a rendered page before it is sent, unchanged from the confirmed
+    experimental configuration (`tools/pixel_retrieval.py:JPEG_QUALITY`)."""
+
+    visual_embedding_page_text_characters: int = Field(default=8_000, gt=0)
+    """How much of a page's own extracted text accompanies its image in the confirmed
+    `visual_text` formulation, unchanged from the experiment
+    (`tools/pixel_retrieval.py:PAGE_TEXT_CHARACTERS`). The model's context is 10,240
+    tokens and an image costs about 1,800; this keeps the input inside context for the
+    longest Arabic pages without truncating a typical one."""
+
+    visual_embedding_request_timeout_seconds: float = Field(default=60.0, gt=0.0)
+    """How long one page- or query-embedding call may take. Shorter than
+    `inference_request_timeout_seconds` (120s) because this is a single-image embedding
+    request, not a long-reasoning chat completion — the two calls have different latency
+    profiles and a shared timeout would be tuned for the wrong one either way."""
+
+    visual_embedding_max_retries: int = Field(default=3, ge=0)
+    """Retries on a transient failure (429, 500, 502, 503, 504) before the call is
+    reported unavailable — mirroring `tools/pixel_retrieval.py:VisualClient.embed`'s own
+    retry-with-backoff, which is what both experimental runs actually measured under."""
+
+    visual_embedding_ingest_concurrency: int = Field(default=8, ge=1)
+    """Bounded concurrency for the batch ingestion path's page-embedding calls, mirroring
+    `tools/pixel_retrieval.py:CONCURRENCY`. Unbounded fan-out over a book's hundreds of
+    pages would be the one difference between "the confirmed experiment's shape" and
+    "a burst that trips the provider's own rate limit"."""
+
+    visual_embedding_query_timeout_seconds: float = Field(default=2.0, gt=0.0)
+    """The share of the book-library rung's own deadline (`retrieval_descent_timeout_seconds`)
+    a query-time visual embed call may spend before `VisualPageSource` gives up and falls
+    back to the existing hybrid ranking with whatever budget remains.
+
+    **Deliberately short relative to the descent's 8-second default**, because this call
+    happens *inside* one rung's own timeout rather than being the whole descent's budget:
+    a slow visual embed must still leave time for the fallback within the same rung,
+    never mind the four rungs that may follow it. §10.1.1's shared deadline is what this
+    number protects."""
+
     router_cache_seconds: int = Field(default=300, gt=0)
     """How long one routing classification is reused, per (thread, normalised turn).
 

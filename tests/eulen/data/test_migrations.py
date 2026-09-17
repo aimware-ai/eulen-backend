@@ -224,6 +224,8 @@ async def test_migrations_apply_to_an_empty_database_and_roll_back(
         "notification_category",
         "notification_channel",
         "account_export_status",
+        # §33.1 item 5's confirmed `visual+text` page-ranking signal.
+        "page_embedding_role",
     }
     assert after_types == set()
 
@@ -324,6 +326,10 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "daily_activity",
         "recaps",
         "account_exports",
+        # §33.1 item 5's confirmed `visual+text` page-ranking signal, added after the
+        # confirmatory run on an independent corpus settled the retrieval question
+        # (`eval/pixel/confirmatory-v1/PREREGISTRATION.md`).
+        "corpus_page_embeddings",
     }
 
 
@@ -520,3 +526,16 @@ def test_the_migration_and_the_model_agree_on_the_embedding_dimension(
     migration = _migration(filename)
 
     assert expected == migration.EMBEDDING_DIMENSIONS  # type: ignore[attr-defined]
+
+
+def test_the_visual_migration_and_the_model_agree_on_the_visual_embedding_dimension() -> None:
+    """The same duplication rule as the test above, for `corpus_page_embeddings` (§33.1
+    item 5). A separate function rather than a third parametrize entry, because this
+    constant has a different name (`VISUAL_EMBEDDING_DIMENSIONS`) from the one the
+    parametrized test reads off both modules."""
+    import importlib
+
+    expected = importlib.import_module("eulen.knowledge.models").VISUAL_EMBEDDING_DIMENSIONS
+    migration = _migration("0012_visual_page_embeddings.py")
+
+    assert expected == migration.VISUAL_EMBEDDING_DIMENSIONS  # type: ignore[attr-defined]

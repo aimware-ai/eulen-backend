@@ -563,7 +563,11 @@ def test_the_report_summarises_a_run_in_countable_terms() -> None:
     from eulen.knowledge.ingestion.batch import BatchReport, DocumentOutcome
 
     report = BatchReport()
-    report.record(DocumentOutcome(document_id=BOOK_ID, status="ingested", chunks=4, ocr_pages=2))
+    report.record(
+        DocumentOutcome(
+            document_id=BOOK_ID, status="ingested", chunks=4, ocr_pages=2, visual_pages=3
+        )
+    )
     report.record(DocumentOutcome(document_id=BOOK_ID, status="skipped"))
     report.record(DocumentOutcome(document_id=BOOK_ID, status="failed", reason="x"))
 
@@ -573,4 +577,5 @@ def test_the_report_summarises_a_run_in_countable_terms() -> None:
         "ingest_failed": 1,
         "ingest_chunks": 4,
         "ingest_ocr_pages": 2,
+        "ingest_visual_pages": 3,
     }

@@ -1,0 +1,240 @@
+"""`VisualPageSource`'s degradation contract (§33.1 item 5, §10.11, §32.44).
+
+**The property under test is never worse than the book library was before this feature
+existed.** An unconfigured embedder, a timeout, a provider error, or a query that matched
+no visually-embedded page must all resolve to exactly what `library.book_library` already
+returns — never to `error`, never to `absent`, and never silently to fewer passages than
+the existing hybrid ranking would have found. Against real Postgres for the delegate's own
+behaviour, matching `test_library.py`'s own discipline; the visual embedder is a fake
+implementing `VisualEmbedder`, because what is under test here is this class's own
+fallback logic, not the real HTTP transport `visual_embedding.py`'s own tests would cover.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+from eulen.data.engine import Database
+from eulen.inference.visual_embedding import PageEmbeddingResult
+from eulen.knowledge import corpus, library
+from eulen.knowledge.models import CapabilityState, DocumentKind, PageEmbeddingRole
+from eulen.knowledge.rerank import NoReranker
+from eulen.knowledge.scope import Scope, ScopeKind
+from eulen.knowledge.sources import SourceRequest
+
+VISUAL_MODEL = "nvidia/llama-nemotron-embed-vl-1b-v2"
+VISUAL_DIMENSIONS = 2048
+
+
+def _visual_unit_vector(axis: int) -> tuple[float, ...]:
+    """A deterministic 2048-dimension embedding, 1.0 on one axis — exact cosine
+    similarity (1.0 for the same axis, 0.0 for a different one) independent of any real
+    model, matching `test_page_ranking.py`'s own convention."""
+    vector = [0.0] * VISUAL_DIMENSIONS
+    vector[axis] = 1.0
+    return tuple(vector)
+
+
+@dataclass
+class FakeEmbedder:
+    """A `VisualEmbedder`, controlled by the test rather than by a real provider."""
+
+    configured: bool = True
+    vector: tuple[float, ...] = _visual_unit_vector(0)
+    raises: Exception | None = None
+    delay_seconds: float = 0.0
+    calls: int = 0
+
+    @property
+    def is_configured(self) -> bool:
+        return self.configured
+
+    async def embed_document(self, *, image: bytes, text: str | None) -> PageEmbeddingResult:
+        raise NotImplementedError("The rung under test only ever embeds queries.")
+
+    async def embed_query(self, text: str) -> PageEmbeddingResult:
+        self.calls += 1
+        if self.delay_seconds:
+            await asyncio.sleep(self.delay_seconds)
+        if self.raises is not None:
+            raise self.raises
+        return PageEmbeddingResult(vector=self.vector, input_tokens=len(text.split()))
+
+
+def _rung(database: Database, embedder: FakeEmbedder, **overrides: Any) -> library.VisualPageSource:
+    defaults: dict[str, Any] = {
+        "database": database,
+        "reranker": NoReranker(),
+        "embedding_model": None,
+        "english_configuration": "english",
+        "arabic_configuration": "arabic",
+        "candidate_limit": 50,
+        "relevance_floor": 0.0,
+        "embedder": embedder,
+        "visual_model": VISUAL_MODEL,
+        "visual_candidate_limit": 50,
+        "visual_relevance_floor": 0.5,
+        "visual_query_timeout_seconds": 1.0,
+    }
+    defaults.update(overrides)
+    return library.book_library_visual(**defaults)
+
+
+def _request(**overrides: Any) -> SourceRequest:
+    base: dict[str, Any] = {
+        "query": "how does mitosis separate chromosomes",
+        "language": "en",
+        "embedding": None,
+        "wanted": 8,
+        "deadline_seconds": 5.0,
+    }
+    base.update(overrides)
+    return SourceRequest(**base)
+
+
+async def _cleared_document(database: Database) -> uuid.UUID:
+    async with database.session() as session:
+        document = await corpus.add_document(
+            session,
+            kind=DocumentKind.BOOK,
+            title="A textbook",
+            language="en",
+            licence_cleared_at=datetime.now(UTC),
+        )
+        await session.commit()
+        return document.id
+
+
+async def _page_embedding(
+    database: Database, document_id: uuid.UUID, *, page: int, vector: tuple[float, ...]
+) -> None:
+    from eulen.knowledge.models import CorpusDocument
+
+    async with database.session() as session:
+        document = await session.get(CorpusDocument, document_id)
+        assert document is not None
+        await corpus.add_page_embedding(
+            session,
+            document,
+            page=page,
+            model=VISUAL_MODEL,
+            role=PageEmbeddingRole.VISUAL_TEXT,
+            embedding=list(vector),
+        )
+        await session.commit()
+
+
+async def _chunk(database: Database, document_id: uuid.UUID, *, page: int, text: str) -> None:
+    from eulen.knowledge.models import CorpusDocument
+
+    async with database.session() as session:
+        document = await session.get(CorpusDocument, document_id)
+        assert document is not None
+        await corpus.add_chunk(
+            session,
+            document,
+            body=text,
+            order_index=page,
+            page=page,
+            bbox={"top": 0.0, "left": 0.0, "width": 1.0, "height": 1.0},
+            english_configuration="english",
+            arabic_configuration="arabic",
+        )
+        await session.commit()
+
+
+# --------------------------------------------------- degrades to the existing ranking ---
+
+
+async def test_an_unconfigured_embedder_delegates_without_attempting_a_call(
+    database: Database,
+) -> None:
+    """§32.44's "configuration is not availability" honesty: no model configured means
+    the rung behaves exactly as `book_library` alone always has, and never spends a call
+    finding that out."""
+    embedder = FakeEmbedder(configured=False)
+
+    outcome = await _rung(database, embedder).search(_request())
+
+    assert embedder.calls == 0
+    assert outcome.state is CapabilityState.ABSENT  # the delegate's own answer: empty corpus
+
+
+async def test_a_visual_timeout_falls_back_to_the_existing_ranking(database: Database) -> None:
+    """A slow provider degrades this rung's ranking, never the rung's availability."""
+    document_id = await _cleared_document(database)
+    await _chunk(database, document_id, page=1, text="Mitosis separates chromosomes.")
+    embedder = FakeEmbedder(delay_seconds=5.0)
+
+    outcome = await _rung(
+        database, embedder, visual_query_timeout_seconds=0.05
+    ).search(_request())
+
+    assert outcome.state is CapabilityState.OK
+    assert any("Mitosis" in p.text for p in outcome.passages)
+
+
+async def test_a_visual_provider_error_falls_back_to_the_existing_ranking(
+    database: Database,
+) -> None:
+    document_id = await _cleared_document(database)
+    await _chunk(database, document_id, page=1, text="Mitosis separates chromosomes.")
+    embedder = FakeEmbedder(raises=RuntimeError("provider unavailable"))
+
+    outcome = await _rung(database, embedder).search(_request())
+
+    assert outcome.state is CapabilityState.OK
+    assert any("Mitosis" in p.text for p in outcome.passages)
+
+
+async def test_a_visually_unmatched_query_falls_back_rather_than_reporting_empty(
+    database: Database,
+) -> None:
+    """No visually-embedded page cleared the floor — mid-rollout, or an ingestion that
+    has not yet embedded this document — and the hybrid arm still has full coverage."""
+    document_id = await _cleared_document(database)
+    await _chunk(database, document_id, page=1, text="Mitosis separates chromosomes.")
+    # No page embedding exists at all for this document.
+    embedder = FakeEmbedder(vector=_visual_unit_vector(1))
+
+    outcome = await _rung(database, embedder).search(_request())
+
+    assert outcome.state is CapabilityState.OK
+    assert any("Mitosis" in p.text for p in outcome.passages)
+
+
+async def test_a_scope_excluded_query_delegates_without_attempting_a_visual_call(
+    database: Database,
+) -> None:
+    """§10.6's explicit scope excludes the book library identically whether the answer
+    would come from the visual arm or the hybrid one — checked before either runs."""
+    embedder = FakeEmbedder()
+    scope = Scope(kind=ScopeKind.ATTACHMENT, ids=(uuid.uuid4(),))
+
+    outcome = await _rung(database, embedder).search(_request(scope=scope))
+
+    assert embedder.calls == 0
+    assert outcome.state is CapabilityState.NOT_CHECKED
+
+
+# ----------------------------------------------------------------- the visual arm hits ---
+
+
+async def test_a_visual_hit_is_served_without_touching_the_delegate(database: Database) -> None:
+    """When the visual arm finds something, that is the answer — the delegate's own
+    (unrelated) content must not appear alongside it."""
+    document_id = await _cleared_document(database)
+    vector = _visual_unit_vector(0)
+    await _page_embedding(database, document_id, page=1, vector=vector)
+    await _chunk(database, document_id, page=1, text="The visually-ranked page.")
+    embedder = FakeEmbedder(vector=vector)
+
+    outcome = await _rung(database, embedder).search(_request())
+
+    assert outcome.state is CapabilityState.OK
+    assert [p.text for p in outcome.passages] == ["The visually-ranked page."]
+    assert embedder.calls == 1

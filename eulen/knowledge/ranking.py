@@ -58,7 +58,14 @@ from sqlalchemy import ColumnElement, Select, and_, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.knowledge import text as text_tools
-from eulen.knowledge.models import CorpusChunk, CorpusChunkEmbedding, CorpusDocument, DocumentKind
+from eulen.knowledge.models import (
+    CorpusChunk,
+    CorpusChunkEmbedding,
+    CorpusDocument,
+    CorpusPageEmbedding,
+    DocumentKind,
+    PageEmbeddingRole,
+)
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import Reranker
 from eulen.knowledge.silos import Silo
@@ -392,6 +399,234 @@ async def rank(
     return tuple(reordered[:top_k])
 
 
+# --------------------------------------------------- page ranking (§33.1 item 5) ---
+#
+# The confirmed `visual+text` formulation ranks *pages*, not chunks, in a completely
+# separate embedding space (`corpus_page_embeddings`, 2048-d, vs. this module's 1024-d
+# chunk vectors) — `eval/pixel/confirmatory-v1/PREREGISTRATION.md` §10 found it
+# significantly ahead of the shipped text pipeline in both languages, "ranking pages
+# directly (not fused with the text arm)". This is therefore a second, independent
+# pipeline rather than a third arm blended into `blend()` above: no lexical fallback, no
+# quality-flag or parse-confidence penalty (both are chunk-OCR-confidence signals; a page
+# embedding ranks the pixels themselves, which those flags do not describe), and no
+# rerank stage (neither experimental run measured one on top of this arm — see
+# `eulen/knowledge/library.py`'s `VisualPageSource` for why that is a deliberate
+# faithfulness choice, not an oversight). What *is* reused: the same licence gate, the
+# same tenant filter, and the same additive silo boost every other corpus-backed rung
+# applies, because those are cross-cutting production concerns orthogonal to which signal
+# ranks relevance, not part of what the confirmatory run measured or did not measure.
+
+
+@dataclass(frozen=True, slots=True)
+class PageCandidate:
+    """One page as the visual arm's ANN query produced it, before the silo boost."""
+
+    document_id: uuid.UUID
+    document_title: str
+    page: int
+    university_id: uuid.UUID | None
+    major_id: uuid.UUID | None
+    similarity: float
+
+
+def page_eligible(
+    statement: Select[Any],
+    *,
+    role: PageEmbeddingRole,
+    model: str,
+    kinds: Sequence[DocumentKind],
+    user_id: uuid.UUID | None,
+    document_ids: Sequence[uuid.UUID] | None,
+) -> Select[Any]:
+    """Every predicate that decides whether a page vector may be ranked at all.
+
+    Mirrors `eligible()` exactly — the licence gate first and unconditionally, then the
+    tenant filter — over `corpus_page_embeddings` joined to `corpus_documents` instead of
+    `corpus_chunks`. Two predicates this table needs that a chunk query does not: `model`
+    (two vectors of the same dimension from two models are not interchangeable, §32.14's
+    reasoning applied to this table) and `role` (§33.1 item 5's formulation — today always
+    `visual_text`, but a row from a future formulation must not silently rank alongside
+    this one).
+    """
+    owned: ColumnElement[bool] = CorpusDocument.owner_user_id.is_(None)
+    if user_id is not None:
+        owned = or_(owned, CorpusDocument.owner_user_id == user_id)
+
+    narrowed = statement.join(
+        CorpusDocument, CorpusDocument.id == CorpusPageEmbedding.document_id
+    ).where(
+        CorpusDocument.licence_cleared_at.is_not(None),
+        CorpusDocument.kind.in_(tuple(kinds)),
+        owned,
+        CorpusPageEmbedding.model == model,
+        CorpusPageEmbedding.role == role,
+    )
+    if document_ids is not None:
+        narrowed = narrowed.where(CorpusDocument.id.in_(tuple(document_ids)))
+    return narrowed
+
+
+async def page_vector_arm(
+    session: AsyncSession,
+    *,
+    embedding: Sequence[float],
+    model: str,
+    role: PageEmbeddingRole,
+    kinds: Sequence[DocumentKind],
+    user_id: uuid.UUID | None,
+    document_ids: Sequence[uuid.UUID] | None,
+    limit: int,
+) -> list[PageCandidate]:
+    """pgvector approximate nearest neighbours over `corpus_page_embeddings` — the visual
+    arm's whole candidate generation, with no lexical counterpart (§33.1 item 5).
+
+    Cosine distance against the `halfvec_cosine_ops` HNSW index, mirroring `vector_arm`'s
+    own reasoning: an index built for one operator does not serve another.
+    """
+    distance = CorpusPageEmbedding.embedding.cosine_distance(list(embedding))
+    similarity = (literal(1.0) - distance).label("score")
+    statement = page_eligible(
+        select(
+            CorpusPageEmbedding.document_id,
+            CorpusPageEmbedding.page,
+            CorpusDocument.title,
+            CorpusDocument.university_id,
+            CorpusDocument.major_id,
+            similarity,
+        ),
+        role=role,
+        model=model,
+        kinds=kinds,
+        user_id=user_id,
+        document_ids=document_ids,
+    )
+    rows = await session.execute(statement.order_by(distance).limit(limit))
+    return [
+        PageCandidate(
+            document_id=row.document_id,
+            document_title=row.title,
+            page=row.page,
+            university_id=row.university_id,
+            major_id=row.major_id,
+            similarity=float(row.score),
+        )
+        for row in rows
+    ]
+
+
+def blend_pages(
+    candidates: Sequence[PageCandidate], *, silo: Silo
+) -> list[tuple[PageCandidate, float]]:
+    """The visual arm's own stage 2: the additive silo boost, on the same `[0, 1]`-ish
+    cosine scale the existing floor setting already governs.
+
+    No stage 3 (no chunk-level quality signal exists at page granularity) and no
+    normalisation-by-maximum (`_normalised`, above) — there is exactly one arm here, so
+    nothing needs putting on a comparable scale with anything else. Cosine similarity is
+    already bounded in `[-1, 1]` and a real match sits well inside `[0, 1]`, which is what
+    lets `retrieval_relevance_floor` govern this arm too rather than needing a second,
+    unmeasured floor invented for it.
+    """
+    scored = [
+        (
+            candidate,
+            candidate.similarity
+            + silo.boost(university_id=candidate.university_id, major_id=candidate.major_id),
+        )
+        for candidate in candidates
+    ]
+    scored.sort(key=lambda entry: (-entry[1], str(entry[0].document_id), entry[0].page))
+    return scored
+
+
+async def resolve_page_passages(
+    session: AsyncSession, ranked: Sequence[tuple[PageCandidate, float]], *, disclosure: str
+) -> list[Passage]:
+    """Ranked pages, resolved down to the real, citation-ready chunks that live on them.
+
+    **In ranked-page order, then in each page's own reading order** — never re-sorted by
+    score afterwards, because every chunk on one page shares that page's score by
+    construction and a stable sort keeping insertion order is what makes "the page's own
+    words, in the order they appear" survive the resolution. A page with several short
+    chunks contributes several consecutive passages rather than one page vector's score
+    being split arbitrarily among them.
+
+    Reuses `corpus_chunks` and `as_passage` unchanged: this is what lets §10.12's
+    citation contract, `message_citations` and the region-B renderer stay exactly as they
+    are for a passage the visual arm chose, exactly as they are for one the hybrid arm
+    chose — the two arms differ in *how a page is chosen*, never in what downstream does
+    with the chunk that resulted.
+    """
+    if not ranked:
+        return []
+    keys = [(candidate.document_id, candidate.page) for candidate, _ in ranked]
+    statement = (
+        select(*_columns())
+        .join(CorpusDocument, CorpusDocument.id == CorpusChunk.document_id)
+        .where(
+            or_(
+                *(
+                    and_(CorpusChunk.document_id == document_id, CorpusChunk.page == page)
+                    for document_id, page in keys
+                )
+            )
+        )
+    )
+    rows = await session.execute(
+        statement.order_by(CorpusChunk.document_id, CorpusChunk.order_index)
+    )
+    by_page: dict[tuple[uuid.UUID, int], list[Any]] = {}
+    for row in rows:
+        by_page.setdefault((row.document_id, row.page), []).append(row)
+
+    passages: list[Passage] = []
+    for candidate, score in ranked:
+        for row in by_page.get((candidate.document_id, candidate.page), ()):
+            passages.append(as_passage(_candidate(row), score, disclosure=disclosure))
+    return passages
+
+
+async def rank_pages(
+    session: AsyncSession,
+    *,
+    embedding: Sequence[float],
+    model: str,
+    role: PageEmbeddingRole,
+    kinds: Sequence[DocumentKind],
+    user_id: uuid.UUID | None,
+    document_ids: Sequence[uuid.UUID] | None,
+    silo: Silo,
+    disclosure: str,
+    top_k: int,
+    candidate_limit: int,
+    floor: float,
+) -> tuple[Passage, ...]:
+    """The visual arm, start to finish: ANN over pages, silo boost, floor, resolve to
+    chunks, cut to `top_k` (§33.1 item 5).
+
+    The floor is applied on page scores before resolution, for the same reason `rank`
+    applies it before the rerank: without one, `empty` is unreachable, because an ANN
+    index answers every query with *something*. `top_k` here counts *passages*, not
+    pages — a page contributing three short chunks is three passages toward the cut, so
+    the caller's budget means the same thing this arm returns as it does everywhere else.
+    """
+    candidates = await page_vector_arm(
+        session,
+        embedding=embedding,
+        model=model,
+        role=role,
+        kinds=kinds,
+        user_id=user_id,
+        document_ids=document_ids,
+        limit=candidate_limit,
+    )
+    scored = [entry for entry in blend_pages(candidates, silo=silo) if entry[1] >= floor]
+    if not scored:
+        return ()
+    passages = await resolve_page_passages(session, scored, disclosure=disclosure)
+    return tuple(passages[:top_k])
+
+
 __all__ = [
     "LEXICAL_WEIGHT",
     "LOW_CONFIDENCE_PARSE",
@@ -399,11 +634,17 @@ __all__ = [
     "QUALITY_FLAG_PENALTY",
     "VECTOR_WEIGHT",
     "Candidate",
+    "PageCandidate",
     "as_passage",
     "blend",
+    "blend_pages",
     "eligible",
     "lexical_arm",
     "merge",
+    "page_eligible",
+    "page_vector_arm",
     "rank",
+    "rank_pages",
+    "resolve_page_passages",
     "vector_arm",
 ]
