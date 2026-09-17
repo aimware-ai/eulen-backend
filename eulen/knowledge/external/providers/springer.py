@@ -13,10 +13,13 @@ not store is one it should never have received.
 makes an unconfigured source a skipped rung, recorded with `source_unavailable`, and the
 descent continues to the next one.
 
-**The free tier is rate-limited and Eulen does not pace it here.** §21.4's per-host throttle
-paces every outbound call, including this one, so a per-provider limiter would be a second
-mechanism describing the same politeness — and two limiters that disagree are worse than one
-that is approximate.
+**The free tier is rate-limited, and Eulen does not pace this call here.** §21.4's per-host
+throttle paces *fetched pages* — it lives inside `FetchLadder` — and a provider API request
+does not go through that ladder; it leaves on the shared `httpx2` client. So nothing in this
+backend holds this call under Springer's free-tier rate except volume: the rung asks each
+provider once per grounded turn. A per-provider limiter is the alternative, and the honest
+version of it needs a rate per vendor rather than one number for all seven providers —
+`doaj.py` states the same gap in full.
 """
 
 from __future__ import annotations

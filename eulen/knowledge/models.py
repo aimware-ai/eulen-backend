@@ -203,6 +203,25 @@ class NotCheckedReason(StrEnum):
     rung it could not afford exactly as it continues past one that was unavailable.
     """
 
+    RATE_LIMITED = "rate_limited"
+    """Eulen chose not to ask, because asking would have exceeded a rate ceiling of its own.
+
+    **§10.11's distinction applied to politeness rather than to money, and it is a third
+    thing again.** `quota_exhausted` is an allowance the *student* spent and can buy past
+    (§18.7); `source_unavailable` is a source this deployment cannot reach at all; this is a
+    ceiling *Eulen* set for a third party's benefit and expects to clear within seconds.
+    Recording it as `error` would blame a vendor that was never called, and as `empty` would
+    claim the web had nothing when Eulen never looked.
+
+    Reached from §32.11's provider ceiling (`web_search_requests_per_second`), which refuses
+    a discovery call *before* any credit is reserved — so a skipped rung costs nothing and
+    its `latency_ms` of zero is truthful rather than a placeholder.
+
+    It is deliberately not what a per-URL `ThrottledError` inside §10.9's fetch loop produces:
+    there the rung did answer, with fewer results than it hoped for, which is §10.1.1's
+    ordinary tolerance for a missing source rather than a rung nobody consulted.
+    """
+
 
 def _enum(python_type: type[StrEnum], name: str) -> Enum:
     """A native Postgres enum storing the members' values, not their names."""

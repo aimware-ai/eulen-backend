@@ -7,14 +7,22 @@ choke point decides what may become model-consumable text. Keeping those three s
 what lets Eulen change search provider without touching the security boundary, and change
 the fetch strategy without touching either.
 
-**Tavily primary, Brave secondary, one `WebSearch` protocol** (§32.11). Tavily publishes an
-explicit 180 ms p50 and returns structured, chunked, LLM-shaped output; Brave publishes
-50 req/s on its raw Search tier with a genuine raw-results mode. Bing's classic Search API is
-retired (HTTP 410 since 2025-08-11) and its Azure replacement is an agent-shaped platform
-commitment rather than a drop-in, so it is not a candidate. **Neither provider is chosen
-finally until both are evaluated in Arabic as well as English** (§33.1 item 7) — semantic
-search quality is language-dependent and §22.1 makes an English-only evaluation insufficient
-by definition.
+**Brave primary, Tavily secondary, one `WebSearch` protocol** (§32.11). Bing's classic Search
+API is retired (HTTP 410 since 2025-08-11) and its Azure replacement is an agent-shaped
+platform commitment rather than a drop-in, so it is not a candidate.
+
+**The order was Tavily-first until 2026-09-17, and a measurement moved it** (§33.1 item 7).
+§32.11 ruled on Tavily's published 180 ms p50 and LLM-shaped output, and carried a caveat
+that neither provider was chosen finally until both were evaluated in Arabic as well as
+English. That run — 400 paired discovery calls over 50 Arabic and 50 English queries — found
+the pre-registered primary metric useless here: Arabic `rung_yield` **saturated** at 0.92–1.00
+for both, because both providers find *something* readable for almost any question a student
+types. The third pre-registered tie-break separated them instead, and not narrowly: **Arabic
+discovery p95 of 728 ms against 4,531 ms**, measured from this deployment's own network
+position rather than from either vendor's published figure. This rung is last in a descent
+sharing one 8-second budget and still owes up to three fetches afterwards, so that tail is
+the whole argument. Tavily cleared every correctness bar and is one configuration value
+away, which is what the single protocol is for.
 
 **The two implementations share a policy, not a connection pool, and that is deliberate.**
 `tavily-python` is used because the SDK carries the response schema and its own error
@@ -27,6 +35,16 @@ credential on every request the backend makes to every other host (§21.1); and 
 mapping would silently stop firing on exactly the failure path it exists for. Brave publishes
 no SDK and uses the shared client. Both are constructed from one `FetchPolicy`, which is what
 §33.1 item 7's "scored on the same measure" actually requires.
+
+**Eulen's own rate ceiling, stated apart from the vendor's** (§32.11). Discovery is one call
+per turn, only for a student who enabled it, and only from the separate quota — so the product
+never approaches a vendor's capacity. But "the product does not design for it" is not the same
+as "it cannot happen": a burst of simultaneous turns would otherwise reach a vendor unbounded
+and come back as `429`s Eulen spent nothing to earn. `web_search_requests_per_second` bounds
+that through the same Redis token bucket §21.4's per-host throttle uses, so the ceiling belongs
+to the fleet rather than to one replica (§30.1). A refusal is `not_checked` with
+`rate_limited`, and it is decided *before* the credit reservation — Eulen declined to ask, so
+there is no call to charge for and §10.11's distinction between not asking and failing holds.
 
 **This is the one user-toggleable source** (§4.10.1, §10.9). A student who has not enabled it
 gets `not_checked` with `not_entitled` — recorded, so an answer that could have been better
@@ -43,12 +61,71 @@ a failed turn: the general pool paid for the turn and this pool paid for one opt
 §10.7.2's hard rule is that a non-academic source is **never** presented as an academic one —
 including when Eulen falls back to general web results for an Arabic query because the
 academic path returned nothing.
+
+**The turn's language reaches the provider** (§22.1, §10.2). Both vendors take a language
+preference and neither was being told one, which is not the neutral position it looks like:
+**Brave applies `search_lang="en"` by default**, so every Arabic turn was being searched
+under an explicit English preference rather than under none. Tavily's SDK strips `None`
+before it builds the request body, so there the omission really was neutral. Either way a
+pipeline that detects the student's language (§10.2) and then discards it before the one call
+that could use it is the §22.1 failure — "a pipeline validated only in English is not
+validated" — happening a layer below where anyone would look for it.
+
+**A preference, never a filter, and that distinction is the whole design.** Tavily separates
+the two explicitly: `language` boosts matching-language results in ranking, and
+`filter_by_language` turns the same value into a strict filter that drops everything else.
+**Only `language` is ever sent.** A hard filter trades a rung that returned imperfect results
+for a rung that returns none, and §10.11 has to call that `empty` — a claim that nothing on
+the open web matched, made because Eulen narrowed the search and not because the web is
+bare. An imperfect result the reranker can demote is worth more than an honest-looking lie
+about coverage.
+
+**What may be kept, and what may not** (§10.10, and the vendors' own terms). The two
+vendors draw this line in opposite places, and the stricter one governs because the provider
+is a configuration value: **Brave's Search API Terms of Use 2(b)(i) forbid storing, caching
+or creating a database of Search Results "other than transient storage required for operation
+of Customer Applications"**, while Tavily's Platform Terms impose no storage restriction on
+Output at all. So this rung is built to the Brave line.
+
+The distinction that makes §10.10's cross-user cache lawful under that line is **what the
+cache actually holds**. A *Search Result* is what the API returned: the URL, the title, the
+snippet, the ranking. The *page* at that URL is not a Search Result — Eulen fetches it from
+the origin itself, and Brave's own terms say so, framing linked material as Third-Party
+Content whose use "may be subject to the intellectual property rights of such Third-Party
+Content's owner(s)" rather than to Brave's. `web_cache` therefore stores extracted **page
+text**, keyed by a hash of the URL, with the URL kept as the pointer needed to re-fetch it and
+to cite it — and citation is the licensed use, not an extra.
+
+Three things follow, and they are requirements rather than observations:
+
+- **No query-to-results mapping is ever persisted.** `retrieval_events` records counts and
+  capability states, never URLs; nothing joins a student's query to the list a provider
+  returned. That absence is what keeps the cache a page cache rather than "a database of
+  Search Results", and anything that would add such a mapping needs this paragraph revisited
+  first.
+- **The snippet is discarded at the boundary.** `SearchResult.snippet` is read by nobody
+  downstream; it never reaches `materialise_all` and never reaches the model.
+- **`web_cache_ttl_hours` is the transient window.** It is what makes the storage "transient"
+  in 2(b)(i)'s sense, so raising it is a licensing decision and not only a cost one.
+
+**An unsupported code is dropped rather than sent** (`_primary_subtag`,
+`BRAVE_SEARCH_LANGUAGES`). Brave's `search_lang` is a closed enum and rejects anything
+outside it with **HTTP 422**, which this module maps to `WebSearchError` and the rung records
+as `error` — so an unguarded pass-through would convert a working rung into a failed one on
+exactly the turns that are not English or Arabic. The enum is also not ISO 639-1: Japanese is
+`jp` there, so a correctly-detected `ja` is *right* and still unusable. And `language` here
+originates in §10.2's classifier, which is a model — `detected_language` is whatever it
+emitted, not a value this codebase can guarantee. Unsupported means the parameter is omitted
+and the provider behaves exactly as it does today, which is the §10.1.1 posture one level
+down: a missing preference degrades ranking, never the rung.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import math
+import re
 import time
 import uuid
 from collections.abc import Sequence
@@ -66,6 +143,7 @@ from eulen.accounts.credits import CreditService
 from eulen.accounts.metering import Action
 from eulen.accounts.models import User
 from eulen.data.engine import Database
+from eulen.data.redis import RedisConnection
 from eulen.knowledge.external import boundary
 from eulen.knowledge.external.cache import WebCache
 from eulen.knowledge.external.fetch import (
@@ -80,17 +158,94 @@ from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReas
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import Reranker
 from eulen.knowledge.sources import SourceKind, SourceOutcome, SourceRequest
+from eulen.security.ratelimit import TokenBucket
 
 logger = logging.getLogger(__name__)
 
-TAVILY_TIMEOUT_MARGIN: Final = 0.8
+DISCOVERY_TIMEOUT_MARGIN: Final = 0.8
 """The share of a rung's deadline a discovery call may take.
+
+Named for the stage rather than for a vendor: it was `TAVILY_TIMEOUT_MARGIN` while Tavily was
+primary, which stopped being accurate the moment §33.1 item 7 moved the default to Brave.
 
 Discovery is the cheap half; the fetches that follow are what actually cost time and money.
 A search allowed the whole deadline would leave nothing to read what it found, which is the
 one failure shape that produces a rung reporting `empty` while having been perfectly
 successful at finding URLs.
 """
+
+BRAVE_SEARCH_LANGUAGES: Final[frozenset[str]] = frozenset(
+    [
+        "ar",
+        "eu",
+        "bn",
+        "bg",
+        "ca",
+        "zh-hans",
+        "zh-hant",
+        "hr",
+        "cs",
+        "da",
+        "nl",
+        "en",
+        "en-gb",
+        "et",
+        "fi",
+        "fr",
+        "gl",
+        "de",
+        "gu",
+        "he",
+        "hi",
+        "hu",
+        "is",
+        "it",
+        "jp",
+        "kn",
+        "ko",
+        "lv",
+        "lt",
+        "ms",
+        "ml",
+        "mr",
+        "nb",
+        "pl",
+        "pt-br",
+        "pt-pt",
+        "pa",
+        "ro",
+        "ru",
+        "sr",
+        "sk",
+        "sl",
+        "es",
+        "sv",
+        "ta",
+        "te",
+        "th",
+        "tr",
+        "uk",
+        "vi",
+    ]
+)
+"""Every value Brave's `search_lang` accepts, because it rejects the rest with HTTP 422.
+
+Transcribed from Brave's own published parameter schema rather than from prose, since the
+prose documents neither the vocabulary nor its defaults. Three properties matter here and
+none of them is guessable:
+
+- **It is a closed enum with a default of `"en"`.** Omitting the parameter is not neutrality;
+  it is English.
+- **It is not ISO 639-1.** Japanese is `jp`, so a correct `ja` is not a member. Membership is
+  the only safe test.
+- **The multi-part members are unreachable by design.** `_primary_subtag` cuts at the first
+  hyphen, so `zh-hans`, `en-gb`, `pt-br` and `pt-pt` can never match — which is right, since
+  Brave has no bare `zh` or `pt` and inventing one is the exact 422. They are kept in the set
+  because a reader comparing it against Brave's schema should find it complete.
+"""
+
+_SUBTAG: Final = re.compile(r"[a-z]{2,3}")
+"""An ISO 639 primary subtag, which is what both vendors' language parameters are spelled in."""
 
 MAX_FETCHES: Final = 3
 """How many discovered URLs are actually fetched.
@@ -99,6 +254,14 @@ Each fetch is a full trip down §32.43's ladder and through §21.4's pipeline, a
 upper rungs cost real money per page (§18.9 Group F). Three is enough that one blocked or
 empty page does not lose the rung, and few enough that a web-search call has a bounded cost
 the ~31.6-credit weight (§18.3) can honestly represent.
+"""
+
+PROVIDER_SEGMENT: Final = "web-search-provider"
+"""Key segment for §32.11's own rate ceiling, under §4.4's application-cache role.
+
+Separate from `throttle.SEGMENT` on purpose: that one keys *hosts Eulen reads* and this one
+keys *the vendor Eulen asks*, and a deployment's per-host politeness and its vendor ceiling
+are two different promises that would be unreadable if they shared a counter.
 """
 
 
@@ -117,6 +280,21 @@ class WebSearch(Protocol):
     Deliberately narrow, and deliberately returns URLs rather than text: a provider that
     returned page content would be a second route into the model that never passed §21.4's
     choke point, which is the exposure §32.60 exists to close.
+
+    **`language` is part of the contract rather than an optional extra**, and it has no
+    default here on purpose. It is spelled the way rung 3's providers already spell it
+    (`providers/*.search(query, *, language, limit, timeout)`), because web search was the
+    one retrieval interface in this package that took a query without the language it was
+    asked in. Both vendors take a language preference and both apply one whether or not they
+    are told (Brave's is `en`), and §22.1 makes an English-only retrieval path an unvalidated
+    one — so a provider added later must decide what it does with the turn's language, and a
+    signature with a default would let it skip that decision silently. An implementation that
+    genuinely has nowhere to put the value ignores it explicitly.
+
+    Each implementation maps it onto its own vendor's *preference* mechanism and never onto
+    a strict filter: see this module's docstring for why an `empty` rung is the worse
+    outcome. `None`, or a value the provider does not support, means the preference is
+    omitted and the provider is left at its own default.
     """
 
     @property
@@ -125,7 +303,7 @@ class WebSearch(Protocol):
     def available(self) -> bool: ...
 
     async def search(
-        self, query: str, *, limit: int, timeout: float
+        self, query: str, *, language: str, limit: int, timeout: float
     ) -> tuple[SearchResult, ...]: ...
 
     async def aclose(self) -> None: ...
@@ -172,11 +350,30 @@ class TavilySearch:
             self._client = AsyncTavilyClient(api_key=self._api_key, client=self._transport)
         return self._client
 
-    async def search(self, query: str, *, limit: int, timeout: float) -> tuple[SearchResult, ...]:
+    async def search(
+        self, query: str, *, language: str, limit: int, timeout: float
+    ) -> tuple[SearchResult, ...]:
+        """Discover URLs, with the turn's language as a ranking preference (§22.1, §10.2).
+
+        **`language` is passed and `filter_by_language` is not.** They are two parameters
+        over one value in Tavily's API: `language` *"only boosts matching-language results
+        in ranking"*, while `filter_by_language` *"strictly filter[s] out search results
+        that don't match"*. The strict form is what turns a thin Arabic result set into an
+        `empty` rung, so it is never sent — see this module's docstring.
+
+        `None` is passed straight through rather than branched on, because the SDK drops
+        `None` entries when it builds the request body (verified in `tavily/async_tavily.py`,
+        which filters the payload dict before posting). An unknown language costs a boost,
+        not a call: Tavily takes ISO 639-1 codes and treats the value as a ranking hint, so
+        there is nothing here matching Brave's 422.
+        """
         if not self.available() or not query.strip():
             return ()
         payload = await asyncio.wait_for(
-            self._resolve().search(query=query.strip(), max_results=limit), timeout=timeout
+            self._resolve().search(
+                query=query.strip(), max_results=limit, language=_primary_subtag(language)
+            ),
+            timeout=timeout,
         )
         results = payload.get("results") if isinstance(payload, dict) else None
         if not isinstance(results, list):
@@ -215,12 +412,37 @@ class BraveSearch:
     def available(self) -> bool:
         return bool(self._api_key)
 
-    async def search(self, query: str, *, limit: int, timeout: float) -> tuple[SearchResult, ...]:
+    async def search(
+        self, query: str, *, language: str, limit: int, timeout: float
+    ) -> tuple[SearchResult, ...]:
+        """Discover URLs, with the turn's language as `search_lang` (§22.1, §10.2).
+
+        **Sending it is a correction, not an addition.** Brave defaults `search_lang` to
+        `"en"`, so omitting it never meant "no language preference" — it meant English, on
+        Arabic turns included. Setting `ar` replaces a wrong value with the right one rather
+        than narrowing an open search, which is why this cannot cost the rung results the
+        way a filter would.
+
+        **Membership is checked before the value is sent, and that guard is load-bearing.**
+        `search_lang` is a closed enum; Brave answers anything outside it with HTTP 422,
+        which `WebSearchError` below turns into an `error` rung. Since the value reaches here
+        from a model (§10.2's classifier), an unchecked pass-through would fail the rung on
+        precisely the turns Eulen did not anticipate. Unsupported means omitted, which leaves
+        Brave on the default it would have used anyway.
+
+        `country` is deliberately not sent, though it defaults to `US`. It is a locale
+        question rather than a language one — §10.5's silo is a university and a major, not
+        a place — and §33.1 item 7 holds it fixed so its measurement reads as language.
+        """
         if not self.available() or not query.strip():
             return ()
+        params: dict[str, str | int] = {"q": query.strip(), "count": limit}
+        search_lang = _primary_subtag(language)
+        if search_lang is not None and search_lang in BRAVE_SEARCH_LANGUAGES:
+            params["search_lang"] = search_lang
         response = await self._client.get(
             self.ENDPOINT,
-            params={"q": query.strip(), "count": limit},
+            params=params,
             headers={
                 "X-Subscription-Token": self._api_key or "",
                 "Accept": "application/json",
@@ -249,6 +471,25 @@ class WebSearchError(RuntimeError):
         super().__init__(f"{provider} search failed: {detail}.")
 
 
+def _primary_subtag(language: str) -> str | None:
+    """A BCP-47 language as the primary subtag a search API will take, or `None`.
+
+    Normalises the way `text.is_arabic` already does — casefold, then cut at the first
+    hyphen — so `"ar-JO"` and `"AR"` both reach a provider as the `"ar"` both vendors
+    publish. One notion of "the language of this turn" across the codebase, rather than a
+    second one that disagrees with the stemmer's at the margins.
+
+    **The shape check is not defensiveness about impossible input.** `SourceRequest.language`
+    carries §10.2's `detected_language` where the classifier answered, and that classifier is
+    a model: the field is documented as a two-letter code, which is a description of intent
+    rather than a guarantee about a generated string. Anything that is not a plain two- or
+    three-letter subtag is treated as nothing detected, which is what the callers already
+    handle well.
+    """
+    subtag = language.strip().casefold().split("-")[0]
+    return subtag if _SUBTAG.fullmatch(subtag) else None
+
+
 def _as_results(
     items: Sequence[Any], *, url_key: str, title_key: str, snippet_key: str
 ) -> tuple[SearchResult, ...]:
@@ -269,13 +510,55 @@ def _as_results(
     return tuple(found)
 
 
+class DiscoveryPacing:
+    """§32.11's own ceiling on discovery calls to the configured vendor.
+
+    **Not the vendor's limit, and deliberately an order of magnitude below it.** Brave
+    publishes 50 requests/second on the Search tier and Tavily publishes no per-second figure
+    at all, so the binding unknown is the unstated one; `web_search_requests_per_second` is
+    sized against that rather than against the published number, and the derivation lives
+    with the value in `config/base.py`.
+
+    **A token bucket rather than the fixed window §6.4's user limiter uses**, because here
+    the rate *is* the entire obligation — a window admits its whole allowance either side of
+    a boundary, which is twice what Eulen promised a vendor. `security/ratelimit.py` records
+    why the same module carries both mechanisms.
+
+    Redis-backed so the ceiling belongs to the fleet rather than to one replica (§30.1). A
+    per-process limiter under N replicas is an N-times-larger limit that changes whenever the
+    platform scales, which is not a limit.
+    """
+
+    def __init__(self, connection: RedisConnection, *, requests_per_second: float) -> None:
+        self._bucket = TokenBucket(connection, segment=PROVIDER_SEGMENT)
+        self._requests_per_second = requests_per_second
+        self._burst = max(1, math.ceil(requests_per_second))
+        """About one second of the configured rate, so the burst is bounded by capacity
+        rather than by the rate alone: a few turns starting together proceed, a sustained
+        storm does not."""
+
+    async def allows(self, provider: str) -> bool:
+        """Whether one discovery call to `provider` may be made now.
+
+        Keyed by provider as well as by segment, so switching `WEB_SEARCH_PROVIDER` gives the
+        new vendor its own bucket rather than inheriting the old one's spent tokens — the
+        ceiling is a promise made to whichever vendor is configured.
+        """
+        decision = await self._bucket.try_consume(
+            provider,
+            capacity=self._burst,
+            refill_per_second=self._requests_per_second,
+        )
+        return decision.allowed
+
+
 class WebSearchSource:
     """§10.1.1's rung 5: discovery, then the ladder, then the boundary (§10.9, §18.2).
 
-    Holds the provider, the fetch ladder, the shared cache and the metering service. The
-    metering is here rather than in the descent because §18.2's quota is a property of *this
-    rung* — no other source in the hierarchy draws a pool of its own — and putting it in the
-    descent would make the descent know which rungs cost money.
+    Holds the provider, the fetch ladder, the shared cache, the metering service and
+    §32.11's own pacing. The metering is here rather than in the descent because §18.2's
+    quota is a property of *this rung* — no other source in the hierarchy draws a pool of its
+    own — and putting it in the descent would make the descent know which rungs cost money.
     """
 
     def __init__(
@@ -287,6 +570,7 @@ class WebSearchSource:
         database: Database,
         reranker: Reranker,
         metering: CreditService,
+        pacing: DiscoveryPacing,
         english_configuration: str,
         arabic_configuration: str,
     ) -> None:
@@ -296,6 +580,7 @@ class WebSearchSource:
         self._database = database
         self._reranker = reranker
         self._credits = metering
+        self._pacing = pacing
         self._english = english_configuration
         self._arabic = arabic_configuration
 
@@ -315,7 +600,14 @@ class WebSearchSource:
         return self._provider.available()
 
     async def search(self, request: SourceRequest) -> SourceOutcome:
-        """Discover, meter, fetch, extract, rank (§10.9, §18.2, §21.4)."""
+        """Discover, meter, fetch, extract, rank (§10.9, §18.2, §21.4).
+
+        **The provider ceiling is checked before the credit reservation, and that order is
+        the point** (§32.11, §18.5). A call Eulen paced itself out of never reaches the
+        vendor, so it has nothing to charge for: reserving first and settling later would
+        bill a student for a discovery call that was never made, and §18.3's weight is the
+        cost of a call that happened.
+        """
         started = time.monotonic()
         permission = await self._permitted(request)
         if permission is not None:
@@ -324,6 +616,18 @@ class WebSearchSource:
                 rung=0,
                 state=CapabilityState.NOT_CHECKED,
                 not_checked_reason=permission,
+            )
+
+        if not await self._pacing.allows(self._provider.name):
+            logger.info(
+                "Discovery is at Eulen's own provider ceiling; the rung is skipped",
+                extra={"retrieval_source": self.kind.value},
+            )
+            return SourceOutcome(
+                source=self.kind,
+                rung=0,
+                state=CapabilityState.NOT_CHECKED,
+                not_checked_reason=NotCheckedReason.RATE_LIMITED,
             )
 
         reservation = await self._reserve(request)
@@ -451,8 +755,9 @@ class WebSearchSource:
         query = request.hint.strip() if request.hint else request.query
         results = await self._provider.search(
             query,
+            language=request.language,
             limit=max(MAX_FETCHES, request.wanted),
-            timeout=request.deadline_seconds * TAVILY_TIMEOUT_MARGIN,
+            timeout=request.deadline_seconds * DISCOVERY_TIMEOUT_MARGIN,
         )
         if not results:
             return ()
@@ -588,20 +893,28 @@ def build_provider(
 ) -> WebSearch:
     """The configured discovery provider (§32.11).
 
-    Tavily is the default where a key is set and no provider was named, because §32.11 makes
-    it primary. An unset provider *and* an unset key produce a Tavily implementation that
-    reports unavailable — a real object that answers honestly, rather than a `None` the
-    caller has to branch on (the same shape `rerank.build` uses).
+    **Brave is the default where a key is set and no provider was named.** It was Tavily
+    until 2026-09-17; §33.1 item 7's bilingual measurement moved it, on a 6.2× Arabic
+    discovery-latency gap (p95 728 ms against 4,531 ms) after the pre-registered primary
+    metric saturated and failed to separate the two. Tavily remains the secondary and is one
+    environment variable away, which is the whole point of §32.11's single protocol.
+
+    An unset provider *and* an unset key produce an implementation that reports unavailable —
+    a real object that answers honestly, rather than a `None` the caller has to branch on
+    (the same shape `rerank.build` uses).
     """
-    if selected is WebSearchProvider.BRAVE:
-        return BraveSearch(api_key, client=client, policy=policy)
-    return TavilySearch(api_key, policy=policy)
+    if selected is WebSearchProvider.TAVILY:
+        return TavilySearch(api_key, policy=policy)
+    return BraveSearch(api_key, client=client, policy=policy)
 
 
 __all__ = [
+    "BRAVE_SEARCH_LANGUAGES",
+    "DISCOVERY_TIMEOUT_MARGIN",
     "MAX_FETCHES",
-    "TAVILY_TIMEOUT_MARGIN",
+    "PROVIDER_SEGMENT",
     "BraveSearch",
+    "DiscoveryPacing",
     "SearchResult",
     "TavilySearch",
     "WebSearch",

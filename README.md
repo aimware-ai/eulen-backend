@@ -603,6 +603,8 @@ Variables the `api` service needs on the first deploy:
 | `TURNSTILE_SECRET_KEY` | Cloudflare Turnstile's server-side key (§6.1). Absent means §6.3's challenge rung cannot be satisfied, which is the safe direction: configuration is not availability, and its absence is not a pass |
 | `DISPOSABLE_DOMAIN_LIST_URL`, `DISPOSABLE_DOMAIN_REFRESH_HOURS` | Where §5.1's maintained blocklist comes from and how often it refreshes. Both carry documented defaults; the list is a signal, never a rejection |
 | `ABUSE_*_THRESHOLD`, `ABUSE_CORRELATION_WINDOW_HOURS`, `RATE_LIMIT_PER_USER_PER_MINUTE` | §6.3's ladder and §6.4's limit, as configuration with documented defaults — §6.3 names its thresholds and numbers none of them, so tuning against measured abuse is a configuration change rather than a deploy |
+| `FETCH_HOST_REQUESTS_PER_MINUTE`, `FETCH_HOST_PENALTY_SECONDS` | §21.4's per-host fetch politeness — 60/min (1/s, with a burst of 6) and a 60s cooldown, both with documented defaults. A refusal drops that URL rather than waiting, so lowering these trades retrieval coverage for caution |
+| `WEB_SEARCH_REQUESTS_PER_SECOND` | §32.11's own ceiling on discovery calls to the configured search vendor, default 5/s — an order of magnitude under Brave's published limit, and the value §33.1 item 7's harness paces itself with |
 
 `railway.json` points the deploy health check at `/health/ready`. That became
 the better target once Phase 2 registered real Postgres, Redis and

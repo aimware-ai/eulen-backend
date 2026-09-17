@@ -770,6 +770,31 @@ class AppSettings(BaseSettings):
     """Credential for whichever provider `web_search_provider` selects. One variable,
     not one per vendor, because the provider sits behind one interface (§32.11)."""
 
+    web_search_requests_per_second: float = Field(default=5.0, gt=0.0)
+    """Eulen's own ceiling on discovery calls to the configured search vendor (§32.11).
+
+    **Stated separately from the vendor's published limit, and deliberately far beneath
+    it.** Brave publishes 50 requests/second on the Search tier; Tavily publishes no
+    per-second figure at all, so the stricter thing Eulen can be certain of is the one that
+    is unstated. An order of magnitude of headroom is what turns "we believe we are inside
+    the limit" into "we cannot be outside it whatever the limit is", and it costs nothing
+    the product can feel.
+
+    **Nothing in Eulen's own behaviour approaches it.** §10.9 makes web search one call per
+    turn, §4.10.1 makes it available only to students who enabled it, and §18.2 makes it
+    payable only from the separate web-search quota. This is the bound for the case the
+    product does not design for — a burst of simultaneous turns, or a retry storm — where
+    the alternative is the vendor answering `429` and Eulen recording `error` rungs
+    (§10.11) it did not have to earn. It was 1.5 while the value existed only inside §33.1
+    item 7's benchmark, where its job was to keep the *measurement* off the vendor's limiter
+    rather than to bound production.
+
+    Enforced by `WebSearchSource` through the same Redis token bucket §21.4's per-host
+    throttle uses, so the ceiling holds across replicas (§30.1) instead of per process, and
+    the bucket holds about one second of the configured rate so the burst is bounded too. A
+    refusal is `not_checked` with `rate_limited`: Eulen declined to ask, which §10.11 keeps
+    distinct from asking and failing."""
+
     openalex_api_key: str | None = None
     """OpenAlex credential. Metered since February 2026, so this is a real cost line
     rather than a free source (§10.7.2)."""
@@ -829,13 +854,34 @@ class AppSettings(BaseSettings):
     can stream: without it, a URL the model chose is an unbounded allocation chosen by
     somebody else (§21.3's trust posture, applied to bytes rather than to text)."""
 
-    fetch_host_requests_per_minute: int = Field(default=20, gt=0)
+    fetch_host_requests_per_minute: int = Field(default=60, gt=0)
     """§21.4's per-host rate limit, before adaptive throttling tightens it.
 
     Politeness is also self-preservation: hammering a university course page is the fastest
     route to an IP block that breaks recurring monitoring (§14.3). Per host rather than
     global, because the limit protects each origin from Eulen rather than Eulen from
-    itself."""
+    itself.
+
+    **This is Eulen's own policy, and it is deliberately not a vendor's number.** The hosts
+    it paces publish no rate at all — they are course pages, journals and news sites reached
+    through §32.43's ladder — so nothing here is derived from a published limit; the vendor
+    limits that *do* exist belong to the academic APIs and to §32.11's search provider, and
+    neither is paced by this value. What it is derived from is the standing politeness norm
+    for an identified crawler that obeys `429` and `Retry-After`: **one request per second
+    per host**, which is what a full minute's allowance buys. `throttle.HOST_FETCH_BURST`
+    bounds the burst to one turn's own leg of the descent (three result fetches plus a
+    redirect or two), so this is a rate rather than sixty requests released at once.
+
+    **It was 20 until 2026-09-17, and 60 is a correction rather than a relaxation.** 20/min
+    is a third of the norm, and the cost of being stricter than necessary is paid in
+    retrieval quality rather than in politeness: a refused fetch is a *dropped source* — the
+    ladder raises `ThrottledError`, that URL contributes nothing, and a rung can end up
+    reporting `empty` for a page Eulen simply declined to ask for. That loss is not spread
+    evenly: an Arabic query set concentrates on `ar.wikipedia.org`, so the hosts a stricter
+    limit penalises hardest are the ones §10.9 leans on most. The origins that genuinely
+    mind are still handled by the adaptive half, which is a signal from the origin rather
+    than a guess about it: a `429` or a `Retry-After` puts the host in cooldown whatever
+    this number says (`fetch_host_penalty_seconds`)."""
 
     fetch_host_penalty_seconds: float = Field(default=60.0, gt=0.0)
     """How long a host stays throttled after it signals overload without a `Retry-After`.

@@ -112,6 +112,22 @@ def build_fetch_policy(settings: AppSettings) -> FetchPolicy:
     )
 
 
+def build_host_throttle(settings: AppSettings, redis: RedisConnection) -> HostThrottle:
+    """§21.4's per-host limiter, built from configuration in exactly one place.
+
+    **One constructor rather than two, so §33.1's evaluation harness paces its fetches with
+    the object the request path uses rather than with a copy of its arguments.** The harness
+    exists to measure what ships; a harness that reassembled the throttle from the same
+    settings but slightly differently would be measuring itself, and the difference would
+    never announce itself.
+    """
+    return HostThrottle(
+        redis,
+        requests_per_minute=settings.fetch_host_requests_per_minute,
+        penalty=timedelta(seconds=settings.fetch_host_penalty_seconds),
+    )
+
+
 def build_academic_providers(
     settings: AppSettings, client: httpx2.AsyncClient
 ) -> tuple[AcademicProvider, ...]:
@@ -220,11 +236,7 @@ def build_knowledge_runtime(
             ),
             ladder=FetchLadder(
                 policy=policy,
-                host_throttle=HostThrottle(
-                    redis,
-                    requests_per_minute=settings.fetch_host_requests_per_minute,
-                    penalty=timedelta(seconds=settings.fetch_host_penalty_seconds),
-                ),
+                host_throttle=build_host_throttle(settings, redis),
                 firecrawl=firecrawl,
                 browser=BrowserFetcher(settings.browser_cdp_url, policy=policy),
             ),
@@ -232,6 +244,9 @@ def build_knowledge_runtime(
             database=database,
             reranker=reranker,
             metering=metering,
+            pacing=websearch.DiscoveryPacing(
+                redis, requests_per_second=settings.web_search_requests_per_second
+            ),
             english_configuration=settings.retrieval_text_search_config_en,
             arabic_configuration=settings.retrieval_text_search_config_ar,
         )
@@ -254,5 +269,6 @@ __all__ = [
     "KnowledgeRuntime",
     "build_academic_providers",
     "build_fetch_policy",
+    "build_host_throttle",
     "build_knowledge_runtime",
 ]

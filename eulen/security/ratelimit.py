@@ -62,6 +62,46 @@ its own window — a sliding expiry would let sustained traffic hold one window 
 indefinitely and never reset the count.
 """
 
+_TAKE_TOKEN: Final = """
+local capacity = tonumber(ARGV[1])
+local refill = tonumber(ARGV[2])
+local ttl = tonumber(ARGV[3])
+local clock = redis.call('TIME')
+local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+local state = redis.call('HMGET', KEYS[1], 'tokens', 'at')
+local tokens = tonumber(state[1])
+local at = tonumber(state[2])
+if tokens == nil then
+  tokens = capacity
+  at = now
+else
+  local elapsed = now - at
+  if elapsed < 0 then elapsed = 0 end
+  tokens = math.min(capacity, tokens + elapsed * refill)
+  at = now
+end
+local allowed = 0
+if tokens >= 1 then
+  tokens = tokens - 1
+  allowed = 1
+end
+redis.call('HSET', KEYS[1], 'tokens', tostring(tokens), 'at', tostring(at))
+redis.call('PEXPIRE', KEYS[1], ttl)
+return allowed
+"""
+"""Take one token from a bucket, refilling it first, in one atomic round trip.
+
+**`redis.call('TIME')` rather than a caller-supplied clock.** §30.1 runs several replicas
+of the `api` role, and a bucket refilled from each replica's own clock would enforce a
+different rate on whichever replica happened to have drifted — the same reason the window
+limiter lets Redis expire its own keys rather than sending a deadline. The server's clock
+is the only one all the replicas agree on.
+
+The state is two fields — the token count and when it was last refilled — so an empty
+bucket is not "denied until a window resets" but "denied until enough time has accrued",
+which is what makes the configured number a rate rather than a per-window allowance.
+"""
+
 
 @dataclass(frozen=True, slots=True)
 class RateLimitDecision:
@@ -113,3 +153,75 @@ class RateLimiter:
                 extra={"rate_limit_scope": SEGMENT, "rate_limit_count": count},
             )
         return RateLimitDecision(allowed=allowed, count=count, limit=limit)
+
+
+@dataclass(frozen=True, slots=True)
+class BucketDecision:
+    """The outcome of one token-bucket check."""
+
+    allowed: bool
+    """Whether a token was available. A refusal spent nothing — there is no window to be
+    over, only a bucket that had not refilled yet."""
+
+
+class TokenBucket:
+    """A limiter that enforces a *rate* rather than counting a window.
+
+    **Why a second limiter lives beside `RateLimiter`, since two mechanisms in one module
+    needs a reason (§32.2).** A fixed window answers "has this principal made more than N
+    requests since the window opened", which is the right question for §6.4's abuse control
+    — and its two-times overshoot across a boundary is explicitly acceptable there, because
+    the limit exists to stop scripted enumeration rather than to shape traffic.
+
+    It is the wrong question wherever the *rate itself* is the obligation. §21.4's per-host
+    politeness and §32.11's vendor ceiling are promises about how fast Eulen asks, and a
+    window that admits its whole allowance either side of a boundary sends an origin twice
+    what was configured. That is a promise broken, not a measurement rounded, so those two
+    callers use a bucket: it refills continuously, which makes the configured rate the rate,
+    and bounds the burst by `capacity` rather than by when a window happened to open.
+    """
+
+    def __init__(self, connection: RedisConnection, *, segment: str) -> None:
+        self._connection = connection
+        self._segment = segment
+        self._script: AsyncScript | None = None
+
+    def _take(self) -> AsyncScript:
+        """The registered Lua script, loaded once per process.
+
+        Lazily, for `RateLimiter._increment`'s reason: `RedisConnection` may be
+        unconfigured in `local` and `test`, and constructing a limiter must not be the thing
+        that fails.
+        """
+        if self._script is None:
+            self._script = self._connection.client.register_script(_TAKE_TOKEN)
+        return self._script
+
+    async def try_consume(
+        self, *parts: str, capacity: int, refill_per_second: float
+    ) -> BucketDecision:
+        """Take one token for `parts`, or refuse without spending anything.
+
+        `capacity` is the burst: how many requests may be made back to back from an idle
+        bucket before the refill rate takes over. It is what lets a caller separate "one
+        turn's own few fetches, which must never throttle themselves" from "a sustained rate,
+        which must not exceed what was configured".
+
+        **An unconfigured Redis fails open**, for `HostThrottle`'s reason: these limits
+        protect third parties from Eulen, and Redis being down is not a reason for retrieval
+        to stop working.
+        """
+        if capacity < 1:
+            raise ValueError("A token bucket needs capacity for at least one request.")
+        if refill_per_second <= 0.0:
+            raise ValueError("A token bucket's refill rate must be positive.")
+        if not self._connection.is_configured:
+            return BucketDecision(allowed=True)
+        # Long enough that an idle bucket refills to full before its key expires, so a key
+        # that disappears is never mistaken for one that was throttled.
+        ttl_ms = max(60_000, int(capacity / refill_per_second * 1000) + 1_000)
+        allowed = await self._take()(
+            keys=[namespaced_key(KeyRole.CACHE, self._segment, *parts)],
+            args=[str(capacity), str(refill_per_second / 1000.0), str(ttl_ms)],
+        )
+        return BucketDecision(allowed=bool(int(allowed)))

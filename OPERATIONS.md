@@ -240,6 +240,7 @@ against §32.72's `activity` dimension, so `tools.ledger --report register` repr
 | 33.1/8 — language threshold | `uv run python -m tools.language_threshold --out eval/launch/language_threshold.json` | Sweeps §10.7.1's accept threshold over the gold set and a live DOAJ sample |
 | 33.1/5 — pixel retrieval, corpus | `uv run --env-file .env --group ingest python -m tools.pixel_corpus --out eval/pixel/books-v1` | Materialises the 74-document bilingual page corpus. Downloads and renders; the PDFs and caches are gitignored, the manifest is committed. **Measured 2026-09-16** |
 | 33.1/5 — pixel retrieval, run | `uv run --env-file .env --group ingest python -m tools.pixel_retrieval --corpus eval/pixel/books-v1` | Five arms over that corpus, writing `report.json` beside the manifest. **`do not adopt`** on the pre-registered rule — see below. Re-runs are near-free: page vectors and OCR pages are cached, so only what is missing is billed |
+| 33.1/7 — web-search provider | `uv run --env-file .env python -m tools.websearch_provider` | Tavily against Brave over `eval/websearch/queries-v1.json` (50 Arabic + 50 English), two arms, four Tier-1 metrics. **Needs `EVAL_TAVILY_API_KEY` and `EVAL_BRAVE_API_KEY`**, which are the harness's own two variables rather than `WEB_SEARCH_API_KEY` — the application holds one provider's key at a time and a head-to-head needs both. Bounded by `--call-budget`, default 440 |
 | §18.9's register | `uv run python -m tools.ledger --report register --days 30` | Product cost against development cost |
 | §10.13 Tier 1 | `uv run python -m tools.retrieval_eval --tier 1` | Merge gate; per language |
 | §32.45 generation pass | `uv run python -m tools.gold_answers` | Writes `answers.jsonl` — the answers Tier 2 judges |
@@ -264,7 +265,7 @@ item is only "settled" where something was measured.
 | 4 — prefix cache | **Settled** | 62.4% of Council input cached; cached input $0.015/M; **46.8%** of a fan-out's input cost saved. `INFERENCE_INPUT_PRICE_PER_MILLION` corrected 0.08 → **0.06**, the published rate | `eval/launch/prefix_cache.json`, `deepinfra_cached_pricing.json` |
 | 5 — pixel retrieval | **Settled 2026-09-16; do not adopt** | 74 documents, 6,026 pages, 859 human-written queries (ViDoRe V3 CC BY 4.0; TyDi QA Apache-2.0). The pre-registered `fusion` arm gained **+0.0086** nDCG@10 pooled, interval **[−0.0525, 0.0608]** containing zero, Arabic significantly worse (**−0.1282**) — the image-only arm collapses in Arabic (**−0.3658**). Two pre-specified arms the rule did not name beat text significantly in both languages: `visual+text` **+0.1480**, `fusion+text` **+0.1101**; on table/figure evidence the image arm gains **+0.2157**. Recorded as the substantive finding, not as an adoption. Cost $3.52 ($0.09 embeddings, $3.43 OCR) | `eval/launch/pixel_retrieval.json`, `eval/pixel/books-v1/report.json` |
 | 6 — Firecrawl vs Elicit | **Blocked on credentials and contract** | Both clients were broken on every call and are fixed. Needs a Firecrawl key, an Elicit Pro seat (the existing account is Basic, which has no API), and Elicit's written answer on API Terms §3.2(b), which bars using outputs to evaluate an AI system | `eval/launch/firecrawl_vs_elicit.json` |
-| 7 — web-search provider | **Blocked on credentials** | Neither provider answers without a key; no key exists in the environment or in an existing session. Brave requires a payment card | `eval/launch/websearch_provider.json` |
+| 7 — web-search provider | **Settled 2026-09-17; Brave primary, Tavily secondary** | 400 paired discovery calls, 50 Arabic + 50 English, two arms. Arabic `rung_yield` **saturated** (0.92–1.00) so the primary metric did not decide (+0.080 [+0.020, +0.160], under the pre-registered 0.15 bar); Tier 2 unavailable (no inference credential); **Arabic p95 decided it — Brave 728 ms vs Tavily 4,531 ms, 6.2×**. `reachable_at_3` +0.580 [+0.340, +0.820] corroborates. Brave is also cheaper ($0.0050/call flat vs $0.008 PAYG). Cost of the run: $0 (inside both free allowances). **Legal/commercial check cleared 2026-09-17 — both providers COMPATIBLE, no remaining precondition:** Brave attribution is *optional* (ToS 1 Sep 2026 §3(d)) and §10.10's cache is permitted because it holds fetched page text, not Search Results. **Internal-only:** Tavily ToS §3.2(x) bars disclosing its performance figures to third parties — do not publish the numbers in this row | `eval/launch/websearch_provider.json`, `eval/websearch/raw-v1.jsonl` (URLs hashed) |
 | 8 — language threshold | **Settled; 0.25 stands** | Zero errors at 0.25 on 216 gold records; clean interval 0.01–0.67. 59 of 150 live DOAJ "Arabic" records (39.3%) are not Arabic, all rejected | `eval/launch/language_threshold.json` |
 | 9 — OpenAlex | **Settled; stay metered** | 0.88 academic consultations per turn (187/212, counted); the $1/day allowance covers ~34,500 turns a month, so the snapshot cannot win on cost at launch volume | `eval/launch/openalex_metered_vs_snapshot.json` |
 
@@ -457,6 +458,31 @@ unchanged.** Measured:
 The original failures were cold DNS/TLS on a session's first calls, compounded by a
 Crossref defect that removed a whole provider from the stack. Both are fixed; the latency
 contract a student experiences is intact.
+
+### The two outbound pacing controls, and what moves them
+
+Both are politeness promises Eulen makes on a third party's behalf, both are Redis-backed so
+they hold across replicas, and both are read from configuration rather than kept as constants
+in the code that uses them.
+
+| Control | Setting | Default | What it promises |
+|---|---|---|---|
+| Per-host fetch rate (§21.4) | `FETCH_HOST_REQUESTS_PER_MINUTE` | **60/min (1/s)** | that no single host sees more than a request a second from Eulen, fleet-wide, with a burst of 6 covering one turn's own fetches |
+| Search-vendor discovery rate (§32.11) | `WEB_SEARCH_REQUESTS_PER_SECOND` | **5/s** | an order of magnitude under Brave's published 50 req/s, and the only bound on a burst of simultaneous turns |
+
+**Raising either is a politeness decision rather than a tuning one.** 60/min is the standing
+norm for an identified crawler that obeys `429`/`Retry-After`, and 5/s is a tenth of the only
+published vendor figure Eulen has. Neither is approached in normal operation, which is the
+point: they exist for the burst, and a limit that is never reached is still doing its job.
+
+**A refusal looks different in the two cases, deliberately.** A per-host refusal drops that one
+URL (`ThrottledError`) and the rung still answers with whatever else it read. A vendor-ceiling
+refusal skips the whole rung as `not_checked`/`rate_limited` and never reaches the credit
+reservation, so the student is not billed for a call that was not made.
+
+**Changing either value moves the §33.1 item 7 harness with it.** The harness reads both from
+these settings and builds its per-host throttle through the request path's own constructor
+(`build_host_throttle`), so there is no second set of numbers to keep in step.
 
 ---
 

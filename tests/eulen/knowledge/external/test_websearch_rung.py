@@ -26,6 +26,7 @@ import httpx2
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config import Environment, load_settings
 from config.base import AppSettings
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
@@ -44,7 +45,7 @@ from eulen.knowledge.external.boundary import RawResponse
 from eulen.knowledge.external.cache import WebCache
 from eulen.knowledge.external.fetch import AuthenticationWallError, ThrottledError
 from eulen.knowledge.external.guard import SSRFRejectedError
-from eulen.knowledge.external.websearch import SearchResult, WebSearchSource
+from eulen.knowledge.external.websearch import DiscoveryPacing, SearchResult, WebSearchSource
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
 from eulen.knowledge.rerank import NoReranker
 from eulen.knowledge.sources import SourceKind, SourceRequest
@@ -68,6 +69,7 @@ class StubSearch:
     results: tuple[SearchResult, ...] = ()
     is_available: bool = True
     calls: list[str] = field(default_factory=list)
+    languages: list[str] = field(default_factory=list)
 
     @property
     def name(self) -> str:
@@ -76,8 +78,11 @@ class StubSearch:
     def available(self) -> bool:
         return self.is_available
 
-    async def search(self, query: str, *, limit: int, timeout: float) -> tuple[SearchResult, ...]:
+    async def search(
+        self, query: str, *, language: str, limit: int, timeout: float
+    ) -> tuple[SearchResult, ...]:
         self.calls.append(query)
+        self.languages.append(language)
         return self.results
 
     async def aclose(self) -> None:
@@ -134,12 +139,26 @@ async def disabled_student(database: Database) -> uuid.UUID:
         return user.id
 
 
+def unpaced() -> DiscoveryPacing:
+    """A pacing gate that cannot refuse, for the tests that are not about pacing.
+
+    An unconfigured `RedisConnection` fails the bucket open (§21.4's posture for an
+    infrastructure control), which keeps every test that predates the ceiling testing the
+    thing it was written to test.
+    """
+    return DiscoveryPacing(
+        RedisConnection(load_settings(Environment.TEST).model_copy(update={"redis_url": None})),
+        requests_per_second=5.0,
+    )
+
+
 def rung(
     *,
     database: Database,
     metering: CreditService,
     provider: StubSearch,
     ladder: StubLadder,
+    pacing: DiscoveryPacing | None = None,
     ttl_hours: int = 168,
 ) -> WebSearchSource:
     return WebSearchSource(
@@ -149,6 +168,7 @@ def rung(
         database=database,
         reranker=NoReranker(),
         metering=metering,
+        pacing=pacing or unpaced(),
         english_configuration="english",
         arabic_configuration="arabic",
     )
@@ -314,6 +334,48 @@ async def test_a_spent_quota_skips_the_rung_without_failing_the_turn(
     assert provider.calls == []
 
 
+async def test_a_provider_at_its_own_ceiling_is_recorded_and_not_billed(
+    session: AsyncSession,
+    database: Database,
+    metering: CreditService,
+    enabled_student: uuid.UUID,
+    redis: RedisConnection,
+) -> None:
+    """**§32.11's ceiling, and why it is checked before the reservation.**
+
+    A discovery call Eulen paced itself out of is `not_checked` with `rate_limited` — not
+    `error` (no vendor was asked) and not `empty` (Eulen never looked). And because the
+    refusal happens before `_reserve`, the student's separate pool is untouched: §18.3's
+    weight is the cost of a call that happened, and this one did not.
+    """
+    from eulen.accounts import subscriptions
+
+    pace = DiscoveryPacing(redis, requests_per_second=0.001)
+    assert await pace.allows("stub")
+
+    async with database.session() as db:
+        subscription = await subscriptions.resolve(db, enabled_student)
+        before = (await metering.usage(db, subscription, datetime.now(UTC))).web_search.remaining_5h
+
+    provider = StubSearch(results=(SearchResult(url="https://a.test/1"),))
+    outcome = await rung(
+        database=database,
+        metering=metering,
+        provider=provider,
+        ladder=StubLadder(),
+        pacing=pace,
+    ).search(request(enabled_student))
+
+    async with database.session() as db:
+        subscription = await subscriptions.resolve(db, enabled_student)
+        after = (await metering.usage(db, subscription, datetime.now(UTC))).web_search.remaining_5h
+
+    assert outcome.state is CapabilityState.NOT_CHECKED
+    assert outcome.not_checked_reason is NotCheckedReason.RATE_LIMITED
+    assert provider.calls == []
+    assert after == before
+
+
 async def test_a_failed_search_returns_its_reservation(
     session: AsyncSession,
     database: Database,
@@ -327,7 +389,7 @@ async def test_a_failed_search_returns_its_reservation(
     @dataclass
     class BrokenSearch(StubSearch):
         async def search(
-            self, query: str, *, limit: int, timeout: float
+            self, query: str, *, limit: int, timeout: float, language: str | None
         ) -> tuple[SearchResult, ...]:
             raise RuntimeError("provider is down")
 
@@ -488,3 +550,24 @@ async def test_a_removed_page_is_not_served_stale(
 
     assert outcome.state is CapabilityState.EMPTY
     assert ladder.fetched == ["https://a.test/1"]
+
+
+async def test_the_turns_language_reaches_the_provider(
+    database: Database,
+    metering: CreditService,
+    enabled_student: uuid.UUID,
+) -> None:
+    """**§22.1 clause 2, at the seam where it was being dropped.**
+
+    §10.2 detects the language of the turn and `SourceRequest` carries it down the descent,
+    but the rung was discarding it at the one outbound call that could act on it — so an
+    Arabic turn was searched exactly as an English one, and on Brave under an explicit
+    English preference (`search_lang` defaults to `en`). The rung must hand the provider the
+    turn's language and let the provider decide how its vendor spells it.
+    """
+    provider = StubSearch(results=(SearchResult(url="https://a.test/1"),))
+    source = rung(database=database, metering=metering, provider=provider, ladder=StubLadder())
+
+    await source.search(request(enabled_student, language="ar"))
+
+    assert provider.languages == ["ar"]

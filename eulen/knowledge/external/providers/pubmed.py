@@ -24,8 +24,12 @@ upstream would impersonate, so "it comes from NCBI" is not a parser configuratio
 
 **A key raises the rate limit and is not required.** NCBI permits three requests per second
 unauthenticated and ten with a key, so an unkeyed deployment is slower rather than blocked —
-which is why `available()` does not depend on one. §21.4's per-host throttle is what actually
-paces this, as it paces everything else.
+which is why `available()` does not depend on one. **Eulen does not pace this call**: §21.4's
+per-host throttle governs pages fetched through `FetchLadder`, and a provider API request does
+not pass through it — it leaves on the shared `httpx2` client. A refusal therefore arrives as a
+`ProviderError` that `academic.py` records as one failed provider, and what keeps Eulen inside
+the published rate is how little this rung asks, not a limiter. `doaj.py` carries the same
+statement in full, including why the alternative is a decision rather than a line.
 """
 
 from __future__ import annotations
