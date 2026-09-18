@@ -20,7 +20,13 @@ from typing import Any
 import httpx2
 import pytest
 
-from eulen.knowledge.external.providers import ProviderError, parse_xml
+from eulen.knowledge.external.providers import (
+    ProviderError,
+    ProviderRateLimitedError,
+    ProviderRejectedError,
+    get_json,
+    parse_xml,
+)
 from eulen.knowledge.external.providers.arxiv import ArxivProvider
 from eulen.knowledge.external.providers.crossref import CrossrefProvider
 from eulen.knowledge.external.providers.doaj import DoajProvider
@@ -292,9 +298,15 @@ async def test_the_retraction_sweep_yields_the_retracted_paper_not_the_notice() 
 
     provider = CrossrefProvider(client(handler), contact_email="a@b.test")
 
-    found = [doi async for doi in provider.retracted_dois(timeout=1.0)]
+    first, cursor = await provider.retraction_page(cursor="*", since=None, timeout=1.0)
+    assert first == ("10.1000/retracted.paper",)
+    assert cursor == "c2"
 
-    assert found == ["10.1000/retracted.paper"]
+    # The caller owns the walk (§32.73), so an empty page is the caller's stop condition
+    # rather than something this method decides on its own.
+    second, cursor = await provider.retraction_page(cursor=cursor, since=None, timeout=1.0)
+    assert second == ()
+    assert cursor is None
 
 
 async def test_the_sweep_walks_by_cursor_and_stops_when_it_repeats() -> None:
@@ -312,9 +324,56 @@ async def test_the_sweep_walks_by_cursor_and_stops_when_it_repeats() -> None:
 
     provider = CrossrefProvider(client(handler), contact_email=None)
 
-    found = [doi async for doi in provider.retracted_dois(timeout=1.0, page_limit=5)]
+    first, cursor = await provider.retraction_page(cursor="*", since=None, timeout=1.0)
+    assert first == ("10.1000/retracted.paper",)
+    assert cursor == "same"
 
-    assert found == ["10.1000/retracted.paper", "10.1000/retracted.paper"]
+    # A cursor the vendor repeats ends the walk instead of looping for ever.
+    second, cursor = await provider.retraction_page(cursor=cursor, since=None, timeout=1.0)
+    assert second == ("10.1000/retracted.paper",)
+    assert cursor is None
+
+
+async def test_error_statuses_are_typed_by_what_they_mean() -> None:
+    """**§32.73's classification, at the single place every provider call passes through.**
+
+    A `429` is an instruction, a rejected credential is a configuration fault, and anything
+    else is an ordinary failure. `pacing.ProviderPacer` treats the first two as signals and
+    only counts the third towards a threshold, so collapsing them into one `ProviderError`
+    here would silently undo that — which is exactly what used to happen.
+    """
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        headers = {"retry-after": "30"} if request.url.params.get("retry") else {}
+        return httpx2.Response(int(request.url.params["status"]), headers=headers, json={})
+
+    async def ask(status: int, *, retry: bool = False) -> ProviderError:
+        params: dict[str, str] = {"status": str(status)}
+        if retry:
+            params["retry"] = "1"
+        with pytest.raises(ProviderError) as raised:
+            await get_json(
+                client(handler), "test", "https://api.test/works", params=params, timeout=1.0
+            )
+        return raised.value
+
+    assert isinstance(await ask(429), ProviderRateLimitedError)
+    assert isinstance(await ask(401), ProviderRejectedError)
+    assert isinstance(await ask(403), ProviderRejectedError)
+    assert isinstance(await ask(503), ProviderError)
+    assert not isinstance(await ask(503), ProviderRateLimitedError)
+
+    # RFC 9110 permits `Retry-After` on 503, and a vendor asking to be left alone should not
+    # have to choose one particular status to be understood.
+    limited = await ask(503, retry=True)
+    assert isinstance(limited, ProviderRateLimitedError)
+    assert limited.retry_after == "30"
+
+    # And the header is passed through untouched rather than interpreted here, because the
+    # component that owns the pacing state is the one entitled to decide how long to wait.
+    stated = await ask(429, retry=True)
+    assert isinstance(stated, ProviderRateLimitedError)
+    assert stated.retry_after == "30"
 
 
 async def test_the_polite_pool_contact_is_sent_when_configured() -> None:

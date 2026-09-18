@@ -26,6 +26,12 @@ which is the same state; the successor insert is `ON CONFLICT DO NOTHING`; and
 `CredibilityStore.upsert` is `True`-sticky on `retracted`, so a re-run cannot un-retract
 anything.
 
+**Paced, and as background work** (§32.73). Every page passes the same gate every vendor call
+passes, and it passes it as *background*: the sweep has a schedule and no student waiting, so
+it may spend what the turn path leaves rather than competing with a turn for the last token.
+That is also why a sweep that reaches the vendor's ceiling stops rather than continues
+unpaced — its convergence is already spread across runs by `BOOTSTRAP_PAGES`.
+
 **A failed sweep leaves the stored exclusions alone.** The list is never cleared and then
 rebuilt: a Crossref outage mid-rebuild would silently disarm the one hard gate in the
 credibility stack, which is far worse than a list that is a day stale. Marking is additive
@@ -42,6 +48,8 @@ from typing import Any, Final
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWorkRepository
 from eulen.knowledge.external.credibility import CredibilityStore
+from eulen.knowledge.external.pacing import ProviderPacer
+from eulen.knowledge.external.providers.crossref import NAME as CROSSREF
 from eulen.knowledge.external.providers.crossref import CrossrefProvider
 
 logger = logging.getLogger(__name__)
@@ -59,6 +67,7 @@ class RetractionSweep:
 
     database: Database
     crossref: CrossrefProvider
+    pacer: ProviderPacer
     interval: timedelta
     timeout_seconds: float
 
@@ -94,6 +103,11 @@ Bounded because the first sweep faces the entire retraction corpus rather than a
 Twenty pages of two hundred is four thousand DOIs per run — so a fresh deployment converges
 over several daily runs rather than pulling everything in one job that would hit
 `JOB_TIMEOUT_SECONDS`. Converging slowly is correct; not converging would not be.
+
+**§32.73 paces the walk too, and each page takes its own slot**, which is the second reason
+the page count has a ceiling rather than being unbounded: at the configured one request per
+second, twenty pages is twenty seconds of wall clock even before Crossref answers. A run that
+reaches the ceiling stops cleanly and resumes the same window next time.
 """
 
 
@@ -114,14 +128,30 @@ async def refresh_retractions(ctx: dict[str, Any]) -> int:
         )
 
     since = (datetime.now(UTC) - timedelta(days=LOOKBACK_DAYS)).date().isoformat()
-    found = [
-        doi
-        async for doi in sweep.crossref.retracted_dois(
-            since=since,
-            timeout=sweep.timeout_seconds,
-            page_limit=BOOTSTRAP_PAGES,
-        )
-    ]
+    found: list[str] = []
+    cursor: str | None = "*"
+    for _ in range(BOOTSTRAP_PAGES):
+        if cursor is None:
+            break
+        async with sweep.pacer.reserve(
+            CROSSREF, timeout_seconds=sweep.timeout_seconds, background=True
+        ) as decision:
+            if not decision.allowed:
+                # Stopping here is not a failure. The walk is convergent over runs by design
+                # (`BOOTSTRAP_PAGES`), and the next sweep covers the same window because
+                # `since` is derived from the clock rather than from where this run stopped.
+                # Background is what keeps a sweep from taking the token a turn needs.
+                logger.info(
+                    "The retraction sweep reached the vendor's own ceiling; "
+                    "the next run continues the same window",
+                    extra={"retracted_so_far": len(found)},
+                )
+                break
+            page, next_cursor = await sweep.crossref.retraction_page(
+                cursor=cursor, since=since, timeout=sweep.timeout_seconds
+            )
+        found.extend(page)
+        cursor = next_cursor
 
     if not found:
         logger.info("Retraction sweep found nothing new", extra={"retracted_count": 0})

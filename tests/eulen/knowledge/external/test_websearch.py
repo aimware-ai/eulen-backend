@@ -21,14 +21,18 @@ from dataclasses import dataclass, field
 import httpx2
 import pytest
 
+from config import Environment, load_settings
 from config.base import WebSearchProvider
+from eulen.data.redis import RedisConnection
 from eulen.knowledge.external.fetch import FetchPolicy
+from eulen.knowledge.external.pacing import ProviderPacer
 from eulen.knowledge.external.websearch import (
     BraveSearch,
     SearchResult,
     TavilySearch,
     WebSearch,
     WebSearchError,
+    WebSearchSource,
     build_provider,
 )
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
@@ -43,6 +47,19 @@ Handler = Callable[[httpx2.Request], httpx2.Response]
 
 def client(handler: Handler) -> httpx2.AsyncClient:
     return httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+
+
+def unpaced() -> ProviderPacer:
+    """A pacing gate that cannot refuse anything, for the tests that are not about pacing.
+
+    Built on an unconfigured `RedisConnection`, which fails the gate open (§21.4's posture for
+    an infrastructure control). This file's subjects are the protocol, the language parameter
+    and the toggle; pacing is exercised against a real broker in `test_websearch_rung.py` and
+    `test_pacing.py`.
+    """
+    return ProviderPacer(
+        RedisConnection(load_settings(Environment.TEST).model_copy(update={"redis_url": None}))
+    )
 
 
 def request(**overrides: object) -> SourceRequest:
@@ -74,24 +91,31 @@ def test_both_providers_satisfy_the_one_interface() -> None:
     assert tavily.available() and brave.available()
 
 
-def test_tavily_is_the_default_provider() -> None:
-    """§32.11 makes Tavily primary: 180 ms published p50 and structured, LLM-shaped output."""
+def test_brave_is_the_default_provider() -> None:
+    """§32.11, as amended by §33.1 item 7's measurement on 2026-09-17.
+
+    Tavily held this slot on §32.11's original English-shaped evidence. The bilingual run
+    moved it: Arabic `rung_yield` saturated and did not separate the two, and the third
+    pre-registered tie-break did — Arabic discovery p95 of 728 ms against 4,531 ms, on a rung
+    that is last in a shared 8-second descent and still owes three fetches.
+    """
     built = build_provider(
         None, api_key="k", client=client(lambda r: httpx2.Response(200)), policy=POLICY
     )
 
-    assert built.name == WebSearchProvider.TAVILY.value
+    assert built.name == WebSearchProvider.BRAVE.value
 
 
-def test_selecting_brave_returns_brave() -> None:
+def test_selecting_tavily_returns_tavily() -> None:
+    """The secondary is one configuration value away, which is §32.11's whole design."""
     built = build_provider(
-        WebSearchProvider.BRAVE,
+        WebSearchProvider.TAVILY,
         api_key="k",
         client=client(lambda r: httpx2.Response(200)),
         policy=POLICY,
     )
 
-    assert built.name == WebSearchProvider.BRAVE.value
+    assert built.name == WebSearchProvider.TAVILY.value
 
 
 def test_an_unconfigured_provider_is_a_real_object_that_says_no() -> None:
@@ -121,7 +145,7 @@ async def test_brave_maps_its_results(monkeypatch: pytest.MonkeyPatch) -> None:
         "k", client=client(lambda r: httpx2.Response(200, json=payload)), policy=POLICY
     )
 
-    results = await provider.search("photosynthesis", limit=5, timeout=1.0)
+    results = await provider.search("photosynthesis", language="en", limit=5, timeout=1.0)
 
     assert results == (
         SearchResult(url="https://example.org/a?x=1", title="A page", snippet="A snippet."),
@@ -138,7 +162,7 @@ async def test_brave_sends_its_subscription_token_and_eulens_identity() -> None:
         return httpx2.Response(200, json={"web": {"results": []}})
 
     await BraveSearch("token-abc", client=client(handler), policy=POLICY).search(
-        "x", limit=5, timeout=1.0
+        "x", language="en", limit=5, timeout=1.0
     )
 
     assert seen["x-subscription-token"] == "token-abc"
@@ -153,17 +177,20 @@ async def test_a_brave_http_error_is_typed_and_carries_no_body() -> None:
     )
 
     with pytest.raises(WebSearchError) as raised:
-        await provider.search("x", limit=5, timeout=1.0)
+        await provider.search("x", language="en", limit=5, timeout=1.0)
 
     assert "secret" not in str(raised.value)
 
 
 async def test_an_unconfigured_provider_searches_nothing() -> None:
-    assert await TavilySearch(None, policy=POLICY).search("x", limit=5, timeout=1.0) == ()
+    assert (
+        await TavilySearch(None, policy=POLICY).search("x", language="en", limit=5, timeout=1.0)
+        == ()
+    )
     assert (
         await BraveSearch(
             None, client=client(lambda r: httpx2.Response(200)), policy=POLICY
-        ).search("x", limit=5, timeout=1.0)
+        ).search("x", language="en", limit=5, timeout=1.0)
         == ()
     )
 
@@ -195,6 +222,135 @@ def test_tavily_is_not_handed_the_shared_client() -> None:
     assert "client" in set(inspect.signature(BraveSearch.__init__).parameters)
 
 
+# ---------------------------------------------------------- the turn's language ---
+
+
+def params_of(url: httpx2.URL) -> dict[str, str]:
+    return dict(url.params)
+
+
+async def test_brave_is_told_the_turn_is_arabic() -> None:
+    """§22.1's equal-languages standard, at the one call that can act on it.
+
+    §10.2 detects the language of every turn and this is the only outbound call in the rung
+    that can use it. Brave publishes `search_lang`, so an Arabic turn says `ar`.
+    """
+    seen: dict[str, str] = {}
+
+    def handler(request_: httpx2.Request) -> httpx2.Response:
+        seen.update(params_of(request_.url))
+        return httpx2.Response(200, json={"web": {"results": []}})
+
+    await BraveSearch("k", client=client(handler), policy=POLICY).search(
+        "التمثيل الضوئي", language="ar", limit=5, timeout=1.0
+    )
+
+    assert seen["search_lang"] == "ar"
+
+
+async def test_omitting_search_lang_was_never_neutral_for_brave() -> None:
+    """**Why this change is a correction rather than an addition.**
+
+    Brave defaults `search_lang` to `en`, so the previous behaviour — sending only `q` and
+    `count` — searched every Arabic turn under an explicit English preference. The constant
+    is asserted against Brave's published vocabulary so the fix cannot be read as tuning.
+    """
+    from eulen.knowledge.external.websearch import BRAVE_SEARCH_LANGUAGES
+
+    assert "ar" in BRAVE_SEARCH_LANGUAGES
+    assert "en" in BRAVE_SEARCH_LANGUAGES
+
+
+async def test_brave_is_not_sent_a_language_it_would_reject() -> None:
+    """**A guard against turning a working rung into a failed one.**
+
+    `search_lang` is a closed enum and Brave answers anything outside it with HTTP 422, which
+    this module maps to `WebSearchError` and the rung records as `error`. The value arrives
+    from §10.2's classifier — a model — so an unchecked pass-through would fail the rung on
+    exactly the turns nobody anticipated. `ja` is the sharp case: it is the correct ISO 639-1
+    code for Japanese and Brave spells that language `jp`, so a correct code is still not a
+    member.
+    """
+    seen: dict[str, str] = {}
+
+    def handler(request_: httpx2.Request) -> httpx2.Response:
+        seen.update(params_of(request_.url))
+        return httpx2.Response(200, json={"web": {"results": []}})
+
+    for unsupported in ("ja", "zh", "klingon", ""):
+        seen.clear()
+        await BraveSearch("k", client=client(handler), policy=POLICY).search(
+            "x", language=unsupported, limit=5, timeout=1.0
+        )
+        assert "search_lang" not in seen, unsupported
+
+
+async def test_a_region_qualified_language_reaches_brave_as_its_primary_subtag() -> None:
+    """One notion of "the language of this turn" across the codebase.
+
+    `text.is_arabic` already normalises by casefolding and cutting at the first hyphen, so a
+    Jordanian Arabic turn and a bare `ar` must not reach a provider as two different things.
+    """
+    seen: dict[str, str] = {}
+
+    def handler(request_: httpx2.Request) -> httpx2.Response:
+        seen.update(params_of(request_.url))
+        return httpx2.Response(200, json={"web": {"results": []}})
+
+    await BraveSearch("k", client=client(handler), policy=POLICY).search(
+        "x", language="AR-JO", limit=5, timeout=1.0
+    )
+
+    assert seen["search_lang"] == "ar"
+
+
+async def test_tavily_boosts_the_language_and_never_filters_by_it() -> None:
+    """**The distinction the whole design turns on** (§10.11).
+
+    Tavily splits one value across two parameters: `language` *"only boosts matching-language
+    results in ranking"*, while `filter_by_language` *"strictly filter[s] out search results
+    that don't match"*. The strict form is what turns a thin Arabic result set into an `empty`
+    rung — a claim that nothing on the web matched, made because Eulen narrowed the search.
+    So `language` is sent and `filter_by_language` never is.
+    """
+    seen: dict[str, object] = {}
+
+    class RecordingClient:
+        async def search(self, **kwargs: object) -> dict[str, object]:
+            seen.update(kwargs)
+            return {"results": []}
+
+    provider = TavilySearch("k", policy=POLICY)
+    provider._client = RecordingClient()
+
+    await provider.search("التمثيل الضوئي", language="ar", limit=5, timeout=1.0)
+
+    assert seen["language"] == "ar"
+    assert "filter_by_language" not in seen
+
+
+async def test_tavily_is_handed_nothing_when_nothing_usable_was_detected() -> None:
+    """An unusable language leaves Tavily on its own default rather than inventing one.
+
+    `None` reaches the SDK, which drops `None` entries when it builds the request body
+    (`tavily/async_tavily.py` filters the payload before posting), so the call goes out
+    exactly as it did before this parameter existed.
+    """
+    seen: dict[str, object] = {}
+
+    class RecordingClient:
+        async def search(self, **kwargs: object) -> dict[str, object]:
+            seen.update(kwargs)
+            return {"results": []}
+
+    provider = TavilySearch("k", policy=POLICY)
+    provider._client = RecordingClient()
+
+    await provider.search("x", language="", limit=5, timeout=1.0)
+
+    assert seen["language"] is None
+
+
 # ------------------------------------------------------- the toggle and the quota ---
 
 
@@ -205,6 +361,7 @@ class StubSearch:
     results: tuple[SearchResult, ...] = ()
     is_available: bool = True
     calls: list[str] = field(default_factory=list)
+    languages: list[str] = field(default_factory=list)
 
     @property
     def name(self) -> str:
@@ -213,12 +370,41 @@ class StubSearch:
     def available(self) -> bool:
         return self.is_available
 
-    async def search(self, query: str, *, limit: int, timeout: float) -> tuple[SearchResult, ...]:
+    async def search(
+        self, query: str, *, language: str, limit: int, timeout: float
+    ) -> tuple[SearchResult, ...]:
         self.calls.append(query)
+        self.languages.append(language)
         return self.results
 
     async def aclose(self) -> None:
         return None
+
+
+async def test_the_rung_hands_the_provider_the_turns_language() -> None:
+    """**The seam the language was actually being dropped at.**
+
+    `SourceRequest` has carried the turn's language down the whole descent all along; what
+    was missing was the last hop, from the rung into the provider. Asserted against
+    `_consult` because that is where the hop happens, and a provider returning nothing lets
+    it be asserted without Postgres — the rung's end-to-end path is covered by
+    `test_websearch_rung.py`, which needs both real services.
+    """
+    provider = StubSearch()
+    source = WebSearchSource(
+        provider=provider,
+        ladder=None,  # type: ignore[arg-type]
+        cache=None,  # type: ignore[arg-type]
+        database=None,  # type: ignore[arg-type]
+        reranker=None,  # type: ignore[arg-type]
+        metering=None,  # type: ignore[arg-type]
+        pacer=unpaced(),
+        english_configuration="english",
+        arabic_configuration="arabic",
+    )
+
+    assert await source._consult(request(language="ar")) == ()
+    assert provider.languages == ["ar"]
 
 
 def test_the_rung_reports_its_own_kind_and_disclosure() -> None:
@@ -249,6 +435,18 @@ def test_a_spent_quota_has_its_own_reason() -> None:
 
     assert {"not_entitled", "quota_exhausted"} <= values
     assert len(values) == len(NotCheckedReason)
+
+
+def test_a_self_imposed_pace_has_its_own_reason() -> None:
+    """**§10.11's distinction, one layer out from metering.**
+
+    §32.11's provider ceiling is a third truth: not the student's allowance
+    (`quota_exhausted`), not a source this deployment cannot reach (`source_unavailable`), but
+    a promise Eulen made to a vendor that it expects to clear within seconds. `error` would
+    blame a vendor that was never called, and `empty` would claim the web had nothing when
+    Eulen never looked.
+    """
+    assert NotCheckedReason.RATE_LIMITED.value == "rate_limited"
 
 
 def test_a_skipped_rung_is_not_a_failed_turn() -> None:

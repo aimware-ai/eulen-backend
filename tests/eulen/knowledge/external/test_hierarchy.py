@@ -26,7 +26,9 @@ from datetime import UTC, datetime
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config import Environment, load_settings
 from eulen.data.engine import Database
+from eulen.data.redis import RedisConnection
 from eulen.knowledge import passages as passage_rendering
 from eulen.knowledge import retrieval
 from eulen.knowledge.external.academic import AcademicSource
@@ -34,6 +36,7 @@ from eulen.knowledge.external.credibility import CredibilitySignals, Credibility
 from eulen.knowledge.external.language import LanguageVerifier
 from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.external.models import SourceRecord
+from eulen.knowledge.external.pacing import POLICIES, ProviderPacer, ProviderPolicy
 from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
 from eulen.knowledge.rerank import NoReranker
 from eulen.knowledge.sources import (
@@ -96,9 +99,31 @@ def candidate(doi: str, title: str, text: str, *, language: str = "en") -> Exter
     )
 
 
+def stub_pacer(*providers: StubProvider) -> ProviderPacer:
+    """A gate that fails open, with a row for every fake vendor this module declares.
+
+    §32.73's gate refuses an unknown vendor on purpose — a provider added without a policy
+    would silently be unpaced, which is the defect the table exists to close — so a fake
+    provider has to be declared rather than assumed by name. An unconfigured `RedisConnection`
+    then fails the gate open, which is what keeps these tests about the hierarchy.
+    """
+    policies = {
+        **POLICIES,
+        **{
+            provider.name: ProviderPolicy(vendor=provider.name, rate_per_second=1.0, burst=8)
+            for provider in providers
+        },
+    }
+    return ProviderPacer(
+        RedisConnection(load_settings(Environment.TEST).model_copy(update={"redis_url": None})),
+        policies=policies,
+    )
+
+
 def academic(*providers: StubProvider, database: object) -> AcademicSource:
     return AcademicSource(
         providers=list(providers),
+        pacer=stub_pacer(*providers),
         database=database,  # type: ignore[arg-type]
         reranker=NoReranker(),
         verifier=LanguageVerifier(arabic_ratio=0.25),

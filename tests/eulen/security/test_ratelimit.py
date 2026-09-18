@@ -19,7 +19,7 @@ from datetime import timedelta
 import pytest
 
 from eulen.data.redis import KeyRole, RedisConnection, namespaced_key
-from eulen.security.ratelimit import SEGMENT, RateLimiter
+from eulen.security.ratelimit import SEGMENT, RateLimiter, TokenBucket
 
 
 @pytest.fixture
@@ -102,11 +102,14 @@ async def test_a_burst_does_not_extend_its_own_window(redis: RedisConnection, sc
 async def test_the_window_resets_once_it_elapses(redis: RedisConnection, scope: str) -> None:
     """The other half: a fixed window that never reset would be a permanent ban."""
     limiter = RateLimiter(redis)
-    window = timedelta(milliseconds=300)
+    # A window comfortably longer than a broker round trip: at `300ms` the *second* check could
+    # land after the window had already expired on this broker, which makes the case measure the
+    # network. The property is that a window resets, and its length is incidental to that.
+    window = timedelta(seconds=2)
     assert (await limiter.check(scope, limit=1, window=window)).allowed is True
     assert (await limiter.check(scope, limit=1, window=window)).allowed is False
 
-    await asyncio.sleep(0.4)
+    await asyncio.sleep(2.5)
 
     assert (await limiter.check(scope, limit=1, window=window)).allowed is True
 
@@ -154,3 +157,158 @@ async def test_counters_live_under_the_application_cache_role(
     key = namespaced_key(KeyRole.CACHE, SEGMENT, scope)
     assert await redis.client.exists(key) == 1
     assert key.startswith(f"eulen:{KeyRole.CACHE.value}:{SEGMENT}:")
+
+
+# --------------------------------------------------------------- token buckets ---
+#
+# §21.4's per-host politeness and §32.11's provider ceiling use a bucket rather than a
+# window, because there the *rate* is the promise. These are the properties that makes it
+# one: a bounded burst, a continuous refill, and a refusal that spends nothing.
+
+
+async def test_a_bucket_spends_its_burst_then_stops(redis: RedisConnection, scope: str) -> None:
+    bucket = TokenBucket(redis, segment=scope)
+
+    decisions = [
+        await bucket.try_consume("host", capacity=3, refill_per_second=0.001) for _ in range(4)
+    ]
+
+    assert [decision.allowed for decision in decisions] == [True, True, True, False]
+
+
+async def test_a_refusal_spends_nothing(redis: RedisConnection, scope: str) -> None:
+    """**The boundary a window could not hold.**
+
+    A fixed window counts refusals and clears them all at once, so a client could be refused,
+    wait out the boundary, and immediately spend a whole fresh allowance. A bucket has no
+    boundary: a refusal costs nothing, and the next attempt succeeds only once enough time has
+    actually accrued for a token.
+    """
+    bucket = TokenBucket(redis, segment=scope)
+    for _ in range(2):
+        await bucket.try_consume("host", capacity=2, refill_per_second=0.001)
+
+    refused = await bucket.try_consume("host", capacity=2, refill_per_second=0.001)
+    still_refused = await bucket.try_consume("host", capacity=2, refill_per_second=0.001)
+
+    assert refused.allowed is False
+    assert still_refused.allowed is False
+
+
+async def test_a_bucket_refills_at_the_configured_rate(redis: RedisConnection, scope: str) -> None:
+    """The configured number is a *rate*, not an allowance: half a token a second means one in two.
+
+    **The sleeps here are sized against the broker's round trip, not against a localhost.** This
+    suite runs against a managed instance across the network, so a call costs a hundred-odd
+    milliseconds; at a rate where `rate × round trip` approaches a whole token, a case asserting
+    "one allowed, then refused" measures the network rather than the bucket. Half a token a
+    second leaves a tenth of a token of drift per call, which is the margin these need.
+    """
+    bucket = TokenBucket(redis, segment=scope)
+    for _ in range(2):
+        await bucket.try_consume("host", capacity=2, refill_per_second=0.5)
+
+    await asyncio.sleep(3.0)  # one and a half tokens' worth
+
+    decisions = [
+        await bucket.try_consume("host", capacity=2, refill_per_second=0.5) for _ in range(3)
+    ]
+
+    assert [decision.allowed for decision in decisions] == [True, False, False]
+
+
+async def test_an_idle_bucket_banks_no_more_than_its_capacity(
+    redis: RedisConnection, scope: str
+) -> None:
+    """Without the clamp, a quiet hour would buy an hour's worth of burst — which is exactly
+    what the ceiling exists to prevent."""
+    bucket = TokenBucket(redis, segment=scope)
+    await bucket.try_consume("host", capacity=1, refill_per_second=0.5)
+
+    await asyncio.sleep(4.0)  # two tokens' worth, against a capacity of one
+
+    decisions = [
+        await bucket.try_consume("host", capacity=1, refill_per_second=0.5) for _ in range(2)
+    ]
+
+    assert [decision.allowed for decision in decisions] == [True, False]
+
+
+async def test_buckets_are_independent_per_key(redis: RedisConnection, scope: str) -> None:
+    """One host at its budget must not stop another, which is the whole point of keying the
+    bucket by host."""
+    bucket = TokenBucket(redis, segment=scope)
+    for _ in range(2):
+        await bucket.try_consume("busy", capacity=2, refill_per_second=0.001)
+
+    assert (await bucket.try_consume("busy", capacity=2, refill_per_second=0.001)).allowed is False
+    assert (await bucket.try_consume("idle", capacity=2, refill_per_second=0.001)).allowed is True
+
+
+async def test_segments_are_independent(redis: RedisConnection, scope: str) -> None:
+    """Two promises must not share a counter: §21.4's per-host politeness and §32.11's vendor
+    ceiling are obligations to different parties."""
+    host_bucket = TokenBucket(redis, segment=f"{scope}-hosts")
+    vendor_bucket = TokenBucket(redis, segment=f"{scope}-vendor")
+    await host_bucket.try_consume("x", capacity=1, refill_per_second=0.001)
+
+    assert (
+        await host_bucket.try_consume("x", capacity=1, refill_per_second=0.001)
+    ).allowed is False
+    assert (
+        await vendor_bucket.try_consume("x", capacity=1, refill_per_second=0.001)
+    ).allowed is True
+
+
+async def test_concurrent_takes_cannot_overshoot_the_capacity(
+    redis: RedisConnection, scope: str
+) -> None:
+    """Atomicity, which is why the refill and the take are one Lua script. A read-then-write
+    would lose tokens and let more requests through than the bucket holds."""
+    bucket = TokenBucket(redis, segment=scope)
+
+    decisions = await asyncio.gather(
+        *(bucket.try_consume("host", capacity=5, refill_per_second=0.001) for _ in range(20))
+    )
+
+    assert sum(1 for decision in decisions if decision.allowed) == 5
+
+
+async def test_a_bucket_key_expires(redis: RedisConnection, scope: str) -> None:
+    """A short-lived, TTL-bearing value under §4.4's application-cache role, like every other
+    limiter key."""
+    bucket = TokenBucket(redis, segment=scope)
+    await bucket.try_consume("host", capacity=1, refill_per_second=0.001)
+
+    key = namespaced_key(KeyRole.CACHE, scope, "host")
+
+    assert await redis.client.pttl(key) > 0
+
+
+async def test_an_unconfigured_redis_fails_open(scope: str) -> None:
+    """These limits protect third parties from Eulen; Redis being down is not a reason for
+    retrieval to stop working."""
+    from config import Environment, load_settings
+
+    unconfigured = RedisConnection(
+        load_settings(Environment.TEST).model_copy(update={"redis_url": None})
+    )
+    bucket = TokenBucket(unconfigured, segment=scope)
+
+    decisions = [
+        await bucket.try_consume("host", capacity=1, refill_per_second=0.001) for _ in range(5)
+    ]
+
+    assert all(decision.allowed for decision in decisions)
+
+
+@pytest.mark.parametrize(("capacity", "refill"), [(0, 1.0), (-1, 1.0), (1, 0.0), (1, -2.0)])
+async def test_a_bucket_refuses_impossible_parameters(
+    redis: RedisConnection, scope: str, capacity: int, refill: float
+) -> None:
+    """A bucket with no capacity or no refill is not a limit, and a caller that built one has
+    a bug rather than a deployment to tune."""
+    bucket = TokenBucket(redis, segment=scope)
+
+    with pytest.raises(ValueError):
+        await bucket.try_consume("host", capacity=capacity, refill_per_second=refill)

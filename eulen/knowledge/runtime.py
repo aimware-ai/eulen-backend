@@ -48,10 +48,11 @@ from eulen.inference.client import CredentialReference
 from eulen.inference.runtime import CREDENTIAL_ENTRY_POINT
 from eulen.inference.visual_embedding import VisualEmbeddingClient
 from eulen.knowledge import library, rerank
-from eulen.knowledge.external import websearch
+from eulen.knowledge.external import pacing, websearch
 from eulen.knowledge.external.academic import AcademicSource
 from eulen.knowledge.external.cache import WebCache
 from eulen.knowledge.external.fetch import BrowserFetcher, FetchLadder, FetchPolicy
+from eulen.knowledge.external.firecrawl import NAME as FIRECRAWL
 from eulen.knowledge.external.firecrawl import FirecrawlClient
 from eulen.knowledge.external.language import LanguageVerifier
 from eulen.knowledge.external.papers import PaperPassageSource
@@ -92,6 +93,10 @@ class KnowledgeRuntime:
     paper-passages rung already holds, and building a second client would be a second
     connection pool to the same external service for no reason."""
 
+    pacer: pacing.ProviderPacer
+    """§32.73's gate, held so §32.40's sweep paces its walk through the same object the
+    request path uses rather than through a second one with a second set of counters."""
+
     def budget(self) -> DescentBudget:
         """A fresh budget for one turn (§10.1.1 requirement 2).
 
@@ -113,6 +118,47 @@ def build_fetch_policy(settings: AppSettings) -> FetchPolicy:
         timeout_seconds=settings.fetch_timeout_seconds,
         max_bytes=settings.fetch_max_bytes,
     )
+
+
+def build_host_throttle(settings: AppSettings, redis: RedisConnection) -> HostThrottle:
+    """§21.4's per-host limiter, built from configuration in exactly one place.
+
+    **One constructor rather than two, so §33.1's evaluation harness paces its fetches with
+    the object the request path uses rather than with a copy of its arguments.** The harness
+    exists to measure what ships; a harness that reassembled the throttle from the same
+    settings but slightly differently would be measuring itself, and the difference would
+    never announce itself.
+    """
+    return HostThrottle(
+        redis,
+        requests_per_minute=settings.fetch_host_requests_per_minute,
+        penalty=timedelta(seconds=settings.fetch_host_penalty_seconds),
+    )
+
+
+def build_provider_pacer(redis: RedisConnection) -> pacing.ProviderPacer:
+    """§32.73's gate, built in exactly one place.
+
+    Same reasoning as `build_host_throttle`: §33.1's evaluation harness paces its own provider
+    calls with the object the request path uses, from the same policy table, rather than from
+    a copy of the numbers. A harness that paced itself differently from the product would be
+    measuring a limit the product does not have.
+    """
+    return pacing.ProviderPacer(redis)
+
+
+def disabled_providers(settings: AppSettings) -> frozenset[str]:
+    """§32.44's availability fact for outbound vendors, validated against §32.73's set.
+
+    **A typo here would silently disable nothing**, which is precisely the failure mode §30.3
+    refuses: a deployment that believed it had stopped calling a vendor would still be calling
+    it, and nothing would say so. An unrecognised name is therefore a boot failure.
+    """
+    disabled = frozenset(settings.disabled_retrieval_providers)
+    unknown = disabled - pacing.KNOWN_VENDORS
+    if unknown:
+        raise pacing.UnknownProviderError(min(unknown))
+    return disabled
 
 
 def build_academic_providers(
@@ -162,10 +208,24 @@ def build_knowledge_runtime(
     )
     verifier = LanguageVerifier(arabic_ratio=settings.arabic_verification_ratio)
     policy = build_fetch_policy(settings)
+    pacer = build_provider_pacer(redis)
+    disabled = disabled_providers(settings)
     firecrawl = FirecrawlClient(
         settings.firecrawl_api_key, timeout_seconds=settings.fetch_timeout_seconds
     )
     crossref = CrossrefProvider(client, contact_email=settings.crossref_contact_email)
+    academic = build_academic_providers(settings, client)
+    search = websearch.build_provider(
+        settings.web_search_provider,
+        api_key=settings.web_search_api_key,
+        client=client,
+        policy=policy,
+    )
+    # §32.73: a vendor with no row in the policy table would be unpaced, which is the defect
+    # that table exists to close. A provider added to this function without one therefore
+    # fails at construction rather than being discovered by the vendor it overloaded.
+    for vendor in (*[provider.name for provider in academic], search.name, FIRECRAWL):
+        pacer.policy(vendor)
     # §33.1 item 5's confirmed ranking signal, over the same INFERENCE_API_KEY credential
     # every other provider call resolves per request — a second route on one account, not
     # a second provider relationship. Built unconditionally, exactly as `reranker` is: an
@@ -226,7 +286,8 @@ def build_knowledge_runtime(
     registry.register(corpus_rung(library.personal_material))
     registry.register(
         AcademicSource(
-            providers=build_academic_providers(settings, client),
+            providers=academic,
+            pacer=pacer,
             database=database,
             reranker=reranker,
             verifier=verifier,
@@ -234,34 +295,28 @@ def build_knowledge_runtime(
             arabic_configuration=settings.retrieval_text_search_config_ar,
             candidate_limit=settings.retrieval_candidate_limit,
             relevance_floor=settings.retrieval_relevance_floor,
+            disabled=disabled,
         )
     )
     registry.register(
         PaperPassageSource(
             firecrawl=firecrawl,
+            pacer=pacer,
             database=database,
             reranker=reranker,
             verifier=verifier,
             english_configuration=settings.retrieval_text_search_config_en,
             arabic_configuration=settings.retrieval_text_search_config_ar,
             relevance_floor=settings.retrieval_relevance_floor,
+            disabled=disabled,
         )
     )
     registry.register(
         websearch.WebSearchSource(
-            provider=websearch.build_provider(
-                settings.web_search_provider,
-                api_key=settings.web_search_api_key,
-                client=client,
-                policy=policy,
-            ),
+            provider=search,
             ladder=FetchLadder(
                 policy=policy,
-                host_throttle=HostThrottle(
-                    redis,
-                    requests_per_minute=settings.fetch_host_requests_per_minute,
-                    penalty=timedelta(seconds=settings.fetch_host_penalty_seconds),
-                ),
+                host_throttle=build_host_throttle(settings, redis),
                 firecrawl=firecrawl,
                 browser=BrowserFetcher(settings.browser_cdp_url, policy=policy),
             ),
@@ -269,8 +324,10 @@ def build_knowledge_runtime(
             database=database,
             reranker=reranker,
             metering=metering,
+            pacer=pacer,
             english_configuration=settings.retrieval_text_search_config_en,
             arabic_configuration=settings.retrieval_text_search_config_ar,
+            disabled=disabled,
         )
     )
 
@@ -283,6 +340,7 @@ def build_knowledge_runtime(
         descent_seconds=settings.retrieval_descent_timeout_seconds,
         crossref=crossref,
         firecrawl=firecrawl,
+        pacer=pacer,
     )
 
 
@@ -291,5 +349,8 @@ __all__ = [
     "KnowledgeRuntime",
     "build_academic_providers",
     "build_fetch_policy",
+    "build_host_throttle",
     "build_knowledge_runtime",
+    "build_provider_pacer",
+    "disabled_providers",
 ]

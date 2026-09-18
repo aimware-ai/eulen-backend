@@ -536,6 +536,6 @@ def test_the_visual_migration_and_the_model_agree_on_the_visual_embedding_dimens
     import importlib
 
     expected = importlib.import_module("eulen.knowledge.models").VISUAL_EMBEDDING_DIMENSIONS
-    migration = _migration("0012_visual_page_embeddings.py")
+    migration = _migration("0013_visual_page_embeddings.py")
 
     assert expected == migration.VISUAL_EMBEDDING_DIMENSIONS  # type: ignore[attr-defined]

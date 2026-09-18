@@ -603,6 +603,8 @@ Variables the `api` service needs on the first deploy:
 | `TURNSTILE_SECRET_KEY` | Cloudflare Turnstile's server-side key (§6.1). Absent means §6.3's challenge rung cannot be satisfied, which is the safe direction: configuration is not availability, and its absence is not a pass |
 | `DISPOSABLE_DOMAIN_LIST_URL`, `DISPOSABLE_DOMAIN_REFRESH_HOURS` | Where §5.1's maintained blocklist comes from and how often it refreshes. Both carry documented defaults; the list is a signal, never a rejection |
 | `ABUSE_*_THRESHOLD`, `ABUSE_CORRELATION_WINDOW_HOURS`, `RATE_LIMIT_PER_USER_PER_MINUTE` | §6.3's ladder and §6.4's limit, as configuration with documented defaults — §6.3 names its thresholds and numbers none of them, so tuning against measured abuse is a configuration change rather than a deploy |
+| `FETCH_HOST_REQUESTS_PER_MINUTE`, `FETCH_HOST_PENALTY_SECONDS` | §21.4's per-host fetch politeness — 60/min (1/s, with a burst of 6) and a 60s cooldown, both with documented defaults. A refusal drops that URL rather than waiting, so lowering these trades retrieval coverage for caution |
+| `DISABLED_RETRIEVAL_PROVIDERS` | §32.44's availability fact for every outbound content vendor — a JSON array such as `["arxiv"]`, default empty. The four keyless academic providers (`doaj`, `crossref`, `arxiv`, `pubmed`) report available unconditionally, so without this no configuration could stop Eulen calling a vendor. Per-vendor rates are vendor facts and live in `eulen/knowledge/external/pacing.py`, not here (§32.73, §30.3) |
 
 `railway.json` points the deploy health check at `/health/ready`. That became
 the better target once Phase 2 registered real Postgres, Redis and

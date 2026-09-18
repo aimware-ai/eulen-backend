@@ -1,5 +1,5 @@
 """Rung 3 of §10.1.1's hierarchy: the academic source stack (§10.7, §10.7.1, §10.8,
-§10.11, §32.40, §32.41).
+§10.11, §32.40, §32.41, §32.73).
 
 **One rung, several providers, and the difference matters to the descent.** §10.1.1 ranks
 *sources*, and "the academic literature" is one source from a student's point of view even
@@ -8,10 +8,32 @@ Elicit. Registering seven rungs would make the rung ceiling meaningless — thre
 budget would be spent before the personal-material rung was reached — and would put six
 `retrieval_events` rows about Eulen's plumbing in front of every question.
 
-**Providers are consulted concurrently, bounded by the rung's share of the descent budget.**
-They are independent services with independent latencies, and a serial fan-out would make
-the rung as slow as its slowest member on every turn. One provider timing out costs its own
-results and nothing else.
+**Providers are consulted concurrently, and each one is bounded on its own.** They are
+independent services with independent latencies, and a serial fan-out would make the rung as
+slow as its slowest member on every turn. Concurrency alone was not enough, though: the rung
+used to wrap the whole gather in one deadline *and* hand every provider the same value, so a
+single slow provider and the rung's own backstop raced — and when the backstop won, the
+gather was cancelled and **every** other provider's results were destroyed while the rung
+recorded `error`. The fan-out now has three separate bounds, and the salvage follows from
+them:
+
+1. **Each provider call gets half the rung's remaining budget** (`_PROVIDER_SHARE`). One
+   provider's slowness can no longer consume the time the others need, and because they run
+   concurrently the fan-out as a whole finishes inside that half.
+2. **Ranking gets whatever is left of the rung's deadline** — which is not a formality: the
+   ranking stage (language verification, two `source_records` round trips, materialisation
+   and a cross-encoder pass) used to run *outside* any timeout at all, so the rung could
+   overrun the descent's shared budget on its own.
+3. **The rung keeps one backstop at its full deadline.** With both stages bounded well
+   inside it, reaching it now means a defect in Eulen's own code or broker rather than a slow
+   vendor, and it is logged as such.
+
+**Every provider also passes §32.73's pacing gate before it is asked.** A provider whose
+vendor is cooling down, whose day's allowance is spent, or whose single flight slot another
+replica holds is *not called* — and a provider that is not called is neither a success nor a
+failure, which is why `not_checked`/`rate_limited` became reachable here. Reporting `error`
+would blame a vendor nobody asked; `empty` would claim the literature had nothing when Eulen
+never looked (§10.11).
 
 **The order of the stages is the order of the guarantees, and it is not rearrangeable:**
 
@@ -39,11 +61,11 @@ of the literature. Nothing this rung returns implies completeness, and `SourceKi
 disclosure — "peer-reviewed **or preprint** literature" — is what the model reads.
 
 **Unavailable providers are skipped, not failed** (§10.1.1). An unsigned Elicit contract, an
-unset Springer key and an OpenAlex key that has not been provisioned are all the same thing
-here: fewer providers answered. The rung reports `empty` when they all answered with nothing
-and `error` only when every provider that was consulted failed — because "the literature has
-nothing on this" and "we could not reach the literature" are different statements about a
-student's coursework (§10.11, §32.44).
+unset Springer key, an OpenAlex key that has not been provisioned and a provider an operator
+has disabled are all the same thing here: fewer providers answered. The rung reports `empty`
+when they all answered with nothing and `error` only when every provider that was consulted
+failed — because "the literature has nothing on this" and "we could not reach the literature"
+are different statements about a student's coursework (§10.11, §32.44).
 """
 
 from __future__ import annotations
@@ -54,6 +76,7 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from enum import StrEnum
 
 from eulen.data.engine import Database
 from eulen.knowledge.external.credibility import (
@@ -64,22 +87,84 @@ from eulen.knowledge.external.credibility import (
 )
 from eulen.knowledge.external.language import LanguageVerifier
 from eulen.knowledge.external.materialise import ExternalCandidate, materialise_all
-from eulen.knowledge.external.providers import AcademicProvider
-from eulen.knowledge.models import CapabilityState
+from eulen.knowledge.external.pacing import PacingRefusal, ProviderPacer
+from eulen.knowledge.external.providers import AcademicProvider, ProviderError
+from eulen.knowledge.models import CapabilityState, NotCheckedReason
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import Reranker
 from eulen.knowledge.sources import SourceKind, SourceOutcome, SourceRequest
 
 logger = logging.getLogger(__name__)
 
+_PROVIDER_SHARE: float = 0.5
+"""How much of the rung's remaining budget the network fan-out may take.
+
+The two stages have different variance: the fan-out is several third-party round trips whose
+worst case nobody can bound, while ranking is local work over a bounded candidate set. Giving
+the network half is what guarantees the other half exists — and at the 8-second descent
+default that is four seconds for the fan-out and four for ranking, against a rung that
+previously had no bound at all on the second.
+"""
+
+
+class _Disposition(StrEnum):
+    """What one provider did, which is what the salvage is computed from."""
+
+    ANSWERED = "answered"
+    FAILED = "failed"
+    TIMED_OUT = "timed_out"
+    PACED_OUT = "paced_out"
+
+
+@dataclass(frozen=True, slots=True)
+class _ProviderOutcome:
+    """One provider's contribution to the turn, including the ones that contributed nothing."""
+
+    vendor: str
+    disposition: _Disposition
+    latency_ms: int
+    refusal: PacingRefusal | None = None
+
+
+class _ProviderTimeoutError(ProviderError):
+    """The provider had its share of the rung and did not answer.
+
+    **Raised inside the pacing context manager on purpose.** It is Eulen's own failure to get
+    an answer, not a vendor signal, so it must count towards
+    `ProviderPolicy.failure_threshold` — three in a row cools the vendor down — rather than
+    cooling it down on the first occurrence the way an explicit `429` does. A tarpitting
+    vendor would otherwise cost a slice of every turn forever without ever being backed off,
+    and a single slow second on the network would remove a healthy source.
+    """
+
+    def __init__(self, provider: str, budget: float) -> None:
+        super().__init__(provider, f"no answer within {budget:.1f}s")
+
 
 @dataclass(frozen=True, slots=True)
 class _Harvest:
-    """What the fan-out produced, and whether anything was actually reached."""
+    """What the fan-out produced, and what every provider did."""
 
     candidates: tuple[ExternalCandidate, ...]
-    consulted: int
-    failed: int
+    outcomes: tuple[_ProviderOutcome, ...]
+
+    @property
+    def asked(self) -> int:
+        """How many providers were actually called."""
+        return sum(1 for o in self.outcomes if o.disposition is not _Disposition.PACED_OUT)
+
+    @property
+    def failed(self) -> int:
+        """How many were called and did not answer, whether they errored or ran out of time."""
+        return sum(
+            1
+            for o in self.outcomes
+            if o.disposition in (_Disposition.FAILED, _Disposition.TIMED_OUT)
+        )
+
+    @property
+    def paced_out(self) -> int:
+        return sum(1 for o in self.outcomes if o.disposition is _Disposition.PACED_OUT)
 
     @property
     def all_failed(self) -> bool:
@@ -89,7 +174,18 @@ class _Harvest:
         `empty` — the stack was reached and had nothing. *Every* provider failing is `error`,
         because nothing was learned about whether the material exists.
         """
-        return self.consulted > 0 and self.failed == self.consulted
+        return self.asked > 0 and self.failed == self.asked
+
+    @property
+    def nothing_asked(self) -> bool:
+        """Whether §32.73's gate refused every provider this turn.
+
+        A third state, not a shade of the other two: nothing was learned about the literature
+        because Eulen chose not to look. Providers that were merely *unavailable* do not reach
+        here — they are filtered out before the fan-out and the rung is skipped upstream as
+        `source_unavailable` (§32.44).
+        """
+        return self.asked == 0 and self.paced_out > 0
 
 
 class AcademicSource:
@@ -103,6 +199,7 @@ class AcademicSource:
         self,
         *,
         providers: Sequence[AcademicProvider],
+        pacer: ProviderPacer,
         database: Database,
         reranker: Reranker,
         verifier: LanguageVerifier,
@@ -110,8 +207,10 @@ class AcademicSource:
         arabic_configuration: str,
         candidate_limit: int,
         relevance_floor: float,
+        disabled: frozenset[str] = frozenset(),
     ) -> None:
         self._providers = tuple(providers)
+        self._pacer = pacer
         self._database = database
         self._reranker = reranker
         self._verifier = verifier
@@ -119,6 +218,7 @@ class AcademicSource:
         self._arabic = arabic_configuration
         self._candidate_limit = candidate_limit
         self._floor = relevance_floor
+        self._disabled = disabled
         self._store = CredibilityStore()
 
     @property
@@ -133,7 +233,7 @@ class AcademicSource:
         DOAJ, Crossref and PubMed need no key at all. The rung is unavailable only when
         nothing in it is, which in practice means a deployment that has disabled the lot.
         """
-        return any(provider.available() for provider in self._providers)
+        return any(self._enabled(provider) for provider in self._providers)
 
     async def search(self, request: SourceRequest) -> SourceOutcome:
         """Consult the academic stack within this rung's share of the budget (§10.11)."""
@@ -143,8 +243,12 @@ class AcademicSource:
                 self._harvest(request), timeout=request.deadline_seconds
             )
         except TimeoutError:
-            logger.warning(
-                "Academic rung timed out; recorded as error rather than empty",
+            # The backstop, and it should be unreachable: both stages below are bounded well
+            # inside this one. Reaching it means Eulen's own code or broker hung, not that a
+            # vendor was slow, so it is loud rather than routine.
+            logger.error(
+                "Academic rung exceeded its own deadline with both stages bounded; "
+                "this is a defect rather than a slow vendor",
                 extra={"retrieval_source": self.kind.value},
             )
             return self._outcome(CapabilityState.ERROR, (), started)
@@ -156,68 +260,186 @@ class AcademicSource:
             )
             return self._outcome(CapabilityState.ERROR, (), started)
 
+        self._log_dispositions(harvest)
+
         if harvest.all_failed:
             # Every provider that was asked errored. Reporting `empty` here would be a false
             # statement about the literature rather than a vague one (§10.11).
             return self._outcome(CapabilityState.ERROR, (), started)
+        if harvest.nothing_asked:
+            return self._outcome(
+                CapabilityState.NOT_CHECKED,
+                (),
+                started,
+                reason=NotCheckedReason.RATE_LIMITED,
+            )
         if not harvest.candidates:
             return self._outcome(CapabilityState.EMPTY, (), started)
 
-        passages = await self._rank(request, harvest.candidates)
+        remaining = request.deadline_seconds - (time.monotonic() - started)
+        if remaining <= 0:
+            logger.warning(
+                "The academic fan-out used the rung's whole budget; nothing was ranked",
+                extra={"retrieval_source": self.kind.value},
+            )
+            return self._outcome(CapabilityState.ERROR, (), started)
+        try:
+            passages = await asyncio.wait_for(
+                self._rank(request, harvest.candidates), timeout=remaining
+            )
+        except TimeoutError:
+            logger.warning(
+                "Academic ranking did not finish inside the rung's budget; recorded as error "
+                "rather than empty",
+                extra={"retrieval_source": self.kind.value},
+            )
+            return self._outcome(CapabilityState.ERROR, (), started)
         if not passages:
             return self._outcome(CapabilityState.EMPTY, (), started)
         return self._outcome(CapabilityState.OK, passages, started)
 
     def _outcome(
-        self, state: CapabilityState, passages: tuple[Passage, ...], started: float
+        self,
+        state: CapabilityState,
+        passages: tuple[Passage, ...],
+        started: float,
+        *,
+        reason: NotCheckedReason | None = None,
     ) -> SourceOutcome:
         return SourceOutcome(
             source=self.kind,
             rung=0,
             state=state,
             passages=passages,
+            not_checked_reason=reason,
             latency_ms=max(0, int((time.monotonic() - started) * 1000)),
         )
 
-    async def _harvest(self, request: SourceRequest) -> _Harvest:
-        """Every available provider, concurrently, within the rung's deadline.
+    def _enabled(self, provider: AcademicProvider) -> bool:
+        return provider.available() and provider.name not in self._disabled
 
-        `return_exceptions=True` rather than letting the first failure cancel the gather: a
-        provider that is down must cost its own results and not the four that answered, which
-        is §10.1.1's tolerance for a missing source applied one level below the hierarchy.
+    def _log_dispositions(self, harvest: _Harvest) -> None:
+        """One line per turn, not seven.
+
+        A fan-out that logged a line per provider would turn every grounded answer into seven
+        log records, and the thing an operator actually needs — *which* provider stopped
+        answering and *why* — is one compact mapping. At DEBUG when everything answered, so a
+        healthy stack costs nothing.
         """
-        usable = [provider for provider in self._providers if provider.available()]
+        clean = all(outcome.disposition is _Disposition.ANSWERED for outcome in harvest.outcomes)
+        logger.log(
+            logging.DEBUG if clean else logging.INFO,
+            "Academic fan-out complete",
+            extra={
+                "retrieval_source": self.kind.value,
+                "academic_dispositions": {
+                    outcome.vendor: outcome.disposition.value for outcome in harvest.outcomes
+                },
+                "academic_paced_out": [
+                    outcome.vendor for outcome in harvest.outcomes if outcome.refusal is not None
+                ],
+            },
+        )
+
+    async def _harvest(self, request: SourceRequest) -> _Harvest:
+        """Every enabled provider, concurrently, each inside its own share of the budget.
+
+        No `return_exceptions` here and no gather-level cancellation to lose results to:
+        `_consult_one` cannot raise, so the gather always completes and always returns one
+        outcome per provider. That is the whole of the salvage guarantee — a provider that
+        hangs, errors or is refused costs its own results and nothing else (§10.1.1).
+        """
+        usable = [provider for provider in self._providers if self._enabled(provider)]
         if not usable:
-            return _Harvest(candidates=(), consulted=0, failed=0)
+            return _Harvest(candidates=(), outcomes=())
 
         query = request.query if not request.hint else f"{request.query} {request.hint}"
+        budget = request.deadline_seconds * _PROVIDER_SHARE
         results = await asyncio.gather(
-            *(
-                provider.search(
-                    query,
-                    language=request.language,
-                    limit=self._candidate_limit,
-                    timeout=request.deadline_seconds,
-                )
-                for provider in usable
-            ),
-            return_exceptions=True,
+            *(self._consult_one(provider, query, request, budget) for provider in usable)
         )
 
         gathered: list[ExternalCandidate] = []
-        failed = 0
-        for provider, result in zip(usable, results, strict=True):
-            if isinstance(result, BaseException):
-                failed += 1
-                logger.info(
-                    "An academic provider failed; the rung continues without it",
-                    extra={"academic_provider": provider.name},
+        outcomes: list[_ProviderOutcome] = []
+        for candidates, outcome in results:
+            gathered.extend(candidates)
+            outcomes.append(outcome)
+        return _Harvest(candidates=self._deduplicate(gathered), outcomes=tuple(outcomes))
+
+    async def _consult_one(
+        self,
+        provider: AcademicProvider,
+        query: str,
+        request: SourceRequest,
+        budget: float,
+    ) -> tuple[tuple[ExternalCandidate, ...], _ProviderOutcome]:
+        """One provider, salvaged whatever happens to it. Never raises.
+
+        The three failure paths are deliberately distinguished, because they lead to three
+        different things happening to the vendor on the *next* turn: `_ProviderTimeoutError` and a
+        transport error count towards the failure threshold, while a `429` or a rejected
+        credential cool the vendor down at once — and the pacing context manager has already
+        done that by the time the exception arrives here.
+        """
+        started = time.monotonic()
+        try:
+            return await self._fetch(provider, query, request, budget)
+        except _ProviderTimeoutError:
+            return (), _ProviderOutcome(
+                vendor=provider.name,
+                disposition=_Disposition.TIMED_OUT,
+                latency_ms=_elapsed(started),
+            )
+        except Exception:
+            logger.info(
+                "An academic provider failed; the rung continues without it",
+                exc_info=True,
+                extra={"academic_provider": provider.name},
+            )
+            return (), _ProviderOutcome(
+                vendor=provider.name,
+                disposition=_Disposition.FAILED,
+                latency_ms=_elapsed(started),
+            )
+
+    async def _fetch(
+        self,
+        provider: AcademicProvider,
+        query: str,
+        request: SourceRequest,
+        budget: float,
+    ) -> tuple[tuple[ExternalCandidate, ...], _ProviderOutcome]:
+        started = time.monotonic()
+        async with self._pacer.reserve(
+            provider.name, timeout_seconds=budget, background=request.background
+        ) as decision:
+            if not decision.allowed:
+                return (), _ProviderOutcome(
+                    vendor=provider.name,
+                    disposition=_Disposition.PACED_OUT,
+                    latency_ms=_elapsed(started),
+                    refusal=decision.refusal,
                 )
-                continue
-            gathered.extend(result)
-        return _Harvest(
-            candidates=self._deduplicate(gathered), consulted=len(usable), failed=failed
-        )
+            try:
+                candidates = await asyncio.wait_for(
+                    provider.search(
+                        query,
+                        language=request.language,
+                        limit=self._candidate_limit,
+                        timeout=budget,
+                    ),
+                    timeout=budget,
+                )
+            except TimeoutError as error:
+                # Converted inside the context manager so it is classified as Eulen's own
+                # failure rather than as a cancellation, which would neither count towards
+                # the threshold nor clear it.
+                raise _ProviderTimeoutError(provider.name, budget) from error
+            return candidates, _ProviderOutcome(
+                vendor=provider.name,
+                disposition=_Disposition.ANSWERED,
+                latency_ms=_elapsed(started),
+            )
 
     def _deduplicate(
         self, candidates: Sequence[ExternalCandidate]
@@ -332,6 +554,10 @@ class AcademicSource:
         ordered = sorted(adjusted, key=lambda passage: (-passage.score, str(passage.chunk_id)))
         reranked = await self._reranker.rerank(request.query, ordered)
         return tuple(reranked[: max(1, request.wanted)])
+
+
+def _elapsed(started: float) -> int:
+    return max(0, int((time.monotonic() - started) * 1000))
 
 
 def _key_of(candidate: ExternalCandidate) -> str | None:

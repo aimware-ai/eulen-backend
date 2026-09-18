@@ -51,7 +51,7 @@ from typing import Final
 from urllib.parse import urlsplit
 
 from eulen.data.redis import Cache, RedisConnection
-from eulen.security.ratelimit import RateLimiter
+from eulen.security.ratelimit import TokenBucket
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +65,23 @@ an architecture change rather than a convenience.
 """
 
 COOLDOWN_SEGMENT: Final = "cooldown"
+
+HOST_FETCH_BURST: Final = 6
+"""How many requests to one host may be made back to back before the rate takes over.
+
+A bucket needs a burst separate from its rate, and this one is derived from what a *single
+turn* legitimately asks of one host rather than chosen: §10.9's web-search rung fetches
+`websearch.MAX_FETCHES` (three) discovered URLs, and `FetchLadder` consults the throttle
+again for every redirect hop it follows (`fetch.py`), so one turn's worst ordinary case
+against one host is three results plus a redirect or two. Six covers that with a little
+room, and it is deliberately not larger: the burst is the window in which Eulen could
+hammer an origin, so it is sized to one turn's leg of the descent and no more.
+
+This is what makes the configured number a *rate*. Without a small burst the bucket would
+grant its whole per-minute allowance at once — which is the behaviour it was adopted to
+replace. It also caps the constant at the configured limit, so a deployment that sets a
+limit below one turn's worth of fetches throttles itself rather than being quietly exempt.
+"""
 
 MAX_COOLDOWN: Final = timedelta(hours=1)
 """The longest a host is left alone, however long it asked for.
@@ -159,9 +176,10 @@ class HostThrottle:
         penalty: timedelta,
     ) -> None:
         self._connection = connection
-        self._limiter = RateLimiter(connection)
+        self._bucket = TokenBucket(connection, segment=SEGMENT)
         self._cache = Cache(connection)
         self._requests_per_minute = requests_per_minute
+        self._burst = min(requests_per_minute, HOST_FETCH_BURST)
         self._penalty = penalty
         """How long a host that signalled overload without naming a duration is left alone.
         The adaptive half of §21.4's "per-host rate limiting with adaptive throttling": the
@@ -172,8 +190,15 @@ class HostThrottle:
 
         Cooldown before rate limit, deliberately. A host that asked to be left alone has
         said something more specific than Eulen's own budget, and checking the budget first
-        would spend a slot from it on a request that is refused anyway — which matters when
+        would spend a token from it on a request that is refused anyway — which matters when
         the descent's budget (§10.1.1) is what pays for the wait.
+
+        **The budget is a token bucket rather than a window counter**, so the configured
+        number is a rate Eulen actually honours: a fixed window admits its entire allowance
+        either side of a boundary, which sends an origin up to twice what was configured.
+        `HOST_FETCH_BURST` bounds the other end — a bucket with capacity equal to the
+        per-minute figure would release the whole minute at once, which is the same defect
+        wearing a different name.
         """
         host = host_of(url)
         if not host:
@@ -190,11 +215,10 @@ class HostThrottle:
                 return ThrottleDecision(
                     allowed=False, reason=f"{host} is in cooldown until {cooling}"
                 )
-            decision = await self._limiter.check(
-                SEGMENT,
+            decision = await self._bucket.try_consume(
                 host,
-                limit=self._requests_per_minute,
-                window=timedelta(minutes=1),
+                capacity=self._burst,
+                refill_per_second=self._requests_per_minute / 60.0,
             )
         except Exception:
             logger.warning(
@@ -207,7 +231,7 @@ class HostThrottle:
         if not decision.allowed:
             return ThrottleDecision(
                 allowed=False,
-                reason=f"{host} is over its per-minute budget ({decision.count}/{decision.limit})",
+                reason=f"{host} is over its per-minute budget ({self._requests_per_minute}/min)",
             )
         return ThrottleDecision(allowed=True)
 
@@ -267,6 +291,7 @@ def identifying_headers(user_agent: str) -> dict[str, str]:
 __all__ = [
     "COOLDOWN_SEGMENT",
     "DEFAULT_USER_AGENT",
+    "HOST_FETCH_BURST",
     "MAX_COOLDOWN",
     "SEGMENT",
     "HostThrottle",

@@ -520,7 +520,7 @@ Every section of `EULEN_BACKEND_ARCHITECTURE.md` maps to at least one phase. Thi
 | 33.1/4 Prefix-cache measurement | **12** | Blocks nothing; the discipline is free either way |
 | 33.1/5 Pixel-space retrieval | **Ran 2026-09-16** | Settled empirically; the pre-registered rule returned *do not adopt*. This row previously said adoption would need a vision-capable model: that was wrong, and the run demonstrates it — the ranking-only design routes pixels to the ranker and OCR text to the generator, so the `[DECIDED]` pairing was never touched (`eval/launch/pixel_retrieval.json`) |
 | 33.1/6 Firecrawl `read_paper` vs Elicit | **8** | Bears on 33.2/1 |
-| 33.1/7 Web-search provider, Arabic | **8** | Both behind one protocol until settled |
+| 33.1/7 Web-search provider, Arabic | **Ran 2026-09-17** | **Closed. Brave primary, Tavily secondary**, on a 6.2× Arabic discovery-latency gap after the pre-registered primary metric saturated. Legal/commercial compatibility cleared for both providers the same day, with no remaining precondition. This row previously said "both behind one protocol until settled": the protocol is what made the swap a configuration value (`eval/launch/websearch_provider.json`) |
 | 33.1/8 Arabic language-verification thresholds | **8** | Tuned against Phase 7's gold set |
 | 33.1/9 OpenAlex metered vs. snapshot | **8**, revisited **12** | A snapshot would move this into Phase 9's pipeline |
 | 33.2/1 Elicit licensing | **8** | External dependency (§0.5); the phase completes without it |

@@ -22,6 +22,7 @@ import pytest
 from eulen.data.redis import RedisConnection
 from eulen.knowledge.external.throttle import (
     DEFAULT_USER_AGENT,
+    HOST_FETCH_BURST,
     MAX_COOLDOWN,
     HostThrottle,
     host_of,
@@ -153,6 +154,54 @@ async def test_the_per_minute_budget_binds(redis: RedisConnection) -> None:
     assert first.allowed and second.allowed
     assert not third.allowed
     assert "budget" in third.reason
+
+
+async def test_the_budget_is_a_rate_with_a_bounded_burst(redis: RedisConnection) -> None:
+    """**The boundary a fixed window could not hold.**
+
+    The budget used to be a window allowance, which admits its whole minute either side of a
+    boundary — twice what was configured. It is now a bucket: a host takes at most
+    `HOST_FETCH_BURST` back to back and then exactly the configured rate, whichever side of
+    any boundary the calls land.
+    """
+    # A rate whose refill is negligible across one broker round trip. At `600/min` this broker
+    # — a managed instance across the network — refills a token between two of these calls,
+    # which is the bucket working correctly and the case measuring the wrong thing.
+    throttle = HostThrottle(redis, requests_per_minute=12, penalty=timedelta(seconds=30))
+    limited = unique_host("burst")
+
+    burst = [await throttle.acquire(f"https://{limited}/{n}") for n in range(HOST_FETCH_BURST + 1)]
+
+    assert all(decision.allowed for decision in burst[:HOST_FETCH_BURST])
+    assert not burst[HOST_FETCH_BURST].allowed
+
+
+async def test_one_turns_own_fetches_are_not_throttled(redis: RedisConnection) -> None:
+    """The burst is sized to one turn's leg of the descent, not to the minute.
+
+    §10.9's web-search rung fetches `MAX_FETCHES` (three) discovered URLs and the ladder
+    consults the throttle again for each redirect hop, so a limit below that would make Eulen
+    the cause of its own dropped results.
+    """
+    throttle = HostThrottle(redis, requests_per_minute=60, penalty=timedelta(seconds=30))
+    host = unique_host("one-turn")
+
+    decisions = [await throttle.acquire(f"https://{host}/{n}") for n in range(3)]
+
+    assert all(decision.allowed for decision in decisions)
+
+
+async def test_a_limit_below_the_burst_still_binds(redis: RedisConnection) -> None:
+    """The capacity is capped at the configured figure, so a deployment that sets a limit
+    below one turn's worth of fetches throttles itself rather than being quietly exempt."""
+    throttle = HostThrottle(redis, requests_per_minute=1, penalty=timedelta(seconds=30))
+    host = unique_host("tiny")
+
+    first = await throttle.acquire(f"https://{host}/1")
+    second = await throttle.acquire(f"https://{host}/2")
+
+    assert first.allowed
+    assert not second.allowed
 
 
 # ------------------------------------------------------------------- degradation ---

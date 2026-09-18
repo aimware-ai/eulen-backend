@@ -46,6 +46,13 @@ from firecrawl import AsyncFirecrawl
 
 logger = logging.getLogger(__name__)
 
+NAME: Final = "firecrawl"
+"""The vendor's name, used in §32.73's policy table and in its pacing state.
+
+One literal rather than three: the policy table, the pacing key and the disabled-provider
+list all have to agree on this string, and three copies is three chances to disagree.
+"""
+
 RAW_HTML_FORMAT: Final = "rawHtml"
 """The one scrape format Eulen asks for.
 
@@ -321,6 +328,7 @@ def _change_status(tracking: object) -> str | None:
 
 __all__ = [
     "CHANGE_TRACKING_FORMAT",
+    "NAME",
     "RAW_HTML_FORMAT",
     "FirecrawlClient",
     "FirecrawlUnavailableError",

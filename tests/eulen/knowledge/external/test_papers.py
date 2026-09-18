@@ -19,8 +19,11 @@ from dataclasses import dataclass, field
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config import Environment, load_settings
+from eulen.data.redis import RedisConnection
 from eulen.knowledge.external.firecrawl import PaperPassage
 from eulen.knowledge.external.language import LanguageVerifier
+from eulen.knowledge.external.pacing import ProviderPacer
 from eulen.knowledge.external.papers import MAX_PAPERS_READ, PaperPassageSource
 from eulen.knowledge.models import CapabilityState
 from eulen.knowledge.rerank import NoReranker
@@ -58,9 +61,22 @@ class StubFirecrawl:
         return self.passages.get(paper_id, ())
 
 
+def unpaced() -> ProviderPacer:
+    """A gate that cannot refuse: an unconfigured Redis fails §32.73's gate open.
+
+    Firecrawl is a real vendor with a real policy row, so nothing has to be declared here —
+    only the broker is absent, which is the posture §21.4 already takes for an infrastructure
+    control that cannot be consulted.
+    """
+    return ProviderPacer(
+        RedisConnection(load_settings(Environment.TEST).model_copy(update={"redis_url": None}))
+    )
+
+
 def rung(firecrawl: StubFirecrawl, *, database: object = None) -> PaperPassageSource:
     return PaperPassageSource(
         firecrawl=firecrawl,  # type: ignore[arg-type]
+        pacer=unpaced(),
         database=database,  # type: ignore[arg-type]
         reranker=NoReranker(),
         verifier=LanguageVerifier(arabic_ratio=0.25),

@@ -11,9 +11,18 @@
    else Eulen has is either exclusionary (retraction) or a popularity proxy (citations).
 
 **Free, no API key, 2 requests/second with a burst of five** (§10.7.1, verified 2026-08-21).
-The rate is honoured by the same per-host throttle every fetch goes through rather than by a
-bespoke limiter here — one mechanism, so a change to the politeness posture does not have to
-be made in two places.
+
+**Eulen does not pace this call, and this module says so rather than implying otherwise.**
+The easy reading — that §21.4's per-host throttle covers everything Eulen sends — is not what
+the code does: that throttle lives inside `FetchLadder` and paces the *pages Eulen reads*,
+while a provider API call leaves on the shared `httpx2` client unpaced. So the published rate
+is DOAJ's to enforce, and a refusal arrives as a `ProviderError` that `academic.py` absorbs as
+one failed provider rather than as a failed turn. What holds Eulen under the limit today is
+call volume — the rung asks each provider once per grounded turn — and that is a property of
+the workload rather than a guard. Recorded here because a later reader tuning concurrency
+should know which of the two they are relying on. The alternative, a per-provider limiter,
+needs a rate per vendor rather than one number for all seven, which is why it is a decision
+rather than a line.
 
 **Its article-level language filter is the *journal's* declared language, not the
 article's** (§10.7.1). The journal-level signal is reliable; the article-level one is a

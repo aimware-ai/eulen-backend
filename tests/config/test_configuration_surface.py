@@ -44,6 +44,19 @@ SCANNED_PACKAGES = ("eulen", "tools")
 
 ENVIRONMENT_READS = (("os", "environ"), ("os", "getenv"))
 
+VENDOR_NAME_IS_THE_CAPABILITY = (
+    "eval_tavily_api_key",
+    "eval_brave_api_key",
+)
+"""§33.1 item 7's bilingual provider comparison (`tools/websearch_provider.py`,
+`config/base.py`), for the identical reason `SWAPPABLE_VENDOR_NAMES`'s own docstring
+already carves out `stripe`/`elicit`/`firecrawl`/etc.: naming these after the vendor is
+not a production swappability leak, because the vendor identity *is* what the harness
+tests — a head-to-head comparison needs both providers' credentials live at once, which
+one swappable variable (`web_search_api_key`) cannot hold. Listed by exact field name
+rather than exempted by pattern, so an unrelated future field that happens to contain
+"tavily" or "brave" is not silently waved through."""
+
 
 def _field_names() -> tuple[str, ...]:
     return tuple(AppSettings.model_fields)
@@ -51,6 +64,8 @@ def _field_names() -> tuple[str, ...]:
 
 @pytest.mark.parametrize("field_name", _field_names())
 def test_no_variable_is_named_after_a_swappable_vendor(field_name: str) -> None:
+    if field_name in VENDOR_NAME_IS_THE_CAPABILITY:
+        pytest.skip("vendor identity is the capability under test, not a swappable implementation")
     offenders = [vendor for vendor in SWAPPABLE_VENDOR_NAMES if vendor in field_name]
     assert not offenders, (
         f"{field_name.upper()} names {offenders}, which sits behind an interface or a "

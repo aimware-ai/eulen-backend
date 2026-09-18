@@ -1,8 +1,15 @@
 """Visual page embeddings — §33.1 item 5's confirmed `visual+text` ranking signal
 
-Revision ID: 0012
-Revises: 0011
+Revision ID: 0013
+Revises: 0012
 Created: 2026-09-17
+
+**Renumbered 0012 -> 0013 during reconciliation with `origin/main` (2026-09-18).** Written
+and originally numbered 0012 against local main before `0012_web_search_provider_rate_limited`
+landed on `origin/main` first — same predecessor (0011), independently authored, no relation
+between the two changes. Chained after it here rather than the reverse only because that one
+reached `origin/main` first; nothing about either migration's content depends on the order,
+and both are expand-only.
 
 **One new table, expand-only** (§30.4). `corpus_page_embeddings` holds one vector per
 `(document_id, page, model)` from `nvidia/llama-nemotron-embed-vl-1b-v2` — the page image
@@ -56,8 +63,8 @@ future edit silently change what an old migration means.
 fails rather than drifting.
 """
 
-revision: str = "0012"
-down_revision: str | None = "0011"
+revision: str = "0013"
+down_revision: str | None = "0012"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

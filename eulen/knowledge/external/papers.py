@@ -43,9 +43,11 @@ from datetime import UTC, datetime
 from typing import Final
 
 from eulen.data.engine import Database
+from eulen.knowledge.external.firecrawl import NAME as FIRECRAWL
 from eulen.knowledge.external.firecrawl import FirecrawlClient, PaperPassage
 from eulen.knowledge.external.language import LanguageVerifier
 from eulen.knowledge.external.materialise import ExternalCandidate, materialise_all
+from eulen.knowledge.external.pacing import ProviderPacer
 from eulen.knowledge.models import CapabilityState, DocumentKind
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import Reranker
@@ -71,27 +73,32 @@ class PaperPassageSource:
         self,
         *,
         firecrawl: FirecrawlClient,
+        pacer: ProviderPacer,
         database: Database,
         reranker: Reranker,
         verifier: LanguageVerifier,
         english_configuration: str,
         arabic_configuration: str,
         relevance_floor: float,
+        disabled: frozenset[str] = frozenset(),
     ) -> None:
         self._firecrawl = firecrawl
+        self._pacer = pacer
         self._database = database
         self._reranker = reranker
         self._verifier = verifier
         self._english = english_configuration
         self._arabic = arabic_configuration
         self._floor = relevance_floor
+        self._disabled = disabled
 
     @property
     def kind(self) -> SourceKind:
         return SourceKind.PAPER_PASSAGES
 
     def available(self) -> bool:
-        return self._firecrawl.is_configured
+        """Configured, and not disabled by an operator (§32.44)."""
+        return self._firecrawl.is_configured and FIRECRAWL not in self._disabled
 
     async def search(self, request: SourceRequest) -> SourceOutcome:
         """Find papers, read inside the best few, and rank what they said (§10.11).
@@ -142,15 +149,26 @@ class PaperPassageSource:
 
     async def _consult(self, request: SourceRequest) -> tuple[Passage, ...]:
         question = request.hint.strip() if request.hint else request.query
-        identifiers = await self._firecrawl.search_papers(request.query, limit=MAX_PAPERS_READ)
+        async with self._pacer.reserve(
+            FIRECRAWL, timeout_seconds=request.deadline_seconds, background=request.background
+        ) as decision:
+            if not decision.allowed:
+                logger.info(
+                    "The paper-passage vendor is at its own ceiling; the rung is skipped",
+                    extra={"retrieval_source": self.kind.value, "provider_vendor": FIRECRAWL},
+                )
+                return ()
+            identifiers = await self._firecrawl.search_papers(request.query, limit=MAX_PAPERS_READ)
         if not identifiers:
             return ()
 
         # The papers are read concurrently: they are independent calls to one service, and a
         # serial read would make this rung four round trips deep inside a shared deadline.
+        # Each read takes its own §32.73 slot, so a vendor ceiling costs the individual papers
+        # it refuses rather than the rung — the same shape as a read that simply failed.
         results = await asyncio.gather(
             *(
-                self._firecrawl.read_paper(identifier, question, limit=request.wanted)
+                self._paced_read(identifier, question, request)
                 for identifier in identifiers[:MAX_PAPERS_READ]
             ),
             return_exceptions=True,
@@ -189,6 +207,25 @@ class PaperPassageSource:
             return ()
         reranked = await self._reranker.rerank(request.query, passages)
         return tuple(reranked[: max(1, request.wanted)])
+
+    async def _paced_read(
+        self, identifier: str, question: str, request: SourceRequest
+    ) -> tuple[PaperPassage, ...]:
+        """One `read_paper`, through §32.73's gate.
+
+        A refusal costs that paper and not the rung, exactly as a failed read does — §10.1.1's
+        tolerance for a missing source, one level down again.
+        """
+        async with self._pacer.reserve(
+            FIRECRAWL, timeout_seconds=request.deadline_seconds, background=request.background
+        ) as decision:
+            if not decision.allowed:
+                logger.info(
+                    "A paper read was refused by the vendor's own ceiling; the rung continues",
+                    extra={"retrieval_source": self.kind.value, "paper_id": identifier},
+                )
+                return ()
+            return await self._firecrawl.read_paper(identifier, question, limit=request.wanted)
 
     def _as_candidate(
         self, passage: PaperPassage, request: SourceRequest
