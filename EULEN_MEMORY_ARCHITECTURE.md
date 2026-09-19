@@ -50,7 +50,7 @@ costs the research surfaced — TencentDB's production mode requires Tencent Clo
 proprietary TCVDB/COS (real lock-in against Eulen's committed
 Supabase/Railway stack) and is a 15-day-old architecture that already
 needed two bug-fix patches for memory-loss and empty-retrieval issues; LangGraph
-would pull Eulen's clean, bespoke Elicit-routing logic toward a graph-execution
+would pull Eulen's clean, bespoke academic-rung routing logic toward a graph-execution
 model it doesn't need; LlamaIndex has visibly pivoted away from being primarily a
 retrieval/memory library. None of the three has a data model that satisfies the
 editable-panel requirement without still being built by Eulen's own team on top.

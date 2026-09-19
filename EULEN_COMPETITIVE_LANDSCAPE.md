@@ -6,6 +6,8 @@
 
 **One correction to the original research brief, worth stating plainly:** the brief's SciSpace example named a writing feature called "Scribe." No SciSpace-owned source, help article, or independent review uses that name anywhere — SciSpace's own branding consistently calls it the **AI Writer**. Treat "Scribe" as unconfirmed; the AI Writer is functionally what was being pointed at (autocomplete, inline citation insertion via a "Cite" button, journal auto-formatting).
 
+**Superseded [DECIDED — founder, 2026-09-18]: Elicit is removed as a dependency and a candidate** (`EULEN_BACKEND_ARCHITECTURE.md` §10.8). It never answered the Enterprise-plan enquiry and its remaining commercial plans do not meet Eulen's production requirements. Every "Eulen invokes Elicit" / "Elicit-grounded turn" framing below is kept as the historical record of the reasoning at the time this synthesis was written, not a claim about current architecture — the underlying competitive and trust-calibration findings (point 7 especially) outlived the vendor and still bind Eulen's academic source stack generally.
+
 ---
 
 ## The six reports
@@ -13,7 +15,7 @@
 | Report | Why it's here |
 |---|---|
 | [Perplexity](https://claude.ai/code/artifact/a646de18-5c98-423c-8d78-2be08e675a8d) | The general-purpose "answer engine" that expanded into research automation, agentic browsing, and commerce — the broadest product footprint in the set, and the clearest cautionary tale about feature sprawl confusing even professional reviewers. |
-| [Elicit](https://claude.ai/code/artifact/a20c9dc8-2856-4e12-9b2d-9b4c964cf13c) | Not just a competitor — a literal infrastructure dependency. Eulen invokes the real Elicit product natively and conditionally, so this report is the most load-bearing of the six for architecture decisions, not just positioning. |
+| [Elicit](https://claude.ai/code/artifact/a20c9dc8-2856-4e12-9b2d-9b4c964cf13c) | Was not just a competitor but a literal infrastructure dependency at the time this report was written — Eulen invoked the real Elicit product natively and conditionally, making this the most load-bearing report of the six for architecture decisions, not just positioning. **Elicit is removed as of 2026-09-18** (see the note above); the report is kept for its trust-calibration and positioning findings. |
 | [Anara](https://claude.ai/code/artifact/a6c772fe-baab-45be-92f7-18d813c4747b) | The founders' named UI/UX reference point. Read this one first if the question is "what does good feel like," not just "what features exist." |
 | [SciSpace](https://claude.ai/code/artifact/9f40a7b2-308b-418f-8241-015f306562cb) | The broadest single competitor by raw feature count — writing, formatting, detection, paraphrasing, podcasts, PRISMA workflows — and the clearest example of what breadth costs in coherence and trust. |
 | [Consensus](https://claude.ai/code/artifact/a5a9d46d-1d6e-4ba8-9d43-059b1ba1346c) | The most architecturally disciplined of the six about hallucination defense — retrieval strictly before generation, verbatim quote extraction, a named multi-agent pipeline. The strongest single reference for how to make an Elicit-grounded answer feel trustworthy. |
