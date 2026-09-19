@@ -132,7 +132,7 @@ Per the instruction to build the complete inventory rather than just audit the c
 
 ### 4.1 Currently in the blueprint
 
-Chat (grounded, forking, soft-delete, alt-responses) · Library (uploads + saved sources) · Writer (unified doc/spreadsheet/slide + academic writing) · Dashboard (streak, usage, threads, deadlines, recurring-task results, suggested skill) · Settings · Reasoning temperature (Low/Med/High) · Deep research escalation (auto-suggested, confirmed) · Memory panel · Web search (toggleable capability, agentic invocation) · Elicit (native, conditional) · Firecrawl (native, cached) · Agent tasks (recurring monitoring, deadline/exam prep, parallel multi-part research) · Skills (platform/agent-created/user-created) · Streak · Notifications (4 categories) · Institutional/bulk tier (lightly specified, correctly so).
+Chat (grounded, forking, soft-delete, alt-responses) · Library (uploads + saved sources) · Writer (unified doc/spreadsheet/slide + academic writing) · Dashboard (streak, usage, threads, deadlines, recurring-task results, suggested skill) · Settings · Reasoning temperature (Low/Med/High) · Deep research escalation (auto-suggested, confirmed) · Memory panel · Web search (toggleable capability, agentic invocation) · Firecrawl (native, cached) · Agent tasks (recurring monitoring, deadline/exam prep, parallel multi-part research) · Skills (platform/agent-created/user-created) · Streak · Notifications (4 categories) · Institutional/bulk tier (lightly specified, correctly so).
 
 No new findings here beyond what's already covered in §1–3 and §6.
 
@@ -195,7 +195,7 @@ Two real gaps, both unaddressed anywhere upstream or in the blueprint:
 
 | | Core (Aimware-built, always available) | Extensible (student- or system-assisted) |
 |---|---|---|
-| Always present | Baseline grounded retrieval, Elicit/Firecrawl (native), Chat/Library/Writer/Dashboard surfaces, platform-provided skills | — |
+| Always present | Baseline grounded retrieval, Firecrawl (native), Chat/Library/Writer/Dashboard surfaces, platform-provided skills | — |
 | Semi-extensible | — | Agent-created skills (system proposes, student accepts/edits) |
 | Fully extensible | — | User-created skills (Escape), publishable to a shared community library after a lightweight review (#7 above) |
 | Not present at any tier | Third-party connectors, MCP tool access | — |

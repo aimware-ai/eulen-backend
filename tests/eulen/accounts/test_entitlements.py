@@ -129,10 +129,10 @@ def test_the_matrix_matches_the_blueprint_row_by_row() -> None:
 
 
 def test_the_mach_deep_research_allowance_carries_no_number() -> None:
-    """§33.2 item 2 defers Mach's numeric Deep Research allowance pending Elicit's real
-    terms, and the plan places the enforcing number in Phase 10. `LIMITED` is a state,
-    not a quantity — publishing an invented allowance would make a deferred decision
-    look like a made one."""
+    """§33.2 item 2 defers Mach's numeric Deep Research allowance pending a Deep Research
+    cost re-derived now that Elicit is removed (§10.8), and the plan places the enforcing
+    number in Phase 10. `LIMITED` is a state, not a quantity — publishing an invented
+    allowance would make a deferred decision look like a made one."""
     assert MATRIX[Tier.MACH].deep_research is DeepResearchAccess.LIMITED
     assert not hasattr(MATRIX[Tier.MACH], "deep_research_allowance")
 

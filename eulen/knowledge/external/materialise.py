@@ -26,11 +26,17 @@ moment of retrieval — and §32.61's own boundary paragraph says it "has no bea
 principle." The exclusions that bind external content are enforced before this module runs:
 JSTOR is never queried, and a retracted DOI never reaches it.
 
-**Abstract-only material stays abstract-only, visibly** (§10.8, §32.41). Elicit's `Paper`
-schema has no `fullText` field and access is abstract-only unless the item is open access,
-so what is written is the span actually retrieved and nothing is inferred beyond it. The
-citation enforcer then verifies against that span, which is what stops a grounded answer
-implying full-text access Eulen does not have.
+**Abstract-only material stays abstract-only, visibly** (§10.9, §32.41). What is written is
+the span actually retrieved and nothing is inferred beyond it — an abstract from
+`search_papers` is written as an abstract, a passage `read_paper` found inside the paper's
+body is written as a passage, and each carries its own `disclosure` saying which
+(`ExternalCandidate.disclosure`) rather than the two being indistinguishable once stored.
+The citation enforcer then verifies against that exact span, which is what stops a grounded
+answer implying full-text access Eulen does not have. This generalises a rule first written
+for Elicit's `Paper` schema, which had no `fullText` field and was abstract-only unless the
+item was open access; Elicit is removed (§10.8), and the rule outlived it because the same
+shape of gap — a provider that sometimes gives you the whole document and sometimes only a
+summary of it — recurs with every abstract-and-full-text source, Firecrawl included.
 
 **No page, no bbox** — and both together, as `corpus_chunks`' check constraint requires. A
 paper abstract and a web page have no page 3, and inventing one would produce a citation
@@ -64,7 +70,7 @@ logger = logging.getLogger(__name__)
 class ExternalCandidate:
     """One result from an external source, before it is anything Eulen can cite.
 
-    Deliberately provider-neutral: OpenAlex, DOAJ, PubMed, arXiv, Springer, Elicit, Firecrawl
+    Deliberately provider-neutral: OpenAlex, DOAJ, PubMed, arXiv, Springer, Firecrawl
     and the web-search providers all produce this shape, so the materialisation, the
     credibility join and the ranking are written once rather than seven times. What differs
     between providers is how the fields are found, which is each provider module's business.
@@ -93,6 +99,23 @@ class ExternalCandidate:
     candidates and so a passage's origin ordering survives into `Passage.score`."""
 
     external_ids: dict[str, str] = field(default_factory=dict)
+
+    disclosure: str | None = None
+    """This candidate's own §22.4 disclosure, overriding whatever `materialise_all`'s
+    caller passed as the batch default — or `None` to take that default, which is every
+    candidate every rung produced before §33.1 item 6.
+
+    **Exists because one rung's output stopped being uniform.** Every rung before Firecrawl's
+    paper index describes its whole result set one way — "peer-reviewed or preprint
+    literature", "a general web page" — so a single `disclosure` argument to
+    `materialise_all` was always the whole story. Rung 4 is the first rung whose own
+    candidates are not one kind of evidence: `search_papers` gives an abstract and
+    `read_paper` gives a passage from inside the same paper, and §10.8's generalised rule —
+    never imply full-text access that was not actually retrieved — means those two need
+    different words in front of the model. Carrying the override on the candidate rather
+    than splitting one rung's materialisation into two calls keeps `materialise_all`'s
+    identity-ordered, one-candidate-per-SAVEPOINT write exactly as it is for every rung,
+    including this one."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,7 +211,10 @@ async def materialise(
             document_id=document.id,
             document_title=document.title,
             text=chunk.text,
-            disclosure=disclosure,
+            # The candidate's own disclosure wins where it set one; see
+            # `ExternalCandidate.disclosure`. Every candidate before §33.1 item 6 leaves it
+            # `None`, so this is the batch default for all of them, unchanged.
+            disclosure=candidate.disclosure or disclosure,
             score=candidate.score,
             page=None,
             bbox=None,

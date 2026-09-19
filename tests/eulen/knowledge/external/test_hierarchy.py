@@ -1,8 +1,11 @@
 """Phase 8's two end-to-end verification items, against real Postgres (§29.3).
 
 - *"Retraction exclusion: a retracted DOI cannot ground an answer."*
-- *"**Elicit-unavailable test**: with the Elicit rung forced unavailable, retrieval completes
-  normally down the hierarchy and the response does not misrepresent what answered."*
+- *"**Provider-unavailable test**: with any one academic provider forced unavailable,
+  retrieval completes normally down the hierarchy and the response does not misrepresent
+  what answered."* (Written against Elicit originally; Elicit is removed, the test is not
+  — §10.1.1's guarantee is about *any* source, and the Elicit removal is the first real
+  exercise of it. `EULEN_BACKEND_IMPLEMENTATION_PLAN.md`'s Phase 8 acceptance criteria.)
 
 Both are asserted against the **real rung** rather than a double, for the reason
 `test_licence_gate.py` gives about `ranking.eligible`: `AcademicSource` consults `excluded`
@@ -37,6 +40,7 @@ from eulen.knowledge.external.language import LanguageVerifier
 from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.external.models import SourceRecord
 from eulen.knowledge.external.pacing import POLICIES, ProviderPacer, ProviderPolicy
+from eulen.knowledge.external.papers import PaperPassageSource
 from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
 from eulen.knowledge.rerank import NoReranker
 from eulen.knowledge.sources import (
@@ -47,6 +51,7 @@ from eulen.knowledge.sources import (
     UnavailableSource,
 )
 from tests.conftest import until_waiting_on_a_lock
+from tests.eulen.knowledge.external.test_papers import StubFirecrawl, hit
 
 RETRACTED_DOI = "10.1016/j.retracted.2019.01"
 SOUND_DOI = "10.1016/j.sound.2024.07"
@@ -224,19 +229,18 @@ async def test_a_paper_retracted_after_it_was_first_seen_stops_grounding(
     assert after.state is CapabilityState.EMPTY
 
 
-# --------------------------------------------------- the Elicit-unavailable test ---
+# ------------------------------------------------ the provider-unavailable test ---
 
 
-async def test_retrieval_completes_with_elicit_unavailable(
+async def test_retrieval_completes_with_a_provider_unavailable(
     session: AsyncSession, database: object
 ) -> None:
     """**Phase 8's sixth verification item, first clause.**
 
-    §0.5: the Elicit commercial agreement is still under negotiation, and *"an unavailable
-    Elicit is a skipped rung, not a degraded process"*. The other six providers answer, and the
-    rung returns normally.
+    §10.1.1's guarantee is about *any* source: an unavailable provider is a skipped rung,
+    not a degraded process. The other providers answer, and the rung returns normally.
     """
-    unavailable = StubProvider("elicit", is_available=False)
+    unavailable = StubProvider("springer", is_available=False)
     working = StubProvider("arxiv", candidates=(candidate(SOUND_DOI, "A replication", SOUND_TEXT),))
 
     outcome = await academic(unavailable, working, database=database).search(request())
@@ -252,11 +256,10 @@ async def test_the_rung_survives_every_keyed_provider_being_unavailable(
 ) -> None:
     """§10.7's stack is deliberately several sources so no one of them is load-bearing.
 
-    An unsigned Elicit contract, an unset Springer key and an unprovisioned OpenAlex key must
+    An unset Springer key and an unprovisioned OpenAlex key must
     not take the rung down when arXiv, DOAJ, Crossref and PubMed need no key at all.
     """
     keyed = [
-        StubProvider("elicit", is_available=False),
         StubProvider("springer", is_available=False),
         StubProvider("openalex", is_available=False),
     ]
@@ -273,7 +276,7 @@ async def test_a_rung_with_nothing_available_is_unavailable_rather_than_broken(
 ) -> None:
     """§32.44: the rung is unavailable only when nothing in it is, which is a configuration
     state rather than a failure."""
-    source = academic(StubProvider("elicit", is_available=False), database=database)
+    source = academic(StubProvider("springer", is_available=False), database=database)
 
     assert not source.available()
 
@@ -316,7 +319,7 @@ async def test_the_answer_says_which_source_it_came_from(
     working = StubProvider("arxiv", candidates=(candidate(SOUND_DOI, "A replication", SOUND_TEXT),))
 
     outcome = await academic(
-        StubProvider("elicit", is_available=False), working, database=database
+        StubProvider("springer", is_available=False), working, database=database
     ).search(request())
 
     block = passage_rendering.block(outcome.passages)
@@ -508,6 +511,89 @@ async def test_the_rung_writes_credibility_in_key_order(
 
     assert outcome.state is CapabilityState.OK
     assert written == [f"doi:{earlier}", f"doi:{later}"]
+
+
+# --------------------------------------------- §33.1 item 6: a second candidate-based rung ---
+
+
+def paper_rung(firecrawl: StubFirecrawl, *, database: object) -> PaperPassageSource:
+    """Rung 4, real — not a `Stub` — so this section proves what the pure `Stub`-based
+    cross-rung dedup test in `tests/eulen/knowledge/test_hierarchy.py` has to assume:
+    that `AcademicSource` and `PaperPassageSource` actually derive the *same*
+    `document_identity` for the same DOI, through their real materialisation paths, not
+    merely that the descent would deduplicate them correctly if they did.
+    """
+    return PaperPassageSource(
+        firecrawl=firecrawl,  # type: ignore[arg-type]
+        pacer=stub_pacer(),
+        database=database,  # type: ignore[arg-type]
+        reranker=NoReranker(),
+        verifier=LanguageVerifier(arabic_ratio=0.25),
+        english_configuration="english",
+        arabic_configuration="arabic",
+        candidate_limit=20,
+        relevance_floor=0.0,
+    )
+
+
+async def test_one_doi_found_by_both_real_rungs_is_cited_once(
+    session: AsyncSession, database: object
+) -> None:
+    """**§33.1 item 6.** Firecrawl's paper index and the academic stack are independent
+    sources that can each discover the same published paper in one turn. Rung 4 is only
+    ever consulted because rung 3 did not already fill `top_k` — exactly the situation
+    where rung 3's own result was thin enough to plausibly have missed what rung 4 also
+    found — so this is not a contrived overlap, and the descent must not show a student one
+    paper under two citation numbers.
+    """
+    shared_doi = "10.1016/j.shared-finding.2024.03"
+    registry = SourceRegistry()
+    registry.register(
+        academic(
+            StubProvider(
+                "arxiv", candidates=(candidate(shared_doi, "A shared finding", SOUND_TEXT),)
+            ),
+            database=database,
+        )
+    )
+    registry.register(
+        paper_rung(
+            StubFirecrawl(
+                hits=(
+                    hit(
+                        "p1",
+                        title="A shared finding",
+                        abstract=SOUND_TEXT,
+                        doi=shared_doi,
+                    ),
+                )
+            ),
+            database=database,
+        )
+    )
+
+    grounding = await retrieval.descend(
+        registry,
+        request=request(),
+        budget=DescentBudget(rung_ceiling=5, seconds=5.0),
+        eligible=None,
+        # A high top_k, so rung 3's single passage does not satisfy the turn and rung 4 is
+        # actually walked — the situation this test exists to cover.
+        top_k=8,
+    )
+
+    academic_outcome = next(
+        o for o in grounding.consultation.outcomes if o.source is SourceKind.ACADEMIC
+    )
+    paper_outcome = next(
+        o for o in grounding.consultation.outcomes if o.source is SourceKind.PAPER_PASSAGES
+    )
+    assert academic_outcome.state is CapabilityState.OK
+    assert paper_outcome.state is CapabilityState.OK  # rung 4 really was asked and answered
+
+    document_ids = {passage.document_id for passage in grounding.passages}
+    assert len(document_ids) == 1
+    assert len(grounding.passages) == 1
 
 
 def test_phase_eight_changed_the_reasons_and_not_the_states() -> None:

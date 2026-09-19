@@ -1,8 +1,8 @@
 """§10.7's academic source stack, one module per API (§10.7, §10.7.1, §10.7.2, §10.8).
 
 **Free and open-access only for MVP** (§10.7). PubMed/PMC's open-access subset, arXiv,
-Springer Nature's free tier, Crossref, DOAJ, OpenAlex and Elicit's own corpus — all usable
-today with no licensing negotiation.
+Springer Nature's free tier, Crossref, DOAJ and OpenAlex — all usable today with no
+licensing negotiation.
 
 - **`openalex`** — OpenAlex. **Metered since February 2026**: a key is mandatory for
   production, $1/day is free, and search is billed at $1 per 1,000 calls (§10.7.2).
@@ -13,10 +13,8 @@ today with no licensing negotiation.
 - **`pubmed`** — PubMed / PMC's open-access subset. Free; a key raises the rate limit.
 - **`arxiv`** — arXiv. Free, Atom XML.
 - **`springer`** — Springer Nature's free tier. Keyed.
-- **`elicit`** — Elicit, **raw-retrieval endpoints only** (§32.41). Commercial agreement
-  still under negotiation (§0.5).
 
-**Three exclusions travel with this package and none is a deferral.**
+**Two exclusions travel with this package and neither is a deferral.**
 
 - **JSTOR is excluded outright** (§10.7). Its terms explicitly prohibit using its data "to
   build, train, fine-tune, or otherwise enhance the output of any LLM" — a hard legal
@@ -25,10 +23,6 @@ today with no licensing negotiation.
 - **Semantic Scholar is unavailable-until-confirmed** (§10.7). It has stated it is not
   currently approving new third-party API keys, so **no ranking signal may hard-depend on
   it**. There is no module, and nothing in `credibility.py` reads a field only it supplies.
-- **Elicit's synthesis endpoints are never called** (§32.41). `POST /sessions/reports` and
-  the Research Agent have no raw-only mode, and using them would put an un-inspectable,
-  un-attributable narrative layer inside a product whose entire trust architecture is
-  per-claim verifiable grounding.
 
 **Every provider degrades to nothing rather than raising into a turn.** §10.11's states are
 fallback triggers, not terminal conditions: a provider that is unconfigured, rate-limited or
@@ -78,7 +72,7 @@ class AcademicProvider(Protocol):
     Narrow on purpose. A provider is asked one question — *what have you got for this query,
     in this language, within this many results* — and everything else about it (its auth
     scheme, its rate limit, whether it costs money per call) is its own concern. That is what
-    lets the rung treat seven very different APIs as a list.
+    lets the rung treat six very different APIs as a list.
 
     **A provider never raises to report unavailability**, for the reason `sources.Source`
     does not: §10.11's states are fallback triggers and an exception is a terminal condition
@@ -204,29 +198,6 @@ async def get_json(
         raise ProviderError(provider, "the response was not JSON") from error
 
 
-async def post_json(
-    client: httpx2.AsyncClient,
-    provider: str,
-    url: str,
-    *,
-    body: Mapping[str, Any],
-    headers: Mapping[str, str] | None = None,
-    timeout: float,
-) -> Any:
-    """One JSON `POST`. The same discipline as `get_json`; Elicit's endpoints are POSTs."""
-    try:
-        response = await client.post(
-            url, json=dict(body), headers=dict(headers or {}), timeout=timeout
-        )
-    except Exception as error:
-        raise ProviderError(provider, type(error).__name__) from error
-    raise_for_status(provider, response)
-    try:
-        return response.json()
-    except Exception as error:
-        raise ProviderError(provider, "the response was not JSON") from error
-
-
 async def get_text(
     client: httpx2.AsyncClient,
     provider: str,
@@ -340,7 +311,6 @@ __all__ = [
     "get_text",
     "int_field",
     "parse_xml",
-    "post_json",
     "raise_for_status",
     "text_field",
 ]

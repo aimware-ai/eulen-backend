@@ -124,7 +124,7 @@ class SourceRecord(Base):
         JSONB, server_default=sql_text("'{}'::jsonb"), nullable=False
     )
     """Every other identifier this work is known by — `openalex`, `pmid`, `pmcid`, `arxiv`,
-    `doaj`, `elicit`.
+    `doaj`.
 
     A document rather than a column each, because the set of providers is configuration
     (§10.1.1's hierarchy is registered, not compiled) and adding one must not be a

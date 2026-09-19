@@ -1204,18 +1204,22 @@ an already-decided character, not a second voice being independently invented.
 Verified via `doc/ACADEMIC_SOURCE_RESEARCH.md` — facts and founder decisions, not
 new claims made here.
 
-**Elicit's raw-retrieval path is real, not assumed.** Verified directly against
-Elicit's OpenAPI spec: `POST /search/papers` and `POST /search/trials` return only
-structured metadata and abstracts, with no LLM-generated field in either schema —
-Eulen's own model can reason over Elicit-retrieved material without double-
-processing through Elicit's synthesis layer, exactly as the citation-grounding UX
-(§6.2) assumes. Full paper text is not available in the general case (abstract-only
-unless open-access) — the grounding UX should never imply full-text access it
-doesn't have.
+**Superseded [DECIDED — founder, 2026-09-18]: Elicit is removed as a dependency and
+a candidate** (`EULEN_BACKEND_ARCHITECTURE.md` §10.8). It never answered the
+Enterprise-plan enquiry and its remaining commercial plans do not meet Eulen's
+production requirements. The verification below is kept as the historical record of
+what was confirmed before that decision, not as a claim about current integration.
+
+**Elicit's raw-retrieval path was verified real, not assumed, while it was still a
+candidate.** Verified directly against Elicit's OpenAPI spec: `POST /search/papers`
+and `POST /search/trials` returned only structured metadata and abstracts, with no
+LLM-generated field in either schema — the abstract-only, never-full-text framing
+this verification established outlived the vendor and still governs every academic
+source's grounding UX (§6.2, `EULEN_BACKEND_ARCHITECTURE.md` §10.8).
 
 **Source stack for MVP, per the founder's decision: free/open-access only.**
-PubMed/PMC (Open Access subset), arXiv, Springer Nature's free tier, CrossRef, DOAJ,
-and Elicit's own corpus — all usable today with no licensing negotiation. Scopus,
+PubMed/PMC (Open Access subset), arXiv, Springer Nature's free tier, CrossRef and
+DOAJ — all usable today with no licensing negotiation. Scopus,
 IEEE Xplore, and ScienceDirect all require a paid/negotiated commercial license and
 stay a named future option, not silently dropped, if broader journal coverage is
 ever funded. **JSTOR is excluded outright, not deferred** — its terms explicitly
@@ -1309,7 +1313,8 @@ doesn't mistake "this document didn't mention it" for "this document decided it"
 - **Shape:** a full workspace — Chat, Library, Writer, Dashboard, and (Escape)
   Council — not a single chat window.
 - **Trust mechanism:** every grounded claim shows its source, inline, checkable,
-  always; Elicit's own raw-retrieval path is verified real, not assumed (§12.7).
+  always; the academic source stack's raw-retrieval path is verified real, not
+  assumed (§12.7).
 - **Escalation:** deep research is offered — auto-suggested or manually triggered,
   never sprung or hidden.
 - **Deliberation:** Council (Escape) makes Eulen's own reasoning process visible by

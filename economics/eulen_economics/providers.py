@@ -100,10 +100,12 @@ def default_action_assumptions() -> ActionAssumptions:
         attachment_cost_per_page_usd=0.0032,
         # ASSUMED: average attachment length.
         attachment_avg_pages=5,
-        # ASSUMED entirely -- no per-call Elicit API price exists (Elicit is
-        # sold as a flat monthly seat, doc/ELICIT_RESEARCH.md Sec 10).
-        # Amortizes a $49/mo Pro seat over an ASSUMED 100 Deep-Research-
-        # triggering calls/month.
+        # ASSUMED entirely, and now stale bookkeeping rather than a live estimate:
+        # Elicit is removed as a dependency (EULEN_BACKEND_ARCHITECTURE.md Sec 33.2
+        # item 1, founder decision 2026-09-18), and this amortizes a $49/mo seat
+        # nobody is buying over an ASSUMED 100 Deep-Research-triggering calls/month.
+        # Pending re-derivation from what Deep Research actually costs without it
+        # (item 2, doc/ELICIT_RESEARCH.md Sec 10 for the original basis).
         deep_research_cost_usd=0.49,
         # ASSUMED: doc/EULEN_UX_BLUEPRINT.md Sec 7.6 Council spec -- 4
         # independent agents plus 1 synthesis pass, each at High-reasoning

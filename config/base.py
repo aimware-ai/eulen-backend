@@ -11,7 +11,7 @@ Four rules govern this module, each from a recorded decision:
    `INFERENCE_BASE_URL`), never vendor-named, so changing a provider costs no rename
    anywhere in the configuration surface (§30.3, §32.67). Where a capability has a
    single architecturally-decided provider rather than an interface with
-   implementations -- Stripe (§19.1), Elicit (§10.8), Firecrawl (§32.42), Sentry
+   implementations -- Stripe (§19.1), Firecrawl (§32.42), Sentry
    (§32.17) -- the vendor name is the capability's name and is used as such.
 2. **Production refuses to boot without the secrets that must never silently fall
    back** -- `DATABASE_URL`, `REDIS_URL`, the provider key, the Stripe secrets and the
@@ -726,10 +726,11 @@ class AppSettings(BaseSettings):
     """One Deep Research run (§18.3).
 
     The single largest weight in the model, and the least certain: it amortizes a
-    $49/month Elicit seat over an assumed 100 calls a month, and §33.2 item 1 records
-    that the divisor is arbitrary because Elicit's real terms have never been
-    established. It is configuration precisely so that a commercial conversation moves a
-    variable rather than a release."""
+    $49/month seat nobody is buying over an assumed 100 calls a month. §33.2 item 1
+    closed the Elicit dependency this number was built against on 2026-09-18, and §33.2
+    item 2 records that the number is now stale bookkeeping pending re-derivation from
+    what Deep Research actually costs without it -- not a live estimate. It stays
+    configuration so that re-deriving it moves a variable rather than a release."""
 
     credit_weight_web_search: float = Field(default=31.58, gt=0.0)
     """One web-search call, drawn from the separate quota rather than the general pool
@@ -849,11 +850,6 @@ class AppSettings(BaseSettings):
 
     # ----------------------------------------------- external retrieval (§10) — P8 ---
 
-    elicit_api_key: str | None = None
-    """Elicit credential, used only against the raw-retrieval endpoints
-    `/search/papers` and `/search/trials` (§10.8, §32.41). An unavailable Elicit is a
-    skipped rung of §10.1.1's hierarchy, never a failure."""
-
     firecrawl_api_key: str | None = None
     """Firecrawl hosted-API credential. Hosted only -- the server is AGPL-3.0 and
     self-hosting is architecturally excluded (§28, §32.42)."""
@@ -870,8 +866,8 @@ class AppSettings(BaseSettings):
     deliberately named after the vendor rather than sitting behind
     `web_search_provider`/`web_search_api_key`'s one interface.
 
-    **Exempted from `SWAPPABLE_VENDOR_NAMES`'s rule for the same reason `stripe`,
-    `elicit` and `firecrawl` already are** (`tests/config/test_configuration_surface.py`):
+    **Exempted from `SWAPPABLE_VENDOR_NAMES`'s rule for the same reason `stripe` and
+    `firecrawl` already are** (`tests/config/test_configuration_surface.py`):
     the vendor identity here *is* the capability, not an implementation detail to hide
     behind an interface. A head-to-head comparison needs both providers' credentials live
     at once, which one swappable variable structurally cannot hold — reading them straight
@@ -893,7 +889,7 @@ class AppSettings(BaseSettings):
     has to be something configuration can decide.
 
     Names are §32.73's vendor keys: `arxiv`, `doaj`, `pubmed`, `openalex`, `springer`,
-    `elicit`, `crossref`, `brave`, `tavily`, `firecrawl`. An unrecognised name is a boot
+    `crossref`, `brave`, `tavily`, `firecrawl`. An unrecognised name is a boot
     failure rather than a no-op, because a deployment that believed it had stopped calling a
     vendor would otherwise still be calling it (§30.3). Supplied as a JSON array, e.g.
     `["arxiv"]`; the empty default disables nothing.
@@ -1230,17 +1226,18 @@ class AppSettings(BaseSettings):
     """Mach's "limited" Deep Research allowance, as a run count per rolling 5 days
     (§12.4, §33.2 item 2).
 
-    **This number is not founder-decided.** §33.2 item 2 defers the numeric allowance
-    explicitly pending item 1 — Elicit's real licensing terms, which the 2,579-credit
-    weight itself is provisionally amortized from — and the implementation plan places
-    the enforcing parameter here as "ships configurable" rather than holding the whole
-    tier gate for a commercial conversation. **A run-count cap rather than a
+    **This number is not founder-decided.** §33.2 item 2 defers the numeric allowance —
+    no longer pending item 1, which closed 2026-09-18 with Elicit removed as a
+    dependency, but pending a Deep Research cost re-derived without the seat the
+    2,579-credit weight used to amortize — and the implementation plan places the
+    enforcing parameter here as "ships configurable" rather than holding the whole
+    tier gate for that re-derivation. **A run-count cap rather than a
     credit-weight cap, deliberately**: §12.5 records that one Deep Research call
     already costs more than Mach's *entire* 5-day general-pool capacity
     (2,579 against 2,376), so a credit-weight gate on top of the general pool would
     refuse every Mach attempt outright regardless of this setting — which is not what
     "limited" means. Counted independently of the general pool's own admission check,
-    both of which a run must pass. **Revisit alongside §33.2 item 1** rather than
+    both of which a run must pass. **Revisit alongside §33.2 item 2** rather than
     trusting this default as calibrated."""
 
     council_panelist_count: int = Field(default=4, gt=0)

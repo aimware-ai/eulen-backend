@@ -1,37 +1,61 @@
-"""Rung 4: Firecrawl's passage-level paper index (§10.9, §33.1 item 6).
+"""Rung 4: Firecrawl's research paper index (§10.9, §33.1 item 6).
 
-**Why it is rung 4 and not part of rung 3** is what most of these assert. §10.9 records three
-caveats — roughly 90% biomedical and life-sciences coverage plus arXiv, **no Arabic coverage
-at all**, and recall against Elicit not yet measured bilingually — so it is adopted as a
-*supplement, not a replacement for Elicit* until §33.1 item 6's measurement is made.
+**§33.1 item 6 measured the defect these tests are written against.** `read_paper` yields a
+passage for roughly one paper in five; the original design kept only passages, so four
+papers in five that `search_papers` had already found — abstract, identity and all — were
+discarded, and the rung reported `empty` on turns where the index plainly had not been. The
+tests below prove the fix: an abstract survives on its own, a passage is separate evidence
+about the same paper rather than a replacement for its abstract, and neither Firecrawl's own
+identity for a paper nor its retraction status depends on whether `read_paper` happened to
+find something inside it.
 
-The Arabic case is the one worth reading twice. A source with no Arabic corpus reports
-`absent` rather than `empty`, because "the index was searched and had nothing" would be a
-false description of a scope that does not exist — and telling a student their question has
-no literature when the index simply does not cover their language is a false statement about
-the literature (§10.11, §32.44).
+**The Arabic case is still worth reading twice, but the answer changed.** §10.9 still records
+that this index has no Arabic coverage — that has not been measured to be false — but the
+rung no longer takes that as a reason to skip asking. It is caught the same way rung 3
+catches the identical problem for its own mostly-English providers: a candidate's declared
+language is re-verified against its actual text, and an index with nothing in the requested
+language produces candidates that fail that check, which is `empty` — searched, and nothing
+answered in that language — not `absent`.
 """
 
 from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import Environment, load_settings
 from eulen.data.redis import RedisConnection
-from eulen.knowledge.external.firecrawl import PaperPassage
+from eulen.knowledge.external.credibility import CredibilityStore
+from eulen.knowledge.external.firecrawl import (
+    PaperMetadata,
+    PaperPassage,
+    PaperRead,
+    PaperSearchHit,
+)
 from eulen.knowledge.external.language import LanguageVerifier
+from eulen.knowledge.external.models import SourceRecord
 from eulen.knowledge.external.pacing import ProviderPacer
-from eulen.knowledge.external.papers import MAX_PAPERS_READ, PaperPassageSource
-from eulen.knowledge.models import CapabilityState
+from eulen.knowledge.external.papers import ABSTRACT_DISCLOSURE, MAX_PAPERS_READ, PaperPassageSource
+from eulen.knowledge.models import CapabilityState, NotCheckedReason
 from eulen.knowledge.rerank import NoReranker
 from eulen.knowledge.sources import SourceKind, SourceRequest
 
-PASSAGE = (
+ABSTRACT = (
     "Chloroplast thylakoid membranes convert absorbed light into a proton gradient that "
     "drives ATP synthesis, which the Calvin cycle then uses to fix carbon dioxide."
+)
+PASSAGE_TEXT = (
+    "In this study, the thylakoid membrane's proton-motive force was measured directly "
+    "under varying light intensities to quantify the ATP synthase flux rate."
+)
+ARABIC_ABSTRACT = (
+    "تعمل أغشية الثايلاكويد في البلاستيدات الخضراء على تحويل الضوء الممتص إلى تدرج بروتوني "
+    "يقود تخليق الأدينوسين ثلاثي الفوسفات الذي تستخدمه دورة كالفن بعد ذلك لتثبيت ثاني أكسيد "
+    "الكربون."
 )
 
 
@@ -40,25 +64,28 @@ class StubFirecrawl:
     """A Firecrawl client scripted per method."""
 
     configured: bool = True
-    papers: tuple[str, ...] = ()
-    passages: dict[str, tuple[PaperPassage, ...]] = field(default_factory=dict)
+    hits: tuple[PaperSearchHit, ...] = ()
+    reads: dict[str, PaperRead] = field(default_factory=dict)
     failures: set[str] = field(default_factory=set)
     read_calls: list[str] = field(default_factory=list)
+    search_calls: list[int] = field(default_factory=list)
+    search_fails: bool = False
 
     @property
     def is_configured(self) -> bool:
         return self.configured
 
-    async def search_papers(self, query: str, *, limit: int) -> tuple[str, ...]:
-        return self.papers
+    async def search_papers(self, query: str, *, limit: int) -> tuple[PaperSearchHit, ...]:
+        self.search_calls.append(limit)
+        if self.search_fails:
+            raise RuntimeError("firecrawl is down")
+        return self.hits
 
-    async def read_paper(
-        self, paper_id: str, question: str, *, limit: int
-    ) -> tuple[PaperPassage, ...]:
+    async def read_paper(self, paper_id: str, question: str, *, limit: int) -> PaperRead:
         self.read_calls.append(paper_id)
         if paper_id in self.failures:
             raise RuntimeError(f"{paper_id} could not be read")
-        return self.passages.get(paper_id, ())
+        return self.reads.get(paper_id, PaperRead(paper=None, passages=()))
 
 
 def unpaced() -> ProviderPacer:
@@ -73,7 +100,9 @@ def unpaced() -> ProviderPacer:
     )
 
 
-def rung(firecrawl: StubFirecrawl, *, database: object = None) -> PaperPassageSource:
+def rung(
+    firecrawl: StubFirecrawl, *, database: object = None, candidate_limit: int = 20
+) -> PaperPassageSource:
     return PaperPassageSource(
         firecrawl=firecrawl,  # type: ignore[arg-type]
         pacer=unpaced(),
@@ -82,6 +111,7 @@ def rung(firecrawl: StubFirecrawl, *, database: object = None) -> PaperPassageSo
         verifier=LanguageVerifier(arabic_ratio=0.25),
         english_configuration="english",
         arabic_configuration="arabic",
+        candidate_limit=candidate_limit,
         relevance_floor=0.0,
     )
 
@@ -99,8 +129,33 @@ def request(**overrides: object) -> SourceRequest:
     return SourceRequest(**fields)  # type: ignore[arg-type]
 
 
-def passage(paper_id: str, text: str = PASSAGE) -> PaperPassage:
+def hit(
+    paper_id: str,
+    *,
+    title: str = "A paper",
+    abstract: str = ABSTRACT,
+    doi: str = "",
+    external_ids: dict[str, str] | None = None,
+    score: float = 0.5,
+) -> PaperSearchHit:
+    return PaperSearchHit(
+        paper_id=paper_id,
+        title=title,
+        abstract=abstract,
+        doi=doi,
+        external_ids=external_ids or {},
+        score=score,
+    )
+
+
+def passage(paper_id: str, text: str = PASSAGE_TEXT) -> PaperPassage:
     return PaperPassage(paper_id=paper_id, text=text, title="A paper", url="https://a.test/p")
+
+
+def read(
+    *, paper: PaperMetadata | None = None, passages: tuple[PaperPassage, ...] = ()
+) -> PaperRead:
+    return PaperRead(paper=paper, passages=passages)
 
 
 # ---------------------------------------------------------------- availability ---
@@ -114,97 +169,201 @@ def test_the_rung_is_unavailable_without_a_firecrawl_key() -> None:
 
 
 def test_the_rung_sits_beneath_the_academic_stack() -> None:
-    """§10.9 adopts it as a **supplement, not a replacement for Elicit**, so it is reached
-    only when rung 3 did not satisfy the turn."""
+    """§10.9 adopts it as a **supplement**, so it is reached only when rung 3 did not
+    satisfy the turn."""
     from eulen.knowledge.sources import default_rung
 
     assert default_rung(SourceKind.PAPER_PASSAGES) > default_rung(SourceKind.ACADEMIC)
 
 
-# ------------------------------------------------------------ the Arabic exclusion ---
+# -------------------------------------------------------- bilingual behaviour ---
 
 
-async def test_an_arabic_turn_reports_absent_rather_than_empty() -> None:
-    """**§10.9: this index has no Arabic coverage.**
+async def test_an_english_only_index_reports_empty_not_absent_for_arabic() -> None:
+    """**§10.9: this index has no Arabic coverage — verified per turn, not assumed.**
 
-    `empty` would say the index was searched and had nothing, which is a false description of
-    a scope that does not exist. §22.1 makes Arabic an equal language, so a source that cannot
-    serve it must say *that* rather than implying the literature is thin.
+    §33.1 item 6's redesign removed the blanket short-circuit: an Arabic-declared candidate
+    whose actual text is English is caught by the same re-verification rung 3 already
+    applies to the identical problem, and fails it — which is `empty`, not `absent`. `absent`
+    is reserved for a scope that structurally cannot exist (no silo for this university); an
+    index that could contain Arabic content and today does not is the situation rung 3
+    already reports as `empty` for its own mostly-English providers.
     """
-    firecrawl = StubFirecrawl(papers=("p1",), passages={"p1": (passage("p1"),)})
+    firecrawl = StubFirecrawl(hits=(hit("p1", abstract=ABSTRACT),))
 
     outcome = await rung(firecrawl).search(request(language="ar"))
 
-    assert outcome.state is CapabilityState.ABSENT
+    assert outcome.state is CapabilityState.EMPTY
     assert outcome.passages == ()
-    assert firecrawl.read_calls == []
+    # The index was genuinely asked — unlike the old short-circuit, which never called it.
+    assert firecrawl.search_calls == [20]
 
 
-async def test_an_arabic_regional_subtag_is_still_arabic() -> None:
-    outcome = await rung(StubFirecrawl()).search(request(language="ar-JO"))
+async def test_arabic_evidence_is_not_structurally_blocked(
+    session: AsyncSession, database: object
+) -> None:
+    """The mechanism admits Arabic evidence when the text actually supports it — proving
+    `empty` above is a fact about the corpus, not a rule hard-coded against the language."""
+    firecrawl = StubFirecrawl(hits=(hit("p1", title="ورقة بحثية", abstract=ARABIC_ABSTRACT),))
 
-    assert outcome.state is CapabilityState.ABSENT
+    outcome = await rung(firecrawl, database=database).search(
+        request(language="ar", query="كيف تعمل أغشية الثايلاكويد")
+    )
+
+    assert outcome.state is CapabilityState.OK
+    assert any(ARABIC_ABSTRACT in p.text for p in outcome.passages)
 
 
 # ---------------------------------------------------------------------- results ---
 
 
-async def test_no_papers_found_is_empty() -> None:
-    outcome = await rung(StubFirecrawl(papers=())).search(request())
+async def test_no_hits_is_empty() -> None:
+    outcome = await rung(StubFirecrawl(hits=())).search(request())
 
     assert outcome.state is CapabilityState.EMPTY
 
 
-async def test_papers_found_but_no_passages_is_empty() -> None:
-    """The index had the papers and none of them answered the question — a real `empty`."""
-    outcome = await rung(StubFirecrawl(papers=("p1",), passages={})).search(request())
+@dataclass
+class _AlwaysRefusesPacer:
+    """A fake of §32.73's gate that refuses every reservation without touching Redis.
 
-    assert outcome.state is CapabilityState.EMPTY
-
-
-async def test_only_the_top_few_papers_are_read() -> None:
-    """`read_paper` is a per-paper call, so this multiplies directly.
-
-    Reading twenty candidates would spend twenty round trips inside one rung's share of the
-    descent budget (§10.1.1) for passages the reranker is about to discard.
+    Duck-typed against the one method `PaperPassageSource` calls — `reserve` — rather than
+    a real `ProviderPacer`, because forcing a genuine refusal through the real gate needs an
+    actual exhausted rate-limit state in Redis, which is a fact about the broker and not
+    about this rung's response to being refused.
     """
-    firecrawl = StubFirecrawl(papers=tuple(f"p{index}" for index in range(20)))
 
-    await rung(firecrawl).search(request())
+    def reserve(
+        self, vendor: str, *, timeout_seconds: float, background: bool = False
+    ) -> object:
+        from collections.abc import AsyncIterator
+        from contextlib import asynccontextmanager
 
-    assert len(firecrawl.read_calls) == MAX_PAPERS_READ
+        from eulen.knowledge.external.pacing import PacingDecision
+
+        @asynccontextmanager
+        async def _refused() -> AsyncIterator[PacingDecision]:
+            yield PacingDecision(allowed=False)
+
+        return _refused()
 
 
-async def test_one_unreadable_paper_does_not_cost_the_rung() -> None:
-    """§10.1.1's tolerance for a missing source, one level down."""
-    firecrawl = StubFirecrawl(
-        papers=("p1", "p2"), passages={"p2": (passage("p2"),)}, failures={"p1"}
+async def test_a_pacing_refusal_on_search_is_not_checked_rather_than_empty() -> None:
+    """§32.73's gate refusing the initial call is "Eulen chose not to look", which is the
+    same fact `AcademicSource` already reports as `not_checked`/`rate_limited` when its own
+    fan-out is paced out entirely — not `empty`, which would claim the index had nothing."""
+    firecrawl = StubFirecrawl(hits=(hit("p1"),))
+    source = PaperPassageSource(
+        firecrawl=firecrawl,  # type: ignore[arg-type]
+        pacer=_AlwaysRefusesPacer(),  # type: ignore[arg-type]
+        database=None,  # type: ignore[arg-type]
+        reranker=NoReranker(),
+        verifier=LanguageVerifier(arabic_ratio=0.25),
+        english_configuration="english",
+        arabic_configuration="arabic",
+        candidate_limit=20,
+        relevance_floor=0.0,
     )
 
-    outcome = await rung(firecrawl, database=None).search(request())
+    outcome = await source.search(request())
 
-    # With no database the materialisation step fails and the rung reports `error` rather
-    # than inventing passages — but both papers were attempted, which is the property here.
+    assert outcome.state is CapabilityState.NOT_CHECKED
+    assert outcome.not_checked_reason is NotCheckedReason.RATE_LIMITED
+    assert firecrawl.search_calls == []
+
+
+async def test_an_abstract_survives_with_no_passage_at_all(
+    session: AsyncSession, database: object
+) -> None:
+    """**The defect §33.1 item 6 found, fixed.** `read_paper` yielding nothing for a paper
+    `search_papers` already found with an abstract no longer costs the rung that evidence —
+    it is `ok`, not `empty`."""
+    firecrawl = StubFirecrawl(
+        hits=(hit("p1", abstract=ABSTRACT),), reads={"p1": read(passages=())}
+    )
+
+    outcome = await rung(firecrawl, database=database).search(request())
+
+    assert outcome.state is CapabilityState.OK
+    assert outcome.passages
+    assert all(p.disclosure == ABSTRACT_DISCLOSURE for p in outcome.passages)
+
+
+async def test_hits_with_nothing_quotable_and_no_passages_is_empty() -> None:
+    """A hit with an empty abstract and no passage is genuinely nothing — the honest
+    `empty`, not a fabricated `ok`."""
+    firecrawl = StubFirecrawl(hits=(hit("p1", abstract=""),), reads={"p1": read()})
+
+    outcome = await rung(firecrawl).search(request())
+
+    assert outcome.state is CapabilityState.EMPTY
+
+
+async def test_a_read_paper_abstract_backfills_an_empty_search_time_one(
+    session: AsyncSession, database: object
+) -> None:
+    """`search_papers` gave nothing quotable for this hit; `read_paper`'s own copy of the
+    paper's record did. The paper is real evidence either way."""
+    firecrawl = StubFirecrawl(
+        hits=(hit("p1", abstract=""),),
+        reads={"p1": read(paper=PaperMetadata(title="Read title", abstract=ABSTRACT))},
+    )
+
+    outcome = await rung(firecrawl, database=database).search(request())
+
+    assert outcome.state is CapabilityState.OK
+    assert any(ABSTRACT in p.text for p in outcome.passages)
+
+
+async def test_the_top_few_by_score_are_read_not_the_first_few(
+    session: AsyncSession, database: object
+) -> None:
+    """`read_paper` is a per-paper call, so this multiplies directly — and Firecrawl's own
+    relevance ranking, not response order, decides which hits are worth it."""
+    hits = tuple(hit(f"p{i}", score=float(i)) for i in range(20))  # p19 scores highest
+    firecrawl = StubFirecrawl(hits=hits)
+
+    await rung(firecrawl, database=database).search(request())
+
+    assert len(firecrawl.read_calls) == MAX_PAPERS_READ
+    assert set(firecrawl.read_calls) == {"p19", "p18", "p17", "p16"}
+
+
+async def test_candidate_limit_controls_how_wide_search_papers_is_asked() -> None:
+    """No database needed: an empty `search_papers` result never reaches the ranking
+    stage."""
+    firecrawl = StubFirecrawl(hits=())
+
+    await rung(firecrawl, candidate_limit=37).search(request())
+
+    assert firecrawl.search_calls == [37]
+
+
+async def test_one_unreadable_paper_still_contributes_its_abstract(
+    session: AsyncSession, database: object
+) -> None:
+    """§10.1.1's tolerance for a missing source, one level down: a `read_paper` failure
+    costs that paper's passage-level enrichment and nothing else."""
+    firecrawl = StubFirecrawl(
+        hits=(
+            hit("p1", abstract=ABSTRACT, score=1.0),
+            hit("p2", abstract="a second abstract", score=0.9),
+        ),
+        reads={"p2": read(passages=(passage("p2"),))},
+        failures={"p1"},
+    )
+
+    outcome = await rung(firecrawl, database=database).search(request())
+
     assert set(firecrawl.read_calls) == {"p1", "p2"}
-    assert outcome.state in (CapabilityState.ERROR, CapabilityState.OK)
+    assert outcome.state is CapabilityState.OK
+    assert any(ABSTRACT in p.text for p in outcome.passages)
+    assert any(PASSAGE_TEXT in p.text for p in outcome.passages)
 
 
-async def test_a_failing_client_is_an_error_rather_than_an_empty() -> None:
+async def test_a_failing_search_client_is_an_error_rather_than_an_empty() -> None:
     """§10.11: nothing was learned about whether the material exists."""
-
-    @dataclass
-    class Broken:
-        is_configured: bool = True
-
-        async def search_papers(self, query: str, *, limit: int) -> tuple[str, ...]:
-            raise RuntimeError("firecrawl is down")
-
-        async def read_paper(
-            self, paper_id: str, question: str, *, limit: int
-        ) -> tuple[PaperPassage, ...]:  # pragma: no cover - never reached
-            return ()
-
-    outcome = await rung(Broken()).search(request())  # type: ignore[arg-type]
+    outcome = await rung(StubFirecrawl(search_fails=True)).search(request())
 
     assert outcome.state is CapabilityState.ERROR
 
@@ -212,15 +371,40 @@ async def test_a_failing_client_is_an_error_rather_than_an_empty() -> None:
 # ------------------------------------------------------------- database-backed ---
 
 
+async def test_an_abstract_and_a_passage_are_separate_citable_units(
+    session: AsyncSession, database: object
+) -> None:
+    """An abstract and a body excerpt are different evidence about the same paper, and
+    §10.8's rule against implying full-text access that was not retrieved is what keeps
+    them labelled differently rather than merged into one."""
+    firecrawl = StubFirecrawl(
+        hits=(hit("p1", abstract=ABSTRACT),), reads={"p1": read(passages=(passage("p1"),))}
+    )
+
+    outcome = await rung(firecrawl, database=database).search(request())
+
+    assert outcome.state is CapabilityState.OK
+    disclosures = {p.disclosure for p in outcome.passages}
+    assert disclosures == {ABSTRACT_DISCLOSURE, SourceKind.PAPER_PASSAGES.disclosure}
+    bodies = {p.text for p in outcome.passages}
+    assert ABSTRACT in bodies
+    assert PASSAGE_TEXT in bodies
+
+
 async def test_passages_become_citable_chunks(session: AsyncSession, database: object) -> None:
     """Every passage must be a real `corpus_chunks` row before it can be cited (§10.12)."""
-    firecrawl = StubFirecrawl(papers=("p1",), passages={"p1": (passage("p1"),)})
+    firecrawl = StubFirecrawl(
+        hits=(hit("p1", abstract=ABSTRACT),), reads={"p1": read(passages=(passage("p1"),))}
+    )
 
     outcome = await rung(firecrawl, database=database).search(request())
 
     assert outcome.state is CapabilityState.OK
     assert outcome.passages
-    assert all(p.disclosure == SourceKind.PAPER_PASSAGES.disclosure for p in outcome.passages)
+    assert all(
+        p.disclosure in (ABSTRACT_DISCLOSURE, SourceKind.PAPER_PASSAGES.disclosure)
+        for p in outcome.passages
+    )
 
 
 async def test_two_questions_about_one_paper_do_not_overwrite_each_other(
@@ -236,11 +420,54 @@ async def test_two_questions_about_one_paper_do_not_overwrite_each_other(
     other = "A different passage entirely, about carbon fixation rates in C4 plants under heat."
 
     first = await rung(
-        StubFirecrawl(papers=("p1",), passages={"p1": (passage("p1"),)}), database=database
+        StubFirecrawl(
+            hits=(hit("p1", abstract=""),), reads={"p1": read(passages=(passage("p1"),))}
+        ),
+        database=database,
     ).search(request())
     second = await rung(
-        StubFirecrawl(papers=("p1",), passages={"p1": (passage("p1", other),)}), database=database
+        StubFirecrawl(
+            hits=(hit("p1", abstract=""),), reads={"p1": read(passages=(passage("p1", other),))}
+        ),
+        database=database,
     ).search(request(query="how do C4 plants fix carbon under heat"))
 
     assert first.passages and second.passages
     assert {p.document_id for p in first.passages} != {p.document_id for p in second.passages}
+
+
+async def test_a_retracted_doi_found_by_firecrawl_cannot_ground_an_answer(
+    session: AsyncSession, database: object
+) -> None:
+    """§32.40's exclusion is a property of the DOI, not of which vendor surfaced it. A
+    paper Crossref's sweep has already marked retracted must not ground an answer whether
+    OpenAlex found it, Firecrawl found it, or both did in the same turn.
+    """
+    retracted_doi = "10.1016/j.firecrawl-retracted.2019.01"
+    await CredibilityStore().set_retracted(session, [retracted_doi], now=datetime.now(UTC))
+    await session.commit()
+
+    firecrawl = StubFirecrawl(hits=(hit("p1", abstract=ABSTRACT, doi=retracted_doi),))
+
+    outcome = await rung(firecrawl, database=database).search(request())
+
+    assert outcome.state is CapabilityState.EMPTY
+    assert outcome.passages == ()
+
+
+async def test_a_firecrawl_doi_is_written_to_source_records(
+    session: AsyncSession, database: object
+) -> None:
+    """A DOI-identified paper Firecrawl surfaces joins the same `source_records` table
+    every rung-3 provider writes to — the precondition for the retraction test above, and
+    for a future turn's credibility adjustment to see it."""
+    doi = "10.1016/j.firecrawl-fresh.2024.01"
+    firecrawl = StubFirecrawl(hits=(hit("p1", abstract=ABSTRACT, doi=doi),))
+
+    outcome = await rung(firecrawl, database=database).search(request())
+    assert outcome.state is CapabilityState.OK
+
+    stored = (
+        await session.execute(select(SourceRecord).where(SourceRecord.doi == doi))
+    ).scalar_one()
+    assert stored.doi == doi

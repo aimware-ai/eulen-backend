@@ -33,7 +33,7 @@ SWAPPABLE_VENDOR_NAMES = (
 """Vendors sitting behind an interface or a connection string, whose names must never
 appear in a variable name (§30.3, §32.67).
 
-Deliberately *not* here: `stripe` (§19.1 the sole processor), `elicit` (§10.8),
+Deliberately *not* here: `stripe` (§19.1 the sole processor),
 `firecrawl` (§32.42 hosted-only), `sentry` (§32.17), `turnstile` (§32.16), `grobid`
 (§32.13), and the named academic sources of §10.7. For each of those the vendor *is* the
 capability, decided as such, so the vendor name is the honest name -- a variable called
@@ -50,7 +50,7 @@ VENDOR_NAME_IS_THE_CAPABILITY = (
 )
 """§33.1 item 7's bilingual provider comparison (`tools/websearch_provider.py`,
 `config/base.py`), for the identical reason `SWAPPABLE_VENDOR_NAMES`'s own docstring
-already carves out `stripe`/`elicit`/`firecrawl`/etc.: naming these after the vendor is
+already carves out `stripe`/`firecrawl`/etc.: naming these after the vendor is
 not a production swappability leak, because the vendor identity *is* what the harness
 tests — a head-to-head comparison needs both providers' credentials live at once, which
 one swappable variable (`web_search_api_key`) cannot hold. Listed by exact field name

@@ -264,25 +264,43 @@ async def test_an_empty_map_is_empty() -> None:
 
 
 # ------------------------------------------------------------ the research methods ---
+# §33.1 item 6's redesign: `search_papers` keeps every field a hit carries, not just its
+# identifier, and `read_paper` keeps the paper's own record alongside whatever passages it
+# found. Both are what `papers.py` now builds abstract-level and passage-level evidence
+# from, so a field silently dropped here is evidence silently dropped from the rung.
 
 
-async def test_paper_identifiers_are_read_from_raw_dicts() -> None:
+async def test_paper_ids_are_read_from_raw_dicts_under_any_spelling() -> None:
     """§10.9 records that the research methods return raw camelCase dicts rather than typed
     models — a fact about the SDK, not a gap in it.
 
     Both spellings are accepted because the SDK normalises some keys and not others, and a
     reader that knew only one would silently return no papers.
     """
-    sdk = StubSdk(papers=[{"paperId": "p1"}, {"paper_id": "p2"}, {"id": "p3"}, {"other": "x"}])
+    sdk = StubSdk(
+        papers={
+            "success": True,
+            "results": [
+                {"paperId": "p1"},
+                {"paper_id": "p2"},
+                {"id": "p3"},
+                {"other": "x"},
+            ],
+        }
+    )
 
-    assert await build(sdk).search_papers("x", limit=10) == ("p1", "p2", "p3")
+    hits = await build(sdk).search_papers("x", limit=10)
+
+    assert [hit.paper_id for hit in hits] == ["p1", "p2", "p3"]
 
 
 async def test_a_wrapped_research_result_is_unwrapped() -> None:
     """The research surface has returned both a bare list and a wrapper carrying one."""
     sdk = StubSdk(papers={"data": [{"paperId": "p1"}]})
 
-    assert await build(sdk).search_papers("x", limit=10) == ("p1",)
+    hits = await build(sdk).search_papers("x", limit=10)
+
+    assert [hit.paper_id for hit in hits] == ["p1"]
 
 
 async def test_an_unrecognised_research_shape_yields_nothing() -> None:
@@ -291,18 +309,172 @@ async def test_an_unrecognised_research_shape_yields_nothing() -> None:
     assert await build(StubSdk(papers=42)).search_papers("x", limit=10) == ()
 
 
-async def test_read_paper_returns_passages_with_their_paper() -> None:
-    """The passage-level primitive Elicit's raw path does not provide (§10.9)."""
+async def test_a_search_hit_carries_title_abstract_and_score() -> None:
+    """The evidence §33.1 item 6 found this endpoint already returns and the shipping code
+    used to discard down to a bare identifier."""
     sdk = StubSdk(
-        passages=[
-            {"text": "The relevant passage.", "title": "A paper", "url": "https://a.test/p"},
-            {"passage": "A second one."},
-            {"title": "no text"},
-        ]
+        papers={
+            "results": [
+                {
+                    "paperId": "p1",
+                    "title": "Sleep loss disrupts learning",
+                    "abstract": "Sleep supports memory consolidation.",
+                    "score": 0.91,
+                }
+            ]
+        }
     )
 
-    passages = await build(sdk).read_paper("p1", "does it work", limit=5)
+    hit = (await build(sdk).search_papers("x", limit=10))[0]
 
-    assert [p.text for p in passages] == ["The relevant passage.", "A second one."]
-    assert passages[0].paper_id == "p1"
-    assert passages[0].url == "https://a.test/p"
+    assert hit.title == "Sleep loss disrupts learning"
+    assert hit.abstract == "Sleep supports memory consolidation."
+    assert hit.score == 0.91
+
+
+async def test_a_non_numeric_score_is_not_trusted() -> None:
+    """`0.0` reads as "not given" downstream — never a guess dressed as a real ranking."""
+    sdk = StubSdk(papers={"results": [{"paperId": "p1", "score": "high"}]})
+
+    hit = (await build(sdk).search_papers("x", limit=10))[0]
+
+    assert hit.score == 0.0
+
+
+async def test_the_doi_is_preferred_and_normalised() -> None:
+    """DOI normalisation happens here, matching every other provider in §10.7's stack —
+    each converts a raw response into a typed value at the point it reads it."""
+    sdk = StubSdk(
+        papers={
+            "results": [
+                {
+                    "paperId": "p1",
+                    "ids": {"doi": ["https://doi.org/10.1234/ABC"], "pmid": ["999"]},
+                }
+            ]
+        }
+    )
+
+    hit = (await build(sdk).search_papers("x", limit=10))[0]
+
+    assert hit.doi == "10.1234/abc"
+    assert "doi" not in hit.external_ids
+    assert hit.external_ids["pmid"] == "999"
+
+
+async def test_other_identifiers_survive_with_no_doi() -> None:
+    sdk = StubSdk(
+        papers={"results": [{"paperId": "p1", "ids": {"pmcid": ["PMC123"], "arxiv": []}}]}
+    )
+
+    hit = (await build(sdk).search_papers("x", limit=10))[0]
+
+    assert hit.doi == ""
+    assert hit.external_ids == {"pmcid": "PMC123"}
+
+
+async def test_the_primary_id_is_a_fallback_when_ids_says_nothing() -> None:
+    """`ids` is the structured field and is read first; `primaryId` is Firecrawl's own
+    single scheme-prefixed convenience derived from it, read only where `ids` gave
+    nothing at all."""
+    sdk = StubSdk(
+        papers={"results": [{"paperId": "p1", "ids": {}, "primaryId": "arxiv:2105.05233"}]}
+    )
+
+    hit = (await build(sdk).search_papers("x", limit=10))[0]
+
+    assert hit.doi == ""
+    assert hit.external_ids == {"arxiv": "2105.05233"}
+
+
+async def test_a_doi_shaped_primary_id_falls_back_into_the_doi_field() -> None:
+    sdk = StubSdk(papers={"results": [{"paperId": "p1", "ids": {}, "primaryId": "doi:10.5/x"}]})
+
+    hit = (await build(sdk).search_papers("x", limit=10))[0]
+
+    assert hit.doi == "10.5/x"
+    assert hit.external_ids == {}
+
+
+async def test_a_hit_with_no_identifier_at_all_still_has_a_paper_id() -> None:
+    """Evidence with no external identity is still evidence — it simply cannot be
+    cross-referenced or retraction-checked, which `papers.py` handles honestly rather than
+    dropping the paper."""
+    sdk = StubSdk(papers={"results": [{"paperId": "p1"}]})
+
+    hit = (await build(sdk).search_papers("x", limit=10))[0]
+
+    assert hit.paper_id == "p1"
+    assert hit.doi == ""
+    assert hit.external_ids == {}
+
+
+async def test_read_paper_returns_passages_with_their_paper_id() -> None:
+    """The passage-level primitive an abstract-only source cannot provide (§10.9)."""
+    sdk = StubSdk(
+        passages={
+            "paper": None,
+            "passages": [
+                {"text": "The relevant passage.", "title": "A paper", "url": "https://a.test/p"},
+                {"passage": "A second one."},
+                {"title": "no text"},
+            ],
+        }
+    )
+
+    result = await build(sdk).read_paper("p1", "does it work", limit=5)
+
+    assert [p.text for p in result.passages] == ["The relevant passage.", "A second one."]
+    assert result.passages[0].paper_id == "p1"
+    assert result.passages[0].url == "https://a.test/p"
+
+
+async def test_read_paper_also_returns_the_papers_own_record() -> None:
+    """Both halves of one response, not two — the same GET that finds a passage also
+    returns the paper's own metadata, and §33.1 item 6's redesign is built on keeping it."""
+    sdk = StubSdk(
+        passages={
+            "paper": {
+                "paperId": "p1",
+                "title": "Sleep loss disrupts learning",
+                "abstract": "Sleep supports memory consolidation.",
+                "authors": "A, B, C",
+                "categories": ["neuroscience"],
+                "createdDate": "2021-11-18",
+                "updateDate": "2024-06-01",
+            },
+            "passages": [],
+        }
+    )
+
+    result = await build(sdk).read_paper("p1", "does it work", limit=5)
+
+    assert result.paper is not None
+    assert result.paper.title == "Sleep loss disrupts learning"
+    assert result.paper.abstract == "Sleep supports memory consolidation."
+    assert result.paper.year == 2021
+    assert result.passages == ()
+
+
+async def test_the_year_is_not_backfilled_from_the_index_refresh_date() -> None:
+    """`updateDate` is when Firecrawl's own record was last touched, not when the paper was
+    published — an old paper refreshed recently must not look newly published."""
+    sdk = StubSdk(
+        passages={"paper": {"paperId": "p1", "updateDate": "2024-06-01"}, "passages": []}
+    )
+
+    result = await build(sdk).read_paper("p1", "does it work", limit=5)
+
+    assert result.paper is not None
+    assert result.paper.year is None
+
+
+async def test_a_missing_paper_object_is_none_rather_than_a_crash() -> None:
+    """A response missing `paper` entirely still has real passages to offer; the paper
+    field being unreadable does not cost the rung what the passages found."""
+    sdk = StubSdk(passages={"passages": [{"text": "still here"}]})
+
+    result = await build(sdk).read_paper("p1", "does it work", limit=5)
+
+    assert result.paper is None
+    assert [p.text for p in result.passages] == ["still here"]

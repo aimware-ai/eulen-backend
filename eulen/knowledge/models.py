@@ -205,7 +205,7 @@ class NotCheckedReason(StrEnum):
 
     SOURCE_UNAVAILABLE = "source_unavailable"
     """The source is not available in this deployment — unconfigured, contractually
-    absent, or its health state says so (§10.1.1, §0.5's Elicit case). A skipped rung,
+    absent, or its health state says so (§10.1.1, §0.5). A skipped rung,
     never a failed process."""
 
     RUNG_CEILING_REACHED = "rung_ceiling_reached"

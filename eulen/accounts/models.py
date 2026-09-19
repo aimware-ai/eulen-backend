@@ -84,7 +84,7 @@ class ReasoningTemperature(StrEnum):
     exactly why the vocabularies are separate enums rather than one.
 
     **This setting adjusts reasoning intensity and nothing else** (§9.5). It never
-    disables, removes or degrades a surrounding tool or capability — web search, Elicit,
+    disables, removes or degrades a surrounding tool or capability — web search,
     memory, attachments — and the decoupling is structural rather than documentary: the
     tool-selection function does not receive it (§32.33).
 
@@ -327,9 +327,9 @@ class User(Base):
     )
     """§4.10.1's one user-toggleable retrieval capability, persisted per user (§10.9).
 
-    **The only source in §10.1.1's hierarchy a student switches on or off.** Elicit and
-    Firecrawl are native, non-toggleable infrastructure invoked by the router when it
-    determines they are needed; baseline grounded retrieval is universal across every tier
+    **The only source in §10.1.1's hierarchy a student switches on or off.** The academic
+    stack and Firecrawl are native, non-toggleable infrastructure invoked by the router when
+    it determines they are needed; baseline grounded retrieval is universal across every tier
     including Idle and cannot be gated at all (§10.1). Web search is the exception, and it
     is an exception about *consent to reach the open web on the student's behalf* rather
     than about capability.

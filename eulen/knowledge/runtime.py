@@ -21,8 +21,8 @@ external rungs hold HTTP clients. Rebuilding any of them per turn would put a mo
 a connection on the busiest path in the product.
 
 **Configuration is not availability** (§32.44). An unconfigured reranker produces a real
-stage that does not rerank; an unset Elicit key produces a provider that reports
-unavailable inside a rung that is still available through six others; an unset Firecrawl key
+stage that does not rerank; an unset Springer key produces a provider that reports
+unavailable inside a rung that is still available through five others; an unset Firecrawl key
 produces a fetch ladder that stops at rung 1 and a paper-passages rung that is skipped and
 recorded. None of those is a disabled retrieval layer, and none is reported as one.
 
@@ -60,7 +60,6 @@ from eulen.knowledge.external.providers import AcademicProvider
 from eulen.knowledge.external.providers.arxiv import ArxivProvider
 from eulen.knowledge.external.providers.crossref import CrossrefProvider
 from eulen.knowledge.external.providers.doaj import DoajProvider
-from eulen.knowledge.external.providers.elicit import ElicitProvider
 from eulen.knowledge.external.providers.openalex import OpenAlexProvider
 from eulen.knowledge.external.providers.pubmed import PubMedProvider
 from eulen.knowledge.external.providers.springer import SpringerProvider
@@ -182,7 +181,6 @@ def build_academic_providers(
         PubMedProvider(client, api_key=settings.pubmed_api_key),
         ArxivProvider(client),
         SpringerProvider(client, api_key=settings.springer_nature_api_key),
-        ElicitProvider(client, api_key=settings.elicit_api_key),
     )
 
 
@@ -307,6 +305,12 @@ def build_knowledge_runtime(
             verifier=verifier,
             english_configuration=settings.retrieval_text_search_config_en,
             arabic_configuration=settings.retrieval_text_search_config_ar,
+            # The same breadth rung 3 searches each of its own providers at (§10.7) —
+            # §33.1 item 6's redesign gives this rung abstract-level candidates worth
+            # discovering at that width, not only the four it can afford to read passages
+            # from. One knob for "how wide a provider is searched" across every rung that
+            # takes one, rather than a second number this rung alone would need tuning.
+            candidate_limit=settings.retrieval_candidate_limit,
             relevance_floor=settings.retrieval_relevance_floor,
             disabled=disabled,
         )

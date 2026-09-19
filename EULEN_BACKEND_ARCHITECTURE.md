@@ -59,7 +59,7 @@ This backend serves the Eulen product and nothing else. Its functional areas:
 1. **Identity, accounts, onboarding and entitlement** — end-user auth, optional profile, plan state, institutional seats (§5, §18, §19).
 2. **The conversation system** — threads, branching, soft delete, attachments, streaming generation (§7).
 3. **The inference layer** — context assembly, the managed-provider client, reasoning temperature, admission control (§8, §9, §20).
-4. **The retrieval / knowledge layer** — the book library, the academic source stack, Elicit, Firecrawl, web search, citation grounding (§10).
+4. **The retrieval / knowledge layer** — the book library, the academic source stack, Firecrawl, web search, citation grounding (§10).
 5. **The contextual memory layer** (§11).
 6. **Escalated and agentic capability** — Deep Research, Council, agent tasks, skills (§12–§15).
 7. **The workspace** — Library, Writer, artifacts and export (§16).
@@ -104,9 +104,9 @@ This is deliberately **a modular monolith, not a service mesh**. The eleven func
      │ ARQ async jobs   │  │ due-work dispatch │        │ parse / OCR / embed      │
      └──────────────────┘  └───────────────────┘        └──────────────────────────┘
               │
-              ├──▶ DeepInfra (DeepSeek-V4-Flash-0731)      ├──▶ Elicit API
-              ├──▶ Firecrawl (hosted)                      ├──▶ Web-search API
-              ├──▶ Stripe                                  ├──▶ Crossref / DOAJ / PubMed / arXiv
+              ├──▶ DeepInfra (DeepSeek-V4-Flash-0731)      ├──▶ Web-search API
+              ├──▶ Firecrawl (hosted)                      ├──▶ Crossref / DOAJ / PubMed / arXiv
+              ├──▶ Stripe
               └──▶ Track A webhook receiver (signed, one-way)
 ```
 
@@ -125,8 +125,8 @@ This is the single most important control flow in the product; most other sectio
                                               need grounded retrieval? does it cross the
                                               deep-research threshold? (an internal-rung
                                               model call, purpose-tagged, §9.4)
-5.  Retrieve, if step 4 said so               §10.5–§10.9 — silo-scoped RAG, plus Elicit and
-                                              Firecrawl where the router selected them; each
+5.  Retrieve, if step 4 said so               §10.5–§10.9 — silo-scoped RAG, plus the academic
+                                              stack and Firecrawl where the router selected them; each
                                               source reports a capability state (§10.11)
 6.  Assemble context                          §8 — one shared 256K budget, priority-ordered,
                                               safety content never evictable
@@ -171,7 +171,7 @@ One-way, push-only, signed. Eulen sends usage and health events to Track A's rec
 | Inference client | **`openai`** SDK against DeepInfra, under a thin Eulen-owned serialization layer | [EVIDENCE + ARCHITECTURE — §32.9] |
 | Context ceiling | **256K tokens**, one shared budget | [DECIDED — §4.2.3] |
 | Structured LLM output | **`instructor`** + **`json-repair`**, Pydantic-validated | [ARCHITECTURE — §32.10] |
-| Research-paper retrieval | **Elicit API** (`/search/papers`, `/search/trials`) | [DECIDED — §4.4.1, §4.4.2] |
+| Research-paper retrieval | **OpenAlex, DOAJ, Crossref, PubMed/PMC, arXiv, Springer** — free/open-access only; Elicit removed as a candidate 2026-09-18 (§10.8) | [DECIDED — §4.4.1, §4.4.2] |
 | Web scraping | **Firecrawl**, hosted API only, never self-hosted | [DECIDED — §4.10.1; licence constraint §28] |
 | Web search | **Tavily** primary, **Brave** secondary, behind one internal interface | [ARCHITECTURE — §32.11] |
 | HTML→text extraction | **`trafilatura`** | [EVIDENCE — synthesis §2.5] |
@@ -629,7 +629,7 @@ Two rules attach to this and both are architectural, not conventional:
 
 Eulen exposes a user-facing **Low / Medium / High** control, persisted as a per-user default and carried across sessions. **[DECIDED — §4.2.4]**
 
-**The hard constraint:** changing this setting must **never** disable, remove, or degrade any surrounding tool or infrastructure — web search, Elicit, memory, attachments. It adjusts reasoning intensity and response weighting, nothing else. It is wired as an isolated parameter to the inference layer, **architecturally decoupled from every tool-availability flag**, so a future engineer cannot accidentally couple "High reasoning" to "web search enabled." **[DECIDED — §4.2.4]**
+**The hard constraint:** changing this setting must **never** disable, remove, or degrade any surrounding tool or infrastructure — web search, memory, attachments. It adjusts reasoning intensity and response weighting, nothing else. It is wired as an isolated parameter to the inference layer, **architecturally decoupled from every tool-availability flag**, so a future engineer cannot accidentally couple "High reasoning" to "web search enabled." **[DECIDED — §4.2.4]**
 
 Enforcement is structural, not documentary: the tool-selection function's signature **does not receive the reasoning parameter at all**, and a test asserts that the set of tools offered for a given turn is identical across all three settings holding every other input fixed. **[DERIVED + ARCHITECTURE — §32.33]**
 
@@ -685,7 +685,7 @@ This is not documentation flourish. It is the mechanism by which the founders' e
 
 Baseline grounded retrieval is **universal across every tier, including Idle** — it is core to Eulen being an academically-grounded assistant rather than a generic chatbot, and cannot be tier-gated. **[DECIDED — §4.4.2]**
 
-Elicit and Firecrawl are **native, non-toggleable infrastructure**, invoked automatically by the routing layer when the model determines they are needed. **Web search is a user-toggleable capability**; once enabled, invocation within it is agentic and per-turn — the student never fires individual queries. **[DECIDED — §4.10.1]**
+The academic source stack and Firecrawl are **native, non-toggleable infrastructure**, invoked automatically by the routing layer when the model determines they are needed. **Web search is a user-toggleable capability**; once enabled, invocation within it is agentic and per-turn — the student never fires individual queries. **[DECIDED — §4.10.1]**
 
 Sources available to a turn:
 
@@ -693,7 +693,6 @@ Sources available to a turn:
 |---|---|---|
 | Book library (university/major/global silos) | Internal, §10.3–§10.5 | No |
 | Personal Library items and attachments | Internal, user-owned | No (but explicitly scopable, §10.6) |
-| Elicit | External, native | No |
 | Firecrawl | External, native | No |
 | Web search | External | **Yes**, per §4.10.1 |
 | Crossref / DOAJ / PubMed / arXiv / Springer free tier | External, metadata + credibility | No |
@@ -709,7 +708,7 @@ This generalises the silo fallback in §10.5 from *within* the book library to *
 | Case | Resolution |
 |---|---|
 | **The book library is incomplete or not yet built** | It is treated as one paper source among others, holding the top priority slot. Its infrastructure is being prepared, and its turn comes as the corpus is built. **It is explicitly not a launch blocker** — retrieval simply starts one rung lower until the corpus exists **[DECIDED — founder, 2026-08-21]** |
-| **Elicit is unavailable** — contractually (negotiation ongoing) or operationally | Not a blocker, not a failed process, not a degraded one. The Elicit rung is skipped and retrieval continues **[DECIDED — founder, 2026-08-21]** |
+| **Elicit is unavailable** — now permanently, by founder decision of 2026-09-18 removing it as a dependency and as a candidate | Not a blocker, not a failed process, not a degraded one; this is the case the principle was written for, and the removal exercised it rather than tested it. The Elicit rung is skipped and retrieval continues **[DECIDED — founder, 2026-08-21; exercised 2026-09-18]** |
 | **A silo, index or provider errors or returns nothing** | The `absent` / `empty` / `error` states of §10.11 are **fallback triggers, not terminal conditions** |
 
 **Default ordering.** Only "book library highest" is founder-decided; the ordering beneath it is set here and is tunable against §10.13's harness rather than fixed by fiat. **[ARCHITECTURE — §32.71]**
@@ -717,14 +716,14 @@ This generalises the silo fallback in §10.5 from *within* the book library to *
 ```
 1. Book library            university+major silo → major → global   (§10.5)
 2. The student's own material   Library items, attachments          (§16.1)
-3. Academic sources        Elicit → OpenAlex / DOAJ / PubMed·PMC / arXiv / Springer
-4. Firecrawl read_paper    passage-level, where coverage fits       (§10.9)
+3. Academic sources        OpenAlex / DOAJ / PubMed·PMC / arXiv / Springer   (Elicit removed, 2026-09-18)
+4. Firecrawl's research index   abstract-level, passage-enriched    (§10.9, §33.1/6)
 5. Web search              only if the student has enabled it       (§4.10.1)
 ```
 
 Three implementation requirements follow, and none is optional:
 
-1. **The hierarchy is configuration, not control flow.** Sources are registered with a priority and a health state; adding one when a contract lands, or removing one when it lapses, is a configuration change. Nothing about Elicit's contractual status may be reachable from a code path that would need editing to survive it.
+1. **The hierarchy is configuration, not control flow.** Sources are registered with a priority and a health state; adding one when a contract lands, or removing one when it lapses, is a configuration change. Nothing about a vendor's contractual status may be reachable from a code path that would need editing to survive it.
 2. **Descent is bounded by budget, not just by exhaustion.** Walking every rung on every turn would multiply latency and cost. Descent stops at the first rung that satisfies the turn, and is capped by the turn's own budget (§18.5) and a per-turn rung ceiling.
 3. **What was actually consulted is recorded per turn** in `retrieval_events` (§10.11), including rungs skipped and why. Without that, a quality regression caused by a silently unavailable source is indistinguishable from a model regression.
 
@@ -837,11 +836,11 @@ Wire shape: `scope: {kind: "library_item"|"attachment"|"course_context", ids: [.
 
 ### 10.7 Academic source stack and credibility
 
-**Source stack for MVP: free / open-access only.** PubMed / PMC (Open Access subset), arXiv, Springer Nature's free tier, Crossref, DOAJ, and Elicit's own corpus — all usable today with no licensing negotiation. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §12.7]**
+**Source stack for MVP: free / open-access only.** PubMed / PMC (Open Access subset), arXiv, Springer Nature's free tier, Crossref and DOAJ — all usable today with no licensing negotiation. Elicit was named alongside these until removed as a dependency and a candidate, 2026-09-18 (§10.8). **[DECIDED — `EULEN_UX_BLUEPRINT.md` §12.7]**
 
 | Source | Status |
 |---|---|
-| PubMed/PMC OA, arXiv, Springer free tier, Crossref, DOAJ, Elicit corpus | **In MVP** |
+| PubMed/PMC OA, arXiv, Springer free tier, Crossref, DOAJ | **In MVP** |
 | **OpenAlex** | **In MVP**, added 2026-08-21 — the broadest Arabic-language surface found (§10.7.1), and a source of citation counts for the credibility re-ranking below. **Not free at production volume**: metered since Feb 2026 at $1/1,000 searches, so it is a real cost line (§18.9 Group F) with a self-hosted-snapshot alternative (§10.7.2) |
 | Scopus, IEEE Xplore, ScienceDirect | **Named future options** — each requires a paid/negotiated commercial licence. Not silently dropped. |
 | e-Marefa, Shamaa, Arcif | **Named future options** — the Arabic-specialist indexes; subscription or negotiated access, no public API found (§10.7.1) |
@@ -887,9 +886,21 @@ Two consequences:
 
 **The hard rule that travels with this, per founder decision:** a non-academic source is **never** presented or represented as an academic one. Where Eulen falls back to general web results for an Arabic query because the academic path returned nothing, the response must say so — §10.11's capability states carry the distinction, and no copy may blur it. **[DECIDED — founder, 2026-08-21]**
 
-### 10.8 Elicit
+### 10.8 Elicit — removed
 
-**The actual Elicit product** (elicit.org / elicit.com), not an internally built analog. **[DECIDED — §4.4.1]**
+**Elicit is no longer a dependency, a source or a candidate. [DECIDED — founder, 2026-09-18]** It never answered the Enterprise-plan enquiry; its remaining commercial plans do not meet Eulen's production requirements, and there is no usable free API plan. §10.1.1's hierarchy no longer lists it, §33.2 item 1 is closed, and **nothing anywhere may hold an item open pending Elicit**.
+
+**This section is kept rather than deleted, because two of its rulings outlived the vendor and are load-bearing elsewhere:**
+
+- **A vendor's synthesis layer is never called, whatever the vendor.** `POST /sessions/reports` and the Research Agent were excluded because synthesis on those paths is unavoidable and would put an un-inspectable, un-attributable narrative layer inside a product whose entire trust architecture is citation grounding (§32.41). **The same ruling excludes Exa's `/answer` and Exa Agent**, which §33.1 item 6 confirmed produce fluent, cited prose — and which are therefore out of scope for Eulen no matter how good that prose is.
+- **Abstract-only material stays abstract-only, visibly.** Elicit's `Paper` schema had no `fullText` field, so §10.12 verifies quotes against the abstract span actually retrieved rather than an assumed full text. That rule now binds every source: item 6 measured Firecrawl's `read_paper` returning an empty passage list on 81% of papers and Exa returning no abstract at all for the results it has not resolved to a library entity. **The grounding UX must never imply full-text access it does not have** — a constraint that got *more* important when the vendor it was written for left.
+- **Framing constraint that binds generated copy, unchanged:** an independent peer-reviewed replication found Elicit's real-world search sensitivity averaging ~39.5% against marketed ~95–97%. The lesson generalises and stands: Eulen's copy and prompts present grounded answers as **well-evidenced, never exhaustive or comprehensive.** **[EVIDENCE — `EULEN_COMPETITIVE_LANDSCAPE.md` point 7]**
+
+**The dead code is removed**, in a change of its own rather than inside an evaluation: `eulen/knowledge/external/providers/elicit.py`, the `elicit_api_key` setting, its `pacing.POLICIES` row, and every wiring point, illustrative reference and stale test are gone (§33.2 item 1). What is not resolved by that change is the Deep Research credit weight, which still amortises a seat nobody is buying — re-deriving it without the seat remains §33.2 item 2, open.
+
+<details><summary>What Elicit was, for the record</summary>
+
+**The actual Elicit product** (elicit.org / elicit.com), not an internally built analog. **[DECIDED — §4.4.1, superseded 2026-09-18]**
 
 Eulen calls only Elicit's **verified raw-retrieval path**: `POST /search/papers` and `POST /search/trials`, which return structured metadata and abstracts with **no LLM-generated field anywhere in either response schema** — verified against Elicit's own OpenAPI JSON, not just prose docs. This lets Eulen's own model reason over Elicit-retrieved material without double-processing through Elicit's synthesis layer. **[EVIDENCE — `doc/ACADEMIC_SOURCE_RESEARCH.md` §1.1, §1.2, §1.9]**
 
@@ -901,13 +912,15 @@ Eulen calls only Elicit's **verified raw-retrieval path**: `POST /search/papers`
 
 **Cost note.** Elicit is sold as a flat monthly seat, not per call; §18.3's Deep Research credit weight amortizes a seat over an assumed call volume and is therefore the single most assumption-laden number in the credit model. §25.2's ledger is what will replace the assumption with a measurement. **[EVIDENCE — `EULEN_UNIT_ECONOMICS.md` §2.2]**
 
+</details>
+
 ### 10.9 Firecrawl and web search
 
 **Firecrawl** is native, non-toggleable infrastructure (§4.10.1), used through its **hosted API only**. Self-hosting is architecturally excluded: the Firecrawl SDK is MIT but **the server itself is AGPL-3.0**, so self-hosting raises AGPL §13 network-use questions. Calling the hosted API carries no such obligation. **[EVIDENCE + ARCHITECTURE — synthesis §2.8; §32.42]**
 
 Endpoints used: `/scrape` (markdown extraction with metadata), `/search` (with `scrapeOptions` when content is needed, without when a result list suffices), `/map`, and `/parse`. `changeTracking` is used by recurring monitoring (§14.3). **[EVIDENCE — `doc/ACADEMIC_SOURCE_RESEARCH.md` §4.1]**
 
-**`read_paper` / `search_papers` is a genuine, currently under-exploited capability** in a vendor already in the stack: `read_paper(id, question, k)` returns *the passages inside a paper that answer a specific question* over an index of ~43M abstracts — precisely the passage-level primitive §6.2 requires and that Elicit's raw path does not provide. Caveats that must travel with it: coverage is ~90% biomedical/life-sciences plus arXiv (wrong-shaped for law, business, humanities and education), **no Arabic coverage**, and the research methods return raw camelCase dicts rather than typed models. It is therefore adopted as a **supplement, not a replacement for Elicit**, and its relative recall must be measured bilingually before it is wired into the router's source selection. **[EVIDENCE — synthesis §2.11; OPEN — §33]**
+**`read_paper` / `search_papers` — redesigned. The rung is abstract-level with passage enrichment, not passage-only.** `read_paper(id, question, k)` is documented to return *the passages inside a paper that answer a specific question* over an index of ~43M abstracts, and §6.2's passage requirement is why it was adopted. **§33.1 item 6 measured it on 2026-09-18 and found the passage list empty on 81% of the papers Eulen asks about** — passages exist only where a parsed full text does, which in practice means arXiv-shaped records; a PubMed or PMC record returns `passages: []`. The rung kept nothing but passages, so it went `EMPTY` on **roughly two turns in three that reached it** (English 0.36 rung yield, Arabic 0.34 with the then-standing `ABSENT` short-circuit bypassed) — discarding, on every one of those turns, the title, abstract and identity `search_papers` had already returned for free. **Fixed the same day the measurement was made.** `search_papers`'s own result — title, abstract, a DOI or other scheme-prefixed identity — is now first-class abstract-level evidence for every paper it finds, identified exactly as §10.7's stack identifies one (so a paper Firecrawl and, say, OpenAlex both surface is one paper, not two — see §10.11's `candidate_ranking.py`, shared with rung 3 so a retracted DOI is excluded regardless of which rung found it). `read_paper` still runs for the top few hits (`MAX_PAPERS_READ`, unchanged — it remains the expensive per-paper call) and, where it finds a passage, that passage is separate evidence about the same paper, labelled `"a passage from an academic paper"` against the abstract's `"the abstract of an academic paper"` — never merged, so §10.8's generalised rule against implying full-text access that was not retrieved holds for both. **The missing-locator gap is also closed**: a DOI, PMID, PMCID or arXiv id now resolves to its registry's own address (`https://doi.org/…`, PubMed, PMC, arXiv), where before the rung returned identifiers with nowhere for a student to click through to. **The blanket Arabic `ABSENT` is gone.** §10.9 still records — unchanged — that this index has no Arabic coverage, but that is now established per turn by the same re-verification rung 3 already applies to its own mostly-English providers, rather than assumed before any call was made; an index with nothing in the requested language now produces candidates that fail verification, which is `EMPTY`, the same state rung 3 already reports for the identical problem. Coverage is otherwise unchanged: ~90% biomedical/life-sciences plus arXiv, the wrong shape for law, business, humanities and education. **Its disposition is settled in §33.1 item 6; it is no longer described relative to Elicit, which is removed as a dependency and as a candidate (founder, 2026-09-18).** **[EVIDENCE — synthesis §2.11; measured `eval/launch/exa_vs_firecrawl.json`; redesigned `eulen/knowledge/external/papers.py`]**
 
 **Web search** is the one user-toggleable capability. Provider: **Tavily primary, Brave secondary**, both behind one internal `WebSearch` protocol so the choice is a configuration value. Tavily publishes an explicit 180 ms p50 and returns structured, chunked, LLM-shaped output; Brave publishes 50 req/s on its raw Search tier and offers a genuine raw-results mode. Bing's classic Search API is **retired** (HTTP 410 since 2025-08-11) and its Azure replacement is an agent-shaped platform commitment, not a drop-in — it is not a candidate. **Both providers must be evaluated in Arabic as well as English before the choice is fixed**, because semantic search quality is language-dependent. **[EVIDENCE + ARCHITECTURE — `doc/ACADEMIC_SOURCE_RESEARCH.md` §4.2; synthesis §4.2; §32.11]**
 
@@ -943,7 +956,7 @@ Every source therefore returns an explicit state, recorded on `retrieval_events`
 | `error` | The source failed or timed out |
 | `not_checked` | Deliberately not consulted this turn (e.g. web search disabled, or the router did not select it) |
 
-The generation layer receives these states and the response distinguishes them. **`error` must never be presented as `empty`** — telling a student "I couldn't find this in your course material" when Elicit timed out is a false statement about their coursework. The exact copy for each state is `EULEN_VOICE.md`'s to specify; the distinction is this backend's to preserve.
+The generation layer receives these states and the response distinguishes them. **`error` must never be presented as `empty`** — telling a student "I couldn't find this in your course material" when OpenAlex timed out is a false statement about their coursework. The exact copy for each state is `EULEN_VOICE.md`'s to specify; the distinction is this backend's to preserve.
 
 **Never claim availability on the strength of configuration alone.** A configured-but-unprobed source reports `not_checked`, never `ok`.
 
@@ -1068,7 +1081,7 @@ Concretely: content arriving from an externally fetched document or a tool resul
 
 ### 12.1 What it is
 
-A heavier, multi-step, more exhaustive research mode — broader Elicit querying, longer synthesis — layered **on top of** the always-on baseline retrieval. **The escalation is what is tier-gated; baseline grounded retrieval is not.** **[DECIDED — §4.4.2, §4.9.2]**
+A heavier, multi-step, more exhaustive research mode — broader academic querying (originally scoped as broader Elicit querying; the concept survives Elicit's removal unchanged, §10.8), longer synthesis — layered **on top of** the always-on baseline retrieval. **The escalation is what is tier-gated; baseline grounded retrieval is not.** **[DECIDED — §4.4.2, §4.9.2]**
 
 ### 12.2 Two entry points, one capability
 
@@ -1119,7 +1132,7 @@ A **hard batch ceiling and a hard credit ceiling** bound every run regardless of
 
 ### 12.5 Cost shape
 
-Deep Research is weighted at **≈2,579 credits** — roughly **400–500× an ordinary Low-reasoning message** — and that ratio is stable across cost bases because it derives from Elicit's own external pricing, not Eulen's chat inference. Consequently **a single Deep Research call does not fit inside Idle's or Mach's entire 5-day budget**, and only about two fit in Escape's. This is either confirmation that tight rationing is correct, or a signal that the assumed $0.49/call Elicit amortization needs a real figure — both readings point the same way, and §25.2's ledger is what resolves it. **[EVIDENCE — `EULEN_UNIT_ECONOMICS.md` §2.4, §5.4]**
+Deep Research is weighted at **≈2,579 credits** — roughly **400–500× an ordinary Low-reasoning message** — and that ratio was stable across cost bases because it derived from an external-seat pricing basis, not Eulen's chat inference. That basis is now stale: Elicit is removed as a dependency (§10.8), and the weight is bookkeeping pending re-derivation (§33.2 item 2), not a live estimate. Consequently **a single Deep Research call does not fit inside Idle's or Mach's entire 5-day budget**, and only about two fit in Escape's. This is either confirmation that tight rationing is correct, or a signal that the assumed, now-orphaned $0.49/call basis needs a real figure — both readings point the same way, and §25.2's ledger is what resolves it. **[EVIDENCE — `EULEN_UNIT_ECONOMICS.md` §2.4, §5.4]**
 
 Deep Research debits the **same general credit pool** as everything else, not a separate allowance. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §10.2]**
 
@@ -1580,7 +1593,7 @@ is that value.
 | Arabic OCR/parsing bake-off | `ocr_bakeoff` | §33.1 item 1 | **No — one-off** |
 | 256K latency/throughput load test | `load_test` | §33.1 item 3 | **No — one-off** |
 | Prefix-cache measurement | `prefix_cache_measurement` | §33.1 item 4 | **No — one-off** |
-| Firecrawl `read_paper` vs Elicit comparison | `paper_retrieval_comparison` | §33.1 item 6 | **No — one-off** |
+| Paper-rung comparison — Exa and Firecrawl against the free academic stack | `paper_retrieval_comparison` | §33.1 item 6 | **No — one-off** |
 | Web-search provider bilingual evaluation | `web_search_evaluation` | §33.1 item 7 | **No — one-off** |
 | `dspy` offline prompt compilation | `dspy_compilation` | §9.7 | **No — periodic** |
 | Pixel-space retrieval experiment | `pixel_retrieval_experiment` | §33.1 item 5 | **No — one-off** |
@@ -1597,7 +1610,7 @@ Only the *fixed* component belongs here. Per-request cost against these same ven
 
 | Item | Fixed component (platform) | Marginal component (user's buckets) |
 |---|---|---|
-| **Elicit** | The monthly seat, paid regardless of call volume — see §33.2 item 1 | Per-call cost, amortized into the Deep Research weight |
+| ~~**Elicit**~~ | ~~The monthly seat, paid regardless of call volume~~ — the row is dead as of the 2026-09-18 removal (§33.2 item 1); nothing is paid for a seat nobody is buying | ~~Per-call cost, amortized into the Deep Research weight~~ — the weight still assumes it pending re-derivation (§33.2 item 2) |
 | **Firecrawl** | Plan minimum; unused credits are sunk | Per-page scrape cost caused by a turn |
 | **Web-search API** | Plan minimum | Per-call cost — already its own ≈32 weight against the web-search quota (§18.2) |
 | **OpenAlex** | $1/day free allowance per key | $1 per 1,000 searches beyond it (§10.7.2), caused by turns; a self-hosted snapshot converts this into Group C |
@@ -1943,7 +1956,7 @@ Structured JSON logging with a request/generation correlation id threaded throug
 
 **Every model call is recorded with its `purpose`, its input/cached-input/output token counts, and its real dollar cost** — user-visible generation, turn-attributed auxiliary calls, and platform-borne calls alike (§9.4, §18.3, §18.9).
 
-This exists because Eulen's credit model (1 credit ≈ 1 Low-reasoning message) **currently has no verification mechanism at all**: it rests on an assumed 800-in/700-out token baseline and assumed 2.5×/6× reasoning multipliers, plus an entirely assumed Elicit amortization. Nothing separates internal traffic from student traffic in the cost picture without this. The ledger is what converts every one of those assumptions into a measurement at the recalibration trigger. **[EVIDENCE + ARCHITECTURE — synthesis §2.3, §5.6; §32.65]**
+This exists because Eulen's credit model (1 credit ≈ 1 Low-reasoning message) **currently has no verification mechanism at all**: it rests on an assumed 800-in/700-out token baseline and assumed 2.5×/6× reasoning multipliers, plus an entirely assumed Deep Research amortization. Nothing separates internal traffic from student traffic in the cost picture without this. The ledger is what converts every one of those assumptions into a measurement at the recalibration trigger. **[EVIDENCE + ARCHITECTURE — synthesis §2.3, §5.6; §32.65]**
 
 Ledger rows go to Postgres (`credit_ledger`, transactional, per student) and to Tinybird (aggregate, per purpose), and the two are reconciled nightly.
 
@@ -1956,7 +1969,7 @@ Monitored with alerts, because each one is an early signal of a specific regress
 | Citation verification failure rate (§10.12) | Retrieval or prompt regression |
 | Estimated-vs-settled credit divergence (§18.6) | Credit weights no longer describing reality |
 | Cached-vs-uncached input token ratio (§9.4) | A prefix-cache regression, i.e. a silent cost increase |
-| Retrieval capability-state distribution (§10.11) | A silo, Elicit, or search provider quietly failing |
+| Retrieval capability-state distribution (§10.11) | A silo, an academic provider, or a search provider quietly failing |
 | Queue depth and wait time by priority class (§20) | Capacity pressure, and starvation of the Standard class |
 | Ingestion routing precision/recall (§10.3.3) | The ingestion cost model drifting |
 | Per-language retrieval scores (§10.13) | An Arabic-side regression that English metrics would hide |
@@ -2135,7 +2148,7 @@ These exist because each one guards a property that would otherwise fail silentl
 
 ### 29.3 What is verified against a real dependency
 
-Following Track A's discipline of testing against real infrastructure rather than stubs where it is possible at all: Postgres and Redis are real services in CI. The inference provider, Stripe, Elicit, Firecrawl and the search provider are exercised against recorded fixtures in CI and against live sandboxes in a staging environment. **The Track A webhook feed is the one integration with no live counterparty until Track A is deployed with a shared secret** — it is verified against a signed-payload harness built from the published contract, exactly as Track A verifies its own receiver. **[DERIVED — `AIMWARE_BACKEND_ARCHITECTURE.md` §14.2]**
+Following Track A's discipline of testing against real infrastructure rather than stubs where it is possible at all: Postgres and Redis are real services in CI. The inference provider, Stripe, the academic source stack, Firecrawl and the search provider are exercised against recorded fixtures in CI and against live sandboxes in a staging environment. **The Track A webhook feed is the one integration with no live counterparty until Track A is deployed with a shared secret** — it is verified against a signed-payload harness built from the published contract, exactly as Track A verifies its own receiver. **[DERIVED — `AIMWARE_BACKEND_ARCHITECTURE.md` §14.2]**
 
 ---
 
@@ -2161,7 +2174,7 @@ Services:
 - **Supabase** — Postgres + pgvector, and the launch identity provider. **Neither role is exclusive**: the database moves on a connection string (§4.1) and the identity provider moves behind the §5.2 interface. Railway's own Postgres is a supported alternative for the database role, and the application does not care which one it is pointed at. **[ARCHITECTURE — §32.67]**
 - **Upstash Redis** — reached over the standard Redis protocol, TLS-only (`rediss://`), so the provider is purely a connection string. Same reasoning Track A recorded: a platform-bound add-on cannot be exercised from a developer machine or CI without that platform's project existing first, and the queue/bucket layer is untestable without a real broker. **[ARCHITECTURE — §32.6]**
 - **Cloudflare R2** — S3-compatible, so the provider is endpoint plus credentials and can change without touching application code.
-- **Tinybird**, **DeepInfra**, **Stripe**, **Elicit**, **Firecrawl**, the search provider, **Resend**, **Sentry** — all reached by configuration.
+- **Tinybird**, **DeepInfra**, **Stripe**, **Firecrawl**, the search provider, **Resend**, **Sentry** — all reached by configuration.
 
 ### 30.3 Configuration
 
@@ -2210,7 +2223,7 @@ Every architectural decision this document makes or carries, in one place. **Bas
 | 27 | Parser | Docling presumptive primary; `opendataloader-pdf` must earn a JVM | ARCHITECTURE §32.12 |
 | 28 | Reference extraction | Grobid, scholarly input only | ARCHITECTURE §32.13 |
 | 29 | Retrieval evaluation | **Ships.** Two tiers: deterministic zero-inference gating merges, LLM-judge nightly gating releases; per-language | DECIDED founder 2026-08-21 / ARCHITECTURE §32.45 |
-| 30 | Elicit usage | Raw-retrieval endpoints only; synthesis endpoints never called | ARCHITECTURE §32.41 |
+| 30 | ~~Elicit usage~~ — superseded, Elicit removed 2026-09-18 | A vendor's synthesis endpoints are never called, whatever the vendor — the ruling that outlived it | ARCHITECTURE §32.41 |
 | 31 | Firecrawl | Hosted API only; self-hosting excluded on AGPL grounds | ARCHITECTURE §32.42 |
 | 32 | Web search | Tavily primary, Brave secondary, one interface; bilingual evaluation required | ARCHITECTURE §32.11 |
 | 33 | Fetch ladder | `curl-cffi` → Firecrawl → browser; no LLM-driven browsing | ARCHITECTURE §32.43 |
@@ -2520,9 +2533,11 @@ Each record states the decision, the constraint that determines it, the alternat
 **Constraint.** The blueprint decides Crossref/Retraction Watch as the retraction mechanism. Down-ranking still permits a retracted paper to ground a claim, which is precisely the failure the signal exists to prevent, and the reference implementation the research validated excludes rather than down-ranks. Scheduled refresh matters because a source can become retracted after Eulen first cited it.
 **Governs.** §10.7.
 
-### 32.41 Elicit raw-retrieval endpoints only
-**Decision.** `POST /search/papers` and `/search/trials` only; `sessions/reports` and the Research Agent are never called.
-**Constraint.** The raw endpoints are verified to return metadata and abstracts with no LLM-generated field; the synthesis endpoints have no raw-only mode. Using them would insert an un-inspectable, un-attributable narrative layer into a product whose entire trust architecture is per-claim verifiable grounding — and would double-process content Eulen's own model should reason over.
+### 32.41 Elicit raw-retrieval endpoints only — superseded
+**Superseded [DECIDED — founder, 2026-09-18]:** Elicit is removed as a dependency and a candidate (§10.8); there is no longer a raw-retrieval endpoint of Elicit's to constrain. Kept for the record — the decision below is what the vendor was held to while it was still a candidate.
+**Decision.** `POST /search/papers` and `/search/trials` only; `sessions/reports` and the Research Agent were never called.
+**Constraint.** The raw endpoints were verified to return metadata and abstracts with no LLM-generated field; the synthesis endpoints had no raw-only mode. Using them would have inserted an un-inspectable, un-attributable narrative layer into a product whose entire trust architecture is per-claim verifiable grounding — and would have double-processed content Eulen's own model should reason over.
+**Ruling that outlived the vendor.** A vendor's synthesis layer is never called, whatever the vendor — the same ruling now excludes Exa's `/answer` and Exa Agent (§10.8, §33.1 item 6).
 **Carried constraint.** Full text is unavailable in the general case, so citation verification runs against the abstract span actually retrieved and copy must never imply full-text access.
 **Governs.** §10.8, §10.12.
 
@@ -2659,7 +2674,7 @@ Each record states the decision, the constraint that determines it, the alternat
 
 ### 32.65 The cost ledger, and reserve-then-settle
 **Decision.** Reserve before work, settle against the provider's `usage` block, record every call with `purpose` and real dollars, monitor estimate-vs-settled divergence.
-**Constraint.** The credit model rests on assumed token counts, assumed reasoning multipliers and an assumed Elicit amortization, and currently has **no verification mechanism at all**. Without reserve-then-settle the per-user worst case stops being closed-form; without the ledger the assumptions never become measurements at the recalibration trigger.
+**Constraint.** The credit model rests on assumed token counts, assumed reasoning multipliers and an assumed Deep Research amortization, and currently has **no verification mechanism at all**. Without reserve-then-settle the per-user worst case stops being closed-form; without the ledger the assumptions never become measurements at the recalibration trigger.
 **Governs.** §18.5, §18.6, §25.2, §25.3.
 
 ### 32.66 Configuration discipline
@@ -2669,7 +2684,7 @@ Each record states the decision, the constraint that determines it, the alternat
 
 ### 32.71 Source-priority hierarchy and its default ordering
 **Decision.** Retrieval walks a ranked source hierarchy, book library highest (founder, 2026-08-21); the ordering beneath it, the bounded-descent rule, and the configuration-not-control-flow requirement are settled here.
-**Constraint.** Two live realities forced this: the book library is a months-long scanning operation that will not be complete at launch, and the Elicit contract is still under negotiation. An architecture in which either is load-bearing would make launch hostage to an operational process and a commercial one. Ranking sources and falling through makes both non-blocking without weakening any grounded answer that *can* be produced.
+**Constraint.** Two live realities forced this: the book library is a months-long scanning operation that will not be complete at launch, and the Elicit contract was still under negotiation. An architecture in which either is load-bearing would make launch hostage to an operational process and a commercial one. Ranking sources and falling through makes both non-blocking without weakening any grounded answer that *can* be produced. **The second reality has since resolved the hard way and vindicated the design: Elicit was removed outright on 2026-09-18 (§10.8), and the removal cost nothing but a deleted registration** — which is the whole claim this record makes.
 **Ruled out.** Hard-coding a source order in control flow (a lapsed or newly-signed contract would then require a code change); unbounded descent through every rung on every turn (multiplies latency and cost for diminishing returns); treating `absent`/`error` as terminal (that is the failure §10.11 exists to prevent, relocated).
 **Boundary.** Tolerance for a missing source is not tolerance for misrepresenting which source answered — §22.4's rule that a non-academic source is never presented as an academic one is unaffected, and the response must disclose when it answered from a lower rung.
 **Governs.** §10.1.1, §10.5, §10.11, §12.
@@ -2757,7 +2772,7 @@ call carries — so "what did the product cost" and "what did developing it cost
 | `ocr_bakeoff` | §10.3.4's Arabic parsing acceptance gate (§33.1 item 1) |
 | `load_test` | §33.1 item 3's 256K latency and throughput run |
 | `prefix_cache_measurement` | §33.1 item 4 |
-| `paper_retrieval_comparison` | §33.1 item 6, Firecrawl `read_paper` against Elicit |
+| `paper_retrieval_comparison` | §33.1 item 6, the paper rung's disposition. The member's name predates the 2026-09-18 re-scoping and is deliberately unchanged — renaming a closed enum's member would orphan the rows already filed under it |
 | `web_search_evaluation` | §33.1 item 7's bilingual provider comparison |
 | `dspy_compilation` | §9.7's offline prompt compilation |
 | `pixel_retrieval_experiment` | §33.1 item 5, run 2026-09-16 ($0.09 of embeddings, $3.43 of OCR) |
@@ -2803,7 +2818,7 @@ The founder decision round of **2026-08-21** closed nine of the sixteen items th
 | 3 | **Throughput and latency at the real 256K operating point** | The §20.2 concurrency semaphore, and whether 256K is practical at all | Direct load test against the DeepInfra endpoint at realistic RAG-loaded prompt lengths. Safe default until then: assemble at a lower practical budget — the 256K figure is a ceiling, so operating below it contradicts nothing |
 | 4 | **Prefix-cache behaviour and pricing on the real route** | The size of Council's cost saving (§32.32) | **Precondition settled 2026-08-25: the route does report cached input separately, in whole 1,024-token blocks** — an identical 1,332-token prefix replayed came back as 308 uncached + 1,024 cached, so §32.32's saving is measurable and §25.3's cached-versus-uncached ratio is a live metric rather than a constant zero. A prefix *below* one block reports zero however often it is replayed, which is a threshold rather than an absence — a measurement taken under it answers nothing. **Settled 2026-09-10:** DeepInfra prices cached input at $0.015/M against $0.06/M uncached (`INFERENCE_CACHED_INPUT_PRICE_PER_MILLION=0.015`), and Council's trailing-role layout caches 62.4% of its input, saving 46.8% of a fan-out's input cost (`eval/launch/prefix_cache.json`) |
 | 5 | **Pixel-space retrieval as a ranking signal** | Whether OCR-then-chunk is the right pipeline (`EULEN_REPO_RESEARCH_SYNTHESIS.md` §2.13's documented non-comparison) | A bounded experiment on ~50 books in both languages: visual embeddings for ranking, OCR text for quoting. **The one bounded case:** the served model is text-only, so an outcome requiring a vision-capable model would touch the `[DECIDED]` provider/model pairing (§4.2.1) and returns to the founders rather than being adopted. **Settled 2026-09-16 — `do not adopt`, and the bounded case never fired:** pixels reached the ranker and never the generator, so the pairing was untouched. On 74 documents, 6,026 pages and 859 human-written queries, the pre-registered `fusion` arm gained **+0.0086** nDCG@10 pooled, interval **[−0.0525, 0.0608]** containing zero, with Arabic significantly worse (**−0.1282**). Two pre-specified arms the rule did not name — `visual+text` (**+0.1480** pooled) and `fusion+text` (**+0.1101**) — beat text significantly in *both* languages, and on table/figure evidence the image arm gains **+0.2157**. Recorded as the substantive finding and as what a confirmatory run should pre-register, not as an adoption (`eval/launch/pixel_retrieval.json`) |
-| 6 | **Firecrawl `read_paper` / `search_papers` recall vs. Elicit, bilingually** | Whether it is a complement, a fallback, or unused (§10.9) | An afternoon against realistic Jordanian-curriculum queries in both languages. **Bears directly on §33.2 item 1** — coverage here reduces Elicit exposure |
+| 6 | **The paper rung's disposition — Exa and Firecrawl against Eulen's free academic stack, bilingually** | Whether either is a complement, a fallback, a replacement, or unused (§10.9) | **Re-scoped 2026-09-18 by founder decision: Elicit removed as a dependency and as a candidate, Exa named in its place.** The item never depended on Elicit — its question is §10.9's three outcomes, answered against what Eulen has for free. **Settled 2026-09-18 — neither vendor adopted on the academic rung; the incumbent is the finding.** 100 bilingual queries, five arms, 4,213 works graded 0–3 by the production model blind to provenance, Arabic grader validated at **0.85** binary agreement against an independent rater who scored first (floor 0.70). Both vendors are complements *on the pre-registered measure*: unique relevant works beyond the free stack **+8.46/query [8.04, 8.86] en and +7.06 [6.20, 7.84] ar for Exa**, **+6.48 [5.54, 7.40] and +5.42 [4.44, 6.32] for Firecrawl**, every interval excluding zero. **Neither is adopted, for reasons the recall measure does not price.** Exa costs **$7/1k searches — $6.58 per 1,000 academic-eligible turns at Eulen's own measured 0.94/turn, ~140 turns against Idle's whole $1.00 COGS ceiling** — is **60% open-access eligible against the free stack's 90%**, and **trains its models on query text on every plan below Enterprise** (ZDR is Enterprise-only). Its ToS §4.2(a) also bars reproducing or displaying material obtained through the Services except as expressly permitted, with no API-terms carve-out of the kind Elicit published, and §5.4 points at a literal `[LINK]` where the DPA belongs. Price alone returns this to the founders under §33.1's own bound. **Firecrawl's rung failed for a different reason, and it has since been fixed in Eulen's code:** `read_paper` returns an empty passage list on **81%** of papers asked, so §10.9's rung went `EMPTY` on about two turns in three — while `search_papers`' titles, abstracts and identifiers, which the rung discarded, were free and materially additive. **Redesigned the same day**, per §10.9's current text: the rung is now abstract-level with passage enrichment, sharing rung 3's retraction-exclusion and credibility pipeline (`candidate_ranking.py`), with a resolvable locator per identifier and no blanket Arabic short-circuit. **The finding worth more than the verdict:** the free stack's precision@10 is **0.158 en / 0.071 ar** on student-shaped questions. Both vendors look strong mostly because the incumbent is weak, and two free causes were identified — OpenAlex is unreachable on Arabic questions because of Eulen's query shape, and the rung has no query construction at all. **CLOSED — no remaining precondition.** `eval/launch/exa_vs_firecrawl.json`, `eval/papers/PREREGISTRATION.md` |
 | 7 | **Web-search provider, Arabic side** | Tavily vs. Brave (§32.11) | **Settled 2026-09-17 — Brave primary, Tavily secondary.** Arabic `rung_yield` saturated (0.92–1.00 everywhere) and its +0.080 [+0.020, +0.160] gap is under the pre-registered 0.15 bar, so the primary metric did not decide; Tier 2 could not run for want of an inference credential; the third tie-break, **Arabic p95, separated 6.2× (728 ms vs 4,531 ms)**. `reachable_at_3` corroborates at +0.580 [+0.340, +0.820]. A pre-existing defect was fixed on the way — neither provider was being told the turn's language, and Brave **defaults `search_lang` to `en`**, so Arabic turns were searched as English. **Legal/commercial compatibility cleared 2026-09-17: both providers COMPATIBLE**, Brave attribution is optional and §10.10's cache is permitted. **CLOSED — no remaining precondition** |
 | 8 | **Arabic language-verification thresholds** | The §10.7.1 local re-verification step | Tune the detector's accept threshold against the gold set until Arabic false positives from OpenAlex and DOAJ are suppressed without dropping genuine Arabic results |
 | 9 | **OpenAlex: metered API vs. self-hosted bulk snapshot** | Whether academic search carries a per-query fee or a storage-plus-refresh cost (§10.7.2) | Measure the router's real OpenAlex invocation rate once live, price it against $1/1,000 searches, and compare with the snapshot's storage and refresh cost. The snapshot additionally moves language re-verification from per-query to once-at-ingestion |
@@ -2814,8 +2829,8 @@ The founder decision round of **2026-08-21** closed nine of the sixteen items th
 
 | # | Item | Status | What it blocks | What closes it |
 |---|---|---|---|---|
-| 1 | **Elicit's actual licensing terms and cost for an embedded, multi-user product** | Never established. The 2,579-credit Deep Research weight is `$49/month ÷ an assumed 100 calls/month` — the divisor is arbitrary, and the real figure could differ by two orders of magnitude in either direction | The Mach Deep Research allowance (item 2), and the credibility of the single largest action weight in the model | **A commercial conversation with Elicit, not an experiment.** Highest leverage per unit of effort of anything in this register |
-| 2 | **Numeric "limited" Deep Research allowance on Mach** | **Deferred by founder decision, 2026-08-21**, explicitly pending item 1 | Enforcing Mach's gate with a real number | Item 1, then an `economics/` sweep adding a per-tier cap parameter against the 75% Mach margin target |
+| 1 | ~~**Elicit's actual licensing terms and cost for an embedded, multi-user product**~~ | **CLOSED by founder decision, 2026-09-18 — Elicit is removed as a dependency and as a candidate.** Elicit never answered the Enterprise-plan enquiry; its remaining commercial plans do not meet Eulen's production requirements and there is no usable free API plan. The question is therefore moot rather than open: there is no contract to establish. **The 2,579-credit Deep Research weight loses its basis with it** — that number was `$49/month ÷ an assumed 100 calls/month`, and the seat it amortised is not being bought | Nothing. It previously blocked item 2 | **Closed, and the bookkeeping is done**: the `ElicitProvider` module, its `elicit_api_key` setting, its `pacing.POLICIES` row and every directly related reference, test and stale doc mention were removed in a dedicated dead-code cleanup. What remains is item 2 — the Deep Research weight must still be re-derived from what Deep Research actually costs without an Elicit seat |
+| 2 | **Numeric "limited" Deep Research allowance on Mach** | **Still deferred, but no longer pending item 1.** The founder decision of 2026-09-18 removed the dependency; what this now needs is the re-derived Deep Research cost, not a vendor's answer | Enforcing Mach's gate with a real number | An `economics/` sweep adding a per-tier cap parameter against the 75% Mach margin target, once Deep Research's cost is re-derived without the Elicit seat |
 | 3 | **Arabic-*specialist* index access** | **Narrowed, not closed** (§10.7.1). The free path exists and is in MVP — DOAJ and OpenAlex, both verified by live call 2026-08-21. What remains unreachable is e-Marefa, Shamaa and Arcif, all subscription or negotiated with no public API found | Nothing today. Arabic academic grounding works through the free path with local language verification | A licensing conversation, if depth of Arabic coverage ever justifies one. Same class as Scopus/IEEE/ScienceDirect |
 | 4 | **Memory handling on university/major change** | Tone decided upstream, mechanics deliberately left open (`EULEN_UX_BLUEPRINT.md` §5.10, §14) | Nothing — §11.7 ships the reversible interim (supersede, neither delete nor blend) | A product decision; either eventual answer is implementable from a preserved row |
 | 5 | **Bucket capacities, if `w_aux` measures high** | Consequential rather than open today: the capacities are `[DECIDED]` and unchanged, but §18.3 reduces effective messages per window by the overhead ratio | Nothing today | A founder decision, and only if the measured overhead makes the effective allowance fall short of §4.8.1's calibration principle |

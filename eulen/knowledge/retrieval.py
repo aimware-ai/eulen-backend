@@ -20,6 +20,19 @@ when it has `top_k` passages; every rung beneath that is recorded `not_checked` 
 `satisfied_higher`, which is §10.1.1's "descent stops at the first rung that satisfies the
 turn" made auditable.
 
+**Accumulation is by distinct document, not by rung.** Two rungs can genuinely surface the
+same paper in one turn — rung 3's academic stack and rung 4's paper index both key a
+DOI-identified work under `document_identity(f"doi:{doi}")` (§33.1 item 6), and rung 4 is
+only ever consulted *because* rung 3 did not already fill `top_k`, which is exactly the
+situation where its own candidate set was thin enough to plausibly have missed something
+rung 4 also found. A passage whose `document_id` a higher-priority rung already contributed
+is dropped rather than accumulated a second time — kept from whichever rung answered first,
+since priority order already decided which of two sources' view of one paper the student
+sees. Without this, one paper could be cited twice under two numbers in one answer, which is
+precisely the duplicate-evidence failure §10.1.1's single hierarchy exists to prevent one
+layer up; this is that same principle applied to what two rungs are allowed to accumulate
+together, rather than to which rung is consulted at all.
+
 **The router narrows which rungs are eligible; it never reorders them.** §10.1.1 fixes the
 order and §32.71 makes it configuration. A classification that named `web_search` first
 does not promote it above the book library — it says the book library alone may not be
@@ -29,6 +42,7 @@ enough, which is what falling through already handles.
 from __future__ import annotations
 
 import logging
+import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from typing import Final
@@ -125,6 +139,11 @@ async def descend(
     descent = budget.start()
     outcomes: list[SourceOutcome] = []
     gathered: list[Passage] = []
+    # Every document a higher-priority rung has already contributed this turn — checked as
+    # each rung's passages are accumulated, never as they are recorded (see the module
+    # docstring). A rung's own `SourceOutcome` keeps its full, honest result; this only
+    # decides what additionally reaches the model.
+    seen_documents: set[uuid.UUID] = set()
 
     for registration in ordered:
         kind = registration.kind
@@ -160,7 +179,11 @@ async def descend(
         descent.record_consultation()
         outcome = replace(outcome, rung=registration.rung)
         outcomes.append(outcome)
-        gathered.extend(outcome.passages)
+        for passage in outcome.passages:
+            if passage.document_id in seen_documents:
+                continue
+            seen_documents.add(passage.document_id)
+            gathered.append(passage)
 
     consultation = Consultation(outcomes=tuple(outcomes))
     _log(consultation, gathered)

@@ -1,0 +1,249 @@
+"""§33.1 item 6's harness — the parts that can be asserted without a provider.
+
+Same split as `test_launch_readiness.py`: the vendor round trips are what a founder runs by
+hand and `OPERATIONS.md` §7 carries the commands, so what is covered here is the identity
+rule, the measurement arithmetic, the scoping that keeps a half-answered baseline from
+being averaged as though it were whole, and the validation gate's refusal.
+
+**The scoping test is the one that matters most.** OpenAlex ran out of daily budget
+part-way through the real run, and on a query it refused, `B_oa` silently collapses to `B` —
+which would score a vendor as *unique beyond the baseline* for finding something the
+baseline was never asked about. That is the failure mode most likely to produce a
+confident, wrong answer, so it is pinned here rather than left to a code comment.
+"""
+
+from __future__ import annotations
+
+import json
+import random
+from pathlib import Path
+from typing import Any, ClassVar
+
+import pytest
+
+from tools import paper_retrieval_comparison as harness
+from tools import paper_retrieval_report as report
+
+
+class TestCanonicalIdentity:
+    """§2 of the pre-registration: one key per work, in a fixed order of preference."""
+
+    def test_doi_wins_and_is_normalised(self) -> None:
+        assert harness.canonical_key(doi="https://doi.org/10.3390/NU15194279", pmid="123") == (
+            "doi:10.3390/nu15194279"
+        )
+
+    def test_falls_through_the_declared_order(self) -> None:
+        assert harness.canonical_key(pmid="31072562") == "pmid:31072562"
+        assert harness.canonical_key(pmcid="pmc9977378") == "pmcid:PMC9977378"
+        assert harness.canonical_key(arxiv="arXiv:2307.06435") == "arxiv:2307.06435"
+
+    def test_a_work_with_nothing_has_no_key(self) -> None:
+        assert harness.canonical_key() == ""
+
+    @pytest.mark.parametrize(
+        ("url", "expected"),
+        [
+            ("https://doi.org/10.3390/nu15194279", "doi:10.3390/nu15194279"),
+            ("https://arxiv.org/abs/2307.06435", "arxiv:2307.06435"),
+            ("https://pmc.ncbi.nlm.nih.gov/articles/PMC9977378/", "pmcid:PMC9977378"),
+        ],
+    )
+    def test_an_identifier_inside_a_url_is_an_identifier(self, url: str, expected: str) -> None:
+        """A DOI-carrying link and a Crossref record for the same DOI are one work.
+
+        Without this, two systems returning the same paper by different routes would each be
+        credited with a unique find that neither made.
+        """
+        assert harness.key_from_url(url) == expected
+
+    def test_an_opaque_url_falls_back_to_the_normalised_url(self) -> None:
+        assert harness.key_from_url("https://example.org/a/b").startswith("url:")
+
+
+class TestDiagnosticQueryReduction:
+    """The `OA_or` ceiling strips function words; it is not a query rewriter."""
+
+    def test_arabic_function_words_are_dropped_and_content_kept(self) -> None:
+        terms = harness.content_terms("ما الفرق بين داء السكري من النوع الأول والنوع الثاني")
+        assert "ما" not in terms
+        assert "من" not in terms
+        assert "السكري" in terms
+
+    def test_english_function_words_are_dropped(self) -> None:
+        terms = harness.content_terms("what is the difference between type 1 and type 2 diabetes")
+        assert "the" not in terms
+        assert "diabetes" in terms
+
+    def test_the_term_list_is_capped_so_the_filter_stays_a_url(self) -> None:
+        assert (
+            len(harness.content_terms(" ".join(f"term{i}" for i in range(40)))) == harness.OR_TERMS
+        )
+
+
+class TestStatistics:
+    def test_a_paired_difference_of_zero_has_an_interval_containing_zero(self) -> None:
+        rng = random.Random(harness.SEED)
+        block = harness.paired([1.0, 2.0, 3.0], [1.0, 2.0, 3.0], rng)
+        assert block["difference"] == 0.0
+        assert block["low"] <= 0.0 <= block["high"]
+
+    def test_a_constant_advantage_has_an_interval_excluding_zero(self) -> None:
+        rng = random.Random(harness.SEED)
+        block = harness.paired([2.0] * 30, [1.0] * 30, rng)
+        assert block["difference"] == pytest.approx(1.0)
+        assert block["low"] > 0.0
+
+    def test_mcnemar_is_exact_on_the_discordant_pairs(self) -> None:
+        assert harness.mcnemar([1, 1, 1], [1, 1, 1])["p_value"] == 1.0
+        lopsided = harness.mcnemar([1] * 8 + [0], [0] * 8 + [0])
+        assert lopsided["only_a"] == 8
+        assert lopsided["only_b"] == 0
+        assert lopsided["p_value"] < 0.01
+
+    def test_percentile_is_defined_on_an_empty_series(self) -> None:
+        assert harness.percentile([], 0.5) != harness.percentile([], 0.5)  # NaN
+
+
+class TestBaselineScoping:
+    """A baseline that was not asked may not be averaged as though it had answered."""
+
+    LANGUAGE_OF: ClassVar[dict[str, str]] = {"en-01": "en", "en-02": "en", "ar-01": "ar"}
+    ANSWERED: ClassVar[set[str]] = {"en-01"}
+
+    def test_an_openalex_baseline_is_scoped_to_the_queries_openalex_answered(self) -> None:
+        scoped = report.scope("B_oa", ["en-01", "en-02"], "en", self.LANGUAGE_OF, self.ANSWERED)
+        assert scoped == ["en-01"]
+
+    def test_every_other_arm_keeps_the_whole_language(self) -> None:
+        for system in ("B", "E", "F"):
+            scoped = report.scope(system, ["en-01", "en-02"], "en", self.LANGUAGE_OF, self.ANSWERED)
+            assert scoped == ["en-01", "en-02"], system
+
+    def test_a_language_openalex_never_answered_scopes_to_nothing(self) -> None:
+        assert report.scope("B_oa", ["ar-01"], "ar", self.LANGUAGE_OF, self.ANSWERED) == []
+
+
+class TestGradingText:
+    """What the grader is shown, and that the field it came from is recorded with it."""
+
+    @staticmethod
+    def _work(**overrides: Any) -> harness.Work:
+        base = {
+            "key": "doi:10.1/x",
+            "rank": 0,
+            "title": "t",
+            "abstract": "",
+            "passage": "",
+            "url": "",
+            "doi": "",
+            "authors": (),
+            "year": None,
+            "venue": "",
+            "language": "",
+        }
+        return harness.Work(**{**base, **overrides})
+
+    def test_an_abstract_is_preferred(self) -> None:
+        text, field = harness.grading_text(self._work(abstract="a", passage="p"))
+        assert (text, field) == ("a", "abstract")
+
+    def test_a_passage_is_used_where_no_abstract_exists(self) -> None:
+        assert harness.grading_text(self._work(passage="p"))[1] == "passage"
+
+    def test_a_work_with_no_text_is_marked_rather_than_guessed(self) -> None:
+        assert harness.grading_text(self._work()) == ("", "none")
+
+
+class TestJudgeValidationGate:
+    """§3.1 — an unvalidated Arabic grader is refused, never quietly assumed."""
+
+    def test_a_missing_rater_file_refuses_rather_than_reporting_a_rate(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(report, "RATER", tmp_path / "absent.json")
+        result = report.judge_validation({})
+        assert result["status"] == "not_performed"
+        assert result["meets_floor"] is False
+
+    def test_agreement_is_computed_on_the_binary_the_metrics_use(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Three of four pairs agree on relevant/not-relevant; only two agree exactly.
+
+        The floor is applied to the binary, because that is the judgment every metric in the
+        report is built out of — a grader that says 3 where a human says 2 has not changed
+        any number the decision reads.
+        """
+        rater = tmp_path / "rater.json"
+        rater.write_text(
+            json.dumps(
+                {
+                    "ratings": [
+                        {"query_id": "ar-01", "key": "a", "grade": 3},
+                        {"query_id": "ar-01", "key": "b", "grade": 2},
+                        {"query_id": "ar-01", "key": "c", "grade": 0},
+                        {"query_id": "ar-01", "key": "d", "grade": 3},
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(report, "RATER", rater)
+        judged = {
+            ("ar-01", "a"): 3,  # exact, agrees
+            ("ar-01", "b"): 3,  # band differs, binary agrees
+            ("ar-01", "c"): 0,  # exact, agrees
+            ("ar-01", "d"): 1,  # binary disagrees
+        }
+        result = report.judge_validation(judged)
+        assert result["n"] == 4
+        assert result["binary_agreement"] == pytest.approx(0.75)
+        assert result["exact_band_agreement"] == pytest.approx(0.5)
+        assert result["direction"] == {"judge_graded_higher": 1, "rater_graded_higher": 1}
+        assert result["meets_floor"] is True
+
+    def test_a_grader_below_the_floor_is_not_evidence(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        rater = tmp_path / "rater.json"
+        rater.write_text(
+            json.dumps(
+                {"ratings": [{"query_id": "ar-01", "key": str(i), "grade": 3} for i in range(4)]}
+            ),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(report, "RATER", rater)
+        judged = {("ar-01", str(i)): (3 if i == 0 else 0) for i in range(4)}
+        result = report.judge_validation(judged)
+        assert result["binary_agreement"] == pytest.approx(0.25)
+        assert result["meets_floor"] is False
+
+    def test_an_ungraded_pair_is_excluded_rather_than_scored_as_a_disagreement(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        rater = tmp_path / "rater.json"
+        rater.write_text(
+            json.dumps(
+                {
+                    "ratings": [
+                        {"query_id": "ar-01", "key": "a", "grade": 3},
+                        {"query_id": "ar-01", "key": "b", "grade": 3},
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(report, "RATER", rater)
+        result = report.judge_validation({("ar-01", "a"): 3, ("ar-01", "b"): -1})
+        assert result["n"] == 1
+        assert result["binary_agreement"] == pytest.approx(1.0)
+
+
+class TestSpendClassification:
+    """§32.72 — this item's spend files under its own activity, like every other."""
+
+    def test_the_activity_member_is_the_declared_one(self) -> None:
+        from eulen.analytics.activity import Activity
+
+        assert Activity.PAPER_RETRIEVAL_COMPARISON.value == "paper_retrieval_comparison"

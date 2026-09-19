@@ -164,7 +164,7 @@ def test_production_boots_once_every_required_variable_is_present(
 
     assert settings.environment is Environment.PRODUCTION
     assert settings.database_url == "value-for-database_url"
-    assert settings.elicit_api_key is None, "an optional source stays optional"
+    assert settings.firecrawl_api_key is None, "an optional source stays optional"
 
 
 def test_required_list_and_narrowed_fields_cannot_drift_apart() -> None:
