@@ -21,11 +21,11 @@ across runs — a search result is per-invocation content, not a shared prefix.
 ---
 
 **Reuses `retrieval.descend` verbatim rather than building a second retrieval path.**
-Deep Research's "broader Elicit querying" (§12.1) is not a special Elicit-specific
-tool — Elicit is already merged into the `academic` rung's fan-out
-(`eulen/knowledge/runtime.py::build_academic_providers`), and what makes Deep Research
-*broader* is calling this same hierarchy many times across many batches with different,
-model-chosen queries, rather than the one classification-gated call an ordinary turn
+Deep Research's "broader Elicit querying" (§12.1) was never a special Elicit-specific
+tool, and the concept survives Elicit's removal (§10.8) unchanged — what makes Deep
+Research *broader* is calling the `academic` rung's fan-out
+(`eulen/knowledge/runtime.py::build_academic_providers`) many times across many batches
+with different, model-chosen queries, rather than the one classification-gated call an ordinary turn
 makes. Everything Phase 7/8 built — SSRF guarding, anti-bot detection, retraction
 exclusion, the credibility stack, capability-state honesty — applies unchanged, and the
 web rung still checks the student's own `web_search_enabled` toggle and still draws the

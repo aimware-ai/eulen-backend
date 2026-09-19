@@ -46,9 +46,9 @@ def test_role_prefixes_are_distinct() -> None:
 def test_every_key_sits_under_the_eulen_namespace() -> None:
     """Concretely load-bearing today: the development instance is shared with Track A,
     and a shared instance with unnamespaced keys is two products one `DEL` apart."""
-    key = namespaced_key(KeyRole.CACHE, "capability", "elicit")
+    key = namespaced_key(KeyRole.CACHE, "capability", "openalex")
 
-    assert key == f"{NAMESPACE}:cache:capability:elicit"
+    assert key == f"{NAMESPACE}:cache:capability:openalex"
 
 
 def test_a_key_needs_at_least_one_segment() -> None:

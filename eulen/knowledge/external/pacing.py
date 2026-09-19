@@ -2,7 +2,7 @@
 §32.11, §32.73).
 
 **One gate, one table, one decision, and every caller goes through it.** Retrieval reaches
-third parties through seven academic APIs, two search vendors and Firecrawl, and each of
+third parties through six academic APIs, two search vendors and Firecrawl, and each of
 them publishes a rate, a daily allowance, or a rule about concurrent connections. Until this
 module existed none of that was enforced: `HostThrottle` lives inside `FetchLadder` and paces
 *pages Eulen reads*, so a provider API call left on the shared client unpaced, and the
@@ -52,9 +52,9 @@ arXiv's single-connection rule cannot be enforced, and Redis being down is itsel
 incident being handled.
 
 **Refusals are skips, never waits.** Every penalty in the table is longer than the whole
-≤8-second descent budget — 60 seconds by default, 300 for Elicit, which the vendor states as
-the length of its own block — so a wait could not succeed inside a turn even if the deadline
-allowed one. A refused provider is simply not asked.
+≤8-second descent budget — 60 seconds by default, longer where a vendor states the length of
+its own block — so a wait could not succeed inside a turn even if the deadline allowed one. A
+refused provider is simply not asked.
 """
 
 from __future__ import annotations
@@ -129,8 +129,8 @@ class ProviderPolicy:
 
     penalty_seconds: float = 60.0
     """The cooldown applied when the vendor signals overload without saying for how long.
-    Sixty seconds matches the fetch posture; Elicit's is longer because the vendor states
-    the length of its own block."""
+    Sixty seconds matches the fetch posture; a longer figure belongs here only when a vendor
+    states the length of its own block."""
 
     failure_threshold: int = 3
     """Consecutive failures before a provider is cooled down. Explicit signals cool down
@@ -176,17 +176,6 @@ POLICIES: Final[Mapping[str, ProviderPolicy]] = {
     # traffic on the same key.
     "springer": ProviderPolicy(
         vendor="springer", rate_per_second=100.0 / 60.0, burst=2, daily_calls=400
-    ),
-    # Elicit's own documentation, as recorded by §33.1 item 7: "a hard ceiling of 100
-    # requests per minute per IP address across all plans. Exceeding it blocks the IP for 5
-    # minutes". Per *IP*, so every replica and the worker already share it; halved because a
-    # block is fleet-wide, takes the source away from everyone, and would land mid-negotiation.
-    # The penalty is the vendor's own stated block duration rather than a guess.
-    "elicit": ProviderPolicy(
-        vendor="elicit",
-        rate_per_second=100.0 / 60.0 / 2.0,
-        burst=2,
-        penalty_seconds=300.0,
     ),
     # §3.3: "no explicit published numeric rate limit"; the polite pool is entered by contact
     # address, which this provider already sends. So §21.4's norm. Burst 2 is derived, not

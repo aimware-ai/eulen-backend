@@ -310,7 +310,7 @@ async def test_an_exhausted_deadline_skips_the_remaining_rungs_for_budget() -> N
 
 
 async def test_an_unavailable_rung_is_recorded_rather_than_omitted() -> None:
-    """§0.5's Elicit case. An absent registration produces no row, so nothing records that
+    """An absent registration produces no row, so nothing records that
     Eulen has no academic source stack — which is the regression §10.1.1 requirement 3
     exists to keep distinguishable from a model regression."""
     registry = SourceRegistry()

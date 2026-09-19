@@ -37,13 +37,11 @@ from eulen.knowledge.external.providers import (
     get_json,
     get_text,
     int_field,
-    post_json,
     text_field,
 )
 from eulen.knowledge.external.providers.arxiv import ArxivProvider
 from eulen.knowledge.external.providers.crossref import CrossrefProvider
 from eulen.knowledge.external.providers.doaj import DoajProvider
-from eulen.knowledge.external.providers.elicit import ElicitProvider
 from eulen.knowledge.external.providers.openalex import OpenAlexProvider
 from eulen.knowledge.external.providers.springer import SpringerProvider
 
@@ -243,15 +241,6 @@ async def test_a_transport_failure_names_only_its_type() -> None:
         await get_json(exploding(), "crossref", "https://x.test/", timeout=1.0)
 
 
-async def test_the_post_helper_fails_the_same_way() -> None:
-    with pytest.raises(ProviderError):
-        await post_json(refusing(), "elicit", "https://x.test/", body={}, timeout=1.0)
-    with pytest.raises(ProviderError, match="not JSON"):
-        await post_json(unparseable(), "elicit", "https://x.test/", body={}, timeout=1.0)
-    with pytest.raises(ProviderError, match="ConnectError"):
-        await post_json(exploding(), "elicit", "https://x.test/", body={}, timeout=1.0)
-
-
 async def test_the_text_helper_fails_the_same_way() -> None:
     with pytest.raises(ProviderError):
         await get_text(refusing(), "arxiv", "https://x.test/", timeout=1.0)
@@ -301,12 +290,6 @@ async def test_every_provider_ignores_a_malformed_record() -> None:
         ).search("x", language="en", limit=5, timeout=1.0)
         == ()
     )
-    assert (
-        await ElicitProvider(
-            client(lambda r: httpx2.Response(200, json={"results": junk})), api_key="k"
-        ).search("x", language="en", limit=5, timeout=1.0)
-        == ()
-    )
 
 
 async def test_an_empty_query_reaches_no_provider() -> None:
@@ -320,13 +303,12 @@ async def test_an_empty_query_reaches_no_provider() -> None:
         DoajProvider(client(unreachable)),
         CrossrefProvider(client(unreachable), contact_email=None),
         SpringerProvider(client(unreachable), api_key="k"),
-        ElicitProvider(client(unreachable), api_key="k"),
         ArxivProvider(client(unreachable)),
     ):
         assert await provider.search("   ", language="en", limit=5, timeout=1.0) == ()
 
 
-async def test_an_unkeyed_springer_and_elicit_search_nothing() -> None:
+async def test_an_unkeyed_springer_search_nothing() -> None:
     def unreachable(request: httpx2.Request) -> httpx2.Response:
         raise AssertionError("an unkeyed provider should not have been called")
 
@@ -347,10 +329,6 @@ async def test_a_malformed_provider_envelope_raises() -> None:
         )
     with pytest.raises(ProviderError):
         await SpringerProvider(
-            client(lambda r: httpx2.Response(200, json={"nope": 1})), api_key="k"
-        ).search("x", language="en", limit=5, timeout=1.0)
-    with pytest.raises(ProviderError):
-        await ElicitProvider(
             client(lambda r: httpx2.Response(200, json={"nope": 1})), api_key="k"
         ).search("x", language="en", limit=5, timeout=1.0)
 

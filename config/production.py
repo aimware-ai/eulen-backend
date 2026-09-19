@@ -10,7 +10,7 @@ Why these and not every variable: each one, if silently absent, produces a backe
 appears to work while doing something other than what it believes it is doing -- running
 against no database, metering against no Redis, calling no provider, taking no payment,
 or reporting to Track A over an unsigned channel. The rest of the surface degrades
-honestly instead: an absent Elicit key is a skipped rung of §10.1.1's source hierarchy,
+honestly instead: an absent Springer key is a skipped rung of §10.1.1's source hierarchy,
 not a broken deployment.
 
 **The OCR service is the eighth and ninth, added after §30.3 was written and by the same

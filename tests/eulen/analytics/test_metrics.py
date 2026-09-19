@@ -274,7 +274,7 @@ async def test_the_capability_state_distribution_includes_the_skipped_rungs(
     for state, source in (
         ("ok", "book_library"),
         ("not_checked", "web_search"),
-        ("error", "elicit"),
+        ("error", "academic"),
     ):
         session.add(
             RetrievalEvent(

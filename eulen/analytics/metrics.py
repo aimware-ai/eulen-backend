@@ -8,7 +8,7 @@ named measurements rather than a dashboard of everything:
 | Citation verification failure rate (§10.12) | Retrieval or prompt regression |
 | Estimated-vs-settled divergence (§18.6) | Credit weights no longer describing reality |
 | Cached-vs-uncached token ratio (§9.4) | A prefix-cache regression — a silent cost increase |
-| Capability-state distribution (§10.11) | A silo, Elicit or search provider quietly failing |
+| Capability-state distribution (§10.11) | A silo or a provider quietly failing |
 | Queue depth by priority class (§20) | Capacity pressure, and Standard-class starvation |
 | Ingestion routing rate (§10.3.3) | The ingestion cost model drifting |
 | Per-language citation verification (§10.13) | An Arabic regression English numbers would hide |

@@ -1,8 +1,11 @@
 """Phase 8's two end-to-end verification items, against real Postgres (§29.3).
 
 - *"Retraction exclusion: a retracted DOI cannot ground an answer."*
-- *"**Elicit-unavailable test**: with the Elicit rung forced unavailable, retrieval completes
-  normally down the hierarchy and the response does not misrepresent what answered."*
+- *"**Provider-unavailable test**: with any one academic provider forced unavailable,
+  retrieval completes normally down the hierarchy and the response does not misrepresent
+  what answered."* (Written against Elicit originally; Elicit is removed, the test is not
+  — §10.1.1's guarantee is about *any* source, and the Elicit removal is the first real
+  exercise of it. `EULEN_BACKEND_IMPLEMENTATION_PLAN.md`'s Phase 8 acceptance criteria.)
 
 Both are asserted against the **real rung** rather than a double, for the reason
 `test_licence_gate.py` gives about `ranking.eligible`: `AcademicSource` consults `excluded`
@@ -226,19 +229,18 @@ async def test_a_paper_retracted_after_it_was_first_seen_stops_grounding(
     assert after.state is CapabilityState.EMPTY
 
 
-# --------------------------------------------------- the Elicit-unavailable test ---
+# ------------------------------------------------ the provider-unavailable test ---
 
 
-async def test_retrieval_completes_with_elicit_unavailable(
+async def test_retrieval_completes_with_a_provider_unavailable(
     session: AsyncSession, database: object
 ) -> None:
     """**Phase 8's sixth verification item, first clause.**
 
-    §0.5: the Elicit commercial agreement is still under negotiation, and *"an unavailable
-    Elicit is a skipped rung, not a degraded process"*. The other six providers answer, and the
-    rung returns normally.
+    §10.1.1's guarantee is about *any* source: an unavailable provider is a skipped rung,
+    not a degraded process. The other providers answer, and the rung returns normally.
     """
-    unavailable = StubProvider("elicit", is_available=False)
+    unavailable = StubProvider("springer", is_available=False)
     working = StubProvider("arxiv", candidates=(candidate(SOUND_DOI, "A replication", SOUND_TEXT),))
 
     outcome = await academic(unavailable, working, database=database).search(request())
@@ -254,11 +256,10 @@ async def test_the_rung_survives_every_keyed_provider_being_unavailable(
 ) -> None:
     """§10.7's stack is deliberately several sources so no one of them is load-bearing.
 
-    An unsigned Elicit contract, an unset Springer key and an unprovisioned OpenAlex key must
+    An unset Springer key and an unprovisioned OpenAlex key must
     not take the rung down when arXiv, DOAJ, Crossref and PubMed need no key at all.
     """
     keyed = [
-        StubProvider("elicit", is_available=False),
         StubProvider("springer", is_available=False),
         StubProvider("openalex", is_available=False),
     ]
@@ -275,7 +276,7 @@ async def test_a_rung_with_nothing_available_is_unavailable_rather_than_broken(
 ) -> None:
     """§32.44: the rung is unavailable only when nothing in it is, which is a configuration
     state rather than a failure."""
-    source = academic(StubProvider("elicit", is_available=False), database=database)
+    source = academic(StubProvider("springer", is_available=False), database=database)
 
     assert not source.available()
 
@@ -318,7 +319,7 @@ async def test_the_answer_says_which_source_it_came_from(
     working = StubProvider("arxiv", candidates=(candidate(SOUND_DOI, "A replication", SOUND_TEXT),))
 
     outcome = await academic(
-        StubProvider("elicit", is_available=False), working, database=database
+        StubProvider("springer", is_available=False), working, database=database
     ).search(request())
 
     block = passage_rendering.block(outcome.passages)

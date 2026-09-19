@@ -3,9 +3,9 @@
 
 **One rung, several providers, and the difference matters to the descent.** §10.1.1 ranks
 *sources*, and "the academic literature" is one source from a student's point of view even
-though reaching it means calling OpenAlex, DOAJ, Crossref, PubMed, arXiv, Springer and
-Elicit. Registering seven rungs would make the rung ceiling meaningless — three rungs of
-budget would be spent before the personal-material rung was reached — and would put six
+though reaching it means calling OpenAlex, DOAJ, Crossref, PubMed, arXiv and Springer.
+Registering six rungs would make the rung ceiling meaningless — three rungs of
+budget would be spent before the personal-material rung was reached — and would put five
 `retrieval_events` rows about Eulen's plumbing in front of every question.
 
 **Providers are consulted concurrently, and each one is bounded on its own.** They are
@@ -62,13 +62,14 @@ credibility as a penalty inside ranking would let a retracted paper rank fourth 
 not at all, which is precisely what §32.40 refuses.
 
 **Copy and prompts frame this as well-evidenced, never exhaustive** (§10.8). An independent
-peer-reviewed replication found Elicit's real-world search sensitivity averaging ~39.5%
-against a marketed ~95–97%, and no combination of these seven providers is a complete view
+peer-reviewed replication measured a comparable literature-search tool's real-world sensitivity
+averaging ~39.5% against a marketed ~95–97% — the same caution against implying completeness
+applies here, and no combination of these six providers is a complete view
 of the literature. Nothing this rung returns implies completeness, and `SourceKind.ACADEMIC`'s
 disclosure — "peer-reviewed **or preprint** literature" — is what the model reads.
 
-**Unavailable providers are skipped, not failed** (§10.1.1). An unsigned Elicit contract, an
-unset Springer key, an OpenAlex key that has not been provisioned and a provider an operator
+**Unavailable providers are skipped, not failed** (§10.1.1). An unset Springer key, an
+OpenAlex key that has not been provisioned and a provider an operator
 has disabled are all the same thing here: fewer providers answered. The rung reports `empty`
 when they all answered with nothing and `error` only when every provider that was consulted
 failed — because "the literature has nothing on this" and "we could not reach the literature"
@@ -231,7 +232,7 @@ class AcademicSource:
         """Whether any provider in the stack can be called at all (§10.1.1, §32.44).
 
         Any, not all. §10.7's stack is deliberately several sources so that no one of them is
-        load-bearing — an unsigned Elicit contract must not take the rung down when arXiv,
+        load-bearing — an unset Springer key must not take the rung down when arXiv,
         DOAJ, Crossref and PubMed need no key at all. The rung is unavailable only when
         nothing in it is, which in practice means a deployment that has disabled the lot.
         """

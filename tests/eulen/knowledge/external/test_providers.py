@@ -7,15 +7,14 @@ instead. The response fixtures are the real shapes each API documents — OpenAl
 abstract index, Crossref's `update-to` array, PMC's JATS XML, arXiv's Atom.
 
 **Three exclusions are asserted as absences**, because §10.7 states them as decisions rather
-than as defaults: there is no JSTOR module, no Semantic Scholar module, and no way to reach
-Elicit's synthesis endpoints.
+than as defaults: there is no JSTOR module, no Semantic Scholar module, and no Elicit module
+— removed as a dependency and a candidate by founder decision, 2026-09-18 (§10.8).
 """
 
 from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from typing import Any
 
 import httpx2
 import pytest
@@ -30,12 +29,6 @@ from eulen.knowledge.external.providers import (
 from eulen.knowledge.external.providers.arxiv import ArxivProvider
 from eulen.knowledge.external.providers.crossref import CrossrefProvider
 from eulen.knowledge.external.providers.doaj import DoajProvider
-from eulen.knowledge.external.providers.elicit import (
-    BASE_URL,
-    PAPERS_ENDPOINT,
-    TRIALS_ENDPOINT,
-    ElicitProvider,
-)
 from eulen.knowledge.external.providers.openalex import OpenAlexProvider, reconstruct_abstract
 from eulen.knowledge.external.providers.pubmed import PubMedProvider
 from eulen.knowledge.external.providers.springer import SpringerProvider
@@ -635,159 +628,6 @@ async def test_springer_uses_the_open_access_collection_and_needs_a_key() -> Non
     assert candidates[0].signals.year == 2024
 
 
-# ------------------------------------------------------------------------- Elicit ---
-
-
-ELICIT_PAPER = {
-    "elicitId": "elicit-1",
-    "title": "A clinical study",
-    "authors": ["A. Author"],
-    "abstract": "This randomised trial evaluated an intervention in 240 participants.",
-    "doi": "10.1001/elicit.1",
-    "pmid": None,
-    "venue": "A Journal",
-    "year": 2023,
-    "citedByCount": 12,
-    "urls": ["https://example.test/paper-1"],
-    "studyTypeTags": [],
-    "journalQuartile": None,
-    "fullTextUrl": None,
-}
-"""One `Paper` exactly as Elicit's published OpenAPI document shapes it (API 2.0.0).
-
-**This fixture used to describe a paper Elicit never returns** — `id`, `citationCount` and a
-`results` wrapper, none of which are in the schema — and the tests passed against it. That
-is how a client that could not reach the host, sent the wrong count field, and dropped every
-DOI-less paper still had a green suite. The fields now follow the schema's own names."""
-
-
-async def test_elicit_is_a_skipped_rung_without_a_contract() -> None:
-    """**Where an unsigned Elicit contract lives** (§0.5, §33.2 item 1).
-
-    A method on a registration rather than a branch in the descent, so the contract landing is
-    one environment variable and nothing about its status is reachable from a code path that
-    would need editing to survive it.
-    """
-    provider = ElicitProvider(client(json_response({})), api_key=None)
-
-    assert not provider.available()
-    assert await provider.search("x", language="en", limit=5, timeout=1.0) == ()
-    assert await provider.search_trials("x", language="en", limit=5, timeout=1.0) == ()
-
-
-async def test_elicit_calls_only_the_two_raw_retrieval_endpoints() -> None:
-    """**§32.41's decision, asserted as a fact about the requests.**
-
-    `POST /sessions/reports` and the Research Agent have no raw-only mode, so using them would
-    put an un-inspectable, un-attributable narrative layer inside a product whose entire trust
-    architecture is per-claim verifiable grounding.
-    """
-    seen: list[str] = []
-
-    def handler(request: httpx2.Request) -> httpx2.Response:
-        seen.append(str(request.url))
-        return httpx2.Response(200, json={"papers": [ELICIT_PAPER]})
-
-    provider = ElicitProvider(client(handler), api_key="k")
-    await provider.search("x", language="en", limit=5, timeout=1.0)
-    await provider.search_trials("x", language="en", limit=5, timeout=1.0)
-
-    assert seen == [PAPERS_ENDPOINT, TRIALS_ENDPOINT]
-    assert not any("session" in url or "agent" in url or "report" in url for url in seen)
-
-
-async def test_elicit_stores_the_abstract_span_actually_retrieved() -> None:
-    """Full paper text is not available in the general case (§10.8): the `Paper` schema has no
-    `fullText` field.
-
-    So the citation enforcer verifies against the abstract span, never against an assumed full
-    text — which is what stops a grounded answer implying access Eulen does not have.
-    """
-    provider = ElicitProvider(client(json_response({"papers": [ELICIT_PAPER]})), api_key="k")
-
-    candidates = await provider.search("trial", language="en", limit=5, timeout=1.0)
-
-    assert candidates[0].text == ELICIT_PAPER["abstract"]
-    assert candidates[0].signals is not None
-    assert candidates[0].signals.citation_count == 12
-
-
-def test_elicit_is_addressed_at_the_server_its_contract_declares() -> None:
-    """**A regression test for a client that could not reach its host.** `api.elicit.com`
-    fails DNS resolution; the published OpenAPI document's `servers[0].url` is
-    `https://elicit.com/api/v2`."""
-    assert BASE_URL == "https://elicit.com/api/v2"
-    assert PAPERS_ENDPOINT == "https://elicit.com/api/v2/search/papers"
-    assert TRIALS_ENDPOINT == "https://elicit.com/api/v2/search/trials"
-
-
-async def test_elicit_is_asked_for_a_count_under_the_schemas_name() -> None:
-    """The request schema names the count `maxResults`; `limit` is not in it, so the count
-    this client asked for was never the one applied."""
-    bodies: list[dict[str, Any]] = []
-
-    def handler(request: httpx2.Request) -> httpx2.Response:
-        bodies.append(json.loads(request.content))
-        return httpx2.Response(200, json={"papers": [ELICIT_PAPER]})
-
-    await ElicitProvider(client(handler), api_key="k").search(
-        "x", language="en", limit=7, timeout=1.0
-    )
-
-    assert bodies[0] == {"query": "x", "maxResults": 7}
-
-
-async def test_a_paper_without_a_doi_keeps_its_identity() -> None:
-    """**A regression test for silent loss.** `doi` is nullable in the schema; `elicitId` is
-    not. Reading only a DOI left such a paper with no key, and it was dropped — the very
-    papers a DOI-keyed source cannot supply."""
-    paper = {**ELICIT_PAPER, "doi": None}
-
-    found = await ElicitProvider(client(json_response({"papers": [paper]})), api_key="k").search(
-        "x", language="en", limit=5, timeout=1.0
-    )
-
-    assert len(found) == 1
-    assert found[0].external_ids == {"elicit": "elicit-1"}
-
-
-async def test_a_papers_link_comes_from_the_fields_the_schema_has() -> None:
-    """The schema has `fullTextUrl` and an array `urls` and no `url`, so a `url` lookup
-    never matched a paper and a DOI-less paper was left with no link."""
-    no_doi = {**ELICIT_PAPER, "doi": None}
-    # A distinct identifier, so the two records are not deduplicated as one paper.
-    with_full_text = {
-        **no_doi,
-        "elicitId": "elicit-2",
-        "fullTextUrl": "https://example.test/full.pdf",
-    }
-    provider = ElicitProvider(
-        client(json_response({"papers": [no_doi, with_full_text]})), api_key="k"
-    )
-
-    found = await provider.search("x", language="en", limit=5, timeout=1.0)
-
-    urls = {candidate.external_ids["elicit"]: candidate.url for candidate in found}
-    assert urls["elicit-1"] == "https://example.test/paper-1"
-    assert urls["elicit-2"] == "https://example.test/full.pdf"
-
-
-def test_the_synthesis_endpoints_are_not_reachable_from_this_module() -> None:
-    """A function taking an endpoint name is a function that can be given
-    `sessions/reports`.
-
-    §32.41's decision is that those endpoints are *never* called, not that they are not called
-    today — so the two permitted URLs are constants and the module's public surface offers no
-    way to address a third.
-    """
-    from eulen.knowledge.external.providers import elicit
-
-    exported = set(elicit.__all__)
-
-    assert exported == {"BASE_URL", "NAME", "PAPERS_ENDPOINT", "TRIALS_ENDPOINT", "ElicitProvider"}
-    assert "/search/" in PAPERS_ENDPOINT and "/search/" in TRIALS_ENDPOINT
-
-
 # ------------------------------------------------------------- the named exclusions ---
 
 
@@ -823,6 +663,22 @@ def test_no_ranking_signal_depends_on_semantic_scholar() -> None:
 
     assert "semantic_scholar" not in modules
     assert "semanticscholar" not in source.lower()
+
+
+def test_no_elicit_module_exists() -> None:
+    """**Removed as a dependency and a candidate, permanently** [DECIDED — founder,
+    2026-09-18] (§10.8, §33.2 item 1). It never answered the Enterprise-plan enquiry,
+    its remaining commercial plans do not meet Eulen's production requirements, and
+    there is no usable free API plan. There is no module and no configuration that
+    would produce one.
+    """
+    from pathlib import Path
+
+    from eulen.knowledge.external import providers
+
+    modules = {path.stem for path in Path(providers.__file__).parent.glob("*.py")}
+
+    assert "elicit" not in modules
 
 
 def test_the_abstract_bound_is_enforced() -> None:

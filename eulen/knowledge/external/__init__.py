@@ -36,9 +36,10 @@ system prompt.
 | `language` | §10.7.1's mandatory local re-verification of both noisy upstream Arabic flags |
 | `credibility` | §10.7's signals and §32.40's exclusion: retracted means excluded |
 | `materialise` | Turning an external result into the `corpus_chunks` row a citation needs |
-| `providers/` | One module per API: OpenAlex, DOAJ, Crossref, PubMed/PMC, arXiv, Springer, Elicit |
+| `providers/` | One module per API: OpenAlex, DOAJ, Crossref, PubMed/PMC, arXiv, Springer |
 | `academic` | Rung 3 — the academic stack, assembled and ranked |
-| `papers` | Rung 4 — Firecrawl `read_paper` / `search_papers`, passage-level where coverage fits |
+| `candidate_ranking` | The verify/exclude/materialise/rank tail rungs 3 and 4 share (§33.1/6) |
+| `papers` | Rung 4 — Firecrawl's research index, abstract-level with passage enrichment (§33.1/6) |
 | `websearch` | Rung 5 — Brave primary, Tavily secondary (§32.11), behind one `WebSearch` protocol |
 | `models` | §4.2's `source_records` and `web_cache`, and the deterministic document identity |
 | `jobs` | §32.40's scheduled retraction sweep |
@@ -60,7 +61,7 @@ system prompt.
    Down-ranking still permits a retracted paper to ground a claim, which is precisely the
    failure the signal exists to prevent.
 
-**No source's unavailability is a failure** (§10.1.1). An unsigned Elicit contract, an unset
+**No source's unavailability is a failure** (§10.1.1). An unset provider key, an unset
 Firecrawl key and a web-search toggle the student left off are all the same thing from the
 descent's side: a rung that reports unavailable, recorded with why, and retrieval proceeds.
 """

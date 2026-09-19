@@ -10,7 +10,7 @@ of the other, and the nightly reconciliation compares the part they share.
 
 **Why this exists at all**, in §25.2's own words: Eulen's credit model "currently has no
 verification mechanism at all" — it rests on an assumed token baseline, assumed
-reasoning multipliers and an entirely assumed Elicit amortization, and nothing separates
+reasoning multipliers and an entirely assumed Deep Research amortization, and nothing separates
 internal traffic from student traffic in the cost picture without this. The ledger is
 what converts every one of those assumptions into a measurement at the recalibration
 trigger.

@@ -61,7 +61,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import replace
 from typing import Final
 
@@ -467,11 +467,6 @@ def _abstract_candidate(
         external_ids=dict(signals.external_ids),
         disclosure=ABSTRACT_DISCLOSURE,
     )
-
-
-def _titles(passages: Sequence[PaperPassage]) -> tuple[str, ...]:
-    """Distinct paper titles in a result set. Used only by tests and diagnostics."""
-    return tuple(dict.fromkeys(passage.title for passage in passages if passage.title))
 
 
 __all__ = ["ABSTRACT_DISCLOSURE", "MAX_PAPERS_READ", "PaperPassageSource"]

@@ -70,7 +70,7 @@ logger = logging.getLogger(__name__)
 class ExternalCandidate:
     """One result from an external source, before it is anything Eulen can cite.
 
-    Deliberately provider-neutral: OpenAlex, DOAJ, PubMed, arXiv, Springer, Elicit, Firecrawl
+    Deliberately provider-neutral: OpenAlex, DOAJ, PubMed, arXiv, Springer, Firecrawl
     and the web-search providers all produce this shape, so the materialisation, the
     credibility join and the ranking are written once rather than seven times. What differs
     between providers is how the fields are found, which is each provider module's business.

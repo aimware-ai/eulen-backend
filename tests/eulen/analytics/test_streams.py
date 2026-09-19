@@ -203,7 +203,7 @@ async def test_several_rows_go_in_one_request_as_separate_lines() -> None:
             result_count=3,
             not_checked_reason=None,
         )
-        for index, source in enumerate(("book_library", "elicit", "web_search"))
+        for index, source in enumerate(("book_library", "academic", "web_search"))
     )
 
     await built(transport).retrieval.append(*rows)

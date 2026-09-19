@@ -4,7 +4,7 @@
 **The single most consequential structural principle in §10, and the reason it is a
 registry rather than a sequence of `if` statements:** no source's absence, incompleteness
 or unavailability is a failure, a blocker, or a degradation of the process. An incomplete
-book library, an Elicit contract still under negotiation, a silo that errors — each means
+book library, an unset provider key, a silo that errors — each means
 that source is unavailable and retrieval proceeds down the hierarchy.
 
 §10.1.1 states three implementation requirements and none of them is optional. Each is
@@ -12,7 +12,7 @@ answered by something in this module:
 
 1. **The hierarchy is configuration, not control flow.** `DEFAULT_HIERARCHY` below is a
    table of `(kind, priority)`; `SourceRegistry` holds whichever of them a deployment has
-   an implementation and a health state for. *Nothing about Elicit's contractual status is
+   an implementation and a health state for. *Nothing about a vendor's contractual status is
    reachable from a code path that would need editing to survive it* — an unavailable
    source is a registration whose `available()` answers `False`, and the descent skips it
    with a recorded reason.
@@ -64,7 +64,7 @@ class SourceKind(StrEnum):
     """The student's own Library items and attachments (§16.1), scoped to them."""
 
     ACADEMIC = "academic"
-    """Elicit, OpenAlex, DOAJ, PubMed/PMC, arXiv, Springer (§10.7, §10.8). Phase 8."""
+    """OpenAlex, DOAJ, PubMed/PMC, arXiv, Springer (§10.7, §10.8). Phase 8."""
 
     PAPER_PASSAGES = "paper_passages"
     """Firecrawl's research index (§10.9). Phase 8; redesigned §33.1 item 6.
@@ -240,7 +240,7 @@ class Source(Protocol):
     def available(self) -> bool:
         """Whether this deployment can consult this source at all.
 
-        **This is where an unsigned Elicit contract lives**, and why it is a method on a
+        **This is where an unset provider key lives**, and why it is a method on a
         registration rather than a branch in the descent: a source that becomes available
         when a key is set is a configuration change, and one that lapses is the same
         change backwards.
@@ -416,7 +416,7 @@ def default_rung(kind: SourceKind) -> int:
 class UnavailableSource:
     """A rung that is registered and cannot be consulted (§10.1.1, §0.5).
 
-    **This is what an unsigned Elicit contract, an unset Firecrawl key and a Phase 8 rung
+    **This is what an unset provider key, an unset Firecrawl key and a Phase 8 rung
     that does not exist yet all look like from the descent's side**, and that they look
     identical is the point: §10.1.1's three confirmed cases resolve as "the rung is
     skipped and retrieval continues", not as three exceptions.
