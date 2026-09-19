@@ -1,0 +1,187 @@
+"""The shared tail of §10.5's pipeline for every rung whose evidence is an externally
+sourced, DOI-identifiable bibliographic record (§10.7, §10.9, §32.40).
+
+**Extracted from `AcademicSource._rank`, not reimplemented.** Rung 3 (the academic stack)
+and rung 4 (Firecrawl's paper index, since §33.1 item 6's redesign) both produce
+`ExternalCandidate`s that carry a scheme-prefixed identity and, where a provider said
+something about the work, `CredibilitySignals`. From that point on — verify the declared
+language against the actual text, exclude what Crossref has marked retracted, write the
+corpus, apply §10.7's credibility adjustment, rerank, cut to what was asked for — the two
+rungs need to do *the same thing*, for the same reason in each case: a retracted DOI must
+not ground an answer regardless of which vendor happened to surface it, and a candidate
+whose text does not support its declared language must not either. Two independent
+implementations of that recipe are two places it can silently drift apart, which is exactly
+the duplicate-evidence-path failure §10.1.1's registry model exists to avoid one layer up.
+A rung that generates a different *kind* of evidence — the book library's ANN search, the
+web-search ladder's fetched pages — has no reason to call this; it is specific to the
+provider-candidate shape `ExternalCandidate` describes, not a general ranking stage.
+
+**The order of the stages is the order of the guarantees, unchanged from where this was
+extracted:**
+
+1. **Re-verify language** (§10.7.1) — before anything else touches the candidate.
+2. **Exclude retracted sources** (§32.40) — before ranking, because exclusion is not a
+   penalty and a retracted paper must not be able to rank at all.
+3. **Materialise** into `corpus_chunks`, so a passage can be cited and §10.12 can verify
+   against the stored text.
+4. **Adjust for credibility** (§10.7) — DOAJ membership, citation count, recency.
+5. **Rerank** with the cross-encoder, then cut to what was asked for.
+
+**Bounded by the caller, not by this function.** `AcademicSource.search` wraps its call to
+this stage in its own `asyncio.wait_for` against the rung's remaining budget, and
+`PaperPassageSource.search` does the same. Timeout policy — what "out of time" means for a
+rung, and what state that produces — belongs to the rung; this module is the ranking work
+that runs inside whatever window the caller allows it.
+
+**Disclosure travels on the candidate when the candidate has one, and on the call
+otherwise.** `materialise_all` takes one `disclosure` string as its default, which is all
+every existing caller has ever needed — a whole rung's output described one way. Rung 4 is
+the first caller whose own candidates are not uniform: an abstract found by `search_papers`
+and a passage found by `read_paper` are different kinds of evidence about the same paper,
+and telling them apart in front of the model is exactly §10.8's generalised rule — *never
+imply full-text access that was not actually retrieved.* `ExternalCandidate.disclosure`
+being an optional per-item override, resolved inside `materialise`, is what lets one
+candidate list carry both without a second call to this function and without every other
+caller changing.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import replace
+from datetime import UTC, datetime
+
+from eulen.data.engine import Database
+from eulen.knowledge.external.credibility import CredibilityStore, adjustment, excluded
+from eulen.knowledge.external.language import LanguageVerifier
+from eulen.knowledge.external.materialise import ExternalCandidate, materialise_all
+from eulen.knowledge.passages import Passage
+from eulen.knowledge.rerank import Reranker
+
+
+async def rank(
+    *,
+    database: Database,
+    store: CredibilityStore,
+    reranker: Reranker,
+    verifier: LanguageVerifier,
+    candidates: Sequence[ExternalCandidate],
+    query: str,
+    wanted: int,
+    disclosure: str,
+    english_configuration: str,
+    arabic_configuration: str,
+) -> tuple[Passage, ...]:
+    """§10.5's stages 3 through 7, over one rung's candidates."""
+    now = datetime.now(UTC)
+
+    # §10.7.1: mandatory, and before anything else touches the candidate. A record that
+    # fails its own language check is dropped from the result set rather than surfaced, so
+    # it is never stored, never ranked and never seen.
+    verified = [
+        candidate
+        for candidate in candidates
+        if verifier.verify(
+            candidate.language, title=candidate.title, abstract=candidate.text
+        ).verified
+    ]
+    if not verified:
+        return ()
+
+    async with database.session() as session:
+        keys = [
+            key
+            for candidate in verified
+            if candidate.signals is not None and (key := candidate.signals.key) is not None
+        ]
+        known = await store.load(session, keys)
+
+        # §32.40: exclusion, not down-ranking, and *before* ranking. A retracted paper must
+        # not be able to reach a student at all, so it is removed from the candidate set
+        # rather than penalised inside it.
+        admissible = [
+            candidate
+            for candidate in verified
+            if not excluded(known.get(_key_of(candidate) or ""))
+        ]
+        if not admissible:
+            return ()
+
+        # In key order, not result order: two turns sharing papers then lock the shared rows
+        # in the same sequence, so one waits for the other instead of both waiting on each
+        # other. Nothing reads the order back — `records` is re-loaded by key.
+        for signals in sorted(
+            (candidate.signals for candidate in admissible if candidate.signals is not None),
+            key=lambda signals: signals.key or "",
+        ):
+            await store.upsert(session, signals, now=now)
+        records = await store.load(
+            session, [key for candidate in admissible if (key := _key_of(candidate))]
+        )
+
+        passages = await materialise_all(
+            session,
+            admissible,
+            disclosure=disclosure,
+            english_configuration=english_configuration,
+            arabic_configuration=arabic_configuration,
+            now=now,
+        )
+
+    if not passages:
+        return ()
+
+    # §10.7's credibility adjustment, additive on the same `[0, 1]` scale `ranking.blend`
+    # uses so the two stages compose rather than compete.
+    by_document = {
+        candidate.canonical_id: records.get(_key_of(candidate) or "") for candidate in admissible
+    }
+    adjusted = tuple(
+        replace(
+            passage,
+            score=max(
+                0.0,
+                passage.score
+                + adjustment(
+                    by_document.get(_document_key(passage, admissible)), now_year=now.year
+                ),
+            ),
+        )
+        for passage in passages
+    )
+    ordered = sorted(adjusted, key=lambda passage: (-passage.score, str(passage.chunk_id)))
+    reranked = await reranker.rerank(query, ordered)
+    return tuple(reranked[: max(1, wanted)])
+
+
+def _key_of(candidate: ExternalCandidate) -> str | None:
+    """The identifier a candidate's credibility record is looked up and written under.
+
+    **Deliberately not always `candidate.canonical_id`.** Every rung-3 provider sets them
+    equal — a DOI is both what the document is stored under and what `source_records`
+    remembers it by. Rung 4 is the first caller where they can differ on purpose: a passage
+    read from inside a paper is stored under its own passage-specific identity (so a second
+    question about the same paper does not overwrite the first question's stored text), but
+    its retraction status is still the *paper's*, carried on `signals` separately from
+    `canonical_id`. This function reads whichever identity credibility actually attaches
+    to, and the caller decides what document identity the evidence itself is stored under.
+    """
+    return candidate.signals.key if candidate.signals is not None else None
+
+
+def _document_key(passage: Passage, candidates: Sequence[ExternalCandidate]) -> str:
+    """Which candidate a materialised passage came from.
+
+    Matched on the document title rather than on an identifier, because `Passage`
+    deliberately carries no provider identity — it is what the *model* reads, and §26.3
+    forbids disclosing retrieval internals. The lookup is small (tens of candidates) and
+    only decides a credibility boost, so a miss costs a passage its boost rather than its
+    place.
+    """
+    for candidate in candidates:
+        if candidate.title.strip() == passage.document_title:
+            return candidate.canonical_id
+    return ""
+
+
+__all__ = ["rank"]

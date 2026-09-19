@@ -1,36 +1,59 @@
-"""Rung 4 of §10.1.1's hierarchy: Firecrawl's passage-level paper index (§10.9, §10.11,
+"""Rung 4 of §10.1.1's hierarchy: Firecrawl's research paper index (§10.9, §10.11,
 §33.1 item 6).
 
-**A genuine, currently under-exploited capability in a vendor already in the stack**
-(§10.9). `read_paper(id, question, k)` returns *the passages inside a paper that answer a
-specific question*, over an index of roughly 43 million abstracts — which is precisely the
-passage-level primitive `EULEN_UX_BLUEPRINT.md` §6.2 requires ("the passage, not just a
-title") and that Elicit's raw path does not provide. Rung 3 returns abstracts; this returns
-the part of a paper that bears on the question.
+**Two calls, and they answer different questions.** `search_papers` is semantic search over
+roughly 43 million abstracts and returns abstract-level records — title, abstract, a
+scheme-prefixed identity — for every hit. `read_paper` reads *inside* one specific paper for
+passages that answer a specific question. §6.2's "the passage, not just a title" promise is
+what `read_paper` was adopted for, and that promise still holds; what changed on
+2026-09-18 is that a paper `search_papers` found and `read_paper` did not yield a passage
+for is no longer treated as a paper this rung learned nothing from.
 
-**Three caveats travel with it, and they are why it is rung 4 rather than part of rung 3**
-(§10.9):
+**§33.1 item 6 measured what the original design assumed: `read_paper` finds a passage for
+roughly one paper in five (75 of 396 papers read).** The rung's only stored evidence was
+passages, so four papers in five that `search_papers` had already found — abstract,
+identity and all — were read at real cost and then discarded, and the rung reported `empty`
+on turns where the index plainly had not been empty. **Both calls now contribute their own
+kind of evidence, and neither is a prerequisite for the other:**
 
-- Coverage is roughly **90% biomedical and life sciences plus arXiv** — the wrong shape for
-  law, business, humanities and education, which are a large part of what Jordanian students
-  study.
-- **No Arabic coverage.** §22.1 makes Arabic an equal language, and a source that has none is
-  a source that can never answer half the product's questions.
-- **Its relative recall against Elicit has not been measured bilingually.** §33.1 item 6
-  schedules that measurement to this phase and §10.9 is explicit that it is adopted as a
-  **supplement, not a replacement for Elicit**, until it has been made.
+- Every `search_papers` hit with a non-empty abstract becomes an abstract-level candidate,
+  identified the same way §10.7's stack identifies a paper — DOI first, then whichever
+  other scheme it carries — so a paper Firecrawl and, say, OpenAlex both surface in one turn
+  is one paper, not two (§32.40's retraction exclusion and §10.7's credibility adjustment
+  then apply to it exactly as they would if OpenAlex alone had found it — see
+  `candidate_ranking.py`). A paper with no resolvable external identifier still becomes
+  evidence, keyed on Firecrawl's own paper id; it simply cannot be cross-referenced or
+  retraction-checked, which is the honest limit of what an unidentified record supports.
+- The top few hits — `MAX_PAPERS_READ`, still bounded because `read_paper` is the expensive
+  per-paper call — are additionally read. Where a passage is found, it becomes its *own*
+  citable unit, separate from the paper's abstract candidate: an abstract and a body excerpt
+  are different evidence about the same paper, and §10.8's generalised rule — never imply
+  full-text access that was not actually retrieved — is what keeps them labelled
+  differently in front of the model (`ABSTRACT_DISCLOSURE` against
+  `SourceKind.PAPER_PASSAGES.disclosure`) rather than merged into one.
+- A `read_paper` failure — timeout, a vendor refusal, a malformed response — costs that one
+  paper's passage-level enrichment and nothing else. Its abstract-level candidate, already
+  built from `search_papers`, is untouched.
 
-So it sits *beneath* the academic stack, is reached only when rung 3 did not satisfy the
-turn, and contributes passages rather than deciding the answer.
-
-**Two calls, and the second is the expensive one.** `search_papers` finds candidate papers
-and `read_paper` reads inside each. Reading every candidate would multiply the rung's cost by
-the candidate count for material the ranking is about to discard, so only the top few papers
-are read — `MAX_PAPERS_READ` — and the passages they yield are what gets ranked.
+**No longer a blanket `absent` for Arabic.** §10.9 documents that the index has no Arabic
+coverage, and that claim is unchanged — but it was previously enforced as a short-circuit
+before any call was made, rather than let the same verification that catches this for every
+other source catch it here too. `candidate_ranking.rank` re-verifies each candidate's
+declared language against its actual text (§10.7.1) exactly as rung 3 already does for the
+identical problem — a source that is mostly English being asked an Arabic question — and an
+index with no Arabic content produces candidates that fail that check and contribute
+nothing, which is `empty`: searched, and nothing in it answered in the requested language.
+`absent` is for a scope that structurally cannot exist for this request (no silo for this
+university, no personal material at all); an index that could in principle contain Arabic
+content and currently does not is the same situation rung 3 already reports as `empty`, and
+reporting it differently here was the one place this rung's evidence path duplicated, rather
+than reused, how identical situations are already handled (§33.1 item 6).
 
 **Unconfigured is an unavailable rung** (§32.44). Without a Firecrawl key this reports
 `not_checked` with `source_unavailable`, the descent continues, and nothing else in the
-system changes.
+system changes. A pacing refusal on the initial `search_papers` call is the same
+`not_checked`/`rate_limited` state rung 3 reports when every provider was paced out — Eulen
+chose not to look, which is not the same fact as the index having nothing.
 """
 
 from __future__ import annotations
@@ -38,31 +61,50 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Sequence
-from datetime import UTC, datetime
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import Final
 
 from eulen.data.engine import Database
+from eulen.knowledge.external import candidate_ranking
+from eulen.knowledge.external.credibility import CredibilitySignals, CredibilityStore
 from eulen.knowledge.external.firecrawl import NAME as FIRECRAWL
-from eulen.knowledge.external.firecrawl import FirecrawlClient, PaperPassage
+from eulen.knowledge.external.firecrawl import (
+    FirecrawlClient,
+    PaperPassage,
+    PaperRead,
+    PaperSearchHit,
+)
 from eulen.knowledge.external.language import LanguageVerifier
-from eulen.knowledge.external.materialise import ExternalCandidate, materialise_all
+from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.external.pacing import ProviderPacer
-from eulen.knowledge.models import CapabilityState, DocumentKind
+from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import Reranker
 from eulen.knowledge.sources import SourceKind, SourceOutcome, SourceRequest
-from eulen.knowledge.text import ARABIC_SUBTAG
 
 logger = logging.getLogger(__name__)
 
 MAX_PAPERS_READ: Final = 4
-"""How many of the papers found are actually read into passages.
+"""How many of the papers `search_papers` found are additionally read for passages.
 
 `read_paper` is a per-paper call, so this multiplies directly: reading twenty candidates
 would spend twenty round trips inside one rung's share of the descent budget (§10.1.1) for
-passages the reranker is about to discard. Four papers at several passages each is more
-candidate passages than a `top_k` of eight can use.
+enrichment most of them (§33.1 item 6 measured four in five) will not yield. It no longer
+bounds how many papers this rung can return evidence for at all — `candidate_limit` does
+that, and every paper it discovers keeps its abstract-level candidate whether or not it is
+one of these four.
+"""
+
+ABSTRACT_DISCLOSURE: Final = "the abstract of an academic paper"
+"""§22.4's disclosure for a `search_papers` hit that was not additionally read into a
+passage, or was but yielded none.
+
+Deliberately distinct from `SourceKind.PAPER_PASSAGES.disclosure` ("a passage from an
+academic paper"), which stays reserved for genuine `read_paper` excerpts. Presenting an
+abstract as if it were a body passage is exactly the over-claim §10.8's rule exists to rule
+out — a student reading "[3] a passage from an academic paper" should be reading a
+sentence the paper's body actually contains, not its abstract standing in for one.
 """
 
 
@@ -79,6 +121,7 @@ class PaperPassageSource:
         verifier: LanguageVerifier,
         english_configuration: str,
         arabic_configuration: str,
+        candidate_limit: int,
         relevance_floor: float,
         disabled: frozenset[str] = frozenset(),
     ) -> None:
@@ -89,8 +132,10 @@ class PaperPassageSource:
         self._verifier = verifier
         self._english = english_configuration
         self._arabic = arabic_configuration
+        self._candidate_limit = candidate_limit
         self._floor = relevance_floor
         self._disabled = disabled
+        self._store = CredibilityStore()
 
     @property
     def kind(self) -> SourceKind:
@@ -101,22 +146,24 @@ class PaperPassageSource:
         return self._firecrawl.is_configured and FIRECRAWL not in self._disabled
 
     async def search(self, request: SourceRequest) -> SourceOutcome:
-        """Find papers, read inside the best few, and rank what they said (§10.11).
+        """Discover candidate papers, enrich the best few, and rank what survived
+        (§10.11).
 
-        **An Arabic turn reports `absent`, not `empty`, and that is the honest state.** §10.9
-        records that this index has no Arabic coverage, so "the index was searched and had
-        nothing" would be a false description of a scope that does not exist — which is
-        exactly the `absent`-versus-`empty` distinction §32.44 exists to preserve, and telling
-        a student their question has no literature when the index simply does not cover their
-        language would be a false statement about the literature.
+        Shaped like `AcademicSource.search`, deliberately: discovery gets its own bound,
+        ranking gets whatever is left, and a single backstop at the rung's full deadline
+        catches only a defect in Eulen's own code rather than a slow vendor.
         """
         started = time.monotonic()
-        if request.language.strip().casefold().split("-")[0] == ARABIC_SUBTAG:
-            return self._outcome(CapabilityState.ABSENT, (), started)
-
         try:
-            passages = await asyncio.wait_for(
+            candidates = await asyncio.wait_for(
                 self._consult(request), timeout=request.deadline_seconds
+            )
+        except _PacedOutError:
+            return self._outcome(
+                CapabilityState.NOT_CHECKED,
+                (),
+                started,
+                reason=NotCheckedReason.RATE_LIMITED,
             )
         except TimeoutError:
             logger.warning(
@@ -132,112 +179,192 @@ class PaperPassageSource:
             )
             return self._outcome(CapabilityState.ERROR, (), started)
 
+        if not candidates:
+            return self._outcome(CapabilityState.EMPTY, (), started)
+
+        remaining = request.deadline_seconds - (time.monotonic() - started)
+        if remaining <= 0:
+            logger.warning(
+                "The paper-passage discovery used the rung's whole budget; nothing was ranked",
+                extra={"retrieval_source": self.kind.value},
+            )
+            return self._outcome(CapabilityState.ERROR, (), started)
+        try:
+            passages = await asyncio.wait_for(
+                candidate_ranking.rank(
+                    database=self._database,
+                    store=self._store,
+                    reranker=self._reranker,
+                    verifier=self._verifier,
+                    candidates=candidates,
+                    query=request.query,
+                    wanted=request.wanted,
+                    disclosure=SourceKind.PAPER_PASSAGES.disclosure,
+                    english_configuration=self._english,
+                    arabic_configuration=self._arabic,
+                ),
+                timeout=remaining,
+            )
+        except TimeoutError:
+            logger.warning(
+                "Paper-passage ranking did not finish inside the rung's budget; recorded "
+                "as error rather than empty",
+                extra={"retrieval_source": self.kind.value},
+            )
+            return self._outcome(CapabilityState.ERROR, (), started)
+
         if not passages:
             return self._outcome(CapabilityState.EMPTY, (), started)
         return self._outcome(CapabilityState.OK, passages, started)
 
     def _outcome(
-        self, state: CapabilityState, passages: tuple[Passage, ...], started: float
+        self,
+        state: CapabilityState,
+        passages: tuple[Passage, ...],
+        started: float,
+        *,
+        reason: NotCheckedReason | None = None,
     ) -> SourceOutcome:
         return SourceOutcome(
             source=self.kind,
             rung=0,
             state=state,
             passages=passages,
+            not_checked_reason=reason,
             latency_ms=max(0, int((time.monotonic() - started) * 1000)),
         )
 
-    async def _consult(self, request: SourceRequest) -> tuple[Passage, ...]:
+    async def _consult(self, request: SourceRequest) -> tuple[ExternalCandidate, ...]:
+        """Every candidate this rung can offer for ranking: one abstract per paper
+        `search_papers` found with something quotable, plus one passage per excerpt
+        `read_paper` found inside the top few of them.
+        """
         question = request.hint.strip() if request.hint else request.query
         async with self._pacer.reserve(
             FIRECRAWL, timeout_seconds=request.deadline_seconds, background=request.background
         ) as decision:
             if not decision.allowed:
                 logger.info(
-                    "The paper-passage vendor is at its own ceiling; the rung is skipped",
+                    "The paper-passage vendor is at its own ceiling; the rung was not asked",
                     extra={"retrieval_source": self.kind.value, "provider_vendor": FIRECRAWL},
                 )
-                return ()
-            identifiers = await self._firecrawl.search_papers(request.query, limit=MAX_PAPERS_READ)
-        if not identifiers:
+                raise _PacedOutError
+            hits = await self._firecrawl.search_papers(request.query, limit=self._candidate_limit)
+        if not hits:
             return ()
 
-        # The papers are read concurrently: they are independent calls to one service, and a
-        # serial read would make this rung four round trips deep inside a shared deadline.
-        # Each read takes its own §32.73 slot, so a vendor ceiling costs the individual papers
-        # it refuses rather than the rung — the same shape as a read that simply failed.
+        # Firecrawl's own relevance ranking decides which hits are worth `read_paper`'s
+        # extra round trip — explicit rather than trusted, because nothing in the response
+        # contract promises the results already arrived in score order.
+        ranked = sorted(hits, key=lambda hit: hit.score, reverse=True)
+
+        by_paper: dict[str, ExternalCandidate] = {}
+        signals_by_paper: dict[str, CredibilitySignals] = {}
+        for hit in ranked:
+            signals = _signals(hit.doi, hit.external_ids, paper_id=hit.paper_id)
+            signals_by_paper[hit.paper_id] = signals
+            candidate = _abstract_candidate(hit, signals, request)
+            if candidate is not None:
+                by_paper[hit.paper_id] = candidate
+
+        to_read = ranked[:MAX_PAPERS_READ]
         results = await asyncio.gather(
-            *(
-                self._paced_read(identifier, question, request)
-                for identifier in identifiers[:MAX_PAPERS_READ]
-            ),
+            *(self._paced_read(hit.paper_id, question, request) for hit in to_read),
             return_exceptions=True,
         )
 
-        found: list[PaperPassage] = []
-        for identifier, result in zip(identifiers[:MAX_PAPERS_READ], results, strict=True):
+        passage_candidates: list[ExternalCandidate] = []
+        for hit, result in zip(to_read, results, strict=True):
             if isinstance(result, BaseException):
                 logger.info(
-                    "A paper could not be read; the rung continues without it",
-                    extra={"retrieval_source": self.kind.value, "paper_id": identifier},
+                    "A paper could not be read; its abstract-level evidence, if any, stands",
+                    extra={"retrieval_source": self.kind.value, "paper_id": hit.paper_id},
                 )
                 continue
-            found.extend(result)
-        if not found:
-            return ()
+            read: PaperRead = result
+            signals = signals_by_paper[hit.paper_id]
 
-        candidates = tuple(
-            candidate
-            for passage in found
-            if (candidate := self._as_candidate(passage, request)) is not None
-        )
-        if not candidates:
-            return ()
+            # `read_paper`'s own record can date a paper `search_papers`' lighter one did
+            # not. Applied to the working `signals` before anything below reads it, so both
+            # the abstract candidate and every passage candidate built from this same
+            # paper in this same pass see the same, fullest-available credibility record —
+            # never two candidates for one paper disagreeing about its own year.
+            if read.paper is not None and read.paper.year is not None and signals.year is None:
+                signals = replace(signals, year=read.paper.year)
+                signals_by_paper[hit.paper_id] = signals
+                if hit.paper_id in by_paper:
+                    by_paper[hit.paper_id] = replace(by_paper[hit.paper_id], signals=signals)
 
-        async with self._database.session() as session:
-            passages = await materialise_all(
-                session,
-                candidates,
-                disclosure=self.kind.disclosure,
-                english_configuration=self._english,
-                arabic_configuration=self._arabic,
-                now=datetime.now(UTC),
-            )
-        if not passages:
-            return ()
-        reranked = await self._reranker.rerank(request.query, passages)
-        return tuple(reranked[: max(1, request.wanted)])
+            if (
+                read.paper is not None
+                and hit.paper_id not in by_paper
+                and read.paper.abstract.strip()
+            ):
+                # `search_papers` gave an empty abstract for this hit; `read_paper`'s own
+                # copy of the paper's record did not. The paper is real evidence either
+                # way, so it is not dropped for which of the two calls carried the text.
+                rebuilt = _abstract_candidate(
+                    replace(
+                        hit, abstract=read.paper.abstract, title=hit.title or read.paper.title
+                    ),
+                    signals,
+                    request,
+                )
+                if rebuilt is not None:
+                    by_paper[hit.paper_id] = rebuilt
 
-    async def _paced_read(
-        self, identifier: str, question: str, request: SourceRequest
-    ) -> tuple[PaperPassage, ...]:
+            for passage in read.passages:
+                candidate = self._passage_candidate(passage, signals, request)
+                if candidate is not None:
+                    passage_candidates.append(candidate)
+
+        # Defensive, not expected: nothing observed against the live endpoint has returned
+        # the same paper or the same passage twice in one response, but a rung that trusted
+        # that rather than enforcing it would be one vendor quirk away from showing a
+        # student the same citation under two numbers (§10.1.1's no-duplicate-evidence
+        # principle, applied within a single rung's own output).
+        combined: dict[str, ExternalCandidate] = {}
+        for candidate in (*by_paper.values(), *passage_candidates):
+            combined[candidate.canonical_id] = candidate
+        return tuple(combined.values())
+
+    async def _paced_read(self, paper_id: str, question: str, request: SourceRequest) -> PaperRead:
         """One `read_paper`, through §32.73's gate.
 
-        A refusal costs that paper and not the rung, exactly as a failed read does — §10.1.1's
-        tolerance for a missing source, one level down again.
+        A refusal costs that paper's enrichment and not the rung — its abstract-level
+        candidate, already built from `search_papers`, is unaffected. `PaperRead(paper=None,
+        passages=())` reads as "nothing gained from reading", which is exactly what a
+        refusal is.
         """
         async with self._pacer.reserve(
             FIRECRAWL, timeout_seconds=request.deadline_seconds, background=request.background
         ) as decision:
             if not decision.allowed:
                 logger.info(
-                    "A paper read was refused by the vendor's own ceiling; the rung continues",
-                    extra={"retrieval_source": self.kind.value, "paper_id": identifier},
+                    "A paper read was refused by the vendor's own ceiling; its abstract "
+                    "still stands",
+                    extra={"retrieval_source": self.kind.value, "paper_id": paper_id},
                 )
-                return ()
-            return await self._firecrawl.read_paper(identifier, question, limit=request.wanted)
+                return PaperRead(paper=None, passages=())
+            return await self._firecrawl.read_paper(paper_id, question, limit=request.wanted)
 
-    def _as_candidate(
-        self, passage: PaperPassage, request: SourceRequest
+    def _passage_candidate(
+        self, passage: PaperPassage, signals: CredibilitySignals, request: SourceRequest
     ) -> ExternalCandidate | None:
-        """One returned passage, as something citable.
+        """One passage `read_paper` found, as something citable in its own right.
 
         **Each passage is its own document**, keyed on the paper identifier *and* the
         passage's own content hash. That is deliberate: `read_paper` returns different
-        passages from one paper for different questions, and keying on the paper alone would
-        make the second question overwrite the first question's stored text — silently
-        invalidating any citation already written against it, which is exactly the failure
-        §10.12 exists to prevent.
+        passages from one paper for different questions, and keying on the paper alone
+        would make the second question overwrite the first question's stored text —
+        silently invalidating any citation already written against it, which is exactly the
+        failure §10.12 exists to prevent.
+
+        `signals` is the *paper's* credibility record, not derived from the passage — a
+        retracted paper's body text must not ground an answer any more than its abstract
+        may, and `candidate_ranking.rank` reads `signals.key` for that check independently
+        of `canonical_id`, which is what makes this correct without this candidate's own
+        identity needing to be the paper's DOI.
         """
         text = passage.text.strip()
         if not text:
@@ -247,14 +374,99 @@ class PaperPassageSource:
             return None
         digest = f"{passage.paper_id}#{hash(text) & 0xFFFFFFFF:08x}"
         return ExternalCandidate(
-            canonical_id=f"firecrawl:{digest}",
+            canonical_id=f"{FIRECRAWL}:{digest}",
             title=passage.title.strip() or passage.paper_id,
             text=text,
             language=request.language,
             kind=DocumentKind.PAPER,
-            url=passage.url,
-            external_ids={"firecrawl": passage.paper_id},
+            url=passage.url or _locator(signals),
+            signals=signals,
+            external_ids={FIRECRAWL: passage.paper_id},
+            disclosure=SourceKind.PAPER_PASSAGES.disclosure,
         )
+
+
+class _PacedOutError(Exception):
+    """§32.73's gate refused the initial `search_papers` call.
+
+    Raised rather than returning an empty candidate tuple so `search` can tell "the vendor
+    was not asked" apart from "the vendor was asked and had nothing" — `not_checked` versus
+    `empty`, exactly the distinction `AcademicSource.search` already draws for its own
+    provider fan-out via `_Harvest.nothing_asked`. A single provider has no harvest to
+    inspect, so the same fact travels as a raise instead.
+    """
+
+
+def _signals(
+    doi: str, external_ids: Mapping[str, str], *, paper_id: str, year: int | None = None
+) -> CredibilitySignals:
+    """One paper's credibility identity, from whatever `search_papers`/`read_paper` gave.
+
+    Firecrawl's own paper id always joins `external_ids`, exactly as every rung-3 provider
+    adds its own identifier alongside a DOI (§10.7) — harmless when a DOI is present, since
+    `CredibilitySignals.key` always prefers it, and the only identity a paper with no
+    external scheme at all can be looked up, stored or retraction-checked under.
+    """
+    merged = dict(external_ids)
+    merged.setdefault(FIRECRAWL, paper_id)
+    return CredibilitySignals(doi=doi or None, external_ids=merged, year=year)
+
+
+def _locator(signals: CredibilitySignals) -> str:
+    """A resolvable URL built from whichever identifier this paper carries.
+
+    **Firecrawl's research index returns no URL for a paper at all** (§33.1 item 6) — every
+    other field a student could click through to the source from is absent. A DOI, a PMID,
+    a PMCID or an arXiv id each resolve through their registry's own stable address; a
+    paper identified only by Firecrawl's internal id has nothing this function can resolve,
+    and returns the empty string rather than a guess.
+    """
+    if signals.doi:
+        return f"https://doi.org/{signals.doi}"
+    pmid = signals.external_ids.get("pmid")
+    if pmid:
+        return f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/"
+    pmcid = signals.external_ids.get("pmcid")
+    if pmcid:
+        return f"https://www.ncbi.nlm.nih.gov/pmc/articles/{pmcid}/"
+    arxiv = signals.external_ids.get("arxiv")
+    if arxiv:
+        return f"https://arxiv.org/abs/{arxiv}"
+    return ""
+
+
+def _abstract_candidate(
+    hit: PaperSearchHit, signals: CredibilitySignals, request: SourceRequest
+) -> ExternalCandidate | None:
+    """One `search_papers` hit, as abstract-level evidence (§10.9, §33.1 item 6).
+
+    Returns `None` for a hit with nothing quotable, the same rule OpenAlex's own candidate
+    builder applies: a record with no span grounds nothing, so it is dropped here rather
+    than materialised as an empty document later.
+
+    `canonical_id` is `signals.key` — never a second, independent identity — so a paper
+    Firecrawl surfaces under the same DOI (or other identifier) another rung already
+    surfaced is the same document, not two. The one case `signals.key` cannot resolve is a
+    paper with no doi and no external scheme at all, which cannot happen here: `_signals`
+    always adds Firecrawl's own paper id, so a key always exists.
+    """
+    text = hit.abstract.strip()
+    if not text:
+        return None
+    canonical_id = signals.key
+    if canonical_id is None:  # pragma: no cover — `_signals` always supplies one
+        return None
+    return ExternalCandidate(
+        canonical_id=canonical_id,
+        title=hit.title.strip() or hit.paper_id,
+        text=text,
+        language=request.language,
+        kind=DocumentKind.PAPER,
+        url=_locator(signals),
+        signals=signals,
+        external_ids=dict(signals.external_ids),
+        disclosure=ABSTRACT_DISCLOSURE,
+    )
 
 
 def _titles(passages: Sequence[PaperPassage]) -> tuple[str, ...]:
@@ -262,4 +474,4 @@ def _titles(passages: Sequence[PaperPassage]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(passage.title for passage in passages if passage.title))
 
 
-__all__ = ["MAX_PAPERS_READ", "PaperPassageSource"]
+__all__ = ["ABSTRACT_DISCLOSURE", "MAX_PAPERS_READ", "PaperPassageSource"]

@@ -67,7 +67,13 @@ class SourceKind(StrEnum):
     """Elicit, OpenAlex, DOAJ, PubMed/PMC, arXiv, Springer (§10.7, §10.8). Phase 8."""
 
     PAPER_PASSAGES = "paper_passages"
-    """Firecrawl `read_paper` — passage-level, where coverage fits (§10.9). Phase 8."""
+    """Firecrawl's research index (§10.9). Phase 8; redesigned §33.1 item 6.
+
+    Abstract-level evidence from `search_papers` for every paper it finds, enriched with
+    passage-level excerpts from `read_paper` for the few it also reads — not passage-level
+    only, which is what this rung was before §33.1 item 6 found that `read_paper` yields a
+    passage for roughly one paper in five and the rung was discarding the other four.
+    """
 
     WEB_SEARCH = "web_search"
     """Only if the student has enabled it (§4.10.1, §10.9). Phase 8."""

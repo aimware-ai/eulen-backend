@@ -36,10 +36,10 @@ from eulen.knowledge.sources import (
 )
 
 
-def passage(label: str, kind: SourceKind) -> Passage:
+def passage(label: str, kind: SourceKind, *, document_id: uuid.UUID | None = None) -> Passage:
     return Passage(
         chunk_id=uuid.uuid4(),
-        document_id=uuid.uuid4(),
+        document_id=document_id if document_id is not None else uuid.uuid4(),
         document_title=label,
         text=f"{label} body",
         disclosure=kind.disclosure,
@@ -55,6 +55,12 @@ class Stub:
     state: CapabilityState = CapabilityState.OK
     count: int = 1
     raises: bool = False
+    document_ids: tuple[uuid.UUID, ...] = ()
+    """Pins specific `document_id`s onto the produced passages, one per index up to
+    `count`; a passage beyond the given ids falls back to a fresh random one. Exists only
+    for the cross-rung deduplication tests, which need two different `Stub`s to agree on
+    what "the same document" means — every other test is indifferent to the actual value
+    and leaves this empty."""
     consulted: list[SourceRequest] = field(default_factory=list)
 
     def available(self) -> bool:
@@ -65,7 +71,16 @@ class Stub:
         if self.raises:
             raise RuntimeError("this rung is broken")
         passages = (
-            tuple(passage(f"{self.kind.value}-{index}", self.kind) for index in range(self.count))
+            tuple(
+                passage(
+                    f"{self.kind.value}-{index}",
+                    self.kind,
+                    document_id=(
+                        self.document_ids[index] if index < len(self.document_ids) else None
+                    ),
+                )
+                for index in range(self.count)
+            )
             if self.state is CapabilityState.OK
             else ()
         )
@@ -215,6 +230,47 @@ async def test_a_thin_rung_is_topped_up_by_the_next_one() -> None:
         SourceKind.BOOK_LIBRARY.disclosure,
         SourceKind.PERSONAL_MATERIAL.disclosure,
     }
+
+
+async def test_accumulation_does_not_duplicate_one_document_across_two_rungs() -> None:
+    """**§33.1 item 6.** Rung 3 and rung 4 can both surface the same DOI-identified paper
+    in one turn — rung 4 is only ever consulted because rung 3 did not already fill
+    `top_k`, which is precisely the situation where rung 3's own candidate set was thin
+    enough to plausibly have missed something rung 4 also found. Without cross-rung
+    deduplication, one paper could be cited twice under two numbers in a single answer.
+    """
+    shared = uuid.uuid4()
+    registry = SourceRegistry()
+    registry.register(Stub(SourceKind.ACADEMIC, count=1, document_ids=(shared,)))
+    registry.register(
+        Stub(SourceKind.PAPER_PASSAGES, count=2, document_ids=(shared, uuid.uuid4()))
+    )
+
+    grounding = await walk(registry, top_k=8)
+
+    # Three passages were offered across the two rungs; only two distinct documents.
+    assert len(grounding.passages) == 2
+    assert len({passage.document_id for passage in grounding.passages}) == 2
+    # The higher-priority rung's copy of the shared document is the one kept.
+    kept = next(p for p in grounding.passages if p.document_id == shared)
+    assert kept.disclosure == SourceKind.ACADEMIC.disclosure
+
+
+async def test_a_rung_fully_absorbed_by_deduplication_does_not_satisfy_the_turn() -> None:
+    """If every passage a rung offered turned out to be a document a higher rung already
+    contributed, that rung added nothing new — the descent must keep looking rather than
+    believe `top_k` was reached by passages that were never actually added."""
+    shared = tuple(uuid.uuid4() for _ in range(3))
+    registry = SourceRegistry()
+    registry.register(Stub(SourceKind.BOOK_LIBRARY, count=3, document_ids=shared))
+    registry.register(Stub(SourceKind.ACADEMIC, count=3, document_ids=shared))
+    registry.register(Stub(SourceKind.PAPER_PASSAGES, count=2))
+
+    grounding = await walk(registry, top_k=5)
+
+    assert len(grounding.passages) == 5
+    consulted = {outcome.source for outcome in grounding.consultation.outcomes}
+    assert SourceKind.PAPER_PASSAGES in consulted
 
 
 async def test_the_rung_ceiling_bounds_the_descent(caplog: pytest.LogCaptureFixture) -> None:

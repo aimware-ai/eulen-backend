@@ -33,16 +33,29 @@ and is surfaced honestly rather than served stale.
 `FIRECRAWL_API_KEY` makes `is_configured` false, the ladder stops at rung 1 and the
 paper-passages rung reports `not_checked` with `source_unavailable`. No exception, no branch
 anywhere else.
+
+**`search_papers` and `read_paper` are typed all the way through, since §33.1 item 6's
+redesign — not just at the two fields `papers.py` used to keep.** The raw response to
+`search_papers` carries `paperId`, `primaryId`, `ids`, `title`, `abstract` and `score` per
+result; measured against the shipping code, only `paperId` survived past this module, which
+is why the rung above it could not treat a found-but-unread paper as evidence at all. Every
+field is now read into `PaperSearchHit`. `read_paper`'s response is typed further than its
+name suggests: the same endpoint that returns `passages` also returns the paper's own
+record — `title`, `abstract`, `createdDate` — under `paper`, and `PaperRead` carries both,
+because a read that yields no passages (measured at §33.1 item 6: roughly four in five)
+still yields that record, and discarding it is exactly the defect being fixed.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Final
 
 from firecrawl import AsyncFirecrawl
+
+from eulen.knowledge.external.credibility import normalise_doi
 
 logger = logging.getLogger(__name__)
 
@@ -100,24 +113,97 @@ class SearchHit:
 class PaperPassage:
     """One passage `read_paper` found inside a paper (§10.9).
 
-    **The passage-level primitive Elicit's raw path does not provide.**
-    `read_paper(id, question, k)` returns the passages inside a paper that answer a specific
-    question, over an index of roughly 43 million abstracts — which is exactly what §6.2's
-    "the passage, not just a title" promise needs and what an abstract-only source cannot
-    give.
+    **The passage-level primitive the academic stack's abstract-only providers do not
+    provide.** `read_paper(id, question, k)` returns the passages inside a paper that
+    answer a specific question, over an index of roughly 43 million abstracts — which is
+    exactly what §6.2's "the passage, not just a title" promise needs and what an
+    abstract-only source cannot give.
 
-    Three caveats travel with it and are honoured by where it sits in the hierarchy rather
-    than by a comment: coverage is roughly 90% biomedical and life sciences plus arXiv,
-    which is the wrong shape for law, business, humanities and education; **there is no
-    Arabic coverage**; and its recall against Elicit has not been measured bilingually
-    (§33.1 item 6). It is therefore a *supplement* at rung 4, never a replacement for the
-    academic stack at rung 3.
+    **Measured, not assumed: `read_paper` yields at least one passage for roughly one paper
+    in five** (§33.1 item 6, 2026-09-18 — 75 of 396 papers read). Coverage is otherwise
+    roughly 90% biomedical and life sciences plus arXiv, which is the wrong shape for law,
+    business, humanities and education, and **there is no Arabic coverage**. None of the
+    three is a reason to drop a paper `read_paper` did not yield a passage for — see
+    `PaperSearchHit`, which is what `papers.py` now keeps for exactly that paper instead.
     """
 
     paper_id: str
     text: str
     title: str = ""
     url: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class PaperSearchHit:
+    """One candidate paper from `search_papers`, abstract-level (§10.9, §33.1 item 6).
+
+    **What `search_papers` actually returns, kept rather than discarded down to a bare
+    identifier.** The raw response is semantic search over abstracts and comes back
+    already carrying the abstract, the title and a scheme-prefixed identity — everything an
+    `ExternalCandidate` needs to be first-class evidence on its own, without a second call.
+    `read_paper` is what *adds* to this: passage-level excerpts and a few metadata fields
+    `search_papers` does not carry, for whichever of these hits are worth the extra round
+    trip (`papers.MAX_PAPERS_READ` of them).
+    """
+
+    paper_id: str
+    title: str = ""
+    abstract: str = ""
+    doi: str = ""
+    """Already run through `credibility.normalise_doi`, matching every other provider in
+    §10.7's stack: each one normalises at the point it converts a raw response into a typed
+    value, rather than leaving a second caller to remember to."""
+
+    external_ids: dict[str, str] = field(default_factory=dict)
+    """`pmid` / `pmcid` / `arxiv`, whichever of Firecrawl's `ids` map named one, each
+    stripped to its bare value the same way OpenAlex's own identifiers are (§10.7)."""
+
+    score: float = 0.0
+    """Firecrawl's own relevance ranking for this hit. Used only to choose *which* hits are
+    worth a `read_paper` call (§10.9) — not carried onto `ExternalCandidate.score`, because
+    no other provider in §10.7's stack sets that field either (every one of them is ranked
+    fresh by the cross-encoder, or by insertion order where none is configured), and a
+    provider whose candidates alone carried a real pre-rerank score would out-rank every
+    other source's evidence whenever the reranker is absent, for a reason that has nothing
+    to do with relevance."""
+
+
+@dataclass(frozen=True, slots=True)
+class PaperMetadata:
+    """A paper's own record, as `read_paper`'s response carries it alongside its passages
+    (§10.9, §33.1 item 6).
+
+    Deliberately narrow: `read_paper` also returns `authors` and `categories`, and neither
+    is captured here. `ExternalCandidate` has nowhere to put them — nothing downstream of it
+    renders an author list or a subject category to a student, only a document title — so
+    capturing them would be a field with no reader. `year` is captured because
+    `CredibilitySignals.year` already exists and is already consumed by §10.7's recency
+    ranking; this is what backfills it for a paper `search_papers`' lighter record could not
+    date.
+    """
+
+    title: str = ""
+    abstract: str = ""
+    year: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PaperRead:
+    """One `read_paper` call's full result (§10.9, §33.1 item 6).
+
+    **Both halves of one response, not two.** `read_paper`'s endpoint returns `paper` and
+    `passages` together — the same GET that finds a passage also returns the paper's own
+    metadata, so a caller wanting both was always one call away, not two. Keeping only
+    `passages` here (as this module did before the redesign) discarded metadata already
+    paid for.
+
+    `paper` is `None` only where the response carried no recognisable paper object — a
+    defect in the response, not the ordinary "no passages found" case, which is instead an
+    empty `passages` tuple alongside a populated `paper`.
+    """
+
+    paper: PaperMetadata | None
+    passages: tuple[PaperPassage, ...] = ()
 
 
 class FirecrawlClient:
@@ -215,11 +301,15 @@ class FirecrawlClient:
                 found.append(address)
         return tuple(found)
 
-    async def search_papers(self, query: str, *, limit: int) -> tuple[str, ...]:
-        """Firecrawl `search_papers`: paper identifiers matching a query (§10.9).
+    async def search_papers(self, query: str, *, limit: int) -> tuple[PaperSearchHit, ...]:
+        """Firecrawl `search_papers`: abstract-level candidate papers matching a query
+        (§10.9, §33.1 item 6).
 
-        Returns identifiers rather than content, because `read_paper` is the call that
-        answers a question and this one only decides which papers to ask.
+        **Every field the response carries, not just an identifier.** The raw response is
+        semantic search over abstracts and returns the abstract and title with each hit
+        already — this used to be narrowed to `paperId` alone, which is why a paper found
+        here and never separately read by `read_paper` contributed nothing at all. It now
+        contributes everything §10.9's abstract-level evidence needs on its own.
 
         **`k`, not `limit`, and the difference was fatal.** The SDK's public method takes
         `**kwargs` and forwards them to `firecrawl.v2.methods.aio.research.search_papers`,
@@ -231,26 +321,49 @@ class FirecrawlClient:
         raw = await asyncio.wait_for(
             self._require().search_papers(query, k=limit), timeout=self._timeout
         )
-        identifiers: list[str] = []
+        hits: list[PaperSearchHit] = []
         for item in _sequence(raw):
             paper_id = _field(item, "paperId", "paper_id", "id")
-            if paper_id:
-                identifiers.append(paper_id)
-        return tuple(identifiers)
+            if not paper_id:
+                continue
+            doi, external_ids = _identity(item)
+            hits.append(
+                PaperSearchHit(
+                    paper_id=paper_id,
+                    title=_field(item, "title"),
+                    abstract=_field(item, "abstract"),
+                    doi=doi,
+                    external_ids=external_ids,
+                    score=_float_field(item, "score"),
+                )
+            )
+        return tuple(hits)
 
-    async def read_paper(
-        self, paper_id: str, question: str, *, limit: int
-    ) -> tuple[PaperPassage, ...]:
-        """Firecrawl `read_paper`: the passages inside one paper that answer a question.
+    async def read_paper(self, paper_id: str, question: str, *, limit: int) -> PaperRead:
+        """Firecrawl `read_paper`: the paper's own record, and whatever passages inside it
+        answer a question (§10.9, §33.1 item 6).
 
         The research methods return raw camelCase dicts (§10.9), so every field is read
         defensively through `_field` and converted before it leaves this module — both
         spellings are accepted because the SDK normalises some keys and not others, and a
-        reader that knew only one would silently return empty passages.
+        reader that knew only one would silently return empty passages. `paper` is read the
+        same defensive way; a response missing it entirely yields `PaperRead(paper=None,
+        passages=passages)` rather than raising, because the passages are still real
+        evidence even where the paper object was malformed.
         """
         # `k`, for the reason `search_papers` above gives: `limit` raised `TypeError`.
         raw = await asyncio.wait_for(
             self._require().read_paper(paper_id, question, k=limit), timeout=self._timeout
+        )
+        paper_object = _object_field(raw, "paper")
+        metadata = (
+            PaperMetadata(
+                title=_field(paper_object, "title", "paperTitle", "paper_title"),
+                abstract=_field(paper_object, "abstract"),
+                year=_year_field(paper_object, "createdDate", "created_date"),
+            )
+            if paper_object is not None
+            else None
         )
         passages: list[PaperPassage] = []
         for item in _sequence(raw):
@@ -265,7 +378,7 @@ class FirecrawlClient:
                     url=_field(item, "url", "pdfUrl", "pdf_url"),
                 )
             )
-        return tuple(passages)
+        return PaperRead(paper=metadata, passages=tuple(passages))
 
 
 class FirecrawlUnavailableError(RuntimeError):
@@ -317,6 +430,75 @@ def _field(item: object, *names: str) -> str:
     return ""
 
 
+def _object_field(item: object, name: str) -> object | None:
+    """A nested *object* field — `read_paper`'s own `paper`, not a list.
+
+    `_sequence` answers "where is the list in this response"; this answers "where is the
+    one nested object", which `paper` needs and nothing else in this module has needed
+    before it.
+    """
+    if isinstance(item, dict):
+        return item.get(name)
+    return getattr(item, name, None)
+
+
+def _float_field(item: object, name: str) -> float:
+    """A numeric field, defensively. `0.0` for anything that is not actually a number —
+    never a guess, and callers that need Firecrawl's own score to mean something treat
+    `0.0` as "not given" rather than as a real ranking of zero."""
+    value = item.get(name) if isinstance(item, dict) else getattr(item, name, None)
+    return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else 0.0
+
+
+def _year_field(item: object, *names: str) -> int | None:
+    """A four-digit year from the front of an ISO date string (`createdDate`, ...).
+
+    Firecrawl's dates are `YYYY-MM-DD`; only the year is kept because that is the only
+    grain `CredibilitySignals.year` and §10.7's recency adjustment read. `None` for
+    anything shorter or non-numeric, rather than a guess."""
+    date = _field(item, *names)
+    if len(date) >= 4 and date[:4].isdigit():
+        return int(date[:4])
+    return None
+
+
+def _identity(item: object) -> tuple[str, dict[str, str]]:
+    """A research result's canonical identity: a normalised DOI, and whatever else is left.
+
+    **`ids` first, `primaryId` only where `ids` said nothing at all.** Firecrawl's own
+    contract names `ids` as the structured, multi-scheme map and `primaryId` as a single
+    scheme-prefixed convenience derived from it (`"pmid:31072562"`); reading the structured
+    field first and falling back to parsing the derived one is the same preference every
+    provider in §10.7's stack applies to its own richest-available identifier field.
+
+    A scheme's value is taken as a list because `ids` documents one, even though every
+    response observed against this endpoint has carried exactly one value per scheme; the
+    first is kept, matching how a multi-valued identifier field is treated everywhere else
+    in this stack.
+    """
+    raw_ids = _object_field(item, "ids")
+    external: dict[str, str] = {}
+    if isinstance(raw_ids, dict):
+        for scheme, values in raw_ids.items():
+            if not isinstance(scheme, str):
+                continue
+            candidates = values if isinstance(values, list) else [values]
+            for value in candidates:
+                if isinstance(value, str) and value.strip():
+                    external[scheme.strip().casefold()] = value.strip()
+                    break
+    doi = external.pop("doi", "")
+    if not doi and not external:
+        primary = _field(item, "primaryId", "primary_id")
+        scheme, _, value = primary.partition(":")
+        scheme, value = scheme.strip().casefold(), value.strip()
+        if scheme == "doi" and value:
+            doi = value
+        elif scheme and value:
+            external[scheme] = value
+    return normalise_doi(doi) or "", external
+
+
 def _change_status(tracking: object) -> str | None:
     """§10.10's `new | same | changed | removed`, from whatever shape it arrived in."""
     if isinstance(tracking, dict):
@@ -332,7 +514,10 @@ __all__ = [
     "RAW_HTML_FORMAT",
     "FirecrawlClient",
     "FirecrawlUnavailableError",
+    "PaperMetadata",
     "PaperPassage",
+    "PaperRead",
+    "PaperSearchHit",
     "ScrapedPage",
     "SearchHit",
 ]

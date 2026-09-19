@@ -307,6 +307,12 @@ def build_knowledge_runtime(
             verifier=verifier,
             english_configuration=settings.retrieval_text_search_config_en,
             arabic_configuration=settings.retrieval_text_search_config_ar,
+            # The same breadth rung 3 searches each of its own providers at (§10.7) —
+            # §33.1 item 6's redesign gives this rung abstract-level candidates worth
+            # discovering at that width, not only the four it can afford to read passages
+            # from. One knob for "how wide a provider is searched" across every rung that
+            # takes one, rather than a second number this rung alone would need tuning.
+            candidate_limit=settings.retrieval_candidate_limit,
             relevance_floor=settings.retrieval_relevance_floor,
             disabled=disabled,
         )

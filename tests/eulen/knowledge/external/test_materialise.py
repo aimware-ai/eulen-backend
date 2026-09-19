@@ -129,6 +129,41 @@ async def test_the_disclosure_travels_on_the_passage(session: AsyncSession) -> N
     assert all(p.disclosure == SourceKind.ACADEMIC.disclosure for p in passages)
 
 
+async def test_a_candidates_own_disclosure_overrides_the_batch_default(
+    session: AsyncSession,
+) -> None:
+    """§33.1 item 6: one rung's own candidates are no longer always one kind of evidence.
+
+    Every candidate before this item left `disclosure` unset and took the batch default —
+    asserted below by `own` staying silent about the field entirely. `override` is what a
+    rung whose own results mix an abstract and a passage from inside the same paper now
+    needs, and it is a property of the *candidate*, not a second argument to this call.
+    """
+    own = candidate(canonical_id="doi:10.1/own")
+    override = ExternalCandidate(
+        canonical_id="firecrawl:p1#deadbeef",
+        title="An excerpt",
+        text="a body passage, not an abstract",
+        language="en",
+        kind=DocumentKind.PAPER,
+        url="",
+        disclosure="a passage from an academic paper",
+    )
+
+    default_passages = await write(session, own)
+    override_passages = await materialise(
+        session,
+        override,
+        disclosure=SourceKind.ACADEMIC.disclosure,
+        english_configuration="english",
+        arabic_configuration="arabic",
+        now=NOW,
+    )
+
+    assert all(p.disclosure == SourceKind.ACADEMIC.disclosure for p in default_passages)
+    assert all(p.disclosure == "a passage from an academic paper" for p in override_passages)
+
+
 # --------------------------------------------------------------------- identity ---
 
 

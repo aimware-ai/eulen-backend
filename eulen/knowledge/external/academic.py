@@ -50,6 +50,13 @@ never looked (§10.11).
 7. **Rerank** with the same cross-encoder the internal rungs use, then apply the floor and
    the cut.
 
+Steps 1 and 2 are specific to this rung's multi-provider fan-out and stay here. Steps 3
+through 7 are shared with rung 4 since §33.1 item 6's redesign, extracted to
+`candidate_ranking.py` — both rungs produce the same `ExternalCandidate` shape and both
+owe a retracted DOI the same exclusion, so the recipe is written once (§10.1.1's
+no-duplicate-evidence-path principle, applied to how evidence is *ranked* rather than only
+to where it is *sourced*).
+
 Steps 3 and 4 are filters and come first; 6 and 7 are ranking and come last. Doing
 credibility as a penalty inside ranking would let a retracted paper rank fourth instead of
 not at all, which is precisely what §32.40 refuses.
@@ -75,18 +82,13 @@ import logging
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
 from enum import StrEnum
 
 from eulen.data.engine import Database
-from eulen.knowledge.external.credibility import (
-    CredibilitySignals,
-    CredibilityStore,
-    adjustment,
-    excluded,
-)
+from eulen.knowledge.external import candidate_ranking
+from eulen.knowledge.external.credibility import CredibilitySignals, CredibilityStore
 from eulen.knowledge.external.language import LanguageVerifier
-from eulen.knowledge.external.materialise import ExternalCandidate, materialise_all
+from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.external.pacing import PacingRefusal, ProviderPacer
 from eulen.knowledge.external.providers import AcademicProvider, ProviderError
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
@@ -473,109 +475,30 @@ class AcademicSource:
     async def _rank(
         self, request: SourceRequest, candidates: Sequence[ExternalCandidate]
     ) -> tuple[Passage, ...]:
-        """Steps 3 through 7 of this module's docstring."""
-        now = datetime.now(UTC)
+        """Steps 3 through 7 of this module's docstring — `candidate_ranking.rank`, which
+        is where they now live, shared with rung 4 (§33.1 item 6).
 
-        # §10.7.1: mandatory, and before anything else touches the candidate. A record that
-        # fails its own language check is dropped from the result set rather than surfaced,
-        # so it is never stored, never ranked and never seen.
-        verified = [
-            candidate
-            for candidate in candidates
-            if self._verifier.verify(
-                candidate.language, title=candidate.title, abstract=candidate.text
-            ).verified
-        ]
-        if not verified:
-            return ()
-
-        async with self._database.session() as session:
-            keys = [
-                key
-                for candidate in verified
-                if candidate.signals is not None and (key := candidate.signals.key) is not None
-            ]
-            known = await self._store.load(session, keys)
-
-            # §32.40: exclusion, not down-ranking, and *before* ranking. A retracted paper
-            # must not be able to reach a student at all, so it is removed from the candidate
-            # set rather than penalised inside it.
-            admissible = [
-                candidate
-                for candidate in verified
-                if not excluded(known.get(_key_of(candidate) or ""))
-            ]
-            if not admissible:
-                return ()
-
-            # In key order, not result order: two turns sharing papers then lock the shared
-            # rows in the same sequence, so one waits for the other instead of both waiting
-            # on each other. Nothing reads the order back — `records` is re-loaded by key.
-            for signals in sorted(
-                (candidate.signals for candidate in admissible if candidate.signals is not None),
-                key=lambda signals: signals.key or "",
-            ):
-                await self._store.upsert(session, signals, now=now)
-            records = await self._store.load(
-                session, [key for candidate in admissible if (key := _key_of(candidate))]
-            )
-
-            passages = await materialise_all(
-                session,
-                admissible,
-                disclosure=self.kind.disclosure,
-                english_configuration=self._english,
-                arabic_configuration=self._arabic,
-                now=now,
-            )
-
-        if not passages:
-            return ()
-
-        # §10.7's credibility adjustment, additive on the same `[0, 1]` scale
-        # `ranking.blend` uses so the two stages compose rather than compete.
-        by_document = {
-            candidate.canonical_id: records.get(_key_of(candidate) or "")
-            for candidate in admissible
-        }
-        adjusted = tuple(
-            replace(
-                passage,
-                score=max(
-                    0.0,
-                    passage.score
-                    + adjustment(
-                        by_document.get(_document_key(passage, admissible)), now_year=now.year
-                    ),
-                ),
-            )
-            for passage in passages
+        This wrapper exists only to supply the collaborators `candidate_ranking.rank` needs
+        as this rung's own fields, and `self.kind.disclosure` as the one disclosure string
+        every candidate here shares — rung 3 has never had rung 4's abstract-versus-passage
+        distinction, so there is nothing for a candidate here to override it with.
+        """
+        return await candidate_ranking.rank(
+            database=self._database,
+            store=self._store,
+            reranker=self._reranker,
+            verifier=self._verifier,
+            candidates=candidates,
+            query=request.query,
+            wanted=request.wanted,
+            disclosure=self.kind.disclosure,
+            english_configuration=self._english,
+            arabic_configuration=self._arabic,
         )
-        ordered = sorted(adjusted, key=lambda passage: (-passage.score, str(passage.chunk_id)))
-        reranked = await self._reranker.rerank(request.query, ordered)
-        return tuple(reranked[: max(1, request.wanted)])
 
 
 def _elapsed(started: float) -> int:
     return max(0, int((time.monotonic() - started) * 1000))
-
-
-def _key_of(candidate: ExternalCandidate) -> str | None:
-    return candidate.signals.key if candidate.signals is not None else None
-
-
-def _document_key(passage: Passage, candidates: Sequence[ExternalCandidate]) -> str:
-    """Which candidate a materialised passage came from.
-
-    Matched on the document title rather than on an identifier, because `Passage` deliberately
-    carries no provider identity — it is what the *model* reads, and §26.3 forbids disclosing
-    retrieval internals. The lookup is small (tens of candidates) and only decides a
-    credibility boost, so a miss costs a passage its boost rather than its place.
-    """
-    for candidate in candidates:
-        if candidate.title.strip() == passage.document_title:
-            return candidate.canonical_id
-    return ""
 
 
 def _merge(
