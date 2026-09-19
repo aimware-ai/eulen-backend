@@ -15,7 +15,6 @@ from pathlib import Path
 import pytest
 
 from tools.free_stack_contribution import (
-    ALL_PROVIDERS,
     IncompleteArtifactError,
     analyse,
     classify,
@@ -203,8 +202,15 @@ def test_leave_one_out_separates_essential_from_redundant(tmp_path: Path) -> Non
     # its contribution is conditional on a fact this campaign did not supply.
     assert document["classification"]["ar"]["crossref"]["class"] == "conditional"
     assert document["contribution"]["ar"]["crossref"]["consulted_queries"] == 0
-    # Every provider is named in every language, even the ones with no activity.
-    assert set(document["contribution"]["ar"]) >= set(ALL_PROVIDERS)
+    # Every provider the language's plan names is named in that language's table, even the ones
+    # with no activity. The Arabic plan names three rather than six, because PubMed, Springer and
+    # arXiv measured 3.4%, 3.0% and unmeasurably on translated Arabic questions and their volume
+    # displaced the Arabic evidence that worked.
+    from eulen.knowledge.external import plans
+
+    for language in ("en", "ar"):
+        expected = {policy.provider for policy in plans.plans_for(language)}
+        assert set(document["contribution"][language]) >= expected
 
 
 def test_classify_falls_back_to_redundant_without_unique_relevant_works() -> None:

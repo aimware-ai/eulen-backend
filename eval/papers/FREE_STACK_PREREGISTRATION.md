@@ -141,6 +141,32 @@ which is why the paired one is reported. **A difference smaller than its interva
   No numbers for either appear in this set, and the final report records them as unperformed rather
   than estimated. arXiv's contribution is likewise unmeasured: it answers `429` to every request
   from this network, which is an external blocker and not a result.
+- **Those two were then completed by the lead agent, and the delegation is not cited as evidence.**
+  The translation path and the reranker were measured directly, and both changed a production
+  decision. Nothing from the abandoned delegation is used: its rerank grading file used a **second
+  grader** (`free_stack_rerank`), and grades from two graders are two scales, so it was discarded
+  rather than pooled.
+- **The translated arm was first reported wrong, by 0.100.** Its first report showed Arabic precision
+  falling 0.289 → 0.114 on the strength of an arm whose works were 66 % ungraded, and an ungraded
+  pair counts as irrelevant — the arm was being scored on results nobody had read. Grading them moved
+  it to 0.213. The tool now has a `grade` step, and the correction is recorded because the wrong
+  number was briefly written down.
+- **The Arabic provider subset was chosen on the tuning set.** The subset ablation compares four
+  provider sets against each other on the same 50 questions, and the winning set is therefore chosen
+  on the evidence it is reported against. The *direction* was argued from per-provider relevance
+  rates — Crossref 55 %, OpenAlex 21 %, PubMed 3.4 %, Springer 3.0 % — before the subset ablation was
+  run, and the negative subsets are reported alongside. The *magnitude* (+0.068 [+0.030, +0.108]
+  against the current route; +0.189 [+0.101, +0.283] against item 6's baseline) is a tuning estimate
+  with no held-out confirmation.
+- **The reranker's quality sample is twelve queries per language**, not fifty. Two full sweeps were
+  killed after about an hour each, which is the measured 2.3–2.5 s per candidate working against it
+  rather than a harness failure. The latency result holds across candidate counts; the Arabic nDCG
+  interval does not resolve at n = 12 and is reported as unresolved.
+- **Two nDCG normalisations appear and are not comparable.** The full-graded-pool ideal (used for the
+  campaign headline) and the arm's-own-page ideal (used for the reranker, because a reorder-only
+  stage cannot be judged against material it was never given) produce different baselines for the
+  same arm — 0.367 against 0.550 for Arabic `before`. Every figure in the final report states which
+  one it is.
 
 ## 8. Evidence
 

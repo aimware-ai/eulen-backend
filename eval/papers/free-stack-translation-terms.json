@@ -1,0 +1,857 @@
+{
+  "_set": "free-stack-translation-terms-v1",
+  "_what": "The English term set the router's own instruction produces for each of the 50 Arabic evaluation questions, at temperature 0. The prompt, purpose, effort and response fields are `eulen/knowledge/routing.py`'s; only §20.2's metering wrapper and region A are absent, recorded as a limitation.",
+  "_model": "deepseek-ai/DeepSeek-V4-Flash-0731",
+  "queries": 50,
+  "recovered": 50,
+  "items": [
+    {
+      "query_id": "ar-01",
+      "text": "ما الفرق بين داء السكري من النوع الأول والنوع الثاني",
+      "terms": [
+        "type 1 diabetes",
+        "type 2 diabetes",
+        "pathophysiology",
+        "etiology",
+        "treatment"
+      ],
+      "phrases": [
+        "type 1 diabetes",
+        "type 2 diabetes",
+        "diabetes mellitus types"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"type 1 diabetes\", \"type 2 diabetes\", \"pathophysiology\", \"etiology\", \"treatment\"],\n  \"retrieval_phrases\": [\"type 1 diabetes\", \"type 2 diabetes\", \"diabetes mellitus types\"]\n}"
+    },
+    {
+      "query_id": "ar-02",
+      "text": "شرح الدورة الدموية الصغرى والكبرى",
+      "terms": [
+        "pulmonary circulation",
+        "systemic circulation",
+        "circulatory system"
+      ],
+      "phrases": [
+        "pulmonary circulation",
+        "systemic circulation"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"pulmonary circulation\", \"systemic circulation\", \"circulatory system\"],\n  \"retrieval_phrases\": [\"pulmonary circulation\", \"systemic circulation\"]\n}"
+    },
+    {
+      "query_id": "ar-03",
+      "text": "أعراض فقر الدم الناجم عن نقص الحديد وعلاجه",
+      "terms": [
+        "iron deficiency anemia",
+        "symptoms",
+        "treatment"
+      ],
+      "phrases": [
+        "iron deficiency anemia",
+        "anemia symptoms",
+        "anemia treatment"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"iron deficiency anemia\", \"symptoms\", \"treatment\"],\n  \"retrieval_phrases\": [\"iron deficiency anemia\", \"anemia symptoms\", \"anemia treatment\"]\n}"
+    },
+    {
+      "query_id": "ar-04",
+      "text": "آلية عمل المضادات الحيوية وأنواعها",
+      "terms": [
+        "antibiotics",
+        "mechanism of action",
+        "types"
+      ],
+      "phrases": [
+        "antibiotic mechanism of action",
+        "types of antibiotics"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"antibiotics\", \"mechanism of action\", \"types\"],\n  \"retrieval_phrases\": [\"antibiotic mechanism of action\", \"types of antibiotics\"]\n}"
+    },
+    {
+      "query_id": "ar-05",
+      "text": "مراحل انقسام الخلية الميوزي بالتفصيل",
+      "terms": [
+        "meiosis",
+        "cell division",
+        "stages",
+        "prophase I",
+        "metaphase I",
+        "anaphase I",
+        "telophase I",
+        "cytokinesis"
+      ],
+      "phrases": [
+        "meiosis stages",
+        "meiotic division phases",
+        "prophase I details",
+        "cell division meiosis"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"meiosis\", \"cell division\", \"stages\", \"prophase I\", \"metaphase I\", \"anaphase I\", \"telophase I\", \"cytokinesis\"],\n  \"retrieval_phrases\": [\"meiosis stages\", \"meiotic division phases\", \"prophase I details\", \"cell division meiosis\"]\n}"
+    },
+    {
+      "query_id": "ar-06",
+      "text": "الفرق بين الذاكرة العشوائية والذاكرة الدائمة",
+      "terms": [
+        "random access memory",
+        "read only memory",
+        "volatile memory",
+        "non-volatile memory"
+      ],
+      "phrases": [
+        "random access memory",
+        "read only memory",
+        "volatile vs nonvolatile memory"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"random access memory\", \"read only memory\", \"volatile memory\", \"non-volatile memory\"],\n  \"retrieval_phrases\": [\"random access memory\", \"read only memory\", \"volatile vs nonvolatile memory\"]\n}"
+    },
+    {
+      "query_id": "ar-07",
+      "text": "شرح خوارزمية الترتيب السريع مع مثال",
+      "terms": [
+        "quicksort",
+        "algorithm",
+        "example"
+      ],
+      "phrases": [
+        "quicksort algorithm",
+        "quicksort example"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"quicksort\", \"algorithm\", \"example\"],\n  \"retrieval_phrases\": [\"quicksort algorithm\", \"quicksort example\"]\n}"
+    },
+    {
+      "query_id": "ar-08",
+      "text": "أساسيات تصميم الخرسانة المسلحة للجسور",
+      "terms": [
+        "reinforced concrete bridge design",
+        "bridge design fundamentals",
+        "concrete bridge"
+      ],
+      "phrases": [
+        "reinforced concrete bridge",
+        "bridge design basics"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"reinforced concrete bridge design\", \"bridge design fundamentals\", \"concrete bridge\"],\n  \"retrieval_phrases\": [\"reinforced concrete bridge\", \"bridge design basics\"],\n  \"sources\": [\"course_material\", \"academic_literature\", \"web\"],\n  \"is_course_specific\": true,\n  \"scope_hint\": \"أساسيات تصميم الخرسانة المسلحة للجسور\"\n}"
+    },
+    {
+      "query_id": "ar-09",
+      "text": "ما هي الشبكات العصبية الاصطناعية وكيف تعمل",
+      "terms": [
+        "artificial neural networks",
+        "neural network architecture",
+        "learning algorithms",
+        "backpropagation"
+      ],
+      "phrases": [
+        "artificial neural networks",
+        "neural network training",
+        "backpropagation algorithm"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"artificial neural networks\", \"neural network architecture\", \"learning algorithms\", \"backpropagation\"],\n  \"retrieval_phrases\": [\"artificial neural networks\", \"neural network training\", \"backpropagation algorithm\"]\n}"
+    },
+    {
+      "query_id": "ar-10",
+      "text": "قانون أوم وتطبيقاته في الدوائر الكهربائية",
+      "terms": [
+        "Ohm's law",
+        "electrical circuits",
+        "applications"
+      ],
+      "phrases": [
+        "Ohm's law",
+        "electrical circuits"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"Ohm's law\", \"electrical circuits\", \"applications\"],\n  \"retrieval_phrases\": [\"Ohm's law\", \"electrical circuits\"]\n}"
+    },
+    {
+      "query_id": "ar-11",
+      "text": "شرح عملية البناء الضوئي ومراحلها",
+      "terms": [
+        "photosynthesis",
+        "light reactions",
+        "calvin cycle",
+        "chloroplast"
+      ],
+      "phrases": [
+        "photosynthesis stages",
+        "light dependent reactions",
+        "calvin cycle"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"photosynthesis\", \"light reactions\", \"calvin cycle\", \"chloroplast\"],\n  \"retrieval_phrases\": [\"photosynthesis stages\", \"light dependent reactions\", \"calvin cycle\"]\n}"
+    },
+    {
+      "query_id": "ar-12",
+      "text": "القانون الثاني للديناميكا الحرارية والإنتروبيا",
+      "terms": [
+        "second law of thermodynamics",
+        "entropy"
+      ],
+      "phrases": [
+        "second law of thermodynamics",
+        "entropy definition"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"second law of thermodynamics\", \"entropy\"],\n  \"retrieval_phrases\": [\"second law of thermodynamics\", \"entropy definition\"]\n}"
+    },
+    {
+      "query_id": "ar-13",
+      "text": "الفرق بين الرابطة الأيونية والرابطة التساهمية",
+      "terms": [
+        "ionic bond",
+        "covalent bond",
+        "chemical bonding"
+      ],
+      "phrases": [
+        "ionic vs covalent bonds",
+        "ionic bond definition",
+        "covalent bond definition"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"ionic bond\", \"covalent bond\", \"chemical bonding\"],\n  \"retrieval_phrases\": [\"ionic vs covalent bonds\", \"ionic bond definition\", \"covalent bond definition\"]\n}"
+    },
+    {
+      "query_id": "ar-14",
+      "text": "تركيب الحمض النووي الريبوزي منقوص الأكسجين",
+      "terms": [
+        "DNA structure",
+        "deoxyribonucleic acid",
+        "double helix",
+        "nucleotide",
+        "base pairing"
+      ],
+      "phrases": [
+        "DNA structure",
+        "double helix",
+        "nucleotide base pairing"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"DNA structure\", \"deoxyribonucleic acid\", \"double helix\", \"nucleotide\", \"base pairing\"],\n  \"retrieval_phrases\": [\"DNA structure\", \"double helix\", \"nucleotide base pairing\"]\n}"
+    },
+    {
+      "query_id": "ar-15",
+      "text": "نظرية الصفائح التكتونية وأدلتها",
+      "terms": [
+        "plate tectonics",
+        "evidence",
+        "continental drift",
+        "seafloor spreading"
+      ],
+      "phrases": [
+        "plate tectonics evidence",
+        "continental drift theory"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"plate tectonics\", \"evidence\", \"continental drift\", \"seafloor spreading\"],\n  \"retrieval_phrases\": [\"plate tectonics evidence\", \"continental drift theory\"]\n}"
+    },
+    {
+      "query_id": "ar-16",
+      "text": "شرح المشتقات وقواعد الاشتقاق للمبتدئين",
+      "terms": [
+        "derivatives",
+        "derivation rules",
+        "calculus"
+      ],
+      "phrases": [
+        "derivative rules",
+        "introduction to derivatives"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"derivatives\", \"derivation rules\", \"calculus\"],\n  \"retrieval_phrases\": [\"derivative rules\", \"introduction to derivatives\"]\n}"
+    },
+    {
+      "query_id": "ar-17",
+      "text": "ما الفرق بين الوسط الحسابي والوسيط والمنوال",
+      "terms": [
+        "mean",
+        "median",
+        "mode",
+        "measures of central tendency"
+      ],
+      "phrases": [
+        "mean median mode",
+        "measures of central tendency"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"mean\", \"median\", \"mode\", \"measures of central tendency\"],\n  \"retrieval_phrases\": [\"mean median mode\", \"measures of central tendency\"]\n}"
+    },
+    {
+      "query_id": "ar-18",
+      "text": "نظرية بايز في الاحتمالات مع أمثلة",
+      "terms": [
+        "Bayes theorem",
+        "probability",
+        "examples"
+      ],
+      "phrases": [
+        "Bayes theorem",
+        "Bayesian probability"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"Bayes theorem\", \"probability\", \"examples\"],\n  \"retrieval_phrases\": [\"Bayes theorem\", \"Bayesian probability\"]\n}"
+    },
+    {
+      "query_id": "ar-19",
+      "text": "طريقة حل المعادلات التفاضلية من الدرجة الأولى",
+      "terms": [
+        "first order differential equations",
+        "solution methods",
+        "ordinary differential equations"
+      ],
+      "phrases": [
+        "first order differential equations",
+        "solving differential equations"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"first order differential equations\", \"solution methods\", \"ordinary differential equations\"],\n  \"retrieval_phrases\": [\"first order differential equations\", \"solving differential equations\"]\n}"
+    },
+    {
+      "query_id": "ar-20",
+      "text": "معنى مستوى الدلالة الإحصائية في البحث العلمي",
+      "terms": [
+        "statistical significance",
+        "significance level",
+        "p-value",
+        "research methodology"
+      ],
+      "phrases": [
+        "statistical significance level",
+        "p value interpretation",
+        "significance in research"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"statistical significance\", \"significance level\", \"p-value\", \"research methodology\"],\n  \"retrieval_phrases\": [\"statistical significance level\", \"p value interpretation\", \"significance in research\"]\n}"
+    },
+    {
+      "query_id": "ar-21",
+      "text": "أركان العقد في القانون المدني الأردني",
+      "terms": [
+        "contract",
+        "elements",
+        "Jordanian civil code",
+        "civil law"
+      ],
+      "phrases": [
+        "elements of contract",
+        "Jordanian civil code",
+        "contract formation"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"contract\", \"elements\", \"Jordanian civil code\", \"civil law\"],\n  \"retrieval_phrases\": [\"elements of contract\", \"Jordanian civil code\", \"contract formation\"]\n}"
+    },
+    {
+      "query_id": "ar-22",
+      "text": "الفرق بين القانون العام والقانون الخاص",
+      "terms": [
+        "public law",
+        "private law",
+        "legal classification"
+      ],
+      "phrases": [
+        "public law vs private law",
+        "distinction public private law"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"public law\", \"private law\", \"legal classification\"],\n  \"retrieval_phrases\": [\"public law vs private law\", \"distinction public private law\"]\n}"
+    },
+    {
+      "query_id": "ar-23",
+      "text": "شروط المسؤولية الجزائية في التشريع الأردني",
+      "terms": [
+        "criminal liability",
+        "Jordan",
+        "conditions",
+        "legislation"
+      ],
+      "phrases": [
+        "criminal liability conditions",
+        "Jordanian criminal law"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"criminal liability\", \"Jordan\", \"conditions\", \"legislation\"],\n  \"retrieval_phrases\": [\"criminal liability conditions\", \"Jordanian criminal law\"],\n  \"sources\": [\"academic_literature\", \"course_material\", \"web\"],\n  \"is_course_specific\": false,\n  \"scope_hint\": \"شروط المسؤولية الجزائية في التشريع الأردني\"\n}"
+    },
+    {
+      "query_id": "ar-24",
+      "text": "حقوق العامل عند إنهاء عقد العمل في الأردن",
+      "terms": [
+        "worker rights",
+        "termination of employment contract",
+        "Jordan labor law"
+      ],
+      "phrases": [
+        "worker rights termination",
+        "Jordan labor law termination"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"worker rights\", \"termination of employment contract\", \"Jordan labor law\"],\n  \"retrieval_phrases\": [\"worker rights termination\", \"Jordan labor law termination\"],\n  \"sources\": [\"academic_literature\", \"web\", \"course_material\"],\n  \"specific_course\": false,\n  \"scope_hint\": \"حقوق العامل عند إنهاء عقد العمل في الأردن\"\n}"
+    },
+    {
+      "query_id": "ar-25",
+      "text": "مبادئ القانون الدولي الإنساني",
+      "terms": [
+        "international humanitarian law",
+        "principles"
+      ],
+      "phrases": [
+        "international humanitarian law principles"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"international humanitarian law\", \"principles\"],\n  \"retrieval_phrases\": [\"international humanitarian law principles\"]\n}"
+    },
+    {
+      "query_id": "ar-26",
+      "text": "أثر السياسة النقدية على معدلات التضخم",
+      "terms": [
+        "monetary policy",
+        "inflation rates",
+        "impact"
+      ],
+      "phrases": [
+        "monetary policy inflation",
+        "effect of monetary policy"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"monetary policy\", \"inflation rates\", \"impact\"],\n  \"retrieval_phrases\": [\"monetary policy inflation\", \"effect of monetary policy\"]\n}"
+    },
+    {
+      "query_id": "ar-27",
+      "text": "كيفية إعداد قائمة التدفقات النقدية",
+      "terms": [
+        "cash flow statement",
+        "preparation",
+        "accounting"
+      ],
+      "phrases": [
+        "cash flow statement preparation",
+        "statement of cash flows"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"cash flow statement\", \"preparation\", \"accounting\"],\n  \"retrieval_phrases\": [\"cash flow statement preparation\", \"statement of cash flows\"]\n}"
+    },
+    {
+      "query_id": "ar-28",
+      "text": "الفرق بين المحاسبة المالية والمحاسبة الإدارية",
+      "terms": [
+        "financial accounting",
+        "managerial accounting",
+        "differences"
+      ],
+      "phrases": [
+        "financial vs managerial accounting",
+        "financial accounting differences"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"financial accounting\", \"managerial accounting\", \"differences\"],\n  \"retrieval_phrases\": [\"financial vs managerial accounting\", \"financial accounting differences\"]\n}"
+    },
+    {
+      "query_id": "ar-29",
+      "text": "مفهوم العرض والطلب ومرونة الطلب السعرية",
+      "terms": [
+        "supply",
+        "demand",
+        "price elasticity of demand"
+      ],
+      "phrases": [
+        "price elasticity of demand",
+        "supply and demand"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"supply\", \"demand\", \"price elasticity of demand\"],\n  \"retrieval_phrases\": [\"price elasticity of demand\", \"supply and demand\"]\n}"
+    },
+    {
+      "query_id": "ar-30",
+      "text": "أسباب عجز الميزان التجاري في الدول النامية",
+      "terms": [
+        "trade deficit",
+        "developing countries",
+        "balance of trade",
+        "causes"
+      ],
+      "phrases": [
+        "trade deficit developing countries",
+        "causes of trade deficit"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"trade deficit\", \"developing countries\", \"balance of trade\", \"causes\"],\n  \"retrieval_phrases\": [\"trade deficit developing countries\", \"causes of trade deficit\"]\n}"
+    },
+    {
+      "query_id": "ar-31",
+      "text": "نظرية فيجوتسكي في النمو المعرفي وتطبيقاتها",
+      "terms": [
+        "Vygotsky",
+        "cognitive development",
+        "applications"
+      ],
+      "phrases": [
+        "Vygotsky cognitive development",
+        "Vygotsky theory applications"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"Vygotsky\", \"cognitive development\", \"applications\"],\n  \"retrieval_phrases\": [\"Vygotsky cognitive development\", \"Vygotsky theory applications\"]\n}"
+    },
+    {
+      "query_id": "ar-32",
+      "text": "الفرق بين التقويم التكويني والتقويم الختامي",
+      "terms": [
+        "formative assessment",
+        "summative assessment",
+        "educational evaluation"
+      ],
+      "phrases": [
+        "formative vs summative assessment",
+        "types of assessment"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"formative assessment\", \"summative assessment\", \"educational evaluation\"],\n  \"retrieval_phrases\": [\"formative vs summative assessment\", \"types of assessment\"]\n}"
+    },
+    {
+      "query_id": "ar-33",
+      "text": "كيفية صياغة الأهداف التعليمية حسب تصنيف بلوم",
+      "terms": [
+        "Bloom's taxonomy",
+        "educational objectives",
+        "learning objectives",
+        "formulation"
+      ],
+      "phrases": [
+        "Bloom's taxonomy objectives",
+        "writing learning objectives",
+        "educational objectives formulation"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"Bloom's taxonomy\", \"educational objectives\", \"learning objectives\", \"formulation\"],\n  \"retrieval_phrases\": [\"Bloom's taxonomy objectives\", \"writing learning objectives\", \"educational objectives formulation\"]\n}"
+    },
+    {
+      "query_id": "ar-34",
+      "text": "استراتيجيات التعلم النشط في الصف الدراسي",
+      "terms": [
+        "active learning",
+        "classroom strategies",
+        "teaching methods"
+      ],
+      "phrases": [
+        "active learning strategies",
+        "classroom active learning"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"active learning\", \"classroom strategies\", \"teaching methods\"],\n  \"retrieval_phrases\": [\"active learning strategies\", \"classroom active learning\"]\n}"
+    },
+    {
+      "query_id": "ar-35",
+      "text": "صعوبات التعلم لدى الأطفال وطرق التشخيص",
+      "terms": [
+        "learning disabilities",
+        "children",
+        "diagnosis",
+        "assessment"
+      ],
+      "phrases": [
+        "learning disabilities diagnosis",
+        "children learning disabilities"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"learning disabilities\", \"children\", \"diagnosis\", \"assessment\"],\n  \"retrieval_phrases\": [\"learning disabilities diagnosis\", \"children learning disabilities\"],\n  \"sources\": [\"academic_literature\", \"course_material\", \"paper_passages\", \"web\"],\n  \"specific_course\": false,\n  \"scope_hint\": \"صعوبات التعلم لدى الأطفال وطرق التشخيص\"\n}"
+    },
+    {
+      "query_id": "ar-36",
+      "text": "خصائص الشعر الجاهلي وأغراضه",
+      "terms": [
+        "pre-Islamic poetry",
+        "characteristics",
+        "purposes",
+        "themes"
+      ],
+      "phrases": [
+        "pre-islamic poetry",
+        "arabic poetry themes"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"pre-Islamic poetry\", \"characteristics\", \"purposes\", \"themes\"],\n  \"retrieval_phrases\": [\"pre-islamic poetry\", \"arabic poetry themes\"]\n}"
+    },
+    {
+      "query_id": "ar-37",
+      "text": "الفرق بين الحديث الصحيح والحديث الحسن",
+      "terms": [
+        "hadith",
+        "sahih",
+        "hasan",
+        "classification"
+      ],
+      "phrases": [
+        "sahih hadith",
+        "hasan hadith",
+        "hadith classification"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"hadith\", \"sahih\", \"hasan\", \"classification\"],\n  \"retrieval_phrases\": [\"sahih hadith\", \"hasan hadith\", \"hadith classification\"]\n}"
+    },
+    {
+      "query_id": "ar-38",
+      "text": "نظرية العصبية عند ابن خلدون",
+      "terms": [
+        "Ibn Khaldun",
+        "neural theory",
+        "neurophysiology",
+        "history of medicine",
+        "Islamic philosophy"
+      ],
+      "phrases": [
+        "Ibn Khaldun neuroscience",
+        "Ibn Khaldun theory of nerves",
+        "Ibn Khaldun medical theory"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"Ibn Khaldun\", \"neural theory\", \"neurophysiology\", \"history of medicine\", \"Islamic philosophy\"],\n  \"retrieval_phrases\": [\"Ibn Khaldun neuroscience\", \"Ibn Khaldun theory of nerves\", \"Ibn Khaldun medical theory\"]\n}"
+    },
+    {
+      "query_id": "ar-39",
+      "text": "تاريخ الدولة الأموية في دمشق",
+      "terms": [
+        "Umayyad Caliphate",
+        "Damascus",
+        "history"
+      ],
+      "phrases": [
+        "Umayyad dynasty",
+        "Umayyad caliphate history"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"Umayyad Caliphate\", \"Damascus\", \"history\"],\n  \"retrieval_phrases\": [\"Umayyad dynasty\", \"Umayyad caliphate history\"]\n}"
+    },
+    {
+      "query_id": "ar-40",
+      "text": "مقدمة في أصول الفقه الإسلامي",
+      "terms": [
+        "usul al-fiqh",
+        "islamic jurisprudence",
+        "introduction"
+      ],
+      "phrases": [
+        "usul al-fiqh",
+        "islamic legal theory"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"usul al-fiqh\", \"islamic jurisprudence\", \"introduction\"],\n  \"retrieval_phrases\": [\"usul al-fiqh\", \"islamic legal theory\"]\n}"
+    },
+    {
+      "query_id": "ar-41",
+      "text": "نظرية دوركايم في التضامن الاجتماعي",
+      "terms": [
+        "Durkheim",
+        "social solidarity",
+        "mechanical solidarity",
+        "organic solidarity"
+      ],
+      "phrases": [
+        "Durkheim social solidarity",
+        "mechanical organic solidarity"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"Durkheim\", \"social solidarity\", \"mechanical solidarity\", \"organic solidarity\"],\n  \"retrieval_phrases\": [\"Durkheim social solidarity\", \"mechanical organic solidarity\"]\n}"
+    },
+    {
+      "query_id": "ar-42",
+      "text": "ما هو التنافر المعرفي في علم النفس",
+      "terms": [
+        "cognitive dissonance",
+        "psychology"
+      ],
+      "phrases": [
+        "cognitive dissonance theory"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"cognitive dissonance\", \"psychology\"],\n  \"retrieval_phrases\": [\"cognitive dissonance theory\"]\n}"
+    },
+    {
+      "query_id": "ar-43",
+      "text": "الفرق بين المنهج الكمي والمنهج النوعي في البحث",
+      "terms": [
+        "quantitative research",
+        "qualitative research",
+        "research methodology",
+        "comparison"
+      ],
+      "phrases": [
+        "quantitative vs qualitative",
+        "research methodology comparison"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"quantitative research\", \"qualitative research\", \"research methodology\", \"comparison\"],\n  \"retrieval_phrases\": [\"quantitative vs qualitative\", \"research methodology comparison\"]\n}"
+    },
+    {
+      "query_id": "ar-44",
+      "text": "تحديات اللاجئين في الأردن ودمجهم في المجتمع",
+      "terms": [
+        "refugees",
+        "Jordan",
+        "integration",
+        "challenges",
+        "social integration"
+      ],
+      "phrases": [
+        "refugee integration Jordan",
+        "challenges refugees Jordan",
+        "social integration refugees"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"refugees\", \"Jordan\", \"integration\", \"challenges\", \"social integration\"],\n  \"retrieval_phrases\": [\"refugee integration Jordan\", \"challenges refugees Jordan\", \"social integration refugees\"]\n}"
+    },
+    {
+      "query_id": "ar-45",
+      "text": "نظرية التعلق عند بولبي ومراحلها",
+      "terms": [
+        "attachment theory",
+        "Bowlby",
+        "stages"
+      ],
+      "phrases": [
+        "attachment theory stages",
+        "Bowlby attachment theory"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"attachment theory\", \"Bowlby\", \"stages\"],\n  \"retrieval_phrases\": [\"attachment theory stages\", \"Bowlby attachment theory\"]\n}"
+    },
+    {
+      "query_id": "ar-46",
+      "text": "مشكلة شح المياه في الأردن والحلول المقترحة",
+      "terms": [
+        "water scarcity",
+        "Jordan",
+        "solutions",
+        "water resources",
+        "water management"
+      ],
+      "phrases": [
+        "water scarcity Jordan",
+        "water management solutions",
+        "Jordan water crisis"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"water scarcity\", \"Jordan\", \"solutions\", \"water resources\", \"water management\"],\n  \"retrieval_phrases\": [\"water scarcity Jordan\", \"water management solutions\", \"Jordan water crisis\"]\n}"
+    },
+    {
+      "query_id": "ar-47",
+      "text": "تأثير ملوحة التربة على إنتاجية المحاصيل",
+      "terms": [
+        "soil salinity",
+        "crop productivity",
+        "salt stress",
+        "yield"
+      ],
+      "phrases": [
+        "soil salinity crop yield",
+        "salt stress plant growth"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"soil salinity\", \"crop productivity\", \"salt stress\", \"yield\"],\n  \"retrieval_phrases\": [\"soil salinity crop yield\", \"salt stress plant growth\"]\n}"
+    },
+    {
+      "query_id": "ar-48",
+      "text": "كفاءة الألواح الشمسية في درجات الحرارة المرتفعة",
+      "terms": [
+        "solar panel efficiency",
+        "high temperature",
+        "photovoltaic performance",
+        "temperature coefficient"
+      ],
+      "phrases": [
+        "solar panel efficiency",
+        "high temperature performance",
+        "photovoltaic temperature coefficient"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"solar panel efficiency\", \"high temperature\", \"photovoltaic performance\", \"temperature coefficient\"],\n  \"retrieval_phrases\": [\"solar panel efficiency\", \"high temperature performance\", \"photovoltaic temperature coefficient\"]\n}"
+    },
+    {
+      "query_id": "ar-49",
+      "text": "المكافحة المتكاملة للآفات الزراعية",
+      "terms": [
+        "integrated pest management",
+        "agricultural pests",
+        "pest control"
+      ],
+      "phrases": [
+        "integrated pest management",
+        "agricultural pest control"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\"detected_language\": \"ar\", \"retrieval_terms\": [\"integrated pest management\", \"agricultural pests\", \"pest control\"], \"retrieval_phrases\": [\"integrated pest management\", \"agricultural pest control\"]}"
+    },
+    {
+      "query_id": "ar-50",
+      "text": "أسباب انخفاض منسوب مياه البحر الميت",
+      "terms": [
+        "Dead Sea",
+        "water level decline",
+        "causes",
+        "evaporation",
+        "water diversion",
+        "climate change"
+      ],
+      "phrases": [
+        "Dead Sea water level",
+        "causes of Dead Sea decline",
+        "Dead Sea evaporation"
+      ],
+      "detected_language": "ar",
+      "attempts": 1,
+      "raw": "{\n  \"detected_language\": \"ar\",\n  \"retrieval_terms\": [\"Dead Sea\", \"water level decline\", \"causes\", \"evaporation\", \"water diversion\", \"climate change\"],\n  \"retrieval_phrases\": [\"Dead Sea water level\", \"causes of Dead Sea decline\", \"Dead Sea evaporation\"]\n}"
+    }
+  ]
+}

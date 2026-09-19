@@ -111,17 +111,30 @@ ARABIC: Final[tuple[ProviderPlan, ...]] = (
     ProviderPlan("openalex", "ar", 1.0, ("strict", "broad"), max_calls=2),
     ProviderPlan("doaj", "ar", 1.0, ("strict", "broad"), max_calls=2),
     # Asked in English terms where the router supplied them. Crossref's index is metadata and
-    # language-agnostic, so an English term set is a fair question to ask of it.
+    # language-agnostic, so an English term set is a fair question to ask of it — and measured, it
+    # is the one translated provider that answers well: 55% of its positions graded relevant
+    # against the Arabic questions, against 21% for OpenAlex's own Arabic answers.
     ProviderPlan("crossref", "en", 1.0, ("strict",), requires_translation=True),
-    # PMC's open-access subset is biomedical English; an Arabic question reaches it only through
-    # translated terms, and then only as a supplement to the two surfaces above.
-    ProviderPlan("pubmed", "en", 1.0, ("strict",), requires_translation=True),
-    ProviderPlan("springer", "en", 1.0, ("strict",), requires_translation=True),
-    # Last, because arXiv is the furthest from a Jordanian undergraduate's curriculum and its
-    # corpus is the least reviewed.
-    ProviderPlan("arxiv", "en", 1.0, ("strict",), requires_translation=True),
+    # PubMed, Springer and arXiv are **not** asked an Arabic question, and the measurement is why.
+    #
+    # Asked in translated English terms they answered at 3.4%, 3.0% and unmeasurably respectively —
+    # and volume is what makes a bad provider destructive under rank-fair fusion, because PubMed
+    # returned 7.6 positions per query, so its eighth position competes with OpenAlex's eighth. On
+    # the same 50 Arabic questions: OpenAlex alone 0.289 precision@10, OpenAlex + Crossref 0.357
+    # (+0.068 [+0.030, +0.108] and nDCG +0.074 [+0.021, +0.138], both excluding zero), and adding
+    # all four translated providers 0.213 (-0.075 [-0.156, -0.004]).
+    #
+    # A weight cannot express this. Below about 0.87 a provider's *best* work scores under a
+    # full-weight provider's tenth, so a smaller weight is a silent removal rather than a
+    # preference — which is why the correction is participation, not weighting. The direction is
+    # mechanistic: PubMed's corpus is biomedical English, and its Arabic behaviour was already
+    # documented as degenerate rather than merely poor. The magnitude is a tuning-set estimate and
+    # is not confirmed on held-out queries.
 )
-"""The Arabic plan: the Arabic surfaces reachable directly, the rest only through translation."""
+"""The Arabic plan: the Arabic surfaces reachable directly, and the one translated provider that
+measured worth asking. Arabic is the plan where participation matters most, because the providers
+that cannot index Arabic are not merely weaker there — asked anyway, they return volume that
+displaces the Arabic evidence that works."""
 
 PLANS: Final[MappingProxyType[str, tuple[ProviderPlan, ...]]] = MappingProxyType(
     {"en": ENGLISH, "ar": ARABIC}

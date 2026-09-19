@@ -175,14 +175,13 @@ def test_declared_weights_come_from_the_routing_table() -> None:
     assert fsa.declared_weights("en")["openalex"] == 1.0
     assert fsa.declared_weights("en")["doaj"] == 1.0
     assert set(fsa.declared_weights("en").values()) == {1.0}
-    assert fsa.declared_weights("ar") == {
-        "openalex": 1.0,
-        "doaj": 1.0,
-        "crossref": 1.0,
-        "pubmed": 1.0,
-        "springer": 1.0,
-        "arxiv": 1.0,
-    }
+    # The Arabic plan names three providers, not six. PubMed, Springer and arXiv are not asked an
+    # Arabic question because, asked in translated English terms, they answered at 3.4%, 3.0% and
+    # unmeasurably — and under rank-fair fusion their volume displaced the Arabic evidence that
+    # worked. Measured on the same 50 questions: 0.289 with OpenAlex alone, 0.357 with Crossref
+    # added, 0.213 with all four translated providers.
+    assert set(fsa.declared_weights("ar")) == {"openalex", "doaj", "crossref"}
+    assert set(fsa.declared_weights("ar").values()) == {1.0}
 
 
 def test_as_candidate_carries_the_recorded_key_as_its_identity() -> None:

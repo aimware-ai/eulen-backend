@@ -452,7 +452,7 @@ class AppSettings(BaseSettings):
     descent at rung one and never fall through. The floor is what makes "consulted, and
     genuinely nothing matched" a state the pipeline can reach."""
 
-    retrieval_reranker_model: str | None = "BAAI/bge-reranker-v2-m3"
+    retrieval_reranker_model: str | None = None
     """The cross-encoder §10.5's rerank stage runs, through `rerankers`.
 
     **Multilingual, and that is the whole reason for this identifier.** The stage had no default
@@ -476,7 +476,20 @@ class AppSettings(BaseSettings):
     Absent still means the stage does not run and the turn records that it did not: the fused
     order (`fusion.py`) still ranks, so an unconfigured reranker degrades ordering rather than
     removing grounding. Reranking is CPU rather than tokens and is platform-borne either way
-    (§18.9 Group C)."""
+    (§18.9 Group C).
+
+    **Unset by default, and that reverses what this said before it was measured.** This model was
+    the default on the argument that a multilingual cross-encoder has to beat UUID order. It does
+    beat it, and it still cannot ship: measured on four CPU threads with no GPU, the stage costs
+    **2.3–2.5 seconds per candidate** (`eval/launch/free_stack_rerank.json`), which is ~25 s for a
+    single page of ten and **~93 s at the forty candidates this file configures**. The academic
+    rung has an eight-second descent budget. A stage that cannot finish inside the budget is not a
+    ranking improvement, it is a timeout, and `rerank.py` degrades to the pre-rerank order on
+    timeout — so the cost would be paid in full and the benefit never collected.
+
+    Ordering is therefore carried by fusion, which is free and now rank-fair. Set this to a model
+    identifier on a deployment with a GPU, where the arithmetic is different; the value is
+    configuration precisely so that can be done without a code change (§30.3)."""
 
     retrieval_rerank_candidates: int = Field(default=40, gt=0)
     """How many candidates the cross-encoder is asked to score, at most.
@@ -485,7 +498,15 @@ class AppSettings(BaseSettings):
     the half of an eight-second descent budget left after the fan-out. Forty is a bound that a
     multilingual cross-encoder on CPU can hold to, and the list it cuts from is the *fused* one,
     so what is discarded is what the fusion already ranked lowest. Without this the stage that
-    costs the most per candidate is the stage given the least bounded input."""
+    costs the most per candidate is the stage given the least bounded input.
+
+    **Forty is a bound this model cannot hold to, measured.** It was set as "a bound a multilingual
+    cross-encoder on CPU can hold"; at the measured 2.3–2.5 s per candidate it is ~93 s, so the
+    bound that matters is not this one but whether any reranker runs at all. Kept as the configured
+    value because it is the right bound *if the stage is switched on* on hardware that can finish
+    inside the budget, and left inert while `retrieval_reranker_model` is unset. A deployment that
+    enables the reranker on CPU should lower this rather than raise it: at ten candidates the stage
+    is already ~25 s."""
 
     retrieval_reranker_type: str | None = None
     """Which `rerankers` backend loads `retrieval_reranker_model`, where the library
