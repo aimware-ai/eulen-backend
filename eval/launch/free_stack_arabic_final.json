@@ -1,0 +1,27 @@
+{
+  "_set": "free-stack-arabic-final-v1",
+  "_what": "The final Arabic configuration (OpenAlex + DOAJ across the campaign, plus Crossref in translated terms) against the campaign's own `before` arm, paired on the same 50 embedded queries. This is the headline pairing; `free_stack_translation_subsets.json` compares the same subset against the *current* Arabic route instead.",
+  "configuration": [
+    "openalex",
+    "crossref"
+  ],
+  "queries": 50,
+  "precision": {
+    "before_mean": 0.16815873015873015,
+    "after_mean": 0.35692857142857143,
+    "difference": 0.18876984126984125,
+    "low": 0.10126984126984126,
+    "high": 0.2825,
+    "separated": true,
+    "n": 50
+  },
+  "ndcg": {
+    "before_mean": 0.5495438289351162,
+    "after_mean": 0.7868585946502412,
+    "difference": 0.237314765715125,
+    "low": 0.10323263378210265,
+    "high": 0.37038763884681836,
+    "separated": true,
+    "n": 50
+  }
+}

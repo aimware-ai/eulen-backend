@@ -137,6 +137,28 @@ class ProviderPolicy:
     immediately; Eulen's own failures have to repeat, so one flaky second on the network
     cannot remove a source from the stack."""
 
+    keyed_rate_per_second: float | None = None
+    """The vendor's documented rate *when authenticated*, where it differs from the anonymous one.
+
+    A second documented figure rather than a second setting, because the vendor publishes two
+    numbers for two sets of credentials and the constraint that applies is a fact about the
+    request, not about the deployment. NCBI is the case this exists for: 3 requests/second
+    unauthenticated and 10 authenticated, both published and both confirmed by the response's
+    own `X-RateLimit-Limit`. `None` means the vendor documents one rate for all callers, which
+    is every other row here.
+    """
+
+    def rate_for(self, *, authenticated: bool) -> float:
+        """The documented rate that applies to a caller.
+
+        An authenticated caller is held to the authenticated figure only where the vendor
+        publishes one; otherwise the anonymous figure stands, so adding a credential can never
+        *lower* a ceiling by accident.
+        """
+        if authenticated and self.keyed_rate_per_second is not None:
+            return self.keyed_rate_per_second
+        return self.rate_per_second
+
 
 POLICIES: Final[Mapping[str, ProviderPolicy]] = {
     # §2.2: "max 1 request per 3 seconds ... single connection at a time, aggregated across
@@ -152,14 +174,26 @@ POLICIES: Final[Mapping[str, ProviderPolicy]] = {
         single_flight=True,
         interactive_reserve=0,
     ),
-    # §3.5: "2 requests/second system-wide, burst queueing up to 5 averaged to that rate" —
-    # their model is already this module's bucket. Halved because "system-wide" does not say
-    # whose system, and the conservative reading is free: 1/s is ~86,400 grounded turns a day.
-    "doaj": ProviderPolicy(vendor="doaj", rate_per_second=1.0, burst=2),
-    # §2.1: "3 requests/sec without an API key, 10 req/sec with one". The unkeyed figure is
-    # used even when a key is configured, because sizing on credential presence would make
-    # the ceiling change silently when a key is added, and 3/s is ~1.5 turns a second.
-    "pubmed": ProviderPolicy(vendor="pubmed", rate_per_second=3.0, burst=2, requests_per_call=2),
+    # DOAJ's own API FAQ: "a rate limit of two requests per second on all API routes", with
+    # bursts of up to five queued. This row previously held 1.0/2 on the reasoning that
+    # "system-wide" does not say whose system — but the cost of that reading was measured: an
+    # unpaced *probe* run against this endpoint earned `403` on every request afterwards, so the
+    # limit is enforced and being under it is the difference between a provider and no provider.
+    # The documented figure is used, with the documented burst.
+    "doaj": ProviderPolicy(vendor="doaj", rate_per_second=2.0, burst=5),
+    # NCBI's E-utilities usage guidelines: "no more than three URL requests per second" without a
+    # key and "up to 10 requests per second by default" with one, each confirmed by the
+    # `X-RateLimit-Limit` header on a live response (3 keyless, 10 keyed). The row previously
+    # held 3.0 unconditionally, which held a keyed deployment to a third of what NCBI grants it.
+    # `keyed_rate_per_second` is the documented second figure, and `ProviderPacer` selects it
+    # from whether the provider is authenticated rather than from a separate setting.
+    "pubmed": ProviderPolicy(
+        vendor="pubmed",
+        rate_per_second=3.0,
+        burst=2,
+        requests_per_call=2,
+        keyed_rate_per_second=10.0,
+    ),
     # §3.2: no per-second limit is published; the key is mandatory and $1/day buys 1,000
     # search calls at $0.001. So the allowance is the documented constraint and the rate is
     # §21.4's norm. 900 = 1,000 x 0.9, the margin covering counter-window differences, and
@@ -490,6 +524,7 @@ class ProviderPacer:
         timeout_seconds: float,
         metered: bool = True,
         background: bool = False,
+        authenticated: bool = False,
     ) -> AsyncIterator[PacingDecision]:
         """Reserve the right to make one call, and report what happened to it.
 
@@ -518,7 +553,11 @@ class ProviderPacer:
         """
         policy = self.policy(vendor)
         decision = await self._take(
-            policy, timeout_seconds=timeout_seconds, metered=metered, background=background
+            policy,
+            timeout_seconds=timeout_seconds,
+            metered=metered,
+            background=background,
+            authenticated=authenticated,
         )
         if not decision.allowed:
             yield decision
@@ -554,6 +593,7 @@ class ProviderPacer:
         timeout_seconds: float,
         metered: bool,
         background: bool,
+        authenticated: bool,
     ) -> PacingDecision:
         if not self._connection.is_configured:
             return PacingDecision(allowed=True)
@@ -564,7 +604,7 @@ class ProviderPacer:
                 keys=[self._key(policy.vendor)],
                 args=[
                     policy.burst,
-                    fixed_decimal(policy.rate_per_second / 1000.0),
+                    fixed_decimal(policy.rate_for(authenticated=authenticated) / 1000.0),
                     policy.daily_calls or 0,
                     lease_ms,
                     1 if metered else 0,

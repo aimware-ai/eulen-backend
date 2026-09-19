@@ -1,0 +1,98 @@
+{
+  "_set": "free-stack-translation-subsets-v1",
+  "_what": "Arabic precision@10 and nDCG@10 for four provider subsets, fused offline from the same recorded per-provider answers with equal weights, against the current Arabic route. Bounded: these are the provider sets the routing table already names.",
+  "baseline_precision": 0.2885,
+  "baseline_ndcg": 0.7126219638894945,
+  "subsets": {
+    "openalex": {
+      "providers": [
+        "openalex"
+      ],
+      "precision_mean": 0.2885,
+      "ndcg_mean": 0.7126219638894945,
+      "precision": {
+        "difference": 0.0,
+        "low": 0.0,
+        "high": 0.0,
+        "separated": false,
+        "n": 50
+      },
+      "ndcg": {
+        "difference": 0.0,
+        "low": 0.0,
+        "high": 0.0,
+        "separated": false,
+        "n": 50
+      }
+    },
+    "openalex+crossref": {
+      "providers": [
+        "openalex",
+        "crossref"
+      ],
+      "precision_mean": 0.35692857142857143,
+      "ndcg_mean": 0.7868585946502412,
+      "precision": {
+        "difference": 0.06842857142857142,
+        "low": 0.029857142857142856,
+        "high": 0.10800000000000001,
+        "separated": true,
+        "n": 50
+      },
+      "ndcg": {
+        "difference": 0.07423663076074671,
+        "low": 0.021298779847493496,
+        "high": 0.13825374585848307,
+        "separated": true,
+        "n": 50
+      }
+    },
+    "openalex+crossref+springer": {
+      "providers": [
+        "openalex",
+        "crossref",
+        "springer"
+      ],
+      "precision_mean": 0.3549285714285714,
+      "ndcg_mean": 0.7288142869241735,
+      "precision": {
+        "difference": 0.06642857142857143,
+        "low": 0.027714285714285712,
+        "high": 0.106,
+        "separated": true,
+        "n": 50
+      },
+      "ndcg": {
+        "difference": 0.01619232303467897,
+        "low": -0.04113916572247043,
+        "high": 0.08340001868844553,
+        "separated": false,
+        "n": 50
+      }
+    },
+    "all four": {
+      "providers": [
+        "openalex",
+        "crossref",
+        "pubmed",
+        "springer"
+      ],
+      "precision_mean": 0.21342857142857144,
+      "ndcg_mean": 0.6380311103003196,
+      "precision": {
+        "difference": -0.07507142857142857,
+        "low": -0.15564285714285714,
+        "high": -0.003999999999999998,
+        "separated": true,
+        "n": 50
+      },
+      "ndcg": {
+        "difference": -0.07459085358917489,
+        "low": -0.1417223334489953,
+        "high": 0.0011275808014953737,
+        "separated": false,
+        "n": 50
+      }
+    }
+  }
+}

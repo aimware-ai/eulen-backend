@@ -34,12 +34,14 @@ statement in full, including why the alternative is a decision rather than a lin
 
 from __future__ import annotations
 
+import time
 from typing import Any, Final
 
 import httpx2
 
 from eulen.knowledge.external.credibility import CredibilitySignals, normalise_doi
 from eulen.knowledge.external.materialise import ExternalCandidate
+from eulen.knowledge.external.plans import ProviderPlan, members_for, rungs_for
 from eulen.knowledge.external.providers import (
     MAX_ABSTRACT_CHARACTERS,
     ProviderError,
@@ -47,11 +49,26 @@ from eulen.knowledge.external.providers import (
     get_text,
     parse_xml,
 )
+from eulen.knowledge.external.query import QueryPlan
 from eulen.knowledge.models import DocumentKind
 
 NAME: Final = "pubmed"
 ESEARCH: Final = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
 EFETCH: Final = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
+
+TOOL_NAME: Final = "eulen"
+"""The `tool` value NCBI requires on every E-utilities request.
+
+A literal rather than a setting, deliberately: NCBI's policy is that the value must be
+*registered* with them, and a registration names a specific tool. A deployment that changed this
+string without re-registering would be out of policy while looking configured.
+"""
+
+REQUESTS_PER_SECOND_WITHOUT_KEY: Final = 3.0
+"""NCBI's documented unauthenticated ceiling, confirmed by `X-RateLimit-Limit: 3`."""
+
+REQUESTS_PER_SECOND_WITH_KEY: Final = 10.0
+"""NCBI's documented authenticated ceiling, confirmed by `X-RateLimit-Limit: 10`."""
 
 OPEN_ACCESS_FILTER: Final = "pubmed pmc open access[filter]"
 """§10.7's restriction, as PMC's own filter term.
@@ -59,23 +76,40 @@ OPEN_ACCESS_FILTER: Final = "pubmed pmc open access[filter]"
 Applied in the query so the subset is what is *searched*, not what is kept. Filtering
 afterwards would mean Eulen had already received records it has no right to store, and would
 make the licence boundary a property of this module's discipline rather than of the request.
+
+It is also the only part of the query that survived an Arabic turn, which is why the degeneracy
+this module's `search` docstring records was possible at all.
 """
 
-MAX_IDENTIFIERS: Final = 25
+MAX_IDENTIFIERS: Final = 50
 """How many records one search fetches.
 
-Tighter than the other providers because each result costs a second round trip's worth of
-XML, and the descent's shared deadline (§10.1.1) is what pays for it. Twenty-five is well
-past what a `top_k` of eight needs after ranking.
+Raised from 25 to match `retrieval_candidate_limit`, because the number of candidates the ranker
+sees should be the rung's decision rather than this module's. The cost is a larger `efetch`, not
+a second round trip: both sizes are one request.
 """
+
+
+def _entrez(members: tuple[str, ...], operator: str) -> str:
+    """The members as an Entrez expression.
+
+    Multi-word members are quoted, which Entrez documents for phrases, and the operator is
+    written explicitly rather than left to a default. Numerals are not sent as terms — the
+    analysis excludes them — but they remain inside the phrases, where `type 1` is the concept.
+    """
+    rendered = [f'"{member}"' if " " in member else member for member in members]
+    return f" {operator} ".join(rendered)
 
 
 class PubMedProvider:
     """PubMed Central's open-access subset (§10.7)."""
 
-    def __init__(self, client: httpx2.AsyncClient, *, api_key: str | None) -> None:
+    def __init__(
+        self, client: httpx2.AsyncClient, *, api_key: str | None, contact_email: str | None = None
+    ) -> None:
         self._client = client
         self._api_key = api_key
+        self._contact = contact_email
 
     @property
     def name(self) -> str:
@@ -86,24 +120,94 @@ class PubMedProvider:
         return True
 
     def _params(self, **extra: object) -> dict[str, object]:
-        params: dict[str, object] = {"db": "pmc", **extra}
+        """The parameters every E-utilities request carries.
+
+        `tool` and `email` are NCBI policy rather than options: their usage guidelines say the
+        "two parameters should be included in all E-utility requests", that the values must be
+        *registered* with NCBI, and that a site posting above its rate may be blocked until they
+        are. They were absent from every request this provider made, which is a compliance defect
+        independent of any retrieval measurement.
+
+        `email` is omitted rather than sent blank when no contact address is configured: NCBI
+        documents the value as an address, and an empty string is a malformed one. `tool` is
+        always sent, because it names the software rather than a person and is valid alone.
+        """
+        params: dict[str, object] = {"db": "pmc", "tool": TOOL_NAME, **extra}
+        if self._contact:
+            params["email"] = self._contact
         if self._api_key:
             params["api_key"] = self._api_key
         return params
 
     async def search(
-        self, query: str, *, language: str, limit: int, timeout: float
+        self,
+        plan: QueryPlan,
+        *,
+        policy: ProviderPlan,
+        language: str,
+        limit: int,
+        timeout: float,
     ) -> tuple[ExternalCandidate, ...]:
-        """`esearch` for identifiers, then `efetch` for the records."""
-        terms = query.strip()
-        if not terms:
+        """`esearch` for identifiers, then `efetch` for the records.
+
+        **A sentence is a conjunction of nine terms here too, and a failed Arabic query is worse
+        than an empty one.** Measured against `db=pmc` with the open-access filter:
+
+        - the English sentence `how does the loop of henle concentrate urine` returned **0** —
+          every word had to appear;
+        - an Arabic question returned **2,419,911**, which is *exactly* the size of the whole
+          PMC open-access subset, and so did a nonsense Arabic token and an empty term alike.
+
+        That second number is the defect worth naming. PMC does not fail on non-Latin input — it
+        discards it, and then answers the remaining query, which is the filter alone, with an
+        arbitrary slice of the entire subset. Twenty-five thousand records unrelated to the
+        question were returned per Arabic turn, and `_candidate_ranking` had no way to tell them
+        apart from an answer. See `eval/papers/free-stack-probes.json`.
+
+        The fix is the term set (`query.content_terms`), and the routing: an Arabic question
+        reaches this provider only with translated English terms, because
+        `plans.ARABIC` marks it `requires_translation`.
+        """
+        if plan.empty:
             return ()
+        rungs = rungs_for(plan, policy)
+        if not rungs:
+            return ()
+
+        deadline = time.monotonic() + timeout
+        for rung in rungs:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            members = members_for(plan, policy, rung, question_language=language)
+            if not members:
+                continue
+            candidates = await self._rung(
+                _entrez(members, rung.operator),
+                language=language,
+                limit=limit,
+                timeout=remaining,
+            )
+            if candidates:
+                return candidates
+        return ()
+
+    async def _rung(
+        self, expression: str, *, language: str, limit: int, timeout: float
+    ) -> tuple[ExternalCandidate, ...]:
+        """One rung: `esearch` then `efetch`.
+
+        Both calls carry `tool` and `email`, which NCBI documents as required on all E-utilities
+        requests and requires to be *registered* with them — an unregistered client is one they
+        are entitled to block. Neither was sent before, so every request this provider made was
+        out of policy.
+        """
         found = await get_json(
             self._client,
             NAME,
             ESEARCH,
             params=self._params(
-                term=f"({terms}) AND {OPEN_ACCESS_FILTER}",
+                term=f"({expression}) AND {OPEN_ACCESS_FILTER}",
                 retmode="json",
                 retmax=max(1, min(limit, MAX_IDENTIFIERS)),
             ),

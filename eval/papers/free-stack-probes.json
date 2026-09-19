@@ -1,0 +1,2135 @@
+{
+  "_set": "free-stack-probes-v1",
+  "_at": "2026-09-19T12:57:49.755765+00:00",
+  "_what": "Each free academic provider asked the same question under several query shapes, recording the vendor's own total, the rows returned, and how many Eulen would keep.",
+  "_sample": {
+    "queries_per_language": 5,
+    "rule": "evenly spaced over the sorted query ids, so the sample is reproducible",
+    "source": "eval\\websearch\\queries-v1.json"
+  },
+  "_openalex_credits_used": 500,
+  "_openalex_credit_budget": 10000,
+  "_reading": "A `total` near a provider's whole subset means the query was discarded rather than answered — compare the pubmed rows against 'the subset itself'. A `kept` of 0 with a large `returned` means the provider answered but nothing it returned was groundable.",
+  "probes": [
+    {
+      "provider": "openalex",
+      "query_id": "en-01",
+      "language": "en",
+      "shapes": [
+        {
+          "shape": "shipping (sentence + has_abstract) :: 'what is the difference between type 1 and type 2 diabetes mechanism'|has_abstract:true",
+          "status": 200,
+          "total": 396042,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 3142.001100000016
+        },
+        {
+          "shape": "and-all-terms :: '\"difference\" \"mechanism\" \"diabetes\" \"between\"'|has_abstract:true",
+          "status": 200,
+          "total": 1154650,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 2118.6285999992833
+        },
+        {
+          "shape": "and-top-2-terms :: '\"difference\" \"mechanism\"'|has_abstract:true",
+          "status": 200,
+          "total": 10125641,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 1699.354699999276
+        },
+        {
+          "shape": "or-terms :: '(\"difference\" OR \"mechanism\" OR \"diabetes\" OR \"between\")'|has_abstract:true",
+          "status": 200,
+          "total": 59014708,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 2534.9177999996755
+        },
+        {
+          "shape": "or-terms + language filter :: '(\"difference\" OR \"mechanism\" OR \"diabetes\" OR \"between\")'|has_abstract:true",
+          "status": 200,
+          "total": 59014708,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 2290.2830999992148
+        }
+      ]
+    },
+    {
+      "provider": "doaj",
+      "query_id": "en-01",
+      "language": "en",
+      "shapes": [
+        {
+          "shape": "shipping (sentence + journal language) :: what is the difference between type 1 and type 2 diabetes mechanism",
+          "status": 403,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\r\n<center><h1>403 Forbidden</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+          "latency_ms": 354.50179999952525
+        },
+        {
+          "shape": "fielded or :: (title:((\"difference\" OR \"mechanism\" OR \"diabetes\" OR \"between\")) OR abstract:((\"difference\" OR \"mechanism\" OR \"diabetes\" OR \"between\")))",
+          "status": 403,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\r\n<center><h1>403 Forbidden</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+          "latency_ms": 98.89120000025287
+        },
+        {
+          "shape": "unfielded or :: difference OR mechanism OR diabetes OR between",
+          "status": 403,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\r\n<center><h1>403 Forbidden</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+          "latency_ms": 92.82710000024963
+        }
+      ]
+    },
+    {
+      "provider": "crossref",
+      "query_id": "en-01",
+      "language": "en",
+      "shapes": [
+        {
+          "shape": "shipping (query=) :: query=what is the difference between type 1 and type 2 diabetes mechanism",
+          "status": 200,
+          "total": 5655922,
+          "returned": 10,
+          "kept": 1,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 2191.6446000004726
+        },
+        {
+          "shape": "bibliographic :: query.bibliographic=difference mechanism diabetes between",
+          "status": 200,
+          "total": 3876318,
+          "returned": 10,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 1233.1574999998338
+        }
+      ]
+    },
+    {
+      "provider": "pubmed",
+      "query_id": "en-01",
+      "language": "en",
+      "shapes": [
+        {
+          "shape": "shipping (sentence) :: (what is the difference between type 1 and type 2 diabetes mechanism) AND pubmed pmc open access[filter]",
+          "status": 200,
+          "total": 0,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 509.83760000053735
+        },
+        {
+          "shape": "content terms AND :: (difference AND mechanism AND diabetes AND between) AND pubmed pmc open access[filter]",
+          "status": 200,
+          "total": 0,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 467.43960000003426
+        },
+        {
+          "shape": "the subset itself (degeneracy reference) :: pubmed pmc open access[filter]",
+          "status": 200,
+          "total": 2419911,
+          "returned": 10,
+          "kept": 5,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 514.1714999999749
+        }
+      ]
+    },
+    {
+      "provider": "arxiv",
+      "query_id": "en-01",
+      "language": "en",
+      "shapes": [
+        {
+          "shape": "shipping (all:sentence) :: all:what is the difference between type 1 and type 2 diabetes mechanism",
+          "status": 406,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "(empty body)",
+          "latency_ms": 502.6530000004641
+        },
+        {
+          "shape": "boolean :: all:difference AND all:mechanism AND all:diabetes",
+          "status": 406,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "(empty body)",
+          "latency_ms": 155.10829999948328
+        }
+      ]
+    },
+    {
+      "provider": "springer",
+      "query_id": "en-01",
+      "language": "en",
+      "shapes": [
+        {
+          "shape": "shipping (q=sentence) :: what is the difference between type 1 and type 2 diabetes mechanism",
+          "status": 200,
+          "total": 10,
+          "returned": 10,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 8513.041000000158
+        },
+        {
+          "shape": "boolean :: \"difference\" AND \"mechanism\" AND \"diabetes\"",
+          "status": 200,
+          "total": 10,
+          "returned": 10,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 1243.9883000006375
+        }
+      ]
+    },
+    {
+      "provider": "openalex",
+      "query_id": "en-11",
+      "language": "en",
+      "shapes": [
+        {
+          "shape": "shipping (sentence + has_abstract) :: 'why is entropy always increasing second law'|has_abstract:true",
+          "status": 200,
+          "total": 70314,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 1720.0839000006454
+        },
+        {
+          "shape": "and-all-terms :: '\"increasing\" \"entropy\" \"always\" \"second\"'|has_abstract:true",
+          "status": 200,
+          "total": 350743,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 1009.4398000001092
+        },
+        {
+          "shape": "and-top-2-terms :: '\"increasing\" \"entropy\"'|has_abstract:true",
+          "status": 200,
+          "total": 1105388,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 1051.726000000599
+        },
+        {
+          "shape": "or-terms :: '(\"increasing\" OR \"entropy\" OR \"always\" OR \"second\")'|has_abstract:true",
+          "status": 200,
+          "total": 50375561,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 1901.7900999997437
+        },
+        {
+          "shape": "or-terms + language filter :: '(\"increasing\" OR \"entropy\" OR \"always\" OR \"second\")'|has_abstract:true",
+          "status": 200,
+          "total": 50375561,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 1845.4842999999528
+        }
+      ]
+    },
+    {
+      "provider": "doaj",
+      "query_id": "en-11",
+      "language": "en",
+      "shapes": [
+        {
+          "shape": "shipping (sentence + journal language) :: why is entropy always increasing second law",
+          "status": 403,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\r\n<center><h1>403 Forbidden</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+          "latency_ms": 118.33429999933287
+        },
+        {
+          "shape": "fielded or :: (title:((\"increasing\" OR \"entropy\" OR \"always\" OR \"second\")) OR abstract:((\"increasing\" OR \"entropy\" OR \"always\" OR \"second\")))",
+          "status": 403,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\r\n<center><h1>403 Forbidden</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+          "latency_ms": 96.72620000037568
+        },
+        {
+          "shape": "unfielded or :: increasing OR entropy OR always OR second",
+          "status": 403,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\r\n<center><h1>403 Forbidden</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+          "latency_ms": 239.3491000002541
+        }
+      ]
+    },
+    {
+      "provider": "crossref",
+      "query_id": "en-11",
+      "language": "en",
+      "shapes": [
+        {
+          "shape": "shipping (query=) :: query=why is entropy always increasing second law",
+          "status": 200,
+          "total": 2953736,
+          "returned": 10,
+          "kept": 3,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 1479.449499999646
+        },
+        {
+          "shape": "bibliographic :: query.bibliographic=increasing entropy always second",
+          "status": 200,
+          "total": 988669,
+          "returned": 10,
+          "kept": 7,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 749.8020000002725
+        }
+      ]
+    },
+    {
+      "provider": "pubmed",
+      "query_id": "en-11",
+      "language": "en",
+      "shapes": [
+        {
+          "shape": "shipping (sentence) :: (why is entropy always increasing second law) AND pubmed pmc open access[filter]",
+          "status": 200,
+          "total": 3488,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 612.9997999996704
+        },
+        {
+          "shape": "content terms AND :: (increasing AND entropy AND always AND second) AND pubmed pmc open access[filter]",
+          "status": 200,
+          "total": 0,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 469.5185999999012
+        },
+        {
+          "shape": "the subset itself (degeneracy reference) :: pubmed pmc open access[filter]",
+          "status": 200,
+          "total": 2419911,
+          "returned": 10,
+          "kept": 5,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 503.8660999998683
+        }
+      ]
+    },
+    {
+      "provider": "arxiv",
+      "query_id": "en-11",
+      "language": "en",
+      "shapes": [
+        {
+          "shape": "shipping (all:sentence) :: all:why is entropy always increasing second law",
+          "status": 406,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "(empty body)",
+          "latency_ms": 276.9723999999769
+        },
+        {
+          "shape": "boolean :: all:increasing AND all:entropy AND all:always",
+          "status": 406,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "(empty body)",
+          "latency_ms": 148.9461000001029
+        }
+      ]
+    },
+    {
+      "provider": "springer",
+      "query_id": "en-11",
+      "language": "en",
+      "shapes": [
+        {
+          "shape": "shipping (q=sentence) :: why is entropy always increasing second law",
+          "status": 200,
+          "total": 10,
+          "returned": 10,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 1183.7359000001015
+        },
+        {
+          "shape": "boolean :: \"increasing\" AND \"entropy\" AND \"always\"",
+          "status": 200,
+          "total": 10,
+          "returned": 10,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 850.2107999993314
+        }
+      ]
+    },
+    {
+      "provider": "openalex",
+      "query_id": "en-21",
+      "language": "en",
+      "shapes": [
+        {
+          "shape": "shipping (sentence + has_abstract) :: 'difference between civil law and common law systems'|has_abstract:true",
+          "status": 200,
+          "total": 670471,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 2042.7293000002464
+        },
+        {
+          "shape": "and-all-terms :: '\"difference\" \"between\" \"systems\" \"common\"'|has_abstract:true",
+          "status": 200,
+          "total": 8936351,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 1126.0105000001204
+        },
+        {
+          "shape": "and-top-2-terms :: '\"difference\" \"between\"'|has_abstract:true",
+          "status": 200,
+          "total": 23259170,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 1316.0877999998775
+        },
+        {
+          "shape": "or-terms :: '(\"difference\" OR \"between\" OR \"systems\" OR \"common\")'|has_abstract:true",
+          "status": 200,
+          "total": 75053392,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 2589.845299999979
+        },
+        {
+          "shape": "or-terms + language filter :: '(\"difference\" OR \"between\" OR \"systems\" OR \"common\")'|has_abstract:true",
+          "status": 200,
+          "total": 75053392,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 2585.946100000001
+        }
+      ]
+    },
+    {
+      "provider": "doaj",
+      "query_id": "en-21",
+      "language": "en",
+      "shapes": [
+        {
+          "shape": "shipping (sentence + journal language) :: difference between civil law and common law systems",
+          "status": 403,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\r\n<center><h1>403 Forbidden</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+          "latency_ms": 116.5725000000748
+        },
+        {
+          "shape": "fielded or :: (title:((\"difference\" OR \"between\" OR \"systems\" OR \"common\")) OR abstract:((\"difference\" OR \"between\" OR \"systems\" OR \"common\")))",
+          "status": 403,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\r\n<center><h1>403 Forbidden</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+          "latency_ms": 88.92910000031407
+        },
+        {
+          "shape": "unfielded or :: difference OR between OR systems OR common",
+          "status": 403,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\r\n<center><h1>403 Forbidden</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+          "latency_ms": 85.76820000052976
+        }
+      ]
+    },
+    {
+      "provider": "crossref",
+      "query_id": "en-21",
+      "language": "en",
+      "shapes": [
+        {
+          "shape": "shipping (query=) :: query=difference between civil law and common law systems",
+          "status": 200,
+          "total": 9535409,
+          "returned": 10,
+          "kept": 3,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 1798.2828999993217
+        },
+        {
+          "shape": "bibliographic :: query.bibliographic=difference between systems common",
+          "status": 200,
+          "total": 7319028,
+          "returned": 10,
+          "kept": 1,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 2157.8294999999343
+        }
+      ]
+    },
+    {
+      "provider": "pubmed",
+      "query_id": "en-21",
+      "language": "en",
+      "shapes": [
+        {
+          "shape": "shipping (sentence) :: (difference between civil law and common law systems) AND pubmed pmc open access[filter]",
+          "status": 200,
+          "total": 3359,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 575.0180000004548
+        },
+        {
+          "shape": "content terms AND :: (difference AND between AND systems AND common) AND pubmed pmc open access[filter]",
+          "status": 200,
+          "total": 0,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 459.13130000008096
+        },
+        {
+          "shape": "the subset itself (degeneracy reference) :: pubmed pmc open access[filter]",
+          "status": 200,
+          "total": 2419911,
+          "returned": 10,
+          "kept": 5,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 555.7736000000659
+        }
+      ]
+    },
+    {
+      "provider": "arxiv",
+      "query_id": "en-21",
+      "language": "en",
+      "shapes": [
+        {
+          "shape": "shipping (all:sentence) :: all:difference between civil law and common law systems",
+          "status": 406,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "(empty body)",
+          "latency_ms": 492.2300999996878
+        },
+        {
+          "shape": "boolean :: all:difference AND all:between AND all:systems",
+          "status": 406,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "(empty body)",
+          "latency_ms": 155.24330000062037
+        }
+      ]
+    },
+    {
+      "provider": "springer",
+      "query_id": "en-21",
+      "language": "en",
+      "shapes": [
+        {
+          "shape": "shipping (q=sentence) :: difference between civil law and common law systems",
+          "status": 200,
+          "total": 10,
+          "returned": 10,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 1144.9977000002036
+        },
+        {
+          "shape": "boolean :: \"difference\" AND \"between\" AND \"systems\"",
+          "status": 200,
+          "total": 10,
+          "returned": 10,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 3896.056900000076
+        }
+      ]
+    },
+    {
+      "provider": "openalex",
+      "query_id": "en-31",
+      "language": "en",
+      "shapes": [
+        {
+          "shape": "shipping (sentence + has_abstract) :: 'vygotsky zone of proximal development in the classroom'|has_abstract:true",
+          "status": 200,
+          "total": 26726,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 1106.547800000044
+        },
+        {
+          "shape": "and-all-terms :: '\"development\" \"classroom\" \"vygotsky\" \"proximal\"'|has_abstract:true",
+          "status": 200,
+          "total": 28587,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 1004.1259999998147
+        },
+        {
+          "shape": "and-top-2-terms :: '\"development\" \"classroom\"'|has_abstract:true",
+          "status": 200,
+          "total": 1614538,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 867.2861999993984
+        },
+        {
+          "shape": "or-terms :: '(\"development\" OR \"classroom\" OR \"vygotsky\" OR \"proximal\")'|has_abstract:true",
+          "status": 200,
+          "total": 35446928,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 1364.2480000007708
+        },
+        {
+          "shape": "or-terms + language filter :: '(\"development\" OR \"classroom\" OR \"vygotsky\" OR \"proximal\")'|has_abstract:true",
+          "status": 200,
+          "total": 35446928,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 1329.3673000007402
+        }
+      ]
+    },
+    {
+      "provider": "doaj",
+      "query_id": "en-31",
+      "language": "en",
+      "shapes": [
+        {
+          "shape": "shipping (sentence + journal language) :: vygotsky zone of proximal development in the classroom",
+          "status": 403,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\r\n<center><h1>403 Forbidden</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+          "latency_ms": 115.74430000018765
+        },
+        {
+          "shape": "fielded or :: (title:((\"development\" OR \"classroom\" OR \"vygotsky\" OR \"proximal\")) OR abstract:((\"development\" OR \"classroom\" OR \"vygotsky\" OR \"proximal\")))",
+          "status": 403,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\r\n<center><h1>403 Forbidden</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+          "latency_ms": 87.53989999968326
+        },
+        {
+          "shape": "unfielded or :: development OR classroom OR vygotsky OR proximal",
+          "status": 403,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\r\n<center><h1>403 Forbidden</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+          "latency_ms": 84.1563000003589
+        }
+      ]
+    },
+    {
+      "provider": "crossref",
+      "query_id": "en-31",
+      "language": "en",
+      "shapes": [
+        {
+          "shape": "shipping (query=) :: query=vygotsky zone of proximal development in the classroom",
+          "status": 200,
+          "total": 5650830,
+          "returned": 10,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 1899.4279999997161
+        },
+        {
+          "shape": "bibliographic :: query.bibliographic=development classroom vygotsky proximal",
+          "status": 200,
+          "total": 4046644,
+          "returned": 10,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 1142.4222999994527
+        }
+      ]
+    },
+    {
+      "provider": "pubmed",
+      "query_id": "en-31",
+      "language": "en",
+      "shapes": [
+        {
+          "shape": "shipping (sentence) :: (vygotsky zone of proximal development in the classroom) AND pubmed pmc open access[filter]",
+          "status": 200,
+          "total": 0,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 502.1594999998342
+        },
+        {
+          "shape": "content terms AND :: (development AND classroom AND vygotsky AND proximal) AND pubmed pmc open access[filter]",
+          "status": 200,
+          "total": 378,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 241.7081000003236
+        },
+        {
+          "shape": "the subset itself (degeneracy reference) :: pubmed pmc open access[filter]",
+          "status": 200,
+          "total": 2419911,
+          "returned": 10,
+          "kept": 5,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 503.13119999918854
+        }
+      ]
+    },
+    {
+      "provider": "arxiv",
+      "query_id": "en-31",
+      "language": "en",
+      "shapes": [
+        {
+          "shape": "shipping (all:sentence) :: all:vygotsky zone of proximal development in the classroom",
+          "status": 406,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "(empty body)",
+          "latency_ms": 278.93739999944955
+        },
+        {
+          "shape": "boolean :: all:development AND all:classroom AND all:vygotsky",
+          "status": 406,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "(empty body)",
+          "latency_ms": 156.7691999998715
+        }
+      ]
+    },
+    {
+      "provider": "springer",
+      "query_id": "en-31",
+      "language": "en",
+      "shapes": [
+        {
+          "shape": "shipping (q=sentence) :: vygotsky zone of proximal development in the classroom",
+          "status": 200,
+          "total": 10,
+          "returned": 10,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 5111.545699999624
+        },
+        {
+          "shape": "boolean :: \"development\" AND \"classroom\" AND \"vygotsky\"",
+          "status": 200,
+          "total": 10,
+          "returned": 10,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 720.3343999999561
+        }
+      ]
+    },
+    {
+      "provider": "openalex",
+      "query_id": "en-41",
+      "language": "en",
+      "shapes": [
+        {
+          "shape": "shipping (sentence + has_abstract) :: 'durkheim theory of social solidarity summary'|has_abstract:true",
+          "status": 200,
+          "total": 5213,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 1171.90969999956
+        },
+        {
+          "shape": "and-all-terms :: '\"solidarity\" \"durkheim\" \"summary\" \"theory\"'|has_abstract:true",
+          "status": 200,
+          "total": 5213,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 1059.814500000357
+        },
+        {
+          "shape": "and-top-2-terms :: '\"solidarity\" \"durkheim\"'|has_abstract:true",
+          "status": 200,
+          "total": 18698,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 317.37580000026355
+        },
+        {
+          "shape": "or-terms :: '(\"solidarity\" OR \"durkheim\" OR \"summary\" OR \"theory\")'|has_abstract:true",
+          "status": 200,
+          "total": 24134734,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 1257.8777999997328
+        },
+        {
+          "shape": "or-terms + language filter :: '(\"solidarity\" OR \"durkheim\" OR \"summary\" OR \"theory\")'|has_abstract:true",
+          "status": 200,
+          "total": 24134734,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 1242.4575000004552
+        }
+      ]
+    },
+    {
+      "provider": "doaj",
+      "query_id": "en-41",
+      "language": "en",
+      "shapes": [
+        {
+          "shape": "shipping (sentence + journal language) :: durkheim theory of social solidarity summary",
+          "status": 403,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\r\n<center><h1>403 Forbidden</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+          "latency_ms": 114.34819999976753
+        },
+        {
+          "shape": "fielded or :: (title:((\"solidarity\" OR \"durkheim\" OR \"summary\" OR \"theory\")) OR abstract:((\"solidarity\" OR \"durkheim\" OR \"summary\" OR \"theory\")))",
+          "status": 403,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\r\n<center><h1>403 Forbidden</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+          "latency_ms": 98.11850000005506
+        },
+        {
+          "shape": "unfielded or :: solidarity OR durkheim OR summary OR theory",
+          "status": 403,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\r\n<center><h1>403 Forbidden</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+          "latency_ms": 94.85610000047018
+        }
+      ]
+    },
+    {
+      "provider": "crossref",
+      "query_id": "en-41",
+      "language": "en",
+      "shapes": [
+        {
+          "shape": "shipping (query=) :: query=durkheim theory of social solidarity summary",
+          "status": 200,
+          "total": 5545269,
+          "returned": 10,
+          "kept": 1,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 1514.1837000001033
+        },
+        {
+          "shape": "bibliographic :: query.bibliographic=solidarity durkheim summary theory",
+          "status": 200,
+          "total": 2141293,
+          "returned": 10,
+          "kept": 1,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 996.1490999994567
+        }
+      ]
+    },
+    {
+      "provider": "pubmed",
+      "query_id": "en-41",
+      "language": "en",
+      "shapes": [
+        {
+          "shape": "shipping (sentence) :: (durkheim theory of social solidarity summary) AND pubmed pmc open access[filter]",
+          "status": 200,
+          "total": 69,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 543.0136000004495
+        },
+        {
+          "shape": "content terms AND :: (solidarity AND durkheim AND summary AND theory) AND pubmed pmc open access[filter]",
+          "status": 200,
+          "total": 69,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 463.04419999978563
+        },
+        {
+          "shape": "the subset itself (degeneracy reference) :: pubmed pmc open access[filter]",
+          "status": 200,
+          "total": 2419911,
+          "returned": 10,
+          "kept": 5,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 246.20259999937844
+        }
+      ]
+    },
+    {
+      "provider": "arxiv",
+      "query_id": "en-41",
+      "language": "en",
+      "shapes": [
+        {
+          "shape": "shipping (all:sentence) :: all:durkheim theory of social solidarity summary",
+          "status": 406,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "(empty body)",
+          "latency_ms": 279.72180000051594
+        },
+        {
+          "shape": "boolean :: all:solidarity AND all:durkheim AND all:summary",
+          "status": 406,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "(empty body)",
+          "latency_ms": 158.68070000033185
+        }
+      ]
+    },
+    {
+      "provider": "springer",
+      "query_id": "en-41",
+      "language": "en",
+      "shapes": [
+        {
+          "shape": "shipping (q=sentence) :: durkheim theory of social solidarity summary",
+          "status": 200,
+          "total": 10,
+          "returned": 10,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 919.8968000000605
+        },
+        {
+          "shape": "boolean :: \"solidarity\" AND \"durkheim\" AND \"summary\"",
+          "status": 200,
+          "total": 10,
+          "returned": 10,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 676.0311999996702
+        }
+      ]
+    },
+    {
+      "provider": "openalex",
+      "query_id": "ar-01",
+      "language": "ar",
+      "shapes": [
+        {
+          "shape": "shipping (sentence + has_abstract) :: 'ما الفرق بين داء السكري من النوع الأول والنوع الثاني'|has_abstract:true,language:ar",
+          "status": 200,
+          "total": 0,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 1268.3899000003294
+        },
+        {
+          "shape": "and-all-terms :: '\"السكري\" \"والنوع\" \"الثاني\" \"الفرق\"'|has_abstract:true",
+          "status": 200,
+          "total": 0,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 678.0108000002656
+        },
+        {
+          "shape": "and-top-2-terms :: '\"السكري\" \"والنوع\"'|has_abstract:true",
+          "status": 200,
+          "total": 8,
+          "returned": 8,
+          "kept": 8,
+          "arabic_rows": 5,
+          "error": null,
+          "latency_ms": 692.9455999998027
+        },
+        {
+          "shape": "or-terms :: '(\"السكري\" OR \"والنوع\" OR \"الثاني\" OR \"الفرق\")'|has_abstract:true",
+          "status": 200,
+          "total": 110101,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 7,
+          "error": null,
+          "latency_ms": 1314.5470000008572
+        },
+        {
+          "shape": "or-terms + language filter :: '(\"السكري\" OR \"والنوع\" OR \"الثاني\" OR \"الفرق\")'|has_abstract:true,language:ar",
+          "status": 200,
+          "total": 85675,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 10,
+          "error": null,
+          "latency_ms": 865.5939000000217
+        }
+      ]
+    },
+    {
+      "provider": "doaj",
+      "query_id": "ar-01",
+      "language": "ar",
+      "shapes": [
+        {
+          "shape": "shipping (sentence + journal language) :: ما الفرق بين داء السكري من النوع الأول والنوع الثاني AND bibjson.journal.language:ar",
+          "status": 403,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\r\n<center><h1>403 Forbidden</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+          "latency_ms": 121.6550000008283
+        },
+        {
+          "shape": "fielded or :: (title:((\"السكري\" OR \"والنوع\" OR \"الثاني\" OR \"الفرق\")) OR abstract:((\"السكري\" OR \"والنوع\" OR \"الثاني\" OR \"الفرق\")))",
+          "status": 403,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\r\n<center><h1>403 Forbidden</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+          "latency_ms": 94.55619999971532
+        },
+        {
+          "shape": "unfielded or :: السكري OR والنوع OR الثاني OR الفرق",
+          "status": 403,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\r\n<center><h1>403 Forbidden</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+          "latency_ms": 95.92869999960385
+        }
+      ]
+    },
+    {
+      "provider": "crossref",
+      "query_id": "ar-01",
+      "language": "ar",
+      "shapes": [
+        {
+          "shape": "shipping (query=) :: query=ما الفرق بين داء السكري من النوع الأول والنوع الثاني",
+          "status": 200,
+          "total": 8618,
+          "returned": 10,
+          "kept": 3,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 1766.744700000345
+        },
+        {
+          "shape": "bibliographic :: query.bibliographic=السكري والنوع الثاني الفرق",
+          "status": 200,
+          "total": 4674,
+          "returned": 10,
+          "kept": 5,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 1248.171100000036
+        }
+      ]
+    },
+    {
+      "provider": "pubmed",
+      "query_id": "ar-01",
+      "language": "ar",
+      "shapes": [
+        {
+          "shape": "shipping (sentence) :: (ما الفرق بين داء السكري من النوع الأول والنوع الثاني) AND pubmed pmc open access[filter]",
+          "status": 200,
+          "total": 2419911,
+          "returned": 10,
+          "kept": 5,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 545.4856999995172
+        },
+        {
+          "shape": "content terms AND :: (السكري AND والنوع AND الثاني AND الفرق) AND pubmed pmc open access[filter]",
+          "status": 200,
+          "total": 2419911,
+          "returned": 10,
+          "kept": 5,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 504.28870000087045
+        },
+        {
+          "shape": "the subset itself (degeneracy reference) :: pubmed pmc open access[filter]",
+          "status": 200,
+          "total": 2419911,
+          "returned": 10,
+          "kept": 5,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 497.8114000005007
+        }
+      ]
+    },
+    {
+      "provider": "arxiv",
+      "query_id": "ar-01",
+      "language": "ar",
+      "shapes": [
+        {
+          "shape": "shipping (all:sentence) :: all:ما الفرق بين داء السكري من النوع الأول والنوع الثاني",
+          "status": 406,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "(empty body)",
+          "latency_ms": 497.24760000026436
+        },
+        {
+          "shape": "boolean :: all:السكري AND all:والنوع AND all:الثاني",
+          "status": 406,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "(empty body)",
+          "latency_ms": 154.597300000205
+        }
+      ]
+    },
+    {
+      "provider": "springer",
+      "query_id": "ar-01",
+      "language": "ar",
+      "shapes": [
+        {
+          "shape": "shipping (q=sentence) :: ما الفرق بين داء السكري من النوع الأول والنوع الثاني",
+          "status": 404,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "{\"status\":\"Fail\",\"message\":\"No data was found for the given query.\",\"error\":{\"error\":\"Not Found\",\"error_description\":\"No matching data is available for the requested query.\"}}",
+          "latency_ms": 609.3021999995472
+        },
+        {
+          "shape": "boolean :: \"السكري\" AND \"والنوع\" AND \"الثاني\"",
+          "status": 404,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "{\"status\":\"Fail\",\"message\":\"No data was found for the given query.\",\"error\":{\"error\":\"Not Found\",\"error_description\":\"No matching data is available for the requested query.\"}}",
+          "latency_ms": 548.1861999996909
+        }
+      ]
+    },
+    {
+      "provider": "openalex",
+      "query_id": "ar-11",
+      "language": "ar",
+      "shapes": [
+        {
+          "shape": "shipping (sentence + has_abstract) :: 'شرح عملية البناء الضوئي ومراحلها'|has_abstract:true,language:ar",
+          "status": 200,
+          "total": 0,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 1316.3887999999133
+        },
+        {
+          "shape": "and-all-terms :: '\"ومراحلها\" \"البناء\" \"الضوئي\" \"عملية\"'|has_abstract:true",
+          "status": 200,
+          "total": 0,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 446.6405000002851
+        },
+        {
+          "shape": "and-top-2-terms :: '\"ومراحلها\" \"البناء\"'|has_abstract:true",
+          "status": 200,
+          "total": 8,
+          "returned": 8,
+          "kept": 8,
+          "arabic_rows": 7,
+          "error": null,
+          "latency_ms": 880.3831999994145
+        },
+        {
+          "shape": "or-terms :: '(\"ومراحلها\" OR \"البناء\" OR \"الضوئي\" OR \"عملية\")'|has_abstract:true",
+          "status": 200,
+          "total": 47447,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 8,
+          "error": null,
+          "latency_ms": 818.5818000001746
+        },
+        {
+          "shape": "or-terms + language filter :: '(\"ومراحلها\" OR \"البناء\" OR \"الضوئي\" OR \"عملية\")'|has_abstract:true,language:ar",
+          "status": 200,
+          "total": 36607,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 10,
+          "error": null,
+          "latency_ms": 343.4945000008156
+        }
+      ]
+    },
+    {
+      "provider": "doaj",
+      "query_id": "ar-11",
+      "language": "ar",
+      "shapes": [
+        {
+          "shape": "shipping (sentence + journal language) :: شرح عملية البناء الضوئي ومراحلها AND bibjson.journal.language:ar",
+          "status": 403,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\r\n<center><h1>403 Forbidden</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+          "latency_ms": 117.34549999982846
+        },
+        {
+          "shape": "fielded or :: (title:((\"ومراحلها\" OR \"البناء\" OR \"الضوئي\" OR \"عملية\")) OR abstract:((\"ومراحلها\" OR \"البناء\" OR \"الضوئي\" OR \"عملية\")))",
+          "status": 403,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\r\n<center><h1>403 Forbidden</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+          "latency_ms": 92.7014999997482
+        },
+        {
+          "shape": "unfielded or :: ومراحلها OR البناء OR الضوئي OR عملية",
+          "status": 403,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\r\n<center><h1>403 Forbidden</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+          "latency_ms": 90.3602000007595
+        }
+      ]
+    },
+    {
+      "provider": "crossref",
+      "query_id": "ar-11",
+      "language": "ar",
+      "shapes": [
+        {
+          "shape": "shipping (query=) :: query=شرح عملية البناء الضوئي ومراحلها",
+          "status": 200,
+          "total": 4803,
+          "returned": 10,
+          "kept": 2,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 1456.7908999997599
+        },
+        {
+          "shape": "bibliographic :: query.bibliographic=ومراحلها البناء الضوئي عملية",
+          "status": 200,
+          "total": 3295,
+          "returned": 10,
+          "kept": 2,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 867.5267000007807
+        }
+      ]
+    },
+    {
+      "provider": "pubmed",
+      "query_id": "ar-11",
+      "language": "ar",
+      "shapes": [
+        {
+          "shape": "shipping (sentence) :: (شرح عملية البناء الضوئي ومراحلها) AND pubmed pmc open access[filter]",
+          "status": 200,
+          "total": 2419911,
+          "returned": 10,
+          "kept": 5,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 549.3267000001651
+        },
+        {
+          "shape": "content terms AND :: (ومراحلها AND البناء AND الضوئي AND عملية) AND pubmed pmc open access[filter]",
+          "status": 200,
+          "total": 2419911,
+          "returned": 10,
+          "kept": 5,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 504.9135999997816
+        },
+        {
+          "shape": "the subset itself (degeneracy reference) :: pubmed pmc open access[filter]",
+          "status": 200,
+          "total": 2419911,
+          "returned": 10,
+          "kept": 5,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 498.80490000032296
+        }
+      ]
+    },
+    {
+      "provider": "arxiv",
+      "query_id": "ar-11",
+      "language": "ar",
+      "shapes": [
+        {
+          "shape": "shipping (all:sentence) :: all:شرح عملية البناء الضوئي ومراحلها",
+          "status": 406,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "(empty body)",
+          "latency_ms": 279.194999999163
+        },
+        {
+          "shape": "boolean :: all:ومراحلها AND all:البناء AND all:الضوئي",
+          "status": 406,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "(empty body)",
+          "latency_ms": 151.87189999960538
+        }
+      ]
+    },
+    {
+      "provider": "springer",
+      "query_id": "ar-11",
+      "language": "ar",
+      "shapes": [
+        {
+          "shape": "shipping (q=sentence) :: شرح عملية البناء الضوئي ومراحلها",
+          "status": 404,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "{\"status\":\"Fail\",\"message\":\"No data was found for the given query.\",\"error\":{\"error\":\"Not Found\",\"error_description\":\"No matching data is available for the requested query.\"}}",
+          "latency_ms": 687.2919999996157
+        },
+        {
+          "shape": "boolean :: \"ومراحلها\" AND \"البناء\" AND \"الضوئي\"",
+          "status": 404,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "{\"status\":\"Fail\",\"message\":\"No data was found for the given query.\",\"error\":{\"error\":\"Not Found\",\"error_description\":\"No matching data is available for the requested query.\"}}",
+          "latency_ms": 6751.9264000002295
+        }
+      ]
+    },
+    {
+      "provider": "openalex",
+      "query_id": "ar-21",
+      "language": "ar",
+      "shapes": [
+        {
+          "shape": "shipping (sentence + has_abstract) :: 'أركان العقد في القانون المدني الأردني'|has_abstract:true,language:ar",
+          "status": 200,
+          "total": 1,
+          "returned": 1,
+          "kept": 1,
+          "arabic_rows": 1,
+          "error": null,
+          "latency_ms": 759.9397000003592
+        },
+        {
+          "shape": "and-all-terms :: '\"القانون\" \"الأردني\" \"المدني\" \"أركان\"'|has_abstract:true",
+          "status": 200,
+          "total": 13,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 4,
+          "error": null,
+          "latency_ms": 973.8084999999046
+        },
+        {
+          "shape": "and-top-2-terms :: '\"القانون\" \"الأردني\"'|has_abstract:true",
+          "status": 200,
+          "total": 791,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 9,
+          "error": null,
+          "latency_ms": 712.9918000000544
+        },
+        {
+          "shape": "or-terms :: '(\"القانون\" OR \"الأردني\" OR \"المدني\" OR \"أركان\")'|has_abstract:true",
+          "status": 200,
+          "total": 33464,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 9,
+          "error": null,
+          "latency_ms": 707.5107000000571
+        },
+        {
+          "shape": "or-terms + language filter :: '(\"القانون\" OR \"الأردني\" OR \"المدني\" OR \"أركان\")'|has_abstract:true,language:ar",
+          "status": 200,
+          "total": 24640,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 10,
+          "error": null,
+          "latency_ms": 1151.778800000102
+        }
+      ]
+    },
+    {
+      "provider": "doaj",
+      "query_id": "ar-21",
+      "language": "ar",
+      "shapes": [
+        {
+          "shape": "shipping (sentence + journal language) :: أركان العقد في القانون المدني الأردني AND bibjson.journal.language:ar",
+          "status": 403,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\r\n<center><h1>403 Forbidden</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+          "latency_ms": 115.3186999999889
+        },
+        {
+          "shape": "fielded or :: (title:((\"القانون\" OR \"الأردني\" OR \"المدني\" OR \"أركان\")) OR abstract:((\"القانون\" OR \"الأردني\" OR \"المدني\" OR \"أركان\")))",
+          "status": 403,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\r\n<center><h1>403 Forbidden</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+          "latency_ms": 87.22380000017438
+        },
+        {
+          "shape": "unfielded or :: القانون OR الأردني OR المدني OR أركان",
+          "status": 403,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\r\n<center><h1>403 Forbidden</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+          "latency_ms": 84.70630000010715
+        }
+      ]
+    },
+    {
+      "provider": "crossref",
+      "query_id": "ar-21",
+      "language": "ar",
+      "shapes": [
+        {
+          "shape": "shipping (query=) :: query=أركان العقد في القانون المدني الأردني",
+          "status": 200,
+          "total": 325758,
+          "returned": 10,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 955.5186999996295
+        },
+        {
+          "shape": "bibliographic :: query.bibliographic=القانون الأردني المدني أركان",
+          "status": 200,
+          "total": 18647,
+          "returned": 10,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 1005.565899999965
+        }
+      ]
+    },
+    {
+      "provider": "pubmed",
+      "query_id": "ar-21",
+      "language": "ar",
+      "shapes": [
+        {
+          "shape": "shipping (sentence) :: (أركان العقد في القانون المدني الأردني) AND pubmed pmc open access[filter]",
+          "status": 200,
+          "total": 2419911,
+          "returned": 10,
+          "kept": 5,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 530.8211000001393
+        },
+        {
+          "shape": "content terms AND :: (القانون AND الأردني AND المدني AND أركان) AND pubmed pmc open access[filter]",
+          "status": 200,
+          "total": 2419911,
+          "returned": 10,
+          "kept": 5,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 494.46569999963685
+        },
+        {
+          "shape": "the subset itself (degeneracy reference) :: pubmed pmc open access[filter]",
+          "status": 200,
+          "total": 2419911,
+          "returned": 10,
+          "kept": 5,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 244.74699999973382
+        }
+      ]
+    },
+    {
+      "provider": "arxiv",
+      "query_id": "ar-21",
+      "language": "ar",
+      "shapes": [
+        {
+          "shape": "shipping (all:sentence) :: all:أركان العقد في القانون المدني الأردني",
+          "status": 406,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "(empty body)",
+          "latency_ms": 279.0097000006426
+        },
+        {
+          "shape": "boolean :: all:القانون AND all:الأردني AND all:المدني",
+          "status": 406,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "(empty body)",
+          "latency_ms": 155.0493999993705
+        }
+      ]
+    },
+    {
+      "provider": "springer",
+      "query_id": "ar-21",
+      "language": "ar",
+      "shapes": [
+        {
+          "shape": "shipping (q=sentence) :: أركان العقد في القانون المدني الأردني",
+          "status": 404,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "{\"status\":\"Fail\",\"message\":\"No data was found for the given query.\",\"error\":{\"error\":\"Not Found\",\"error_description\":\"No matching data is available for the requested query.\"}}",
+          "latency_ms": 641.0224999999627
+        },
+        {
+          "shape": "boolean :: \"القانون\" AND \"الأردني\" AND \"المدني\"",
+          "status": 404,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "{\"status\":\"Fail\",\"message\":\"No data was found for the given query.\",\"error\":{\"error\":\"Not Found\",\"error_description\":\"No matching data is available for the requested query.\"}}",
+          "latency_ms": 564.6158999998079
+        }
+      ]
+    },
+    {
+      "provider": "openalex",
+      "query_id": "ar-31",
+      "language": "ar",
+      "shapes": [
+        {
+          "shape": "shipping (sentence + has_abstract) :: 'نظرية فيجوتسكي في النمو المعرفي وتطبيقاتها'|has_abstract:true,language:ar",
+          "status": 200,
+          "total": 0,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 598.2367999995404
+        },
+        {
+          "shape": "and-all-terms :: '\"وتطبيقاتها\" \"فيجوتسكي\" \"المعرفي\" \"نظرية\"'|has_abstract:true",
+          "status": 200,
+          "total": 0,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 411.35729999950854
+        },
+        {
+          "shape": "and-top-2-terms :: '\"وتطبيقاتها\" \"فيجوتسكي\"'|has_abstract:true",
+          "status": 200,
+          "total": 2,
+          "returned": 2,
+          "kept": 2,
+          "arabic_rows": 2,
+          "error": null,
+          "latency_ms": 428.63560000023426
+        },
+        {
+          "shape": "or-terms :: '(\"وتطبيقاتها\" OR \"فيجوتسكي\" OR \"المعرفي\" OR \"نظرية\")'|has_abstract:true",
+          "status": 200,
+          "total": 34098,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 8,
+          "error": null,
+          "latency_ms": 773.0077999995046
+        },
+        {
+          "shape": "or-terms + language filter :: '(\"وتطبيقاتها\" OR \"فيجوتسكي\" OR \"المعرفي\" OR \"نظرية\")'|has_abstract:true,language:ar",
+          "status": 200,
+          "total": 27783,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 10,
+          "error": null,
+          "latency_ms": 321.3256999997611
+        }
+      ]
+    },
+    {
+      "provider": "doaj",
+      "query_id": "ar-31",
+      "language": "ar",
+      "shapes": [
+        {
+          "shape": "shipping (sentence + journal language) :: نظرية فيجوتسكي في النمو المعرفي وتطبيقاتها AND bibjson.journal.language:ar",
+          "status": 403,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\r\n<center><h1>403 Forbidden</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+          "latency_ms": 106.48360000050161
+        },
+        {
+          "shape": "fielded or :: (title:((\"وتطبيقاتها\" OR \"فيجوتسكي\" OR \"المعرفي\" OR \"نظرية\")) OR abstract:((\"وتطبيقاتها\" OR \"فيجوتسكي\" OR \"المعرفي\" OR \"نظرية\")))",
+          "status": 403,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\r\n<center><h1>403 Forbidden</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+          "latency_ms": 89.59890000005544
+        },
+        {
+          "shape": "unfielded or :: وتطبيقاتها OR فيجوتسكي OR المعرفي OR نظرية",
+          "status": 403,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\r\n<center><h1>403 Forbidden</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+          "latency_ms": 83.98119999947085
+        }
+      ]
+    },
+    {
+      "provider": "crossref",
+      "query_id": "ar-31",
+      "language": "ar",
+      "shapes": [
+        {
+          "shape": "shipping (query=) :: query=نظرية فيجوتسكي في النمو المعرفي وتطبيقاتها",
+          "status": 200,
+          "total": 322816,
+          "returned": 10,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 1932.3401000001468
+        },
+        {
+          "shape": "bibliographic :: query.bibliographic=وتطبيقاتها فيجوتسكي المعرفي نظرية",
+          "status": 200,
+          "total": 9794,
+          "returned": 10,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 1065.018900000723
+        }
+      ]
+    },
+    {
+      "provider": "pubmed",
+      "query_id": "ar-31",
+      "language": "ar",
+      "shapes": [
+        {
+          "shape": "shipping (sentence) :: (نظرية فيجوتسكي في النمو المعرفي وتطبيقاتها) AND pubmed pmc open access[filter]",
+          "status": 200,
+          "total": 2419911,
+          "returned": 10,
+          "kept": 5,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 517.2552000003634
+        },
+        {
+          "shape": "content terms AND :: (وتطبيقاتها AND فيجوتسكي AND المعرفي AND نظرية) AND pubmed pmc open access[filter]",
+          "status": 200,
+          "total": 2419911,
+          "returned": 10,
+          "kept": 5,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 488.5666999998648
+        },
+        {
+          "shape": "the subset itself (degeneracy reference) :: pubmed pmc open access[filter]",
+          "status": 200,
+          "total": 2419911,
+          "returned": 10,
+          "kept": 5,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 488.11750000004395
+        }
+      ]
+    },
+    {
+      "provider": "arxiv",
+      "query_id": "ar-31",
+      "language": "ar",
+      "shapes": [
+        {
+          "shape": "shipping (all:sentence) :: all:نظرية فيجوتسكي في النمو المعرفي وتطبيقاتها",
+          "status": 406,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "(empty body)",
+          "latency_ms": 500.7975999997143
+        },
+        {
+          "shape": "boolean :: all:وتطبيقاتها AND all:فيجوتسكي AND all:المعرفي",
+          "status": 406,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "(empty body)",
+          "latency_ms": 155.26070000032632
+        }
+      ]
+    },
+    {
+      "provider": "springer",
+      "query_id": "ar-31",
+      "language": "ar",
+      "shapes": [
+        {
+          "shape": "shipping (q=sentence) :: نظرية فيجوتسكي في النمو المعرفي وتطبيقاتها",
+          "status": 404,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "{\"status\":\"Fail\",\"message\":\"No data was found for the given query.\",\"error\":{\"error\":\"Not Found\",\"error_description\":\"No matching data is available for the requested query.\"}}",
+          "latency_ms": 606.3126999997621
+        },
+        {
+          "shape": "boolean :: \"وتطبيقاتها\" AND \"فيجوتسكي\" AND \"المعرفي\"",
+          "status": 404,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "{\"status\":\"Fail\",\"message\":\"No data was found for the given query.\",\"error\":{\"error\":\"Not Found\",\"error_description\":\"No matching data is available for the requested query.\"}}",
+          "latency_ms": 531.5700000001016
+        }
+      ]
+    },
+    {
+      "provider": "openalex",
+      "query_id": "ar-41",
+      "language": "ar",
+      "shapes": [
+        {
+          "shape": "shipping (sentence + has_abstract) :: 'نظرية دوركايم في التضامن الاجتماعي'|has_abstract:true,language:ar",
+          "status": 200,
+          "total": 1,
+          "returned": 1,
+          "kept": 1,
+          "arabic_rows": 1,
+          "error": null,
+          "latency_ms": 1322.305800000322
+        },
+        {
+          "shape": "and-all-terms :: '\"الاجتماعي\" \"دوركايم\" \"التضامن\" \"نظرية\"'|has_abstract:true",
+          "status": 200,
+          "total": 2,
+          "returned": 2,
+          "kept": 2,
+          "arabic_rows": 1,
+          "error": null,
+          "latency_ms": 553.1866999999693
+        },
+        {
+          "shape": "and-top-2-terms :: '\"الاجتماعي\" \"دوركايم\"'|has_abstract:true",
+          "status": 200,
+          "total": 72,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 8,
+          "error": null,
+          "latency_ms": 1392.555899999934
+        },
+        {
+          "shape": "or-terms :: '(\"الاجتماعي\" OR \"دوركايم\" OR \"التضامن\" OR \"نظرية\")'|has_abstract:true",
+          "status": 200,
+          "total": 43430,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 6,
+          "error": null,
+          "latency_ms": 488.4388000000399
+        },
+        {
+          "shape": "or-terms + language filter :: '(\"الاجتماعي\" OR \"دوركايم\" OR \"التضامن\" OR \"نظرية\")'|has_abstract:true,language:ar",
+          "status": 200,
+          "total": 35711,
+          "returned": 10,
+          "kept": 10,
+          "arabic_rows": 10,
+          "error": null,
+          "latency_ms": 761.7510999998558
+        }
+      ]
+    },
+    {
+      "provider": "doaj",
+      "query_id": "ar-41",
+      "language": "ar",
+      "shapes": [
+        {
+          "shape": "shipping (sentence + journal language) :: نظرية دوركايم في التضامن الاجتماعي AND bibjson.journal.language:ar",
+          "status": 403,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\r\n<center><h1>403 Forbidden</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+          "latency_ms": 120.63940000007278
+        },
+        {
+          "shape": "fielded or :: (title:((\"الاجتماعي\" OR \"دوركايم\" OR \"التضامن\" OR \"نظرية\")) OR abstract:((\"الاجتماعي\" OR \"دوركايم\" OR \"التضامن\" OR \"نظرية\")))",
+          "status": 403,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\r\n<center><h1>403 Forbidden</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+          "latency_ms": 93.36350000012317
+        },
+        {
+          "shape": "unfielded or :: الاجتماعي OR دوركايم OR التضامن OR نظرية",
+          "status": 403,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\r\n<center><h1>403 Forbidden</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+          "latency_ms": 98.34970000065368
+        }
+      ]
+    },
+    {
+      "provider": "crossref",
+      "query_id": "ar-41",
+      "language": "ar",
+      "shapes": [
+        {
+          "shape": "shipping (query=) :: query=نظرية دوركايم في التضامن الاجتماعي",
+          "status": 200,
+          "total": 324386,
+          "returned": 10,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 1469.20769999997
+        },
+        {
+          "shape": "bibliographic :: query.bibliographic=الاجتماعي دوركايم التضامن نظرية",
+          "status": 200,
+          "total": 15888,
+          "returned": 10,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 845.7822000000306
+        }
+      ]
+    },
+    {
+      "provider": "pubmed",
+      "query_id": "ar-41",
+      "language": "ar",
+      "shapes": [
+        {
+          "shape": "shipping (sentence) :: (نظرية دوركايم في التضامن الاجتماعي) AND pubmed pmc open access[filter]",
+          "status": 200,
+          "total": 2419911,
+          "returned": 10,
+          "kept": 5,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 523.2933000006597
+        },
+        {
+          "shape": "content terms AND :: (الاجتماعي AND دوركايم AND التضامن AND نظرية) AND pubmed pmc open access[filter]",
+          "status": 200,
+          "total": 2419911,
+          "returned": 10,
+          "kept": 5,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 507.22849999965547
+        },
+        {
+          "shape": "the subset itself (degeneracy reference) :: pubmed pmc open access[filter]",
+          "status": 200,
+          "total": 2419911,
+          "returned": 10,
+          "kept": 5,
+          "arabic_rows": 0,
+          "error": null,
+          "latency_ms": 241.12369999966177
+        }
+      ]
+    },
+    {
+      "provider": "arxiv",
+      "query_id": "ar-41",
+      "language": "ar",
+      "shapes": [
+        {
+          "shape": "shipping (all:sentence) :: all:نظرية دوركايم في التضامن الاجتماعي",
+          "status": 406,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "(empty body)",
+          "latency_ms": 280.25460000026214
+        },
+        {
+          "shape": "boolean :: all:الاجتماعي AND all:دوركايم AND all:التضامن",
+          "status": 406,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "(empty body)",
+          "latency_ms": 154.68560000044818
+        }
+      ]
+    },
+    {
+      "provider": "springer",
+      "query_id": "ar-41",
+      "language": "ar",
+      "shapes": [
+        {
+          "shape": "shipping (q=sentence) :: نظرية دوركايم في التضامن الاجتماعي",
+          "status": 404,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "{\"status\":\"Fail\",\"message\":\"No data was found for the given query.\",\"error\":{\"error\":\"Not Found\",\"error_description\":\"No matching data is available for the requested query.\"}}",
+          "latency_ms": 827.2096999999121
+        },
+        {
+          "shape": "boolean :: \"الاجتماعي\" AND \"دوركايم\" AND \"التضامن\"",
+          "status": 404,
+          "total": null,
+          "returned": 0,
+          "kept": 0,
+          "arabic_rows": 0,
+          "error": "{\"status\":\"Fail\",\"message\":\"No data was found for the given query.\",\"error\":{\"error\":\"Not Found\",\"error_description\":\"No matching data is available for the requested query.\"}}",
+          "latency_ms": 536.3869000002524
+        }
+      ]
+    }
+  ]
+}

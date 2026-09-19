@@ -71,8 +71,15 @@ async def rank(
     disclosure: str,
     english_configuration: str,
     arabic_configuration: str,
+    rerank_ceiling: int = 0,
 ) -> tuple[Passage, ...]:
-    """§10.5's stages 3 through 7, over one rung's candidates."""
+    """§10.5's stages 3 through 7, over one rung's candidates.
+
+    `rerank_ceiling` bounds how many candidates the cross-encoder sees, taking the
+    highest-scoring prefix of the ordered list. Zero means unbounded, which is right for a rung
+    whose candidate set is small by construction and wrong for one that fans out to six
+    providers at fifty candidates each.
+    """
     now = datetime.now(UTC)
 
     # §10.7.1: mandatory, and before anything else touches the candidate. A record that
@@ -100,9 +107,7 @@ async def rank(
         # not be able to reach a student at all, so it is removed from the candidate set
         # rather than penalised inside it.
         admissible = [
-            candidate
-            for candidate in verified
-            if not excluded(known.get(_key_of(candidate) or ""))
+            candidate for candidate in verified if not excluded(known.get(_key_of(candidate) or ""))
         ]
         if not admissible:
             return ()
@@ -150,7 +155,15 @@ async def rank(
         for passage in passages
     )
     ordered = sorted(adjusted, key=lambda passage: (-passage.score, str(passage.chunk_id)))
-    reranked = await reranker.rerank(query, ordered)
+    # Bound what the cross-encoder is asked to score. Six providers at
+    # `retrieval_candidate_limit` each is up to three hundred candidates, and a multilingual
+    # cross-encoder scoring three hundred pairs inside half of an eight-second descent budget is
+    # not a thing that happens — so the stage that costs the most per candidate is given a
+    # bounded, *ordered* prefix rather than everything. The order it is given is the fused order
+    # (`fusion.fuse`), which is a real relevance signal rather than the UUID ordering this used
+    # to be, so the cut discards the candidates least likely to matter.
+    shortlist = ordered[: max(1, rerank_ceiling)] if rerank_ceiling else ordered
+    reranked = await reranker.rerank(query, shortlist)
     return tuple(reranked[: max(1, wanted)])
 
 

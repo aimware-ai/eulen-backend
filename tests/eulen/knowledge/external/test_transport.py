@@ -23,6 +23,7 @@ import httpx2
 import pytest
 from curl_cffi.requests import RequestsError
 
+from eulen.knowledge.external import plans, query
 from eulen.knowledge.external.fetch import (
     BrowserFetcher,
     FetchError,
@@ -32,6 +33,7 @@ from eulen.knowledge.external.fetch import (
 )
 from eulen.knowledge.external.guard import PinnedUrl
 from eulen.knowledge.external.providers import (
+    AcademicProvider,
     ProviderError,
     clean_abstract,
     get_json,
@@ -46,6 +48,18 @@ from eulen.knowledge.external.providers.openalex import OpenAlexProvider
 from eulen.knowledge.external.providers.springer import SpringerProvider
 
 BODY = ("Chloroplasts convert light energy into chemical energy. " * 40).encode()
+
+
+def plan(text: str, *, language: str = "en", translated: tuple[str, ...] = ()) -> query.QueryPlan:
+    """One question analysed the way `academic.py` analyses it, for a provider to render."""
+    return query.build(text, language=language, translated=translated)
+
+
+def one_rung(
+    provider: AcademicProvider, *, language: str = "en", rung: str = "strict"
+) -> plans.ProviderPlan:
+    """A policy that walks exactly one named rung, so a mock transport is called once."""
+    return plans.ProviderPlan(provider.name, language, 1.0, (rung,), max_calls=1)
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -265,29 +279,39 @@ async def test_every_provider_ignores_a_malformed_record() -> None:
     invented fields either — §10.1.1's tolerance applied to a response body."""
     junk = ["not a dict", 42, None, {}]
 
-    assert (
-        await OpenAlexProvider(
-            client(lambda r: httpx2.Response(200, json={"results": junk})), api_key="k", mailto=None
-        ).search("x", language="en", limit=5, timeout=1.0)
-        == ()
+    openalex = OpenAlexProvider(
+        client(lambda r: httpx2.Response(200, json={"results": junk})), api_key="k", mailto=None
     )
     assert (
-        await DoajProvider(client(lambda r: httpx2.Response(200, json={"results": junk}))).search(
-            "x", language="en", limit=5, timeout=1.0
+        await openalex.search(
+            plan("mitosis"), policy=one_rung(openalex), language="en", limit=5, timeout=1.0
         )
         == ()
     )
+    doaj = DoajProvider(client(lambda r: httpx2.Response(200, json={"results": junk})))
     assert (
-        await CrossrefProvider(
-            client(lambda r: httpx2.Response(200, json={"message": {"items": junk}})),
-            contact_email=None,
-        ).search("x", language="en", limit=5, timeout=1.0)
+        await doaj.search(
+            plan("mitosis"), policy=one_rung(doaj), language="en", limit=5, timeout=1.0
+        )
         == ()
     )
+    crossref = CrossrefProvider(
+        client(lambda r: httpx2.Response(200, json={"message": {"items": junk}})),
+        contact_email=None,
+    )
     assert (
-        await SpringerProvider(
-            client(lambda r: httpx2.Response(200, json={"records": junk})), api_key="k"
-        ).search("x", language="en", limit=5, timeout=1.0)
+        await crossref.search(
+            plan("mitosis"), policy=one_rung(crossref), language="en", limit=5, timeout=1.0
+        )
+        == ()
+    )
+    springer = SpringerProvider(
+        client(lambda r: httpx2.Response(200, json={"records": junk})), api_key="k"
+    )
+    assert (
+        await springer.search(
+            plan("mitosis"), policy=one_rung(springer), language="en", limit=5, timeout=1.0
+        )
         == ()
     )
 
@@ -305,16 +329,22 @@ async def test_an_empty_query_reaches_no_provider() -> None:
         SpringerProvider(client(unreachable), api_key="k"),
         ArxivProvider(client(unreachable)),
     ):
-        assert await provider.search("   ", language="en", limit=5, timeout=1.0) == ()
+        assert (
+            await provider.search(
+                plan("   "), policy=one_rung(provider), language="en", limit=5, timeout=1.0
+            )
+            == ()
+        )
 
 
 async def test_an_unkeyed_springer_search_nothing() -> None:
     def unreachable(request: httpx2.Request) -> httpx2.Response:
         raise AssertionError("an unkeyed provider should not have been called")
 
+    provider = SpringerProvider(client(unreachable), api_key=None)
     assert (
-        await SpringerProvider(client(unreachable), api_key=None).search(
-            "x", language="en", limit=5, timeout=1.0
+        await provider.search(
+            plan("mitosis"), policy=one_rung(provider), language="en", limit=5, timeout=1.0
         )
         == ()
     )
@@ -323,14 +353,18 @@ async def test_an_unkeyed_springer_search_nothing() -> None:
 async def test_a_malformed_provider_envelope_raises() -> None:
     """An unrecognised *shape* is a failed source; an unrecognised *row* is a skipped row.
     §10.11 keeps them apart, because one is `error` and the other is not."""
+    doaj = DoajProvider(client(lambda r: httpx2.Response(200, json={"nope": 1})))
     with pytest.raises(ProviderError):
-        await DoajProvider(client(lambda r: httpx2.Response(200, json={"nope": 1}))).search(
-            "x", language="en", limit=5, timeout=1.0
+        await doaj.search(
+            plan("mitosis"), policy=one_rung(doaj), language="en", limit=5, timeout=1.0
         )
+    springer = SpringerProvider(
+        client(lambda r: httpx2.Response(200, json={"nope": 1})), api_key="k"
+    )
     with pytest.raises(ProviderError):
-        await SpringerProvider(
-            client(lambda r: httpx2.Response(200, json={"nope": 1})), api_key="k"
-        ).search("x", language="en", limit=5, timeout=1.0)
+        await springer.search(
+            plan("mitosis"), policy=one_rung(springer), language="en", limit=5, timeout=1.0
+        )
 
 
 # --------------------------------------------------------------- Crossref lookup ---

@@ -1,0 +1,1031 @@
+{
+  "_set": "free-stack-retrieval-v1",
+  "_at": "2026-09-19T14:42:40.178404+00:00",
+  "_what": "Precision@10 for the free academic stack before and after the query-construction, routing and fusion change, on the 100 queries §33.1 item 6 used.",
+  "_grading": "the production model on the production route, 0-3 against the question on the work's own title and abstract, blind to which arm returned it; item 6's grader",
+  "_relevant_at": 2,
+  "_bootstrap": {
+    "resamples": 10000,
+    "seed": 20260919
+  },
+  "summary": {
+    "en": {
+      "queries": 50,
+      "before_precision_at_10": 0.24,
+      "after_precision_at_10": 0.358,
+      "paired_difference": 0.118,
+      "low": 0.0373,
+      "high": 0.2
+    },
+    "ar": {
+      "queries": 50,
+      "before_precision_at_10": 0.1682,
+      "after_precision_at_10": 0.2885,
+      "paired_difference": 0.1203,
+      "low": 0.0348,
+      "high": 0.2143
+    }
+  },
+  "per_query": {
+    "en-01": {
+      "before": {
+        "precision": 0.0,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.2,
+        "returned": 10
+      }
+    },
+    "en-02": {
+      "before": {
+        "precision": 0.5,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.16666666666666666,
+        "returned": 6
+      }
+    },
+    "en-03": {
+      "before": {
+        "precision": 0.6,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.5,
+        "returned": 10
+      }
+    },
+    "en-04": {
+      "before": {
+        "precision": 0.1,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.0,
+        "returned": 6
+      }
+    },
+    "en-05": {
+      "before": {
+        "precision": 0.4,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.1,
+        "returned": 10
+      }
+    },
+    "en-06": {
+      "before": {
+        "precision": 0.0,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.1,
+        "returned": 10
+      }
+    },
+    "en-07": {
+      "before": {
+        "precision": 0.4,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.0,
+        "returned": 2
+      }
+    },
+    "en-08": {
+      "before": {
+        "precision": 0.0,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.0,
+        "returned": 6
+      }
+    },
+    "en-09": {
+      "before": {
+        "precision": 0.0,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.8,
+        "returned": 5
+      }
+    },
+    "en-10": {
+      "before": {
+        "precision": 0.0,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.0,
+        "returned": 10
+      }
+    },
+    "en-11": {
+      "before": {
+        "precision": 0.1,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.0,
+        "returned": 10
+      }
+    },
+    "en-12": {
+      "before": {
+        "precision": 0.0,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.1,
+        "returned": 10
+      }
+    },
+    "en-13": {
+      "before": {
+        "precision": 0.0,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.4,
+        "returned": 10
+      }
+    },
+    "en-14": {
+      "before": {
+        "precision": 0.1,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.1,
+        "returned": 10
+      }
+    },
+    "en-15": {
+      "before": {
+        "precision": 0.3,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.1,
+        "returned": 10
+      }
+    },
+    "en-16": {
+      "before": {
+        "precision": 0.0,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.0,
+        "returned": 5
+      }
+    },
+    "en-17": {
+      "before": {
+        "precision": 0.0,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.3,
+        "returned": 10
+      }
+    },
+    "en-18": {
+      "before": {
+        "precision": 0.2,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.4,
+        "returned": 10
+      }
+    },
+    "en-19": {
+      "before": {
+        "precision": 0.0,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.2,
+        "returned": 10
+      }
+    },
+    "en-20": {
+      "before": {
+        "precision": 0.3,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.6,
+        "returned": 10
+      }
+    },
+    "en-21": {
+      "before": {
+        "precision": 0.3,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.4,
+        "returned": 10
+      }
+    },
+    "en-22": {
+      "before": {
+        "precision": 0.3,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.5,
+        "returned": 10
+      }
+    },
+    "en-23": {
+      "before": {
+        "precision": 0.5,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.6,
+        "returned": 10
+      }
+    },
+    "en-24": {
+      "before": {
+        "precision": 0.0,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.0,
+        "returned": 10
+      }
+    },
+    "en-25": {
+      "before": {
+        "precision": 0.4,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.2,
+        "returned": 10
+      }
+    },
+    "en-26": {
+      "before": {
+        "precision": 0.2,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.4,
+        "returned": 10
+      }
+    },
+    "en-27": {
+      "before": {
+        "precision": 0.0,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.2,
+        "returned": 10
+      }
+    },
+    "en-28": {
+      "before": {
+        "precision": 0.2,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.3,
+        "returned": 10
+      }
+    },
+    "en-29": {
+      "before": {
+        "precision": 0.1,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.5,
+        "returned": 10
+      }
+    },
+    "en-30": {
+      "before": {
+        "precision": 0.3,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.6,
+        "returned": 10
+      }
+    },
+    "en-31": {
+      "before": {
+        "precision": 0.8,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.7,
+        "returned": 10
+      }
+    },
+    "en-32": {
+      "before": {
+        "precision": 0.4,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.9,
+        "returned": 10
+      }
+    },
+    "en-33": {
+      "before": {
+        "precision": 0.5,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.2,
+        "returned": 10
+      }
+    },
+    "en-34": {
+      "before": {
+        "precision": 0.5,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.3,
+        "returned": 10
+      }
+    },
+    "en-35": {
+      "before": {
+        "precision": 0.1,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.8333333333333334,
+        "returned": 6
+      }
+    },
+    "en-36": {
+      "before": {
+        "precision": 0.0,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.6,
+        "returned": 10
+      }
+    },
+    "en-37": {
+      "before": {
+        "precision": 0.2,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.1,
+        "returned": 10
+      }
+    },
+    "en-38": {
+      "before": {
+        "precision": 0.6,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.0,
+        "returned": 10
+      }
+    },
+    "en-39": {
+      "before": {
+        "precision": 0.3,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.3,
+        "returned": 10
+      }
+    },
+    "en-40": {
+      "before": {
+        "precision": 0.1,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.2,
+        "returned": 10
+      }
+    },
+    "en-41": {
+      "before": {
+        "precision": 0.1,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.3,
+        "returned": 10
+      }
+    },
+    "en-42": {
+      "before": {
+        "precision": 0.2,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.7,
+        "returned": 10
+      }
+    },
+    "en-43": {
+      "before": {
+        "precision": 0.0,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.7,
+        "returned": 10
+      }
+    },
+    "en-44": {
+      "before": {
+        "precision": 0.1,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.4,
+        "returned": 10
+      }
+    },
+    "en-45": {
+      "before": {
+        "precision": 0.3,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.6,
+        "returned": 10
+      }
+    },
+    "en-46": {
+      "before": {
+        "precision": 0.5,
+        "returned": 10
+      },
+      "after": {
+        "precision": 1.0,
+        "returned": 2
+      }
+    },
+    "en-47": {
+      "before": {
+        "precision": 0.8,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.9,
+        "returned": 10
+      }
+    },
+    "en-48": {
+      "before": {
+        "precision": 0.0,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.3,
+        "returned": 10
+      }
+    },
+    "en-49": {
+      "before": {
+        "precision": 0.8,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.6,
+        "returned": 10
+      }
+    },
+    "en-50": {
+      "before": {
+        "precision": 0.4,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.5,
+        "returned": 10
+      }
+    },
+    "ar-01": {
+      "before": {
+        "precision": 0.0,
+        "returned": 6
+      },
+      "after": {
+        "precision": 0.0,
+        "returned": 10
+      }
+    },
+    "ar-02": {
+      "before": {
+        "precision": 0.0,
+        "returned": 7
+      },
+      "after": {
+        "precision": 0.0,
+        "returned": 10
+      }
+    },
+    "ar-03": {
+      "before": {
+        "precision": 0.5,
+        "returned": 6
+      },
+      "after": {
+        "precision": 0.3,
+        "returned": 10
+      }
+    },
+    "ar-04": {
+      "before": {
+        "precision": 0.0,
+        "returned": 5
+      },
+      "after": {
+        "precision": 0.0,
+        "returned": 10
+      }
+    },
+    "ar-05": {
+      "before": {
+        "precision": 0.0,
+        "returned": 4
+      },
+      "after": {
+        "precision": 0.1,
+        "returned": 10
+      }
+    },
+    "ar-06": {
+      "before": {
+        "precision": 0.0,
+        "returned": 6
+      },
+      "after": {
+        "precision": 0.0,
+        "returned": 10
+      }
+    },
+    "ar-07": {
+      "before": {
+        "precision": 0.2,
+        "returned": 5
+      },
+      "after": {
+        "precision": 0.0,
+        "returned": 10
+      }
+    },
+    "ar-08": {
+      "before": {
+        "precision": 0.2222222222222222,
+        "returned": 9
+      },
+      "after": {
+        "precision": 0.0,
+        "returned": 10
+      }
+    },
+    "ar-09": {
+      "before": {
+        "precision": 0.0,
+        "returned": 4
+      },
+      "after": {
+        "precision": 0.1,
+        "returned": 10
+      }
+    },
+    "ar-10": {
+      "before": {
+        "precision": 0.0,
+        "returned": 5
+      },
+      "after": {
+        "precision": 0.2,
+        "returned": 10
+      }
+    },
+    "ar-11": {
+      "before": {
+        "precision": 0.0,
+        "returned": 5
+      },
+      "after": {
+        "precision": 0.1,
+        "returned": 10
+      }
+    },
+    "ar-12": {
+      "before": {
+        "precision": 0.25,
+        "returned": 4
+      },
+      "after": {
+        "precision": 0.2,
+        "returned": 10
+      }
+    },
+    "ar-13": {
+      "before": {
+        "precision": 0.0,
+        "returned": 4
+      },
+      "after": {
+        "precision": 0.0,
+        "returned": 10
+      }
+    },
+    "ar-14": {
+      "before": {
+        "precision": 0.25,
+        "returned": 8
+      },
+      "after": {
+        "precision": 0.1,
+        "returned": 10
+      }
+    },
+    "ar-15": {
+      "before": {
+        "precision": 0.0,
+        "returned": 5
+      },
+      "after": {
+        "precision": 0.0,
+        "returned": 10
+      }
+    },
+    "ar-16": {
+      "before": {
+        "precision": 0.2857142857142857,
+        "returned": 7
+      },
+      "after": {
+        "precision": 0.1,
+        "returned": 10
+      }
+    },
+    "ar-17": {
+      "before": {
+        "precision": 0.0,
+        "returned": 3
+      },
+      "after": {
+        "precision": 0.1,
+        "returned": 10
+      }
+    },
+    "ar-18": {
+      "before": {
+        "precision": 0.0,
+        "returned": 5
+      },
+      "after": {
+        "precision": 0.0,
+        "returned": 10
+      }
+    },
+    "ar-19": {
+      "before": {
+        "precision": 0.0,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.2,
+        "returned": 10
+      }
+    },
+    "ar-20": {
+      "before": {
+        "precision": 0.0,
+        "returned": 6
+      },
+      "after": {
+        "precision": 0.0,
+        "returned": 1
+      }
+    },
+    "ar-21": {
+      "before": {
+        "precision": 0.0,
+        "returned": 4
+      },
+      "after": {
+        "precision": 0.3,
+        "returned": 10
+      }
+    },
+    "ar-22": {
+      "before": {
+        "precision": 0.0,
+        "returned": 6
+      },
+      "after": {
+        "precision": 0.75,
+        "returned": 4
+      }
+    },
+    "ar-23": {
+      "before": {
+        "precision": 0.4,
+        "returned": 5
+      },
+      "after": {
+        "precision": 0.2,
+        "returned": 10
+      }
+    },
+    "ar-24": {
+      "before": {
+        "precision": 0.4,
+        "returned": 5
+      },
+      "after": {
+        "precision": 0.0,
+        "returned": 10
+      }
+    },
+    "ar-25": {
+      "before": {
+        "precision": 0.6,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.6,
+        "returned": 10
+      }
+    },
+    "ar-26": {
+      "before": {
+        "precision": 0.7,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.7,
+        "returned": 10
+      }
+    },
+    "ar-27": {
+      "before": {
+        "precision": 0.16666666666666666,
+        "returned": 6
+      },
+      "after": {
+        "precision": 0.4,
+        "returned": 10
+      }
+    },
+    "ar-28": {
+      "before": {
+        "precision": 0.0,
+        "returned": 3
+      },
+      "after": {
+        "precision": 1.0,
+        "returned": 3
+      }
+    },
+    "ar-29": {
+      "before": {
+        "precision": 0.2,
+        "returned": 5
+      },
+      "after": {
+        "precision": 0.1,
+        "returned": 10
+      }
+    },
+    "ar-30": {
+      "before": {
+        "precision": 0.2,
+        "returned": 5
+      },
+      "after": {
+        "precision": 0.3,
+        "returned": 10
+      }
+    },
+    "ar-31": {
+      "before": {
+        "precision": 0.0,
+        "returned": 3
+      },
+      "after": {
+        "precision": 0.4,
+        "returned": 10
+      }
+    },
+    "ar-32": {
+      "before": {
+        "precision": 0.0,
+        "returned": 3
+      },
+      "after": {
+        "precision": 0.5,
+        "returned": 10
+      }
+    },
+    "ar-33": {
+      "before": {
+        "precision": 0.0,
+        "returned": 3
+      },
+      "after": {
+        "precision": 0.2,
+        "returned": 10
+      }
+    },
+    "ar-34": {
+      "before": {
+        "precision": 1.0,
+        "returned": 10
+      },
+      "after": {
+        "precision": 1.0,
+        "returned": 2
+      }
+    },
+    "ar-35": {
+      "before": {
+        "precision": 0.0,
+        "returned": 3
+      },
+      "after": {
+        "precision": 0.6,
+        "returned": 10
+      }
+    },
+    "ar-36": {
+      "before": {
+        "precision": 0.0,
+        "returned": 6
+      },
+      "after": {
+        "precision": 0.1,
+        "returned": 10
+      }
+    },
+    "ar-37": {
+      "before": {
+        "precision": 0.2,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.1,
+        "returned": 10
+      }
+    },
+    "ar-38": {
+      "before": {
+        "precision": 0.6666666666666666,
+        "returned": 9
+      },
+      "after": {
+        "precision": 1.0,
+        "returned": 3
+      }
+    },
+    "ar-39": {
+      "before": {
+        "precision": 0.0,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.0,
+        "returned": 1
+      }
+    },
+    "ar-40": {
+      "before": {
+        "precision": 0.5,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.375,
+        "returned": 8
+      }
+    },
+    "ar-41": {
+      "before": {
+        "precision": 0.0,
+        "returned": 4
+      },
+      "after": {
+        "precision": 0.0,
+        "returned": 10
+      }
+    },
+    "ar-42": {
+      "before": {
+        "precision": 0.0,
+        "returned": 4
+      },
+      "after": {
+        "precision": 1.0,
+        "returned": 1
+      }
+    },
+    "ar-43": {
+      "before": {
+        "precision": 0.0,
+        "returned": 3
+      },
+      "after": {
+        "precision": 1.0,
+        "returned": 1
+      }
+    },
+    "ar-44": {
+      "before": {
+        "precision": 0.25,
+        "returned": 4
+      },
+      "after": {
+        "precision": 0.2,
+        "returned": 10
+      }
+    },
+    "ar-45": {
+      "before": {
+        "precision": 0.25,
+        "returned": 4
+      },
+      "after": {
+        "precision": 0.0,
+        "returned": 10
+      }
+    },
+    "ar-46": {
+      "before": {
+        "precision": 0.0,
+        "returned": 4
+      },
+      "after": {
+        "precision": 0.1,
+        "returned": 10
+      }
+    },
+    "ar-47": {
+      "before": {
+        "precision": 0.16666666666666666,
+        "returned": 6
+      },
+      "after": {
+        "precision": 1.0,
+        "returned": 1
+      }
+    },
+    "ar-48": {
+      "before": {
+        "precision": 0.2,
+        "returned": 5
+      },
+      "after": {
+        "precision": 0.3,
+        "returned": 10
+      }
+    },
+    "ar-49": {
+      "before": {
+        "precision": 0.8,
+        "returned": 10
+      },
+      "after": {
+        "precision": 0.7,
+        "returned": 10
+      }
+    },
+    "ar-50": {
+      "before": {
+        "precision": 0.0,
+        "returned": 6
+      },
+      "after": {
+        "precision": 0.0,
+        "returned": 10
+      }
+    }
+  }
+}

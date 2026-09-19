@@ -36,12 +36,14 @@ spacing or punctuation would produce text no quotation could match.
 
 from __future__ import annotations
 
+import time
 from typing import Any, Final
 
 import httpx2
 
 from eulen.knowledge.external.credibility import CredibilitySignals, normalise_doi
 from eulen.knowledge.external.materialise import ExternalCandidate
+from eulen.knowledge.external.plans import ProviderPlan, members_for, rungs_for
 from eulen.knowledge.external.providers import (
     ProviderError,
     clean_abstract,
@@ -49,6 +51,7 @@ from eulen.knowledge.external.providers import (
     int_field,
     text_field,
 )
+from eulen.knowledge.external.query import QueryPlan, Rung, render
 from eulen.knowledge.models import DocumentKind
 from eulen.knowledge.text import ARABIC_SUBTAG
 
@@ -59,6 +62,32 @@ WORKS_ENDPOINT: Final = "https://api.openalex.org/works"
 A constant rather than configuration: it is the protocol Eulen speaks, not a per-deployment
 fact, and §30.3's provider-agnostic naming rule governs *variables a deployment sets* rather
 than the addresses of the services those variables authenticate against.
+"""
+
+PER_PAGE_MAXIMUM: Final = 100
+"""OpenAlex's documented `per_page` ceiling.
+
+The adapter previously capped at 50, which halved the candidates a page could carry for no
+documented reason. The practical bound is the rung's own `retrieval_candidate_limit`, not this.
+"""
+
+SELECTED_FIELDS: Final[tuple[str, ...]] = (
+    "id",
+    "doi",
+    "display_name",
+    "language",
+    "publication_year",
+    "cited_by_count",
+    "is_retracted",
+    "ids",
+    "abstract_inverted_index",
+)
+"""The only fields this module reads, requested through `select=`.
+
+OpenAlex's full work records carry reference lists, funder arrays, topic scores and location
+histories, none of which anything in this stack consumes. `select` is OpenAlex's own documented
+advice for a smaller and faster response, and it also keeps the payload a fixed shape — a field
+added upstream cannot change what this adapter receives.
 """
 
 
@@ -122,25 +151,85 @@ class OpenAlexProvider:
         return bool(self._api_key)
 
     async def search(
-        self, query: str, *, language: str, limit: int, timeout: float
+        self,
+        plan: QueryPlan,
+        *,
+        policy: ProviderPlan,
+        language: str,
+        limit: int,
+        timeout: float,
     ) -> tuple[ExternalCandidate, ...]:
-        """One billed OpenAlex search (§10.7.2).
+        """One OpenAlex search, walking the plan's ladder until a rung answers (§10.7.2).
 
-        The language filter is applied where a language was detected, because it is the only
-        way to reach the Arabic corpus at all — and the result is then re-verified locally,
-        because the filter's own flag is unreliable (§10.7.1). Asking without trusting is the
-        whole shape of this call.
+        **`search=` takes a Boolean expression, and the difference is the defect this fixes.**
+        OpenAlex documents that "words not separated by boolean operators are treated as `AND`",
+        so the sentence `الفرق بين داء السكري من النوع الأول والنوع الثاني` was a conjunction of
+        nine terms — the function words included — and returned zero results at every filter
+        setting tried. The same question as `("داء السكري" OR السكري OR النوع)` returned 21,265.
+        Measured live, both ways; `eval/papers/free-stack-probes.json`.
+
+        **Phrases are quoted and terms are not.** OpenAlex treats a bare word as a token and a
+        quoted string as a phrase, and `type 1` is a different query from `type` and `1`.
+
+        **The ladder is walked only as far as it must be.** The strict rung is a conjunction over
+        every phrase and term, which is the highest-precision question the analysis can ask; a
+        `broad` rung is a disjunction, which is what reaches a corpus whose vocabulary does not
+        overlap the student's. Every rung costs one billed search, so `policy.max_calls` bounds
+        the walk and the remaining budget is divided rather than multiplied.
         """
-        if not self.available():
+        if not self.available() or plan.empty:
             return ()
+        rungs = rungs_for(plan, policy)
+        if not rungs:
+            return ()
+
+        deadline = time.monotonic() + timeout
+        for rung in rungs:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            candidates = await self._rung(
+                plan, policy=policy, rung=rung, language=language, limit=limit, timeout=remaining
+            )
+            if candidates:
+                return candidates
+        return ()
+
+    async def _rung(
+        self,
+        plan: QueryPlan,
+        *,
+        policy: ProviderPlan,
+        rung: Rung,
+        language: str,
+        limit: int,
+        timeout: float,
+    ) -> tuple[ExternalCandidate, ...]:
+        """One rung, as one billed request."""
+        members = members_for(plan, policy, rung, question_language=language)
+        if not members:
+            return ()
+        rendered = render(members, rung.operator)
+        if not rendered.strip():
+            return ()
+
         filters = ["has_abstract:true"]
-        subtag = language.strip().casefold().split("-")[0]
-        if subtag == ARABIC_SUBTAG:
+        if policy.language == ARABIC_SUBTAG and rung.name != "broad":
+            # The language flag is auto-detected and demonstrably wrong in both directions
+            # (§10.7.1), which is why every candidate is re-verified locally afterwards. It is
+            # still worth *asking* with on the narrow rungs: the page size is fixed, so a page
+            # that is mostly the right language is the difference between ten usable candidates
+            # and four. The `broad` rung drops it, because a rung exists to buy reach.
             filters.append(f"language:{ARABIC_SUBTAG}")
+
         params: dict[str, Any] = {
-            "search": query,
+            "search": rendered,
             "filter": ",".join(filters),
-            "per-page": max(1, min(limit, 50)),
+            "per-page": max(1, min(limit, PER_PAGE_MAXIMUM)),
+            # Only the fields this module reads. OpenAlex's full work records carry reference
+            # lists and funder arrays nothing here consumes, and `select` is its documented
+            # advice for both latency and bandwidth.
+            "select": ",".join(SELECTED_FIELDS),
             "api_key": self._api_key,
         }
         if self._mailto:

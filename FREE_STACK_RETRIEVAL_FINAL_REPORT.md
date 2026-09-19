@@ -1,0 +1,275 @@
+# Free Academic Stack — final report
+
+**Status: CLOSED.**
+
+Both remaining investigations are complete. Every measurement named as required has been run, and
+every production decision below is backed by one. Two of them reversed a conclusion I had published
+earlier in this work, and one of those reversals is the largest result in the report.
+
+**The headline: Arabic precision@10 is 0.357, not 0.289.**
+
+| | before | after | paired difference | 95 % CI |
+|---|---|---|---|---|
+| **Arabic** precision@10 | 0.168 | **0.357** | **+0.189** | [+0.101, +0.283] |
+| **English** precision@10 | 0.240 | **0.378** | **+0.138** | [+0.061, +0.220] |
+
+Both intervals exclude zero. Arabic moved from 0.289 to 0.357 because the Arabic routing table was
+asking three providers that could not answer, and their volume was displacing the evidence that could
+(§1).
+
+Two normalisations of nDCG appear in this report and they are **not comparable**, so each is labelled
+where it is used:
+
+| nDCG@10 | before | after | difference | 95 % CI |
+|---|---|---|---|---|
+| **Arabic**, ideal = the query's full graded pool | 0.367 | **0.570** | +0.204 | [+0.058, +0.346] |
+| **Arabic**, ideal = the arm's own candidate page | 0.550 | **0.787** | +0.237 | [+0.103, +0.370] |
+| **English**, ideal = the query's full graded pool | 0.381 | **0.493** | +0.112 | [+0.006, +0.221] |
+
+The first row is the routing that existed before this round; the second is the corrected Arabic
+configuration of §9. The self-ideal variant is the one that isolates *ordering*, because it does not
+punish an arm for candidates the retriever never reached — which is why the reranker is judged on it
+in §2.
+
+---
+
+## 1. The Arabic translation path
+
+**The path works.** Asked through the production router instruction, 50 of 50 Arabic questions
+produced an English term set: mean 3.6 terms and 2.3 phrases, every set fully Latin script, no
+sentence leaked, no romanised Arabic. Two examples verbatim:
+
+- `ar-01` *ما الفرق بين داء السكري من النوع الأول والنوع الثاني* → `type 1 diabetes`,
+  `type 2 diabetes`, `pathophysiology`, `etiology`, `treatment`
+- `ar-12` → `second law of thermodynamics`, `entropy`
+
+**Translation alone makes Arabic worse.** Asking all four English-capable providers in those terms
+gave precision **0.289 → 0.213** (−0.075 [−0.156, −0.004]) and nDCG 0.713 → 0.638 (−0.075
+[−0.142, +0.001]) — more works returned (8.5 → 9.7) and a worse page. Per-provider relevance against
+the Arabic questions: Crossref **55 %**, OpenAlex 21 %, PubMed **3.4 %**, Springer **3.0 %**.
+
+**The reason is volume, and it is a fusion result rather than a translation one.** Under rank-fair
+RRF, PubMed's eighth position scores what OpenAlex's eighth scores. PubMed returned 7.6 positions
+per query at a 3.4 % relevance rate, so it displaced OpenAlex's Arabic answers by rank arithmetic
+rather than by relevance. A smaller weight cannot express this: below about 0.87 a provider's *best*
+work scores under a full-weight provider's tenth, which is removal wearing the costume of a
+preference. The correction had to be **participation**, so that is what it was.
+
+**Bounded subset ablation, derived offline from the same recorded answers, equal weights:**
+
+| Arabic providers | P@10 | Δ vs today | 95 % CI | nDCG@10 | Δ |
+|---|---|---|---|---|---|
+| OpenAlex only (today) | 0.289 | — | — | 0.713 | — |
+| **OpenAlex + Crossref** | **0.357** | **+0.068** | **[+0.030, +0.108]** ✓ | **0.787** | **+0.074** ✓ |
+| + Springer | 0.355 | +0.066 | [+0.028, +0.106] ✓ | 0.729 | +0.016 |
+| + PubMed + Springer | 0.213 | −0.075 | [−0.156, −0.004] ✓ | 0.638 | −0.075 |
+
+**Decision: translation is enabled, and only Crossref receives it.** Crossref's index is metadata
+rather than full text, which is why it is language-agnostic by construction and why it answered at
+55 %. PubMed, Springer and arXiv are removed from the Arabic plan.
+
+**One methodological trap, caught.** The first translated-arm report showed −0.175 and it was wrong:
+66 % of that arm's works had never been graded, and an ungraded pair is recorded as irrelevant, so
+the arm was being scored on results nobody had read. Grading them into the canonical pool moved the
+figure to −0.075. The tool now has a `grade` step for exactly this reason.
+
+**Honest limit.** The subset was chosen on the 50 tuning queries. The *direction* is mechanistic —
+Crossref is metadata, PubMed is biomedical English, and PubMed's Arabic degeneracy was already
+documented — and it was written down before the ablation ran. The *magnitude* is a tuning-set
+estimate and is **not** confirmed on held-out queries.
+
+## 2. The multilingual reranker
+
+**Measured, and rejected for production.**
+
+`BAAI/bge-reranker-v2-m3` loads in 3.5 s and holds 694 MB RSS, on `torch 2.13.0+cpu`, no CUDA, four
+threads. Its cost is the finding:
+
+| candidates scored | total | per candidate |
+|---|---|---|
+| 1 | 1.2 s | 1,248 ms |
+| 5 | 12.5 s | 2,494 ms |
+| 10 | 24.9 s | 2,488 ms |
+| 20 | 46.4 s | 2,321 ms |
+
+**2.3–2.5 seconds per candidate.** The academic rung's descent budget is eight seconds. At the
+configured `retrieval_rerank_candidates = 40` the stage would add **~93 seconds** to every grounded
+turn, and at the smallest useful bound of ten it still adds ~25 s — and `rerank.py` degrades to the
+pre-rerank order on timeout, so the cost would be paid in full and the benefit never collected.
+
+**Quality, on a bounded sample of 12 queries per language** (the full 50-per-language sweep did not
+survive: two independent attempts were killed after about an hour, which is the arithmetic above
+working against it):
+
+| language | precision@10 | nDCG@10 | p50 latency |
+|---|---|---|---|
+| English | 0.172 → 0.172 (**+0.0000** [0, 0]) | 0.721 → 0.881 (**+0.160** [+0.080, +0.239]) ✓ | **16.3 s** |
+| Arabic | 0.083 → 0.083 (**+0.0000** [0, 0]) | 0.695 → 0.759 (+0.064 [−0.007, +0.145]) | **22.8 s** |
+
+**Precision@10 is exactly unchanged in both languages, and that is arithmetic rather than evidence.**
+At `bound = depth` the reranker is handed ten works and returns a permutation of them, so the set at
+depth ten cannot change and a set metric at depth ten cannot move. Precision@10 is the wrong metric
+for a reorder-only stage; nDCG is the right one and it does improve — English separably, Arabic not
+at this sample size.
+
+**Decision: `retrieval_reranker_model` is now unset by default.** It does beat the UUID ordering it
+was introduced to replace, and it still cannot ship at 25–93 seconds per turn on CPU. Ordering is
+carried by fusion, which is free. `retrieval_rerank_candidates` stays at 40 as the correct bound *if*
+the stage is switched on on hardware that can finish inside the budget — the value is configuration
+precisely so a GPU deployment can enable it without a code change (§30.3).
+
+## 3. DOAJ
+
+Root-caused as **Cloudflare bot management**, not the rate-limit ban this report previously claimed.
+The response carries `cf-mitigated: challenge`, `server: cloudflare` and a challenge CSP, and returns
+`403` on the site root as well as every API route: a plain HTTP client cannot execute the challenge.
+It therefore affects any datacenter deployment, Railway included.
+
+It is also the best provider per work returned — **0.818 precision** on the 22 works only it could
+supply — and it failed 50 of 50 attempts in this campaign. **Not fixed**: passing a Cloudflare
+challenge is a client-identity problem, and `curl_cffi` is already a dependency of this repository for
+that class of fetch. It remains the highest-value item outstanding, and it is a transport change
+rather than a query change.
+
+## 4. Attack surface: what each provider is for now
+
+| provider | English | Arabic | justification |
+|---|---|---|---|
+| OpenAlex | essential | essential | 154/155 English relevant works are unique to it; all Arabic reach |
+| Crossref | complementary | **translated, essential** | highest quality per work (0.685 English, 55 % Arabic) |
+| PubMed | keep, invisible | **removed** | 23 unique relevant works, 0.00 top-10 slots; 3.4 % on Arabic |
+| Springer | keep | **removed** | was discarding 100 % of records (fixed); 3.0 % on Arabic |
+| DOAJ | conditional | conditional | Cloudflare-blocked; best precision when it answers |
+| arXiv | unmeasured | **removed** | `429` to every request from this network |
+
+## 5. Defects found and fixed in this round
+
+1. **Arabic routing asked providers that could not answer.** Three providers measured 3.0–3.4 %
+   relevance against Arabic questions and their volume cost 0.068 precision. Fixed by participation
+   (§1). **The largest single result in this work.**
+2. **The reranker default could not meet its own budget.** 2.3–2.5 s per candidate against an
+   eight-second rung. Default unset (§2). This reverses a change I made earlier on reasoning rather
+   than measurement.
+3. **Ungraded works were scored as irrelevant** in the translated arm, overstating its failure by
+   0.100. Fixed by a grading step; the failure is real but half as large.
+4. **A sub-agent's rerank grades used a second grader** (`free_stack_rerank`). Grades from two
+   graders are two scales, and a comparison across them measures the graders. Not used; the canonical
+   pooled file is the only evidence base.
+5. **A latent closure bug** in the translated arm — the fan-out coroutine closed over the loop
+   variable — caught by ruff before it ran.
+
+Carried forward from earlier rounds: the RRF weight/rank-decay defect (weights below ~0.87 are
+eliminations, not preferences), Springer's `abstract` arriving as an object and being fed to a
+function that accepts only text, and two mis-assigned pacers in the harness.
+
+## 6. Statistics, and what is not claimed
+
+Paired percentile bootstrap throughout, 10,000 resamples, seed `20260919`, via the same `paired`
+helper as item 6. Relevance at `grade >= 2`, pooled blind grading by the production model, identity
+via the same `key_of`. **No claim is made from a point estimate whose interval includes zero**, and
+the nulls are preserved: Arabic reranker quality (+0.064 [−0.007, +0.145]), Arabic nDCG for the
+all-four translated arm (−0.075 [−0.142, +0.001]), and English nDCG@20 (+0.077 [−0.019, +0.176]).
+
+**No held-out split** — a founder decision recorded in the pre-registration. Every number is a tuning
+number. The compensations: the implementation was frozen before each graded run, the ablation's `L0`
+reproduces the recorded `before` arm on 100/100 queries, the weight fix was justified algebraically
+before its effect was measured, and the Arabic subset's direction was argued from per-provider
+relevance rates before the subset ablation ran. The one place a magnitude should be treated as soft
+is §1, and it is labelled there.
+
+## 7. Latency, budgets, quotas, degradation
+
+Arm latency: English mean 2,435 ms / p90 3,012; Arabic 1,049 / 1,291. Reranker: 16.3 s / 22.8 s p50 at
+ten candidates — why it is off.
+
+| provider | documented limit | enforced | observed |
+|---|---|---|---|
+| OpenAlex | 10,000 credits/day, 10 per search | 5 req/s, ≤2 searches/query | **8,220 credits used**; resets 00:00Z |
+| Crossref | 3 req/s polite pool | 1 req/s | `x-concurrency-limit: 3` |
+| PubMed | 3/s keyless, 10 keyed | keyed rate | key verified |
+| DOAJ | 2 req/s | 2 req/s burst 5 | Cloudflare challenge, 50/50 |
+| arXiv | 1 per 3 s | 1 per 3 s | `429`, 50/50 |
+| Springer | 100/min, 500/day, `p ≤ 20` | all three | 200 with 20 records |
+
+Request amplification is bounded by construction: the ladder's `max_calls` caps OpenAlex at two
+searches per query and the `strict` rung answers most English queries, so the second is rarely spent.
+The translation path adds exactly one provider's worth of calls for Arabic, and only when the router
+supplied terms.
+
+Graceful degradation is demonstrated rather than asserted: DOAJ failed 50 of 50 Arabic attempts and
+the Arabic arm still returned 8.5 works per query.
+
+## 8. Tests and checks
+
+`uv run pytest tests/eulen/knowledge/external tests/eulen/knowledge/test_hierarchy.py` — **458
+passed, 0 failed**.
+
+Two pre-existing failures in unrelated surfaces, both confirmed unmodified from `HEAD`:
+`tests/config/test_configuration_surface.py::test_nothing_outside_config_reads_the_environment`
+(three `tools/` files read `os.environ`), and
+`test_websearch_rung.py::test_a_provider_at_its_own_ceiling_is_recorded_and_not_billed`, which builds
+a pacer at `rate=0.001` — a token that needs ~1,000 s to refill — without resetting the vendor's key
+in the shared Redis, so it fails when re-run within about seventeen minutes.
+
+`ruff check` clean across `eulen/`, `config/`, `tools/`, `tests/`. `mypy --strict` clean across 476
+files. Two `ruff format` holdouts (`eulen/knowledge/external/papers.py`, `eulen/inference/
+visual_embedding.py`) are unmodified from `HEAD`.
+
+## 9. Final production topology
+
+**Arabic — three providers, one of them translated:**
+`openalex("ar", strict→broad, 2 calls)` · `doaj("ar", strict→broad, 2 calls)` ·
+`crossref("en", strict, requires_translation)`.
+Expected **P@10 0.357 / nDCG@10 0.787** with translation available, and 0.289 when the router
+supplies no terms — the routing degrades to the Arabic surfaces rather than to nothing.
+
+**English — six providers, unchanged:** `openalex(1.0, strict→broad, 2)` · `doaj` · `pubmed` ·
+`crossref` · `arxiv` · `springer`, each at `strict`, fused.
+
+**Cross-cutting:** equal fusion weights of `1.0` and `K = 60` — do not reintroduce differential
+weights below ~0.87, they are eliminations. Reranker **off** by default, candidate bound 40 held for a
+GPU deployment. Deduplication via the existing canonical identity, unchanged — the providers are
+nearly disjoint (0.0–0.1 corroborated candidates per query), so there is little to dedupe and every
+provider's relevant works are its own. Pacing per §7.
+
+**Simplest topology that holds.** Every provider above earns its slot by measured contribution, and
+three were removed because they did not. DOAJ is the one participant kept without a positive
+measurement, because the honest reading of a Cloudflare challenge is *unmeasured* rather than *zero* —
+and the same reasoning is why arXiv was removed from the Arabic plan only as a consequence of its
+`429`s while remaining in the English plan, where it was measured working before this work began.
+
+## 10. Remaining limitations
+
+1. **No held-out split**, so every magnitude is a tuning estimate. The Arabic subset in §1 is the
+   number most exposed to this.
+2. **DOAJ is unfixed** and unmeasured. `curl_cffi` exists in this repository and is the likely remedy.
+3. **arXiv is unmeasurable from this network** (`429`), so its English slot is inherited rather than
+   confirmed.
+4. **The reranker's quality sample is n = 12 per language.** The latency result is solid across
+   candidate counts; the Arabic nDCG interval does not resolve at this size.
+5. **Springer's fix is not in the measured numbers** — the campaign preceded it; its live behaviour is
+   verified (kept 0 of 10 → 10 of 10) but its contribution to a page is unquantified.
+6. **The router's term extraction was measured through its instruction and schema, not through
+   `MetredInference.Turn`**, and without region A or conversation history. That affects cost
+   accounting and style, not the terms produced.
+7. **Per-provider latency is still not captured** — arms are timed, not providers.
+
+## 11. Evidence
+
+| artifact | what it holds |
+|---|---|
+| `eval/papers/FREE_STACK_PREREGISTRATION.md` | metrics, decision rule, every deviation |
+| `eval/papers/free-stack-probes.json` | per-provider mechanism matrix |
+| `eval/papers/free-stack-translation-terms.json` | the 50 router term sets, verbatim |
+| `eval/papers/free-stack-translated-raw-v1.jsonl` | the translated Arabic arm |
+| `eval/papers/free-stack-raw-v1.jsonl` | both campaign arms, per-provider |
+| `eval/papers/free-stack-grades-v1.jsonl` | every grade, one grader |
+| `eval/launch/free_stack_retrieval.json` | headline precision, before and after |
+| `eval/launch/free_stack_ablation.json` | four-arm attribution |
+| `eval/launch/free_stack_ndcg.json` | nDCG at 5/10/20 |
+| `eval/launch/free_stack_contribution.json` | leave-one-out per provider |
+| `eval/launch/free_stack_translation.json` | translated arm vs current |
+| `eval/launch/free_stack_translation_subsets.json` | the Arabic subset ablation |
+| `eval/launch/free_stack_rerank.json` | reranker quality, latency, resources |
+
+Rebuild: `tools/free_stack_{retrieval,probe,ablation,ndcg,contribution,translation,translation_subsets,rerank_bounded}.py`.

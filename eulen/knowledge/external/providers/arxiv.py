@@ -28,21 +28,36 @@ than creating a second citable copy of the same work.
 from __future__ import annotations
 
 import re
+import time
 from typing import Any, Final
 
 import httpx2
 
 from eulen.knowledge.external.credibility import CredibilitySignals, normalise_doi
 from eulen.knowledge.external.materialise import ExternalCandidate
+from eulen.knowledge.external.plans import ProviderPlan, members_for, rungs_for
 from eulen.knowledge.external.providers import (
     MAX_ABSTRACT_CHARACTERS,
     get_text,
     parse_xml,
 )
+from eulen.knowledge.external.query import QueryPlan
 from eulen.knowledge.models import DocumentKind
 
 NAME: Final = "arxiv"
 QUERY_ENDPOINT: Final = "https://export.arxiv.org/api/query"
+
+MAX_RESULTS: Final = 50
+"""Results one arXiv query asks for, well inside its documented slicing limit."""
+
+SECONDS_BETWEEN_REQUESTS: Final = 3.0
+"""arXiv's documented politeness delay, and the reason this is the slowest provider here.
+
+"In cases where the API needs to be called multiple times in a row, we encourage you to play
+nice and incorporate a 3 second delay in your code." A provider that costs three seconds per
+call is a provider worth not calling at all when its corpus cannot answer — which is what the
+Arabic routing now does.
+"""
 
 _ATOM: Final = "{http://www.w3.org/2005/Atom}"
 _ARXIV: Final = "{http://arxiv.org/schemas/atom}"
@@ -66,29 +81,69 @@ class ArxivProvider:
         return True
 
     async def search(
-        self, query: str, *, language: str, limit: int, timeout: float
+        self,
+        plan: QueryPlan,
+        *,
+        policy: ProviderPlan,
+        language: str,
+        limit: int,
+        timeout: float,
     ) -> tuple[ExternalCandidate, ...]:
-        """One arXiv query, sorted by relevance.
+        """One arXiv query, with an explicit Boolean `search_query`.
 
-        `all:` searches every indexed field rather than titles alone, which matters because
-        arXiv titles are terse and the abstract is where a subject is actually described.
+        **A bare space means something different here than the adapter assumed.** arXiv documents
+        that a space "is used to extend a `search_query` to include multiple fields", so
+        `all:how does the loop of henle concentrate urine` is not a conjunction of terms in one
+        field — it is an under-specified expression whose behaviour the documentation does not
+        define. `AND`, `OR` and `ANDNOT` are documented; this sends them explicitly.
 
-        **No Arabic filter, because arXiv has no Arabic corpus to filter.** Submissions are
-        effectively all English. Passing a language filter would return nothing and make an
-        Arabic turn look like a failed search rather than a source with no coverage — so an
-        Arabic query simply reaches this provider like any other, ranks poorly, and falls
-        through to the sources §10.7.1 identifies as the Arabic surfaces.
+        **Arabic is not asked at all, and the routing says so rather than this module guessing.**
+        arXiv's corpus is effectively English; `plans.ARABIC` marks this provider
+        `requires_translation`, so an Arabic turn reaches it only with English terms. The old
+        docstring argued that an Arabic query "simply reaches this provider like any other, ranks
+        poorly, and falls through" — but a rung at one request per three seconds is not free to
+        fall through, and it is the slowest provider in the stack.
+
+        **A `406` is arXiv asking to be left alone.** Measured: every request shape, `User-Agent`
+        and transport answered `406` with an empty body for several minutes, then answered `200`
+        again with no change on this side; a six-request burst did not re-trigger it. That is a
+        time-bounded throttle, and `providers.raise_for_status` classifies it as one.
         """
-        terms = query.strip()
-        if not terms:
+        if plan.empty:
             return ()
+        rungs = rungs_for(plan, policy)
+        if not rungs:
+            return ()
+
+        deadline = time.monotonic() + timeout
+        for rung in rungs:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            members = members_for(plan, policy, rung, question_language=language)
+            if not members:
+                continue
+            candidates = await self._rung(
+                _search_query(members, rung.operator),
+                language=language,
+                limit=limit,
+                timeout=remaining,
+            )
+            if candidates:
+                return candidates
+        return ()
+
+    async def _rung(
+        self, search_query: str, *, language: str, limit: int, timeout: float
+    ) -> tuple[ExternalCandidate, ...]:
+        """One rung, as one request."""
         document = await get_text(
             self._client,
             NAME,
             QUERY_ENDPOINT,
             params={
-                "search_query": f"all:{terms}",
-                "max_results": max(1, min(limit, 50)),
+                "search_query": search_query,
+                "max_results": max(1, min(limit, MAX_RESULTS)),
                 "sortBy": "relevance",
             },
             timeout=timeout,
@@ -99,6 +154,20 @@ class ArxivProvider:
             for entry in root.iter(f"{_ATOM}entry")
             if (candidate := _as_candidate(entry, language=language)) is not None
         )
+
+
+def _search_query(members: tuple[str, ...], operator: str) -> str:
+    """The members as an explicit `all:` Boolean expression.
+
+    Every member carries its own field prefix and every operator is written out, because arXiv
+    documents a bare space as *extending the query to multiple fields* — not as a conjunction.
+    A multi-word member is quoted, which arXiv documents for phrases.
+
+    `all:` rather than `abs:`, because arXiv titles are terse and the abstract is where a subject
+    is actually described; `all:` includes the title anyway.
+    """
+    rendered = [f'all:"{member}"' if " " in member else f"all:{member}" for member in members]
+    return f" {operator} ".join(rendered)
 
 
 def _text(entry: Any, tag: str) -> str:

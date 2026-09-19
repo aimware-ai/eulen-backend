@@ -94,7 +94,13 @@ ROUTING_INSTRUCTION: Final = (
     "search for, give it as a short scope hint in the student's own words.\n\n"
     "Report the language the message is written in as a two-letter code, and the dialect "
     "if one is recognisable — for Arabic, name the regional dialect rather than the "
-    "country."
+    "country.\n\n"
+    "Finally, if the message names something worth searching a research index for, give the "
+    "terms an English-language academic index would use: a few concept terms in `retrieval_"
+    "terms`, and any standard multi-word form in `retrieval_phrases` — `type 1 diabetes`, "
+    "`proximal development`. Translate them into English even when the message is in another "
+    "language, because some indexes hold only English. Give the concepts, never the whole "
+    "sentence, and leave both empty when the message names no searchable topic."
 )
 """§10.2's classification, as the instruction that produces it.
 
@@ -221,6 +227,34 @@ class RoutingDecision(BaseModel):
     §22.2 steers Eulen toward Jordanian Arabic while **mirroring the dialect present in
     the student's input** rather than defaulting to Jordanian regardless — so a Gulf
     speaker needs their dialect named before region A's clause can mirror it.
+    """
+
+    retrieval_terms: list[str] = Field(default_factory=list)
+    """The question's concept-bearing terms, in **English**, or empty.
+
+    §10.7.1's Arabic surfaces can be asked in Arabic, but four of the six free providers index
+    an English corpus and cannot be asked in Arabic at all — measured, they answer an Arabic
+    question with `404`, `406`, or an arbitrary slice of a whole subset
+    (`eval/papers/free-stack-probes.json`). This field is the English term set that lets those
+    providers be asked, and `plans.ARABIC` consults them only when it is non-empty.
+
+    **It rides the classification call rather than adding one.** The router already runs one
+    structured inference per turn on the retrieval path, already reports the language, and is
+    already cached (§10.2), so a handful of extra output tokens is the whole cost — no second
+    round trip, no new timeout, no new failure mode.
+
+    **It is an input to `query.build`, never a bypass of it.** A model that answers with a whole
+    sentence contributes its content words, because the same term analysis runs over whatever
+    arrives here. Anything the model gets wrong is bounded by that: the deterministic analysis
+    is the floor, and this can only add to it.
+    """
+
+    retrieval_phrases: list[str] = Field(default_factory=list)
+    """Multi-word English terms — `type 1 diabetes`, `proximal development`.
+
+    Kept separate from `retrieval_terms` because a phrase is a stronger retrieval signal than
+    either of its words, and because the deterministic analysis derives its own phrases from
+    adjacency while these have no adjacency to derive from: the model reports them as units.
     """
 
     @classmethod
