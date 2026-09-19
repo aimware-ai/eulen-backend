@@ -865,6 +865,58 @@ async def test_springer_uses_the_open_access_collection_and_needs_a_key() -> Non
     assert candidates[0].signals.year == 2024
 
 
+def test_springer_reads_an_abstract_that_arrives_as_a_structure() -> None:
+    """Springer's `abstract` is an object — a section heading and one or more paragraphs —
+    not a string.
+
+    Passing that object to `clean_abstract` discarded **every** Springer record, because
+    `clean_abstract` accepts only text by design (§10.12 verifies a quotation against exactly
+    the stored bytes, so it refuses to tidy anything). The provider returned twenty records per
+    query and Eulen kept none, which is indistinguishable from a provider with nothing to
+    offer. It survived because this file's fixture gave `abstract` as a plain string: the test
+    was green and production was discarding everything.
+    """
+    abstract = {
+        "h1": "Abstract",
+        "p": "First paragraph about antimicrobial resistance.",
+    }
+    assert _springer_candidate_text(abstract) == "First paragraph about antimicrobial resistance."
+
+
+def test_springer_joins_a_paragraph_list_and_drops_the_heading() -> None:
+    """`p` is sometimes a list, and the heading is a section label rather than content.
+
+    Keeping `h1` would put the word "Abstract" into the passage as though an author had
+    written it there.
+    """
+    abstract = {
+        "h1": "Highlights",
+        "p": ["Potamogeton natans is widespread.", "It structures freshwater habitat."],
+    }
+    assert (
+        _springer_candidate_text(abstract)
+        == "Potamogeton natans is widespread. It structures freshwater habitat."
+    )
+
+
+def test_springer_refuses_an_abstract_it_cannot_read() -> None:
+    """An unreadable abstract is still no candidate, rather than a candidate with no evidence."""
+    assert _springer_candidate_text(None) == ""
+    assert _springer_candidate_text({"p": 42}) == ""
+    assert _springer_candidate_text({"h1": "Abstract"}) == ""
+
+
+def _springer_candidate_text(abstract: object) -> str:
+    """What `_as_candidate` would keep as the passage for a record with this abstract."""
+    from eulen.knowledge.external.providers.springer import _as_candidate
+
+    candidate = _as_candidate(
+        {"title": "A paper", "abstract": abstract, "doi": "10.1007/s00000-024-1"},
+        language="en",
+    )
+    return candidate.text if candidate is not None else ""
+
+
 async def test_springer_never_asks_for_a_page_larger_than_twenty() -> None:
     """The Open Access API's documented maximum `p` on the Basic plan is 20, and an
     over-limit `p` is answered with `403` — verified live.

@@ -93,6 +93,28 @@ class Discovery:
     calls: int = 0
     errors: int = 0
     latency_ms: float = 0.0
+    per_provider: dict[str, list[Work]] = field(default_factory=dict)
+    """Each provider's own ranked list, before any merging.
+
+    **Recorded because the merge is what the ablation is about.** With every provider's list kept
+    separately, the four ablation arms — legacy or improved construction, crossed with legacy or
+    fused ordering — are *derivable offline from one campaign* rather than needing four passes:
+    the candidates are identical and only the ordering differs, which is what makes the
+    comparison paired within a query rather than merely paired between arms. It also makes
+    leave-one-provider-out contribution analysis possible at all: without per-provider lists,
+    "what would the stack lose without DOAJ" is unanswerable from the evidence.
+
+    Costs nothing at run time and roughly triples the size of the raw file, which is a fair
+    trade for turning one network campaign into four analyses.
+    """
+
+    failures: dict[str, str] = field(default_factory=dict)
+    """Provider name to the exception class that took it out, this query.
+
+    A bare error count cannot distinguish "DOAJ is blocked" from "arXiv throttled", and the two
+    have opposite remedies. Recorded as the class name rather than the message because §21.1
+    scrubs provider text and an exception message can carry a response body.
+    """
 
 
 def key_of(candidate: ExternalCandidate) -> str:
@@ -168,7 +190,6 @@ async def discover_before(
     deviation in the pre-registration rather than quietly repaired.
     """
     arabic = language.casefold().startswith("ar")
-    gathered: list[ExternalCandidate] = []
     calls = 0
 
     async def openalex() -> tuple[ExternalCandidate, ...]:
@@ -263,7 +284,7 @@ async def discover_before(
         identifiers = (found.json().get("esearchresult") or {}).get("idlist") or []
         if not identifiers:
             return ()
-        await limiters["arxiv"].acquire()
+        await limiters["pubmed"].acquire()
         calls += 1
         records = await client.get(
             "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi",
@@ -284,7 +305,7 @@ async def discover_before(
 
     async def arxiv() -> tuple[ExternalCandidate, ...]:
         nonlocal calls
-        await limiters["springer"].acquire()
+        await limiters["arxiv"].acquire()
         calls += 1
         response = await client.get(
             "https://export.arxiv.org/api/query",
@@ -328,20 +349,28 @@ async def discover_before(
     harvest = await asyncio.gather(
         openalex(), doaj(), crossref(), pubmed(), arxiv(), springer(), return_exceptions=True
     )
+    names = ("openalex", "doaj", "crossref", "pubmed", "arxiv", "springer")
     errors = 0
-    for result in harvest:
+    ranked: dict[str, tuple[ExternalCandidate, ...]] = {}
+    failures: dict[str, str] = {}
+    for name, result in zip(names, harvest, strict=True):
         if isinstance(result, BaseException):
             errors += 1
+            failures[name] = type(result).__name__
             continue
-        gathered.extend(result)
+        ranked[name] = result
+    # Recorded per provider and then concatenated in declaration order, which is exactly what the
+    # legacy stack did: `_deduplicate` merged the lists in this order and nothing re-sorted them.
     return Discovery(
         arm="before",
         query_id="",
         language=language,
-        works=to_works(tuple(gathered)),
+        works=to_works(tuple(candidate for result in ranked.values() for candidate in result)),
         calls=calls,
         errors=errors,
         latency_ms=(time.perf_counter() - started) * 1000,
+        per_provider={name: to_works(result) for name, result in ranked.items()},
+        failures=failures,
     )
 
 
@@ -388,9 +417,11 @@ async def discover_after(
     harvest = await asyncio.gather(*(one(policy) for policy in policies), return_exceptions=True)
     ranked: dict[str, tuple[ExternalCandidate, ...]] = {}
     errors = 0
+    failures: dict[str, str] = {}
     for policy, result in zip(policies, harvest, strict=True):
         if isinstance(result, BaseException):
             errors += 1
+            failures[policy.provider] = type(result).__name__
             continue
         ranked[policy.provider] = result
     fused = fuse(ranked, weights={policy.provider: policy.weight for policy in policies})
@@ -402,6 +433,8 @@ async def discover_after(
         calls=len(policies),
         errors=errors,
         latency_ms=(time.perf_counter() - started) * 1000,
+        per_provider={name: to_works(result) for name, result in ranked.items()},
+        failures=failures,
     )
 
 
@@ -490,6 +523,11 @@ async def grade() -> int:
                     errors=payload["errors"],
                     latency_ms=payload["latency_ms"],
                     works=[Work(**work) for work in payload["works"]],
+                    per_provider={
+                        name: [Work(**work) for work in provider_works]
+                        for name, provider_works in (payload.get("per_provider") or {}).items()
+                    },
+                    failures=dict(payload.get("failures") or {}),
                 )
             )
 
@@ -499,6 +537,18 @@ async def grade() -> int:
         pool = pools.setdefault(record.query_id, {})
         for work in record.works:
             pool.setdefault(work.key, work)
+        # Pooled from the per-provider lists as well, not only from the merged output.
+        #
+        # A work that a provider ranked inside its own top ten but that fusion pushed below the
+        # arm's cutoff appears in `per_provider` and nowhere in `works`. Leaving it ungraded would
+        # silently count it as irrelevant, which does not matter for the arm that hid it and
+        # matters a great deal for the ablation arms: `L2` concatenates the per-provider lists,
+        # so it surfaces exactly those works, and every one of them would then score zero for
+        # reasons that have nothing to do with the ordering being compared. The pool has to be
+        # the widest set of works any derived arm can rank.
+        for provider_works in record.per_provider.values():
+            for work in provider_works:
+                pool.setdefault(work.key, work)
 
     grades_path = Path("eval/papers/free-stack-grades-v1.jsonl")
     done: set[tuple[str, str]] = set()

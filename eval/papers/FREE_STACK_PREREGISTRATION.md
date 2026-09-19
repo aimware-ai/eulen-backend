@@ -119,6 +119,28 @@ which is why the paired one is reported. **A difference smaller than its interva
   later. Both arms lose DOAJ equally, so the comparison stays fair, but the `after` arm is
   reduced in Arabic to a single provider (OpenAlex). This is stated rather than worked around:
   a measurement that quietly waited for a vendor to forgive it would not be reproducible.
+- **The second round changed the implementation, so it is a new measurement.** Three defects were
+  found and fixed after the first round: the RRF weights sat below fusion's own rank decay and
+  eliminated four of six providers, Springer's abstract arrives as an object and was being fed to
+  a function that accepts only text (discarding every record it ever returned), and the harness's
+  `before` arm paced every provider with one limiter. The second round's `after` numbers therefore
+  *replace* the first round's rather than reproduce them, and `L3` no longer reconstructs the
+  first round's recorded arm (56/100 where it was 100/100). Reported as a replacement, not as a
+  confirmation of the first round.
+- **The weight equalisation was argued before it was measured.** The justification is algebraic —
+  a weight-`w` provider's rank-1 work scores `w/61` and cannot reach the page below `w ≈ 0.87`
+  while a weight-`1.0` provider fills ten positions — and it was written down before the effect was
+  computed. The effect was then reported at +0.020 with an interval that includes zero rather than
+  as a gain.
+- **Three arms of the ablation are derived, not re-run.** `L1` and `L2` are reconstructed offline
+  from recorded per-provider lists. `L0` reproduces the recorded `before` arm on 100/100 queries,
+  which is what licenses the derivation. That is a weaker warrant than an independent run and it is
+  the reason the reconstruction check is reported at all.
+- **Two investigations were delegated and not completed.** The translation path and the reranker
+  were assigned to a sub-agent that exhausted its turn budget and produced no evidence artifacts.
+  No numbers for either appear in this set, and the final report records them as unperformed rather
+  than estimated. arXiv's contribution is likewise unmeasured: it answers `429` to every request
+  from this network, which is an external blocker and not a result.
 
 ## 8. Evidence
 

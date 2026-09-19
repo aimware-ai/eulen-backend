@@ -24,6 +24,7 @@ version of it needs a rate per vendor rather than one number for all seven provi
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Any, Final
 
@@ -40,6 +41,10 @@ from eulen.knowledge.external.providers import (
 )
 from eulen.knowledge.external.query import QueryPlan, render
 from eulen.knowledge.models import DocumentKind
+
+_HEADING_KEY = re.compile(r"h[0-9]+", re.IGNORECASE)
+"""Springer's section-heading keys: `h1`, `h2`. Matched exactly rather than by a leading `h`, so
+a future field whose name merely starts with that letter is not silently dropped as a label."""
 
 NAME: Final = "springer"
 OPEN_ACCESS_ENDPOINT: Final = "https://api.springernature.com/openaccess/json"
@@ -148,10 +153,47 @@ class SpringerProvider:
         )
 
 
+def _abstract_text(value: object) -> str:
+    """Springer's `abstract` field, as the prose it actually is.
+
+    **Springer does not send an abstract as a string.** It sends a structured object — a section
+    heading plus one or more paragraphs, e.g. `{"h1": "Abstract", "p": "..."}` — and `p` itself is
+    sometimes a string and sometimes a list of them.
+
+    That object used to be passed straight to `clean_abstract`, which accepts only text *by
+    design* (it refuses to tidy anything, because §10.12 verifies a quotation against exactly the
+    stored bytes). Every Springer record was therefore discarded, and the provider looked
+    identical to a provider with nothing to offer: `keep=0` for every query, in both languages.
+    It took a probe of the raw response to see that the records were there all along.
+
+    The heading is dropped rather than kept. It is a section label — "Abstract", "Highlights" —
+    and prepending it to the passage would put a word in the evidence that no author wrote.
+    """
+    if isinstance(value, str):
+        return value
+    if not isinstance(value, dict):
+        return ""
+    parts: list[str] = []
+    for key, entry in value.items():
+        if _HEADING_KEY.match(key):
+            continue
+        parts.extend(_paragraphs(entry))
+    return " ".join(parts)
+
+
+def _paragraphs(entry: object) -> list[str]:
+    """Springer's paragraph field, which is a string or a list of strings or neither."""
+    if isinstance(entry, str):
+        return [entry] if entry.strip() else []
+    if isinstance(entry, list):
+        return [text for part in entry for text in _paragraphs(part)]
+    return []
+
+
 def _as_candidate(item: object, *, language: str) -> ExternalCandidate | None:
     if not isinstance(item, dict):
         return None
-    abstract = clean_abstract(item.get("abstract"))
+    abstract = clean_abstract(_abstract_text(item.get("abstract")))
     if not abstract:
         return None
     doi = normalise_doi(text_field(item, "doi", "identifier"))

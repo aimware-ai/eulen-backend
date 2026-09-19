@@ -87,19 +87,20 @@ ENGLISH: Final[tuple[ProviderPlan, ...]] = (
     # truncated at two calls never got there.
     ProviderPlan("openalex", "en", 1.0, ("strict", "broad"), max_calls=2),
     # Full text over vetted open-access journals, and the credibility stack's positive signal.
-    ProviderPlan("doaj", "en", 0.9, ("strict", "broad"), max_calls=2),
+    ProviderPlan("doaj", "en", 1.0, ("strict", "broad"), max_calls=2),
     # Open-access biomedical full text. Narrower corpus, but the strongest licence position and
     # the only provider whose records arrive with a guaranteed abstract in this stack.
-    ProviderPlan("pubmed", "en", 0.8, ("strict", "relaxed")),
+    ProviderPlan("pubmed", "en", 1.0, ("strict", "relaxed")),
     # Metadata only — Crossref indexes titles and references, and its abstracts are sparse
     # enough that roughly one in ten of its rows survives `_as_candidate` at all.
-    ProviderPlan("crossref", "en", 0.7, ("strict",)),
+    ProviderPlan("crossref", "en", 1.0, ("strict",)),
     # Preprints: no peer review, and §22.4's disclosure has to say so.
-    ProviderPlan("arxiv", "en", 0.6, ("strict",)),
-    # Open-access Springer. Discovered to return ten records whose abstracts are absent, so the
-    # provider contributes nothing even when it answers; weighted accordingly rather than
-    # removed, because that is a measurement about this query set and a removal is a decision.
-    ProviderPlan("springer", "en", 0.5, ("strict",)),
+    ProviderPlan("arxiv", "en", 1.0, ("strict",)),
+    # Open-access Springer. It returned ten records per query that Eulen kept none of, which
+    # looked like a provider with nothing to offer; the records were real and the abstract was
+    # an object rather than the string `clean_abstract` accepts, so the provider was discarding
+    # its own results. Fixed, and it now contributes.
+    ProviderPlan("springer", "en", 1.0, ("strict",)),
 )
 """The English plan: every provider, weighted by corpus kind."""
 
@@ -111,14 +112,14 @@ ARABIC: Final[tuple[ProviderPlan, ...]] = (
     ProviderPlan("doaj", "ar", 1.0, ("strict", "broad"), max_calls=2),
     # Asked in English terms where the router supplied them. Crossref's index is metadata and
     # language-agnostic, so an English term set is a fair question to ask of it.
-    ProviderPlan("crossref", "en", 0.5, ("strict",), requires_translation=True),
+    ProviderPlan("crossref", "en", 1.0, ("strict",), requires_translation=True),
     # PMC's open-access subset is biomedical English; an Arabic question reaches it only through
     # translated terms, and then only as a supplement to the two surfaces above.
-    ProviderPlan("pubmed", "en", 0.4, ("strict",), requires_translation=True),
-    ProviderPlan("springer", "en", 0.3, ("strict",), requires_translation=True),
+    ProviderPlan("pubmed", "en", 1.0, ("strict",), requires_translation=True),
+    ProviderPlan("springer", "en", 1.0, ("strict",), requires_translation=True),
     # Last, because arXiv is the furthest from a Jordanian undergraduate's curriculum and its
     # corpus is the least reviewed.
-    ProviderPlan("arxiv", "en", 0.2, ("strict",), requires_translation=True),
+    ProviderPlan("arxiv", "en", 1.0, ("strict",), requires_translation=True),
 )
 """The Arabic plan: the Arabic surfaces reachable directly, the rest only through translation."""
 
@@ -166,6 +167,25 @@ def members_for(
     if rung.operator == "OR" or rung.name == "strict":
         return members
     return members[:RELAXED_TERMS]
+
+
+"""Every weight above is `1.0`, and that is a correction rather than a default.
+
+The first version graded the providers by corpus kind — 0.9 for DOAJ down to 0.5 for Springer —
+which reads as "less important" and does not mean that here. A provider's rank-1 work scores
+`weight / (K + 1)`, and a weight-`1.0` provider filling ten positions contributes from `1/61`
+down to `1/70`, so a lower-weighted provider's *best* result only reaches the page when
+`weight > 70/61`, about 0.87. Everything below that line is not down-weighted, it is eliminated:
+measured, PubMed (0.8) filled **0.00** of the English top ten and Crossref (0.7) filled 0.36,
+while the fused order was OpenAlex's own order in 8.82 of ten slots. Two providers were being
+paid for and never seen.
+
+A weight can only express a preference within a band narrow enough for the preference to survive
+the rank decay, which for `K = 60` is a few per cent. Nothing here justifies a few per cent
+difference, so expressing no preference is the honest choice: `K` makes fusion rank-fair, the
+routing table decides who participates at all, and the previous weighting was an unearned prior
+that silently became a filter.
+"""
 
 
 def select(

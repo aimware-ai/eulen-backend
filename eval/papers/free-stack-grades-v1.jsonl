@@ -1596,3 +1596,734 @@
 {"query_id": "ar-50", "key": "doi:10.4197/mar.13-1.3", "grade": 0, "title": "Distribution and Behavior of Dissolved Species of Nitrogen and Phosphorus in Two Coastal Red Sea Lagoons Receiving Domestic Sewage"}
 {"query_id": "ar-50", "key": "mag:2776287085", "grade": 0, "title": "تطور الترسيب على الساحل السعودي للبحر الأحمر"}
 {"query_id": "ar-50", "key": "mag:2568396467", "grade": 0, "title": "Application of Vertical Electrical Sounding for Delineation of Sea Water Intrusion into the Freshwater Aquifer of Southern Governorates of Gaza Strip, Palestine"}
+{"query_id": "en-01", "key": "doi:10.21203/rs.3.rs-2696075/v1", "grade": 0, "title": "On the difference between type I and type II superconductors"}
+{"query_id": "en-01", "key": "doi:10.4103/mgr.medgasres-d-25-00137", "grade": 1, "title": "Glycohypoxia: a hypothesis linking chronic hyperglycemia to functional hypoxia and diabetic complications in type 2 diabetes"}
+{"query_id": "en-01", "key": "doi:10.1016/j.jacbts.2026.101624", "grade": 0, "title": "Endothelial Cells at the Crossroad of Atherosclerosis and Metabolic Dysfunction–Associated Steatotic Liver Disease"}
+{"query_id": "en-01", "key": "doi:10.3389/fphar.2025.1655873", "grade": 1, "title": "TLR4 modulates simvastatin’s impact on HDL cholesterol and glycemic control"}
+{"query_id": "en-01", "key": "doi:10.15420/ecr.2026.03", "grade": 1, "title": "Safety Profile of Statins: An Umbrella Review of Systematic Reviews and Meta-analyses"}
+{"query_id": "en-01", "key": "doi:10.21203/rs.3.rs-9698981/v1", "grade": 1, "title": "Blood-Brain Barrier Permeability Is Elevated in Type 2 Diabetes and Obesity: Associations with Cognitive Function and Metabolic Markers"}
+{"query_id": "en-01", "key": "doi:10.1186/s13098-026-02098-z", "grade": 1, "title": "Myocardial ischemia reperfusion in diabetes: mechanism of injury and its drug treatment"}
+{"query_id": "en-01", "key": "doi:10.1177/11795514261422310", "grade": 1, "title": "Dyslipidemia in Diabetes: Navigating a Complex Landscape for Improved Cardiovascular Outcomes"}
+{"query_id": "en-01", "key": "doi:10.7759/cureus.109607", "grade": 1, "title": "Cardiovascular Implications of Diabetes Mellitus: A Systematic Literature Review"}
+{"query_id": "en-01", "key": "doi:10.1186/s12964-026-02739-w", "grade": 1, "title": "Harnessing exosomal long non-coding RNAs as a new frontier for molecular diagnostics and therapeutics in diabetes mellitus"}
+{"query_id": "en-02", "key": "doi:10.1159/000167433", "grade": 1, "title": "Does Defective Chloride Reabsorption at the Loop of Henle Play a Major Role in the Pathogenesis of Bartter’s Syndrome?"}
+{"query_id": "en-03", "key": "doi:10.3390/ph19081253", "grade": 2, "title": "Systemic Corticosteroids in Pediatric Community-Acquired Pneumonia: Evidence, Clinical Outcomes, and Phenotype-Based Therapeutic Considerations"}
+{"query_id": "en-03", "key": "doi:10.2147/jhc.s631427", "grade": 0, "title": "Bibliometric Analysis of Gut Microbiota and Hepatocellular Carcinoma: Research Trends and Frontiers"}
+{"query_id": "en-03", "key": "doi:10.3390/antibiotics15080751", "grade": 1, "title": "Clinical and Epidemiological Landscape of Antimicrobial Resistance and Virulence in Streptococcus Species"}
+{"query_id": "en-03", "key": "doi:10.1093/jacamr/dlag208", "grade": 1, "title": "Global epidemiology of carbapenem-resistant Pseudomonas aeruginosa"}
+{"query_id": "en-03", "key": "doi:10.1093/jacamr/dlag160", "grade": 1, "title": "Performance of a clinical decision-support tool on empirical antibiotic treatment in the emergency department: a retrospective study"}
+{"query_id": "en-03", "key": "doi:10.3389/fmed.2026.1900247", "grade": 0, "title": "Risk factors and prediction model for chronic bacterial infection in stable bronchiectasis in Shanghai, China"}
+{"query_id": "en-03", "key": "doi:10.3389/fped.2026.1867429", "grade": 2, "title": "Impact of early corticosteroid therapy on short-term pulmonary function and clinical outcomes in children with severe Mycoplasma pneumoniae pneumonia"}
+{"query_id": "en-03", "key": "doi:10.3389/fmed.2026.1923412", "grade": 2, "title": "An immune-inflammatory dysregulation score for risk stratification of 28-day all-cause mortality in critically ill patients with severe community-acquired pneumonia"}
+{"query_id": "en-03", "key": "doi:10.3389/fped.2026.1698182", "grade": 1, "title": "Analysis of the interventional effects of ambroxol hydrochloride and ontelukast sodium combined with azithromycin on immune function and C-reactive protein serum expression in children with severe Myc"}
+{"query_id": "en-03", "key": "doi:10.1007/s40121-026-01398-1", "grade": 0, "title": "Using the Damage Response Framework as a Lens to Discuss Acinetobacter baumannii Host–Pathogen Interactions: A Narrative Review and a Call to Action"}
+{"query_id": "en-03", "key": "doi:10.1093/ofid/ofag550", "grade": 1, "title": "No Survival Benefit Associated With Antifungal Therapy for Respiratory Candida spp.: a Single-Center Retrospective Cohort Study"}
+{"query_id": "en-03", "key": "doi:10.3390/ph19081207", "grade": 2, "title": "Intrapleural Fibrinolytic Therapy in the Management of Pediatric Pleural Empyema: A Narrative Review"}
+{"query_id": "en-03", "key": "doi:10.1155/jimr/4856137", "grade": 0, "title": "Mucosal Immunity: The Key to Combating Enteroviruses and Beyond"}
+{"query_id": "en-03", "key": "doi:10.3389/frabi.2026.1889216", "grade": 1, "title": "Epidemiology and predictors of multidrug-resistant Enterobacteriaceae in intensive care units of a tertiary hospital in Somalia: a five-year retrospective study (2019–2024)"}
+{"query_id": "en-03", "key": "doi:10.3389/fmed.2026.1948282", "grade": 1, "title": "Bedside bronchoscopy in intubated patients with acute exacerbation of COPD requiring invasive mechanical ventilation: clinical applications, procedural timing, and standardized management"}
+{"query_id": "en-03", "key": "doi:10.3389/fmed.2026.1852032", "grade": 1, "title": "Time-Series modeling for predicting mortality risk in intensive care unit patients with pulmonary inflammation"}
+{"query_id": "en-03", "key": "doi:10.3390/cancers18172856", "grade": 0, "title": "Lung Cancer Survivorship: Challenges and Care Needs"}
+{"query_id": "en-03", "key": "doi:10.3389/fped.2026.1866647", "grade": 0, "title": "Clinical correlation of A2063G gene mutation in mycoplasma pneumoniae pneumonia in children: a retrospective analysis"}
+{"query_id": "en-03", "key": "doi:10.1155/ijm/8850410", "grade": 0, "title": "Prevalence and Molecular Detection of Carbapenemase Genes in Clinical Klebsiella pneumoniae Isolates From Khartoum State, Sudan"}
+{"query_id": "en-03", "key": "doi:10.1016/j.ijnsa.2026.100658", "grade": 0, "title": "Committing to oral care support for older people living in long-term residential care settings: A theoretically informed scoping review of enablers and barriers influencing care staff behaviours"}
+{"query_id": "en-04", "key": "doi:10.59350/bs3mg-c1c21", "grade": 0, "title": "How Strong Are Rhinos? [Explained]"}
+{"query_id": "en-04", "key": "doi:10.59350/wj0rg-t0k33", "grade": 0, "title": "Giraffe Neck Vertebrae Explained"}
+{"query_id": "en-04", "key": "doi:10.1002/mco2.70933", "grade": 0, "title": "Migraine: Epidemiology, Risk Factors, Pathophysiology, and Treatment"}
+{"query_id": "en-04", "key": "doi:10.2147/jhc.s627932", "grade": 0, "title": "The Role of Mitochondrial Dysfunction in Hepatocellular Carcinoma: From Pathogenesis and Drug Resistance to Targeted Therapeutic Strategies"}
+{"query_id": "en-04", "key": "doi:10.3389/fmolb.2026.1879518", "grade": 0, "title": "Poor prognosis of acute kidney injury superimposed on chronic kidney disease: potential mechanisms, risk factors and novel biomarkers"}
+{"query_id": "en-04", "key": "doi:10.3390/jcdd13080395", "grade": 0, "title": "Diuretics in Cardiovascular Disease: For How Long and at What Dose?"}
+{"query_id": "en-04", "key": "doi:10.3390/ijms27177863", "grade": 0, "title": "Nutritional Prevention of Oxidative Stress-Induced Cardiotoxicity in Pediatric Cardio-Oncology: Molecular Mechanisms and Translational Perspectives—A Narrative Review"}
+{"query_id": "en-04", "key": "doi:10.59350/sh0qj-mkn06", "grade": 0, "title": "Jaguar Hunting Explained"}
+{"query_id": "en-04", "key": "doi:10.3389/fmed.2026.1882589", "grade": 0, "title": "Necroptosis–senescence crosstalk in tubulointerstitial fibrosis: the mtDNA–cGAS–STING–PFKFB3 axis as a metabolic bridge"}
+{"query_id": "en-04", "key": "doi:10.3390/dj14080495", "grade": 0, "title": "Muscle–Nerve Signaling and Neurogenic Inflammation in Temporomandibular Disorders: Potential Contributions of Occlusal Interference and Other Peripheral Triggers"}
+{"query_id": "en-04", "key": "doi:10.59350/vt73y-7cm96", "grade": 0, "title": "Jaguar Hunting Explained"}
+{"query_id": "en-04", "key": "doi:10.3389/fmicb.2026.1853772", "grade": 0, "title": "Gut microbiota-regulated cell death: a review on pyroptosis, ferroptosis, and related mechanisms"}
+{"query_id": "en-04", "key": "doi:10.3390/neurolint18080144", "grade": 0, "title": "Pridopidine Mediated Sigma-1 Receptor Activation and Therapeutic Implications in Neurodegenerative Diseases"}
+{"query_id": "en-04", "key": "doi:10.59350/ek4wf-84239", "grade": 0, "title": "Giraffe Neck Vertebrae Explained"}
+{"query_id": "en-04", "key": "doi:10.1155/anrp/5356459", "grade": 0, "title": "Intraoperative Hemodynamic Management and Cerebral Protection During Awake Craniotomy: Evidence‐Based Approaches"}
+{"query_id": "en-05", "key": "doi:10.3390/ph19020309", "grade": 1, "title": "Tendon, Ligament, and Muscle Injury, Osteotendinous, Myotendinous, and Muscle-to-Bone Junction Therapy Perspectives with Growth Factors and Stable Gastric Pentadecapeptide BPC 157—A Review"}
+{"query_id": "en-05", "key": "doi:10.1111/prd.12625", "grade": 1, "title": "Advantages of horizontal centrifugation of platelet‐rich fibrin in regenerative medicine and dentistry"}
+{"query_id": "en-05", "key": "doi:10.3389/fnut.2026.1801674", "grade": 0, "title": "Flavonoids: biological activities, nutritional and immunological aspects, therapeutic potential, food applications, and human health benefits—A comprehensive review"}
+{"query_id": "en-05", "key": "doi:10.1371/journal.pone.0339543", "grade": 0, "title": "From in silico prediction to experimental validation: Identification of drugs and novel synergistic combinations that inhibit growth of inflammatory breast cancer cells"}
+{"query_id": "en-05", "key": "doi:10.3389/fbioe.2026.1835198", "grade": 1, "title": "Silk sericin and its biomedical applications: extraction methods, genetic insights (Ser1–Ser6), and developments of multifunctional biomaterials for tissue regeneration"}
+{"query_id": "en-05", "key": "doi:10.3390/biomedicines13071528", "grade": 1, "title": "Plantar Fasciitis Pathophysiology and the Potential Role of Mesenchymal Stem Cell-Derived Extracellular Vesicles as Therapy"}
+{"query_id": "en-05", "key": "doi:10.1093/asjof/ojag076", "grade": 1, "title": "Enhancing Autologous Fat Graft Retention: The Impact of Inactive Vitamin D3 on Immune Modulation and Extracellular Matrix Remodeling in a Swine Model"}
+{"query_id": "en-05", "key": "doi:10.3390/dj13070293", "grade": 1, "title": "Analysis of Implant Osseointegration, Bone Repair, and Sinus Mucosa Integrity Using Bio-Oss ® and Hyaluronic Acid-Polynucleotide Gel (Regenfast ® ) in Maxillary Sinus Augmentation in Rabbits"}
+{"query_id": "en-05", "key": "doi:10.3390/jfb15120361", "grade": 1, "title": "Sequential Bone Repair in Rabbit Sinus Lifts Using Bio-Oss and Hyaluronic Acid–Polynucleotide Gel (Regenfast)"}
+{"query_id": "en-05", "key": "doi:10.3389/fcell.2026.1943284", "grade": 1, "title": "Mechanisms and therapeutic insights from zebrafish models of wound healing"}
+{"query_id": "en-05", "key": "doi:10.1186/s12957-026-04508-y", "grade": 0, "title": "Frailty in patients undergoing video-assisted thoracoscopic surgery for lung cancer: a narrative review of assessment, outcomes and prehabilitation"}
+{"query_id": "en-05", "key": "doi:10.3390/jfb15030054", "grade": 1, "title": "Active and Passive Mineralization of Bio-Gide ® Membranes in Rat Calvaria Defects"}
+{"query_id": "en-05", "key": "doi:10.1097/hc9.0000000000000991", "grade": 0, "title": "Conserved hepatic RNA signatures across multiple cohorts reveal novel mechanistic clues for advanced fibrosis in human MASLD"}
+{"query_id": "en-05", "key": "doi:10.3390/dj13010019", "grade": 1, "title": "Impact of Collagenated and Non-Collagenated Deproteinized Bovine Bone Mineral on Schneiderian Membrane Integrity in Rabbits"}
+{"query_id": "en-05", "key": "doi:10.3389/fsurg.2026.1906688", "grade": 0, "title": "Clinical outcomes of flap reconstruction following lower extremity soft tissue sarcoma resection: a single-center retrospective experience"}
+{"query_id": "en-05", "key": "doi:10.3389/fphar.2026.1855791", "grade": 1, "title": "Shengji ointment accelerates diabetic foot ulcer wound healing by regulating inflammatory microenvironment"}
+{"query_id": "en-05", "key": "doi:10.3390/bioengineering10101145", "grade": 2, "title": "Current Knowledge on the Healing of the Extraction Socket: A Narrative Review"}
+{"query_id": "en-05", "key": "doi:10.1016/j.jsps.2024.102110", "grade": 0, "title": "Baeckea frutescens L. Promotes wound healing by upregulating expression of TGF-β, IL-1 β, VEGF and MMP-2"}
+{"query_id": "en-05", "key": "doi:10.4018/979-8-3373-2908-6.ch001", "grade": 2, "title": "Understanding Wounds"}
+{"query_id": "en-05", "key": "doi:10.1016/j.bbiosy.2026.100145", "grade": 0, "title": "Development and characterization of a multifunctional alginate-chitosan hydrogel incorporating nano-hydroxyapatite and Thymus vulgaris for wound dressing applications"}
+{"query_id": "en-05", "key": "doi:10.1002/lio2.70173", "grade": 0, "title": "Preclinical Vocal Fold and Airway Injury Models: A Scoping Review"}
+{"query_id": "en-06", "key": "doi:10.1038/s41598-026-63529-5", "grade": 0, "title": "X-THREAT framework for adaptive and explainable deep learning-based minority-class and zero-day cyber threat detection"}
+{"query_id": "en-06", "key": "doi:10.1038/s41598-026-55073-z", "grade": 0, "title": "GraphDL: A visibility graph-based structural representation framework for flow-based cyber-attack detection"}
+{"query_id": "en-06", "key": "doi:10.1002/mco2.70923", "grade": 0, "title": "DAMPs, PAMPs, and Alarmins: From Mechanism to Therapy"}
+{"query_id": "en-06", "key": "doi:10.3390/s26175337", "grade": 0, "title": "An Explainable Federated Intrusion Detection Framework for SDN Using Distributed Key Generation and Threshold Homomorphic Encryption"}
+{"query_id": "en-06", "key": "doi:10.3390/s26175655", "grade": 0, "title": "Decision-Level Multi-Sensor Coordination for Robust Navigation and High-Precision Planar Positioning of Industrial Mobile Robots"}
+{"query_id": "en-06", "key": "doi:10.1016/j.ohx.2026.e00833", "grade": 0, "title": "TinZr: A compact wireless ESP32-C3 platform for multi-modal physiological sensor integration and data acquisition"}
+{"query_id": "en-06", "key": "doi:10.3390/s26175610", "grade": 0, "title": "Intelligent DDoS Attack Detection in Software-Defined Networks Using Explainable Machine Learning"}
+{"query_id": "en-06", "key": "doi:10.3390/s26175481", "grade": 0, "title": "Experimental Evaluation of Wi-Fi and BLE Smart Particles in a Rotating Drum: Link-Budget-Normalised RSSI Characterisation and IMU Validation of the Wi-Fi Particle"}
+{"query_id": "en-06", "key": "doi:10.3390/s26165216", "grade": 0, "title": "Reliability Evaluation of RSrSF-LoRa and LoRaWAN for Dense Industrial IoT Networks in a Smelter Environment"}
+{"query_id": "en-06", "key": "doi:10.3390/s26175555", "grade": 0, "title": "Characterization of Latency Sources in a MicroPython-Based ESP32 Edge–Cloud Sensor Network"}
+{"query_id": "en-06", "key": "doi:10.3390/s26165038", "grade": 0, "title": "A Multi-Stage Computer Vision Framework for Real-Time Fire Detection in Low-Light Multi-Camera Environments"}
+{"query_id": "en-06", "key": "doi:10.1038/s41598-026-55446-4", "grade": 0, "title": "BPBiLSTM-IDS: a lightweight intrusion detection framework for cyber-physical UAV networks"}
+{"query_id": "en-06", "key": "doi:10.1002/tpg2.20492", "grade": 0, "title": "Integrated meta‐QTL and in silico transcriptome assessment pinpoint major genomic regions responsible for spike length in wheat ( Triticum aestivum L.)"}
+{"query_id": "en-06", "key": "doi:10.3389/fdata.2026.1901121", "grade": 0, "title": "HyperIDS: a hypergraph learning and quantum-inspired transformer ensemble framework for IoT intrusion detection"}
+{"query_id": "en-06", "key": "doi:10.3390/s26175437", "grade": 0, "title": "XAI-Driven Intrusion Detection for Internet of Things Networks"}
+{"query_id": "en-06", "key": "doi:10.1038/s41598-026-59186-3", "grade": 0, "title": "Network attack security detection model based on model agnostic meta-learning algorithm"}
+{"query_id": "en-07", "key": "doi:10.64898/2026.06.05.730319", "grade": 0, "title": "TDKC (Target Distilled K-mer Classifier): Ultrafast and Memory-Efficient Sequence Classification for Target Pathogen Diagnostics"}
+{"query_id": "en-07", "key": "doi:10.1038/s41598-026-49125-7", "grade": 0, "title": "Blockchain-enabled secure authentication and privacy-preserving information sharing in VANETs using adaptive echo state networks and dual trapdoor homomorphic encryption"}
+{"query_id": "en-07", "key": "doi:10.3390/s26154878", "grade": 0, "title": "A Conceptual Reference Architecture for Robust, Leakage-Resilient and Verifiable Access Control in Secure IoT Outsourcing"}
+{"query_id": "en-07", "key": "doi:10.3390/e28080938", "grade": 0, "title": "Fixed-Candidate Reliability Auditing for Closed-Set Binary Function Retrieval Under Known-Source Cross-Compilation Protocols"}
+{"query_id": "en-07", "key": "doi:10.3390/s26165045", "grade": 0, "title": "zk-Guard-R: Policy-Hidden and Replay-Safe zk-SNARK Access Control for IoT Sensor Data Stored on IPFS"}
+{"query_id": "en-07", "key": "doi:10.3389/frai.2026.1800407", "grade": 0, "title": "LATTICE: a governance-first architecture for authorized autonomous AI operations"}
+{"query_id": "en-07", "key": "doi:10.3389/frai.2026.1913803", "grade": 0, "title": "A post-quantum verified self-healing framework for healthcare IoT systems: deep anomaly detection, severity estimation and risk-aware rollback to trusted checkpoints"}
+{"query_id": "en-07", "key": "doi:10.1038/s41598-026-58418-w", "grade": 0, "title": "Secure IIoT architecture with blockchain-enabled anomaly detection for water distribution cyber–physical systems"}
+{"query_id": "en-07", "key": "doi:10.3390/s26154840", "grade": 0, "title": "Lightweight Anonymous Group Authentication and Quantum-Cloud Key Distribution Based on PUF for Classical Network Environments"}
+{"query_id": "en-07", "key": "doi:10.3389/fpls.2026.1855960", "grade": 0, "title": "REAPER: a project-centric workflow layer for comparative repeatome analysis"}
+{"query_id": "en-08", "key": "doi:10.1038/s41598-025-30640-y", "grade": 0, "title": "Ensemble machine learning-based sensitivity and parametric assessment of headed stud shear connectors behavior in composite construction"}
+{"query_id": "en-08", "key": "doi:10.1038/s41598-026-36325-4", "grade": 0, "title": "On the effect of span length on the fire resistance rating of post-tensioned concrete slabs"}
+{"query_id": "en-08", "key": "doi:10.3390/ma19112357", "grade": 1, "title": "Numerical Modeling of RC Beams Strengthened with Non-Pretensioned and Pretensioned NSM CFRP Strips"}
+{"query_id": "en-08", "key": "doi:10.1038/s41598-026-37898-w", "grade": 0, "title": "Influence of soil-structure interaction and ground motion parameters on the seismic vulnerability of RC buildings"}
+{"query_id": "en-08", "key": "doi:10.3390/ma19030611", "grade": 0, "title": "Study of the Mechanical and Fracture Properties of Lightweight Concrete with Various Combinations of Polypropylene Fibers"}
+{"query_id": "en-08", "key": "doi:10.1038/s41598-026-39753-4", "grade": 0, "title": "Seismic performance of reinforced concrete beam column joints strengthened with ECC shells"}
+{"query_id": "en-08", "key": "doi:10.3390/ma19091704", "grade": 1, "title": "Probability Distribution and Recommended Value for the Crack Spacing Reduction Coefficient of Steel Fiber in SFRC Beams"}
+{"query_id": "en-08", "key": "doi:10.3390/ma19122619", "grade": 1, "title": "Valorization of Construction and Demolition Wastes and Industrial By-Products in Sustainable Concrete: Comparative Mechanical Performance of Slag Slurry-Treated Recycled Aggregate Concretes"}
+{"query_id": "en-08", "key": "doi:10.1038/s41598-026-54204-w", "grade": 0, "title": "Impacts of structural and soil parameters on the seismic response of neighbouring buildings: a numerical investigation"}
+{"query_id": "en-08", "key": "doi:10.1038/s41598-025-34804-8", "grade": 0, "title": "Temperature sensitivity analysis and service performance evaluation of aqueduct arch ring beam structures based on finite element method"}
+{"query_id": "en-09", "key": "doi:10.3389/fdata.2026.1811835", "grade": 0, "title": "Real-time AI-driven trend analytics for smart city digital services using streaming data"}
+{"query_id": "en-09", "key": "doi:10.1016/j.omtn.2026.103056", "grade": 0, "title": "Kinetics, thermodynamics, and mechanisms of PMO interactions from computational molecular modeling"}
+{"query_id": "en-09", "key": "doi:10.3389/fpls.2026.1871513", "grade": 0, "title": "From architectural complexity to minimalist optimization: refining microscopic tea disease detection via Opti-YOLOv11n"}
+{"query_id": "en-09", "key": "doi:10.1007/s44007-026-00240-x", "grade": 0, "title": "Speaking of Opinions: Comparing Approaches to Modelling Opinion Manipulation"}
+{"query_id": "en-09", "key": "doi:10.1093/bib/bbag463", "grade": 0, "title": "Contrastive learning of adverse events to provide effective and interpretable vector representations for machine-assisted pharmacovigilance"}
+{"query_id": "en-09", "key": "doi:10.3389/fonc.2026.1839382", "grade": 0, "title": "Building an interpretable machine learning prognosis prediction model-based on baseline examinations of patients with esophageal cancer undergoing surgery"}
+{"query_id": "en-09", "key": "doi:10.3390/s26175379", "grade": 0, "title": "Explainable Artificial Intelligence in Rotating Machinery Fault Diagnosis: A Comprehensive Review and Emerging Trends"}
+{"query_id": "en-09", "key": "doi:10.1515/med-2026-1469", "grade": 0, "title": "Automated segmentation of lymph node metastases in colorectal cancer based on convolutional KAN"}
+{"query_id": "en-09", "key": "doi:10.3390/s26175499", "grade": 0, "title": "Weld Width Measurement and Defect Detection Method for Desiccant Cartridges Based on Machine Vision"}
+{"query_id": "en-09", "key": "doi:10.1186/s12967-026-08529-9", "grade": 0, "title": "Current state of research and future developments of artificial intelligence in pain diagnosis and treatment"}
+{"query_id": "en-10", "key": "doi:10.1038/s41598-026-50520-3", "grade": 1, "title": "Performance analysis of MPPT techniques in a PV-powered water pumping system using an induction motor"}
+{"query_id": "en-10", "key": "doi:10.1038/s41598-026-51278-4", "grade": 0, "title": "Research on dynamic analysis and optimization algorithms for large-scale power systems"}
+{"query_id": "en-10", "key": "doi:10.1016/j.mtbio.2026.103436", "grade": 0, "title": "Sequential release of N -butylphthalide via multifunctional hydrogel for rapid neuroprotection and sustained neural repair after traumatic brain injury"}
+{"query_id": "en-10", "key": "doi:10.3389/fbioe.2026.1875539", "grade": 0, "title": "Research progress in exercise-induced fatigue monitoring and injury early warning based on flexible sensing textiles and deep learning"}
+{"query_id": "en-10", "key": "doi:10.1016/j.heliyon.2022.e09136", "grade": 1, "title": "An experimental method for diagnostic of incipient broken rotor bar fault in induction machines"}
+{"query_id": "en-10", "key": "doi:10.3390/gels12070630", "grade": 0, "title": "An Ultrasound-Responsive Bio-Adhesive Piezoelectric Hydrogel for Osteoarthritis Cartilage"}
+{"query_id": "en-10", "key": "doi:10.1038/s41598-026-56010-w", "grade": 1, "title": "Quantification of energy consumption of bridge crane in service under mechanical-electrical coupling field"}
+{"query_id": "en-10", "key": "doi:10.4028/www.scientific.net/amr.433-440.6776", "grade": 2, "title": "Direct Slip Linear Control of Three-Phase Induction Motor with One Phase Open-Circuit Fault Based on Three-Level Inverter"}
+{"query_id": "en-10", "key": "doi:10.1039/d5mh02364e", "grade": 0, "title": "Thermal-driven H-bond reconfiguration for bioinspired high-strength anisotropic supramolecular hydrogels"}
+{"query_id": "en-10", "key": "doi:10.3390/s21175714", "grade": 1, "title": "A Three-Phase Current Tacholess Envelope Order Analysis Method for Feature Extraction of Planetary Gearbox under Variable Speed Conditions"}
+{"query_id": "en-10", "key": "doi:10.5755/j02.eie.10320", "grade": 3, "title": "Critical Slip of Three-phase Cage Induction Motor Supplied from Limited Power Source"}
+{"query_id": "en-10", "key": "doi:10.1002/smsc.70337", "grade": 0, "title": "Single Cell Mechanics in Disease Progression"}
+{"query_id": "en-10", "key": "doi:10.3892/br.2026.2148", "grade": 0, "title": "Neuroprotective effects of Tiliacora triandra (Colebr.) Diels leaf extract against lipopolysaccharide-induced memory impairment via anti-neuroinflammation"}
+{"query_id": "en-10", "key": "doi:10.1007/s40820-026-02274-w", "grade": 0, "title": "Materials–Structure–Hardware–Algorithm Co-Driven Hierarchical Optimization for Flexible Sensors"}
+{"query_id": "en-10", "key": "doi:10.1038/s41598-025-96600-8", "grade": 1, "title": "Fuzzy-2 deployment in indirect vector control and hybrid space vector modulation for a two-level inverter fed induction motor drive"}
+{"query_id": "en-11", "key": "doi:10.4337/qmjip.2025.03.03", "grade": 0, "title": "Why piracy is always good; why piracy is always bad: reimagining piracy law and governance in Nollywood"}
+{"query_id": "en-11", "key": "doi:10.3390/e20040234", "grade": 2, "title": "The Second Law of Thermodynamics as a Force Law"}
+{"query_id": "en-11", "key": "doi:10.3389/fpsyg.2026.1904076", "grade": 0, "title": "The sterile society: hyperselection and the loss of adaptive variance"}
+{"query_id": "en-11", "key": "doi:10.34133/cbsystems.0680", "grade": 0, "title": "Energy as a Common Currency for Understanding Embodied Evolution"}
+{"query_id": "en-11", "key": "doi:10.1093/pnasnexus/pgag285", "grade": 0, "title": "Neural integrator and orchestrator communities shape spontaneous signaling in the human brain"}
+{"query_id": "en-11", "key": "doi:10.1016/j.heliyon.2024.e35748", "grade": 1, "title": "Enhancing thermodynamic performance with an advanced combined power and refrigeration cycle with dual LNG cold energy utilization"}
+{"query_id": "en-11", "key": "doi:10.3389/fpsyg.2026.1905847", "grade": 0, "title": "Cognitive and skill acquisition trajectories in school-based music education: evidence from Chinese classrooms"}
+{"query_id": "en-11", "key": "doi:10.1186/s13021-026-00478-6", "grade": 0, "title": "The synergy and regional differences between the development of new urbanization and zero-carbon strategy: Evidence from China"}
+{"query_id": "en-11", "key": "doi:10.3389/fpsyg.2026.1917355", "grade": 0, "title": "Integrating arts and Environmental Education in museums: an evaluative case study of the EcoArt program"}
+{"query_id": "en-11", "key": "doi:10.3389/fnhum.2026.1778517", "grade": 0, "title": "Reduced intra-frontal functional connectivity during a verbal fluency task in depressed individuals with autistic traits: an fNIRS study"}
+{"query_id": "en-11", "key": "doi:10.1093/hesc/9780198505761.003.0002", "grade": 2, "title": "Entropy and the second law of thermodynamics"}
+{"query_id": "en-11", "key": "doi:10.5204/mcj.549", "grade": 0, "title": "Why Writers Hate the Second Law of Thermodynamics: Lists, Entropy and the Sense of Unending"}
+{"query_id": "en-11", "key": "doi:10.3390/s26175631", "grade": 0, "title": "Adaptive Localization for Underwater Nodes in Uncertain Environments: A Geometric Topology Perception-Enhanced Multi-Stage Reinforcement Learning Strategy"}
+{"query_id": "en-11", "key": "doi:10.3390/e1040111", "grade": 2, "title": "A Revision of Clausius Work on the Second Law. 1. On the Lack of Inner Consistency of Clausius Analysis Leading to the Law of Increasing Entropy"}
+{"query_id": "en-11", "key": "doi:10.1038/s41598-026-58548-1", "grade": 0, "title": "Physics guided semantic consistency learning for bearing fault diagnosis in agricultural machinery under operating condition shifts"}
+{"query_id": "en-11", "key": "doi:10.3389/fpsyt.2026.1861633", "grade": 0, "title": "HMDF-Net: a transfer learning-based heterogeneous multimodal dynamic fusion network for depression detection among inmates in correctional facilities"}
+{"query_id": "en-12", "key": "doi:10.1016/j.bioactmat.2026.08.059", "grade": 0, "title": "Gas-propelled microneedles for precision transdermal therapeutics"}
+{"query_id": "en-12", "key": "doi:10.3389/fpls.2026.1870041", "grade": 0, "title": "Modern approaches and future prospects in lettuce breeding for controlled environment agriculture"}
+{"query_id": "en-12", "key": "doi:10.1016/j.bioactmat.2026.09.001", "grade": 0, "title": "Acoustoelectric nanoregulator for modulating the endoplasmic reticulum and mitochondria in cell fate regulation"}
+{"query_id": "en-12", "key": "doi:10.3389/fpls.2026.1930650", "grade": 0, "title": "Less water, same buds: moderate drought as a water-saving strategy for indoor cannabis"}
+{"query_id": "en-12", "key": "doi:10.1039/d6ra00386a", "grade": 0, "title": "Nanostructured antimicrobial fertilizers for sustainable agriculture: integrating targeted pathogen suppression with controlled nutrient release and enhanced crop productivity"}
+{"query_id": "en-12", "key": "doi:10.1093/hesc/9780197614167.003.0007", "grade": 3, "title": "Photosynthesis: The Light Reactions"}
+{"query_id": "en-12", "key": "doi:10.1002/chem.71179", "grade": 0, "title": "Synthesis and Optical Properties of Diboron Complexes of 1,4‐Anthraquinone Derivatives"}
+{"query_id": "en-12", "key": "doi:10.3389/fpls.2026.1910560", "grade": 2, "title": "Inhibitory binding to plastoquinone B site on D1 protein of photosystem II leading to decreased population growth rate via disruption of cellular energy metabolism"}
+{"query_id": "en-12", "key": "doi:10.3390/cimb48080760", "grade": 0, "title": "Vitamin D in Photosynthetic Organisms and Fungi: Sterol Photochemistry, UV-B Availability, and Biofortification Potential"}
+{"query_id": "en-12", "key": "doi:10.1186/s40643-026-01118-0", "grade": 0, "title": "Process intensification for the protein production from microalgae: a comprehensive review"}
+{"query_id": "en-12", "key": "doi:10.3390/plants15172595", "grade": 0, "title": "Influence of Nanoparticles on Morpho-Physiological, Growth and Yield Traits of Rice ( Oryza sativa L.) Cultivars Under Early Seedling Cold Stress at Different Developmental Stages"}
+{"query_id": "en-12", "key": "doi:10.1073/pnas.2536681123", "grade": 0, "title": "Biosphere expansion drives Earth’s secular oxygenation while tectonics modulate oxygen variability revealed by machine learning"}
+{"query_id": "en-12", "key": "doi:10.1039/d6sc01713d", "grade": 0, "title": "Engineering covalent organic frameworks for decoupled photocatalytic and dark photocatalytic synthesis of H 2 O 2"}
+{"query_id": "en-12", "key": "doi:10.1093/hesc/9781605357904.003.0007", "grade": 3, "title": "Photosynthesis: The Light Reactions"}
+{"query_id": "en-12", "key": "doi:10.3390/foods15172972", "grade": 0, "title": "Microalgae-Derived Proteins for Sustainable Foods and Beverages: Sources, Extraction, Characterization, and Applications"}
+{"query_id": "en-12", "key": "doi:10.1093/hesc/9780197614204.003.0012", "grade": 3, "title": "Photosynthesis: The Light Reactions"}
+{"query_id": "en-12", "key": "doi:10.1002/ece3.74132", "grade": 0, "title": "From Data to Discovery: Characterizing the Scope and Limitations of Seedling Trait Studies in the U.S. With the EPiC Database"}
+{"query_id": "en-12", "key": "doi:10.1126/sciadv.aef1022", "grade": 1, "title": "Quantum coherent dynamics in allophycocyanin trimer complex"}
+{"query_id": "en-12", "key": "doi:10.1105/tpc.115.tt1115", "grade": 3, "title": "Light–Dependent Reactions of Photosynthesis"}
+{"query_id": "en-12", "key": "doi:10.1002/advs.77184", "grade": 0, "title": "Photocatalytic Recovery of Aromatic Chemicals from Waste Plastics"}
+{"query_id": "en-12", "key": "doi:10.1016/j.isci.2026.117358", "grade": 0, "title": "Rational construction of interfacial photocatalysts toward outstanding performance in energy and evironmental applications"}
+{"query_id": "en-12", "key": "doi:10.1016/j.mtbio.2026.103570", "grade": 0, "title": "Organization from cell to tissue derived delivery systems for immunotherapy"}
+{"query_id": "en-12", "key": "doi:10.3389/fpls.2026.1794657", "grade": 0, "title": "Barnyard millet ( Echinochloa species): an underutilized nutritional powerhouse with emerging nutraceutical benefits"}
+{"query_id": "en-12", "key": "doi:10.1039/d6ra03724k", "grade": 0, "title": "Peganum harmala -mediated green synthesis of Ag, Cu, and Ag–Cu bimetallic nanoparticles for the chemical mitigation of nickel-induced oxidative stress in Triticum aestivum L."}
+{"query_id": "en-13", "key": "doi:10.1021/acsomega.6c06963", "grade": 0, "title": "Chloroform as Source\nof Chlorido Ligands in Coordination\nChemistry: A Case Study"}
+{"query_id": "en-13", "key": "doi:10.1021/jacsau.6c00351", "grade": 0, "title": "Stereoselective O ‑Furanosylation\nof Phenols by Cooperative Effect of Lewis Acid and Nickel Complex"}
+{"query_id": "en-13", "key": "doi:10.1016/j.fmre.2025.04.003", "grade": 0, "title": "Liquid phase delamination of non-van der Waal two-dimensional sheets of tin monoxide for flexible and long lifespan sodium-ion batteries"}
+{"query_id": "en-13", "key": "doi:10.64898/2026.07.14.738512", "grade": 0, "title": "Munc18 binds to and organizes membrane-bound acceptor Q-SNARE complexes in a fashion that depends on the membrane’s lipid composition"}
+{"query_id": "en-13", "key": "doi:10.1002/anie.9109858", "grade": 0, "title": "Remapping the Synthetic Landscape of α‐Tertiary Alkylamines via Dual‐Functional Catechol"}
+{"query_id": "en-13", "key": "doi:10.1021/cbe.5c00135", "grade": 0, "title": "Industrial Chemical Glycan Synthesis (ICGS): Process\nIntensification of Glycosylations"}
+{"query_id": "en-13", "key": "doi:10.59350/nnsrq-7z024", "grade": 3, "title": "The Sn1…Sn2 mechanistic continuum. The special case of neopentyl bromide"}
+{"query_id": "en-13", "key": "doi:10.1038/s44172-026-00647-y", "grade": 0, "title": "Mars planetary insights and design framework for future in-situ aerial robotic missions"}
+{"query_id": "en-13", "key": "doi:10.1021/jacs.5c22741", "grade": 0, "title": "Catalytic Enantioselective\nElimination of Cyclobutanols"}
+{"query_id": "en-13", "key": "doi:10.1021/acs.inorgchem.6c01824", "grade": 0, "title": "Metalloid Tin Clusters, Sn n t Bu m , with α‑Sn-Like Structural\nMotifs"}
+{"query_id": "en-13", "key": "doi:10.1038/s41557-025-02022-4", "grade": 0, "title": "The catalytic enantioselective [1,2]-Wittig rearrangement cascade of allylic ethers"}
+{"query_id": "en-13", "key": "doi:10.1002/smsc.70268", "grade": 0, "title": "Synergistic Effects of Mesoporous Structure and Oxygen Vacancies in SnO 2 for Enhanced CO 2 Electroreduction"}
+{"query_id": "en-13", "key": "doi:10.3406/verbu.2000.1665", "grade": 0, "title": "Reprise pronominale plurielle et construction cognitive des “complexes référentiels” à partir des structures SN1 et SN2 verbe et SN1 verbe avec SN2 : rôle du coordonnant et du sémantisme du verbe"}
+{"query_id": "en-13", "key": "doi:10.1002/anie.6206059", "grade": 0, "title": "Non‐Dilute Synthesis of Macrodiolides and Macrotetrolides Enabled by Confinement Catalysis"}
+{"query_id": "en-13", "key": "doi:10.1101/2025.10.07.681015", "grade": 0, "title": "Motif-Centered Analyses Reveal Universal and Tissue-Specific Mutagenic Mechanisms Operating in the Human Body"}
+{"query_id": "en-13", "key": "doi:10.1002/anie.202525799", "grade": 0, "title": "Anomeric Amides: Valuable Reagents in Synthetic Organic Chemistry"}
+{"query_id": "en-13", "key": "doi:10.1039/d6ra01038e", "grade": 1, "title": "Mannich reaction with organozinc reagents in continuous flow: experimental and computational studies"}
+{"query_id": "en-13", "key": "doi:10.3390/ph19081146", "grade": 0, "title": "Dual PROTACs Versus Dual Inhibitors in Oncology: A Medicinal Chemistry and Linker Design Perspective"}
+{"query_id": "en-13", "key": "doi:10.1039/d5sc10013e", "grade": 2, "title": "Modulating halide leaving-group trends through recognition by bisboranes"}
+{"query_id": "en-13", "key": "doi:10.1039/d5sc08677a", "grade": 2, "title": "Pushing the boundaries of BODIPY chemistry: 2-(dimethylamino)methyl BODIPYs as enablers of diversification with nucleophiles"}
+{"query_id": "en-13", "key": "doi:10.64898/2026.06.23.733742", "grade": 0, "title": "Exosomal Profiling Reveals Mechanisms of Hibernation-Associated Neuroprotection"}
+{"query_id": "en-14", "key": "doi:10.1093/rb/rbag041", "grade": 0, "title": "Advances in hydrogel-mediated gene therapy in ophthalmology: future directions and therapeutic potential"}
+{"query_id": "en-14", "key": "doi:10.7554/elife.106865", "grade": 0, "title": "Disruption of sphingolipid metabolism promotes tau seeding through endolysosomal membrane rigidification and rupture"}
+{"query_id": "en-14", "key": "doi:10.3390/ijms27146467", "grade": 1, "title": "Beyond Permanent Genome Editing: Molecular Delivery Strategies for RNA Editing and Epigenome-Editing Therapeutics"}
+{"query_id": "en-14", "key": "doi:10.1002/mco2.70655", "grade": 0, "title": "Chromatin Accessibility in Cancer: Biological Functions, Mechanisms, Therapeutic Potential, and Future Directions"}
+{"query_id": "en-14", "key": "doi:10.1089/dna.2021.0579", "grade": 1, "title": "How CRISPR/Cas9 Gene Editing Is Revolutionizing T Cell Research"}
+{"query_id": "en-14", "key": "doi:10.4103/nrr.nrr-d-25-00561", "grade": 0, "title": "Artificial intelligence and peripheral neuropathies: Strategies for the development, application, and repair of regenerative biomaterials"}
+{"query_id": "en-14", "key": "doi:10.1039/d6ra04634g", "grade": 2, "title": "Coumarin linker facilitates regulation of CRISPR/Cas9 activity using visible light"}
+{"query_id": "en-14", "key": "doi:10.3390/life16081261", "grade": 1, "title": "Emerging Frontiers in CRISPR-Based Strategies for the Detection and Degradation of Microplastics"}
+{"query_id": "en-14", "key": "doi:10.1016/j.isci.2026.115236", "grade": 0, "title": "RUVBL1 and RUVBL2 are druggable MYC effector regulators in neuroblastoma cells"}
+{"query_id": "en-14", "key": "doi:10.1093/noajnl/vdag218", "grade": 0, "title": "A 3D in vitro co-culture model to investigate tumor-endothelial interactions in Neurofibromatosis type 2-associated meningiomas"}
+{"query_id": "en-14", "key": "doi:10.3390/plants15162492", "grade": 0, "title": "Heterologous Expression of SoMYB1 Derived from Syringa oblata Enhances Cyanidin Biosynthesis in Tobacco"}
+{"query_id": "en-14", "key": "doi:10.3390/biology15171563", "grade": 0, "title": "Genetically Modified and Gene-Edited Organisms—Objectives, Public Perception and Applications"}
+{"query_id": "en-14", "key": "doi:10.3390/pathogens15060570", "grade": 0, "title": "Advances in CRISPR-Cas for Diagnosis and Treatment of Klebsiella pneumoniae"}
+{"query_id": "en-14", "key": "doi:10.1038/s41420-026-03225-5", "grade": 0, "title": "Histidine to glutamine substitutants, a regulated process that impacts cell survival and suggests histidine shortage in cancer"}
+{"query_id": "en-14", "key": "doi:10.1016/j.isci.2026.117304", "grade": 0, "title": "TRPV4-driven ATP release activates CFTR through ADORA2B and P2RY2 receptors in the airway epithelium"}
+{"query_id": "en-14", "key": "doi:10.1016/j.mtbio.2026.103602", "grade": 0, "title": "Two-step PEG-based surface functionalization of gold nanoparticles enables specific SERS imaging of EGFR in an ovarian cancer cell model"}
+{"query_id": "en-14", "key": "doi:10.1042/bst20190563", "grade": 2, "title": "Editor's cut: DNA cleavage by CRISPR RNA-guided nucleases Cas9 and Cas12a"}
+{"query_id": "en-14", "key": "doi:10.1002/imt2.70152", "grade": 0, "title": "The plant microbiome: From ecological foundations to precision microbial engineering for sustainable agriculture"}
+{"query_id": "en-14", "key": "doi:10.7554/elife.109104", "grade": 0, "title": "Complementary vertebrate Wac models exhibit phenotypes relevant to DeSanto-Shinawi Syndrome"}
+{"query_id": "en-14", "key": "doi:10.3390/plants15172715", "grade": 1, "title": "Genome Editing in Solanaceae: Harnessing CRISPR-Cas Technology for Precision Crop Improvement"}
+{"query_id": "en-14", "key": "doi:10.1016/j.mtbio.2026.103334", "grade": 1, "title": "Delivering the future of immunotherapy: A state-of-the-art review of gene editing in immune cells with lipid nanoparticles"}
+{"query_id": "en-14", "key": "doi:10.1101/163501", "grade": 3, "title": "Mechanism of genome interrogation: How CRISPR RNA-guided Cas9 proteins locate specific targets on DNA"}
+{"query_id": "en-15", "key": "doi:10.3390/insects17080830", "grade": 0, "title": "A Mitogenome-Based Phylogenetic Framework for Mantidae (Mantodea: Mantoidea): Systematic Implications and Spatio-Temporal Dynamics"}
+{"query_id": "en-15", "key": "doi:10.1126/sciadv.aed1386", "grade": 0, "title": "Variable redox states of sulfur in porphyry copper–fertile arc magmas"}
+{"query_id": "en-15", "key": "doi:10.1007/s10040-026-03056-9", "grade": 0, "title": "What is groundwater?"}
+{"query_id": "en-15", "key": "doi:10.1038/s41467-026-74965-2", "grade": 0, "title": "Extension of Tian Shan along a nascent shear zone"}
+{"query_id": "en-15", "key": "doi:10.3390/s26175557", "grade": 0, "title": "Extraction of Time-Varying Signals in GNSS and Geophysical Interpretation: Methods, Advances, and Challenges"}
+{"query_id": "en-15", "key": "doi:10.1038/s43247-026-03420-3", "grade": 0, "title": "Sulfur isotope heterogeneity in Martian shergottites reveals early atmosphere - mantle exchange"}
+{"query_id": "en-15", "key": "doi:10.1038/s41467-026-74874-4", "grade": 0, "title": "Links between the Archean hydrosphere and Earth’s interior"}
+{"query_id": "en-15", "key": "doi:10.1038/s41467-026-72672-6", "grade": 0, "title": "Tight regulation of Earth’s long-term temperature over Phanerozoic time"}
+{"query_id": "en-15", "key": "doi:10.1038/s41467-026-73732-7", "grade": 0, "title": "Miocene ocean circulation shifted expansive oxygen deficient zones to the Atlantic"}
+{"query_id": "en-15", "key": "doi:10.67165/f5ax6hpp", "grade": 2, "title": "From Continental Drift to Plate Tectonics: Using Historical Evidence to Teach the Nature of Science"}
+{"query_id": "en-15", "key": "doi:10.1093/oso/9780195165890.003.0003", "grade": 2, "title": "Continental Drift—The Road to Plate Tectonics"}
+{"query_id": "en-15", "key": "doi:10.1038/s41598-026-52913-w", "grade": 0, "title": "3D geothermal model of southern Italy based on the Curie isotherm depth"}
+{"query_id": "en-16", "key": "doi:10.1107/s2053273326003918", "grade": 0, "title": "Renormalization techniques for inflation systems and some of their applications"}
+{"query_id": "en-16", "key": "doi:10.1021/acs.jctc.6c00935", "grade": 0, "title": "One-Step Relativistic\nDriven Similarity Renormalization\nGroup Multireference Perturbation Theory"}
+{"query_id": "en-16", "key": "doi:10.1038/s41598-026-53459-7", "grade": 0, "title": "Hierarchy and ranking in fencing and tennis"}
+{"query_id": "en-16", "key": "doi:10.1038/s41598-026-50039-7", "grade": 0, "title": "Comparative study of granular computing and RKCCA-based feature fusion for early lithium-ion battery RUL estimation"}
+{"query_id": "en-16", "key": "doi:10.5772/intechopen.1016670", "grade": 2, "title": "Eigenvalues and Eigenvectors in the Context of Mass Matrices"}
+{"query_id": "en-16", "key": "doi:10.1038/s41467-026-74620-w", "grade": 0, "title": "Verifier-initiated quantum message-authentication via quantum zero-knowledge proofs"}
+{"query_id": "en-16", "key": "doi:10.1140/epjs/s11734-026-02466-w", "grade": 0, "title": "Some inverse problems in particle physics"}
+{"query_id": "en-16", "key": "doi:10.1038/s41598-026-54851-z", "grade": 0, "title": "STR-GNN: stability-regularized graph neural networks for suppressing spurious temporal variations in dynamic community detection"}
+{"query_id": "en-16", "key": "doi:10.1186/s44147-026-01183-4", "grade": 0, "title": "Nonlinear flexibility effects on flight dynamics of high-aspect-ratio wings"}
+{"query_id": "en-16", "key": "doi:10.1038/s41467-026-74610-y", "grade": 0, "title": "Observation of localization reversal and harmonic generation in nonlinear non-Hermitian skin effect"}
+{"query_id": "en-16", "key": "doi:10.3390/brainsci16060649", "grade": 0, "title": "Enhancing EEG-Based Brain Pattern Recognition Through Functional-Network-Level Volume Conduction Mitigation: Spatially Informed Decay Modeling–Residual Correction"}
+{"query_id": "en-17", "key": "doi:10.3390/jcm15176686", "grade": 0, "title": "Is Baseline PET/CT-Derived Metabolic Tumor Burden Associated with Treatment Response and Survival in Hodgkin Lymphoma?"}
+{"query_id": "en-17", "key": "doi:10.1016/j.jatmed.2026.08.002", "grade": 0, "title": "Association between the EU desflurane phase-out and secondary market vaporizer prices: An observational time-series analysis"}
+{"query_id": "en-17", "key": "doi:10.2139/ssrn.7409358", "grade": 2, "title": "When Is a Balance Test Misleading? Standardized Differences versus t-Tests in Large Matched Administrative Panels"}
+{"query_id": "en-17", "key": "doi:10.1038/s41698-026-01473-3", "grade": 0, "title": "Deep learning-based spatiotemporal estimation of lesion changes for patient-level assessment of breast cancer lung metastases on longitudinal CT"}
+{"query_id": "en-17", "key": "doi:10.1177/19375867261455042", "grade": 0, "title": "Physical Environment Features and Healthcare Interruptions: A Scoping Review Across Clinical Settings"}
+{"query_id": "en-17", "key": "doi:10.1002/jcv2.70082", "grade": 0, "title": "Toward an idiographic understanding of the role of sleep‐mood dynamics in adolescents' internalizing symptoms"}
+{"query_id": "en-17", "key": "doi:10.1002/oto2.70209", "grade": 0, "title": "Hyperparathyroidism and Dizziness: An Epidemiological Assessment"}
+{"query_id": "en-17", "key": "doi:10.1093/eurheartj/ehag562", "grade": 0, "title": "Cardiovascular risk–prediction models in cancer survivors: a meta-analysis"}
+{"query_id": "en-17", "key": "doi:10.31138/mjr.311025.pfd", "grade": 0, "title": "Psychosocial and Functional Determinants of Central Sensitisation in Patients with Behçet’s Disease: A Cross-Sectional Study"}
+{"query_id": "en-17", "key": "doi:10.2139/ssrn.2821649", "grade": 0, "title": "test, test, test, test, test, test, test, test, test, test, test, test, test,"}
+{"query_id": "en-17", "key": "doi:10.2139/ssrn.4391207", "grade": 0, "title": "The Ultimate Logic Question: Why Continue to Use the LSAT When the Test Harms Diversity?"}
+{"query_id": "en-18", "key": "doi:10.1016/j.csda.2024.108094", "grade": 0, "title": "Efficient Bayesian functional principal component analysis of irregularly-observed multivariate curves"}
+{"query_id": "en-18", "key": "doi:10.3390/diagnostics16152450", "grade": 1, "title": "Ruling In and Ruling Out Sepsis Using Likelihood Ratios of a Host Response Assay"}
+{"query_id": "en-18", "key": "doi:10.1186/s12884-026-09258-z", "grade": 1, "title": "The risk of congenital malformations and neonatal outcomes among singletons and twins born after in vitro fertilization/intracytoplasmic sperm injection: a systematic review and Bayesian network meta-"}
+{"query_id": "en-18", "key": "doi:10.3389/fcvm.2024.1454642", "grade": 0, "title": "Application of machine learning algorithms in predicting carotid artery plaques using routine health assessments"}
+{"query_id": "en-18", "key": "doi:10.1016/j.isci.2026.117503", "grade": 0, "title": "An LLM-enhanced AI agent for rapid diagnosis of acute aortic dissection in multi-center settings"}
+{"query_id": "en-18", "key": "doi:10.1186/s12877-026-07746-7", "grade": 1, "title": "Optimal type and dose of exercise for improving executive functions in older adults: a systematic review and Bayesian model-based network meta-analysis of RCTs"}
+{"query_id": "en-18", "key": "doi:10.3389/fendo.2026.1768245", "grade": 1, "title": "CircRNAs as biomarkers for osteoporosis: a systematic review and meta-analysis"}
+{"query_id": "en-18", "key": "doi:10.3390/diagnostics13162681", "grade": 1, "title": "Interpretable Machine Learning for Personalized Medical Recommendations: A LIME-Based Approach"}
+{"query_id": "en-18", "key": "doi:10.1002/hsr2.73100", "grade": 0, "title": "A Two‐Stage Hybrid Feature Selection and Ensemble Learning Framework With Explainable AI for Accurate PCOS Prediction"}
+{"query_id": "en-18", "key": "doi:10.2196/86647", "grade": 1, "title": "Toward Automating the Selection of Articles Reporting EQ-5D Data for Systematic Literature Reviews Using Large Language Models: Algorithm Development and Evaluation Study"}
+{"query_id": "en-18", "key": "doi:10.3389/frai.2026.1874825", "grade": 0, "title": "DrugPred: an EdgeConv-GNN and Bio_ClinicalBERT based polypharmacy ADR prediction and specialist recommendation model"}
+{"query_id": "en-18", "key": "doi:10.1038/s41538-025-00376-0", "grade": 0, "title": "Geographical origin discrimination of Chenpi using machine learning and enhanced mid-level data fusion"}
+{"query_id": "en-18", "key": "doi:10.1007/s11191-022-00341-3", "grade": 2, "title": "Making Sense of Uncertainty in the Science Classroom"}
+{"query_id": "en-18", "key": "doi:10.3389/fimmu.2026.1869797", "grade": 1, "title": "First-Line treatment for transplant-ineligible newly diagnosed multiple myeloma: a Bayesian network meta-analysis of efficacy, safety, and high-risk subgroups"}
+{"query_id": "en-18", "key": "doi:10.1136/bmj-2025-088686", "grade": 1, "title": "Systematic estimates of global causes of neonatal and under 5 mortality in 2000-24: secondary data analysis using bayesian multinomial logistic regression"}
+{"query_id": "en-18", "key": "doi:10.1007/s11229-022-03692-0", "grade": 1, "title": "Statistical significance and its critics: practicing damaging science, or damaging scientific practice?"}
+{"query_id": "en-18", "key": "doi:10.1186/s41512-024-00175-3", "grade": 1, "title": "A review of methods for the analysis of diagnostic tests performed in sequence"}
+{"query_id": "en-18", "key": "doi:10.1002/sim.70372", "grade": 0, "title": "A Dirichlet‐Multinomial Gibbs Algorithm for Assessing the Accuracy of Binary Tests in the Absence of a Gold Standard"}
+{"query_id": "en-19", "key": "doi:10.1038/s41598-026-58544-5", "grade": 0, "title": "Parametric modeling of random polygonal aggregates in concrete and nusssmerical simulation of uniaxial compression using SPH"}
+{"query_id": "en-19", "key": "doi:10.1021/acsomega.6c05316", "grade": 0, "title": "Analysis of Drilling\nFluid Loss Behavior in Deepwater\nShallow Formations"}
+{"query_id": "en-19", "key": "doi:10.22541/au.158057248.84345003", "grade": 2, "title": "Periodic solutions of a second-order iterative differential equation"}
+{"query_id": "en-19", "key": "doi:10.22541/au.166252700.04894649/v1", "grade": 1, "title": "A numerical method to solve multiterm fractional variable-order differential equation"}
+{"query_id": "en-19", "key": "doi:10.1186/s12912-026-04962-9", "grade": 0, "title": "Exploring the nexus between perceived organizational support and professional identity among nursing professionals: a mediation-moderation mechanism"}
+{"query_id": "en-19", "key": "doi:10.1016/j.mtbio.2026.103647", "grade": 0, "title": "A study on extracellular and cellular composition to advance towards the rational design of contractile human myocardium"}
+{"query_id": "en-19", "key": "doi:10.1126/sciadv.aeg6766", "grade": 0, "title": "Magnetic resonance imaging"}
+{"query_id": "en-19", "key": "doi:10.3389/fpsyt.2026.1861633", "grade": 0, "title": "HMDF-Net: a transfer learning-based heterogeneous multimodal dynamic fusion network for depression detection among inmates in correctional facilities"}
+{"query_id": "en-19", "key": "doi:10.3389/fpsyg.2026.1757025", "grade": 0, "title": "Beyond information seeking: a latent profile analysis of financial media repertoires and psychological motivations among Chinese users"}
+{"query_id": "en-19", "key": "doi:10.21203/rs.3.rs-3165028/v1", "grade": 1, "title": "Exact Solution to Bratu Second Order Differential Equation."}
+{"query_id": "en-19", "key": "doi:10.1126/sciadv.aeg0169", "grade": 0, "title": "EPR spectroscopy 80 years after its discovery"}
+{"query_id": "en-19", "key": "doi:10.1038/s41598-026-59074-w", "grade": 0, "title": "Numerical study of viscous and rarefaction effects on choked flow in two-dimensional convergent conical nozzle"}
+{"query_id": "en-19", "key": "doi:10.1038/s41467-026-76390-x", "grade": 0, "title": "Generative AI for efficient statistical computation of fluids"}
+{"query_id": "en-20", "key": "doi:10.3389/fpsyg.2026.1913590", "grade": 0, "title": "Structural validity of the German WISC-V beyond primary assessment: a factor-analytical approach to the ancillary index scales"}
+{"query_id": "en-20", "key": "doi:10.3389/fvets.2026.1891856", "grade": 0, "title": "Owner reported prevalence of autonomic signs in epileptic dogs"}
+{"query_id": "en-20", "key": "doi:10.3389/ftox.2026.1888158", "grade": 0, "title": "A practical approach for regulatory acceptance of virtual control groups: vehicle pooling and biological relevance assessment"}
+{"query_id": "en-20", "key": "doi:10.58837/chula.the.2012.958", "grade": 0, "title": "Triangular mean-value functional equation"}
+{"query_id": "en-20", "key": "doi:10.1136/bmjno-2026-001733", "grade": 0, "title": "From brain to heart: a single-centre study of ictal and post-ictal asystole in epilepsy"}
+{"query_id": "en-20", "key": "doi:10.1117/1.nph.13.3.035010", "grade": 0, "title": "Toward comprehensive multimodal neuromonitoring of surrogates of cerebral autoregulation in traumatic brain injury: insights from a hyperventilation protocol"}
+{"query_id": "en-20", "key": "doi:10.7759/cureus.114752", "grade": 0, "title": "Hematological Profile of Non-infected Preterm Neonates in Eastern Morocco: A Retrospective Study at a Tertiary Care Center"}
+{"query_id": "en-20", "key": "doi:10.3389/fsurg.2026.1867850", "grade": 0, "title": "Comparison of multivariable logistic regression and machine learning models for predicting pharyngocutaneous fistula after surgery for laryngeal and hypopharyngeal carcinoma"}
+{"query_id": "en-20", "key": "doi:10.1002/agm2.70104", "grade": 0, "title": "Impact of Acute Functional Decline on Frailty and Mortality in Acutely Hospitalized Older Persons"}
+{"query_id": "en-20", "key": "doi:10.1097/ono.0000000000000054", "grade": 0, "title": "Vestibular Schwannoma Management: Patient Perspectives and Health Literacy"}
+{"query_id": "en-21", "key": "doi:10.12688/openreseurope.23458.1", "grade": 0, "title": "EUPopLink Country report - Czechia"}
+{"query_id": "en-21", "key": "doi:10.3390/ma19173760", "grade": 0, "title": "Microstructure and Texture Evolution of GWS841 Magnesium Alloy During Hot Extrusion"}
+{"query_id": "en-21", "key": "doi:10.3389/fpubh.2026.1903601", "grade": 0, "title": "Mental disorders in the Black population: a scoping review"}
+{"query_id": "en-21", "key": "doi:10.17505/jpor.2026.29459", "grade": 0, "title": "Cumulative Physiological Affect: Thematic Analysis of Forensic Psychological Examination Data from a Homicide Case"}
+{"query_id": "en-21", "key": "doi:10.1177/23996544261471290", "grade": 0, "title": "Re-bordering during COVID-19: Women and children as tools for immigration control at the USA-Mexico border"}
+{"query_id": "en-21", "key": "doi:10.3390/foods15173041", "grade": 0, "title": "Impacts of Food Adulteration and Contamination: Health, Socio-Economic, and Legislative Aspects"}
+{"query_id": "en-21", "key": "doi:10.1007/s10694-026-01980-6", "grade": 0, "title": "The Relevance of Law and Economics for Fire Safety"}
+{"query_id": "en-21", "key": "doi:10.1038/s41598-026-58485-z", "grade": 0, "title": "SteuerLLM: local specialized large language model for German tax law analysis"}
+{"query_id": "en-21", "key": "doi:10.3389/fpsyg.2026.1877102", "grade": 1, "title": "Causal attribution in forensic psychological injury: legal causation, validity assessment, and expert reasoning"}
+{"query_id": "en-21", "key": "doi:10.3390/healthcare14172742", "grade": 0, "title": "What Is Stressful About Medical Liability? A Retrospective Jurisprudential Analysis of Moral Damages and Discussions on Its Impact on Healthcare Professionals’ Well-Being"}
+{"query_id": "en-21", "key": "doi:10.1177/15248380251366264", "grade": 0, "title": "Mock Jurors’ Determinations of Guilt in Sexual Offences Involving Male Victims: A Systematic Review"}
+{"query_id": "en-21", "key": "doi:10.3389/frai.2026.1873975", "grade": 1, "title": "Deepfake-induced harm and AI accountability: a layered civil-liability framework for generative models, platforms, and digital identity"}
+{"query_id": "en-21", "key": "doi:10.1016/j.fsisyn.2026.100729", "grade": 0, "title": "From cyberbullying to criminal liability: Digital forensic markers in cases of suspected abetment to suicide"}
+{"query_id": "en-21", "key": "doi:10.1016/j.fsisyn.2026.100726", "grade": 0, "title": "Towards an Asian registry of wrongful convictions"}
+{"query_id": "en-21", "key": "doi:10.2139/ssrn.4163738", "grade": 3, "title": "Comparison between Islamic Law, Civil Law and Common Law"}
+{"query_id": "en-21", "key": "doi:10.1016/j.isci.2026.117347", "grade": 0, "title": "Weak interface strong skeleton shrinkage resistant mix design for large cement stabilized base"}
+{"query_id": "en-21", "key": "doi:10.1007/s41649-025-00400-1", "grade": 0, "title": "A Legal Framework for Reducing Violence in Healthcare Institutions: A Comparative Study and Policy Recommendations"}
+{"query_id": "en-21", "key": "doi:10.2478/ajis-2018-0049", "grade": 1, "title": "Europeanization through Migration Policies: Legislative Comparison between Civil Law Systems and Common Law Systems"}
+{"query_id": "en-21", "key": "doi:10.22353/nlr.2025.06.24", "grade": 2, "title": "Limitations on Constitutional Amendments: Distinctive Features and Differences between Common Law and Civil Law Legal Systems"}
+{"query_id": "en-21", "key": "doi:10.3389/fdgth.2026.1849190", "grade": 0, "title": "From “ assistant” to “ autonomous”: legal liability and ethical traceability frameworks for generative AI in clinical misdiagnosis scenarios, with a special focus on paediatrics"}
+{"query_id": "en-21", "key": "doi:10.1371/journal.pone.0352359", "grade": 0, "title": "Who gets connected? Open government data and access to intercity innovation networks"}
+{"query_id": "en-21", "key": "doi:10.3390/vaccines14080664", "grade": 0, "title": "The Vaccine That Was Never Mentioned: A Comparative Medico-Legal Analysis of the Duty to Inform and Document Preventive Immunization, with Proposed Practice Guidelines"}
+{"query_id": "en-21", "key": "doi:10.3389/frai.2026.1814303", "grade": 0, "title": "Integrating knowledge graphs and contextual patterns for legal concept alignment"}
+{"query_id": "en-22", "key": "doi:10.1093/he/9780198766285.003.0005", "grade": 2, "title": "5. Essential Features of a Valid Contract 1: Offer and Acceptance"}
+{"query_id": "en-22", "key": "doi:10.1093/he/9780198829263.003.0002", "grade": 2, "title": "2. Bargaining and agreeing"}
+{"query_id": "en-22", "key": "doi:10.1093/he/9780198855293.003.0003", "grade": 2, "title": "3. Offer and Acceptance"}
+{"query_id": "en-22", "key": "doi:10.1093/he/9780198808169.003.0003", "grade": 2, "title": "3. Offer and Acceptance"}
+{"query_id": "en-22", "key": "doi:10.1093/he/9780198898047.003.0003", "grade": 2, "title": "3. Offer and Acceptance"}
+{"query_id": "en-22", "key": "doi:10.1093/he/9780192856548.003.0003", "grade": 2, "title": "3. Offer and Acceptance"}
+{"query_id": "en-22", "key": "doi:10.1093/he/9780198703471.003.0002", "grade": 2, "title": "2. Bargaining and agreeing"}
+{"query_id": "en-23", "key": "doi:10.3390/bs15091244", "grade": 1, "title": "Why Motive Matters: The Appraisal of Criminal Aims"}
+{"query_id": "en-23", "key": "doi:10.3389/fpsyg.2026.1739593", "grade": 0, "title": "The gut is guilty! Will legalomics transform forensic and legal psychology?"}
+{"query_id": "en-23", "key": "doi:10.3390/ani15172612", "grade": 0, "title": "Enforcing the Canadian Prohibition of Overcrowding Livestock in Transit Without Resorting to Science"}
+{"query_id": "en-23", "key": "doi:10.1093/ojls/gqaf017", "grade": 1, "title": "Affirmative Action in Criminal Justice"}
+{"query_id": "en-23", "key": "doi:10.3389/fpsyg.2025.1380048", "grade": 1, "title": "Means to an end: teleological bias in moral reasoning"}
+{"query_id": "en-23", "key": "doi:10.1093/jlb/lsaf022", "grade": 2, "title": "Reimagining criminal accountability: microbial and omics perspectives in the evolution of legal responsibility"}
+{"query_id": "en-23", "key": "doi:10.1016/j.fsisyn.2026.100729", "grade": 2, "title": "From cyberbullying to criminal liability: Digital forensic markers in cases of suspected abetment to suicide"}
+{"query_id": "en-23", "key": "doi:10.1093/he/9780198788676.003.0003", "grade": 3, "title": "3. Mens rea"}
+{"query_id": "en-23", "key": "doi:10.1093/he/9780198869931.003.0003", "grade": 2, "title": "3. Mens rea"}
+{"query_id": "en-23", "key": "doi:10.1093/he/9780198902614.003.0003", "grade": 2, "title": "3. Mens rea"}
+{"query_id": "en-23", "key": "doi:10.3390/brainsci15090984", "grade": 0, "title": "From Bacillus Criminalis to the Legalome: Will Neuromicrobiology Impact 21st Century Criminal Justice?"}
+{"query_id": "en-23", "key": "doi:10.1093/he/9780192855374.003.0003", "grade": 3, "title": "3. Mens rea"}
+{"query_id": "en-23", "key": "doi:10.1093/he/9780198931843.003.0003", "grade": 3, "title": "3. Mens rea"}
+{"query_id": "en-23", "key": "doi:10.1093/he/9780198848783.003.0003", "grade": 3, "title": "3. Mens rea"}
+{"query_id": "en-23", "key": "doi:10.3389/fpsyg.2026.1741902", "grade": 0, "title": "Freud and collocation: a psychodynamic interpretation of ‘ make ’ and ‘ do ’ in English"}
+{"query_id": "en-23", "key": "doi:10.1093/he/9780198831938.003.0003", "grade": 2, "title": "3. Mens rea"}
+{"query_id": "en-24", "key": "doi:10.1017/s1478951525000148", "grade": 0, "title": "The use of palliative care by people of Islamic faith and their preferences and decisions at the end of life: A scoping review"}
+{"query_id": "en-24", "key": "doi:10.1093/geront/gnaf300", "grade": 0, "title": "Caregiving experiences and relationships among migrant care workers, older care recipients, and employer families: a scoping review"}
+{"query_id": "en-24", "key": "doi:10.1177/2031952518763826", "grade": 2, "title": "Effective international enforcement of employee rights? Challenging Hungarian ‘unorthodox’ laws"}
+{"query_id": "en-24", "key": "doi:10.3389/fpsyt.2025.1661483", "grade": 0, "title": "Experiences and long-term repercussions of perinatal grief in women after perinatal bereavement: a meta-ethnography"}
+{"query_id": "en-24", "key": "doi:10.1038/s41467-026-71700-9", "grade": 0, "title": "A digital archive reveals how a funding agency cooperated with academics to support the nascent field of genomics"}
+{"query_id": "en-24", "key": "doi:10.3389/fpsyg.2025.1714566", "grade": 2, "title": "Qualitative insights into employment challenges faced by cancer patients and caregivers in a limited-resource country"}
+{"query_id": "en-24", "key": "doi:10.64898/2026.07.21.739710", "grade": 0, "title": "HPRC2: A human pangenome reference with near-complete coverage of common genetic variation"}
+{"query_id": "en-24", "key": "doi:10.1186/s12888-025-07557-x", "grade": 0, "title": "ONRAMP-AI-VRAR: an operational protocol for ethics and governance of AI-enabled immersive psychotherapy"}
+{"query_id": "en-24", "key": "doi:10.1093/jlb/lsag012", "grade": 0, "title": "Genetic testing fraud trends"}
+{"query_id": "en-24", "key": "doi:10.1007/s11764-024-01710-3", "grade": 0, "title": "Insurance, legal, and financial hardships of childhood and adolescent cancer survivors—a systematic review"}
+{"query_id": "en-24", "key": "doi:10.1017/gmh.2025.10110", "grade": 0, "title": "Psychosocial problems, daily functioning and help-seeking behaviour of international migrant workers in the Netherlands: A qualitative study to inform the adaptation of a scalable stepped-care interve"}
+{"query_id": "en-25", "key": "doi:10.36128/priw.vi49.769", "grade": 3, "title": "Challenges to the Principle of Distinction in Cyber Warfare Navigating International Humanitarian Law Compliance"}
+{"query_id": "en-25", "key": "doi:10.3389/frcha.2026.1912159", "grade": 0, "title": "Psychological impact of armed conflict and forced displacement on children and adolescents"}
+{"query_id": "en-25", "key": "doi:10.1371/journal.pgph.0003950", "grade": 2, "title": "The effect of conflict on damage to medical facilities in Mariupol, Ukraine: A quasi-experimental study"}
+{"query_id": "en-25", "key": "doi:10.4102/jamba.v18i1.2062", "grade": 0, "title": "Enhancing geohazard-based natural hazards triggering technological accidents’ preparedness: A policy framework in Indonesian context"}
+{"query_id": "en-25", "key": "doi:10.3389/fdata.2024.1354659", "grade": 0, "title": "Facial recognition technology: regulations, rights and the rule of law"}
+{"query_id": "en-25", "key": "doi:10.3389/fvets.2026.1852760", "grade": 0, "title": "The implementation of European animal welfare standards in Turkish animal protection legislation and case law"}
+{"query_id": "en-25", "key": "doi:10.55730/1300-0144.6336", "grade": 0, "title": "Face mask littering: environmental impacts, regulatory challenges, and AI-driven waste management strategies for the postpandemic era"}
+{"query_id": "en-25", "key": "doi:10.1016/j.fsisyn.2026.100726", "grade": 0, "title": "Towards an Asian registry of wrongful convictions"}
+{"query_id": "en-25", "key": "doi:10.3389/fpsyg.2026.1809730", "grade": 0, "title": "The double-edged sword of scapegoration: how anti-immigrant hostility harms both immigrants and host societies"}
+{"query_id": "en-25", "key": "doi:10.1177/23996544261471290", "grade": 0, "title": "Re-bordering during COVID-19: Women and children as tools for immigration control at the USA-Mexico border"}
+{"query_id": "en-25", "key": "doi:10.3389/fdgth.2026.1820189", "grade": 0, "title": "Health data sovereignty: pinpointing conceptual ambiguities"}
+{"query_id": "en-25", "key": "doi:10.1186/s41018-022-00120-3", "grade": 1, "title": "Understanding humanitarian localization in Latin America—as local as possible: but how necessary?"}
+{"query_id": "en-25", "key": "doi:10.3389/fpsyt.2026.1861633", "grade": 0, "title": "HMDF-Net: a transfer learning-based heterogeneous multimodal dynamic fusion network for depression detection among inmates in correctional facilities"}
+{"query_id": "en-25", "key": "doi:10.3389/fpsyg.2026.1858650", "grade": 0, "title": "Digital linguistic sovereignty and Kazakh language policy in the digital environment"}
+{"query_id": "en-26", "key": "doi:10.3389/fspor.2026.1926992", "grade": 0, "title": "A forecast social return on investment analysis of a privately operated multi-purpose arena in Japan"}
+{"query_id": "en-26", "key": "doi:10.3389/fpsyg.2026.1932126", "grade": 0, "title": "Relational-responsive music sharing and third-party charitable allocation: a 7-day randomized field experiment on social media"}
+{"query_id": "en-26", "key": "doi:10.2139/ssrn.2434509", "grade": 2, "title": "How Does Unconventional Monetary Policy Affect Inequality? Evidence from Japan"}
+{"query_id": "en-26", "key": "doi:10.3390/s26175330", "grade": 0, "title": "Pretrained Financial Language Model-Guided Multimodal Sensing with Hardware Provenance and Cross-Frequency Temporal Alignment for Event Prediction"}
+{"query_id": "en-26", "key": "doi:10.1136/bmjopen-2026-122888", "grade": 0, "title": "Clinical outcomes and economic burden of bacterial meningitis in Africa: a protocol for systematic review and meta-analysis"}
+{"query_id": "en-26", "key": "doi:10.3390/s26175322", "grade": 0, "title": "Reliable Hardware Sensor and Large Language Model Fusion for Intelligent Short-Term Market Risk Sensing and Prediction"}
+{"query_id": "en-26", "key": "doi:10.2139/ssrn.757632", "grade": 2, "title": "How Does Fiscal Policy Affect Monetary Policy in Emerging Market Countries?"}
+{"query_id": "en-26", "key": "doi:10.1016/j.lana.2026.101621", "grade": 0, "title": "Affordability of new drugs in the Brazilian public health system: a 13-year monitoring analysis of reimbursement decisions based on health technology assessments (2012–2024)"}
+{"query_id": "en-26", "key": "doi:10.3389/fpsyg.2026.1917454", "grade": 0, "title": "From perceived typicality of in-vehicle stylistic cues to autonomous vehicle acceptance: the roles of perceived behavioral control and trust"}
+{"query_id": "en-26", "key": "doi:10.18235/0004692", "grade": 2, "title": "Research Insights: How Do Monetary Policy Announcements Affect Expectations on Inflation and on the Monetary Policy Rate?"}
+{"query_id": "en-26", "key": "doi:10.1177/20552076261490673", "grade": 0, "title": "Confucian values and continuance intention in leaderboard-based health gamification"}
+{"query_id": "en-26", "key": "doi:10.5089/9781451965148.051.ch001", "grade": 2, "title": "Inflation Targeting as a Framework for Monetary Policy"}
+{"query_id": "en-26", "key": "doi:10.1371/journal.pone.0348858", "grade": 0, "title": "Valuing education for limited-resource audiences using a willingness to accept experiment"}
+{"query_id": "en-26", "key": "doi:10.1093/jeea/jvag036", "grade": 3, "title": "How do Monetary Policy and Inflation Announcements Affect Firm Expectations in High Inflation?"}
+{"query_id": "en-26", "key": "doi:10.1186/s13021-026-00459-9", "grade": 0, "title": "Assessing the environmental sustainability prospects of financial development, biocapacity, and renewable energy"}
+{"query_id": "en-26", "key": "doi:10.38050/01300105201653", "grade": 3, "title": "Does Monetary Policy Regime Affect Inflation?"}
+{"query_id": "en-27", "key": "doi:10.2139/ssrn.1154664", "grade": 2, "title": "Weighted Average Cost of Capital - Factoring in Changing Leverage"}
+{"query_id": "en-27", "key": "doi:10.1038/s41467-026-76611-3", "grade": 0, "title": "Decarbonizing the EU cement industry under technology and policy uncertainty"}
+{"query_id": "en-27", "key": "doi:10.2147/jhc.s631427", "grade": 0, "title": "Bibliometric Analysis of Gut Microbiota and Hepatocellular Carcinoma: Research Trends and Frontiers"}
+{"query_id": "en-27", "key": "doi:10.3389/fpls.2026.1909856", "grade": 0, "title": "DMP-UNet: a multimodal fusion network for high-precision nitrogen status monitoring in wheat from UAV multispectral images"}
+{"query_id": "en-27", "key": "doi:10.1186/s13021-026-00466-w", "grade": 0, "title": "Subway network accessibility and carbon balance: evidence from China’s dynamic centrality analysis"}
+{"query_id": "en-27", "key": "doi:10.1038/s41467-026-75879-9", "grade": 0, "title": "Navigating optimal solar-wind trade-offs under climate change"}
+{"query_id": "en-27", "key": "doi:10.2139/ssrn.254587", "grade": 3, "title": "Market Value Calculation and the Solution of Circularity Between Value and the Weighted Average Cost of Capital WACC (A Note on the Weighted Average Cost of Capital WACC)"}
+{"query_id": "en-27", "key": "doi:10.3389/fnbot.2026.1914651", "grade": 0, "title": "Hybrid EEG–EMG intention decoding for real-time triggering of a lower-limb exoskeleton"}
+{"query_id": "en-27", "key": "doi:10.1093/shm/hkaf058", "grade": 0, "title": "Historical Evolution of the Public Hospital System in Spain, 1963–2019: A Path to Equity in Healthcare Access?"}
+{"query_id": "en-27", "key": "doi:10.1021/acsomega.6c05837", "grade": 0, "title": "Raw Gas Treatment\nand Conditioning for Methanol Production\nfrom Biomass and Waste Gasification"}
+{"query_id": "en-27", "key": "doi:10.1038/s41467-026-75816-w", "grade": 0, "title": "Unit-level assessment of mitigation pathways for mercury emissions from the global coal power fleet"}
+{"query_id": "en-27", "key": "doi:10.1038/s41467-026-75666-6", "grade": 0, "title": "High costs of capital shape the mitigation effects of renewable energy deployment globally"}
+{"query_id": "en-27", "key": "doi:10.3389/fpsyg.2026.1918048", "grade": 0, "title": "From competencies to action: unpacking the path from students' sustainability competencies to self-reported prosocial behavior"}
+{"query_id": "en-27", "key": "doi:10.2139/ssrn.1278845", "grade": 3, "title": "The Corporation's Cost of Capital and the Weighted-Average Cost of Capital"}
+{"query_id": "en-27", "key": "doi:10.7759/cureus.114046", "grade": 0, "title": "Humanistic and Economic Burden of Spinal Muscular Atrophy in the Gulf Region"}
+{"query_id": "en-27", "key": "doi:10.1016/j.isci.2026.117432", "grade": 0, "title": "Geothermal heat pumps and thermal energy networks: Technical feasibility and market adoption"}
+{"query_id": "en-27", "key": "doi:10.3389/fendo.2026.1955223", "grade": 0, "title": "Artificial intelligence in obesity management: clinical evidence, translational gaps, and implementation priorities—a structured narrative review"}
+{"query_id": "en-27", "key": "doi:10.1038/s41467-026-76077-3", "grade": 0, "title": "Technoeconomic competitiveness of small modular reactors across U.S. power and industrial sectors"}
+{"query_id": "en-27", "key": "doi:10.3168/jdsc.2025-0968", "grade": 0, "title": "An economic analysis of interseeding of pasture and feeding legume forages to dairy cows in an organic system"}
+{"query_id": "en-27", "key": "doi:10.1016/j.isci.2026.117446", "grade": 0, "title": "Volume-inflation registration (INFREG) for morphometric analysis of human focal cortical dysplasia type II"}
+{"query_id": "en-27", "key": "doi:10.1038/s41598-026-55078-8", "grade": 0, "title": "Robust integrated multi-modal network design for green petroleum distribution under uncertainty"}
+{"query_id": "en-27", "key": "doi:10.1088/1748-9326/aea587", "grade": 0, "title": "Health and environmental co-benefits of reducing ultra-processed food consumption in Argentina: a modelling study"}
+{"query_id": "en-28", "key": "doi:10.24193/subbnegotia.2020.3.02", "grade": 1, "title": "FACTORS AFFECTING THE ADOPTION OF INVENTORY COST FLOW METHOD BY THE MACEDONIAN COMPANIES: FIFO, WEIGHTED AVERAGE, AND SPECIFIC IDENTIFICATION METHOD"}
+{"query_id": "en-28", "key": "doi:10.3390/polym17131832", "grade": 0, "title": "Effectiveness of Acidic Chitosan Solutions for Total Organic Carbon Removal in Drinking Water Treatment"}
+{"query_id": "en-28", "key": "doi:10.1007/s10696-024-09547-9", "grade": 0, "title": "Extending ConWIP by flexible capacity and WIP-Cap adjustment for a make-to-order multi-item multi-stage production system"}
+{"query_id": "en-28", "key": "doi:10.33516/maj.v55i2.63-65p", "grade": 3, "title": "Process Costing using FIFO or Weighted Average - Which is Better for Performance Evaluation?"}
+{"query_id": "en-28", "key": "doi:10.3390/s24061905", "grade": 0, "title": "Playing Flappy Bird Based on Motion Recognition Using a Transformer Model and LIDAR Sensor"}
+{"query_id": "en-28", "key": "doi:10.58487/akrabjuara.v11i2.2807", "grade": 2, "title": "ANALYSIS OF INVENTORY AND RAW MATERIAL COST VALUATION USING FIFO, LIFO AND WEIGHTED AVERAGE METHODS"}
+{"query_id": "en-28", "key": "doi:10.61978/summa.v1i1.86", "grade": 1, "title": "Analysis of the Effect of Liquidity, Inventory Variability on Profit Before Tax for FIFO &amp; Average Inventory Accounting Methods"}
+{"query_id": "en-28", "key": "doi:10.3390/polym18091105", "grade": 0, "title": "Exploring the Versatility and Sustainability of Hydroxypropyl Methylcellulose (HPMC) in Modern Chemical Industry"}
+{"query_id": "en-28", "key": "doi:10.12688/f1000research.168900.3", "grade": 1, "title": "Innovations in Inventory Management to Improve the Profitability of Local SMEs"}
+{"query_id": "en-28", "key": "doi:10.32664/smatika.v10i02.481", "grade": 1, "title": "Sistem Informasi Inventori dan Optimasi Pengiriman Stok Produk Menggunakan Metode Weighted Moving Average"}
+{"query_id": "en-28", "key": "doi:10.70103/galaksi.v1i1.2", "grade": 1, "title": "Streamlining Inventory Forecasting with Weighted Moving Average Method at Parta Trading Companies"}
+{"query_id": "en-28", "key": "doi:10.3389/fpls.2024.1418224", "grade": 0, "title": "Efficient online detection device and method for cottonseed breakage based on Light-YOLO"}
+{"query_id": "en-28", "key": "doi:10.1038/s41598-025-21231-y", "grade": 0, "title": "A hybrid multi-level ant colony optimization framework for integrated production scheduling and vehicle routing"}
+{"query_id": "en-28", "key": "doi:10.36948/ijfmr.2025.v07i03.47765", "grade": 3, "title": "The Impact of Inventory Costing Methods on Financial Ratios: A Comparative Case Study of FIFO and Weighted Average Methods"}
+{"query_id": "en-28", "key": "doi:10.3390/healthcare13182260", "grade": 0, "title": "The Relationship Between Psychophysiological and Psychological Parameters of Job Stress and Working Capacity of Loggers During the Fly-In Period"}
+{"query_id": "en-28", "key": "doi:10.2147/iprp.s557016", "grade": 0, "title": "Strengthening Hospital Pharmacy Practice in Nepal Through the Minimum Service Standards Checklist"}
+{"query_id": "en-28", "key": "doi:10.3390/foods15142540", "grade": 0, "title": "Turn-Key Protocols for Food Safety Culture Improvement: A Narrative on Theory and Best Practice"}
+{"query_id": "en-29", "key": "doi:10.1039/d6ra06444b", "grade": 0, "title": "An ultra-simple and highly efficient recycling method for end-of-life fuel cell membrane electrode assemblies"}
+{"query_id": "en-29", "key": "doi:10.1093/shm/hkaf085", "grade": 0, "title": "The Medical Examination of Enslaved Persons Through the East and West Mediterranean Between the Fifteenth and Seventeenth Centuries"}
+{"query_id": "en-29", "key": "doi:10.2139/ssrn.5539159", "grade": 2, "title": "Tesla -Porter Five Forces Analysis &amp;amp; Competitive Rivalry"}
+{"query_id": "en-29", "key": "doi:10.2139/ssrn.1986725", "grade": 2, "title": "Porter Five Forces vs Resource Based View - A Comparison"}
+{"query_id": "en-29", "key": "doi:10.1186/s44477-026-00041-0", "grade": 0, "title": "Autophagy-lysosomal pathway in neurodegeneration"}
+{"query_id": "en-29", "key": "doi:10.3389/fpls.2026.1896220", "grade": 0, "title": "Water use strategies and coexistence mechanisms of desert plants in relation to groundwater depth: evidence from stable oxygen isotope"}
+{"query_id": "en-29", "key": "doi:10.2147/jhc.s631427", "grade": 0, "title": "Bibliometric Analysis of Gut Microbiota and Hepatocellular Carcinoma: Research Trends and Frontiers"}
+{"query_id": "en-29", "key": "doi:10.1073/pnas.2531153123", "grade": 0, "title": "Bioinspired periodic mesoporous tin oxides enable steady nonequilibrium chemical sensing for enhanced gas discrimination"}
+{"query_id": "en-29", "key": "doi:10.2139/ssrn.2540078", "grade": 2, "title": "The Relationships Among Porter Five Forces, Generic Strategies, Ansoff Growth Strategies &amp; Strategy Methods in an IT Industry – A Conceptual Paper"}
+{"query_id": "en-29", "key": "doi:10.3762/bjnano.17.85", "grade": 0, "title": "Molecular states and interfacial interactions at solid–liquid interfaces: advances and challenges in multimodal characterization"}
+{"query_id": "en-29", "key": "doi:10.3389/fcell.2026.1938041", "grade": 0, "title": "Engineering osteoporosis-related bone organoids: a mechanism–module–functional readout framework for disease modelling and biomarker translation"}
+{"query_id": "en-29", "key": "doi:10.1002/smsc.70394", "grade": 0, "title": "Integration of NanoMIPs With Gold‐Patterned Plasmonic Surfaces as Synthetic Protein A"}
+{"query_id": "en-29", "key": "doi:10.1073/pnas.2534305123", "grade": 0, "title": "Unveiling the sensitivity and significance of the Ni oxidation state for alkaline hydrogen oxidation electrocatalysis"}
+{"query_id": "en-29", "key": "doi:10.33516/maj.v58i7.104-109p", "grade": 2, "title": "Five Forces Framework (FFF) of Porter And Relationship With Risk Review (RR)"}
+{"query_id": "en-29", "key": "doi:10.36423/jumper.v3i2.904", "grade": 2, "title": "ANALISIS DAYA TARIK INDUSTRI KERAJINAN RAJAPOLAH MELALUI PORTER  FIVE FORCES"}
+{"query_id": "en-30", "key": "doi:10.2139/ssrn.2783572", "grade": 3, "title": "인도 경상수지 적자의 장단기 요인과 시사점 (Short- and Long-Term Causes of Current Account Deficit in India and its Implications)"}
+{"query_id": "en-30", "key": "doi:10.1002/puh2.216", "grade": 0, "title": "Improving Sustainable Financing for Universal Health Coverage in Bhutan: Exploring Policy Options and Financial Strategies"}
+{"query_id": "en-30", "key": "doi:10.1016/j.heliyon.2023.e20711", "grade": 0, "title": "Is fiscal deficit ‘curse’ or ‘haven’ for environmental quality in India? Empirical investigation employing battery of distinct ARDL approaches"}
+{"query_id": "en-30", "key": "doi:10.1002/agm2.70106", "grade": 0, "title": "Long Noncoding RNAs in Aortic Dissection: Mechanistic Roles and Therapeutic Potential"}
+{"query_id": "en-30", "key": "doi:10.2147/ppa.s631189", "grade": 0, "title": "Knowledge, Attitudes, and Practices Regarding Oral Cancer Among Patients with Oral Cancer in Hunan Province, China: A Cross-Sectional Study"}
+{"query_id": "en-30", "key": "doi:10.1016/j.heliyon.2024.e32611", "grade": 0, "title": "Exchange rate volatility and COVID-19 effects on Indonesia's food products' trade: Symmetric and asymmetric approach"}
+{"query_id": "en-30", "key": "doi:10.1016/j.heliyon.2023.e18574", "grade": 0, "title": "Role of institutional quality in debt-growth relationship in Pakistan: An econometric inquiry"}
+{"query_id": "en-30", "key": "doi:10.4103/sjopt.sjopt_225_26", "grade": 0, "title": "Indocyanine green angiography in uveitis"}
+{"query_id": "en-30", "key": "doi:10.1016/j.heliyon.2023.e17791", "grade": 0, "title": "Investigating the financial market development and shadow economy nexus in the presence of country risk in an emerging economy"}
+{"query_id": "en-30", "key": "doi:10.4103/sjopt.sjopt_239_24", "grade": 0, "title": "Characteristics and causes of ocular trauma – A retrospective, multi-center study"}
+{"query_id": "en-30", "key": "doi:10.1097/ono.0000000000000053", "grade": 0, "title": "Association of Residual Low-frequency Hearing Loss in Children and Type of Ventilation Tube Placed During Myringotomy With Tympanostomy Tube Placement"}
+{"query_id": "en-30", "key": "doi:10.1016/j.heliyon.2023.e17417", "grade": 1, "title": "Aggregated imports and expenditure components in Bangladesh: A cointegration and equilibrium correction analysis"}
+{"query_id": "en-30", "key": "doi:10.3390/healthcare13010001", "grade": 0, "title": "Unraveling the Causal Relationship Between Non-Communicable Diseases, Obesity, and Health Expenditure: Insights from the Toda–Yamamoto Approach"}
+{"query_id": "en-30", "key": "doi:10.1016/j.heliyon.2023.e23529", "grade": 1, "title": "Effects of real effective exchange rate volatility on export earnings in Ethiopia: Symmetric and asymmetric effect analysis"}
+{"query_id": "en-30", "key": "doi:10.3390/e25071032", "grade": 1, "title": "Determinants of the European Sovereign Debt Crisis: Application of Logit, Panel Markov Regime Switching Model and Self Organizing Maps"}
+{"query_id": "en-30", "key": "doi:10.1002/mdc3.70653", "grade": 0, "title": "Enteral Nutrition in Idiopathic Parkinson's Disease and Atypical Parkinsonism: A Systematic Review"}
+{"query_id": "en-30", "key": "doi:10.2147/jmdh.s637471", "grade": 0, "title": "Chemotherapy-Induced Remodeling of the Gut Microbiota–Inflammation Axis: Implications for the Course of Bipolar Disorder"}
+{"query_id": "en-30", "key": "doi:10.1016/j.heliyon.2024.e26512", "grade": 0, "title": "Unravelling the nexus between energy prices and exchange rate in Malaysia: Fresh insights from a non-linear perspective using threshold cointegration analysis"}
+{"query_id": "en-30", "key": "doi:10.1002/agm2.70105", "grade": 0, "title": "Expert Consensus on the Management of Obesity in Older Adults (2026 Edition)"}
+{"query_id": "en-31", "key": "doi:10.2196/88145", "grade": 0, "title": "Needs, Acceptability, and Functional Requirements of Gamified Cardiopulmonary Resuscitation Training Kits Among Children and Their Parents in China: Cross-Sectional Qualitative Study"}
+{"query_id": "en-31", "key": "doi:10.3389/fnhum.2026.1761644", "grade": 0, "title": "EMI-EDU: reframing learning and education through energy, mass and information"}
+{"query_id": "en-31", "key": "doi:10.1128/jmbe.00019-26", "grade": 1, "title": "Establishing communities of practice in undergraduate science classrooms"}
+{"query_id": "en-31", "key": "doi:10.3389/fspor.2026.1872966", "grade": 3, "title": "A simulation-based framework for tracking decision-making development in youth basketball: operationalising Vygotsky’s zone of proximal development through Bayesian multilevel modelling and verbal pro"}
+{"query_id": "en-31", "key": "doi:10.3390/jintelligence14070134", "grade": 2, "title": "Differential Effects of Social and Digital Feedback Interventions in the Figural Analogies Learning Test (FALT)"}
+{"query_id": "en-31", "key": "doi:10.3390/children13070911", "grade": 1, "title": "When Teachers Mentalize: A Mixed-Methods Analysis of Teacher Responses to Disruptive Classroom Behaviour"}
+{"query_id": "en-31", "key": "doi:10.1016/j.onehlt.2026.101541", "grade": 1, "title": "School-based one health education shapes young minds and households to prevent zoonoses: A comparison of four teaching strategies"}
+{"query_id": "en-31", "key": "doi:10.1007/s44163-026-01528-1", "grade": 0, "title": "The adaptive learning taxonomy for responsible large language model integration in higher education"}
+{"query_id": "en-31", "key": "doi:10.1186/s12909-026-09997-9", "grade": 0, "title": "Towards a standardized competency-profile for peer-to-peer-teachers in medical education - a systematic mapping review"}
+{"query_id": "en-31", "key": "doi:10.3390/bs16071050", "grade": 0, "title": "Effectiveness of AI-Supported Game-Based Learning: A Systematic Review of Outcomes, Challenges, and Future Directions"}
+{"query_id": "en-32", "key": "doi:10.52950/te.2021.9.2.004", "grade": 2, "title": "How formative are assessments for learning activities towards summative assessment?"}
+{"query_id": "en-32", "key": "doi:10.1177/02537176241263294", "grade": 0, "title": "The Outcome Evaluation and Impact of Tele-mentoring Prison Medical Officers in Primary Care Psychiatry: A Model from Bihar, India"}
+{"query_id": "en-32", "key": "doi:10.1128/jmbe.00010-26", "grade": 2, "title": "Automated scoring of student videos in medical education: a comparison between a large language model and expert evaluation"}
+{"query_id": "en-32", "key": "doi:10.1128/jmbe.00056-26", "grade": 0, "title": "Investigating virtual versus hands-on interventions in promoting increased performance, perceived knowledge, and confidence in a large general microbiology course"}
+{"query_id": "en-32", "key": "doi:10.5114/kitp.2026.163273", "grade": 0, "title": "The evolution of cardiothoracic surgery training: from apprenticeship to AI-assisted simulation"}
+{"query_id": "en-32", "key": "doi:10.2147/amep.s602944", "grade": 0, "title": "Ultrasound Education for Medical Students: Principles, Training Approaches, and Current Controversies"}
+{"query_id": "en-32", "key": "doi:10.12688/openreseurope.23645.1", "grade": 0, "title": "Research integrity in practice: Qualitative analysis of team members’ reflection reports highlights the importance of ongoing collaborative learning"}
+{"query_id": "en-32", "key": "doi:10.7759/cureus.114692", "grade": 0, "title": "Leadership Development Sessions in a Community Health Setting: A Feasibility Evaluation of Participant-Perceived Leadership Preparedness"}
+{"query_id": "en-32", "key": "doi:10.2196/102958", "grade": 0, "title": "Promise, Mimicry, and Surveillance: Responsibly Integrating Artificial Intelligence With Socratic Inquiry in Medical Education"}
+{"query_id": "en-32", "key": "doi:10.3389/fmed.2026.1881471", "grade": 0, "title": "Design, implementation, and evaluation of a programmatic assessment model in an emergency medicine residency: a mixed-methods study"}
+{"query_id": "en-32", "key": "doi:10.7759/cureus.113882", "grade": 0, "title": "Large Language Models as Examinees and Graders in Simulated General Surgery Oral Board-Style Cases: A Psychometric Pilot Study"}
+{"query_id": "en-32", "key": "doi:10.3389/fpsyg.2026.1820714", "grade": 0, "title": "Adaptive AI-generated feedback in higher education: exploring associations with cognitive flexibility and academic psychological safety among engineering students"}
+{"query_id": "en-32", "key": "doi:10.3389/fsoc.2026.1851253", "grade": 0, "title": "Knowledge hegemony and epistemic reclamation in Central Asian higher education: a community case study of Eastern scholastic heritage integration, sociological field dynamics, and the conditions for d"}
+{"query_id": "en-32", "key": "doi:10.1007/s40670-026-02776-7", "grade": 0, "title": "Learning Communities in Medical Education: Impact, Integration, and Best Practices"}
+{"query_id": "en-32", "key": "doi:10.1007/s40670-026-02764-x", "grade": 0, "title": "Comparison of Error Rates in Technical Skills and Contextual Skills in a Large-Scale Peer-Assessed Clinical Skills Examination"}
+{"query_id": "en-32", "key": "doi:10.1186/s12912-026-05152-3", "grade": 0, "title": "A tiered training program for emergency nurses’ core competencies based on Kolb’s Experiential Learning Cycle: A Delphi study"}
+{"query_id": "en-32", "key": "doi:10.3389/fmed.2026.1859848", "grade": 0, "title": "Glocalizing AfriMEDS: a decolonial, Ubuntu-grounded roadmap for operationalizing global competency standards in African medical education"}
+{"query_id": "en-32", "key": "doi:10.1177/23821205261474025", "grade": 0, "title": "A Pilot Study of a CustomGPT for the Royal College of Ophthalmologists Curriculum 2024"}
+{"query_id": "en-33", "key": "doi:10.35675/befdergi.781416", "grade": 1, "title": "Öğretmen Adaylarının Ortaokul Matematik Dersi Kazanımlarını Yenilenmiş Bloom Taksonomisine Yerleştirebilme ve Soru Yazabilme Becerileri"}
+{"query_id": "en-33", "key": "doi:10.1136/bmjdhai-2025-000195", "grade": 0, "title": "Priorities for artificial intelligence education: clinicians’ perspectives"}
+{"query_id": "en-33", "key": "doi:10.1038/s41538-026-00884-7", "grade": 0, "title": "RTD-YOLO: a precise quality detection and grading model for rose tea"}
+{"query_id": "en-33", "key": "doi:10.3390/nu18172844", "grade": 0, "title": "The Gut Microbiome in Pouchitis: A Narrative Review of Pathogenesis and Therapeutic Modulation"}
+{"query_id": "en-33", "key": "doi:10.1108/02756661211281507", "grade": 2, "title": "From the stakeholder viewpoint: designing measurable objectives"}
+{"query_id": "en-33", "key": "doi:10.3389/fpsyg.2026.1847269", "grade": 0, "title": "Research on the impact of artificial intelligence on EFL learners’ foreign language anxiety"}
+{"query_id": "en-33", "key": "doi:10.1136/bmjdh-2026-000056", "grade": 0, "title": "The Long road to AI–physician partnership starts with learners: a map for AI in medical education"}
+{"query_id": "en-33", "key": "doi:10.18061/es.v7i0.7369", "grade": 3, "title": "Creating Measurable Learning Objectives"}
+{"query_id": "en-33", "key": "doi:10.2139/ssrn.6390098", "grade": 0, "title": "Beyond Aspirational Missions Statement: Using Form 990 to Report Measurable Annual Objectives"}
+{"query_id": "en-33", "key": "doi:10.3390/diagnostics16172774", "grade": 0, "title": "Plaque-Adapted Virtual Monoenergetic Image Selection for Carotid Plaque Visualization Using Photon-Counting CT"}
+{"query_id": "en-33", "key": "doi:10.14738/assrj.55.4233", "grade": 2, "title": "Bloom Taxonomy Of Educational Objectives And The Modification Of Cognitive Levels"}
+{"query_id": "en-33", "key": "doi:10.1186/s12909-026-09754-y", "grade": 0, "title": "Flipped classroom showdown: game-based vs. case-based learning in pharmacy education"}
+{"query_id": "en-33", "key": "doi:10.3389/fpsyg.2026.1879982", "grade": 0, "title": "Bayesian cognitive diagnosis optimizes personalized learning paths via mediation of cognitive load and Hidden Markov Model state transitions"}
+{"query_id": "en-33", "key": "doi:10.1111/vru.70248", "grade": 0, "title": "A Workforce‐Informed Competency Framework Defines 30 Core Abilities of Veterinary Diagnostic Imaging Specialists"}
+{"query_id": "en-33", "key": "doi:10.1111/tct.70528", "grade": 0, "title": "What Educational Strategies Exist for Developing Therapeutic Alliance Skills in Healthcare Students: A Scoping Review"}
+{"query_id": "en-33", "key": "doi:10.5539/cis.v18n2p18", "grade": 3, "title": "An Innovative Mobile Application for Analyzing Learning Objectives Using Bloom&amp;#39;s Taxonomy"}
+{"query_id": "en-34", "key": "doi:10.1002/cl2.1287", "grade": 1, "title": "Teacher professional development for disability inclusion in low‐ and middle‐income Asia‐Pacific countries: An evidence and gap map"}
+{"query_id": "en-34", "key": "doi:10.3389/fresc.2026.1870194", "grade": 0, "title": "Identifying the experiences, challenges and opportunities along pathways for community-based digital skill development for young people with disabilities in Canada: a community-based research study"}
+{"query_id": "en-34", "key": "doi:10.4018/979-8-2600-1563-6.ch009", "grade": 3, "title": "Technological Innovations in Supporting Students With Dyslexia"}
+{"query_id": "en-34", "key": "doi:10.1177/23969415221123429", "grade": 1, "title": "Strategies in supporting inclusive education for autistic students—A\nsystematic review of qualitative research results"}
+{"query_id": "en-34", "key": "doi:10.3389/fmed.2026.1870616", "grade": 0, "title": "Factors influencing ethnic minority medical students’ performance in second sit examination"}
+{"query_id": "en-34", "key": "doi:10.3390/nursrep16080284", "grade": 0, "title": "Trying to Survive in an Emotional Storm: A Qualitative Framework Analysis of Anonymous Youth Helpline Conversations on Mental Health and Everyday Life"}
+{"query_id": "en-34", "key": "doi:10.3390/healthcare14162645", "grade": 1, "title": "Digital, Media, and Information Literacies and the Well-Being of Neurotypical and Neurodivergent Children: A Synthetic Knowledge Synthesis"}
+{"query_id": "en-34", "key": "doi:10.1093/jpepsy/jsag032", "grade": 0, "title": "A systematic review of the social functioning of youth with JIA: Barriers, stigma, and resources"}
+{"query_id": "en-34", "key": "doi:10.1162/nol.a.272", "grade": 0, "title": "The Relation of the Home Literacy Environment to White Matter Pathways Associated with Language in Children 5–8 Years Old"}
+{"query_id": "en-34", "key": "doi:10.4102/ajod.v13i0.1134", "grade": 1, "title": "The voice of a group of teachers in full-service schools in South Africa"}
+{"query_id": "en-34", "key": "doi:10.24135/teacherswork.v15i2.260", "grade": 3, "title": "Inclusive classroom strategies for raising the achievement of students with dyslexia."}
+{"query_id": "en-34", "key": "doi:10.51207/2179-4057.20260002", "grade": 3, "title": "Inclusão escolar de alunos com dislexia"}
+{"query_id": "en-34", "key": "doi:10.1016/j.dr.2025.101234", "grade": 0, "title": "A developmental framework of interpersonal neural synchrony"}
+{"query_id": "en-34", "key": "doi:10.1111/dmcn.70228", "grade": 0, "title": "Involvement in daily life activities from the perspectives of children and young people with childhood‐onset disabilities: A scoping review"}
+{"query_id": "en-34", "key": "doi:10.59646/es/353", "grade": 2, "title": "Inclusive Education Strategies"}
+{"query_id": "en-34", "key": "doi:10.69648/bhja1016", "grade": 1, "title": "Navigating Multiculturalism: Strategies for Inclusive Education"}
+{"query_id": "en-34", "key": "doi:10.3390/children13081071", "grade": 1, "title": "Psychological Interventions for Children with Neurodevelopmental Disabilities in the Context of Neurodiversity: A Systematic Review"}
+{"query_id": "en-34", "key": "doi:10.3389/fpsyg.2026.1678170", "grade": 2, "title": "Listening comprehension and its influence on reading fluency in primary students with special educational needs: a study in mainstream inclusive classrooms"}
+{"query_id": "en-34", "key": "doi:10.1002/dys.1651", "grade": 2, "title": "Teachers' beliefs in inclusive education and the attributional responses toward students with and without specific learning difficulties"}
+{"query_id": "en-34", "key": "doi:10.4018/978-1-7998-2901-0.ch013", "grade": 3, "title": "Using Ethnographic Approaches to Co-Construct Strategies for Success With Students With Dyslexia"}
+{"query_id": "en-34", "key": "doi:10.3389/fpsyt.2026.1904450", "grade": 0, "title": "A preliminary study of implicit statistical learning in non-clinical young adults exposed to early adversity"}
+{"query_id": "en-35", "key": "doi:10.1002/lrh2.70109", "grade": 0, "title": "Leading Learning Health Systems in the Asia Pacific: A Mixed‐Method Evaluation of Health Professionals' Experiences in a Longitudinal Leadership Program"}
+{"query_id": "en-35", "key": "doi:10.3389/fpsyg.2026.1917355", "grade": 0, "title": "Integrating arts and Environmental Education in museums: an evaluative case study of the EcoArt program"}
+{"query_id": "en-35", "key": "doi:10.1186/s13690-026-02017-8", "grade": 0, "title": "Exploring the influence of long COVID upon self-identity: a systematic literature review"}
+{"query_id": "en-35", "key": "doi:10.3389/fpsyg.2026.1813219", "grade": 0, "title": "Volition or coercion?—the role of socio-psychological factors in the stratification pathways of Chinese university students"}
+{"query_id": "en-35", "key": "doi:10.3389/fspor.2026.1872966", "grade": 1, "title": "A simulation-based framework for tracking decision-making development in youth basketball: operationalising Vygotsky’s zone of proximal development through Bayesian multilevel modelling and verbal pro"}
+{"query_id": "en-35", "key": "doi:10.3389/fpsyg.2026.1873339", "grade": 1, "title": "Examining the effect of advertising film-supported activities in Turkish courses on the critical thinking skills of seventh grade students"}
+{"query_id": "en-35", "key": "doi:10.3390/bs16081313", "grade": 0, "title": "AI Technology Readiness, Trust, and Supervisor Academic Support in Relation to Graduate Students’ Research Self-Efficacy"}
+{"query_id": "en-35", "key": "doi:10.3389/fpsyg.2026.1891793", "grade": 1, "title": "The System 3 Method: integrating intuition, reason and creative metacognition for deep learning"}
+{"query_id": "en-35", "key": "doi:10.3389/fpsyg.2026.1821140", "grade": 1, "title": "From theoretical discourse to classroom practice: postcolonial criticism, pedagogical translation, and student reception in multicultural contexts"}
+{"query_id": "en-35", "key": "doi:10.3390/bs16081390", "grade": 0, "title": "International Students’ Academic Adjustment in South Korea: A Qualitative Case Study"}
+{"query_id": "en-36", "key": "doi:10.1177/15423166241226910", "grade": 0, "title": "Local Ethics and Conflicts of Interest: Living Between Bottom-Up from Top-Down Peace in Provincial Egypt"}
+{"query_id": "en-36", "key": "doi:10.3389/fsoc.2021.722380", "grade": 0, "title": "Growing Up Under COVID-19: Young People’s Agency in Family Dynamics"}
+{"query_id": "en-36", "key": "doi:10.3389/fsoc.2026.1805886", "grade": 1, "title": "Southwestern Arabia through the eyes of Western orientalists during the first half of the twentieth century"}
+{"query_id": "en-36", "key": "doi:10.3389/fpsyg.2024.1388789", "grade": 0, "title": "Contrasting a Cassian-Merton model of mystical prayer with moments of Big-C creativity in contemporary music"}
+{"query_id": "en-36", "key": "doi:10.2147/amep.s569680", "grade": 0, "title": "Basic Thinking Skills and Their Direct Instructional Approaches: A Narrative Review"}
+{"query_id": "en-36", "key": "doi:10.1177/26349795261449663", "grade": 0, "title": "Multimodal repair in the semiotic landscape for social and political commentary"}
+{"query_id": "en-36", "key": "doi:10.3389/fpubh.2026.1719399", "grade": 0, "title": "Training and support for dementia caregivers in the Middle East and North Africa region: a scoping review"}
+{"query_id": "en-36", "key": "doi:10.3390/jintelligence11010007", "grade": 1, "title": "The Culture of E-Arabs"}
+{"query_id": "en-36", "key": "doi:10.3389/fped.2024.1494938", "grade": 0, "title": "Exploring the experiences of children's palliative care for forced migrant families in the United Kingdom: an interpretative phenomenological study"}
+{"query_id": "en-37", "key": "doi:10.53038/tsyr.v5i1.397", "grade": 0, "title": "Universality and Diversity of Human Rights in The Hadith of The Prophet PBUH"}
+{"query_id": "en-37", "key": "doi:10.33102/johs.v3i2.43", "grade": 0, "title": "INTEGRATION OF NAQLI AND AQLI THROUGH NEW MEDICAL CLASSIFICATION OF HADITH FROM SAHIH AL-BUKHARI"}
+{"query_id": "en-37", "key": "doi:10.53840/hadis.v15i30.339", "grade": 0, "title": "Hadith Thought of Al-Qaradawi: An Analysis in the Book Nahwa Mausu’at li al-Hadith Al-Sahih, Mashru’ Manhaj Muqtarah"}
+{"query_id": "en-37", "key": "doi:10.1016/j.heliyon.2022.e09080", "grade": 0, "title": "The concept of Messiah in abrahamic religions: A focused study of the eschatology of Sunni islam"}
+{"query_id": "en-37", "key": "doi:10.15408/quhas.v1i1.1338", "grade": 0, "title": "Hadith dalam Hegemoni Fiqh: Membandingkan Sahih Ibn Hibban dengan Sunan Ibn Majah"}
+{"query_id": "en-37", "key": "doi:10.1080/11287462.2022.2118977", "grade": 0, "title": "Normative account of Islamic bioethics in end-of-life care"}
+{"query_id": "en-37", "key": "doi:10.15575/diroyah.v8i1.29218", "grade": 3, "title": "Exploring Hadith Hasan: A Fresh Perspective al-Jami' al-Sahih al-Sunan al-Tirmidzi"}
+{"query_id": "en-37", "key": "doi:10.28918/aqwal.v4i2.1901", "grade": 0, "title": "The Concept of Political Ethics in Islam (Perspective of Hadith from Sahih Bukhari and Sahih Muslim)"}
+{"query_id": "en-37", "key": "doi:10.1016/j.mex.2022.101850", "grade": 1, "title": "Exploring the relationship between hadith narrators in Book of Bukhari through SPADE algorithm"}
+{"query_id": "en-37", "key": "doi:10.23917/profetika.v27i03.13864", "grade": 1, "title": "A Critical Study of Disparities in Charity Hadith: An Isnād-cum-Matn Analysis of Sahih al-Bukhari and Sahih Muslim"}
+{"query_id": "en-37", "key": "doi:10.33102/jmqs.v22i1.619", "grade": 1, "title": "Signifikan Warna Hijau dalam Hadith Sahih al-Bukhari:  Peranannya Sebagai Elemen Nonfarmakologi Bagi Masalah Kebimbangan (Anxiety)"}
+{"query_id": "en-37", "key": "doi:10.33102/johs.v8i2.244", "grade": 1, "title": "Analisis Makna Kontekstual Hadis Peranan Ibu Terhadap Pembentukan Spiritual Anak Berdasarkan Hadis Sahih Al-Bukhari"}
+{"query_id": "en-37", "key": "doi:10.3389/fpsyg.2022.927697", "grade": 0, "title": "Hate the Sin, Love the Sinner: Examining the Role of Religiosity on Generation M’s Attitude Toward Purchasing Luxury Counterfeiting Products in Social Commerce"}
+{"query_id": "en-37", "key": "doi:10.32505/al-bukhari.v8i1.9375", "grade": 2, "title": "The Dichotomy in Evaluating Hadiths on the Dajjal's Tribulation: Analysis of Tirmidzi's Hasan Sahih Hadith vs Albani's Critique"}
+{"query_id": "en-37", "key": "doi:10.37231/jimk.2022.23.2.682", "grade": 1, "title": "Analisis Metode Penerangan Hadith Berʻillah Dalam Sahih Muslim Menurut Ḥamzah Al-Malyabārī [Analysis of Method of Explaining Hadith Al-ʻilal In Sahih Muslim According To Ḥamzah Al-Malyabārī]"}
+{"query_id": "en-38", "key": "doi:10.1163/26669773-bja10088", "grade": 2, "title": "Natural Rights and Asabiyyah: A Comparative Study of Locke and Ibn Khaldun"}
+{"query_id": "en-38", "key": "doi:10.12688/openreseurope.16148.2", "grade": 1, "title": "Genealogy, critique, and decolonisation: Ibn Khaldun and moving beyond filling the gaps"}
+{"query_id": "en-38", "key": "doi:10.3366/edinburgh/9781399522014.003.0006", "grade": 2, "title": "Ibn Khaldun: A Proto-modern Islamic Political Theory"}
+{"query_id": "en-38", "key": "doi:10.3366/edinburgh/9781399522014.001.0001", "grade": 1, "title": "The Birth and Evolution of Islamic Political Theory"}
+{"query_id": "en-38", "key": "doi:10.3389/fsoc.2026.1851253", "grade": 1, "title": "Knowledge hegemony and epistemic reclamation in Central Asian higher education: a community case study of Eastern scholastic heritage integration, sociological field dynamics, and the conditions for d"}
+{"query_id": "en-38", "key": "doi:10.61842/swq/v4i1.60", "grade": 2, "title": "Islamic Leadership Theory: A Comparative Analysis of The Concepts of Imamah By Al-Mawardi and Asabiyyah By Ibn Khaldun"}
+{"query_id": "en-38", "key": "doi:10.22452/jat.vol17no2.12", "grade": 3, "title": "Ibn Khaldun Theory of Asabiyyah and the Rise and Fall of the Mughals in South Asia"}
+{"query_id": "en-39", "key": "doi:10.1186/s41018-022-00124-z", "grade": 0, "title": "Umma and the nation-state: dilemmas in refuge ethics"}
+{"query_id": "en-39", "key": "doi:10.3366/edinburgh/9781399516129.003.0002", "grade": 2, "title": "The Caliphate and the Natural and Human Cycles"}
+{"query_id": "en-39", "key": "doi:10.1016/j.jtumed.2025.07.013", "grade": 0, "title": "How golden age Arab-Islamic scholars revolutionized sleep physiology and dream analysis"}
+{"query_id": "en-39", "key": "doi:10.1111/arcm.12709", "grade": 0, "title": "Silver recycling in the Viking Age: Theoretical and analytical approaches"}
+{"query_id": "en-40", "key": "doi:10.31436/ijfus.v10i2.443", "grade": 2, "title": "The Usul Al-Fiqh Approach in MUI Fatwa No. 44 of 2020: Fiqh Principles for Products not Eligible for Halal Certification"}
+{"query_id": "en-40", "key": "doi:10.54940/si64178169", "grade": 1, "title": "The relationship teased between the science of the principles of jurisprudence Usul al-Fiqh and principles of interpretation Usul al-Tafsir"}
+{"query_id": "en-40", "key": "doi:10.1093/oxfordhb/9780199679010.013.30", "grade": 2, "title": "The Historiography of Sunni Usul al-Fiqh"}
+{"query_id": "en-41", "key": "doi:10.3389/fpubh.2022.859831", "grade": 0, "title": "How is “solidarity” understood in discussions about contact tracing apps? An overview"}
+{"query_id": "en-41", "key": "doi:10.3389/fpsyg.2022.1019898", "grade": 0, "title": "The role of social exclusion in the formation of suicidal ideation among the elderly in rural pension institutions"}
+{"query_id": "en-41", "key": "doi:10.1177/1368431011423589", "grade": 3, "title": "From mechanical to organic solidarity, and back"}
+{"query_id": "en-41", "key": "doi:10.3389/fsoc.2026.1739469", "grade": 1, "title": "Balancing pressure and support: family influences on female students’ educational choices and academic integrity in the UAE"}
+{"query_id": "en-41", "key": "doi:10.3389/fpsyg.2025.1566773", "grade": 0, "title": "When breast cancer patients participate in ritual interactive activities: the mechanism of perceived emotional synchrony on health information avoidance"}
+{"query_id": "en-41", "key": "doi:10.1080/03071022.2025.2431396", "grade": 0, "title": "Trusting the postman: prosecuting theft and managing sickness in the British Post Office, c.1860–1910"}
+{"query_id": "en-41", "key": "doi:10.3389/fsoc.2024.1251164", "grade": 1, "title": "Moral landscapes and morally meaningful encounters: how interaction ritual connects conversation analysis and cultural sociology"}
+{"query_id": "en-41", "key": "doi:10.1186/s12992-025-01170-z", "grade": 1, "title": "Understandings and practices of solidarity in global health: a scoping review of the literature"}
+{"query_id": "en-41", "key": "doi:10.1057/s41290-020-00120-z", "grade": 1, "title": "Social distancing as a critical test of the micro-sociology of solidarity"}
+{"query_id": "en-41", "key": "doi:10.1155/jare/5295292", "grade": 1, "title": "Socioeconomic Factors Influencing the Growth and Sustainability of the Village Movement"}
+{"query_id": "en-41", "key": "doi:10.3389/fsoc.2025.1635582", "grade": 1, "title": "Revisiting the classics on secularization theory"}
+{"query_id": "en-41", "key": "doi:10.3389/fspor.2025.1616394", "grade": 0, "title": "The impact of residents' knowledge and perception of marine sports tourism destinations on post-COVID-19 tourism attitudes: the mediating effect of tourism acceptance and moderating effect of place id"}
+{"query_id": "en-41", "key": "doi:10.1177/00380261231212764", "grade": 1, "title": "Suicide as slow death: Towards a haunted sociology of suicide"}
+{"query_id": "en-41", "key": "doi:10.1007/s40592-023-00179-7", "grade": 1, "title": "How did organ donation in Israel become a club membership model? From civic to communal solidarity in organ sharing"}
+{"query_id": "en-41", "key": "doi:10.3389/fpsyg.2025.1476857", "grade": 0, "title": "Inheritance and development of traditional martial arts under the perspective of group dynamics: a case study of Ma’s Tongbei martial arts"}
+{"query_id": "en-41", "key": "doi:10.3389/fsoc.2025.1492785", "grade": -1, "title": "The movement of class: on occupation and everyday mobility patterns in the United States"}
+{"query_id": "en-41", "key": "doi:10.1016/j.qrmh.2025.100033", "grade": 0, "title": "Reimagining the role of emotion in healthcare research"}
+{"query_id": "en-41", "key": "doi:10.1016/j.heliyon.2024.e41095", "grade": 0, "title": "Advancements and trends in cooperative economy research — A Knowledge Map analysis based on CiteSpace and Bibliometrix"}
+{"query_id": "en-41", "key": "doi:10.3389/fpsyg.2025.1571796", "grade": 0, "title": "Mazu belief and happiness: a sequential mediation model involving mental health and positive emotions among Taiwanese followers"}
+{"query_id": "en-42", "key": "doi:10.1093/phe/phag025", "grade": 0, "title": "Despair is Not Hopelessness: Autonomy and Behavioral Interventions for Deaths of Despair"}
+{"query_id": "en-42", "key": "doi:10.1007/s11158-025-09728-9", "grade": 0, "title": "Let Them Eat Plants! Two Arguments for Raising Children on a (Predominantly) Plant-Based Diet"}
+{"query_id": "en-42", "key": "doi:10.1177/15248380251343185", "grade": 0, "title": "Technology-Facilitated Gender-Based Violence Against Politically Active Women: A Systematic Review of Psychological and Political Consequences and Women’s Coping Behaviors"}
+{"query_id": "en-42", "key": "doi:10.3389/fpubh.2026.1865508", "grade": 0, "title": "Mind over matter: psychological insights for effective weight reduction through exercise in university students"}
+{"query_id": "en-42", "key": "doi:10.3389/fpsyg.2026.1828786", "grade": 0, "title": "Reflective–dialogic classroom climate and adolescents’ academic purpose: a multilevel moderated mediation model"}
+{"query_id": "en-42", "key": "doi:10.1093/poq/nfag030", "grade": 0, "title": "Correcting Misperceptions Across Contexts: The Political Impact of Gender Inequality Information in Japan and South Korea"}
+{"query_id": "en-42", "key": "doi:10.1093/oso/9780192858122.003.0008", "grade": 2, "title": "Capturing Cognitive Dissonance"}
+{"query_id": "en-42", "key": "doi:10.1093/poq/nfag027", "grade": 0, "title": "Who Reads Criticism Matters: How Selective Exposure Affects Public Backlash to Foreign Shaming"}
+{"query_id": "en-42", "key": "doi:10.2147/jmdh.s616627", "grade": 0, "title": "Home‑Based Nutritional Management After Pediatric Liver Transplantation: Dilemmas and Needs from Dual Perspectives"}
+{"query_id": "en-42", "key": "doi:10.3389/fspor.2026.1736997", "grade": 0, "title": "“Burying the proud part of my body”: a Chinese student-athlete's autoethnography from concussion recovery to role exit"}
+{"query_id": "en-42", "key": "doi:10.1093/jacamr/dlag197", "grade": 0, "title": "General practitioners’ perspectives on barriers and facilitators of the implementation of the ANTIBIORESIST antibiotic stewardship audit and feedback intervention: a qualitative interview study among "}
+{"query_id": "en-43", "key": "doi:10.1177/26323524261488419", "grade": 1, "title": "Investigating effect versus impact in a participatory action research project: Building end-of-life communication competence in residential care facilities for older people"}
+{"query_id": "en-43", "key": "doi:10.1093/hebz/9780198869443.003.0040", "grade": 2, "title": "Mixed Methods Research: Combining Quantitative and Qualitative Research"}
+{"query_id": "en-43", "key": "doi:10.3389/fpsyg.2026.1689528", "grade": 1, "title": "The relationship between nurses’ stressors and work engagement among Chinese nurses: the chain-mediating effect of career resilience and team job crafting"}
+{"query_id": "en-43", "key": "doi:10.1177/15248380251355892", "grade": 0, "title": "The Human Rights Challenges Experienced by Queer Youth in Out-of-Home Care: A Systematic Scoping Review"}
+{"query_id": "en-43", "key": "doi:10.1093/hebz/9780198869443.003.0039", "grade": 2, "title": "Breaking Down the Quantitative/Qualitative Divide"}
+{"query_id": "en-43", "key": "doi:10.3390/healthcare14172810", "grade": 0, "title": "Digital Health Revolution in Saudi Arabia: A Narrative Review of Healthcare Transformation"}
+{"query_id": "en-43", "key": "doi:10.2147/amep.s621018", "grade": 1, "title": "Developing an Accreditation Framework for Postgraduate Medical Speciality Education in Low-Resource Settings: A Qualitative Study from Sudan"}
+{"query_id": "en-43", "key": "doi:10.1186/s12912-026-04917-0", "grade": 2, "title": "The relationship between spiritual well-being and moral resilience in nursing students: a mixed-methods study"}
+{"query_id": "en-43", "key": "doi:10.1371/journal.pone.0358485", "grade": 0, "title": "Modifiable determinants of adherence to tyrosine kinase inhibitors in classical myeloproliferative neoplasms: A mixed-methods systematic review protocol"}
+{"query_id": "en-43", "key": "doi:10.1002/advs.76252", "grade": 0, "title": "Chiral‐Induced Spin Selectivity Effect in a 1 nm Thin 1,1′‐Binaphthyl‐2,2′‐diyl Hydrogenphosphate Self‐Assembled Monolayer on Nickel Oxide"}
+{"query_id": "en-43", "key": "doi:10.1016/j.ijnsa.2026.100659", "grade": 0, "title": "Facilitators and barriers to innovation and research capacity among clinical nurses: A qualitative systematic review"}
+{"query_id": "en-43", "key": "doi:10.3389/fmed.2026.1799077", "grade": 0, "title": "Development and pilot study of family-centered neonatal palliative care"}
+{"query_id": "en-43", "key": "doi:10.1016/j.isci.2026.116872", "grade": 0, "title": "Coupled interactions between photovoltaic systems and urban thermal environment"}
+{"query_id": "en-43", "key": "doi:10.1002/advs.76294", "grade": 0, "title": "Autonomous High‐Throughput Characterization of Liquid‐Liquid Phase Behavior"}
+{"query_id": "en-43", "key": "doi:10.1371/journal.pntd.0014162", "grade": 0, "title": "Qualitative risk assessment of Japanese encephalitis virus introduction and transmission in Pacific Island countries and territories"}
+{"query_id": "en-43", "key": "doi:10.23938/assn.1176", "grade": 0, "title": "Non-pharmacological interventions and quality of life in female survivors of hormone receptor-positive breast cancer receiving adjuvant endocrine therapy: A systematic review"}
+{"query_id": "en-44", "key": "doi:10.1111/mepo.12543", "grade": 2, "title": "The Syrian Refugee Crisis and the International Community"}
+{"query_id": "en-44", "key": "doi:10.1111/j.1475-4967.1999.tb00334.x", "grade": 0, "title": "Concept Paper: The Palestinian Refugee Problem and the Right of Return"}
+{"query_id": "en-44", "key": "doi:10.1017/rms.2018.91", "grade": 2, "title": "The Effect of Refugee Integration on Migrant Labor in Jordan"}
+{"query_id": "en-44", "key": "doi:10.5089/9798229041621.086.ch001", "grade": 1, "title": "Regional Economic Outlook Update, Middle East and Central Asia, April 2026: War in the Middle East: Economic Spillovers and Policy Challenges"}
+{"query_id": "en-45", "key": "doi:10.3390/bs16081326", "grade": 1, "title": "Development of Interactional Synchrony: Examining the Role of Maternal Emotion Dysregulation"}
+{"query_id": "en-45", "key": "doi:10.3390/bs16081393", "grade": 0, "title": "Artificial Intelligence Connectedness: Theoretical Reconstruction of Connectedness and Its Impacts on Adolescent Mental Health"}
+{"query_id": "en-45", "key": "doi:10.18502/ijps.v21i2.21220", "grade": 2, "title": "Investigating the Relationship between Childhood Trauma and Attachment Styles with Prolonged Grief Symptoms"}
+{"query_id": "en-45", "key": "doi:10.3390/bs16071170", "grade": 2, "title": "Resource Barrier Versus Resource Drain: Adult Attachment Differentially Moderates the Impact of Social Support on Well-Being Through Need Satisfaction"}
+{"query_id": "en-45", "key": "doi:10.4102/jamba.v18i1.2127", "grade": 0, "title": "Exploring psychological preparedness for volcanic hazards in early childhood education: A sequential explanatory mixed-methods approach in Ternate Island"}
+{"query_id": "en-45", "key": "doi:10.3389/fpsyt.2026.1899748", "grade": 0, "title": "Intangible cultural heritage as school-based psychosocial support for left-behind adolescents in rural China: a framework and preliminary pilot study"}
+{"query_id": "en-45", "key": "doi:10.3389/fpsyg.2026.1829202", "grade": 0, "title": "The impact of a mixed exercise intervention on the physical and mental health of left-behind children: a randomized controlled trial combining sports games and ball sports"}
+{"query_id": "en-45", "key": "doi:10.7759/cureus.113935", "grade": 2, "title": "Child Abandonment, Developmental Harm, and Permanency Planning: A Systematic Review of Attachment, Trauma, and Termination of Parental Rights"}
+{"query_id": "en-45", "key": "doi:10.1111/jan.70494", "grade": 0, "title": "Core Components of Effective Home Visiting Programmes and Parenting Interventions Delivered by Nurses and Midwives—A Scoping Review"}
+{"query_id": "en-45", "key": "doi:10.3390/bs16071113", "grade": 0, "title": "Chasing Happily Ever After: Psychometric Development and Nomological Validation of the Rescue Fantasy Beliefs Scale"}
+{"query_id": "en-46", "key": "doi:10.1038/s41598-026-65758-0", "grade": 2, "title": "Optimizing irrigation scheduling in apple orchards: soil moisture thresholds balance yield, fruit quality, and water use efficiency"}
+{"query_id": "en-46", "key": "doi:10.3390/foods15173066", "grade": 0, "title": "Farmland and Cropping Pattern Dynamics in Myanmar: Implications for Food Security and Sustainable Agriculture"}
+{"query_id": "en-46", "key": "doi:10.3390/biology15171448", "grade": 0, "title": "From Neglected Desert Vine to Promising Bio-Resource: Phytochemistry, Biological Activities, Poultry Applications, and Ecological Significance of Citrullus colocynthis (L.) Schrad."}
+{"query_id": "en-46", "key": "doi:10.3390/foods15173087", "grade": 0, "title": "Ethnogeographic Distribution of Nigerian Fermented Foods and the Prospects for Bioeconomy Improvements"}
+{"query_id": "en-46", "key": "doi:10.3389/fpls.2026.1904089", "grade": 1, "title": "Global meta-analysis of drought associated rice rhizosphere microbiome data and soil application of selected bacteria reveals potential of Pantoea dispersa for drought stress alleviation in rice plant"}
+{"query_id": "en-46", "key": "doi:10.3390/plants15172637", "grade": 2, "title": "From Mechanisms to Application: A Case-Based Review of Paulownia -Derived Biochar in Turfgrass Systems"}
+{"query_id": "en-46", "key": "doi:10.1007/s10040-026-03143-x", "grade": 2, "title": "Groundwater–surface water interactions and resilience to hydrological extremes in a data-sparse arid transboundary river basin: Insights from collaborative groundwater modelling"}
+{"query_id": "en-46", "key": "doi:10.1039/d6ra04237f", "grade": 0, "title": "A comprehensive review of methods for valorisation and production of bioproducts from various cassava wastes"}
+{"query_id": "en-46", "key": "doi:10.1038/s41467-026-76078-2", "grade": 1, "title": "Balancing energy, water, and ecology through renewable energy transitions in the Yellow River Basin"}
+{"query_id": "en-46", "key": "doi:10.1016/j.isci.2026.117297", "grade": 0, "title": "Heavy metal contamination and remediation in deep drilling across Chinese energy basins"}
+{"query_id": "en-47", "key": "doi:10.3389/fpls.2026.1904089", "grade": 0, "title": "Global meta-analysis of drought associated rice rhizosphere microbiome data and soil application of selected bacteria reveals potential of Pantoea dispersa for drought stress alleviation in rice plant"}
+{"query_id": "en-47", "key": "doi:10.3389/fpls.2026.1870041", "grade": 0, "title": "Modern approaches and future prospects in lettuce breeding for controlled environment agriculture"}
+{"query_id": "en-47", "key": "doi:10.3390/plants15172729", "grade": 2, "title": "Effects of Foliar-Applied PAA@Mn 3 O 4 Nanoparticles, Methyl Jasmonate, and γ-Aminobutyric Acid on Growth and Yield Performance of Sugar Beet ( Beta vulgaris L.) Under Salt-Affected Conditions"}
+{"query_id": "en-47", "key": "doi:10.3390/biology15171452", "grade": 1, "title": "Rice Cultivation Duration Drives Soil Organic Carbon Stabilization in Saline–Alkaline Paddy Soils via Mineral-Associated Organic Carbon Accumulation and Biological Pathways"}
+{"query_id": "en-47", "key": "doi:10.3390/plants15172573", "grade": 2, "title": "Optimization of Water–Nitrogen–Salinity Management for Improving Yield, Quality, and Resource Use Efficiency of Pigment Pepper Under Brackish Water Irrigation in Arid Regions"}
+{"query_id": "en-47", "key": "doi:10.1039/d6ra00386a", "grade": 0, "title": "Nanostructured antimicrobial fertilizers for sustainable agriculture: integrating targeted pathogen suppression with controlled nutrient release and enhanced crop productivity"}
+{"query_id": "en-47", "key": "doi:10.3390/plants15172714", "grade": 1, "title": "Time-Course Transcriptomic Analysis Identifies MsTIFY11B as a Promising Candidate Regulator of Salt–Alkali Tolerance in Alfalfa ( Medicago sativa L.)"}
+{"query_id": "en-47", "key": "doi:10.3389/fpls.2026.1931472", "grade": 0, "title": "UAV-based estimation of sunflower leaf flavonol content across multiple flight heights using RGB–multispectral canopy features and machine learning"}
+{"query_id": "en-47", "key": "doi:10.3390/s26175493", "grade": 0, "title": "Design and Performance Analysis of Split Ring Resonator-Based Sensor for Soil Moisture Content Characterization"}
+{"query_id": "en-47", "key": "doi:10.1002/pei3.70210", "grade": 0, "title": "Multifactorial Role of Phytogenic CeO 2 NPs in Crop Improvement and Stress Alleviation: A Mechanistic Overview"}
+{"query_id": "en-47", "key": "doi:10.3389/fpls.2026.1914554", "grade": 0, "title": "Salicylic acid exerts effects on regulating flower bud differentiation and nutrient contents in red radish"}
+{"query_id": "en-47", "key": "doi:10.1021/acsomega.6c03840", "grade": 0, "title": "Characterization\nof Biochars from Different Origins\nand Their Effects on the Physical-Hydric Properties and Water Use\nEfficiency in Commercial Substrates"}
+{"query_id": "en-47", "key": "doi:10.3390/plants15172672", "grade": 0, "title": "Effects of the Lower Irrigation Limit and Drip Irrigation Flow Rate on Root Traits and Bacterial Community Structure of Tomatoes Grown in Coconut Coir"}
+{"query_id": "en-47", "key": "doi:10.3390/plants15172635", "grade": 3, "title": "Salt Tolerance and Physiological Responses at the Seedling, Vegetative, and Reproductive Stages of Thai Jasmine Rice KDML105 and Its Genetically Improved Variety (RD73) and Line (TSKC1-144)"}
+{"query_id": "en-47", "key": "doi:10.3389/fpls.2026.1913861", "grade": 0, "title": "Combining non-microbial biostimulants and different application methods affects yield, antioxidant activity, nutritional and functional value of pea and arugula microgreens"}
+{"query_id": "en-47", "key": "doi:10.3390/plants15172620", "grade": 2, "title": "Calcium Sources Mitigate Salt Stress and Improve the Physiological and Productive Performance of Bell Peppers"}
+{"query_id": "en-47", "key": "doi:10.31015/jaefs.2022.2.8", "grade": 2, "title": "Estimating crop yield under conditions of soil water deficit and salinity stress with crop water productivity model"}
+{"query_id": "en-47", "key": "doi:10.1111/j.1439-037x.1990.tb00792.x", "grade": 1, "title": "Microbial Population and Yield of Wheat in Relation to Soil Salinity"}
+{"query_id": "en-47", "key": "doi:10.3390/plants15172653", "grade": 0, "title": "Wheat Drought Management: A Broader Prospect"}
+{"query_id": "en-47", "key": "doi:10.29321/maj.10.100327", "grade": 1, "title": "Genetic Divergence in Bread Wheat (Triticum aestivum L.) Germplasm under Alkali Soil"}
+{"query_id": "en-47", "key": "doi:10.18639/rabm.2015.01.200317", "grade": 0, "title": "Diversity of Wild Edible Mushrooms in Indian Subcontinent and Its Neighboring Countries"}
+{"query_id": "en-47", "key": "doi:10.1093/sumbio/qvag037", "grade": 0, "title": "Optimizing rhizosphere metabolic circular economy toward sustainable ecosystems"}
+{"query_id": "en-47", "key": "doi:10.1111/jac.12632", "grade": 2, "title": "Effects of different shallow and saline groundwater depths on soil salinity, evapotranspiration, grain yield and spike traits of winter wheat"}
+{"query_id": "en-47", "key": "doi:10.3390/plants15172565", "grade": 0, "title": "Rhizosphere Bacterial Communities of Two Coastal Halophytes Under Salinity–Flooding Stress"}
+{"query_id": "en-47", "key": "doi:10.1093/ismeco/ycag242", "grade": 0, "title": "Oil composition determines microbial preference for carbon source between hydrocarbons and Necromass in water droplets within crude shale oil"}
+{"query_id": "en-48", "key": "doi:10.1038/s41467-026-75606-4", "grade": 0, "title": "A global feasibility gap in resilient island energy transitions"}
+{"query_id": "en-48", "key": "doi:10.22541/au.167407902.22729365/v1", "grade": 0, "title": "Green Synthesis of TiO2 Nanoparticles to Enhance the Efficiency of existing Solar Panels"}
+{"query_id": "en-48", "key": "doi:10.1515/htmp-2022-0273", "grade": 0, "title": "Enhancing the efficiency of polytetrafluoroethylene-modified silica hydrosols coated solar panels by using artificial neural network and response surface methodology"}
+{"query_id": "en-48", "key": "doi:10.3390/s26165187", "grade": 0, "title": "Monitub: A Low-Cost Real-Time System for Long-Term Methane Emissions Monitoring from Inland Waterbodies"}
+{"query_id": "en-48", "key": "doi:10.1111/risa.70347", "grade": 0, "title": "When There's No November Rain: Developing a Parametric Insurance for Hydroelectric Energy Generators in Brazil"}
+{"query_id": "en-48", "key": "doi:10.1038/s41598-026-56410-y", "grade": 0, "title": "Research on glass surface defect detection method based on shadowgraphy imaging and improved YOLOv11n"}
+{"query_id": "en-48", "key": "doi:10.54899/dcs.v23i89.5186", "grade": 2, "title": "Influence of installation temperature on the efficiency of photovoltaic solar panels: experimental analysis with embedded system"}
+{"query_id": "en-48", "key": "doi:10.3389/fpls.2026.1884064", "grade": 0, "title": "Biotic factors dominate carbon fluxes and budget of a drip-irrigated and plastic-mulched cotton system in an arid oasis of Northwest China"}
+{"query_id": "en-48", "key": "doi:10.3390/mi17080970", "grade": 0, "title": "Multifunctional MXene-Based Nanomaterials in Optoelectronics: From Interfacial Engineering to Device"}
+{"query_id": "en-48", "key": "doi:10.2139/ssrn.5578773", "grade": 1, "title": "The Impact of Dust on the Performance and Efficiency of Solar Panels"}
+{"query_id": "en-48", "key": "doi:10.1016/j.isci.2026.117418", "grade": 0, "title": "A review of low-, medium-, and high-temperature thermoelectric materials for thermoelectric generators"}
+{"query_id": "en-48", "key": "doi:10.1186/s40580-026-00576-8", "grade": 1, "title": "Strategies for mitigating surface and interface defects in CIGS/perovskite tandem solar cells: a comprehensive review"}
+{"query_id": "en-48", "key": "doi:10.1038/s41467-026-76261-5", "grade": 0, "title": "Wide field-of-view anisotropic optoelectronic resistive memory for monocular in-sensor 3D motion perception and localization system"}
+{"query_id": "en-48", "key": "doi:10.1002/advs.76246", "grade": 0, "title": "Dual‐Wavelength Control of Charge Accumulation in Rubrene Microcrystals with Anisotropic Conductivity"}
+{"query_id": "en-49", "key": "doi:10.7591/cornell/9781501747953.003.0025", "grade": 3, "title": "Principles of Integrated Pest Management"}
+{"query_id": "en-49", "key": "doi:10.1093/biosci/biag052", "grade": 0, "title": "Species identification, discovery, and biomonitoring: Strategic priorities for DNA barcoding in Europe, set in a global context"}
+{"query_id": "en-49", "key": "doi:10.1039/d6ra04237f", "grade": 0, "title": "A comprehensive review of methods for valorisation and production of bioproducts from various cassava wastes"}
+{"query_id": "en-49", "key": "doi:10.3390/insects17060641", "grade": 1, "title": "Behavioral and Electrophysiological Evidence for Repellency of Phytolacca americana (Pokeweed) Fruit Extract in Plutella xylostella"}
+{"query_id": "en-49", "key": "doi:10.3390/plants15172724", "grade": 0, "title": "Pre-Visual Detection of Pine Wilt Disease Using an Optimized PSRI Derived from Hyperspectral Drone Imagery"}
+{"query_id": "en-49", "key": "doi:10.1002/advs.77774", "grade": 0, "title": "MAPA: A Semantic Network Framework for Functional Module Discovery and Interpretation in Multi‐Omics Data"}
+{"query_id": "en-49", "key": "doi:10.3389/fimmu.2026.1937314", "grade": 0, "title": "Phosphoregulation of interleukin-1 receptor-associated kinase 1 in inflammatory signaling"}
+{"query_id": "en-49", "key": "doi:10.3389/frai.2026.1848787", "grade": 1, "title": "Deep convolutional neural network-based automated identification and classification of mungbean foliar diseases"}
+{"query_id": "en-49", "key": "doi:10.1016/j.isci.2026.117334", "grade": 2, "title": "From chemical control to ecological resilience: Biological control and integrated pest management in arid agriculture"}
+{"query_id": "en-49", "key": "doi:10.1039/d6ra00386a", "grade": 1, "title": "Nanostructured antimicrobial fertilizers for sustainable agriculture: integrating targeted pathogen suppression with controlled nutrient release and enhanced crop productivity"}
+{"query_id": "en-49", "key": "doi:10.3389/fphys.2026.1847124", "grade": 1, "title": "Emergence of new resistances to Cydia pomonella Granulovirus : insights from 12 years of monitoring"}
+{"query_id": "en-49", "key": "doi:10.3390/insects17080795", "grade": 2, "title": "Integrated Pest Management of Fruit Mites in Apple Orchards: Biological and Chemical Control, Resistance Management, and Regional Perspectives from Southeastern Kazakhstan"}
+{"query_id": "en-49", "key": "doi:10.3389/finsc.2026.1868457", "grade": 1, "title": "Novel dsRNA designs increase the stability and bioefficacy of RNAi-based pesticides for Varroa destructor"}
+{"query_id": "en-49", "key": "doi:10.3390/insects17080758", "grade": 2, "title": "Current Status of Pseudaulacaspis pentagona (Targioni-Tozzetti): Context, Impact and Challenges for Integrated Management in Ecuador"}
+{"query_id": "en-49", "key": "doi:10.3389/fnut.2026.1829858", "grade": 0, "title": "Indigenous food systems of the Garo Hills of Meghalaya: nutritional composition and potential health benefits of traditional green leafy vegetables"}
+{"query_id": "en-49", "key": "doi:10.3389/fpubh.2026.1825899", "grade": 1, "title": "Worldwide unintentional acute pesticide poisonings: reassessing the occupational and non-occupational burden"}
+{"query_id": "en-49", "key": "doi:10.5005/jp-journals-10071-25215", "grade": 0, "title": "Hantavirus: A Comprehensive Contemporary Review of Virology, Global Epidemiology, Clinical Variants, Diagnosis, Treatment, and Intensive Care Management"}
+{"query_id": "en-49", "key": "doi:10.3390/plants15162528", "grade": 0, "title": "Agronomic, Hormonal, and Seed Quality Responses of Soybeans to Four Spray Treatment Regimes Under Irrigated Conditions in Xinjiang: A Three-Year Field Study"}
+{"query_id": "en-49", "key": "doi:10.1093/sumbio/qvaf011", "grade": 1, "title": "Biological resources driving productivity: bioinputs for sustainable plant agriculture in Brazil"}
+{"query_id": "en-49", "key": "doi:10.3389/fpls.2026.1940943", "grade": 0, "title": "Integrated transcriptome and metabolome analysis reveals key genes and metabolic pathways regulating growth and development in Polygonatum cyrtonema Hua"}
+{"query_id": "en-50", "key": "doi:10.1038/s43247-026-03887-0", "grade": 0, "title": "Amazonian trees under long-term drought exposure are more resilient to El Niño extreme"}
+{"query_id": "en-50", "key": "doi:10.1016/j.aninu.2026.02.011", "grade": 0, "title": "Dietary taurine supplementation ameliorates growth performance, intestinal health, and environmental stress tolerance in summer-reared Megalobrama amblycephala"}
+{"query_id": "en-50", "key": "doi:10.64903/1480-6800.20.4.317", "grade": 3, "title": "Accounting for Level Decline in the Dead Sea: Land Use and Land Cover Changes, 1984–2015"}
+{"query_id": "en-50", "key": "doi:10.3390/plants15172568", "grade": 0, "title": "Comparative Effect of Extraction Techniques on the Phenolic Content and Antioxidant and Antigenotoxic Activities of Rubus saxatilis L."}
+{"query_id": "en-50", "key": "doi:10.1016/j.ijppaw.2026.101280", "grade": 0, "title": "First report of Centrocestus formosanus infection associated with mass mortality in the critically endangered Chinese Bahaba ( Bahaba taipingensis )"}
+{"query_id": "en-50", "key": "doi:10.3390/plants15172673", "grade": 1, "title": "The Responses of Aquatic Plants to Water-Level Fluctuation: A Review"}
+{"query_id": "en-50", "key": "doi:10.3389/fnut.2026.1801674", "grade": 0, "title": "Flavonoids: biological activities, nutritional and immunological aspects, therapeutic potential, food applications, and human health benefits—A comprehensive review"}
+{"query_id": "en-50", "key": "doi:10.5697/qpun2882", "grade": 2, "title": "Analyzing Ogurja Island’s shoreline changes in response to the Caspian Sea water level decline"}
+{"query_id": "en-50", "key": "doi:10.1016/j.onehlt.2026.101559", "grade": 0, "title": "A systematic review of Leptospira and leptospirosis in wildlife: A global perspective"}
+{"query_id": "en-50", "key": "doi:10.5194/egusphere-egu26-22999", "grade": 2, "title": "Hydro-Mechanical numerical Modeling of Water-Level-Induced Seismicity: Insights from Historic Dead Sea Fluctuations"}
+{"query_id": "en-50", "key": "doi:10.1002/ece3.74314", "grade": 0, "title": "Diversity and Species Richness of Lepidopteran Stemborers and Their Host Plants Across Major Vegetation Mosaics of East Africa"}
+{"query_id": "en-50", "key": "doi:10.23939/ep2026.01.094", "grade": 2, "title": "Environmental risks related to the water level decline in the Caspian Sea"}
+{"query_id": "en-50", "key": "doi:10.1617/s11527-026-03231-0", "grade": 0, "title": "Unlocking unexplained characteristics of MgO: a review by RILEM TC 311-MBC"}
+{"query_id": "en-50", "key": "doi:10.1016/j.crfs.2026.101557", "grade": 0, "title": "Microplastics in food production systems: Sources, exposure pathways, and gastrointestinal health effects"}
+{"query_id": "ar-19", "key": "doi:10.1371/journal.pgph.0007336", "grade": 0, "title": "Amplifying Coaches’ voices from the implementation of the MindSKILLZ youth mental health program in Kenya: A critical discourse analysis"}
+{"query_id": "ar-19", "key": "doi:10.1371/journal.pgph.0007337", "grade": 0, "title": "Tell people and lose what I have: Care-seeking, concealment, and disclosure during Sierra Leone’s 2025 clade IIb mpox outbreak"}
+{"query_id": "ar-19", "key": "doi:10.1371/journal.pone.0358485", "grade": 0, "title": "Modifiable determinants of adherence to tyrosine kinase inhibitors in classical myeloproliferative neoplasms: A mixed-methods systematic review protocol"}
+{"query_id": "ar-25", "key": "doi:10.1371/journal.pgph.0007337", "grade": 0, "title": "Tell people and lose what I have: Care-seeking, concealment, and disclosure during Sierra Leone’s 2025 clade IIb mpox outbreak"}
+{"query_id": "ar-25", "key": "doi:10.1371/journal.pone.0358485", "grade": 0, "title": "Modifiable determinants of adherence to tyrosine kinase inhibitors in classical myeloproliferative neoplasms: A mixed-methods systematic review protocol"}
+{"query_id": "ar-25", "key": "doi:10.1371/journal.pgph.0007336", "grade": 0, "title": "Amplifying Coaches’ voices from the implementation of the MindSKILLZ youth mental health program in Kenya: A critical discourse analysis"}
+{"query_id": "ar-26", "key": "doi:10.1371/journal.pgph.0007336", "grade": 0, "title": "Amplifying Coaches’ voices from the implementation of the MindSKILLZ youth mental health program in Kenya: A critical discourse analysis"}
+{"query_id": "ar-26", "key": "doi:10.1371/journal.pone.0358485", "grade": 0, "title": "Modifiable determinants of adherence to tyrosine kinase inhibitors in classical myeloproliferative neoplasms: A mixed-methods systematic review protocol"}
+{"query_id": "ar-26", "key": "doi:10.1371/journal.pgph.0007337", "grade": 0, "title": "Tell people and lose what I have: Care-seeking, concealment, and disclosure during Sierra Leone’s 2025 clade IIb mpox outbreak"}
+{"query_id": "ar-34", "key": "doi:10.34120/joe.v27i107.2421", "grade": 2, "title": "فاعلية بعض استراتيجيات التعلم الصفي النشط في تنمية تحصيل الجغرافيا والمهارات الإبداعية لدى طالبات الصف الثالث المتوسط ذوات التحصيل المنخفض"}
+{"query_id": "ar-34", "key": "doi:10.1371/journal.pgph.0007336", "grade": 0, "title": "Amplifying Coaches’ voices from the implementation of the MindSKILLZ youth mental health program in Kenya: A critical discourse analysis"}
+{"query_id": "ar-34", "key": "doi:10.1371/journal.pgph.0007337", "grade": 0, "title": "Tell people and lose what I have: Care-seeking, concealment, and disclosure during Sierra Leone’s 2025 clade IIb mpox outbreak"}
+{"query_id": "ar-34", "key": "doi:10.1371/journal.pone.0358485", "grade": 0, "title": "Modifiable determinants of adherence to tyrosine kinase inhibitors in classical myeloproliferative neoplasms: A mixed-methods systematic review protocol"}
+{"query_id": "ar-34", "key": "doi:10.34120/joe.v31i121.2851", "grade": 2, "title": "أثر استخدام استراتيجيات التعلم النشط في تحسين التحصيل في مادة التربية الإسلامية لدى طلبة الصف العاشر الأساسي في الأردن"}
+{"query_id": "ar-37", "key": "doi:10.1371/journal.pgph.0007336", "grade": 0, "title": "Amplifying Coaches’ voices from the implementation of the MindSKILLZ youth mental health program in Kenya: A critical discourse analysis"}
+{"query_id": "ar-37", "key": "doi:10.1371/journal.pone.0358485", "grade": 0, "title": "Modifiable determinants of adherence to tyrosine kinase inhibitors in classical myeloproliferative neoplasms: A mixed-methods systematic review protocol"}
+{"query_id": "ar-37", "key": "doi:10.1371/journal.pgph.0007337", "grade": 0, "title": "Tell people and lose what I have: Care-seeking, concealment, and disclosure during Sierra Leone’s 2025 clade IIb mpox outbreak"}
+{"query_id": "ar-39", "key": "doi:10.1371/journal.pgph.0007336", "grade": 0, "title": "Amplifying Coaches’ voices from the implementation of the MindSKILLZ youth mental health program in Kenya: A critical discourse analysis"}
+{"query_id": "ar-39", "key": "doi:10.1371/journal.pgph.0007337", "grade": 0, "title": "Tell people and lose what I have: Care-seeking, concealment, and disclosure during Sierra Leone’s 2025 clade IIb mpox outbreak"}
+{"query_id": "ar-39", "key": "doi:10.1371/journal.pone.0358485", "grade": 0, "title": "Modifiable determinants of adherence to tyrosine kinase inhibitors in classical myeloproliferative neoplasms: A mixed-methods systematic review protocol"}
+{"query_id": "ar-40", "key": "doi:10.1371/journal.pgph.0007337", "grade": 0, "title": "Tell people and lose what I have: Care-seeking, concealment, and disclosure during Sierra Leone’s 2025 clade IIb mpox outbreak"}
+{"query_id": "ar-40", "key": "doi:10.1371/journal.pone.0358485", "grade": 0, "title": "Modifiable determinants of adherence to tyrosine kinase inhibitors in classical myeloproliferative neoplasms: A mixed-methods systematic review protocol"}
+{"query_id": "ar-40", "key": "doi:10.1371/journal.pgph.0007336", "grade": 0, "title": "Amplifying Coaches’ voices from the implementation of the MindSKILLZ youth mental health program in Kenya: A critical discourse analysis"}
+{"query_id": "ar-40", "key": "doi:10.35632/citj.v25i98.1917", "grade": 2, "title": "آراء أبي الحسن الأشعري في مسائل أصول الفقه وأثرها في اختياراته الكلامية"}
+{"query_id": "ar-40", "key": "doi:10.35632/citj.v25i99.2919", "grade": 2, "title": "مقصد إصلاح العقل في القرآن وتجليات العقلانية في العلوم الشرعية"}
+{"query_id": "ar-46", "key": "doi:10.31185/lark.vol1.iss40.1689", "grade": 0, "title": "العلية  المبادئ الاساسية والحلول المقترحة"}
+{"query_id": "ar-48", "key": "doi:10.51984/x1j8za28", "grade": 0, "title": "Influence of Elevated Curing Temperatures on Ultrasonic Pulse Velocity in Portland Cement and Fly Ash Concretes"}
+{"query_id": "ar-49", "key": "doi:10.1371/journal.pgph.0007336", "grade": 0, "title": "Amplifying Coaches’ voices from the implementation of the MindSKILLZ youth mental health program in Kenya: A critical discourse analysis"}
+{"query_id": "ar-49", "key": "doi:10.1371/journal.pone.0358485", "grade": 0, "title": "Modifiable determinants of adherence to tyrosine kinase inhibitors in classical myeloproliferative neoplasms: A mixed-methods systematic review protocol"}

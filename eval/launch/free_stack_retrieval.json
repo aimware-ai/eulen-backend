@@ -1,6 +1,6 @@
 {
   "_set": "free-stack-retrieval-v1",
-  "_at": "2026-09-19T14:14:17.781044+00:00",
+  "_at": "2026-09-19T14:42:40.178404+00:00",
   "_what": "Precision@10 for the free academic stack before and after the query-construction, routing and fusion change, on the 100 queries §33.1 item 6 used.",
   "_grading": "the production model on the production route, 0-3 against the question on the work's own title and abstract, blind to which arm returned it; item 6's grader",
   "_relevant_at": 2,
@@ -19,11 +19,11 @@
     },
     "ar": {
       "queries": 50,
-      "before_precision_at_10": 0.1722,
+      "before_precision_at_10": 0.1682,
       "after_precision_at_10": 0.2885,
-      "paired_difference": 0.1163,
-      "low": 0.0302,
-      "high": 0.2107
+      "paired_difference": 0.1203,
+      "low": 0.0348,
+      "high": 0.2143
     }
   },
   "per_query": {
@@ -980,7 +980,7 @@
     "ar-46": {
       "before": {
         "precision": 0.0,
-        "returned": 3
+        "returned": 4
       },
       "after": {
         "precision": 0.1,
@@ -999,7 +999,7 @@
     },
     "ar-48": {
       "before": {
-        "precision": 0.4,
+        "precision": 0.2,
         "returned": 5
       },
       "after": {
