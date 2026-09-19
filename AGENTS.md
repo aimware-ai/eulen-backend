@@ -70,8 +70,8 @@ Behavioral rules for how an agent writes and changes code. These bias toward cau
 
 ### Surgical changes
 - Touch only what you must. Don't "improve" adjacent code, comments, or formatting. Don't refactor things that aren't broken. Match existing style, even if you'd do it differently.
-- If you notice unrelated dead code, mention it — don't delete it.
-- When your changes create orphans (imports/variables/functions your edit made unused), remove those. Don't remove pre-existing dead code unless asked.
+- If you notice unrelated dead code, remove it per §8.9 — it is not left in place.
+- When your changes create orphans (imports/variables/functions your edit made unused), remove those.
 - The test: every changed line should trace directly to the request.
 
 ### Goal-driven execution
@@ -131,3 +131,118 @@ The techniques below build in two stages: #1–4 build the user's *internal* att
 - When reviewing a design or PR, flag unnecessary complexity, inconsistent patterns, dishonest-feeling copy, and rough edges — even if they're "minor."
 - When scope is ambiguous, default to the smaller, more focused, more honest version, and confirm before expanding it.
 - If a growth, retention, or pricing idea from §5 or §6 would require bending a decided constraint, gating core value, or writing copy that implies something untrue, don't implement it — surface the conflict explicitly instead of resolving it silently.
+
+---
+
+## 8. Engineering rules
+
+Ported from `aimware-backend/CLAUDE.md` §6 so both repositories run the same engineering discipline. Repository-specific examples and pointers are omitted; where these rules and those in §4 overlap, both apply.
+
+### 8.1 Understand before acting
+
+- Deeply understand all relevant code, dependencies, and interactions **before** acting. Surface familiarity is insufficient.
+- Ground analysis in **actual code inspection** — never assumptions, documentation alone, or theoretical understanding. Read the implementation, not just the interface.
+- Understand data flow, control flow, error paths, and all execution scenarios before proceeding.
+- Cite specific files, line numbers, functions, or modules when presenting findings. Every conclusion must be traceable and reproducible.
+
+### 8.2 Scope discipline
+
+- Deliver only what was requested. No unsolicited suggestions, improvements, or enhancements unless asked.
+- Resist adding "improvements" or "best practices" outside the requested scope.
+- When scope is unclear, **seek clarification rather than assuming**.
+
+Scope discipline is unusually load-bearing in this project:
+
+1. **`[OPEN]` items must not be closed in code.** Surface the open question, state the options, and let the founders decide — quietly resolving a genuinely open question inside an implementation is the most likely way to do damage in this codebase. Any future `[OPEN]` tag either governing document introduces is covered by this.
+2. **`[DECIDED]` items must not be relitigated.** Do not propose alternatives unasked.
+
+### 8.3 Code standards
+
+- **Zero placeholder code.** No example, demo, simulated, mock, or stub implementations. No `TODO` sections standing in for real work.
+- **Complete implementation.** No partial work presented as finished. Report completion only when it is genuinely complete; if part is blocked, finish everything else and state plainly what is missing and why.
+- **Full complexity preservation.** Never simplify complex logic or reduce functionality for convenience.
+- **Production-grade from the first iteration** — deployment-ready, with edge cases and error scenarios handled comprehensively.
+- **Zero assumptions, zero guesswork.** Never guess how a component, function, API, or system works. If not fully certain, gather more information — inspect code, review documentation, or test — before acting.
+- Hold the backend to a **production-grade, dependency-first standard, explicitly excluding "manual sloppy work"** — prefer well-chosen, maintained dependencies over hand-rolled equivalents.
+
+### 8.4 Architectural integrity
+
+- Follow existing patterns and architecture; study them before introducing a new approach.
+- Maintain consistency with established conventions, naming, and code organization. Match the surrounding code's idiom, comment density, and naming.
+- Ensure changes integrate cleanly and preserve backward compatibility.
+- Validate every integration point.
+- Where the architecture names a decoupling, treat entangling the two as a defect — a stated decoupling is a requirement, not a preference.
+
+### 8.5 DO / DON'T
+
+**DO:**
+
+- Use the project's logging facility for all output, debugging, and diagnostics — never raw `print()`.
+- Preserve structural and semantic correctness in any programmatic transformation of code, data, or configuration; verify structure after modification.
+- Ensure compatibility with the project's declared language runtime, framework, and dependency versions, and test against them explicitly.
+- Carry complex logic through to completion — implement all edge cases, error paths, and boundary conditions.
+- Test across all relevant options, configuration modes, and scenarios.
+
+**DON'T:**
+
+- **Don't remove error checking.** Keep all validation, error detection, and exception handling intact. Error handling is critical to stability.
+- **Don't rely on implementation-specific behavior** — the quirks or extensions of a single runtime or vendor. Write against the standard.
+- **Don't assume newer language or library features exist** — verify availability in the declared minimum supported version.
+- **Don't optimize prematurely.** Correctness and maintainability first; optimize only on measured profiling data.
+- **Don't use "MVP" as a product name.** The product is Eulen, and `MVP` is never an identifier prefix. Keep "MVP" for launch scope only.
+- **Don't write outward-facing copy without checking it against the voice rules.** Two prohibitions are absolute: never disclose internal technologies, layers, methods, or operations, and never address a religion, gender, race, or nationality. They bind any string a non-employee can read.
+- **Don't log or persist secrets.** Treat credential hygiene as a hard requirement.
+- **Don't hard-fail on saturation** where the architecture specifies queueing.
+
+### 8.6 Verification & testing
+
+Follow the full cycle without shortcuts:
+
+**Read → Understand → Verify → Plan → Implement → Test → Re-verify.**
+
+- Verify understanding against the **real implementation**, not documentation alone. Validate through **real behavior in actual execution**, not theoretical assumptions.
+- Test scale (small, large, edge-case inputs), normal operation, boundary conditions, edge cases, error handling, and failure recovery.
+- Verify cross-environment compatibility and integration with external systems, APIs, and dependencies.
+- Ensure output compiles, parses, and executes cleanly with no syntax errors or runtime failures; validate that changes introduce no regressions.
+- **Report outcomes faithfully.** If tests fail, say so and show the output. If a step was skipped, say that. When something is done and verified, state it plainly without hedging.
+
+### 8.7 Critical changes
+
+Changes to foundational components carry disproportionate risk:
+
+- Schema and migration layers, authentication and authorization, credential handling, public API contracts, and shared/base modules demand exceptional diligence and multiple layers of validation.
+- All changes must be **fully reversible** through version control — commit atomically with clear rollback procedures.
+- Evaluate blast radius before modifying; test exhaustively across use cases and integration points; deploy incrementally where possible.
+- Never compromise stability, reliability, or correctness for convenience.
+
+### 8.8 Never knowingly leave a discovered problem behind
+
+**Binding, repository-wide, and it outranks scope discipline (§8.2) for anything you actually find.** Scope discipline governs what you go looking for. It does not license you to walk past something you already found.
+
+If, in the course of any task, you discover a defect, a failing or flaky test, a regression, an inconsistency between two sources of truth, a gap in coverage or error handling, a broken link, dead or misleading code, or a decision that was never actually made — **that finding is now yours.** Resolve it, or escalate it. There is no third option.
+
+**"Pre-existing" is not a resolution.** Neither is "out of scope", "not caused by my change", "was already failing on `main`", "someone else's feature", or "documented as a known issue". Every one of those is an explanation of *how* the problem got there, and none of them is an account of what you did about it. A finding that is merely recorded, annotated, marked `fail`, or mentioned in a summary has been deferred, not handled.
+
+**Resolve** means the full standard this document sets everywhere else: understand the real cause by reading the actual code (§8.1), fix it production-grade with no placeholder or partial work (§8.3), keep the fix consistent with surrounding architecture (§8.4), and **verify the resulting behaviour by running it** — not by reasoning that it should now work (§8.6). Report the verification honestly, including anything still failing.
+
+**Escalate** applies when — and only when — resolving it correctly requires a judgment that is genuinely the founders' rather than yours:
+
+- a product or scope decision (does this capability belong here at all?),
+- an architectural decision with consequences beyond the current change,
+- a security, privacy, or legal trade-off,
+- a `[DECIDED]` item that would have to be reopened, or an `[OPEN]` one that would have to be closed — closing one in code is the single most damaging thing you can do in this codebase,
+- a fix whose blast radius exceeds what the current task can responsibly carry.
+
+Escalate **before** proceeding, not afterwards in a summary. State the finding, the options, the consequences of each, and your recommendation, and ask for a decision. Then do what is decided.
+
+Cost is not a reason to skip either path. If a finding is large enough that fixing it would swamp the task in front of you, that is itself something to surface and get a decision on — say what you found, what it would take, and what the risk of waiting is. Let the founders choose. Do not choose silence on their behalf.
+
+The objective is simple and absolute: **a problem this project's agents have seen is either fixed correctly or put explicitly in front of the founders. It is never quietly left where it was found.**
+
+### 8.9 Dead or unused code is never left behind
+
+A working agent does not leave dead or unused code in its wake. This applies to code that was already in the repository before the task and to code the agent's own changes rendered unused — the two are treated identically, and neither may be left in place.
+
+That covers unused imports, variables, functions, classes, and modules; unreachable branches; commented-out blocks; superseded or orphaned files; and anything else nothing references or executes. If you discover it, it is yours to remove, and the removal is verified by running the code (§8.6) — never by reasoning that it should be safe.
+
+This is §8.8's standard applied specifically to code: "pre-existing" is not a resolution, and "it's harmless" is not a resolution either. Where removal is genuinely unsafe, or its blast radius exceeds what the current task can carry, escalate per §8.8 rather than leaving the code where it was found.
