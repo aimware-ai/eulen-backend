@@ -37,9 +37,11 @@ never looked (§10.11).
 
 **The order of the stages is the order of the guarantees, and it is not rearrangeable:**
 
-1. **Fan out** across every available provider.
-2. **Deduplicate** by canonical identifier, because one paper reached through three
-   providers is one paper.
+1. **Plan, then fan out** across the providers this language's plan selects from those available,
+   each asked in its own query language and query shape (`plans.py`).
+2. **Deduplicate and fuse** by canonical identifier (`fusion.py`), because one paper reached
+   through three providers is one paper — and the positions it held in each are summed onto it
+   rather than counted as three independent observations.
 3. **Re-verify language** (§10.7.1) — mandatory, because both Arabic upstream flags are
    demonstrably noisy.
 4. **Exclude retracted sources** (§32.40) — *before* ranking, because exclusion is not a

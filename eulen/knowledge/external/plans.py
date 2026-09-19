@@ -7,17 +7,10 @@ PMC discarded the query terms and answered with its whole 2.4M-record subset, ar
 Arabic corpus to search, and Springer's open-access API returned `404` for Arabic input — three
 wasted round trips, and one of them actively harmful, on every Arabic turn.
 
-**Weights are declared priors, not measurements.** Reciprocal-rank fusion needs a number per
-provider, and choosing those numbers by looking at the score being reported would make the score
-meaningless. They are fixed here, before the measurement, on a structural argument that does not
-depend on this query set:
-
-- a provider indexing full text ranks above one indexing metadata alone, because the query's
-  vocabulary can appear anywhere in the record rather than only in its title;
-- a peer-reviewed corpus ranks above a preprint corpus, because §22.4's disclosure distinguishes
-  them and a student's answer should prefer the reviewed one;
-- a provider being asked in a language its corpus does not hold ranks at the bottom, and is
-  normally not asked at all.
+**Weights are neutral; participation is the lever.** Every `weight` below is `1.0`, because under
+rank decay a lower weight does not express a preference — it removes a provider from the page
+entirely. The argument, and the measurement that forced it, are at the foot of this file. Which
+providers run at all is what the table decides.
 """
 
 from __future__ import annotations
@@ -47,8 +40,10 @@ class ProviderPlan:
     language: str
     """The language to ask this provider in — not always the question's.
 
-    An English-only corpus asked in Arabic returns nothing at all, which the probes confirm for
-    arXiv and Springer. Asking it in English terms is the whole point of carrying a translation.
+    Crossref is the only entry asked in another language, and only for an Arabic question: its
+    index is metadata, so an English term set is a fair question to ask of it. Providers whose
+    corpora cannot hold Arabic are not asked at all, which is a routing decision rather than a
+    translation one.
     """
 
     weight: float
@@ -58,11 +53,12 @@ class ProviderPlan:
     """Ladder rungs to walk, in order, until one answers. Names match `query.Rung.name`."""
 
     requires_translation: bool = False
-    """Whether this provider is skipped for a translated-language query that has no translation.
+    """Whether this provider is skipped when its language has no terms for the question.
 
-    True for the English-only providers when the question is Arabic. Skipping is the honest
-    outcome: the alternative measured in the probes is not a worse answer, it is a `404`, a
-    `406`, or an arbitrary slice of a 2.4-million-record subset.
+    True for Crossref in the Arabic plan — the one translated provider that measured worth asking.
+    Skipping is the honest outcome when no translation exists: the alternative is to ask an English
+    index an Arabic question, which the probes show returns not a worse answer but a `404`, a `406`,
+    or an arbitrary slice of a 2.4-million-record subset.
     """
 
     max_calls: int = 1
@@ -102,7 +98,7 @@ ENGLISH: Final[tuple[ProviderPlan, ...]] = (
     # its own results. Fixed, and it now contributes.
     ProviderPlan("springer", "en", 1.0, ("strict",)),
 )
-"""The English plan: every provider, weighted by corpus kind."""
+"""The English plan: every provider, because every one of them indexes English."""
 
 ARABIC: Final[tuple[ProviderPlan, ...]] = (
     # The two surfaces §10.7.1 identified as Arabic-capable, and the only two the probes show

@@ -455,58 +455,44 @@ class AppSettings(BaseSettings):
     retrieval_reranker_model: str | None = None
     """The cross-encoder §10.5's rerank stage runs, through `rerankers`.
 
-    **Multilingual, and that is the whole reason for this identifier.** The stage had no default
-    and no value configured in this deployment, so it did not run — and the ordering it was
-    supposed to improve was, in its absence, `(-credibility_boost, str(chunk_id))`, which is
-    credibility followed by a UUID. A student's results arrived in UUID order. That is not a
-    degraded ranking; it is the absence of one, and it is why a rung whose providers each sort
-    their own results by relevance could still hand back its least relevant ones.
+    **Unset, because it was measured and could not ship.** The stage had no default and no value
+    configured in this deployment, so it did not run — and the ordering it was supposed to improve
+    was, in its absence, `(-credibility_boost, str(chunk_id))`, which is credibility followed by a
+    UUID. A student's results arrived in UUID order, which is the absence of a ranking rather than a
+    degraded one. This model does beat that ordering, and measured on four CPU threads with no GPU
+    it costs **2.3–2.5 seconds per candidate** (`eval/launch/free_stack_rerank.json`): about 25 s
+    for a single page of ten, and **~93 s at the forty candidates this file configures**, against
+    the academic rung's eight-second descent budget. `rerank.py` degrades to the pre-rerank order on
+    timeout, so the cost would be paid in full and the benefit never collected.
 
-    `BAAI/bge-reranker-v2-m3` is chosen over the library's English defaults
-    (`mixedbread-ai/mxbai-rerank-base-v1`) because **Arabic is half this product's traffic**: an
-    English-only cross-encoder scoring Arabic pairs would score noise, which is worse than the
-    UUID order it replaced because it would look like a ranking. It is an XLM-RoBERTa model and
-    is trained across both languages this rung serves.
+    Ordering is therefore carried by fusion, which is free and rank-fair. Set this to a model
+    identifier on hardware with a GPU, where the arithmetic is different; it stays configuration
+    rather than a constant precisely so that can be done without a code change (§30.3).
 
-    **A default rather than a deployment value**, which §30.3 normally reserves for the
-    environment. The rule exists so a *swappable vendor* costs no rename; this is not a vendor
-    but a ranking stage the product requires, and leaving it unset meant shipping with the stage
-    off.
+    **When it is set, use `BAAI/bge-reranker-v2-m3`.** It is preferred over the library's English
+    defaults (`mixedbread-ai/mxbai-rerank-base-v1`) because Arabic is half this product's traffic:
+    an English-only cross-encoder scoring Arabic pairs would score noise, which is worse than the
+    UUID order it replaced because it would look like a ranking. It is an XLM-RoBERTa model and is
+    trained across both languages this rung serves.
 
-    Absent still means the stage does not run and the turn records that it did not: the fused
-    order (`fusion.py`) still ranks, so an unconfigured reranker degrades ordering rather than
-    removing grounding. Reranking is CPU rather than tokens and is platform-borne either way
-    (§18.9 Group C).
-
-    **Unset by default, and that reverses what this said before it was measured.** This model was
-    the default on the argument that a multilingual cross-encoder has to beat UUID order. It does
-    beat it, and it still cannot ship: measured on four CPU threads with no GPU, the stage costs
-    **2.3–2.5 seconds per candidate** (`eval/launch/free_stack_rerank.json`), which is ~25 s for a
-    single page of ten and **~93 s at the forty candidates this file configures**. The academic
-    rung has an eight-second descent budget. A stage that cannot finish inside the budget is not a
-    ranking improvement, it is a timeout, and `rerank.py` degrades to the pre-rerank order on
-    timeout — so the cost would be paid in full and the benefit never collected.
-
-    Ordering is therefore carried by fusion, which is free and now rank-fair. Set this to a model
-    identifier on a deployment with a GPU, where the arithmetic is different; the value is
-    configuration precisely so that can be done without a code change (§30.3)."""
+    Absent means the stage does not run and the turn records that it did not, so an unconfigured
+    reranker degrades ordering rather than removing grounding. Reranking is CPU rather than tokens
+    and is platform-borne either way (§18.9 Group C)."""
 
     retrieval_rerank_candidates: int = Field(default=40, gt=0)
     """How many candidates the cross-encoder is asked to score, at most.
 
-    Six providers at `retrieval_candidate_limit` each is up to three hundred candidates, inside
-    the half of an eight-second descent budget left after the fan-out. Forty is a bound that a
-    multilingual cross-encoder on CPU can hold to, and the list it cuts from is the *fused* one,
-    so what is discarded is what the fusion already ranked lowest. Without this the stage that
-    costs the most per candidate is the stage given the least bounded input.
+    Six providers at `retrieval_candidate_limit` each is up to three hundred candidates, inside the
+    half of an eight-second descent budget left after the fan-out. The list it cuts from is the
+    *fused* one, so what is discarded is what the fusion already ranked lowest, and without a bound
+    the stage that costs the most per candidate is the stage given the least bounded input.
 
-    **Forty is a bound this model cannot hold to, measured.** It was set as "a bound a multilingual
-    cross-encoder on CPU can hold"; at the measured 2.3–2.5 s per candidate it is ~93 s, so the
-    bound that matters is not this one but whether any reranker runs at all. Kept as the configured
-    value because it is the right bound *if the stage is switched on* on hardware that can finish
-    inside the budget, and left inert while `retrieval_reranker_model` is unset. A deployment that
-    enables the reranker on CPU should lower this rather than raise it: at ten candidates the stage
-    is already ~25 s."""
+    **Forty is a bound the model cannot hold to, which is why the reranker is unset rather than this
+    changed.** At the measured 2.3–2.5 s per candidate (`eval/launch/free_stack_rerank.json`) this
+    is ~93 s. It stays at forty because it is the right bound *if* the stage is switched on where it
+    can finish inside the budget, and it is inert while `retrieval_reranker_model` is unset. A
+    deployment that enables the reranker on CPU should lower this rather than raise it: ten
+    candidates is already ~25 s."""
 
     retrieval_reranker_type: str | None = None
     """Which `rerankers` backend loads `retrieval_reranker_model`, where the library
