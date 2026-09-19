@@ -63,7 +63,15 @@ class Activity(StrEnum):
     """§33.1 item 4's cached-input pricing and Council-layout comparison."""
 
     PAPER_RETRIEVAL_COMPARISON = "paper_retrieval_comparison"
-    """§33.1 item 6, Firecrawl `read_paper` against Elicit."""
+    """§33.1 item 6, the paper rung's disposition.
+
+    The item read "Firecrawl `read_paper` against Elicit" until 2026-09-18, when the founder
+    removed Elicit as a dependency and as a candidate and named Exa in its place. The
+    activity's *name* is unchanged on purpose: §32.72's enum is closed precisely so that
+    spend recorded before a member existed cannot be reclassified afterwards, and renaming a
+    member would orphan every row already filed under it. What the item compares changed;
+    which activity paid for it did not.
+    """
 
     WEB_SEARCH_EVALUATION = "web_search_evaluation"
     """§33.1 item 7's bilingual provider comparison."""

@@ -62,10 +62,16 @@ class DeepResearchAccess(StrEnum):
     percentage points of gross margin, enough to push Mach below its target
     (`EULEN_UNIT_ECONOMICS.md` §10.2).
 
-    **`LIMITED` deliberately carries no number.** §33.2 item 2 defers Mach's numeric
-    allowance pending Elicit's actual licensing terms (item 1), and the implementation
-    plan places the enforcing number in Phase 10 "ships configurable". Publishing an
-    invented allowance here would make a deferred decision look like a made one.
+    **`LIMITED` deliberately carries no number.** §33.2 item 2 still defers Mach's numeric
+    allowance, and the implementation plan places the enforcing number in Phase 10 "ships
+    configurable". Publishing an invented allowance here would make a deferred decision
+    look like a made one.
+
+    **What it is no longer waiting on is Elicit.** The founder removed Elicit as a
+    dependency and as a candidate on 2026-09-18, which closes §33.2 item 1 and with it the
+    reason item 2 was pending. The number now waits on a re-derived Deep Research cost —
+    the ≈2,579-credit weight amortised an Elicit seat nobody is buying — rather than on a
+    vendor's answer. The shape of this enum is unaffected either way.
     """
 
     NONE = "none"
