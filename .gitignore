@@ -37,3 +37,22 @@ eval/ocr/*/cases.json
 eval/pixel/*/pdfs/
 eval/pixel/*/cache/
 eval/pixel/*/part-*.json
+
+# §33.1 item 6's raw discovery evidence. Every other artefact of that run is committed —
+# the pre-registration, the grades, the independent rater's scores, the accessibility
+# sample, the probe record and the report — but this one file is not, for two reasons that
+# both point the same way.
+#
+# **Terms.** It holds the abstracts and page text Exa and Firecrawl returned, verbatim.
+# Exa's Terms of Service 4.2(a) bar reproducing, distributing or displaying "any information
+# contained on, or obtained from or through, the Services" outside narrow exceptions, and a
+# permanently version-controlled copy of a vendor's returned content is exactly that. It is
+# the same reasoning `eval/websearch/raw-v1.jsonl` applies to Brave's Search Results by
+# hashing every URL, applied to a body of text rather than to a list of addresses.
+#
+# **Size.** 13 MB for one run, almost all of it that same text.
+#
+# `tools.paper_retrieval_comparison discover` rebuilds it; `grade` and `report` are
+# resumable against whatever it rebuilds, and the identity rule is re-derived on every read
+# so a rebuilt file produces the same keys.
+eval/papers/raw-v1.jsonl

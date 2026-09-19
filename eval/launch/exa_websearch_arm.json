@@ -1,0 +1,109 @@
+{
+  "item": "EULEN_BACKEND_ARCHITECTURE.md §33.1 item 6, measurement S6",
+  "question": "Whether Exa should replace a retrieval component other than the paper rung — specifically §10.1.1's rung 5, which §33.1 item 7 closed on 2026-09-17 with Brave primary.",
+  "comparability": "Metric definitions, extraction pipeline, language threshold and statistics are imported from tools/websearch_provider.py unchanged, so these numbers sit on the same axis as eval/launch/websearch_provider.json. Only the language-hinted arm is run; see the ARM constant.",
+  "at": "2026-09-18",
+  "queries": 100,
+  "provider_calls": 200,
+  "bootstrap_resamples": 10000,
+  "seed": 20260918,
+  "raw_evidence": "eval\\papers\\websearch-raw-v1.jsonl",
+  "summary": {
+    "en": {
+      "rung_yield": {
+        "exa": 0.9,
+        "brave": 0.96,
+        "paired_exa_minus_brave": {
+          "difference": -0.06,
+          "low": -0.16,
+          "high": 0.04,
+          "n": 50
+        },
+        "mcnemar": {
+          "only_a": 2,
+          "only_b": 5,
+          "discordant": 7,
+          "p_value": 0.453125
+        }
+      },
+      "reachable_at_3": {
+        "exa": 2.18,
+        "brave": 2.22,
+        "paired_exa_minus_brave": {
+          "difference": -0.04,
+          "low": -0.36,
+          "high": 0.28,
+          "n": 50
+        }
+      },
+      "language_match_at_3": {
+        "exa": 1.0,
+        "brave": 1.0,
+        "exa_abstained": 0,
+        "brave_abstained": 0
+      },
+      "discovery_latency_ms": {
+        "exa_p50": 598.6,
+        "exa_p95": 1688.7,
+        "brave_p50": 659.6,
+        "brave_p95": 1001.5
+      },
+      "errors": {
+        "exa": 0,
+        "brave": 0
+      },
+      "empty_discovery": {
+        "exa": 0,
+        "brave": 0
+      }
+    },
+    "ar": {
+      "rung_yield": {
+        "exa": 1.0,
+        "brave": 1.0,
+        "paired_exa_minus_brave": {
+          "difference": 0.0,
+          "low": 0.0,
+          "high": 0.0,
+          "n": 50
+        },
+        "mcnemar": {
+          "only_a": 0,
+          "only_b": 0,
+          "discordant": 0,
+          "p_value": 1.0
+        }
+      },
+      "reachable_at_3": {
+        "exa": 2.54,
+        "brave": 2.5,
+        "paired_exa_minus_brave": {
+          "difference": 0.04,
+          "low": -0.18,
+          "high": 0.26,
+          "n": 50
+        }
+      },
+      "language_match_at_3": {
+        "exa": 0.8898,
+        "brave": 0.976,
+        "exa_abstained": 0,
+        "brave_abstained": 0
+      },
+      "discovery_latency_ms": {
+        "exa_p50": 615.5,
+        "exa_p95": 763.0,
+        "brave_p50": 677.2,
+        "brave_p95": 856.3
+      },
+      "errors": {
+        "exa": 0,
+        "brave": 0
+      },
+      "empty_discovery": {
+        "exa": 0,
+        "brave": 0
+      }
+    }
+  }
+}
