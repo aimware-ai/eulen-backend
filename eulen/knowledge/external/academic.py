@@ -82,15 +82,17 @@ import asyncio
 import logging
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from enum import StrEnum
 
 from eulen.data.engine import Database
-from eulen.knowledge.external import candidate_ranking
-from eulen.knowledge.external.credibility import CredibilitySignals, CredibilityStore
+from eulen.knowledge.external import candidate_ranking, plans, query
+from eulen.knowledge.external.credibility import CredibilityStore
+from eulen.knowledge.external.fusion import fuse
 from eulen.knowledge.external.language import LanguageVerifier
 from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.external.pacing import PacingRefusal, ProviderPacer
+from eulen.knowledge.external.plans import ProviderPlan
 from eulen.knowledge.external.providers import AcademicProvider, ProviderError
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
 from eulen.knowledge.passages import Passage
@@ -211,6 +213,8 @@ class AcademicSource:
         candidate_limit: int,
         relevance_floor: float,
         disabled: frozenset[str] = frozenset(),
+        authenticated: frozenset[str] = frozenset(),
+        rerank_ceiling: int = 0,
     ) -> None:
         self._providers = tuple(providers)
         self._pacer = pacer
@@ -222,6 +226,8 @@ class AcademicSource:
         self._candidate_limit = candidate_limit
         self._floor = relevance_floor
         self._disabled = disabled
+        self._authenticated = authenticated
+        self._rerank_ceiling = rerank_ceiling
         self._store = CredibilityStore()
 
     @property
@@ -345,34 +351,83 @@ class AcademicSource:
         )
 
     async def _harvest(self, request: SourceRequest) -> _Harvest:
-        """Every enabled provider, concurrently, each inside its own share of the budget.
+        """The planned providers, concurrently, each inside its own share of the budget.
+
+        **The fan-out is filtered by language before it is filtered by availability.** An Arabic
+        turn asks the two providers §10.7.1 identified as Arabic-capable, and reaches the
+        English-only ones only when the router supplied English terms for them — see
+        `plans.select`. That is not an optimisation: measured, three of the four English-only
+        providers answered an Arabic question with a `404`, a `406`, and an arbitrary slice of a
+        2.4-million-record subset respectively (`eval/papers/free-stack-probes.json`).
 
         No `return_exceptions` here and no gather-level cancellation to lose results to:
         `_consult_one` cannot raise, so the gather always completes and always returns one
         outcome per provider. That is the whole of the salvage guarantee — a provider that
         hangs, errors or is refused costs its own results and nothing else (§10.1.1).
+
+        The query is analysed once, here, and the identical `QueryPlan` goes to every provider.
+        Each renders it into its own syntax; none of them re-derives it, which is what keeps the
+        per-turn query budget a property of the turn rather than of whichever provider ran last.
         """
         usable = [provider for provider in self._providers if self._enabled(provider)]
         if not usable:
             return _Harvest(candidates=(), outcomes=())
 
-        query = request.query if not request.hint else f"{request.query} {request.hint}"
+        plan = query.build(
+            request.query if not request.hint else f"{request.query} {request.hint}",
+            language=request.language,
+            translated=request.translated_terms,
+        )
+        policies = self._policies(request.language, usable, plan)
+        if not policies:
+            return _Harvest(candidates=(), outcomes=())
+
+        by_name = {provider.name: provider for provider in usable}
         budget = request.deadline_seconds * _PROVIDER_SHARE
         results = await asyncio.gather(
-            *(self._consult_one(provider, query, request, budget) for provider in usable)
+            *(
+                self._consult_one(by_name[policy.provider], plan, policy, request, budget)
+                for policy in policies
+            )
         )
 
-        gathered: list[ExternalCandidate] = []
+        per_provider: dict[str, tuple[ExternalCandidate, ...]] = {}
         outcomes: list[_ProviderOutcome] = []
-        for candidates, outcome in results:
-            gathered.extend(candidates)
+        for policy, (candidates, outcome) in zip(policies, results, strict=True):
+            per_provider[policy.provider] = candidates
             outcomes.append(outcome)
-        return _Harvest(candidates=self._deduplicate(gathered), outcomes=tuple(outcomes))
+        return _Harvest(
+            candidates=fuse(
+                per_provider,
+                weights={policy.provider: policy.weight for policy in policies},
+            ),
+            outcomes=tuple(outcomes),
+        )
+
+    def _policies(
+        self,
+        language: str,
+        usable: Sequence[AcademicProvider],
+        plan: query.QueryPlan,
+    ) -> tuple[ProviderPlan, ...]:
+        """The plans this turn will act on, ordered by the plan table.
+
+        A provider whose policy was not selected is *not consulted*, and its absence is not
+        recorded as a failure: nothing was asked of it, which is `_Disposition`'s
+        `NOT_CHECKED`/`RATE_LIMITED` distinction applied to routing rather than to pacing. The
+        outcome list simply has no entry for it, and the log line reports who was asked.
+        """
+        return plans.select(
+            language,
+            available=frozenset(provider.name for provider in usable),
+            translated=bool(plan.translated),
+        )
 
     async def _consult_one(
         self,
         provider: AcademicProvider,
-        query: str,
+        plan: query.QueryPlan,
+        policy: ProviderPlan,
         request: SourceRequest,
         budget: float,
     ) -> tuple[tuple[ExternalCandidate, ...], _ProviderOutcome]:
@@ -386,7 +441,7 @@ class AcademicSource:
         """
         started = time.monotonic()
         try:
-            return await self._fetch(provider, query, request, budget)
+            return await self._fetch(provider, plan, policy, request, budget)
         except _ProviderTimeoutError:
             return (), _ProviderOutcome(
                 vendor=provider.name,
@@ -408,13 +463,17 @@ class AcademicSource:
     async def _fetch(
         self,
         provider: AcademicProvider,
-        query: str,
+        plan: query.QueryPlan,
+        policy: ProviderPlan,
         request: SourceRequest,
         budget: float,
     ) -> tuple[tuple[ExternalCandidate, ...], _ProviderOutcome]:
         started = time.monotonic()
         async with self._pacer.reserve(
-            provider.name, timeout_seconds=budget, background=request.background
+            provider.name,
+            timeout_seconds=budget,
+            background=request.background,
+            authenticated=provider.name in self._authenticated,
         ) as decision:
             if not decision.allowed:
                 return (), _ProviderOutcome(
@@ -426,7 +485,8 @@ class AcademicSource:
             try:
                 candidates = await asyncio.wait_for(
                     provider.search(
-                        query,
+                        plan,
+                        policy=policy,
                         language=request.language,
                         limit=self._candidate_limit,
                         timeout=budget,
@@ -443,35 +503,6 @@ class AcademicSource:
                 disposition=_Disposition.ANSWERED,
                 latency_ms=_elapsed(started),
             )
-
-    def _deduplicate(
-        self, candidates: Sequence[ExternalCandidate]
-    ) -> tuple[ExternalCandidate, ...]:
-        """One paper reached through three providers is one paper.
-
-        Keyed on `canonical_id`, which is scheme-prefixed — so a DOI found by both Crossref
-        and OpenAlex collapses, while an arXiv identifier and a DOI naming the same preprint
-        do not. Merging those two would be a guess about identity that no provider made.
-
-        The **longer abstract wins** where two records disagree. Providers truncate
-        differently, and §10.12 verifies a quotation against the stored span: the fuller text
-        is the one more quotations can be proved against, so keeping it makes verification
-        more likely to succeed on a claim that is true.
-        """
-        best: dict[str, ExternalCandidate] = {}
-        for candidate in candidates:
-            held = best.get(candidate.canonical_id)
-            if held is None or len(candidate.text) > len(held.text):
-                if held is not None:
-                    # Keep whichever signals each provider supplied. `CredibilityStore.upsert`
-                    # merges on write, but a candidate dropped here would never reach it.
-                    candidate = replace(candidate, signals=_merge(held.signals, candidate.signals))
-                best[candidate.canonical_id] = candidate
-            elif candidate.signals is not None:
-                best[candidate.canonical_id] = replace(
-                    held, signals=_merge(held.signals, candidate.signals)
-                )
-        return tuple(best.values())
 
     async def _rank(
         self, request: SourceRequest, candidates: Sequence[ExternalCandidate]
@@ -495,40 +526,12 @@ class AcademicSource:
             disclosure=self.kind.disclosure,
             english_configuration=self._english,
             arabic_configuration=self._arabic,
+            rerank_ceiling=self._rerank_ceiling,
         )
 
 
 def _elapsed(started: float) -> int:
     return max(0, int((time.monotonic() - started) * 1000))
-
-
-def _merge(
-    held: CredibilitySignals | None, incoming: CredibilitySignals | None
-) -> CredibilitySignals | None:
-    """Two providers' views of one work, combined without either erasing the other.
-
-    Each provider knows different things — OpenAlex has citation counts, DOAJ has membership,
-    Crossref has retractions — so a `None` means *this provider did not say* and leaves the
-    other's answer standing. `retracted` is `True`-sticky for the reason
-    `CredibilityStore.upsert` gives: a provider that does not mention a retraction has not
-    withdrawn one.
-    """
-    if held is None:
-        return incoming
-    if incoming is None:
-        return held
-    merged_ids = dict(held.external_ids)
-    merged_ids.update(incoming.external_ids)
-    return CredibilitySignals(
-        doi=held.doi or incoming.doi,
-        external_ids=merged_ids,
-        in_doaj=held.in_doaj if held.in_doaj is not None else incoming.in_doaj,
-        retracted=held.retracted or incoming.retracted,
-        citation_count=(
-            held.citation_count if held.citation_count is not None else incoming.citation_count
-        ),
-        year=held.year if held.year is not None else incoming.year,
-    )
 
 
 __all__ = ["AcademicSource"]

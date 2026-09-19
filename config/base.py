@@ -452,14 +452,40 @@ class AppSettings(BaseSettings):
     descent at rung one and never fall through. The floor is what makes "consulted, and
     genuinely nothing matched" a state the pipeline can reach."""
 
-    retrieval_reranker_model: str | None = None
-    """The cross-encoder §10.5's rerank stage runs, through `rerankers`, or absent.
+    retrieval_reranker_model: str | None = "BAAI/bge-reranker-v2-m3"
+    """The cross-encoder §10.5's rerank stage runs, through `rerankers`.
 
-    **Absent means the stage does not run, and the turn records that it did not** — the
-    same "configuration is not availability" honesty §32.44 applies everywhere else. The
-    hybrid arms and the silo boost still rank, so an unconfigured reranker degrades
-    ordering rather than removing grounding. Reranking is CPU rather than tokens and is
-    platform-borne either way (§18.9 Group C)."""
+    **Multilingual, and that is the whole reason for this identifier.** The stage had no default
+    and no value configured in this deployment, so it did not run — and the ordering it was
+    supposed to improve was, in its absence, `(-credibility_boost, str(chunk_id))`, which is
+    credibility followed by a UUID. A student's results arrived in UUID order. That is not a
+    degraded ranking; it is the absence of one, and it is why a rung whose providers each sort
+    their own results by relevance could still hand back its least relevant ones.
+
+    `BAAI/bge-reranker-v2-m3` is chosen over the library's English defaults
+    (`mixedbread-ai/mxbai-rerank-base-v1`) because **Arabic is half this product's traffic**: an
+    English-only cross-encoder scoring Arabic pairs would score noise, which is worse than the
+    UUID order it replaced because it would look like a ranking. It is an XLM-RoBERTa model and
+    is trained across both languages this rung serves.
+
+    **A default rather than a deployment value**, which §30.3 normally reserves for the
+    environment. The rule exists so a *swappable vendor* costs no rename; this is not a vendor
+    but a ranking stage the product requires, and leaving it unset meant shipping with the stage
+    off.
+
+    Absent still means the stage does not run and the turn records that it did not: the fused
+    order (`fusion.py`) still ranks, so an unconfigured reranker degrades ordering rather than
+    removing grounding. Reranking is CPU rather than tokens and is platform-borne either way
+    (§18.9 Group C)."""
+
+    retrieval_rerank_candidates: int = Field(default=40, gt=0)
+    """How many candidates the cross-encoder is asked to score, at most.
+
+    Six providers at `retrieval_candidate_limit` each is up to three hundred candidates, inside
+    the half of an eight-second descent budget left after the fan-out. Forty is a bound that a
+    multilingual cross-encoder on CPU can hold to, and the list it cuts from is the *fused* one,
+    so what is discarded is what the fusion already ranked lowest. Without this the stage that
+    costs the most per candidate is the stage given the least bounded input."""
 
     retrieval_reranker_type: str | None = None
     """Which `rerankers` backend loads `retrieval_reranker_model`, where the library

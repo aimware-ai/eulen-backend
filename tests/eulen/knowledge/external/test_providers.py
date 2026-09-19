@@ -19,7 +19,9 @@ from collections.abc import Callable
 import httpx2
 import pytest
 
+from eulen.knowledge.external import plans, query
 from eulen.knowledge.external.providers import (
+    AcademicProvider,
     ProviderError,
     ProviderRateLimitedError,
     ProviderRejectedError,
@@ -53,6 +55,22 @@ def text_response(body: str, *, status: int = 200) -> Handler:
         return httpx2.Response(status, text=body)
 
     return handler
+
+
+def plan(text: str, *, language: str = "en", translated: tuple[str, ...] = ()) -> query.QueryPlan:
+    """One question analysed the way `academic.py` analyses it, for a provider to render."""
+    return query.build(text, language=language, translated=translated)
+
+
+def one_rung(
+    provider: AcademicProvider, *, language: str = "en", rung: str = "strict"
+) -> plans.ProviderPlan:
+    """A policy that walks exactly one named rung, so a mock transport is called once.
+
+    A provider stops at the first rung that answers, so a test asserting on the *request*
+    rather than on the result has to bound the walk to a single rung.
+    """
+    return plans.ProviderPlan(provider.name, language, 1.0, (rung,), max_calls=1)
 
 
 # ----------------------------------------------------------------------- OpenAlex ---
@@ -123,7 +141,12 @@ async def test_openalex_requires_a_key() -> None:
     provider = OpenAlexProvider(client(json_response({})), api_key=None, mailto=None)
 
     assert not provider.available()
-    assert await provider.search("x", language="en", limit=5, timeout=1.0) == ()
+    assert (
+        await provider.search(
+            plan("mitosis"), policy=one_rung(provider), language="en", limit=5, timeout=1.0
+        )
+        == ()
+    )
 
 
 async def test_openalex_maps_a_work_and_counts_the_billed_search() -> None:
@@ -133,7 +156,9 @@ async def test_openalex_maps_a_work_and_counts_the_billed_search() -> None:
         client(json_response({"results": [OPENALEX_WORK]})), api_key="k", mailto="a@b.test"
     )
 
-    candidates = await provider.search("open access", language="en", limit=5, timeout=1.0)
+    candidates = await provider.search(
+        plan("open access"), policy=one_rung(provider), language="en", limit=5, timeout=1.0
+    )
 
     assert provider.searches == 1
     assert len(candidates) == 1
@@ -148,17 +173,83 @@ async def test_openalex_maps_a_work_and_counts_the_billed_search() -> None:
 
 async def test_an_arabic_query_asks_openalex_for_arabic() -> None:
     """The filter is the only way to reach the Arabic corpus at all (§10.7.1) — and the
-    result is re-verified locally afterwards, because the filter's own flag is unreliable."""
-    seen: list[str] = []
+    result is re-verified locally afterwards, because the filter's own flag is unreliable.
+
+    It rides on the **narrow** rungs only. `strict` and `relaxed` narrow to the Arabic
+    corpus, because a page fixed in size that is mostly the right language is the difference
+    between ten usable candidates and four.
+    """
+    seen: list[dict[str, str]] = []
 
     def handler(request: httpx2.Request) -> httpx2.Response:
-        seen.append(str(request.url))
+        seen.append(dict(request.url.params))
         return httpx2.Response(200, json={"results": []})
 
     provider = OpenAlexProvider(client(handler), api_key="k", mailto=None)
-    await provider.search("تعليم", language="ar", limit=5, timeout=1.0)
+    for rung in ("strict", "relaxed"):
+        await provider.search(
+            plan("التعليم الإلكتروني", language="ar"),
+            policy=one_rung(provider, language="ar", rung=rung),
+            language="ar",
+            limit=5,
+            timeout=1.0,
+        )
 
-    assert "language%3Aar" in seen[0] or "language:ar" in seen[0]
+    assert len(seen) == 2
+    assert all("language:ar" in params["filter"] for params in seen)
+
+
+async def test_the_broad_rung_does_not_ask_openalex_for_arabic() -> None:
+    """A rung exists to buy reach, so the corpus-narrowing filter is dropped (§10.7.1).
+
+    The `broad` rung is a disjunction, which is what reaches a corpus whose vocabulary does
+    not overlap the student's. Adding `language:ar` to it would spend a billed search on a
+    question narrowed to the very subset the rung is trying to escape.
+    """
+    seen: list[dict[str, str]] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(dict(request.url.params))
+        return httpx2.Response(200, json={"results": []})
+
+    provider = OpenAlexProvider(client(handler), api_key="k", mailto=None)
+    await provider.search(
+        plan("التعليم الإلكتروني", language="ar"),
+        policy=one_rung(provider, language="ar", rung="broad"),
+        language="ar",
+        limit=5,
+        timeout=1.0,
+    )
+
+    assert len(seen) == 1
+    assert seen[0]["filter"] == "has_abstract:true"
+
+
+async def test_the_openalex_query_is_a_boolean_expression_over_the_content_terms() -> None:
+    """`search=` takes a Boolean expression, and the sentence was the defect it fixes.
+
+    OpenAlex treats words not separated by an operator as a conjunction of *every* word —
+    the function words included — so a full sentence matched nothing. The analysis keeps the
+    quoted phrases and the content terms, joined by an explicit operator; the student's
+    sentence is never what is searched for.
+    """
+    seen: list[dict[str, str]] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(dict(request.url.params))
+        return httpx2.Response(200, json={"results": []})
+
+    provider = OpenAlexProvider(client(handler), api_key="k", mailto=None)
+    question = "what is the difference between type 1 and type 2 diabetes mechanism"
+    await provider.search(
+        plan(question), policy=one_rung(provider), language="en", limit=5, timeout=1.0
+    )
+
+    sent = seen[0]["search"]
+    assert '"type 1"' in sent
+    assert '"type 2"' in sent
+    assert " AND " in sent
+    assert question not in sent
 
 
 async def test_a_work_without_an_abstract_contributes_nothing() -> None:
@@ -170,7 +261,12 @@ async def test_a_work_without_an_abstract_contributes_nothing() -> None:
         mailto=None,
     )
 
-    assert await provider.search("x", language="en", limit=5, timeout=1.0) == ()
+    assert (
+        await provider.search(
+            plan("mitosis"), policy=one_rung(provider), language="en", limit=5, timeout=1.0
+        )
+        == ()
+    )
 
 
 async def test_a_malformed_openalex_response_raises_rather_than_reporting_empty() -> None:
@@ -181,7 +277,9 @@ async def test_a_malformed_openalex_response_raises_rather_than_reporting_empty(
     )
 
     with pytest.raises(ProviderError):
-        await provider.search("x", language="en", limit=5, timeout=1.0)
+        await provider.search(
+            plan("mitosis"), policy=one_rung(provider), language="en", limit=5, timeout=1.0
+        )
 
 
 async def test_an_http_error_names_the_provider_and_no_body() -> None:
@@ -192,7 +290,9 @@ async def test_an_http_error_names_the_provider_and_no_body() -> None:
     )
 
     with pytest.raises(ProviderError) as raised:
-        await provider.search("x", language="en", limit=5, timeout=1.0)
+        await provider.search(
+            plan("mitosis"), policy=one_rung(provider), language="en", limit=5, timeout=1.0
+        )
 
     assert "openalex" in str(raised.value)
     assert "secret" not in str(raised.value)
@@ -224,7 +324,13 @@ async def test_doaj_needs_no_key_and_marks_membership() -> None:
     provider = DoajProvider(client(json_response({"results": [DOAJ_ARTICLE]})))
 
     assert provider.available()
-    candidates = await provider.search("تعليم", language="ar", limit=5, timeout=1.0)
+    candidates = await provider.search(
+        plan("تعليم", language="ar"),
+        policy=one_rung(provider, language="ar"),
+        language="ar",
+        limit=5,
+        timeout=1.0,
+    )
 
     assert len(candidates) == 1
     assert candidates[0].signals is not None
@@ -240,16 +346,26 @@ async def test_a_journal_issn_is_not_stored_as_a_work_identifier() -> None:
     """
     provider = DoajProvider(client(json_response({"results": [DOAJ_ARTICLE]})))
 
-    candidates = await provider.search("x", language="ar", limit=5, timeout=1.0)
+    candidates = await provider.search(
+        plan("تعليم", language="ar"),
+        policy=one_rung(provider, language="ar"),
+        language="ar",
+        limit=5,
+        timeout=1.0,
+    )
 
     assert candidates[0].signals is not None
     assert "eissn" not in candidates[0].signals.external_ids
 
 
 async def test_the_doaj_query_is_percent_encoded_into_the_path() -> None:
-    """DOAJ puts the query in the path, which is its API shape rather than a choice — so a
-    query containing a slash must change what is searched for, not which endpoint is
-    addressed."""
+    """DOAJ puts the query in the path, which is its API shape rather than a choice — so the
+    rendered expression must change what is searched for, not which endpoint is addressed.
+
+    The expression carries parentheses, field colons and spaces, and it is quoted with
+    `safe=""`: a `(` or `:` left unencoded would be read as Elasticsearch structure rather
+    than as the query.
+    """
     seen: list[bytes] = []
 
     def handler(request: httpx2.Request) -> httpx2.Response:
@@ -258,9 +374,36 @@ async def test_the_doaj_query_is_percent_encoded_into_the_path() -> None:
         seen.append(request.url.raw_path)
         return httpx2.Response(200, json={"results": []})
 
-    await DoajProvider(client(handler)).search("a/b:c", language="en", limit=5, timeout=1.0)
+    provider = DoajProvider(client(handler))
+    await provider.search(
+        plan("type 1 diabetes"), policy=one_rung(provider), language="en", limit=5, timeout=1.0
+    )
 
-    assert b"/articles/a%2Fb%3Ac" in seen[0]
+    assert b"/articles/%28title%3A" in seen[0]
+    assert b"%20AND%20" in seen[0]
+
+
+async def test_the_doaj_query_names_the_title_and_abstract_fields_with_an_operator() -> None:
+    """Every operator and field is written out, because DOAJ no longer states a default.
+
+    The sentence describing its default query operator is commented out of the live page, so
+    a query relying on one relies on something the vendor does not document. Fields are named
+    (`title`, `abstract`) for the same reason.
+    """
+    seen: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request.url.path)
+        return httpx2.Response(200, json={"results": []})
+
+    provider = DoajProvider(client(handler))
+    await provider.search(
+        plan("type 1 diabetes"), policy=one_rung(provider), language="en", limit=5, timeout=1.0
+    )
+
+    assert "title:" in seen[0]
+    assert "abstract:" in seen[0]
+    assert " AND " in seen[0]
 
 
 # ----------------------------------------------------------------------- Crossref ---
@@ -379,11 +522,34 @@ async def test_the_polite_pool_contact_is_sent_when_configured() -> None:
         seen.append(str(request.url))
         return httpx2.Response(200, json={"message": {"items": []}})
 
-    await CrossrefProvider(client(handler), contact_email="ops@eulen.ai").search(
-        "x", language="en", limit=5, timeout=1.0
+    provider = CrossrefProvider(client(handler), contact_email="ops@eulen.ai")
+    await provider.search(
+        plan("mitosis"), policy=one_rung(provider), language="en", limit=5, timeout=1.0
     )
 
     assert "mailto=ops%40eulen.ai" in seen[0]
+
+
+async def test_crossref_asks_the_bibliographic_query_and_not_the_bare_one() -> None:
+    """`query=` searches every indexed field including the reference list, which makes it a
+    fuzzy "anything vaguely like this": measured, a full Arabic question returned 8,618
+    records of which three in ten carried an abstract, and a *nonsense* query of the same
+    shape returned over 300,000. `query.bibliographic` is the documented field for a
+    citation-like query and had a materially better keep rate.
+    """
+    seen: list[dict[str, str]] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(dict(request.url.params))
+        return httpx2.Response(200, json={"message": {"items": []}})
+
+    provider = CrossrefProvider(client(handler), contact_email=None)
+    await provider.search(
+        plan("mitosis"), policy=one_rung(provider), language="en", limit=5, timeout=1.0
+    )
+
+    assert "query.bibliographic" in seen[0]
+    assert "query" not in seen[0]
 
 
 async def test_crossref_does_not_ask_for_a_select_the_route_rejects() -> None:
@@ -401,8 +567,9 @@ async def test_crossref_does_not_ask_for_a_select_the_route_rejects() -> None:
         seen.append(str(request.url))
         return httpx2.Response(200, json={"message": {"items": []}})
 
-    await CrossrefProvider(client(handler), contact_email=None).search(
-        "x", language="en", limit=5, timeout=1.0
+    provider = CrossrefProvider(client(handler), contact_email=None)
+    await provider.search(
+        plan("mitosis"), policy=one_rung(provider), language="en", limit=5, timeout=1.0
     )
 
     selected = seen[0].split("select=")[1].split("&")[0]
@@ -427,8 +594,13 @@ async def test_crossref_falls_back_to_the_requested_language() -> None:
         }
     }
 
-    found = await CrossrefProvider(client(json_response(payload)), contact_email=None).search(
-        "mitosis", language="ar", limit=5, timeout=1.0
+    provider = CrossrefProvider(client(json_response(payload)), contact_email=None)
+    found = await provider.search(
+        plan("mitosis", language="ar"),
+        policy=one_rung(provider),
+        language="ar",
+        limit=5,
+        timeout=1.0,
     )
 
     assert len(found) == 1
@@ -474,8 +646,9 @@ async def test_pubmed_reads_identifiers_and_inline_markup() -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         return next(responses)
 
-    candidates = await PubMedProvider(client(handler), api_key=None).search(
-        "photosynthesis", language="en", limit=5, timeout=1.0
+    provider = PubMedProvider(client(handler), api_key=None)
+    candidates = await provider.search(
+        plan("photosynthesis"), policy=one_rung(provider), language="en", limit=5, timeout=1.0
     )
 
     assert len(candidates) == 1
@@ -497,8 +670,9 @@ async def test_the_open_access_filter_is_applied_in_the_query() -> None:
         seen.append(str(request.url))
         return httpx2.Response(200, json={"esearchresult": {"idlist": []}})
 
-    await PubMedProvider(client(handler), api_key=None).search(
-        "x", language="en", limit=5, timeout=1.0
+    provider = PubMedProvider(client(handler), api_key=None)
+    await provider.search(
+        plan("mitosis"), policy=one_rung(provider), language="en", limit=5, timeout=1.0
     )
 
     assert "open+access" in seen[0] or "open%20access" in seen[0]
@@ -508,6 +682,38 @@ async def test_pubmed_is_available_without_a_key() -> None:
     """A key raises NCBI's rate limit rather than granting access, so an unkeyed deployment
     is slower rather than blocked."""
     assert PubMedProvider(client(json_response({})), api_key=None).available()
+
+
+async def test_pubmed_sends_tool_and_email_on_both_utilities() -> None:
+    """`tool` and `email` are NCBI policy rather than options: the usage guidelines say the
+    two "should be included in all E-utility requests", that the values must be *registered*
+    with NCBI, and that a site posting above its rate may be blocked until they are.
+
+    Neither was sent before, so every request this provider made was out of policy. Both the
+    `esearch` and the `efetch` call have to carry them, and both are against `db=pmc`.
+    """
+    seen: list[dict[str, str]] = []
+    responses = iter(
+        [
+            httpx2.Response(200, json={"esearchresult": {"idlist": ["29456894"]}}),
+            httpx2.Response(200, text=PMC_XML),
+        ]
+    )
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(dict(request.url.params))
+        return next(responses)
+
+    provider = PubMedProvider(client(handler), api_key=None, contact_email="ops@eulen.ai")
+    await provider.search(
+        plan("photosynthesis"), policy=one_rung(provider), language="en", limit=5, timeout=1.0
+    )
+
+    assert len(seen) == 2  # one esearch, one efetch
+    for params in seen:
+        assert params["tool"] == "eulen"
+        assert params["email"] == "ops@eulen.ai"
+        assert params["db"] == "pmc"
 
 
 # ------------------------------------------------------ the hardened XML parser ---
@@ -577,8 +783,9 @@ async def test_arxiv_strips_the_version_suffix_and_unwraps_column_breaks() -> No
     The unwrapping happens *before* storage, so §10.12 verifies quotations against the same
     form the model reads.
     """
-    candidates = await ArxivProvider(client(text_response(ARXIV_ATOM))).search(
-        "attention", language="en", limit=5, timeout=1.0
+    provider = ArxivProvider(client(text_response(ARXIV_ATOM)))
+    candidates = await provider.search(
+        plan("attention"), policy=one_rung(provider), language="en", limit=5, timeout=1.0
     )
 
     assert len(candidates) == 1
@@ -591,6 +798,34 @@ async def test_arxiv_strips_the_version_suffix_and_unwraps_column_breaks() -> No
 
 async def test_arxiv_needs_no_key() -> None:
     assert ArxivProvider(client(text_response(ARXIV_ATOM))).available()
+
+
+async def test_the_arxiv_query_is_a_fielded_boolean_expression() -> None:
+    """arXiv documents a bare space as *extending the query to multiple fields*, not as a
+    conjunction, so every member carries an `all:` prefix and every operator is written out.
+
+    `all:` rather than `abs:`, because arXiv titles are terse and the abstract is where a
+    subject is actually described — and `all:` includes the title anyway.
+    """
+    seen: list[dict[str, str]] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(dict(request.url.params))
+        return httpx2.Response(200, text=ARXIV_ATOM)
+
+    provider = ArxivProvider(client(handler))
+    await provider.search(
+        plan("type 1 diabetes mechanism"),
+        policy=one_rung(provider),
+        language="en",
+        limit=5,
+        timeout=1.0,
+    )
+
+    search_query = seen[0]["search_query"]
+    assert search_query.count("all:") >= 2
+    assert " AND " in search_query
+    assert "type 1 diabetes mechanism" not in search_query
 
 
 # ----------------------------------------------------------------------- Springer ---
@@ -621,11 +856,34 @@ async def test_springer_uses_the_open_access_collection_and_needs_a_key() -> Non
     assert not SpringerProvider(client(handler), api_key=None).available()
 
     provider = SpringerProvider(client(handler), api_key="k")
-    candidates = await provider.search("biology", language="en", limit=5, timeout=1.0)
+    candidates = await provider.search(
+        plan("biology"), policy=one_rung(provider), language="en", limit=5, timeout=1.0
+    )
 
     assert "openaccess" in seen[0]
     assert candidates[0].signals is not None
     assert candidates[0].signals.year == 2024
+
+
+async def test_springer_never_asks_for_a_page_larger_than_twenty() -> None:
+    """The Open Access API's documented maximum `p` on the Basic plan is 20, and an
+    over-limit `p` is answered with `403` — verified live.
+
+    This adapter asked for up to 50, which would have silently removed the provider from
+    every turn: nothing about the request looked wrong.
+    """
+    seen: list[dict[str, str]] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(dict(request.url.params))
+        return httpx2.Response(200, json={"records": []})
+
+    provider = SpringerProvider(client(handler), api_key="k")
+    await provider.search(
+        plan("biology"), policy=one_rung(provider), language="en", limit=50, timeout=1.0
+    )
+
+    assert int(seen[0]["p"]) <= 20
 
 
 # ------------------------------------------------------------- the named exclusions ---

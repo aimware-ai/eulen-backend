@@ -52,6 +52,8 @@ from typing import Any, Final, Protocol, runtime_checkable
 import httpx2
 
 from eulen.knowledge.external.materialise import ExternalCandidate
+from eulen.knowledge.external.plans import ProviderPlan
+from eulen.knowledge.external.query import QueryPlan
 
 logger = logging.getLogger(__name__)
 
@@ -93,8 +95,30 @@ class AcademicProvider(Protocol):
         ...
 
     async def search(
-        self, query: str, *, language: str, limit: int, timeout: float
+        self,
+        plan: QueryPlan,
+        *,
+        policy: ProviderPlan,
+        language: str,
+        limit: int,
+        timeout: float,
     ) -> tuple[ExternalCandidate, ...]: ...
+
+    """This provider's strongest question, given the rung's analysis and its own instructions.
+
+    **A `QueryPlan` rather than a string, because the providers no longer want the same string.**
+    Passing the student's sentence was the defect: OpenAlex reads `search` as a Boolean
+    expression, DOAJ reads its path segment as an Elasticsearch `query_string`, arXiv reads
+    `search_query` as a fielded Boolean, and Crossref scores `query.bibliographic` as free text
+    with no operator syntax at all. One string cannot be right for all four, and the previous
+    design made it wrong for every one of them.
+
+    **Which rungs to walk is `policy`'s decision, not the provider's.** `plans.ProviderPlan`
+    carries the rung names, the call budget, the language to ask in and the weight; a provider
+    renders those rungs into its own syntax and stops when one answers. That split is what keeps
+    provider-specific query strategy from becoming provider-specific *budget* policy, which is a
+    rung-level concern.
+    """
 
 
 class ProviderError(RuntimeError):
@@ -141,6 +165,18 @@ class ProviderRateLimitedError(ProviderError):
         super().__init__(provider, f"HTTP {status} and Eulen was asked to slow down")
 
 
+RATE_LIMIT_STATUSES: Final[frozenset[int]] = frozenset({406, 429})
+"""Statuses that mean "slow down" rather than "you may not" — see `raise_for_status`.
+
+`403` is deliberately *not* here even though DOAJ answers its rate limit with one, because a
+`403` is genuinely ambiguous: it is also what a revoked key produces, and treating every one as
+a rate limit would remove the immediate cooldown that makes a revoked credential cheap to
+notice. DOAJ's case is handled where it belongs — by pacing that provider to its published
+two requests per second so the `403` is never provoked — and the distinction is recorded here
+so the next reader does not re-derive it.
+"""
+
+
 def raise_for_status(provider: str, response: httpx2.Response) -> None:
     """Turn a provider's error status into the type that says what to do about it.
 
@@ -154,6 +190,14 @@ def raise_for_status(provider: str, response: httpx2.Response) -> None:
     any response and names 503 explicitly, and a vendor asking to be left alone should not
     have to choose one particular status to be understood.
 
+    **`406` is rate limiting too, and it was measured.** arXiv answered `406` with an empty body
+    to every request shape, `User-Agent` and transport for several minutes, and then answered
+    `200` again with nothing changed on this side. A `406` from an Atom API is not a
+    content-negotiation failure Eulen could ever fix; it is the API declining to answer, and
+    classifying it as a rejection would cool the vendor down while recording an authentication
+    fault nobody could act on. DOAJ's `403` is *not* reclassified here even though it behaves the
+    same way — see `RATE_LIMIT_STATUSES` for why, and `RATES`-style pacing for the real fix.
+
     Called before the body is parsed, so a rate-limit page or an HTML error document never
     reaches a JSON decoder and surfaces as a parse error that says nothing about what
     happened.
@@ -161,9 +205,11 @@ def raise_for_status(provider: str, response: httpx2.Response) -> None:
     status = response.status_code
     if status < 400:
         return
+    retry_after = response.headers.get("retry-after")
+    if status in RATE_LIMIT_STATUSES:
+        raise ProviderRateLimitedError(provider, status=status, retry_after=retry_after)
     if status in (401, 403):
         raise ProviderRejectedError(provider, status)
-    retry_after = response.headers.get("retry-after")
     if status == 429 or (status >= 500 and retry_after):
         raise ProviderRateLimitedError(provider, status=status, retry_after=retry_after)
     raise ProviderError(provider, f"HTTP {status}")

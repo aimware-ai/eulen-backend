@@ -160,15 +160,47 @@ def disabled_providers(settings: AppSettings) -> frozenset[str]:
     return disabled
 
 
+def authenticated_providers(settings: AppSettings) -> frozenset[str]:
+    """Which providers hold a credential this deployment configured.
+
+    A fact about *this* deployment, read once at construction rather than per request, and
+    passed to the pacing layer so a vendor's authenticated rate can apply where the vendor
+    documents one. It is not a capability flag: `available()` still decides whether a provider
+    may be called at all, and every provider here is callable without a key except the two that
+    state otherwise.
+
+    Read from settings rather than asked of each provider because the provider deliberately does
+    not expose its credential — `openalex.py` and `springer.py` treat the key as an
+    implementation detail, and a getter added only for pacing would be a getter that leaks a
+    secret into anything that logs a provider.
+    """
+    authenticated: set[str] = set()
+    if settings.openalex_api_key:
+        authenticated.add("openalex")
+    if settings.pubmed_api_key:
+        authenticated.add("pubmed")
+    if settings.springer_nature_api_key:
+        authenticated.add("springer")
+    return frozenset(authenticated)
+
+
 def build_academic_providers(
     settings: AppSettings, client: httpx2.AsyncClient
 ) -> tuple[AcademicProvider, ...]:
     """§10.7's source stack, in the order a reader should meet it.
 
-    **The order decides nothing** — `AcademicSource` fans out concurrently and merges — so
+    **The order decides nothing** — `AcademicSource` fans out concurrently and *fuses* — so
     this reads as an inventory rather than as a ranking. Every entry is free or free-tier;
     JSTOR is excluded outright by §10.7 and has no module, and Semantic Scholar is
     unavailable-until-confirmed with no ranking signal depending on it.
+
+    **Every identified client carries the same contact address.** OpenAlex's polite pool,
+    Crossref's polite pool and NCBI's required `email` are the same idea — §21.4's rule that an
+    unattributable client is the one that gets rate-limited into uselessness — so they read one
+    setting rather than three, and a deployment that sets it identifies Eulen to all of them at
+    once. `crossref_contact_email` remains the name on the setting because that is the variable
+    a deployed environment already sets; renaming it would be a configuration migration for no
+    behaviour.
     """
     return (
         OpenAlexProvider(
@@ -178,7 +210,11 @@ def build_academic_providers(
         ),
         DoajProvider(client),
         CrossrefProvider(client, contact_email=settings.crossref_contact_email),
-        PubMedProvider(client, api_key=settings.pubmed_api_key),
+        PubMedProvider(
+            client,
+            api_key=settings.pubmed_api_key,
+            contact_email=settings.crossref_contact_email,
+        ),
         ArxivProvider(client),
         SpringerProvider(client, api_key=settings.springer_nature_api_key),
     )
@@ -294,6 +330,8 @@ def build_knowledge_runtime(
             candidate_limit=settings.retrieval_candidate_limit,
             relevance_floor=settings.retrieval_relevance_floor,
             disabled=disabled,
+            authenticated=authenticated_providers(settings),
+            rerank_ceiling=settings.retrieval_rerank_candidates,
         )
     )
     registry.register(

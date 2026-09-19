@@ -302,6 +302,22 @@ class SourceRequest:
     the student actually asked.
     """
 
+    translated_terms: tuple[str, ...] = ()
+    """§10.2's retrieval terms, expressed in the language the question is *not* in.
+
+    Carried so a provider whose corpus is English-only can be asked an Arabic question at all.
+    The measured alternative is not a worse answer: arXiv answered an Arabic query with `406`,
+    Springer's open-access API with `404`, and PMC with an arbitrary slice of its entire
+    2.4-million-record subset, because it discards non-Latin terms and answers the rest of the
+    query. `plans.ARABIC` marks those providers `requires_translation`, so they are consulted
+    only when this is non-empty.
+
+    **Empty is the normal case**, and it is not an error. Most turns are not translated, either
+    because the question is already in the provider's language or because the router was
+    unavailable; `query.build` runs the same term analysis over anything supplied here, so a
+    model that answered with a sentence contributes its concepts rather than the sentence.
+    """
+
     background: bool = False
     """Whether this consultation is work no student is waiting on (§32.73).
 

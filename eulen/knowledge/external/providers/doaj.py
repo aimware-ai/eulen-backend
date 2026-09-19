@@ -39,6 +39,7 @@ non-observation and quietly rank a legitimate journal down.
 
 from __future__ import annotations
 
+import time
 from typing import Any, Final
 from urllib.parse import quote
 
@@ -46,6 +47,7 @@ import httpx2
 
 from eulen.knowledge.external.credibility import CredibilitySignals, normalise_doi
 from eulen.knowledge.external.materialise import ExternalCandidate
+from eulen.knowledge.external.plans import ProviderPlan, members_for, rungs_for
 from eulen.knowledge.external.providers import (
     ProviderError,
     clean_abstract,
@@ -53,11 +55,24 @@ from eulen.knowledge.external.providers import (
     int_field,
     text_field,
 )
+from eulen.knowledge.external.query import QueryPlan
 from eulen.knowledge.models import DocumentKind
-from eulen.knowledge.text import ARABIC_SUBTAG
 
 NAME: Final = "doaj"
 ARTICLES_ENDPOINT: Final = "https://doaj.org/api/search/articles"
+
+PAGE_SIZE_MAXIMUM: Final = 100
+"""DOAJ's documented `pageSize` ceiling — "the page size limit is 100"."""
+
+RATE_PER_SECOND: Final = 2.0
+"""DOAJ's documented rate limit, quoted from its API FAQ.
+
+"a rate limit of two requests per second on all API routes", with bursts of "up to five requests
+per user ... queued by the system". Recorded here because this module is where the limit is
+about to be *enforced* rather than merely hoped for: an unpaced probe run against this endpoint
+earned a `403` on every subsequent request, which is also why `403` is treated as a rate-limit
+signal by `providers.raise_for_status`.
+"""
 
 
 class DoajProvider:
@@ -80,26 +95,74 @@ class DoajProvider:
         return True
 
     async def search(
-        self, query: str, *, language: str, limit: int, timeout: float
+        self,
+        plan: QueryPlan,
+        *,
+        policy: ProviderPlan,
+        language: str,
+        limit: int,
+        timeout: float,
     ) -> tuple[ExternalCandidate, ...]:
-        """One DOAJ article search.
+        """One DOAJ article search, walking the plan's ladder until a rung answers.
 
-        The query goes in the **path**, which is DOAJ's own API shape rather than a choice,
-        so it is percent-encoded with `safe=""` — a query containing a slash or a colon would
-        otherwise change which endpoint is addressed rather than what is searched for.
+        **The shipping shape returned nothing, in both languages.** DOAJ's query rides in the
+        path and is an Elasticsearch `query_string`, so a student's sentence arrived as a Lucene
+        expression. Measured: the sentence
+        `ما الفرق بين داء السكري من النوع الأول والنوع الثاني` appended with
+        `AND bibjson.journal.language:ar` returned `x-total-count: 0`, and so did the English
+        sentence `how does the loop of henle concentrate urine` — while a fielded Boolean over
+        the same Arabic words returned 186. `eval/papers/free-stack-probes.json`.
+
+        **Every operator is written explicitly.** DOAJ's documentation does not state the default
+        query operator — the sentence describing it is commented out of the live page — so a
+        query that relies on a default is a query whose meaning is undocumented. Fields are named
+        (`title`, `abstract`) rather than left to a full-text default for the same reason.
+
+        **The journal-language filter is gone.** It was appended with `AND` to every Arabic query,
+        and it is the *journal's* declared language rather than the article's — this module's own
+        docstring records the first article sampled from an Arabic-designated journal being
+        written in Indonesian. It also halved the candidate set (100 against 186, measured), and
+        `language.LanguageVerifier` checks each candidate's own title and abstract afterwards,
+        which is the check that actually establishes the article's language.
         """
-        terms = query.strip()
-        if not terms:
+        if plan.empty:
             return ()
-        subtag = language.strip().casefold().split("-")[0]
-        if subtag == ARABIC_SUBTAG:
-            terms = f"{terms} AND bibjson.journal.language:{ARABIC_SUBTAG}"
+        rungs = rungs_for(plan, policy)
+        if not rungs:
+            return ()
 
+        deadline = time.monotonic() + timeout
+        for rung in rungs:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            members = members_for(plan, policy, rung, question_language=language)
+            if not members:
+                continue
+            candidates = await self._rung(
+                _expression(members, rung.operator),
+                language=language,
+                limit=limit,
+                timeout=remaining,
+            )
+            if candidates:
+                return candidates
+        return ()
+
+    async def _rung(
+        self, expression: str, *, language: str, limit: int, timeout: float
+    ) -> tuple[ExternalCandidate, ...]:
+        """One rung, as one request.
+
+        The query goes in the **path**, which is DOAJ's own API shape rather than a choice, so it
+        is percent-encoded with `safe=""` — a query containing a slash or a colon would otherwise
+        change which endpoint is addressed rather than what is searched for.
+        """
         payload = await get_json(
             self._client,
             NAME,
-            f"{ARTICLES_ENDPOINT}/{quote(terms, safe='')}",
-            params={"pageSize": max(1, min(limit, 100))},
+            f"{ARTICLES_ENDPOINT}/{quote(expression, safe='')}",
+            params={"pageSize": max(1, min(limit, PAGE_SIZE_MAXIMUM))},
             timeout=timeout,
         )
         results = payload.get("results") if isinstance(payload, dict) else None
@@ -110,6 +173,37 @@ class DoajProvider:
             for item in results
             if (candidate := _as_candidate(item, language=language)) is not None
         )
+
+
+def _expression(members: tuple[str, ...], operator: str) -> str:
+    """The members as a fielded Elasticsearch expression over `title` and `abstract`.
+
+    **The conjunction has to be written per field, not across them.** `title:(a AND b)` asks for a
+    title containing both, and `(title:(a) OR abstract:(b))` asks for a *titled* `a` or an
+    abstracted `b` — neither is "a work about both", which is what the strict rung means. The
+    conjunction is therefore `(title:(a) OR abstract:(a)) AND (title:(b) OR abstract:(b))`, one
+    clause per member. A disjunction needs no such treatment: `title:(a OR b) OR abstract:(a OR b)`
+    is already the union, because OR distributes.
+
+    Fields are named rather than left to DOAJ's full-text default, and every operator is written
+    out: the documented default operator is commented out of DOAJ's live page, so a query relying
+    on it relies on something the vendor no longer states.
+
+    Members arrive from `query.normalise`, which has already removed punctuation and reserved
+    characters, so nothing here needs escaping — which matters, because DOAJ documents wildcard,
+    regex, fuzzy and proximity syntax as disabled and a stray `:` or `/` would otherwise be read
+    as syntax rather than as text.
+    """
+    if operator == "OR":
+        joined = " OR ".join(f'"{member}"' if " " in member else member for member in members)
+        return f"(title:({joined}) OR abstract:({joined}))"
+    clauses = [
+        f'(title:("{member}") OR abstract:("{member}"))'
+        if " " in member
+        else f"(title:({member}) OR abstract:({member}))"
+        for member in members
+    ]
+    return " AND ".join(clauses)
 
 
 def _identifiers(bibjson: dict[str, Any]) -> tuple[str | None, dict[str, str]]:

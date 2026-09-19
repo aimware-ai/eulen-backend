@@ -540,6 +540,10 @@ class TurnRunner:
             query=prepared.content,
             hint=decision.scope_hint,
             language=decision.detected_language or prepared.language.value,
+            translated_terms=(
+                *decision.retrieval_phrases,
+                *decision.retrieval_terms,
+            ),
             embedding=prepared.embedding,
             wanted=self._knowledge.top_k,
             deadline_seconds=self._knowledge.descent_seconds,

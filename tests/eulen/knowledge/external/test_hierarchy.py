@@ -41,6 +41,8 @@ from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.external.models import SourceRecord
 from eulen.knowledge.external.pacing import POLICIES, ProviderPacer, ProviderPolicy
 from eulen.knowledge.external.papers import PaperPassageSource
+from eulen.knowledge.external.plans import ProviderPlan
+from eulen.knowledge.external.query import QueryPlan
 from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
 from eulen.knowledge.rerank import NoReranker
 from eulen.knowledge.sources import (
@@ -84,9 +86,15 @@ class StubProvider:
         return self.is_available
 
     async def search(
-        self, query: str, *, language: str, limit: int, timeout: float
+        self,
+        plan: QueryPlan,
+        *,
+        policy: ProviderPlan,
+        language: str,
+        limit: int,
+        timeout: float,
     ) -> tuple[ExternalCandidate, ...]:
-        self.calls.append(query)
+        self.calls.append(plan.original)
         if self.fails:
             raise RuntimeError(f"{self.provider_name} is down")
         return self.candidates
@@ -171,7 +179,7 @@ async def test_a_retracted_doi_cannot_ground_an_answer(
     await session.commit()
 
     provider = StubProvider(
-        "stub",
+        "arxiv",
         candidates=(
             candidate(RETRACTED_DOI, "The original finding", RETRACTED_TEXT),
             candidate(SOUND_DOI, "A replication", SOUND_TEXT),
@@ -195,7 +203,7 @@ async def test_a_result_set_of_only_retracted_papers_is_empty_rather_than_ok(
     await session.commit()
 
     provider = StubProvider(
-        "stub", candidates=(candidate(RETRACTED_DOI, "The original finding", RETRACTED_TEXT),)
+        "arxiv", candidates=(candidate(RETRACTED_DOI, "The original finding", RETRACTED_TEXT),)
     )
 
     outcome = await academic(provider, database=database).search(request())
@@ -214,7 +222,7 @@ async def test_a_paper_retracted_after_it_was_first_seen_stops_grounding(
     and the row is what the sweep updates.
     """
     source = academic(
-        StubProvider("stub", candidates=(candidate(RETRACTED_DOI, "A finding", RETRACTED_TEXT),)),
+        StubProvider("arxiv", candidates=(candidate(RETRACTED_DOI, "A finding", RETRACTED_TEXT),)),
         database=database,
     )
 
@@ -347,7 +355,7 @@ async def test_every_provider_failing_is_an_error_not_an_empty(
     false statement about the literature rather than a vague one.
     """
     outcome = await academic(
-        StubProvider("a", fails=True), StubProvider("b", fails=True), database=database
+        StubProvider("arxiv", fails=True), StubProvider("crossref", fails=True), database=database
     ).search(request())
 
     assert outcome.state is CapabilityState.ERROR
@@ -359,7 +367,9 @@ async def test_some_providers_failing_is_still_empty_when_the_rest_had_nothing(
     """The stack was reached and had nothing, which is a different fact from not reaching
     it."""
     outcome = await academic(
-        StubProvider("a", fails=True), StubProvider("b", candidates=()), database=database
+        StubProvider("arxiv", fails=True),
+        StubProvider("crossref", candidates=()),
+        database=database,
     ).search(request())
 
     assert outcome.state is CapabilityState.EMPTY
@@ -370,8 +380,8 @@ async def test_one_provider_failing_does_not_cost_the_others(
 ) -> None:
     """§10.1.1's tolerance for a missing source, one level below the hierarchy."""
     outcome = await academic(
-        StubProvider("broken", fails=True),
-        StubProvider("working", candidates=(candidate(SOUND_DOI, "A replication", SOUND_TEXT),)),
+        StubProvider("arxiv", fails=True),
+        StubProvider("crossref", candidates=(candidate(SOUND_DOI, "A replication", SOUND_TEXT),)),
         database=database,
     ).search(request())
 
@@ -446,8 +456,8 @@ async def test_the_fuller_abstract_wins_a_deduplication(
     full = candidate(SOUND_DOI, "A replication", SOUND_TEXT)
 
     outcome = await academic(
-        StubProvider("a", candidates=(short,)),
-        StubProvider("b", candidates=(full,)),
+        StubProvider("arxiv", candidates=(short,)),
+        StubProvider("crossref", candidates=(full,)),
         database=database,
     ).search(request())
 
@@ -467,7 +477,7 @@ async def test_a_paper_another_turn_is_cataloguing_still_grounds(database: Datab
     turn holds its write open until the second is provably blocked behind it.
     """
     source = academic(
-        StubProvider("stub", candidates=(candidate(SOUND_DOI, "A replication", SOUND_TEXT),)),
+        StubProvider("arxiv", candidates=(candidate(SOUND_DOI, "A replication", SOUND_TEXT),)),
         database=database,
     )
 
@@ -500,7 +510,7 @@ async def test_the_rung_writes_credibility_in_key_order(
     monkeypatch.setattr(CredibilityStore, "upsert", recording)
     later, earlier = "10.9/zeta.2024", "10.1/alpha.2024"
     provider = StubProvider(
-        "stub",
+        "arxiv",
         candidates=(
             candidate(later, "A replication", SOUND_TEXT),
             candidate(earlier, "The original finding", RETRACTED_TEXT),

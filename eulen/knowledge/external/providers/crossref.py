@@ -27,12 +27,14 @@ and is not relied on for coverage. What it is relied on for is the exclusion abo
 
 from __future__ import annotations
 
+import time
 from typing import Any, Final
 
 import httpx2
 
 from eulen.knowledge.external.credibility import CredibilitySignals, normalise_doi
 from eulen.knowledge.external.materialise import ExternalCandidate
+from eulen.knowledge.external.plans import ProviderPlan, members_for, rungs_for
 from eulen.knowledge.external.providers import (
     ProviderError,
     clean_abstract,
@@ -40,10 +42,36 @@ from eulen.knowledge.external.providers import (
     int_field,
     text_field,
 )
+from eulen.knowledge.external.query import QueryPlan
 from eulen.knowledge.models import DocumentKind
 
 NAME: Final = "crossref"
 WORKS_ENDPOINT: Final = "https://api.crossref.org/works"
+
+ROWS_MAXIMUM: Final = 100
+"""Crossref's documented `rows` ceiling for `/works`."""
+
+RATE_PER_SECOND: Final = 3.0
+"""Crossref's polite-pool rate, taken from its own response headers.
+
+Every `/works` response carries `x-rate-limit-limit: 3` with `x-rate-limit-interval: 1s` and
+`x-concurrency-limit: 3`, and `x-api-pool: polite-array` when a `mailto` is present — which is
+the pool this provider selects. The number is therefore the vendor's, published on the response,
+and not an inference from prose.
+"""
+
+
+def _terms(members: tuple[str, ...]) -> str:
+    """The members as a plain space-separated query string.
+
+    Unquoted, because Crossref's free-text parameters are relevance-scored rather than parsed as
+    an expression: it documents no phrase syntax for them, and quotation marks sent to a scorer
+    that does not implement them become literal characters it scores against. The phrases still
+    contribute — `type 1` as a bigram is a stronger signal to a similarity scorer than `type` and
+    `1` separately — they simply arrive as two adjacent tokens rather than as an operator.
+    """
+    return " ".join(members)
+
 
 RETRACTION_FILTER: Final = "update-type:retraction"
 """§32.40's enumeration, verbatim.
@@ -92,13 +120,59 @@ class CrossrefProvider:
         return params
 
     async def search(
-        self, query: str, *, language: str, limit: int, timeout: float
+        self,
+        plan: QueryPlan,
+        *,
+        policy: ProviderPlan,
+        language: str,
+        limit: int,
+        timeout: float,
     ) -> tuple[ExternalCandidate, ...]:
-        """Crossref metadata search.
+        """Crossref metadata search, over `query.bibliographic`.
+
+        **`query=` was the wrong parameter, and the probes say so.** Crossref's bare `query`
+        searches every indexed field including the reference list, which makes it a fuzzy
+        "anything vaguely like this" match: a full Arabic question returned 8,618 records of
+        which three in ten carried an abstract at all, and a *nonsense* query in the same shape
+        returned over 300,000. `query.bibliographic` is Crossref's documented field for a
+        citation-like query — title, authors, container, year — and it returned 4,674 for the
+        same question, with a materially better keep rate. `eval/papers/free-stack-probes.json`.
+
+        **No Boolean operators, because Crossref does not document any here.** The ladder is
+        expressed as *different term sets* instead: the `strict` rung asks with every phrase and
+        term, and a narrower policy asks with fewer. That is the honest use of a relevance-ranked
+        free-text parameter — Crossref scores similarity rather than matching operators, so a
+        conjunction would be a word in a syntax it does not implement.
+        """
+        if plan.empty:
+            return ()
+        rungs = rungs_for(plan, policy)
+        if not rungs:
+            return ()
+
+        deadline = time.monotonic() + timeout
+        for rung in rungs:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            members = members_for(plan, policy, rung, question_language=language)
+            if not members:
+                continue
+            candidates = await self._rung(
+                _terms(members), language=language, limit=limit, timeout=remaining
+            )
+            if candidates:
+                return candidates
+        return ()
+
+    async def _rung(
+        self, terms: str, *, language: str, limit: int, timeout: float
+    ) -> tuple[ExternalCandidate, ...]:
+        """One rung, as one request.
 
         `select` narrows the response to the fields Eulen reads. Crossref's full work records
-        are large — reference lists, funder records, licence arrays — and asking for all of
-        it would spend bandwidth and parse time on data nothing here consumes.
+        are large — reference lists, funder records, licence arrays — and asking for all of it
+        would spend bandwidth and parse time on data nothing here consumes.
 
         **`language` is deliberately not selected, and must not be added back.** The
         `/works` route publishes 59 selectable fields and language is not among them;
@@ -107,15 +181,13 @@ class CrossrefProvider:
         returns the field on unselected records, so `_as_candidate` keeps its existing
         fallback to the requested language for the records that omit it.
         """
-        if not query.strip():
-            return ()
         payload = await get_json(
             self._client,
             NAME,
             WORKS_ENDPOINT,
             params=self._params(
-                query=query,
-                rows=max(1, min(limit, 100)),
+                **{"query.bibliographic": terms},
+                rows=max(1, min(limit, ROWS_MAXIMUM)),
                 select="DOI,title,abstract,issued,is-referenced-by-count,URL",
             ),
             timeout=timeout,

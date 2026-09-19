@@ -1,0 +1,209 @@
+"""Which provider gets asked what, per language: the rung's retrieval plan.
+
+**Why this is a table rather than a branch.** The rung used to fan out to every available provider
+on every turn, with the same query, regardless of language or of what each provider actually
+indexes. `eval/papers/free-stack-probes.json` shows what that cost: for an Arabic question,
+PMC discarded the query terms and answered with its whole 2.4M-record subset, arXiv had no
+Arabic corpus to search, and Springer's open-access API returned `404` for Arabic input — three
+wasted round trips, and one of them actively harmful, on every Arabic turn.
+
+**Weights are declared priors, not measurements.** Reciprocal-rank fusion needs a number per
+provider, and choosing those numbers by looking at the score being reported would make the score
+meaningless. They are fixed here, before the measurement, on a structural argument that does not
+depend on this query set:
+
+- a provider indexing full text ranks above one indexing metadata alone, because the query's
+  vocabulary can appear anywhere in the record rather than only in its title;
+- a peer-reviewed corpus ranks above a preprint corpus, because §22.4's disclosure distinguishes
+  them and a student's answer should prefer the reviewed one;
+- a provider being asked in a language its corpus does not hold ranks at the bottom, and is
+  normally not asked at all.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Final
+
+from eulen.knowledge.external.query import RELAXED_TERMS, QueryPlan, Rung
+
+MAX_CALLS_CEILING: Final = 2
+"""Provider calls a single turn may make to one vendor, once expansion is accounted for.
+
+Two, not one, because a relaxation ladder that cannot fall through is not a ladder: the Arabic
+open-access corpus is small enough that a strict conjunction over a four-concept question
+routinely returns nothing, and the measured fix is to ask a second, broader question rather than
+to accept the empty answer. Two, not three, because OpenAlex bills every search against a
+$1/day budget (§10.7.2) and the rung's own deadline is 8 seconds shared across six providers.
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderPlan:
+    """One provider's instructions for one language."""
+
+    provider: str
+    language: str
+    """The language to ask this provider in — not always the question's.
+
+    An English-only corpus asked in Arabic returns nothing at all, which the probes confirm for
+    arXiv and Springer. Asking it in English terms is the whole point of carrying a translation.
+    """
+
+    weight: float
+    """This provider's contribution per ranked result in the fusion (`fusion.py`)."""
+
+    rungs: tuple[str, ...]
+    """Ladder rungs to walk, in order, until one answers. Names match `query.Rung.name`."""
+
+    requires_translation: bool = False
+    """Whether this provider is skipped for a translated-language query that has no translation.
+
+    True for the English-only providers when the question is Arabic. Skipping is the honest
+    outcome: the alternative measured in the probes is not a worse answer, it is a `404`, a
+    `406`, or an arbitrary slice of a 2.4-million-record subset.
+    """
+
+    max_calls: int = 1
+
+    def __post_init__(self) -> None:
+        if self.weight < 0.0:
+            raise ValueError(f"{self.provider!r} has a negative weight")
+        if not self.rungs:
+            raise ValueError(f"{self.provider!r} has no rungs to walk")
+        if not 1 <= self.max_calls <= MAX_CALLS_CEILING:
+            raise ValueError(
+                f"{self.provider!r} asks for {self.max_calls} calls, outside 1..{MAX_CALLS_CEILING}"
+            )
+
+
+ENGLISH: Final[tuple[ProviderPlan, ...]] = (
+    # Full text, broadest coverage, and the only surface with real Arabic depth (§10.7.1).
+    # Two rungs, not three: the budget is spent on precision first and recall second, and a
+    # `relaxed` rung in between would consume the second call without reaching the one that
+    # answers a question whose vocabulary the corpus does not share. Measured — an Arabic
+    # question found nothing until the disjunction ran, and `("strict", "relaxed", "broad")`
+    # truncated at two calls never got there.
+    ProviderPlan("openalex", "en", 1.0, ("strict", "broad"), max_calls=2),
+    # Full text over vetted open-access journals, and the credibility stack's positive signal.
+    ProviderPlan("doaj", "en", 0.9, ("strict", "broad"), max_calls=2),
+    # Open-access biomedical full text. Narrower corpus, but the strongest licence position and
+    # the only provider whose records arrive with a guaranteed abstract in this stack.
+    ProviderPlan("pubmed", "en", 0.8, ("strict", "relaxed")),
+    # Metadata only — Crossref indexes titles and references, and its abstracts are sparse
+    # enough that roughly one in ten of its rows survives `_as_candidate` at all.
+    ProviderPlan("crossref", "en", 0.7, ("strict",)),
+    # Preprints: no peer review, and §22.4's disclosure has to say so.
+    ProviderPlan("arxiv", "en", 0.6, ("strict",)),
+    # Open-access Springer. Discovered to return ten records whose abstracts are absent, so the
+    # provider contributes nothing even when it answers; weighted accordingly rather than
+    # removed, because that is a measurement about this query set and a removal is a decision.
+    ProviderPlan("springer", "en", 0.5, ("strict",)),
+)
+"""The English plan: every provider, weighted by corpus kind."""
+
+ARABIC: Final[tuple[ProviderPlan, ...]] = (
+    # The two surfaces §10.7.1 identified as Arabic-capable, and the only two the probes show
+    # returning anything for an Arabic question without translation. Same two-rung budget as the
+    # English plan, and for the same reason.
+    ProviderPlan("openalex", "ar", 1.0, ("strict", "broad"), max_calls=2),
+    ProviderPlan("doaj", "ar", 1.0, ("strict", "broad"), max_calls=2),
+    # Asked in English terms where the router supplied them. Crossref's index is metadata and
+    # language-agnostic, so an English term set is a fair question to ask of it.
+    ProviderPlan("crossref", "en", 0.5, ("strict",), requires_translation=True),
+    # PMC's open-access subset is biomedical English; an Arabic question reaches it only through
+    # translated terms, and then only as a supplement to the two surfaces above.
+    ProviderPlan("pubmed", "en", 0.4, ("strict",), requires_translation=True),
+    ProviderPlan("springer", "en", 0.3, ("strict",), requires_translation=True),
+    # Last, because arXiv is the furthest from a Jordanian undergraduate's curriculum and its
+    # corpus is the least reviewed.
+    ProviderPlan("arxiv", "en", 0.2, ("strict",), requires_translation=True),
+)
+"""The Arabic plan: the Arabic surfaces reachable directly, the rest only through translation."""
+
+PLANS: Final[MappingProxyType[str, tuple[ProviderPlan, ...]]] = MappingProxyType(
+    {"en": ENGLISH, "ar": ARABIC}
+)
+
+DEFAULT_LANGUAGE: Final = "en"
+"""The plan for a language with no table entry.
+
+English rather than an empty plan, because an unrecognised subtag is a detection failure and
+the honest response to it is the widest plan available, not no retrieval at all.
+"""
+
+
+def plans_for(language: str) -> tuple[ProviderPlan, ...]:
+    """The plan for a BCP-47 primary subtag, falling back to English."""
+    return PLANS.get(language.strip().casefold().split("-")[0], PLANS[DEFAULT_LANGUAGE])
+
+
+def rungs_for(plan: QueryPlan, policy: ProviderPlan) -> tuple[Rung, ...]:
+    """The ladder rungs a provider will walk, in order, bounded by its call budget.
+
+    `policy.rungs` names rungs the analysis produced. A name the analysis did not produce — a
+    `relaxed` rung for a one-term question, say — is absent rather than an error, because the
+    ladder's shape depends on the question while the policy is fixed, and a fixed policy that
+    raised on a short question would fail on exactly the questions that need no relaxation.
+    """
+    produced = {rung.name: rung for rung in plan.ladder()}
+    chosen = [produced[name] for name in policy.rungs if name in produced]
+    return tuple(chosen[: policy.max_calls])
+
+
+def members_for(
+    plan: QueryPlan, policy: ProviderPlan, rung: Rung, *, question_language: str
+) -> tuple[str, ...]:
+    """The members to search for on one rung, in the language this provider is asked in.
+
+    A `strict` or `broad` rung takes every member; a `relaxed` rung takes the leading ones, which
+    is what makes it a relaxation rather than a rephrasing. The member list itself comes from
+    `QueryPlan.members_for`, so a provider asked in another language searches that language's
+    terms rather than the student's.
+    """
+    members = plan.members_for(policy.language, question_language=question_language)
+    if rung.operator == "OR" or rung.name == "strict":
+        return members
+    return members[:RELAXED_TERMS]
+
+
+def select(
+    language: str,
+    *,
+    available: frozenset[str],
+    translated: bool,
+) -> tuple[ProviderPlan, ...]:
+    """The providers to consult, in the order the plan ranks them.
+
+    `available` is the set of providers this deployment can actually call — the same set
+    `disabled_retrieval_providers` and each provider's own `available()` already decide. This
+    function never overrides that; it only narrows it.
+
+    `translated` reports whether other-language terms exist for this turn. A plan entry marked
+    `requires_translation` is dropped when they do not, which is what keeps an Arabic turn from
+    spending three round trips on providers that answered it with a `404`, a `406`, or an
+    arbitrary slice of everything.
+    """
+    chosen = []
+    for plan in plans_for(language):
+        if plan.provider not in available:
+            continue
+        if plan.requires_translation and not translated:
+            continue
+        chosen.append(plan)
+    return tuple(chosen)
+
+
+__all__ = [
+    "ARABIC",
+    "DEFAULT_LANGUAGE",
+    "ENGLISH",
+    "MAX_CALLS_CEILING",
+    "PLANS",
+    "ProviderPlan",
+    "members_for",
+    "plans_for",
+    "rungs_for",
+    "select",
+]
