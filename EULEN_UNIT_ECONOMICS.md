@@ -100,7 +100,7 @@ reasoning are ASSUMED, no better data existing yet: Medium ≈ 2.5× Low's token
 | **High-reasoning message** | Same, ASSUMED 6× tokens | $0.00114 | **Observed** price; **ASSUMED** multiplier | **6** |
 | **Web search call** | Tavily/Brave, `ACADEMIC_SOURCE_RESEARCH.md` §4.2 | ≈$0.006 | **Observed** API price | **≈32** |
 | **Attachment processing** | Firecrawl, `ACADEMIC_SOURCE_RESEARCH.md` §4.1 | ≈$0.016 | **Observed** per-page price; **ASSUMED** page count | **≈84** |
-| **Deep Research (Elicit-backed)** | Elicit Pro seat amortized, `ELICIT_RESEARCH.md` §10 | ≈$0.49 | **ASSUMED** entirely — no per-call Elicit price exists | **≈2,579** |
+| **Deep Research (stale, Elicit-backed basis)** | Elicit Pro seat amortized, `ELICIT_RESEARCH.md` §10 — **Elicit is removed as a dependency, 2026-09-18** (`EULEN_BACKEND_ARCHITECTURE.md` §33.2 item 1); this basis is bookkeeping pending re-derivation (item 2), not a live estimate | ≈$0.49 | **ASSUMED** entirely — no per-call Elicit price ever existed, and no seat is being bought | **≈2,579** |
 | **Council deliberation** | 5× High-reasoning-equivalent | ≈$0.0057 | **ASSUMED** agent count | **≈30** |
 
 ### 2.3 The finding this table surfaces, unprompted but important
@@ -123,10 +123,13 @@ product-copy decision, not resolved here.
 ### 2.4 A finding that holds regardless of which baseline is used
 
 **Inference.** At either cost basis — managed-provider or self-hosted-proxy — Deep Research is
-roughly **400–500× more expensive per call than an ordinary Low-reasoning message.** This ratio is stable
-because it comes from Elicit's own external pricing, not from Eulen's chat-inference cost — which
+roughly **400–500× more expensive per call than an ordinary Low-reasoning message.** This ratio was
+stable because it came from an external-seat pricing basis rather than from Eulen's chat-inference
+cost — that basis is now stale (Elicit is removed as a dependency, 2026-09-18, pending
+re-derivation per `EULEN_BACKEND_ARCHITECTURE.md` §33.2 item 2) — which
 is exactly why §5 below finds Deep Research structurally unaffordable on Idle's budget under
-either cost basis. This is a robust finding, not an artifact of which provider is priced.
+either cost basis. The magnitude may move once re-derived; the shape of the finding — an
+externally-priced action dwarfing chat inference — is not an artifact of which provider is priced.
 
 ---
 
@@ -233,12 +236,13 @@ roughly 48 High — genuinely generous for one real study session.
 **But Deep Research (≈2,579 credits) does not fit inside Idle's entire 5-day budget (950
 credits), or even Mach's (2,376 credits)** — only Escape's 5-day budget (5,702 credits) covers
 it, and only for about two calls. This is the §2.4 finding playing out concretely: because Deep
-Research's cost is driven by Elicit's external pricing (unaffected by which LLM provider Eulen
-uses), **cheap chat inference does not make Deep Research proportionally more affordable** — the
+Research's cost was driven by an external pricing basis (unaffected by which LLM provider Eulen
+uses) that is now stale pending re-derivation without the Elicit seat it assumed, **cheap chat
+inference does not make Deep Research proportionally more affordable** — the
 cheaper the chat baseline, the starker the gap. This is either confirmation that gating Deep
 Research off Idle and rationing it tightly
 even on Mach is correct (consistent with the already-decided entitlement matrix), or a signal that
-the ASSUMED $0.49/call Elicit cost or the assumed monthly budgets need real figures before this
+the ASSUMED, now-orphaned $0.49/call basis or the assumed monthly budgets need real figures before this
 particular number is trusted. Both readings point the same direction: **this is exactly the kind
 of tension real founder-supplied inputs would resolve, and this document surfaces it rather than
 smoothing it over.**

@@ -48,12 +48,11 @@ Established in Phase 1, and every later phase extends rather than re-litigates t
 
 ### 0.5 External dependencies — consumed, not built
 
-Two things this backend depends on are produced outside it. Neither is a phase, neither is on the critical path, and neither blocks launch.
+**One** thing this backend depends on is produced outside it. It is not a phase, it is not on the critical path, and it does not block launch. **The Elicit commercial agreement was the second, and it is gone: the founder removed Elicit as a dependency and as a candidate on 2026-09-18** after it never answered the Enterprise-plan enquiry, and its remaining plans do not meet Eulen's production requirements. Nothing is waiting on it.
 
 | External dependency | Produced by | Consumed by | Blocking? |
 |---|---|---|---|
 | **The book-library scanning operation** — physical textbook acquisition from Jordanian universities, in-house manual scanning university by university, and the legal clearance that gates it (`AIMWARE_CONCEPT.md` §4.3.1, §4.3.2) | Aimware operations, outside engineering | **Phase 9**, which builds the pipeline that ingests whatever the operation has produced | **No.** §10.1.1's source-priority hierarchy makes an absent or incomplete book library ordinary fallback rather than failure. Phase 9 ships a working pipeline against whatever corpus exists — including none |
-| **The Elicit commercial agreement** — still under negotiation (§33.2 item 1) | Founders | **Phase 8**, which builds the Elicit rung behind the hierarchy | **No.** An unavailable Elicit is a skipped rung, not a degraded process (§10.1.1). Phase 8 builds and tests the rung against a contract double; the live contract can land at any point without rework |
 
 **Legal clearance for scanned material is handled and is not an engineering concern.** **[DECIDED — founder, 2026-08-21]** Phase 9 still implements the `licence_cleared_at` gate (§10.3.1) because it is a schema-enforced correctness mechanism, not a project dependency.
 
@@ -310,12 +309,12 @@ Two things this backend depends on are produced outside it. Neither is a phase, 
 - **Arabic sources** (§10.7.1): DOAJ `bibjson.language:ar` and OpenAlex `filter=language:ar`, with the **mandatory local language re-verification** against each candidate's own title and abstract — because both upstream flags are demonstrably noisy.
 - **OpenAlex metering** (§10.7.2): keyed access, $1/day free, $1 per 1,000 searches. Usage recorded so §33.1 item 9 can be settled on measured volume.
 - **Credibility** (§10.7, §32.40): DOAJ membership as a positive signal; **Crossref/Retraction Watch retraction exclusion — excluded from grounding entirely, not down-ranked** — refreshed on a schedule so a newly retracted source stops being cited; citation-count and recency re-ranking.
-- **Elicit** (§10.8, §32.41): `POST /search/papers` and `/search/trials` only. **The synthesis endpoints are never called.** Built behind the hierarchy against a contract double so the pending agreement (§0.5) blocks nothing. Copy and prompts frame grounded answers as **well-evidenced, never exhaustive**.
+- ~~**Elicit**~~ — **removed, founder decision 2026-09-18** (§10.8). The rung is not built. The ruling it leaves behind still binds every source: **a vendor's synthesis endpoint is never called**, which now also excludes Exa's `/answer` and Exa Agent (§33.1 item 6). Copy and prompts frame grounded answers as **well-evidenced, never exhaustive**.
 - **Firecrawl** (§10.9): hosted API only, **never self-hosted** (AGPL, §32.42). `/scrape`, `/search`, `/map`, `/parse`, plus `read_paper`/`search_papers`.
 - **Web search** (§10.9, §32.11): Tavily primary, Brave secondary, behind one `WebSearch` protocol. Drawing the **separate web-search quota** (§18.2).
 - **The shared scraped-content cache** (§10.10): keyed by URL hash, **content-scoped and never user-scoped**, with freshness via Firecrawl `changeTracking` rather than a hand-rolled differ.
 
-**Provisioning.** Firecrawl plan; Tavily and/or Brave keys; OpenAlex API key; Crossref polite-pool contact; Springer key. **Elicit if the agreement has landed — the phase completes either way.**
+**Provisioning.** Firecrawl plan; Brave key (primary, §33.1 item 7) and Tavily key (secondary); **OpenAlex API key — and it is no longer optional**: §33.1 item 6 measured the keyless polite pool refusing with `429 Insufficient budget` after well under a hundred searches from one address, so an unkeyed deployment has no OpenAlex at all rather than a slower one; Crossref polite-pool contact; Springer key. **No Elicit seat — removed 2026-09-18.**
 
 **Verification.**
 - SSRF guard rejects userinfo, blocklisted suffixes, legacy IPv4 spellings, **and a DNS-rebinding case** — the one the reference implementation misses.
@@ -323,7 +322,7 @@ Two things this backend depends on are produced outside it. Neither is a phase, 
 - A tool exception containing a credential is scrubbed before logging and before reaching the model.
 - Retraction exclusion: a retracted DOI cannot ground an answer.
 - Arabic language re-verification suppresses known false positives from both upstream sources without dropping genuine Arabic results.
-- **Elicit-unavailable test**: with the Elicit rung forced unavailable, retrieval completes normally down the hierarchy and the response does not misrepresent what answered.
+- **Provider-unavailable test**: with any one academic provider forced unavailable, retrieval completes normally down the hierarchy and the response does not misrepresent what answered. (Written against Elicit originally; Elicit is removed, the test is not — §10.1.1's guarantee is about *any* source, and the Elicit removal is the first real exercise of it.)
 
 ---
 
@@ -482,7 +481,7 @@ Every section of `EULEN_BACKEND_ARCHITECTURE.md` maps to at least one phase. Thi
 | §8 | Context assembly, 256K budget | 6, budget confirmed 12 |
 | §9 | Inference layer | 5 |
 | §10.1–§10.6 | Grounding, hierarchy, routing, silos, scope | 7 |
-| §10.7–§10.10 | External sources, credibility, Elicit, Firecrawl, cache | 8 |
+| §10.7–§10.10 | External sources, credibility, Firecrawl, cache | 8 |
 | §10.3 | Book-library ingestion | 9 |
 | §10.11–§10.13 | Capability states, citation enforcement, eval harness | 7 |
 | §11 | Memory layer | 6 |
@@ -519,11 +518,11 @@ Every section of `EULEN_BACKEND_ARCHITECTURE.md` maps to at least one phase. Thi
 | 33.1/3 256K load test | **12** | Assembler runs a lower practical budget until then |
 | 33.1/4 Prefix-cache measurement | **12** | Blocks nothing; the discipline is free either way |
 | 33.1/5 Pixel-space retrieval | **Ran 2026-09-16** | Settled empirically; the pre-registered rule returned *do not adopt*. This row previously said adoption would need a vision-capable model: that was wrong, and the run demonstrates it — the ranking-only design routes pixels to the ranker and OCR text to the generator, so the `[DECIDED]` pairing was never touched (`eval/launch/pixel_retrieval.json`) |
-| 33.1/6 Firecrawl `read_paper` vs Elicit | **8** | Bears on 33.2/1 |
+| 33.1/6 Paper rung — Exa and Firecrawl vs. the free stack | **Ran 2026-09-18** | **CLOSED. Neither vendor is adopted on the academic rung.** Re-scoped by founder decision the same day: Elicit removed as a dependency and as a candidate, Exa named in its place. Firecrawl's `read_paper` returns an empty passage list on 81% of the papers Eulen asks about, so §10.9's passage rung went `EMPTY` on about two turns in three; Exa adds relevant material but at $7/1,000 searches against a free stack, with 60% open-access eligibility against the stack's 90%, and with student queries used to train the vendor's models on every plan below Enterprise. Two unregistered findings travel with it and are worth more than the verdict — see `eval/launch/exa_vs_firecrawl.json`. **The Firecrawl-side defect is fixed**: the rung is redesigned as abstract-level (from `search_papers`) with passage enrichment (from `read_paper`) rather than passage-only, sharing rung 3's retraction-exclusion pipeline and building a resolvable locator per identifier (§10.9) |
 | 33.1/7 Web-search provider, Arabic | **Ran 2026-09-17** | **Closed. Brave primary, Tavily secondary**, on a 6.2× Arabic discovery-latency gap after the pre-registered primary metric saturated. Legal/commercial compatibility cleared for both providers the same day, with no remaining precondition. This row previously said "both behind one protocol until settled": the protocol is what made the swap a configuration value (`eval/launch/websearch_provider.json`) |
 | 33.1/8 Arabic language-verification thresholds | **8** | Tuned against Phase 7's gold set |
 | 33.1/9 OpenAlex metered vs. snapshot | **8**, revisited **12** | A snapshot would move this into Phase 9's pipeline |
-| 33.2/1 Elicit licensing | **8** | External dependency (§0.5); the phase completes without it |
+| ~~33.2/1 Elicit licensing~~ | **Closed 2026-09-18; dead code removed** | Elicit removed as a dependency and as a candidate by founder decision. The dead provider module, its setting, its pacing row and every directly related reference are deleted. What remains is item 2: re-derive the Deep Research credit weight without the seat it amortised |
 | 33.2/2 Mach Deep Research allowance | **10** | Deferred pending 33.2/1; ships configurable |
 | 33.2/3 Arabic specialist index | — | Licensing conversation; the free path works |
 | 33.2/4 Memory on university/major change | **6** | Ships the reversible interim (supersede) |
