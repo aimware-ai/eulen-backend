@@ -248,6 +248,10 @@ against §32.72's `activity` dimension, so `tools.ledger --report register` repr
 | 33.1/6 — paper rung, report | `uv run --env-file .env python -m tools.paper_retrieval_comparison report` | Rebuilds `eval/launch/exa_vs_firecrawl.json` from the files above. Network-free, so the arithmetic can be re-checked without re-spending |
 | 33.1/6 — Exa at rung 5 (`S6`) | `uv run --env-file .env python -m tools.exa_websearch_arm` | Exa's uncategorised `/search` against Brave on **item 7's own three Tier-1 metrics and its own pipeline**, so the numbers sit on the axis that closed item 7. Needs `EVAL_EXA_API_KEY` and `EVAL_BRAVE_API_KEY` |
 | 33.1/6 — Jordanian domains (exploratory) | `uv run --env-file .env python -m tools.exa_jordan_probe` | **Not pre-registered.** Exa's domain filter over `*.edu.jo`, `*.gov.jo` and DOAJ on the 50 Arabic queries. Reachability and Arabic share only — deliberately not graded, so an exploratory number cannot be read as a registered one |
+| thinking level — arms | `uv run --env-file .env python -m tools.thinking_effort --split primary` | Runs `eval/thinking/corpus.json` through the **production turn path** at every `reasoning_effort` the route accepts, one arm per value, arms interleaved under a recorded seed. 504 real turns. `--label` writes to its own file, for the serial latency sub-run that must not mix with the main one |
+| thinking level — judging | `uv run --env-file .env python -m tools.thinking_judge --split primary` | Three blinded judges from three labs over every answer, scored against the corpus's own key and traps. Resumable with `--resume`; a judgment that will not parse is recorded as a failure rather than guessed |
+| thinking level — third judge | `uv run python -m tools.thinking_subagent emit --split primary`, then launch the sub-agents, then `... ingest --split primary` | Judge C is an independent Claude sub-agent rather than a purchased model (founder decision, `PREREGISTRATION.md` §12b), so it costs no provider credit. `emit` writes blinded batches carrying the same system prompt and rubric the other two judges see; the arm-to-id map stays in `manifest.json`, which no sub-agent is given. `ingest` validates every score through the same `parse_judgment` the models go through |
+| thinking level — statistics | `uv run python -m tools.thinking_report --split primary` | Applies `eval/thinking/PREREGISTRATION.md` §9–§10 to the raw rows. Network-free, so the arithmetic can be re-checked without re-spending. `--cost-ceiling` supplies §10 step 4's founder-approved ceiling; without it the run reports the candidate and flags the decision as pending |
 | §18.9's register | `uv run python -m tools.ledger --report register --days 30` | Product cost against development cost |
 | §10.13 Tier 1 | `uv run python -m tools.retrieval_eval --tier 1` | Merge gate; per language |
 | §32.45 generation pass | `uv run python -m tools.gold_answers` | Writes `answers.jsonl` — the answers Tier 2 judges |
@@ -275,6 +279,31 @@ item is only "settled" where something was measured.
 | 7 — web-search provider | **Settled 2026-09-17; Brave primary, Tavily secondary** | 400 paired discovery calls, 50 Arabic + 50 English, two arms. Arabic `rung_yield` **saturated** (0.92–1.00) so the primary metric did not decide (+0.080 [+0.020, +0.160], under the pre-registered 0.15 bar); Tier 2 unavailable (no inference credential); **Arabic p95 decided it — Brave 728 ms vs Tavily 4,531 ms, 6.2×**. `reachable_at_3` +0.580 [+0.340, +0.820] corroborates. Brave is also cheaper ($0.0050/call flat vs $0.008 PAYG). Cost of the run: $0 (inside both free allowances). **Legal/commercial check cleared 2026-09-17 — both providers COMPATIBLE, no remaining precondition:** Brave attribution is *optional* (ToS 1 Sep 2026 §3(d)) and §10.10's cache is permitted because it holds fetched page text, not Search Results. **Internal-only:** Tavily ToS §3.2(x) bars disclosing its performance figures to third parties — do not publish the numbers in this row | `eval/launch/websearch_provider.json`, `eval/websearch/raw-v1.jsonl` (URLs hashed) |
 | 8 — language threshold | **Settled; 0.25 stands** | Zero errors at 0.25 on 216 gold records; clean interval 0.01–0.67. 59 of 150 live DOAJ "Arabic" records (39.3%) are not Arabic, all rejected | `eval/launch/language_threshold.json` |
 | 9 — OpenAlex | **Settled; stay metered** | 0.88 academic consultations per turn (187/212, counted); the $1/day allowance covers ~34,500 turns a month, so the snapshot cannot win on cost at launch volume | `eval/launch/openalex_metered_vs_snapshot.json` |
+
+### The production thinking level — measured 2026-09-20, default unchanged
+
+`eval/thinking/` settled what `reasoning_effort` is worth, through the production turn path
+rather than a benchmark harness. **504 real academic turns**, 72 per arm at every effort the
+route accepts, bilingual and multi-turn, plus **252 held-out turns**. Judged by three
+independent sources: the tested model, `Qwen/Qwen3-235B-A22B-Instruct-2507` (selected on
+measured suitability, not price), and an independent Claude sub-agent costing no provider
+credit. **Total spend under $2.**
+
+| | |
+|---|---|
+| Outcome | **`DEFAULT_REASONING_TEMPERATURE` stays `MEDIUM` → wire `high`** — **[DECIDED — founder, 2026-09-20]** |
+| Quality | No arm separated. Every preregistered comparison null after Holm correction, on both splits |
+| Reliability gate | **FAILED** on English, α = 0.392 against a 0.40 floor, so no winner is declared (§11) |
+| Held-out | The rule's provisional `xhigh` pick shrank 60% out of sample — fitted, not real |
+| Parameter structure | Seven values, **three behaviours**: `none`, a light band (`minimal`/`low`/`medium`, mutually indistinguishable), and a heavy band from `high` |
+| Economics | Every arm costs more than it charges. At the default a turn settles at **7.55 credits against a 3.70 charge** — §18.6 absorbs 3.85. §18.1's recalibration trigger, reported, weights untouched |
+| Bilingual | Arabic costs **1.33×–2.03×** English at the same setting, widening with the dial, while §18.3's weights are language-blind |
+| Defects | Six found. Four fixed: the context estimator counting `reasoning_content` the route discards (+323% error), two agent-task shapes raising after reserving credits, no record of reasoning-token spend (migration 0014), three call sites computing one turn's effort. Two escalated: §3.5's timeouts (now resized) and §3.6's citation/chunk-deletion conflict |
+| Config changed | `INFERENCE_REQUEST_TIMEOUT_SECONDS` 120 → **600** (it sat below the median of the calls it bounded); new `INFERENCE_STREAM_DEADLINE_SECONDS` = **900** (a streamed turn had no total bound; one ran 26 minutes) |
+| Raw evidence | `eval/thinking/REPORT.md`, `PREREGISTRATION.md`, `statistics-primary.json`, `statistics-holdout.json` |
+
+**Re-derive both timeouts if the default effort ever moves** — they are properties of the
+level, not of the route.
 
 ### The Arabic Tier-2 judge gate — measured, and what the number does and does not say
 

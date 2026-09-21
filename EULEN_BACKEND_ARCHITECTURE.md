@@ -651,6 +651,10 @@ Two consequences follow from the shift, and both are why it is a shift rather th
 
 `minimal` and `xhigh` are real states on the route that sit between Eulen's rungs; they are unused, deliberately, so that four rungs mean four distinct behaviours.
 
+**Measured 2026-09-20, and one premise of the shift is not what it was assumed to be.** `eval/thinking/` ran 504 real academic turns through the production turn path at every effort the route accepts. Paired on the same task, the route's seven values are **three behaviours**, not seven: `minimal`, `low` and `medium` are statistically indistinguishable from one another in reasoning tokens (every pairwise p > 0.19), and the one decisive step is `medium` → `high`, worth **+2,832 reasoning tokens** (p = 4.6e-08). So the ladder keeps three distinct behaviours rather than four: the internal rung (`low`) and a student's Low (`medium`) are the same behaviour. The offset's *other* justification stands — `none` is never sent, and the internal rung is never dearer than a student's cheapest — and no rung moved. **[EVIDENCE — `eval/thinking/REPORT.md` §2]**
+
+**Quality did not separate the rungs, and the default stands.** No arm differed materially from any other on a preregistered rubric judged by three independent sources; the reliability gate failed on English (α = 0.392 against a 0.40 floor) so no winner is declared, and the decision rule's provisional pick did not replicate on a held-out split. `DEFAULT_REASONING_TEMPERATURE` **stays `MEDIUM`**. **[DECIDED — founder, 2026-09-20; `eval/thinking/REPORT.md` §8]** What the run did change is what surrounds the dial: six defects, four fixed, and both provider timeouts resized from the measured latency distribution at this default.
+
 **[ARCHITECTURE — §32.34]**
 
 **Tier gate.** Idle gets Low/Medium; Mach and Escape get the full range; Escape additionally gets prioritized compute (§20.2). On Idle, High is **visible but locked**, not hidden — the API returns the option with an entitlement flag, and the server refuses the parameter if sent. **[DECIDED — §4.9.2; `EULEN_UX_BLUEPRINT.md` §6.5]**
@@ -2209,7 +2213,7 @@ Every architectural decision this document makes or carries, in one place. **Bas
 | 13 | Context ceiling & budgeting | 256K, one shared budget, three structural regions, priority truncation, safety never evictable | DECIDED §4.2.3 / ARCHITECTURE §32.29 |
 | 14 | Prefix-cache discipline | Auxiliary calls append, never prepend; Council roles as trailing messages | ARCHITECTURE §32.32 |
 | 15 | Compaction | Merge, never copy-forward | ARCHITECTURE §32.31 |
-| 16 | Reasoning temperature | Low/Medium/High, per-user default, structurally decoupled from tools; mapped one step above their namesakes — `medium`/`high`/`max`, with `low` for internal calls and `none` never sent | DECIDED §4.2.4, founder 2026-08-25 / ARCHITECTURE §32.33, §32.34 |
+| 16 | Reasoning temperature | Low/Medium/High, per-user default, structurally decoupled from tools; mapped one step above their namesakes — `medium`/`high`/`max`, with `low` for internal calls and `none` never sent. **Default confirmed `MEDIUM` → wire `high` on 504 measured turns; no rung separated on quality** | DECIDED §4.2.4, founder 2026-08-25 and 2026-09-20 / ARCHITECTURE §32.33, §32.34 / EVIDENCE `eval/thinking/` |
 | 17 | Structured output | `instructor` + `json-repair`, with the DeepSeek `json_schema`-rejection fallback verified before reliance | ARCHITECTURE §32.10 |
 | 18 | Prompt optimization | `dspy` offline only, frozen artifact, never on the request path | ARCHITECTURE §32.35 |
 | 19 | Model-visible content | Mandatory `Model Experience` block, lint-enforced | ARCHITECTURE §32.36 |

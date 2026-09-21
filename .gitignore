@@ -56,3 +56,11 @@ eval/pixel/*/part-*.json
 # resumable against whatever it rebuilds, and the identity rule is re-derived on every read
 # so a rebuilt file produces the same keys.
 eval/papers/raw-v1.jsonl
+
+# Judge C's blinded packets. `tools/thinking_subagent.py emit` rebuilds them byte for byte
+# from `eval/thinking/runs/`, `eval/thinking/corpus.json` and the seed recorded in
+# `manifest.json` beside them, so committing ~2 MB of restated answers would be committing
+# a derivation. **What is committed is everything that cannot be regenerated:** the
+# manifest (which fixes the draw and the id-to-arm map), and `scores-*.json`, which is the
+# sub-agents' own raw output and exists nowhere else.
+eval/thinking/subagent/*/batch-*.json
