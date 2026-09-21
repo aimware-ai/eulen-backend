@@ -1,0 +1,199 @@
+"""OCR pages as an invoice line (§18.9 Group C, §25.2).
+
+**§18.9 Group C calls book-library OCR "the largest single item on the platform-cost
+register", and the register reported it as zero.** Not because it was free — §10.3.4's
+acceptance gate deliberately selected a hosted engine billed per page — but because the cost
+ledger had no shape that could hold a page. `BatchReport.ocr_pages` counted them into a run
+log, which no `GROUP BY` can reach, and `activity_totals` returned a zero that meant *never
+recorded* and read as *free*.
+
+What is pinned here is the three-way distinction the recording depends on: a hosted engine's
+pages are money, a local engine's pages are CPU on hardware already paid for, and a born-digital
+document's zero pages are neither. Getting the second wrong would invent spend; getting the
+first wrong is what was happening.
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import cast
+
+import pytest
+
+from eulen.accounts.credits import CreditService
+from eulen.accounts.ledger import Purpose
+from eulen.accounts.metering import Action
+from eulen.analytics.activity import Activity
+from eulen.analytics.vendors import Vendor
+from eulen.knowledge.ingestion.azure_ocr import AZURE_DOCUMENT_INTELLIGENCE_ENGINE
+from eulen.knowledge.ingestion.batch import BookLibraryIngestor
+from eulen.knowledge.ingestion.pipeline import Extraction
+from eulen.knowledge.ingestion.registry import AcceptedType
+from eulen.knowledge.ingestion.runtime import BILLED_OCR_ENGINES, OCR_ENGINES
+
+
+@dataclass
+class RecordingCredits:
+    """Remembers the vendor calls filed against it. See the rung conftest for the rationale."""
+
+    calls: list[tuple[Vendor, int]] = field(default_factory=list)
+    fails: bool = False
+
+    async def record_vendor_call(
+        self,
+        *,
+        vendor: Vendor,
+        units: int,
+        purpose: Purpose,
+        at: datetime,
+        activity: Activity = Activity.PRODUCT,
+        reported_cost_usd: object = None,
+        user_id: uuid.UUID | None = None,
+        reservation_id: uuid.UUID | None = None,
+        action: Action | None = None,
+    ) -> None:
+        if self.fails:
+            raise RuntimeError("the cost stream is unreachable")
+        self.calls.append((vendor, units))
+
+    def as_service(self) -> CreditService:
+        return cast("CreditService", self)
+
+
+def extraction(engine: str, pages: tuple[int, ...]) -> Extraction:
+    """An `Extraction` carrying only what the recorder reads."""
+    return Extraction(
+        document=cast("object", None),  # type: ignore[arg-type]
+        chunks=(),
+        entry=cast("AcceptedType", None),
+        ocr_pages=pages,
+        ocr_engine=engine,
+    )
+
+
+def ingestor(ledger: RecordingCredits) -> BookLibraryIngestor:
+    return BookLibraryIngestor(
+        database=cast("object", None),  # type: ignore[arg-type]
+        storage=cast("object", None),  # type: ignore[arg-type]
+        pipeline=cast("object", None),  # type: ignore[arg-type]
+        manifest_key="manifest.json",
+        english_configuration="english",
+        arabic_configuration="arabic",
+        metering=ledger.as_service(),
+    )
+
+
+class TestWhichEnginesBill:
+    def test_exactly_one_of_the_five_implemented_engines_bills(self) -> None:
+        """The asymmetry the whole mapping exists for. Four run on hardware the ingestion
+        image already pays for; carrying their pages as money would overstate the register
+        in the one direction it is otherwise careful never to move."""
+        assert set(BILLED_OCR_ENGINES) == {AZURE_DOCUMENT_INTELLIGENCE_ENGINE}
+        assert set(BILLED_OCR_ENGINES) < OCR_ENGINES
+
+    def test_engine_names_and_vendor_wire_values_are_separate_identities(self) -> None:
+        """Two namespaces on purpose: an engine is an adapter this build implements, a
+        vendor is somebody who sends an invoice. They are disjoint even for the one pairing
+        that exists — `azure-document-intelligence` against `azure_document_intelligence` —
+        so a lookup that assumed they were the same string would resolve nothing, silently,
+        and file no spend at all."""
+        assert not OCR_ENGINES & {vendor.value for vendor in Vendor}
+        assert BILLED_OCR_ENGINES[AZURE_DOCUMENT_INTELLIGENCE_ENGINE] is (
+            Vendor.AZURE_DOCUMENT_INTELLIGENCE
+        )
+
+
+class TestTheBookLibrary:
+    async def test_a_hosted_engines_pages_are_filed_as_vendor_units(self) -> None:
+        ledger = RecordingCredits()
+
+        await ingestor(ledger)._record_ocr_pages(
+            extraction(AZURE_DOCUMENT_INTELLIGENCE_ENGINE, tuple(range(1, 301)))
+        )
+
+        assert ledger.calls == [(Vendor.AZURE_DOCUMENT_INTELLIGENCE, 300)]
+
+    async def test_a_local_engines_pages_are_filed_as_nothing(self) -> None:
+        """Its marginal cost is CPU, which `eval/ocr/README.md` prices at a measured zero.
+        Recording it would put money in the register nobody was charged."""
+        ledger = RecordingCredits()
+
+        await ingestor(ledger)._record_ocr_pages(extraction("rapidocr", (1, 2, 3)))
+
+        assert ledger.calls == []
+
+    async def test_a_born_digital_document_files_nothing(self) -> None:
+        """§10.3.2's own assertion, now with money behind it: a document that consumed no
+        OCR budget consumed none, and a zero-unit row would inflate the call count."""
+        ledger = RecordingCredits()
+
+        await ingestor(ledger)._record_ocr_pages(extraction("", ()))
+
+        assert ledger.calls == []
+
+    async def test_a_failed_append_never_fails_the_ingestion(self) -> None:
+        """§32.44: a batch run that has already parsed a textbook does not lose it to an
+        analytics append."""
+        await ingestor(RecordingCredits(fails=True))._record_ocr_pages(
+            extraction(AZURE_DOCUMENT_INTELLIGENCE_ENGINE, (1, 2))
+        )
+
+    async def test_a_run_with_no_recorder_records_nothing_and_does_not_raise(self) -> None:
+        """`tools/pixel_retrieval.py` builds an ingestor with no metering on purpose. Its
+        pages still reach `BatchReport`, which is what that harness reads."""
+        unmetered = BookLibraryIngestor(
+            database=cast("object", None),  # type: ignore[arg-type]
+            storage=cast("object", None),  # type: ignore[arg-type]
+            pipeline=cast("object", None),  # type: ignore[arg-type]
+            manifest_key="manifest.json",
+            english_configuration="english",
+            arabic_configuration="arabic",
+        )
+
+        await unmetered._record_ocr_pages(extraction(AZURE_DOCUMENT_INTELLIGENCE_ENGINE, (1, 2, 3)))
+
+
+class TestTheAttachmentPath:
+    async def test_a_students_scanned_upload_is_attributed_to_them(self) -> None:
+        """§18.9's attribution rule: the pages were read for one student's file, so the row
+        names them — without changing what §18.3's attachment weight charged."""
+        from eulen.chat.ingestion import AttachmentIngestor
+
+        ledger = RecordingCredits()
+        owner = uuid.uuid4()
+        recorded: list[uuid.UUID | None] = []
+
+        async def capture(**kwargs: object) -> None:
+            recorded.append(cast("uuid.UUID | None", kwargs.get("user_id")))
+            await ledger.record_vendor_call(**kwargs)  # type: ignore[arg-type]
+
+        ingest = cast(
+            "AttachmentIngestor",
+            type(
+                "Stub",
+                (),
+                {
+                    "credits": type("C", (), {"record_vendor_call": staticmethod(capture)})(),
+                    "_record_ocr_pages": AttachmentIngestor._record_ocr_pages,
+                },
+            )(),
+        )
+
+        await ingest._record_ocr_pages(
+            extraction(AZURE_DOCUMENT_INTELLIGENCE_ENGINE, (1, 2, 3, 4)),
+            owner_user_id=owner,
+        )
+
+        assert ledger.calls == [(Vendor.AZURE_DOCUMENT_INTELLIGENCE, 4)]
+        assert recorded == [owner]
+
+
+@pytest.mark.parametrize("engine", sorted(OCR_ENGINES))
+def test_every_implemented_engine_has_a_decided_billing_disposition(engine: str) -> None:
+    """Either it bills as a named vendor or it does not bill. There is no third state, and
+    an engine added without deciding would file nothing — silently, because unrecorded spend
+    looks exactly like no spend."""
+    disposition = BILLED_OCR_ENGINES.get(engine)
+    assert disposition is None or isinstance(disposition, Vendor)

@@ -28,7 +28,12 @@ from config.base import AppSettings
 from eulen.accounts.ledger import AUXILIARY_PURPOSES, baseline_cost
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
-from eulen.analytics.tinybird import EVENTS_PATH, CostEvent, CostLedgerStream
+from eulen.analytics.tinybird import (
+    EVENTS_PATH,
+    CostEvent,
+    CostLedgerStream,
+    TokenMeasure,
+)
 from eulen.chat import jobs as chat_jobs
 from eulen.chat.models import Thread
 from eulen.chat.streaming import Event, EventKind
@@ -71,9 +76,11 @@ class TestCollector:
         event = CostEvent(
             occurred_at=datetime(2026, 9, 11, tzinfo=UTC),
             purpose="router",
-            input_tokens=412,
-            cached_input_tokens=0,
-            output_tokens=9,
+            measure=TokenMeasure(
+                input_tokens=412,
+                cached_input_tokens=0,
+                output_tokens=9,
+            ),
             real_cost_usd=Decimal("0.0000263400"),
             user_id="u1",
             reservation_id="r1",
@@ -96,9 +103,11 @@ class TestCollector:
         event = CostEvent(
             occurred_at=datetime(2026, 9, 11, tzinfo=UTC),
             purpose="chat",
-            input_tokens=1,
-            cached_input_tokens=0,
-            output_tokens=1,
+            measure=TokenMeasure(
+                input_tokens=1,
+                cached_input_tokens=0,
+                output_tokens=1,
+            ),
             real_cost_usd=Decimal("0.0000001"),
         )
         with ao.Collector() as collector:

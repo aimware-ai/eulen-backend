@@ -29,12 +29,15 @@ handwriting flag: an engine no run has cleared cannot be configured as one that 
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Final
 
 import httpx2
 
 from config.base import AppSettings
+from eulen.analytics.vendors import Vendor
 from eulen.inference.client import CredentialReference
 from eulen.knowledge.ingestion.azure_ocr import (
     AZURE_DOCUMENT_INTELLIGENCE_ENGINE,
@@ -83,6 +86,27 @@ scored. One is the adopted production engine, three run locally and one is hoste
 because §33.1 item 1's gate is a standing measurement rather than a one-time decision, and an
 engine that cannot be built cannot be re-scored against the winner when the Jordanian
 handwriting corpus arrives.
+"""
+
+BILLED_OCR_ENGINES: Final[Mapping[str, Vendor]] = MappingProxyType(
+    {AZURE_DOCUMENT_INTELLIGENCE_ENGINE: Vendor.AZURE_DOCUMENT_INTELLIGENCE}
+)
+"""The OCR engines that bill per page, and the vendor each one bills as (§18.9 Group C).
+
+**One of the five, and that asymmetry is the whole reason this mapping exists.** The other
+four run on hardware the ingestion image already pays for, so their marginal cost is
+CPU-seconds rather than an invoice — `eval/ocr/README.md` prices them at a measured zero and
+says so. Azure Document Intelligence is the exception §10.3.4's acceptance gate deliberately
+accepted: a hosted service, billed per page, and the item §18.9 Group C calls the largest
+single line on the platform-cost register.
+
+**Engine names and vendor wire values are separate identities on purpose.** An engine is an
+adapter this build implements; a vendor is somebody who sends an invoice. They differ even
+for the one pairing here — `azure-document-intelligence` against `azure_document_intelligence`
+— and a lookup that assumed they were the same string would break silently the first time an
+engine was renamed or a second engine reached the same vendor.
+
+Read-only, so a process cannot quietly decide a local engine bills.
 """
 
 HANDWRITING_CLEARED: Final[frozenset[str]] = frozenset({AZURE_DOCUMENT_INTELLIGENCE_ENGINE})

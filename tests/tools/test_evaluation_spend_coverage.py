@@ -13,12 +13,22 @@ So the rule is stated over the call site instead: a `grade_batch` result is a me
 real provider spend, and a caller that binds it to a throwaway has lost it. The same rule covers
 `tools/spend.py`'s recorder — a module that grades and never records is a module whose spend
 exists only in its own report.
+
+**The second half of this file is the same rule for spend that is not tokens.** Several
+harnesses buy pages and vendor requests rather than tokens, and for as long as §25.2 could hold
+only a `usage` block they reported that spend in their own JSON and the register showed a zero.
+Now that a vendor call is a first-class cost row there is no longer any excuse, so a tool that
+names a paid vendor is required to record against it — stated over the vendor names rather than
+over a list of tools, for the same reason.
 """
 
 from __future__ import annotations
 
 import ast
+from collections.abc import Mapping
 from pathlib import Path
+from types import MappingProxyType
+from typing import Final
 
 import pytest
 
@@ -116,3 +126,103 @@ def test_every_grading_tool_declares_the_activity_its_spend_belongs_to(path: Pat
         f"{path.name} grades with the model but names no `activity`. Group D spend with no "
         "activity is spend that cannot be summed apart from the product's."
     )
+
+
+# ---------------------------------------------------------- vendor spend, not tokens ---
+
+PAID_VENDOR_TOOLS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
+    {
+        "ocr_bakeoff.py": frozenset({"azure_document_intelligence"}),
+        "websearch_provider.py": frozenset({"brave", "tavily"}),
+        "exa_websearch_arm.py": frozenset({"exa", "brave"}),
+        "exa_jordan_probe.py": frozenset({"exa"}),
+        "paper_retrieval_comparison.py": frozenset({"exa", "firecrawl"}),
+    }
+)
+"""The harnesses that buy something other than tokens, and from whom.
+
+Listed by hand rather than derived from the source, because deriving it would make the test
+agree with the code by construction — the failure being guarded against is a tool that stops
+recording, and a scan that read the tool to decide what the tool should do could not see it.
+Each of these five spent real money and reported it only in its own run report until §25.2
+learned to hold a vendor call.
+"""
+
+
+RECORDER_MODULE: Final = "spend.py"
+"""Where `record_vendor` is *defined*, and therefore the one file whose mention of it proves
+nothing. Counting the definition as a call is how this check would silently go vacuous."""
+
+
+def _records_a_vendor_call(path: Path) -> bool:
+    """Whether this file calls `.record_vendor(...)` on something.
+
+    An AST walk rather than a substring, because the substring is in `tools/spend.py` by
+    definition — a check that included the recorder's own source would report every tool that
+    imports it as compliant, which is every tool.
+    """
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    return any(
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "record_vendor"
+        for node in ast.walk(tree)
+    )
+
+
+def _tool_closure(name: str) -> list[Path]:
+    """A tool's own file, plus every `tools/*.py` it imports from except the recorder itself.
+
+    **The closure rather than the file, because one of these harnesses records through
+    another.** `exa_websearch_arm` reuses `websearch_provider.discover` unchanged — that is the
+    whole point of it, so its numbers sit on the axis that closed §33.1 item 7 — and hands it
+    the recorder. Requiring the call in every file would fail that tool for doing the right
+    thing; including `tools/spend.py` would pass every tool for importing it.
+    """
+    own = TOOLS / name
+    files = [own]
+    for node in ast.walk(ast.parse(own.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("tools."):
+            sibling = TOOLS / f"{(node.module or '').split('.', 1)[1]}.py"
+            if sibling.exists() and sibling.name != RECORDER_MODULE:
+                files.append(sibling)
+    return files
+
+
+@pytest.mark.parametrize("name", sorted(PAID_VENDOR_TOOLS), ids=lambda name: name)
+def test_every_tool_that_buys_vendor_calls_records_them(name: str) -> None:
+    """A harness that reaches a paid vendor files what it bought (§18.9 Group D).
+
+    Three things have to be true. The tool builds a recorder for an activity, the vendor spend
+    reaches `record_vendor` somewhere on its own code path, and it names the activity that
+    spend belongs to. A tool with the recorder and not the call is a tool whose spend lands
+    nowhere; a tool with the call and no activity is a tool whose spend cannot be summed apart
+    from the product's. All five of these used to have neither.
+    """
+    own = (TOOLS / name).read_text(encoding="utf-8")
+
+    assert "recorder(" in own or "spend_recorder(" in own, (
+        f"{name} buys vendor calls and builds no recorder for them. §18.9 Group D spend that "
+        "reaches only a run report is not in the register, and a zero there reads as free."
+    )
+    assert any(_records_a_vendor_call(path) for path in _tool_closure(name)), (
+        f"{name} builds a recorder and never files a vendor call with it, directly or through "
+        "a tool it imports. A recorder nothing records to is a report line, not a register."
+    )
+    assert "Activity." in own, (
+        f"{name} records vendor spend without naming an activity, so it cannot be summed "
+        "apart from the product's."
+    )
+
+
+def test_the_vendors_those_tools_name_are_vendors_the_ledger_knows() -> None:
+    """A harness paying somebody the ledger has no member for would file nothing.
+
+    The names above are the ledger's wire values, which are also the pacing table's — one
+    identity across the three places a vendor is named, so a join is possible and a typo is a
+    failure here rather than a silently missing register line.
+    """
+    from eulen.analytics.vendors import Vendor
+
+    named = {vendor for vendors in PAID_VENDOR_TOOLS.values() for vendor in vendors}
+    assert named <= {vendor.value for vendor in Vendor}

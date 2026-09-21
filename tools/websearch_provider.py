@@ -45,11 +45,18 @@ runtime and §32.11 keeps both behind one protocol, so "primary and secondary" i
 result and not a hedge — it is what the evidence supports when neither separates on the
 primary metric but their failure modes differ.
 
-**Spend.** Tier 1 makes no model calls, so there is nothing for §18.9 Group D's
-`DevelopmentSpend` to record — that recorder accumulates *token* usage. Provider calls are
-counted here and reported as call counts against each vendor's published unit price, which
-is the honest unit for a non-model cost. Tier 2, if it is ever needed, is the part that
-records to §25.2 under `Activity.WEB_SEARCH_EVALUATION`.
+**Spend.** Tier 1 makes no model calls, and it used to follow that there was nothing for
+§18.9 Group D to record — the ledger could hold only tokens, so a harness that spent its
+whole budget on vendor requests reported a call count here and a zero in the register. That
+is no longer true: §25.2 holds a vendor call as a first-class cost shape, so every billed
+discovery request is filed against `Activity.WEB_SEARCH_EVALUATION` with the vendor that
+charged for it, and `tools.ledger --report register` can answer what this comparison cost.
+
+Brave and Tavily are **separate vendors on the ledger**, not one swappable interface: §32.11
+hides the difference from the request path, and §18.9's register exists precisely to show it.
+A deployment that has not configured a vendor's unit price still records the request count,
+and the register reports those units as unpriced rather than as free. Tier 2, if it is ever
+needed, records token spend against the same activity.
 
 **Rate discipline, read from production configuration.** Every outbound call is paced, and
 retries are bounded with exponential backoff and jitter. **The rates are the product's own**
@@ -83,6 +90,8 @@ from typing import Any, Final
 import httpx2
 
 from config import Environment, load_settings
+from eulen.analytics.activity import Activity
+from eulen.analytics.vendors import billed_as
 from eulen.data.redis import RedisConnection
 from eulen.knowledge.external import boundary
 from eulen.knowledge.external.fetch import BrowserFetcher, FetchLadder
@@ -93,6 +102,8 @@ from eulen.knowledge.external.pacing import policy_for
 from eulen.knowledge.external.throttle import host_of
 from eulen.knowledge.external.websearch import MAX_FETCHES, BraveSearch, TavilySearch, WebSearch
 from eulen.knowledge.runtime import build_fetch_policy, build_host_throttle
+from tools.spend import DevelopmentSpend
+from tools.spend import recorder as spend_recorder
 
 QUERIES: Final = Path("eval/websearch/queries-v1.json")
 REPORT: Final = Path("eval/launch/websearch_provider.json")
@@ -210,6 +221,7 @@ async def discover(
     query_id: str,
     limiter: RateLimiter,
     budget: Budget,
+    spend: DevelopmentSpend,
     attempts: int,
     timeout: float,
 ) -> Discovery:
@@ -224,6 +236,12 @@ async def discover(
     An authentication or quota refusal is **not** retried. Retrying a 401 spends the same
     budget to be told the same thing, and retrying a 429 that the limiter did not prevent
     means the limiter is set wrong and should be fixed rather than papered over.
+
+    **Every attempt that reached the vendor is its own ledger row** (§18.9 Group D). A
+    request that came back empty was billed exactly as one that came back full, and a retry
+    after a transport fault is a second invoice line rather than a second try at the first —
+    so the row is written where `budget.take()` already counts the call, and a call the
+    vendor refused outright is the one case that writes nothing.
     """
     hint = language if arm == "B_language_hinted" else ""
     last: str | None = None
@@ -242,6 +260,9 @@ async def discover(
             await asyncio.sleep(min(8.0, 0.75 * 2**attempt) * (0.5 + random.random()))
             continue
         elapsed = (time.perf_counter() - started) * 1000
+        vendor = billed_as(provider.name)
+        if vendor is not None:
+            await spend.record_vendor(vendor)
         return Discovery(
             provider=provider.name,
             arm=arm,
@@ -515,6 +536,7 @@ async def run(args: argparse.Namespace) -> int:
     budget = Budget(limit=args.call_budget)
 
     started = datetime.now(UTC)
+    spend = spend_recorder(settings, http, Activity.WEB_SEARCH_EVALUATION)
     discoveries: list[Discovery] = []
     for provider in providers:
         for arm in ARMS:
@@ -528,6 +550,7 @@ async def run(args: argparse.Namespace) -> int:
                         query_id=q["id"],
                         limiter=limiters[provider.name],
                         budget=budget,
+                        spend=spend,
                         attempts=args.attempts,
                         timeout=args.discovery_timeout,
                     )
@@ -559,6 +582,7 @@ async def run(args: argparse.Namespace) -> int:
         queries,
         started=started,
         budget=budget,
+        spend=spend,
         provider_rps=provider_rps,
         args=args,
     )
@@ -581,6 +605,7 @@ def build_report(
     *,
     started: datetime,
     budget: Budget,
+    spend: DevelopmentSpend,
     provider_rps: float,
     args: argparse.Namespace,
 ) -> dict[str, Any]:
@@ -655,9 +680,13 @@ def build_report(
         "spend": {
             "provider_calls": budget.spent,
             "model_calls": 0,
+            "ledger": spend.report(),
             "note": (
-                "Tier 1 makes no model calls, so §18.9 Group D's DevelopmentSpend recorder "
-                "has no token usage to record. Provider calls are the unit of cost here."
+                "Tier 1 makes no model calls; its cost is vendor requests, which §25.2 now "
+                "records as first-class cost rows. `provider_calls` counts every attempt "
+                "this harness paid for, and `ledger` is the same spend as it reaches "
+                "§18.9's register — per vendor, and flagged where a unit price is not "
+                "configured rather than reported as free."
             ),
         },
         "pipeline": {

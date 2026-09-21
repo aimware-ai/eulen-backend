@@ -26,12 +26,12 @@ recorded *with its numbers*, so a report carries the case-set fingerprint, the e
 identifiers, and every per-case metric — not a verdict. A verdict nobody can recompute is a
 decision somebody has to take on trust.
 
-**Group D spend is recorded in the run's own report** (§32.72's standing obligation). The
-`activity` dimension on §25.2's cost stream is Phase 12's; until it ships, *"any Group D
-activity run before then records its own spend in its run report"* — so `EngineReport` carries
-`ACTIVITY` and the wall-clock and page counts a cost can be reconstructed from. This harness
-spends no tokens on the local engines it scores today; the field exists so that the first
-engine that does cannot spend unrecorded.
+**Group D spend is recorded twice, in two places that check each other** (§32.72). Every
+`EngineReport` carries `ACTIVITY`, the page count, the wall-clock and the engine's own reported
+cost — the run's account of itself — and `tools/ocr_bakeoff.py` files the same spend on §25.2's
+stream, where it is summable against every other activity. Both shapes: a hosted engine that
+bills per page is a `vendor_call`, one that bills per token is a `model_call`, and a local
+engine spends CPU on hardware already paid for and is neither.
 
 **Nothing here selects an engine.** The harness measures; `INGESTION_OCR_ENGINE` and
 `INGESTION_OCR_HANDWRITING_ACCEPTED` are what a person sets from the result, which is what
@@ -69,8 +69,13 @@ ACTIVITY: Final = "ocr_bakeoff"
 
 A dimension on §25.2's cost stream rather than a `purpose`, because a bake-off creates no
 `generations` row and §9.4's enum is closed at twelve members that could never appear in the
-column. The stream is Phase 12's; until then this string identifies the spend in this run's
-own report.
+column.
+
+It is `Activity.OCR_BAKEOFF`'s wire value, and `tools/ocr_bakeoff.py` files this run's spend
+against it on §25.2's stream — per **page** for the hosted engine that bills that way, per
+token for the one on `INFERENCE_BASE_URL`. The string stays here as a plain constant rather
+than as the enum because this module is on the ingestion image's dependency path and the
+bake-off must remain runnable without the analytics package; a test holds the two equal.
 """
 
 
@@ -558,8 +563,11 @@ class EngineReport:
     scores: tuple[CaseScore, ...] = field(default_factory=tuple)
     pages: int = 0
     seconds: float = 0.0
-    """Wall-clock across the whole run — §32.72's standing obligation, in the unit a cost can
-    be reconstructed from until the `activity` dimension ships in Phase 12."""
+    """Wall-clock across the whole run.
+
+    The unit a *local* engine's cost is reconstructed from: four of the five run on hardware
+    the ingestion image already pays for, so seconds are what they spend and the ledger
+    would be wrong to carry them as money."""
 
     cost_usd: float = 0.0
     """What this engine spent, from the provider's own reported figure.
@@ -569,6 +577,10 @@ class EngineReport:
     engine it is the number §18.9 Group C actually needs — book-library OCR is the largest
     single item on the platform-cost register, and a per-page price against a corpus measured
     in hundreds of thousands of pages is what decides whether the accuracy is affordable.
+
+    **Reported here and filed in the ledger, not one or the other.** This is the run's own
+    account, checkable against `tools.ledger --report register`, which is where the same
+    spend is summable against every other activity's (§25.2, §32.72).
     """
 
     input_tokens: int = 0

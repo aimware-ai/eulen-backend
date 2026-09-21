@@ -36,6 +36,7 @@ from typing import Any, Final
 import httpx2
 
 from config import Environment, load_settings
+from eulen.analytics.activity import Activity
 from eulen.data.redis import RedisConnection
 from eulen.knowledge.external.fetch import BrowserFetcher, FetchLadder
 from eulen.knowledge.external.firecrawl import FirecrawlClient
@@ -47,6 +48,8 @@ from eulen.knowledge.external.websearch import (
     WebSearch,
 )
 from eulen.knowledge.runtime import build_fetch_policy, build_host_throttle
+from tools.spend import DevelopmentSpend
+from tools.spend import recorder as spend_recorder
 from tools.websearch_provider import (
     BOOTSTRAP,
     QUERIES,
@@ -165,6 +168,10 @@ async def run(args: argparse.Namespace) -> int:
     limiters = {"exa": RateLimiter(2.0), "brave": RateLimiter(1.0)}
     budget = Budget(limit=args.call_budget)
     started = datetime.now(UTC)
+    # §18.9 Group D: this arm buys Exa and Brave requests, and §25.2 holds a vendor call as
+    # a first-class cost row. Filed under item 6's activity, because that is the item this
+    # measurement belongs to even though its metrics are item 7's.
+    spend = spend_recorder(settings, http, Activity.PAPER_RETRIEVAL_COMPARISON)
 
     discoveries: list[Discovery] = []
     for provider in providers:
@@ -178,6 +185,7 @@ async def run(args: argparse.Namespace) -> int:
                     query_id=query["id"],
                     limiter=limiters[provider.name],
                     budget=budget,
+                    spend=spend,
                     attempts=args.attempts,
                     timeout=args.discovery_timeout,
                 )
@@ -215,7 +223,7 @@ async def run(args: argparse.Namespace) -> int:
             row["urls"] = [opaque(u) for u in discovery.urls]
             handle.write(json.dumps(row, ensure_ascii=False) + "\n")
 
-    report = build_report(cells, discoveries, queries, started=started, budget=budget)
+    report = build_report(cells, discoveries, queries, started=started, budget=budget, spend=spend)
     REPORT.parent.mkdir(parents=True, exist_ok=True)
     REPORT.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report["summary"], ensure_ascii=False, indent=2))  # noqa: T201 — this is a CLI
@@ -234,6 +242,7 @@ def build_report(
     *,
     started: datetime,
     budget: Budget,
+    spend: DevelopmentSpend,
 ) -> dict[str, Any]:
     """Item 7's three Tier-1 metrics, on item 7's definitions, for Exa against Brave."""
     rng = random.Random(SEED)
@@ -294,6 +303,9 @@ def build_report(
         "at": started.date().isoformat(),
         "queries": len(queries),
         "provider_calls": budget.spent,
+        # The same spend as it reaches §18.9's register, per vendor, and flagged where a
+        # unit price is not configured rather than reported as free (§25.2).
+        "spend": spend.report(),
         "bootstrap_resamples": BOOTSTRAP,
         "seed": SEED,
         "raw_evidence": str(RAW),

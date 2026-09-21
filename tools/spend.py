@@ -19,10 +19,20 @@ register cannot be corrected in afterwards. `CostEvent` refuses the opposite mis
 student-attributed row carrying a development activity — so neither path can produce the
 other's rows by accident.
 
-**Pricing comes from `TokenRates`, the same object the settle path uses.** A recorder with
-its own arithmetic would eventually disagree with the ledger it is meant to be summable
-against, and "product and development cost are one `GROUP BY` apart" is only true if both
-are priced identically.
+**Pricing comes from `TokenRates` and `VendorRates`, the same objects the settle path
+uses.** A recorder with its own arithmetic would eventually disagree with the ledger it is
+meant to be summable against, and "product and development cost are one `GROUP BY` apart"
+is only true if both are priced identically. Both resolvers live in
+`eulen.accounts.ledger`, so there is one place that decides what a token and a page cost.
+
+**It records both cost shapes, because Group D spends in both.** Three of the eight
+activities buy tokens — Tier 2's judge, the load test, the prefix-cache measurement — and
+three buy vendor calls: §33.1 item 6's Exa and Firecrawl arms, item 7's Brave and Tavily
+comparison, and item 1's Azure OCR bake-off, which is billed per page. Until this shipped
+the second kind reached only the run's own JSON report, so `activity_totals` answered "what
+did the OCR bake-off cost" with a zero that meant "never recorded" while reading as "free".
+`record` takes tokens and `record_vendor` takes units; both produce the same `CostEvent`
+through the same stream, and `report()` carries whichever the run actually spent.
 """
 
 from __future__ import annotations
@@ -36,9 +46,17 @@ from typing import Any, Final
 import httpx2
 
 from config.base import AppSettings
-from eulen.accounts.ledger import Purpose, TokenRates
+from eulen.accounts.ledger import Purpose, TokenRates, VendorRates, token_rates_from
+from eulen.accounts.ledger import vendor_rates_from as _vendor_rates_from
 from eulen.analytics.activity import Activity, ActivityMisattributedError
-from eulen.analytics.tinybird import CostEvent, CostLedgerStream, build_cost_ledger_stream
+from eulen.analytics.tinybird import (
+    CostEvent,
+    CostLedgerStream,
+    TokenMeasure,
+    VendorMeasure,
+    build_cost_ledger_stream,
+)
+from eulen.analytics.vendors import Vendor, VendorUnit, unit_for
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +87,51 @@ class Usage:
         return not (self.input_tokens or self.cached_input_tokens or self.output_tokens)
 
 
+@dataclass(frozen=True, slots=True)
+class VendorTally:
+    """One vendor's consumption during an offline run, for the run's own report.
+
+    Kept per vendor rather than as a single number, because "this run made 400 calls" is
+    not a cost: four hundred Azure pages and four hundred Brave searches are different
+    money, and a run that used two vendors has two figures to report. The unit travels with
+    the count for the reason `VendorTotals` carries it — a bare integer is unreadable.
+    """
+
+    vendor: Vendor
+    units: int = 0
+    calls: int = 0
+    reported_usd: Decimal = Decimal(0)
+    """What the vendor itself said its calls cost, summed over the calls that said so.
+
+    Exa returns `costDollars.total` on every response; most vendors return nothing of the
+    kind. A reported figure is the invoice and a configured rate is a belief about the
+    invoice, so the two are kept apart rather than added into one number whose provenance
+    nobody could recover.
+    """
+
+    unreported_units: int = 0
+    """Units from calls the vendor did not price, which the configured rate has to cover.
+
+    Tracked separately so a run that mixes the two — the same vendor answering with a cost
+    on some calls and not others — is priced correctly rather than approximately. That
+    mixture is unlikely and it is exactly the case a single accumulator would get silently
+    wrong.
+    """
+
+    @property
+    def unit(self) -> VendorUnit:
+        return unit_for(self.vendor)
+
+    def plus(self, units: int, reported: Decimal | None) -> VendorTally:
+        return VendorTally(
+            vendor=self.vendor,
+            units=self.units + units,
+            calls=self.calls + 1,
+            reported_usd=self.reported_usd + (reported if reported is not None else Decimal(0)),
+            unreported_units=self.unreported_units + (units if reported is None else 0),
+        )
+
+
 class DevelopmentSpend:
     """Records one offline activity's model spend to §25.2's stream (§18.9 Group D).
 
@@ -77,7 +140,14 @@ class DevelopmentSpend:
     existed, and what makes a run's report checkable against the ledger afterwards.
     """
 
-    def __init__(self, stream: CostLedgerStream, rates: TokenRates, *, activity: Activity) -> None:
+    def __init__(
+        self,
+        stream: CostLedgerStream,
+        rates: TokenRates,
+        *,
+        activity: Activity,
+        vendor_rates: VendorRates | None = None,
+    ) -> None:
         if activity is Activity.PRODUCT:
             raise ActivityMisattributedError(
                 "The development-spend recorder cannot write `product`. §18.9's register "
@@ -86,9 +156,15 @@ class DevelopmentSpend:
             )
         self._stream = stream
         self._rates = rates
+        # An empty mapping rather than a refusal, so a token-only activity can build a
+        # recorder without naming vendor prices it will never use. A vendor call recorded
+        # against it is then unpriced, which is exactly what "nobody told this process the
+        # price" means and is reported as such rather than as zero.
+        self._vendor_rates = vendor_rates if vendor_rates is not None else VendorRates({})
         self._activity = activity
         self._total = Usage()
         self._calls = 0
+        self._vendors: dict[Vendor, VendorTally] = {}
 
     @property
     def activity(self) -> Activity:
@@ -132,18 +208,99 @@ class DevelopmentSpend:
                 occurred_at=at if at is not None else datetime.now(UTC),
                 purpose=purpose.value,
                 activity=self._activity,
+                measure=TokenMeasure(
+                    input_tokens=usage.input_tokens,
+                    cached_input_tokens=usage.cached_input_tokens,
+                    output_tokens=usage.output_tokens,
+                ),
                 # No student, no reservation, no metered action — the three things a Group
                 # D activity structurally does not have (§32.72).
                 user_id=None,
                 reservation_id=None,
                 action=None,
-                input_tokens=usage.input_tokens,
-                cached_input_tokens=usage.cached_input_tokens,
-                output_tokens=usage.output_tokens,
                 real_cost_usd=self._rates.cost_usd(
                     input_tokens=usage.input_tokens,
                     cached_input_tokens=usage.cached_input_tokens,
                     output_tokens=usage.output_tokens,
+                ),
+            )
+        )
+
+    @property
+    def vendor_tallies(self) -> tuple[VendorTally, ...]:
+        """What each vendor consumed, in the order the vendors are declared."""
+        return tuple(self._vendors[vendor] for vendor in Vendor if vendor in self._vendors)
+
+    @property
+    def vendor_cost_usd(self) -> Decimal | None:
+        """The run's vendor dollars, or `None` where any of it could not be priced.
+
+        **`None` for a partially priced run, not a partial total.** A figure that silently
+        omitted the unpriced half would be the same misleading zero this mechanism exists to
+        remove, one level up: a reader would take it for the run's vendor cost. The report
+        below prints the per-vendor units either way, so nothing is lost by declining to
+        add up what cannot be added up.
+        """
+        total = Decimal(0)
+        for tally in self._vendors.values():
+            cost = self._tally_cost(tally)
+            if cost is None:
+                return None
+            total += cost
+        return total
+
+    def _tally_cost(self, tally: VendorTally) -> Decimal | None:
+        """One vendor's dollars: what it reported, plus the configured rate for the rest.
+
+        `None` only where the rest cannot be priced at all — a vendor that reported nothing
+        and whose rate nobody configured. A tally whose calls all reported their own cost
+        needs no configuration and is never `None`.
+        """
+        if tally.unreported_units == 0:
+            return tally.reported_usd
+        rate_priced = self._vendor_rates.cost_usd(tally.vendor, tally.unreported_units)
+        return None if rate_priced is None else tally.reported_usd + rate_priced
+
+    async def record_vendor(
+        self,
+        vendor: Vendor,
+        units: int = 1,
+        *,
+        purpose: Purpose = Purpose.CHAT,
+        reported_cost_usd: Decimal | None = None,
+    ) -> bool:
+        """Append one vendor call's spend. Returns whether it reached the stream.
+
+        `units` defaults to one because that is what a single request is, and a request is
+        what most of these vendors bill for; the OCR bake-off passes a page count instead.
+
+        **Only a call the vendor billed for**, the same rule the in-application path
+        follows: a call that never left the harness has no invoice line, and recording one
+        would invent spend. A call that reached the vendor and then failed is recorded,
+        because the vendor does not refund a request whose response nobody could parse.
+
+        **`reported_cost_usd` is the vendor's own figure and it wins.** Exa returns
+        `costDollars.total` on every response; where a vendor says what a call cost, that is
+        the invoice and the configured rate is only this deployment's belief about it. The
+        same rule the token half already follows with a `usage` block.
+        """
+        if units <= 0:
+            return False
+        tally = self._vendors.get(vendor) or VendorTally(vendor=vendor)
+        self._vendors[vendor] = tally.plus(units, reported_cost_usd)
+        return await self._stream.record(
+            CostEvent(
+                occurred_at=datetime.now(UTC),
+                purpose=purpose.value,
+                activity=self._activity,
+                measure=VendorMeasure(vendor=vendor, units=units),
+                user_id=None,
+                reservation_id=None,
+                action=None,
+                real_cost_usd=(
+                    reported_cost_usd
+                    if reported_cost_usd is not None
+                    else self._vendor_rates.cost_usd(vendor, units)
                 ),
             )
         )
@@ -155,6 +312,7 @@ class DevelopmentSpend:
         that "any Group D activity run before the mechanism ships records its own spend in
         its run report" — and a run against an unconfigured sink is exactly that case.
         """
+        vendor_cost = self.vendor_cost_usd
         return {
             "activity": self._activity.value,
             "calls": self._calls,
@@ -162,29 +320,52 @@ class DevelopmentSpend:
             "cached_input_tokens": self._total.cached_input_tokens,
             "output_tokens": self._total.output_tokens,
             "real_cost_usd": str(self.cost_usd),
+            "vendor_calls": sum(tally.calls for tally in self._vendors.values()),
+            "vendors": [
+                {
+                    "vendor": tally.vendor.value,
+                    "unit": tally.unit.value,
+                    "units": tally.units,
+                    "calls": tally.calls,
+                    "real_cost_usd": (
+                        None if (cost := self._tally_cost(tally)) is None else str(cost)
+                    ),
+                    "vendor_reported_usd": str(tally.reported_usd),
+                }
+                for tally in self.vendor_tallies
+            ],
+            # `None` where any vendor in the run is unpriced: see `vendor_cost_usd`. A
+            # reader can still add the per-vendor lines that do carry a figure.
+            "vendor_cost_usd": None if vendor_cost is None else str(vendor_cost),
             "recorded_to_stream": self._stream.is_configured,
         }
 
 
 def rates_from(settings: AppSettings) -> TokenRates:
-    """Provider pricing, from the one configuration surface (§25.2)."""
-    return TokenRates(
-        input_per_million=Decimal(str(settings.inference_input_price_per_million)),
-        output_per_million=Decimal(str(settings.inference_output_price_per_million)),
-        cached_input_per_million=(
-            None
-            if settings.inference_cached_input_price_per_million is None
-            else Decimal(str(settings.inference_cached_input_price_per_million))
-        ),
-    )
+    """Provider token pricing, from the one configuration surface (§25.2).
+
+    A thin alias onto `eulen.accounts.ledger.token_rates_from`, kept because several
+    harnesses import this name. The arithmetic used to live here in a second copy, which is
+    precisely how the offline recorder and the settle path would have come to price a
+    `usage` block differently — and "one `GROUP BY` apart" only holds while they do not.
+    """
+    return token_rates_from(settings)
+
+
+def vendor_rates_from(settings: AppSettings) -> VendorRates:
+    """Per-unit vendor pricing, from the same surface (§18.9 Groups C, D, F)."""
+    return _vendor_rates_from(settings)
 
 
 def recorder(
     settings: AppSettings, http: httpx2.AsyncClient, activity: Activity
 ) -> DevelopmentSpend:
-    """Build a recorder for one offline activity."""
+    """Build a recorder for one offline activity, priced for both cost shapes."""
     return DevelopmentSpend(
-        build_cost_ledger_stream(settings, http), rates_from(settings), activity=activity
+        build_cost_ledger_stream(settings, http),
+        token_rates_from(settings),
+        activity=activity,
+        vendor_rates=_vendor_rates_from(settings),
     )
 
 
@@ -230,7 +411,10 @@ __all__ = [
     "CACHE_BLOCK_TOKENS",
     "DevelopmentSpend",
     "Usage",
+    "Vendor",
+    "VendorTally",
     "rates_from",
     "recorder",
     "usage_from",
+    "vendor_rates_from",
 ]

@@ -128,7 +128,6 @@ import asyncio
 import logging
 import re
 import time
-import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -141,8 +140,10 @@ import httpx2
 from config.base import WebSearchProvider
 from eulen.accounts import subscriptions
 from eulen.accounts.credits import CreditService
+from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import Action
 from eulen.accounts.models import User
+from eulen.analytics.vendors import billed_as
 from eulen.data.engine import Database
 from eulen.knowledge.external import boundary
 from eulen.knowledge.external.cache import WebCache
@@ -158,7 +159,7 @@ from eulen.knowledge.external.pacing import ProviderPacer
 from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import Reranker
-from eulen.knowledge.sources import SourceKind, SourceOutcome, SourceRequest
+from eulen.knowledge.sources import SourceKind, SourceOutcome, SourceRequest, principal
 
 logger = logging.getLogger(__name__)
 
@@ -618,7 +619,7 @@ class WebSearchSource:
         performed = False
         try:
             passages = await asyncio.wait_for(
-                self._consult(request), timeout=request.deadline_seconds
+                self._consult(request, reservation), timeout=request.deadline_seconds
             )
             performed = True
         except TimeoutError:
@@ -665,7 +666,7 @@ class WebSearchSource:
         harness's own requests and on anything that is not a student's turn, and the safe
         reading of a missing principal is that nobody consented.
         """
-        user_id = _principal(request)
+        user_id = principal(request)
         if user_id is None:
             return NotCheckedReason.NOT_ENTITLED
         async with self._database.session() as session:
@@ -680,7 +681,7 @@ class WebSearchSource:
         discovered at settle time. A refusal is not an error and does not surface as one: the
         rung is skipped with `quota_exhausted` and the descent carries on.
         """
-        user_id = _principal(request)
+        user_id = principal(request)
         if user_id is None:
             return None
         async with self._database.session() as session:
@@ -705,7 +706,7 @@ class WebSearchSource:
         no middle value and no token reconciliation, because a web-search call is not a model
         call: §18.3 gives it a fixed weight, and that weight is what it costs when it happens.
         """
-        user_id = _principal(request)
+        user_id = principal(request)
         if user_id is None:
             return
         try:
@@ -727,7 +728,7 @@ class WebSearchSource:
                 extra={"retrieval_source": self.kind.value},
             )
 
-    async def _consult(self, request: SourceRequest) -> tuple[Passage, ...]:
+    async def _consult(self, request: SourceRequest, reservation: Any) -> tuple[Passage, ...]:
         query = request.hint.strip() if request.hint else request.query
         results = await self._provider.search(
             query,
@@ -735,6 +736,7 @@ class WebSearchSource:
             limit=max(MAX_FETCHES, request.wanted),
             timeout=request.deadline_seconds * DISCOVERY_TIMEOUT_MARGIN,
         )
+        await self._record_vendor_call(request, reservation)
         if not results:
             return ()
 
@@ -767,6 +769,50 @@ class WebSearchSource:
             return ()
         reranked = await self._reranker.rerank(request.query, passages)
         return tuple(reranked[: max(1, request.wanted)])
+
+    async def _record_vendor_call(self, request: SourceRequest, reservation: Any) -> None:
+        """File the vendor's own invoice line for the discovery call just made (§18.9).
+
+        **After the provider returns, and before anything is read from the result.** A
+        search that matched nothing is billed exactly as one that matched ten, so the unit
+        is the request; short-circuiting on an empty result set before recording would
+        understate the vendor by every fruitless query, which is the query a student is most
+        likely to repeat. A call that raised is not recorded, because a refusal — a `429`, a
+        rejected credential — is not an invoice line, and a call the pacer stopped never
+        reached this method at all.
+
+        **This changes what the register knows and not what the student pays.** §18.3 gives
+        a web-search call a fixed weight and `_settle` charges exactly that; the row written
+        here moves no bucket. It carries the turn's user and reservation so §18.9's
+        attribution rule is visible against the same reservation the weight settled under.
+
+        The vendor is resolved from the provider's own name, which is the pacing table's
+        name, which is the ledger's wire value — one identity, so a join is possible. A
+        provider that bills nothing yields `None` and nothing is recorded.
+        """
+        vendor = billed_as(self._provider.name)
+        if vendor is None:
+            return
+        user_id = principal(request)
+        try:
+            await self._credits.record_vendor_call(
+                vendor=vendor,
+                units=1,
+                purpose=Purpose.CHAT,
+                at=datetime.now(UTC),
+                user_id=user_id,
+                reservation_id=getattr(reservation, "id", None),
+                action=Action.WEB_SEARCH_CALL,
+            )
+        except Exception:
+            # Same posture as `_settle` and as the stream itself (§32.44): measuring a
+            # turn's cost is never allowed to fail the turn. A dropped row costs a gap in an
+            # aggregate; a raised exception here would cost the student their answer.
+            logger.warning(
+                "Web-search vendor spend could not be recorded",
+                exc_info=True,
+                extra={"retrieval_source": self.kind.value, "provider_vendor": vendor.value},
+            )
 
     async def _read(
         self, results: Sequence[SearchResult], *, now: datetime
@@ -846,18 +892,6 @@ class WebSearchSource:
                 },
             )
             return None
-
-
-def _principal(request: SourceRequest) -> uuid.UUID | None:
-    """The student this turn belongs to, as the identifier it actually is.
-
-    `SourceRequest` types its scope identifiers as `object` so the protocol stays readable by
-    rungs that do not scope (§10.1.1); this is where the descent's own value comes back to
-    the type it was. `None` for anything that is not a student's turn — the evaluation
-    harness, a fixture — and the safe reading of a missing principal is that nobody consented
-    to reaching the open web on their behalf.
-    """
-    return request.user_id if isinstance(request.user_id, uuid.UUID) else None
 
 
 def build_provider(

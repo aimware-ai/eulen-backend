@@ -20,8 +20,8 @@ delivery, backoff and §23.4's reconciliation endpoint are Phase 12's, which is 
 plan's coverage map places §23. Splitting it this way is not a compromise: an event
 written to a durable outbox before its sender exists is an event that will be delivered
 once the sender does, whereas an event not written is one that is simply lost. Rows
-therefore accumulate as `pending` until Phase 12 drains them, which is the correct
-resting state for an outbox with no drain yet.
+accumulated as `pending` until Phase 12's drain shipped, which was the correct resting
+state for an outbox with no drain yet; `jobs.deliver_outbound_events` is that drain.
 
 **Revenue is deliberately absent from the vocabulary** (§23.2). Financial reporting is
 Stripe's feed, received by Track A directly, and Eulen must never emit an event that
@@ -144,7 +144,7 @@ class OutboundEvent(Base):
     migration."""
 
     attempts: Mapped[int] = mapped_column(Integer, server_default=text("0"), nullable=False)
-    """Delivery attempts made. Zero until Phase 12's sender exists."""
+    """Delivery attempts made. Zero for a row the sender has not reached yet."""
 
     last_error: Mapped[str | None] = mapped_column(default=None)
     """The most recent delivery failure, so a stuck row says why (§24.3)."""

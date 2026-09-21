@@ -32,14 +32,18 @@ import asyncio
 import json
 import time
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Final
 
 import httpx2
 
 from config import Environment, load_settings
+from eulen.analytics.activity import Activity
+from eulen.analytics.vendors import Vendor
 from eulen.knowledge.external.language import letter_count, script_ratio
 from tools.paper_retrieval_comparison import EXA_SEARCH, LIMIT, Limiter, load_queries
+from tools.spend import recorder as spend_recorder
 
 REPORT: Final = Path("eval/launch/exa_jordan_probe.json")
 
@@ -64,6 +68,10 @@ async def run() -> int:
     spent = 0.0
 
     async with httpx2.AsyncClient(timeout=90) as client:
+        # §18.9 Group D: every request here is an Exa invoice line, filed under item 6's
+        # activity. Exa reports `costDollars.total` per response, which is the invoice
+        # itself — better than any rate this deployment could configure (§25.2).
+        spend = spend_recorder(settings, client, Activity.PAPER_RETRIEVAL_COMPARISON)
         for index, query in enumerate(queries, start=1):
             await limiter.acquire()
             started = time.perf_counter()
@@ -85,7 +93,9 @@ async def run() -> int:
                 rows.append({"id": query["id"], "error": f"{type(error).__name__}"})
                 continue
             elapsed = (time.perf_counter() - started) * 1000
-            spent += float((payload.get("costDollars") or {}).get("total") or 0.0)
+            charged = Decimal(str((payload.get("costDollars") or {}).get("total") or 0.0))
+            spent += float(charged)
+            await spend.record_vendor(Vendor.EXA, reported_cost_usd=charged)
             results = payload.get("results") or []
             arabic = 0
             measured = 0
@@ -139,6 +149,9 @@ async def run() -> int:
         "results_too_short_to_measure": sum(r["n"] - r["measured"] for r in with_results),
         "hosts_seen": dict(sorted(host_counts.items(), key=lambda kv: -kv[1])[:30]),
         "cost_measured_usd": round(spent, 4),
+        # The same spend as it reaches §18.9's register. Exa prices its own calls, so this
+        # line needs no configured rate and is never "unpriced" (§25.2).
+        "spend": spend.report(),
         "errors": [r for r in rows if r.get("error")],
         "per_query": rows,
     }

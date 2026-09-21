@@ -17,6 +17,14 @@ Tinybird produces "unmeasured", never zero: §25.2 exists to convert assumptions
 measurements, and a report that silently substituted a default for a missing answer would
 be reintroducing the assumption at the last step.
 
+**And `register` never reports an unpriced cost as a free one.** Vendor spend — OCR pages,
+Firecrawl and web-search requests — reaches the ledger with its unit count whether or not
+this deployment knows the vendor's unit price. Where it does not, `real_cost_usd` omits that
+spend, so every line carries `unpriced_vendor_units` beside it and the report's own
+`fully_priced` flag says whether the totals are complete. A register that printed `$0.00`
+against four thousand unpriced pages would be making exactly the claim this whole mechanism
+was built to stop it making.
+
 **`w-aux` returns to the founders rather than being applied.** §33.1 item 2 is explicit:
 "if the measured value moves effective headroom far from §4.8.1's generosity principle,
 that returns to the founders — it becomes a bucket-sizing question, not a coefficient
@@ -40,7 +48,7 @@ import httpx2
 from config import Environment, load_settings
 from eulen.accounts.ledger import AUXILIARY_PURPOSES, baseline_cost
 from eulen.analytics.activity import DEVELOPMENT_ACTIVITIES, Activity
-from eulen.analytics.tinybird import build_cost_ledger_stream
+from eulen.analytics.tinybird import VendorTotals, build_cost_ledger_stream
 from tools.spend import rates_from
 
 EXIT_OK: Final = 0
@@ -82,8 +90,13 @@ async def register(*, days: int) -> tuple[int, dict[str, Any]]:
                 ),
             }
         totals = await stream.activity_totals(since=since, until=until)
+        vendors = await stream.vendor_totals(since=since, until=until)
 
     measured = {total.activity: total for total in totals}
+    by_activity: dict[Activity, list[VendorTotals]] = {}
+    for row in vendors:
+        by_activity.setdefault(row.activity, []).append(row)
+
     product = measured.get(Activity.PRODUCT)
     development = sum(
         (
@@ -93,6 +106,7 @@ async def register(*, days: int) -> tuple[int, dict[str, Any]]:
         ),
         Decimal(0),
     )
+    unpriced = sum(total.unpriced_vendor_units for total in totals)
     return EXIT_OK, {
         "report": "register",
         "since": since.isoformat(),
@@ -100,22 +114,53 @@ async def register(*, days: int) -> tuple[int, dict[str, Any]]:
         # Every member, including the ones with no rows. §18.9's register is an inventory
         # before it is a measurement, and an activity that has not run yet is a zero with
         # a name rather than an absence a reader has to notice.
-        "activities": [_activity_row(activity, measured) for activity in Activity],
+        "activities": [_activity_row(activity, measured, by_activity) for activity in Activity],
         "product_cost_usd": str(product.real_cost_usd if product is not None else Decimal(0)),
         "development_cost_usd": str(development),
+        # The honesty flag on the whole report. False means the two totals above are
+        # understated, and the per-activity `vendors` lists say by how much and on what.
+        "fully_priced": unpriced == 0,
+        "unpriced_vendor_units": unpriced,
+        "unpriced_vendors": sorted({row.vendor.value for row in vendors if row.unpriced_units > 0}),
     }
 
 
-def _activity_row(activity: Activity, measured: dict[Activity, Any]) -> dict[str, Any]:
-    """One line of the register, zeroed where the activity has not run."""
+def _activity_row(
+    activity: Activity,
+    measured: dict[Activity, Any],
+    vendors: dict[Activity, list[VendorTotals]],
+) -> dict[str, Any]:
+    """One line of the register, zeroed where the activity has not run.
+
+    Both cost shapes on one line, counted apart and summed together: `real_cost_usd` is the
+    activity's whole bill, and the token and vendor columns say what it was spent on. The
+    `vendors` list decomposes the second half by who charged for it, which is what makes a
+    vendor figure checkable against a published price rather than merely reported.
+    """
     total = measured.get(activity)
+    lines = vendors.get(activity, [])
     return {
         "activity": activity.value,
         "group": "product" if activity is Activity.PRODUCT else "development",
         "calls": total.calls if total is not None else 0,
+        "model_calls": total.model_calls if total is not None else 0,
         "input_tokens": total.input_tokens if total is not None else 0,
         "cached_input_tokens": total.cached_input_tokens if total is not None else 0,
         "output_tokens": total.output_tokens if total is not None else 0,
+        "vendor_calls": total.vendor_calls if total is not None else 0,
+        "vendors": [
+            {
+                "vendor": line.vendor.value,
+                "unit": line.unit.value,
+                "calls": line.calls,
+                "units": line.units,
+                "unpriced_units": line.unpriced_units,
+                "real_cost_usd": str(line.real_cost_usd),
+            }
+            for line in lines
+        ],
+        "unpriced_vendor_units": total.unpriced_vendor_units if total is not None else 0,
+        "fully_priced": total.fully_priced if total is not None else True,
         "real_cost_usd": str(total.real_cost_usd if total is not None else Decimal(0)),
     }
 

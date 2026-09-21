@@ -47,6 +47,8 @@ ENVIRONMENT_READS = (("os", "environ"), ("os", "getenv"))
 VENDOR_NAME_IS_THE_CAPABILITY = (
     "eval_tavily_api_key",
     "eval_brave_api_key",
+    "vendor_price_brave_per_1k_requests",
+    "vendor_price_tavily_per_1k_requests",
 )
 """§33.1 item 7's bilingual provider comparison (`tools/websearch_provider.py`,
 `config/base.py`), for the identical reason `SWAPPABLE_VENDOR_NAMES`'s own docstring
@@ -55,7 +57,17 @@ not a production swappability leak, because the vendor identity *is* what the ha
 tests — a head-to-head comparison needs both providers' credentials live at once, which
 one swappable variable (`web_search_api_key`) cannot hold. Listed by exact field name
 rather than exempted by pattern, so an unrelated future field that happens to contain
-"tavily" or "brave" is not silently waved through."""
+"tavily" or "brave" is not silently waved through.
+
+**The two unit prices are here for the same reason, one level along.** §18.9's register is
+per *vendor* by construction — "tagged so it can be summed independently" — and Brave and
+Tavily are two contracts at two prices, not one capability at one. A single
+`vendor_price_web_search_per_1k_requests` could price whichever provider §32.11 happens to
+have selected, and would be unable to say what the *other* one cost during item 7's
+comparison, which runs both at once. The swappability §30.3 protects is of the
+implementation behind the interface; what a named vendor charged is a fact about that
+vendor, and a register that could not name it would be back to the aggregate this whole
+mechanism replaced."""
 
 
 def _field_names() -> tuple[str, ...]:

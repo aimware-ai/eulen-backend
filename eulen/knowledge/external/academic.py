@@ -85,8 +85,12 @@ import logging
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from enum import StrEnum
 
+from eulen.accounts.credits import CreditService
+from eulen.accounts.ledger import Purpose
+from eulen.analytics.vendors import billed_as
 from eulen.data.engine import Database
 from eulen.knowledge.external import candidate_ranking, plans, query
 from eulen.knowledge.external.credibility import CredibilityStore
@@ -99,7 +103,7 @@ from eulen.knowledge.external.providers import AcademicProvider, ProviderError
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import Reranker
-from eulen.knowledge.sources import SourceKind, SourceOutcome, SourceRequest
+from eulen.knowledge.sources import SourceKind, SourceOutcome, SourceRequest, principal
 
 logger = logging.getLogger(__name__)
 
@@ -208,6 +212,7 @@ class AcademicSource:
         providers: Sequence[AcademicProvider],
         pacer: ProviderPacer,
         database: Database,
+        metering: CreditService,
         reranker: Reranker,
         verifier: LanguageVerifier,
         english_configuration: str,
@@ -221,6 +226,10 @@ class AcademicSource:
         self._providers = tuple(providers)
         self._pacer = pacer
         self._database = database
+        # §0.3: nothing reaches a provider except through the credit service. OpenAlex
+        # bills $1 per 1,000 searches (§10.7.2), so this rung spends real money and the
+        # register has to be able to say how much (§18.9 Group F).
+        self._credits = metering
         self._reranker = reranker
         self._verifier = verifier
         self._english = english_configuration
@@ -500,10 +509,51 @@ class AcademicSource:
                 # failure rather than as a cancellation, which would neither count towards
                 # the threshold nor clear it.
                 raise _ProviderTimeoutError(provider.name, budget) from error
+            await self._record_vendor_call(provider.name, request)
             return candidates, _ProviderOutcome(
                 vendor=provider.name,
                 disposition=_Disposition.ANSWERED,
                 latency_ms=_elapsed(started),
+            )
+
+    async def _record_vendor_call(
+        self, provider_name: str, request: SourceRequest, *, units: int = 1
+    ) -> None:
+        """File a vendor's invoice line for a call that reached it (§18.9 Groups C, F).
+
+        **Only a call that returned.** A paced-out call never left Eulen and a timed-out one
+        cannot be known to have been billed; both are already counted as their own
+        dispositions, and inventing spend for them would put a guess into the one register
+        whose whole purpose is that it is measured. The understatement is bounded by the
+        timeout count the harvest already reports beside it.
+
+        **The measurement, not the charge.** No bucket moves here — §18.3's weights decide
+        what a student pays, and this records what the vendor charged Aimware. The turn's
+        principal travels with the row so §18.9's attribution rule is readable, and a call
+        with no principal is platform-borne, which is what a background or harness call is.
+
+        A provider that bills nothing — arXiv, Crossref, DOAJ, PubMed, Springer — resolves to
+        no vendor and writes no row, so the register stays a list of things that cost money.
+        """
+        vendor = billed_as(provider_name)
+        if vendor is None:
+            return
+        try:
+            await self._credits.record_vendor_call(
+                vendor=vendor,
+                units=units,
+                purpose=Purpose.CHAT,
+                at=datetime.now(UTC),
+                user_id=principal(request),
+            )
+        except Exception:
+            # §32.44's posture, shared with every other recording path: measuring the cost
+            # of work never gates the work. A dropped row is a gap in an aggregate; a raised
+            # exception would be a rung a student lost for bookkeeping.
+            logger.warning(
+                "Vendor spend could not be recorded",
+                exc_info=True,
+                extra={"provider_vendor": vendor.value},
             )
 
     async def _rank(

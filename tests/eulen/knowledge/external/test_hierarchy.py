@@ -53,6 +53,7 @@ from eulen.knowledge.sources import (
     UnavailableSource,
 )
 from tests.conftest import until_waiting_on_a_lock
+from tests.eulen.knowledge.external.conftest import RecordingCredits
 from tests.eulen.knowledge.external.test_papers import StubFirecrawl, hit
 
 RETRACTED_DOI = "10.1016/j.retracted.2019.01"
@@ -138,6 +139,7 @@ def academic(*providers: StubProvider, database: object) -> AcademicSource:
         providers=list(providers),
         pacer=stub_pacer(*providers),
         database=database,  # type: ignore[arg-type]
+        metering=RecordingCredits().as_service(),
         reranker=NoReranker(),
         verifier=LanguageVerifier(arabic_ratio=0.25),
         english_configuration="english",
@@ -537,6 +539,7 @@ def paper_rung(firecrawl: StubFirecrawl, *, database: object) -> PaperPassageSou
         firecrawl=firecrawl,  # type: ignore[arg-type]
         pacer=stub_pacer(),
         database=database,  # type: ignore[arg-type]
+        metering=RecordingCredits().as_service(),
         reranker=NoReranker(),
         verifier=LanguageVerifier(arabic_ratio=0.25),
         english_configuration="english",

@@ -39,6 +39,7 @@ source is never tolerance for misrepresenting which one answered.
 from __future__ import annotations
 
 import time
+import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -526,6 +527,24 @@ def selected(
     return frozenset(kinds) & registered
 
 
+def principal(request: SourceRequest) -> uuid.UUID | None:
+    """The student this turn belongs to, as the identifier it actually is.
+
+    `SourceRequest` types its scope identifiers as `object` so the protocol stays readable
+    by rungs that do not scope (§10.1.1); this is where the descent's own value comes back
+    to the type it was. `None` for anything that is not a student's turn — the evaluation
+    harness, a fixture, a background job — and the safe reading of a missing principal is
+    that nobody consented to reaching an outside provider on their behalf.
+
+    **Here rather than in one rung, because three of them now need it.** The web-search rung
+    has always read the principal to decide entitlement and to reserve; the academic and
+    paper rungs need the same value to attribute what their vendors billed (§18.9). Three
+    private copies of one narrowing is three chances for one of them to accept a `str` and
+    attribute a turn to a user that does not exist.
+    """
+    return request.user_id if isinstance(request.user_id, uuid.UUID) else None
+
+
 __all__ = [
     "DEFAULT_HIERARCHY",
     "Consultation",
@@ -540,5 +559,6 @@ __all__ = [
     "UnavailableSource",
     "UnknownSourceError",
     "default_rung",
+    "principal",
     "selected",
 ]

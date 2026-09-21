@@ -49,7 +49,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.credits import CreditService
-from eulen.accounts.ledger import Reservation
+from eulen.accounts.ledger import Purpose, Reservation
 from eulen.accounts.subscriptions import Subscription
 from eulen.chat.attachments import Attachment, IngestStatus
 from eulen.data.engine import Database
@@ -61,6 +61,7 @@ from eulen.knowledge.ingestion.hardening import SanitisationError
 from eulen.knowledge.ingestion.parsers import DocumentParseError
 from eulen.knowledge.ingestion.pipeline import Extraction, Pipeline, RouteUnavailableError
 from eulen.knowledge.ingestion.registry import IngestionRoute
+from eulen.knowledge.ingestion.runtime import BILLED_OCR_ENGINES
 from eulen.knowledge.ingestion.sniff import UnrecognisedUploadError
 from eulen.knowledge.models import (
     CorpusChunk,
@@ -222,6 +223,7 @@ class AttachmentIngestor:
         if not extraction.chunks:
             return await self._fail(attachment_id, IngestErrorReason.NO_CONTENT)
 
+        await self._record_ocr_pages(extraction, owner_user_id=owner_user_id)
         await self._store_page_images(extraction)
         await self._write(
             attachment_id,
@@ -259,6 +261,41 @@ class AttachmentIngestor:
             page_count=extraction.document.page_count,
             ocr_pages=len(extraction.ocr_pages),
         )
+
+    async def _record_ocr_pages(self, extraction: Extraction, *, owner_user_id: uuid.UUID) -> None:
+        """File the pages a hosted OCR engine read, as the invoice line they are (§18.9).
+
+        **§18.9 Group C names book-library OCR the largest single item on the platform-cost
+        register, and until this existed the register reported it as zero.** Not "this was
+        free" — the ledger simply had no shape that could hold a page. `BatchReport.ocr_pages`
+        counted them into a run log, which is a number nobody can sum against the product's.
+
+        Only a **billed** engine writes a row. Four of the five this build implements run on
+        hardware the ingestion image already pays for, so their pages are CPU-seconds and the
+        register would be wrong to carry them as money.
+
+        No bucket moves. §18.3 prices attachment processing by weight and the reservation is
+        settled there; what Azure charged Aimware is the separate fact §18.9 asks for.
+        """
+        vendor = BILLED_OCR_ENGINES.get(extraction.ocr_engine)
+        if vendor is None or not extraction.ocr_pages:
+            return
+        try:
+            await self.credits.record_vendor_call(
+                vendor=vendor,
+                units=len(extraction.ocr_pages),
+                purpose=Purpose.CHAT,
+                at=datetime.now(UTC),
+                user_id=owner_user_id,
+            )
+        except Exception:
+            # §32.44: measuring what work cost never gates the work. A student whose
+            # upload succeeded does not lose it because an analytics append failed.
+            logger.warning(
+                "OCR page spend could not be recorded",
+                exc_info=True,
+                extra={"ingestion_engine": extraction.ocr_engine},
+            )
 
     async def _download(self, key: str) -> bytes:
         if not await self.storage.exists(key):
