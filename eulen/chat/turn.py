@@ -93,7 +93,7 @@ from eulen.inference.client import (
 from eulen.inference.metered import Attribution, MeteredInference
 from eulen.inference.metered import Turn as MeteredTurn
 from eulen.inference.prompt import region_a
-from eulen.inference.reasoning import effort_for
+from eulen.inference.reasoning import ReasoningEffort, effort_for
 from eulen.inference.tokens import reconcile
 from eulen.inference.wire import Message as WireMessage
 from eulen.knowledge import citations as citation_rules
@@ -147,6 +147,7 @@ class TurnRecord:
     usage_input: int = 0
     usage_cached: int = 0
     usage_output: int = 0
+    usage_reasoning: int | None = None
     provider_request_id: str | None = None
 
     @property
@@ -269,6 +270,7 @@ def translate(event: StreamEvent, record: TurnRecord) -> list[Event]:
         record.usage_input = event.usage.input_tokens
         record.usage_cached = event.usage.cached_input_tokens
         record.usage_output = event.usage.output_tokens
+        record.usage_reasoning = event.usage.reasoning_tokens
         return [
             streaming.usage(
                 input_tokens=event.usage.input_tokens,
@@ -307,6 +309,21 @@ class TurnRunner:
         self._budget = context_budget
         self._attachment_budget = attachment_byte_budget
         self._embed = embed
+
+    def effort(self, dial: ReasoningTemperature) -> ReasoningEffort:
+        """The wire effort this runner sends for a chat turn (§9.5, §32.34).
+
+        One method rather than three identical calls, because three call sites — the
+        `generations` row `prepare` writes, the generation itself, and §10.12's corrective
+        regeneration — must agree on what was sent, and a recorded effort that differs from
+        the effort on the wire is a row that lies about the turn it describes.
+
+        It is also the seam the reasoning-effort experiment drives
+        (`tools/thinking_effort.py`, `eval/thinking/`): an arm pins the effort here and
+        every other step of the turn stays the production one, exactly as
+        `tools/gold_answers.py`'s recorder overrides `ground` and `assemble`.
+        """
+        return effort_for(Purpose.CHAT, dial)
 
     # ------------------------------------------------------------------ preparation ---
 
@@ -394,7 +411,7 @@ class TurnRunner:
         no new message, no new region, nothing the tool-selection function could ever see.
         """
         dial = user.reasoning_default
-        effort = effort_for(Purpose.CHAT, dial)
+        effort = self.effort(dial)
 
         async with self._database.session() as session:
             user_message = await service.append(
@@ -634,7 +651,7 @@ class TurnRunner:
                 request = InferenceRequest(
                     messages=assembled.messages,
                     purpose=Purpose.CHAT,
-                    effort=effort_for(Purpose.CHAT, prepared.dial),
+                    effort=self.effort(prepared.dial),
                     temperature=prepared.temperature,
                 )
                 held = grounding.is_grounded
@@ -757,7 +774,7 @@ class TurnRunner:
                 WireMessage.user(citation_rules.CORRECTIVE_INSTRUCTION),
             ),
             purpose=Purpose.CHAT,
-            effort=effort_for(Purpose.CHAT, prepared.dial),
+            effort=self.effort(prepared.dial),
             temperature=prepared.temperature,
         )
         try:
@@ -870,6 +887,7 @@ class TurnRunner:
                 generation.usage_input_tokens = record.usage_input
                 generation.usage_cached_input_tokens = record.usage_cached
                 generation.usage_output_tokens = record.usage_output
+                generation.usage_reasoning_tokens = record.usage_reasoning
                 generation.provider_request_id = record.provider_request_id
             await session.flush()
 

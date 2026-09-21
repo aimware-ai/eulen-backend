@@ -322,16 +322,35 @@ class AppSettings(BaseSettings):
     embedding_model: str | None = None
     """Provider-served embedding model, dimension ceiling 2000 (§32.14)."""
 
-    inference_request_timeout_seconds: float = Field(default=120.0, gt=0.0)
+    inference_request_timeout_seconds: float = Field(default=600.0, gt=0.0)
     """How long one provider call may take before it is a timeout (§20.5).
 
     A timeout is a provider failure: the turn fails honestly with a retryable state and
     the credit reservation is released, never a student charged for a call that did not
-    answer. 120 seconds is deliberately generous rather than tight — a High-reasoning
-    turn at a RAG-loaded prompt length is a long call, and cutting one off at the
-    latency of an ordinary turn would convert Eulen's most expensive successful answers
-    into failures. §33.1 item 3's load test against the real 256K operating point is
-    what replaces this estimate with a measurement."""
+    answer.
+
+    **600 seconds, measured rather than estimated (2026-09-20).** This field read 120 and
+    said that §33.1 item 3's load test "is what replaces this estimate with a
+    measurement". `eval/thinking/` is that measurement, for the dimension the load test
+    did not vary: 504 real academic turns at every reasoning effort the route accepts.
+
+    **A streamed turn was never the exposure.** `httpx` reads this as the gap *between*
+    bytes, and a generation that keeps emitting never trips it. Three paths call
+    `complete` rather than `stream` at the student's own effort, and for those it bounds
+    the whole call: §10.12's corrective regeneration, Council's takes and synthesis, and
+    Deep Research's plan and synthesis.
+
+    At the production default (wire `high`, **[DECIDED — founder, 2026-09-20]**) a
+    turn's measured latency runs p50 111 s, p90 271 s, p95 401 s, p99 601 s, worst 657 s.
+    **120 seconds sat below the median of the very calls it bounded** — 49% of turns at
+    that effort ran past it — so a grounded turn whose citations failed verification was
+    likelier than not to spend `inference_max_retries` x 120 s achieving nothing before
+    §10.12 degraded it to an uncited answer. The student waited longer and got the worse
+    of the two outcomes, and nothing about it looked like a fault.
+
+    600 covers p99 of that distribution and would have failed 1 of the 72 measured turns
+    at the default. Re-derive it from `eval/thinking/statistics-primary.json` if the
+    default effort ever moves: the number is a property of the level, not of the route."""
 
     inference_max_retries: int = Field(default=2, ge=0)
     """Provider-side retries on a transient failure, before the turn fails (§20.5).
@@ -341,6 +360,28 @@ class AppSettings(BaseSettings):
     `usage` block, so there is nothing to record against it — the cost is real on the
     provider's side and unmeasurable on this one, which is why the register lists it
     rather than the ledger."""
+
+    inference_stream_deadline_seconds: float = Field(default=900.0, gt=0.0)
+    """A total bound on one streamed generation (§20.5), which nothing else provides.
+
+    `inference_request_timeout_seconds` reaches the SDK as a single float, which `httpx`
+    spreads across connect, read, write and pool. For a stream, `read` is the gap between
+    bytes — so a generation that keeps emitting **has no total bound at all**, and
+    §20.5's honest-failure path can never fire however long it runs.
+
+    Not hypothetical. During `eval/thinking/`'s sweep one `max` turn streamed for **26
+    minutes** and an `xhigh` turn for 17, with bytes arriving throughout. From outside the
+    process a very slow generation and a silently stalled stream are indistinguishable,
+    and the consequence for a student is the same either way: an answer that never
+    arrives and never fails.
+
+    **900 seconds, chosen against what actually happened.** Over 504 measured turns it
+    would have fired on 2, and on **none** of the 72 at the production default (worst
+    657 s) — so it bounds the pathological tail without touching a turn the product
+    would have completed. A turn that exceeds it fails as `ProviderTimeoutError`: §20.5's
+    retryable state, the reservation released, the student charged nothing. That is the
+    outcome `EULEN_COMPETITIVE_LANDSCAPE.md` says students forgive; a silent stall is the
+    one they do not."""
 
     inference_max_concurrency: int = Field(default=200, ge=1)
     """§20.2's bounded concurrency semaphore, sized to confirmed provider capacity.

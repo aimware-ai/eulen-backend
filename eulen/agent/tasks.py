@@ -40,7 +40,7 @@ from eulen.accounts.credits import CreditService, refusal_error
 from eulen.accounts.entitlements import entitlements_for, permits
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import Action
-from eulen.accounts.models import Language, User
+from eulen.accounts.models import Language, ReasoningTemperature, User
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.agent import deep_research, monitoring, scheduling
@@ -89,6 +89,22 @@ DEADLINE_PREP_INSTRUCTION_TEMPLATE: Final = (
     "material toward it — practice questions, a plan, or a summary of what to cover "
     "next — using whatever course material is available. Be concrete and actionable."
 )
+
+TASK_TEMPERATURE: Final = ReasoningTemperature.LOW
+"""The rung a background task's own phrasing call runs at (§9.5, §14).
+
+`Purpose.AGENT_TASK` is **not** one of `UNREASONED_PURPOSES`, so `effort_for` requires a
+dial position and raises without one. These two calls have no student dial to read: they
+run on a schedule, with no turn and no composer behind them, so the rung is fixed here in
+the same way and for the same reason `retention/recap.py` fixes `RECAP_TEMPERATURE` for
+the third call that shares this purpose.
+
+**Low rather than higher**, because both shapes are phrasing over material that has
+already been gathered — a digest of one page excerpt, and an assembly pass over passages
+retrieval has already ranked — rather than reasoning a student is waiting on. It is the
+cheapest rung a student can select, so a task can never cost more per call than the turn
+that scheduled it would have.
+"""
 
 
 class TaskValidationError(ValueError):
@@ -498,7 +514,7 @@ async def _summarise_change(
             WireMessage.user(MONITORING_DIGEST_TEMPLATE.format(url=url, excerpt=excerpt)),
         ),
         purpose=Purpose.AGENT_TASK,
-        effort=effort_for(Purpose.AGENT_TASK, None),
+        effort=effort_for(Purpose.AGENT_TASK, TASK_TEMPERATURE),
     )
     text: str | None = None
     try:
@@ -559,7 +575,7 @@ async def _run_deadline_prep(
     request_msg = InferenceRequest(
         messages=(region_a(language), WireMessage.user(f"{body}\n\n{prompt}")),
         purpose=Purpose.AGENT_TASK,
-        effort=effort_for(Purpose.AGENT_TASK, None),
+        effort=effort_for(Purpose.AGENT_TASK, TASK_TEMPERATURE),
     )
     text = ""
     try:

@@ -193,3 +193,97 @@ def test_each_dial_position_is_its_own_metered_action() -> None:
         ReasoningTemperature.HIGH: Action.HIGH_REASONING_MESSAGE,
     }
     assert len(set(MESSAGE_ACTION.values())) == len(ReasoningTemperature)
+
+
+# ------------------------------------------------ what every call site actually passes ---
+
+
+def _effort_for_call_sites() -> list[tuple[str, int, str, bool]]:
+    """Every `effort_for(...)` call in `eulen/`, as (file, line, purpose, passes_none).
+
+    Read from the AST rather than by importing and exercising each module, because the
+    condition this guards is *syntactic*: it is about what a call site writes, and half the
+    call sites live inside functions that need a database, a provider and a subscription to
+    reach.
+    """
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[3] / "eulen"
+    found: list[tuple[str, int, str, bool]] = []
+    for source in sorted(root.rglob("*.py")):
+        tree = ast.parse(source.read_text(encoding="utf-8"), filename=str(source))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            function = node.func
+            if not (isinstance(function, ast.Name) and function.id == "effort_for"):
+                continue
+            if len(node.args) != 2:
+                continue
+            purpose = node.args[0]
+            if not (isinstance(purpose, ast.Attribute) and isinstance(purpose.value, ast.Name)):
+                continue
+            passes_none = isinstance(node.args[1], ast.Constant) and node.args[1].value is None
+            found.append(
+                (
+                    source.relative_to(root.parent).as_posix(),
+                    node.lineno,
+                    purpose.attr,
+                    passes_none,
+                )
+            )
+    return found
+
+
+def test_the_ast_walk_finds_the_call_sites_it_is_supposed_to_guard() -> None:
+    """A guard on the guard: a walk that silently matched nothing would pass forever."""
+    sites = _effort_for_call_sites()
+
+    assert len(sites) >= 10, sites
+    assert {file for file, _line, _purpose, _none in sites} >= {
+        "eulen/chat/turn.py",
+        "eulen/agent/tasks.py",
+        "eulen/knowledge/routing.py",
+    }
+
+
+def test_no_reasoned_purpose_is_called_without_a_temperature() -> None:
+    """`effort_for` raises on a reasoned purpose with no dial, and two call sites did it.
+
+    `eulen/agent/tasks.py` passed `None` for `Purpose.AGENT_TASK` at both the
+    recurring-monitoring digest and the deadline-prep assembly. `AGENT_TASK` is not in
+    `UNREASONED_PURPOSES`, so the request was never constructed: `MissingReasoningTemperatureError`
+    is a `ValueError` and neither call site's `except InferenceError` caught it, so both
+    task shapes raised after the credits had been reserved and before they could be
+    settled — a crash that also leaked the reservation.
+
+    A unit test of `effort_for` could not have caught it, because `effort_for` was behaving
+    exactly as specified. What was wrong was the call, so this asserts on calls.
+    """
+    offenders = [
+        (file, line, purpose)
+        for file, line, purpose, passes_none in _effort_for_call_sites()
+        if passes_none and Purpose(purpose.lower()) not in UNREASONED_PURPOSES
+    ]
+
+    assert offenders == [], (
+        "these call sites pass no temperature for a purpose that requires one, so every "
+        f"one of them raises at request construction: {offenders}"
+    )
+
+
+def test_every_unreasoned_purpose_really_runs_without_a_dial() -> None:
+    """The other direction: the three internal purposes must never need a temperature."""
+    assert all(effort_for(purpose, None) is INTERNAL_EFFORT for purpose in UNREASONED_PURPOSES)
+    assert all(
+        effort_for(purpose, temperature) is INTERNAL_EFFORT
+        for purpose in UNREASONED_PURPOSES
+        for temperature in ReasoningTemperature
+    )
+
+
+def test_a_reasoned_purpose_without_a_dial_still_raises() -> None:
+    """The behaviour the call sites above were violating, asserted directly."""
+    with pytest.raises(MissingReasoningTemperatureError):
+        effort_for(Purpose.AGENT_TASK, None)

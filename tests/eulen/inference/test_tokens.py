@@ -49,15 +49,24 @@ def test_a_message_costs_more_than_its_text_alone() -> None:
     assert count_message(_wire(Message.user(text))[0]) >= count_text(text) + MESSAGE_OVERHEAD_TOKENS
 
 
-def test_a_reasoning_trace_is_counted() -> None:
-    """It is on the wire (§9.3), so a budget that ignored it would understate a
-    reasoning-heavy thread by exactly the amount that matters most."""
+def test_a_reasoning_trace_is_not_counted_because_the_route_discards_it() -> None:
+    """It is on the wire (§9.3) and the route drops it, so counting it would charge §8.1's
+    shared budget for text the model never reads.
+
+    Measured, not assumed: two requests differing only by 2,801 tokens of
+    `reasoning_content` both return `prompt_tokens: 25`, while the same text in `content`
+    returns 2,826 (`eval/thinking/route_contract.json`). The provider-side half of this is
+    pinned against the live endpoint in `test_live_provider.py`; this is the half that says
+    the estimator agrees with it.
+
+    The round trip itself is unaffected — `test_wire.py` still requires the field on the
+    payload. What this asserts is only that the *estimate* describes the prompt's cost."""
     plain = count_message(_wire(Message.assistant("answer"))[0])
     traced = count_message(
-        _wire(Message.assistant("answer", reasoning_content="a long trace of thinking"))[0]
+        _wire(Message.assistant("answer", reasoning_content="a long trace of thinking " * 200))[0]
     )
 
-    assert traced > plain
+    assert traced == plain
 
 
 def test_tool_call_arguments_are_counted() -> None:

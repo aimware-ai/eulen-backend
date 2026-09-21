@@ -38,6 +38,7 @@ accident.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
@@ -212,6 +213,26 @@ class Usage:
     cached_input_tokens: int
     output_tokens: int
 
+    reasoning_tokens: int | None = None
+    """How much of `output_tokens` the model spent thinking, or `None` where unreported.
+
+    **A breakdown, never an addition.** The route reports reasoning inside
+    `completion_tokens`, so `output_tokens` already contains it and the ledger's arithmetic
+    is unaffected by this field existing — adding it to a cost would bill the same tokens
+    twice. What it buys is the one quantity that says whether a reasoning-effort setting is
+    doing anything: `generations.reasoning_effort` records what Eulen asked for, and nothing
+    recorded what that request actually consumed.
+
+    **`None` and `0` are different facts and the type keeps them apart.** The route omits
+    `completion_tokens_details` on roughly a third of responses, on the streamed and
+    non-streamed paths alike and with no visible pattern
+    (`eval/thinking/route_contract.json` records the measurement). `0` is a real answer —
+    it is what `reasoning_effort: none` returns — so collapsing an unreported breakdown
+    into `0` would put "the model did not think" and "the route did not say" in the same
+    bucket, and an average over the two would understate every turn the route was quiet
+    about.
+    """
+
     def as_model_call(self, purpose: Purpose) -> ModelCall:
         """This call's contribution to the ledger (§25.2)."""
         return ModelCall(
@@ -340,15 +361,22 @@ class _ToolCallAccumulator:
 
 
 def usage_from(usage: CompletionUsage | None) -> Usage | None:
-    """Read §9.3's `usage` block, splitting cached input out of the prompt total."""
+    """Read §9.3's `usage` block, splitting cached input out of the prompt total.
+
+    The reasoning breakdown is read the same defensive way as the cached one: both details
+    objects are optional on this route, and both are absent on some real responses.
+    """
     if usage is None:
         return None
     details = usage.prompt_tokens_details
     cached = details.cached_tokens if details is not None and details.cached_tokens else 0
+    completion = usage.completion_tokens_details
+    reasoning = completion.reasoning_tokens if completion is not None else None
     return Usage(
         input_tokens=max(usage.prompt_tokens - cached, 0),
         cached_input_tokens=cached,
         output_tokens=usage.completion_tokens,
+        reasoning_tokens=reasoning,
     )
 
 
@@ -414,6 +442,7 @@ class InferenceClient:
         model: str | None,
         credential: CredentialReference,
         timeout_seconds: float,
+        stream_deadline_seconds: float | None = None,
         max_retries: int,
         attachment_byte_budget: int,
         http_client: httpx.AsyncClient | None = None,
@@ -431,6 +460,7 @@ class InferenceClient:
         self._credential = credential
         self._timeout = timeout_seconds
         self._attachment_byte_budget = attachment_byte_budget
+        self._stream_deadline = stream_deadline_seconds
         self._client: AsyncOpenAI | None = None
         if base_url is not None and model is not None:
             self._client = AsyncOpenAI(
@@ -561,6 +591,10 @@ class InferenceClient:
         `stream_options.include_usage` is **always on** and is set here rather than by a
         caller, because a caller that could omit it is a caller that will: a stream
         without usage settles against nothing, and §18.6 and §25.2 both depend on it.
+
+        **The whole iteration is under a deadline** (`stream_deadline_seconds`), because the
+        transport timeout is a between-bytes gap and bounds nothing here. See that setting
+        for the measurement that motivated it.
         """
         body = self.prepare(request)
         content: list[str] = []
@@ -571,18 +605,31 @@ class InferenceClient:
         provider_request_id: str | None = None
 
         try:
-            chunks = await self.sdk.chat.completions.create(
-                stream=True, stream_options={"include_usage": True}, **body
-            )
-            async for chunk in chunks:
-                provider_request_id = provider_request_id or chunk.id
-                chunk_usage = usage_from(chunk.usage)
-                if chunk_usage is not None:
-                    usage = chunk_usage
-                for event in self._consume(chunk, content, reasoning, accumulated):
-                    yield event
-                if chunk.choices and chunk.choices[0].finish_reason is not None:
-                    finish_reason = chunk.choices[0].finish_reason
+            # §20.5's honest failure needs a bound the transport does not give it. `httpx`
+            # reads the configured timeout as the gap *between* bytes, so a generation that
+            # keeps emitting runs forever; one measured turn streamed for 26 minutes without
+            # tripping anything. The deadline covers the whole iteration, so a stream that
+            # never ends fails as a timeout rather than never failing at all.
+            async with asyncio.timeout(self._stream_deadline):
+                chunks = await self.sdk.chat.completions.create(
+                    stream=True, stream_options={"include_usage": True}, **body
+                )
+                async for chunk in chunks:
+                    provider_request_id = provider_request_id or chunk.id
+                    chunk_usage = usage_from(chunk.usage)
+                    if chunk_usage is not None:
+                        usage = chunk_usage
+                    for event in self._consume(chunk, content, reasoning, accumulated):
+                        yield event
+                    if chunk.choices and chunk.choices[0].finish_reason is not None:
+                        finish_reason = chunk.choices[0].finish_reason
+        except TimeoutError as expired:
+            # Deliberately the same type a transport timeout translates to: from the
+            # student's side, and from §20.5's, "the provider did not answer in time" is one
+            # fact however the clock that noticed it was wired.
+            raise ProviderTimeoutError(
+                "The provider did not finish streaming within the configured deadline."
+            ) from expired
         except openai.OpenAIError as error:
             raise translate(error) from error
 

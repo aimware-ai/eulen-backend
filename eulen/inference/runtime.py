@@ -89,6 +89,7 @@ def build_inference_client(settings: AppSettings) -> InferenceClient:
             read=lambda: settings.inference_api_key,
         ),
         timeout_seconds=settings.inference_request_timeout_seconds,
+        stream_deadline_seconds=settings.inference_stream_deadline_seconds,
         max_retries=settings.inference_max_retries,
         attachment_byte_budget=settings.inference_attachment_byte_budget,
     )

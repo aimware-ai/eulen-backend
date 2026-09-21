@@ -45,9 +45,14 @@ def answering(
     chunks: Sequence[str] = (),
     *,
     reasoning: Sequence[str] = (),
+    reasoning_tokens: int | None = None,
     recorder: Recorder | None = None,
 ) -> Callable[[httpx.Request], httpx.Response]:
-    """A transport that streams `chunks` and reports usage, in the provider's own shape."""
+    """A transport that streams `chunks` and reports usage, in the provider's own shape.
+
+    `reasoning_tokens` is the `completion_tokens_details` breakdown, absent by default
+    because the real route omits it on about a third of responses — see `usage_payload`.
+    """
     pieces = list(chunks) if chunks else [ANSWER]
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -59,7 +64,13 @@ def answering(
         payload = [chunk_payload(delta={"reasoning_content": text}) for text in reasoning]
         payload += [chunk_payload(delta={"content": text}) for text in pieces]
         payload.append(chunk_payload(delta={}, finish_reason="stop"))
-        payload.append(chunk_payload(usage=usage_payload(prompt_tokens=120, completion_tokens=9)))
+        payload.append(
+            chunk_payload(
+                usage=usage_payload(
+                    prompt_tokens=120, completion_tokens=9, reasoning_tokens=reasoning_tokens
+                )
+            )
+        )
         return stream_response(payload)
 
     return respond

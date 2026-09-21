@@ -41,6 +41,31 @@ counts is what turns "closest available" into a controlled approximation rather 
 assumption. `RECONCILIATION_TOLERANCE` below is where the control lives.
 """
 
+UNCOUNTED_KEYS: Final[frozenset[str]] = frozenset({"reasoning_content"})
+"""Wire fields the route accepts and provably does not read (§8.1, §8.7, §9.3).
+
+**`reasoning_content` is sent and discarded, and that was measured rather than assumed.**
+§9.3 makes round-tripping the trace a wire rule and `wire.py` implements it; what nobody
+had established is whether the route *consumes* it. It does not. Two otherwise identical
+requests — one carrying 2,801 `tiktoken` tokens of `reasoning_content` on an assistant
+turn, one carrying none — both return `prompt_tokens: 25`, while the same text moved into
+`content` returns 2,826 (`eval/thinking/route_contract.json`). The field is dropped before
+the prompt is counted.
+
+**So counting it corrupts the budget it is supposed to protect.** §8.1's budget is one
+shared total that §8.4's priority order evicts against, and a phantom several thousand
+tokens per reasoning-carrying turn evicts real passages and real history to make room for
+text the model never sees — and `ensure_floor_fits` can refuse a turn that would have fit.
+The error **grows with the reasoning dial**, which is the one direction that makes it worst
+exactly where a student asked for the most thought.
+
+**The round trip stays.** It is §9.3's rule, it costs nothing now that the route's handling
+is known, and a provider that starts reading the field later should find Eulen already
+sending it. What changes here is only the *estimate*, which must describe what the prompt
+costs rather than what the payload contains. `tests/eulen/inference/test_live_provider.py`
+pins the provider-side fact so a change in it is a red test rather than a silent regression.
+"""
+
 MESSAGE_OVERHEAD_TOKENS: Final = 4
 """Per-message framing the provider's own counting includes and a naive sum does not.
 
@@ -80,13 +105,19 @@ def count_text(text: str) -> int:
 def count_message(message: dict[str, Any]) -> int:
     """Estimated tokens for one serialized wire message, framing included.
 
-    Counts every string the payload carries rather than only `content`, because
-    `reasoning_content` and a tool call's arguments are on the wire too and a budget that
-    ignored them would understate a reasoning-heavy thread by exactly the amount that
-    matters most.
+    Counts every string the payload carries **except the ones the route discards**. A tool
+    call's arguments are on the wire and are counted, because Phase 7 makes them large and
+    a budget that ignored them would understate the threads that use tools most.
+    `reasoning_content` is sent and dropped, so counting it would charge the budget for
+    text the model never reads — see `UNCOUNTED_KEYS`.
+
+    Keyed exclusion rather than a type check, so what is skipped is a named, reviewable
+    list with a measurement behind each entry instead of a rule somebody has to infer.
     """
     total = MESSAGE_OVERHEAD_TOKENS
-    for value in message.values():
+    for key, value in message.items():
+        if key in UNCOUNTED_KEYS:
+            continue
         total += _count_value(value)
     return total
 

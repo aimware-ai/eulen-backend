@@ -295,8 +295,28 @@ class MessageCitation(Base):
 
     A real foreign key, unlike `generations.reservation_id`: a citation whose chunk has
     been deleted is a citation that can no longer be verified or rendered, and the
-    constraint is what stops one existing. Corpus chunks are replaced by re-ingestion
-    rather than deleted, so this constrains nothing the product actually does.
+    constraint is what stops one existing.
+
+    **This paragraph used to end "corpus chunks are replaced by re-ingestion rather than
+    deleted, so this constrains nothing the product actually does." That was false, and it
+    was measured false** during the reasoning-effort sweep (`eval/thinking/REPORT.md`
+    §3.6). Three paths delete chunks outright, and every one of them can reach a chunk a
+    released answer already cites:
+
+    - `eulen/knowledge/external/materialise.py` deletes and rewrites a document's chunks
+      when the source's body changes, deliberately, so superseded text cannot stay citable;
+    - `eulen/chat/ingestion.py` and `eulen/workspace/ingestion.py` do the same when an
+      attachment or a library item is re-ingested.
+
+    When the constraint fires there, Postgres raises `ForeignKeyViolationError` and the
+    external rung swallows it as "an external result could not be materialised" — so the
+    student silently loses that source, and loses it again on every later turn, because the
+    body will still differ.
+
+    **The repair is a founder decision and is open**, because the two guarantees in tension
+    are both real: a citation must stay resolvable, and superseded text must not stay
+    retrievable. Superseding rather than deleting satisfies both and needs a column and a
+    retrieval predicate; nothing here should be changed without that decision.
     """
 
     quote: Mapped[str] = mapped_column(nullable=False)
@@ -381,6 +401,23 @@ class Generation(Base, UserScopedMixin):
     usage_input_tokens: Mapped[int | None] = mapped_column(default=None)
     usage_cached_input_tokens: Mapped[int | None] = mapped_column(default=None)
     usage_output_tokens: Mapped[int | None] = mapped_column(default=None)
+
+    usage_reasoning_tokens: Mapped[int | None] = mapped_column(default=None)
+    """How much of `usage_output_tokens` the model spent thinking (§9.3, §25.2).
+
+    **Contained in the output count, never added to it.** The route reports reasoning
+    inside `completion_tokens`, so this is a breakdown of the column above rather than a
+    fourth quantity, and no cost is derived from it.
+
+    It exists because `reasoning_effort` on this row records what Eulen *asked* for and
+    nothing recorded what that request *cost*. Those are the two halves of the same
+    question, and §25.3 cannot watch a reasoning setting for drift while it holds only
+    one of them — which is exactly what `eval/thinking/` had to measure out of band.
+
+    **Null means the route did not report it**, which is a real state: the same endpoint
+    omits `completion_tokens_details` on some responses. Null is not zero, and a query
+    that averaged the two together would understate every turn the route was quiet about.
+    """
 
     estimated_input_tokens: Mapped[int | None] = mapped_column(default=None)
     """What the assembler thought the prompt would cost, before it was sent (§8.7).

@@ -8,6 +8,8 @@ attachment or network I/O" is a statement about order, and only order can falsif
 
 from __future__ import annotations
 
+import asyncio
+
 import httpx
 import openai
 import pytest
@@ -18,7 +20,9 @@ from eulen.inference.client import (
     CapabilityState,
     ContentDelta,
     CredentialError,
+    CredentialReference,
     Finished,
+    InferenceClient,
     InferenceNotConfiguredError,
     InferenceRequest,
     ProviderError,
@@ -33,6 +37,8 @@ from eulen.inference.reasoning import ReasoningEffort
 from eulen.inference.wire import Attachment, Message, ToolCall
 from tests.eulen.inference.conftest import (
     API_KEY,
+    ATTACHMENT_BYTE_BUDGET,
+    BASE_URL,
     MODEL,
     Recorder,
     build_client,
@@ -220,6 +226,69 @@ async def test_a_stream_that_ends_without_usage_is_a_contract_violation() -> Non
     with pytest.raises(WireContractViolationError):
         async for _ in client.stream(chat()):
             pass
+
+
+class _StallingTransport(httpx.AsyncBaseTransport):
+    """A provider that accepts the request and then does not answer in time.
+
+    The shape that matters: it is not a dropped connection and not a refused request.
+    It is a call that stays open, which is what `eval/thinking/`'s 26-minute turn looked
+    like from this side, and what a between-bytes read timeout cannot catch.
+    """
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(30)  # pragma: no cover - cancelled by the deadline
+        raise AssertionError("the deadline should have fired long before this")
+
+
+async def test_a_stream_that_never_answers_fails_instead_of_running_forever() -> None:
+    """§20.5's honest failure needs a bound the transport does not give it.
+
+    `inference_request_timeout_seconds` reaches `httpx` as a gap *between* bytes, so a
+    call that keeps the connection alive is bounded by nothing. That is not theoretical:
+    during `eval/thinking/`'s sweep one turn streamed for 26 minutes, and from outside
+    the process that is indistinguishable from a stall.
+
+    What must happen is a `ProviderTimeoutError` — the same type a transport timeout
+    translates to, because "the provider did not answer in time" is one fact to a
+    student however the clock that noticed it was wired.
+    """
+    client = InferenceClient(
+        base_url=BASE_URL,
+        model=MODEL,
+        credential=CredentialReference(entry_point="INFERENCE_API_KEY", read=lambda: API_KEY),
+        timeout_seconds=5.0,
+        stream_deadline_seconds=0.2,
+        max_retries=0,
+        attachment_byte_budget=ATTACHMENT_BYTE_BUDGET,
+        http_client=httpx.AsyncClient(transport=_StallingTransport()),
+    )
+
+    with pytest.raises(ProviderTimeoutError):
+        async for _ in client.stream(chat()):
+            pass
+
+
+async def test_a_stream_inside_the_deadline_is_untouched() -> None:
+    """The guard must bound the pathological case and nothing else.
+
+    900 s was chosen because over 504 measured turns it would have fired on two, and on
+    none at the production default. A deadline that clipped ordinary turns would be
+    trading a rare silent stall for a common honest failure, which is a worse bargain.
+    """
+    client = build_client(
+        lambda _: stream_response(
+            [
+                chunk_payload(delta={"content": "answer"}, finish_reason="stop"),
+                chunk_payload(usage=usage_payload(prompt_tokens=900, completion_tokens=100)),
+            ]
+        ),
+        stream_deadline_seconds=30.0,
+    )
+
+    events = [event async for event in client.stream(chat())]
+
+    assert any(isinstance(event, Finished) for event in events)
 
 
 async def test_a_completion_without_usage_is_a_contract_violation() -> None:
