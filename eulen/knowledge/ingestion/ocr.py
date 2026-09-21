@@ -209,7 +209,24 @@ class RapidOcrEngine:
         return RAPIDOCR_ENGINE
 
     def available(self) -> bool:
+        """Whether this engine can actually run here (§32.44).
+
+        **Two imports, because `rapidocr` is a wrapper and the runtime it wraps is a separate
+        package.** `rapidocr` declares no inference backend of its own and resolves one at
+        session construction, defaulting to `onnxruntime` for detection, classification and
+        recognition alike — and `_session` builds a session on the library's own defaults. The
+        two packages are also in different dependency groups: `onnxruntime` is declared in
+        `bakeoff`, while `rapidocr` arrives in `ingest` transitively, because `docling`
+        requires it. So the `ingest` image the `Procfile` builds has `rapidocr` importable and
+        no backend under it, and probing the wrapper alone would answer `True` there.
+
+        That answer is the one thing §32.44 exists to prevent: the route would be offered, a
+        student would be shown an image type in the composer, and the parse would raise
+        `ImportError` from inside the library rather than the upload being refused before it
+        was stored. An engine with no runtime is an absent engine, which is what this says.
+        """
         try:
+            import onnxruntime  # noqa: F401
             import rapidocr  # noqa: F401
         except ImportError:
             return False

@@ -262,8 +262,17 @@ ingest = [
 # A separate group from `ingest` because the whole point of the acceptance gate is that
 # most of these lose. §10.3.4 says its outcome "changes a configuration value and a
 # dependency" — singular — so the winner is what `ingest` installs and the rest stay here,
-# scoreable on demand and absent from the ingestion image. The same posture `dev` takes to
+# scoreable on demand and out of the ingestion image. The same posture `dev` takes to
 # `ragas`: an evaluation dependency is not an application dependency.
+#
+# **`rapidocr` is the one exception, and it is not one this group can fix.** `docling`
+# requires it, so it is installed in the ingestion image whatever this list says, while
+# `onnxruntime` — the inference backend it defaults to and declares nothing about — is
+# declared here and is not. What is absent from that image is therefore the *runtime*, not
+# the wrapper, and `RapidOcrEngine.available()` probes both for exactly that reason
+# (`eulen/knowledge/ingestion/ocr.py`): probing the wrapper alone would have the `ingest`
+# image offering an image route it cannot serve, which is the state §32.44 exists to
+# prevent.
 #
 # Engines were chosen for **lineage diversity** rather than for count — three engines from
 # one family would measure one family three times — and what is here is what lost:
@@ -549,6 +558,17 @@ ignore_missing_imports = true
 # anything that ships.
 [[tool.mypy.overrides]]
 module = ["easyocr.*", "paddleocr.*", "datasets.*"]
+ignore_missing_imports = true
+
+# `onnxruntime` ships no `py.typed` marker either, and it is the one bake-off package that
+# **is** named on the request path -- so it gets its own entry rather than joining the three
+# above, whose comment would stop being true. The boundary is a single existence probe:
+# `RapidOcrEngine.available()` asks whether the wrapper's default inference backend can be
+# imported, because `rapidocr` declares none of its own and arrives in `ingest` transitively
+# with `docling`. No value crosses that boundary -- nothing is read from the module, only the
+# `ImportError` -- so there is no untyped value for an override to let through.
+[[tool.mypy.overrides]]
+module = ["onnxruntime.*"]
 ignore_missing_imports = true
 
 # `bibtexparser` and `rispy` (§16.1, Phase 11) ship no `py.typed` marker and no stub
