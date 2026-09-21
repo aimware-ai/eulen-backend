@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.accounts import errors
 from eulen.accounts.dependencies import PrincipalDep
 from eulen.data.objects import StoragePrefix, content_addressed_key
+from eulen.worker import queue_for
 from eulen.workspace.jobs import import_mendeley, import_reference_file, import_zotero
 from eulen.workspace.models import ReferenceManagerConnection, ReferenceManagerVendor
 from eulen.workspace.reference_manager import mendeley, zotero
@@ -159,7 +160,9 @@ async def zotero_callback(
     response.delete_cookie(_ZOTERO_STATE_COOKIE, path="/v1/reference-managers")
 
     if runtime.queue is not None:
-        await runtime.queue.enqueue_job(import_zotero.__name__, owner)
+        await runtime.queue.enqueue_job(
+            import_zotero.__name__, owner, _queue_name=queue_for(import_zotero.__name__).value
+        )
     return {"status": "connected"}
 
 
@@ -227,7 +230,9 @@ async def mendeley_callback(
     response.delete_cookie(_MENDELEY_STATE_COOKIE, path="/v1/reference-managers")
 
     if runtime.queue is not None:
-        await runtime.queue.enqueue_job(import_mendeley.__name__, owner)
+        await runtime.queue.enqueue_job(
+            import_mendeley.__name__, owner, _queue_name=queue_for(import_mendeley.__name__).value
+        )
     return {"status": "connected"}
 
 
@@ -281,7 +286,7 @@ async def sync_reference_manager(
         return {"status": "queue_unavailable"}
     is_zotero = vendor is ReferenceManagerVendor.ZOTERO
     job = import_zotero.__name__ if is_zotero else import_mendeley.__name__
-    await runtime.queue.enqueue_job(job, str(principal.user_id))
+    await runtime.queue.enqueue_job(job, str(principal.user_id), _queue_name=queue_for(job).value)
     return {"status": "queued"}
 
 
@@ -330,6 +335,7 @@ async def import_endnote_file(
                 str(principal.user_id),
                 body.filename,
                 key,
+                _queue_name=queue_for(import_reference_file.__name__).value,
             )
         except OSError:
             logger.warning("Reference-file import could not be enqueued", exc_info=True)

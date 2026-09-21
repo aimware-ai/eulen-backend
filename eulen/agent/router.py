@@ -60,6 +60,7 @@ from eulen.agent.schemas import (
 from eulen.billing.admin import SignedRequest
 from eulen.chat import service as chat_service
 from eulen.data.engine import Database
+from eulen.worker import queue_for
 
 router = APIRouter(prefix="/v1", tags=["agent"])
 internal_router = APIRouter(prefix="/internal/v1/agent", tags=["internal"], include_in_schema=False)
@@ -96,7 +97,9 @@ async def start_deep_research(
         )
         run_id = run.id
     if runtime.queue is not None:
-        await runtime.queue.enqueue_job(RUN_DEEP_RESEARCH, str(run_id))
+        await runtime.queue.enqueue_job(
+            RUN_DEEP_RESEARCH, str(run_id), _queue_name=queue_for(RUN_DEEP_RESEARCH).value
+        )
     return await _deep_research_response(runtime.database, run_id, principal.user_id)
 
 
@@ -167,7 +170,9 @@ async def start_council(
         )
         session_id = session_row.id
     if runtime.queue is not None:
-        await runtime.queue.enqueue_job(RUN_COUNCIL, str(session_id))
+        await runtime.queue.enqueue_job(
+            RUN_COUNCIL, str(session_id), _queue_name=queue_for(RUN_COUNCIL).value
+        )
     return await _council_response(runtime.database, session_id, principal.user_id)
 
 

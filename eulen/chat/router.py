@@ -54,6 +54,7 @@ from eulen.inference.context import ContextTooLargeError
 from eulen.inference.wire import Message as WireMessage
 from eulen.knowledge import scope as scoping
 from eulen.knowledge.scope import Scope
+from eulen.worker import queue_for
 
 logger = logging.getLogger(__name__)
 
@@ -369,9 +370,12 @@ async def _dispatch_post_turn(request: Request, prepared: Prepared) -> None:
         logger.info("Post-turn queue unavailable; memory and titling skipped for this turn")
         return
     try:
-        await runtime.queue.enqueue_job("extract_memory", str(prepared.user_message_id))
-        await runtime.queue.enqueue_job("generate_title", str(prepared.thread.id))
-        await runtime.queue.enqueue_job("record_activity", str(prepared.generation_id))
+        for job, argument in (
+            ("extract_memory", str(prepared.user_message_id)),
+            ("generate_title", str(prepared.thread.id)),
+            ("record_activity", str(prepared.generation_id)),
+        ):
+            await runtime.queue.enqueue_job(job, argument, _queue_name=queue_for(job).value)
     except OSError:
         logger.warning("Post-turn work could not be enqueued", exc_info=True)
 

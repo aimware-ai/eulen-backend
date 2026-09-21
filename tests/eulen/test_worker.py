@@ -14,14 +14,19 @@ claiming something about a library is a comment that rots.
 
 from __future__ import annotations
 
+import ast
 import os
 import subprocess
 import sys
+import uuid
+from collections.abc import Callable, Coroutine
 from typing import Any
 
 import httpx2
 import pytest
-from arq.worker import Worker
+from arq import ArqRedis
+from arq.connections import RedisSettings, create_pool
+from arq.worker import Worker, func
 
 from config import Environment, get_settings, load_settings
 from config.base import AppSettings, ServiceRole
@@ -34,9 +39,10 @@ from eulen.analytics.jobs import (
     snapshot_health,
 )
 from eulen.billing.jobs import process_stripe_event, sweep_stripe_events
+from eulen.chat.jobs import STATE_KEY as CONTEXT_CHAT
 from eulen.chat.jobs import embed_memory, extract_memory, generate_title
 from eulen.data.engine import Database
-from eulen.data.redis import NAMESPACE, KeyRole, RedisNotConfiguredError
+from eulen.data.redis import NAMESPACE, KeyRole, RedisConnection, RedisNotConfiguredError
 from eulen.knowledge.external.jobs import refresh_retractions
 from eulen.knowledge.ingestion.jobs import ingest_attachment, ingest_book_library
 from eulen.retention.jobs import generate_weekly_recaps, record_activity
@@ -47,19 +53,26 @@ from eulen.security.jobs import (
     refresh_disposable_domains,
 )
 from eulen.worker import (
+    APPLICATION_CONTEXT_KEYS,
+    ARQ_CONTEXT_KEYS,
+    JOB_QUEUES,
     JOB_TIMEOUT_SECONDS,
     KEEP_RESULT_SECONDS,
     MAX_TRIES,
     QUEUE_FUNCTIONS,
+    ContextKeyCollisionError,
     EmptyQueueRegistryError,
     JobQueue,
     UnknownQueueError,
+    UnregisteredJobError,
     WorkerSettings,
     main,
     on_shutdown,
     on_startup,
+    queue_for,
     redis_settings,
     resolve_queue,
+    worker_queue,
     worker_settings,
 )
 from eulen.workspace.jobs import (
@@ -430,3 +443,384 @@ def test_the_worker_process_starts(database_settings: AppSettings, redis_url: st
     finally:
         process.terminate()
         process.wait(timeout=30)
+
+
+# ------------------------------------------- whose keys are whose in ARQ's `ctx` ---
+#
+# The defect this section exists for: `on_startup` wrote Eulen's own `RedisConnection`
+# to `ctx["redis"]`, which is ARQ's, and read the queue back out of `ctx["redis_pool"]`,
+# which is nothing's. Neither raised. The first replaced the framework's pool with an
+# object of a different type; the second returned `None` every time, so every worker in
+# production ran with `ChatRuntime.queue is None` and §11.4's embedding job — whose only
+# producer is the memory judge running inside that same worker — was never enqueued.
+#
+# Both halves are asserted against a real ARQ worker rather than a hand-built dict,
+# because a dict is exactly what the defect looked correct against.
+
+
+def _queue_name_for_test() -> str:
+    """A queue of this test's own, under §4.4's prefix.
+
+    Unique per run because the development Redis is shared — with Track A, and with
+    whatever else is pointed at it — so a fixed name would be two runs draining one list.
+    """
+    return f"{JobQueue.POST_TURN.value}:test:{uuid.uuid4().hex}"
+
+
+JobFn = Callable[..., Coroutine[Any, Any, str]]
+
+
+async def _drain(
+    redis_url: str,
+    queue_name: str,
+    functions: dict[str, JobFn],
+    *,
+    lifecycle: bool,
+) -> None:
+    """Enqueue `probe` and run a real burst worker until the queue is empty.
+
+    `burst=True` is what makes this a test rather than a process: the worker polls, runs
+    what it finds, and returns — through the same `main`, `_poll_iteration` and `run_job`
+    a deployed worker uses, so the context under test is the one ARQ actually builds.
+
+    Registered through `arq.worker.func` with an explicit name because ARQ derives one
+    from `__qualname__` otherwise, and these jobs are closures — a registry keyed on
+    `_probe.<locals>.probe` would never match what the pool enqueued.
+    """
+    settings = RedisSettings.from_dsn(redis_url)
+    pool = await create_pool(settings, default_queue_name=queue_name)
+    try:
+        await pool.enqueue_job("probe")
+        worker = Worker(
+            functions=[func(job, name=name) for name, job in functions.items()],
+            queue_name=queue_name,
+            redis_settings=settings,
+            burst=True,
+            poll_delay=0.05,
+            max_tries=MAX_TRIES,
+            on_startup=on_startup if lifecycle else None,
+            on_shutdown=on_shutdown if lifecycle else None,
+        )
+        try:
+            await worker.async_run()
+        finally:
+            await worker.close()
+    finally:
+        await pool.aclose()
+
+
+def _probe(record: dict[str, Any]) -> JobFn:
+    """A job that records the context it was handed."""
+
+    async def probe(ctx: dict[str, Any], *_: str) -> str:
+        record["ctx"] = dict(ctx)
+        return "probed"
+
+    return probe
+
+
+def test_the_application_writes_no_key_arq_owns() -> None:
+    """The invariant the whole section is about, stated once.
+
+    Each package with jobs declares its own context key, which is what lets a job read
+    its collaborators without importing the worker — and it is also why no single place
+    knew the whole set until `APPLICATION_CONTEXT_KEYS` existed. This is that place, and
+    this is the assertion that makes adding a colliding one a failing test rather than a
+    silent loss of the framework's pool.
+    """
+    assert not (APPLICATION_CONTEXT_KEYS & ARQ_CONTEXT_KEYS)
+
+
+async def test_the_keys_arq_owns_are_the_ones_it_actually_sets(redis_url: str) -> None:
+    """`ARQ_CONTEXT_KEYS` read off a running worker rather than off the documentation.
+
+    A constant naming another library's private arrangement is a constant that rots, and
+    the cost of it rotting here is the defect this section exists for. So the set is
+    compared against what ARQ puts in a real job's `ctx` — with no `on_startup`, so
+    nothing of Eulen's is in it.
+    """
+    record: dict[str, Any] = {}
+    await _drain(redis_url, _queue_name_for_test(), {"probe": _probe(record)}, lifecycle=False)
+
+    assert set(record["ctx"]) == ARQ_CONTEXT_KEYS
+
+
+async def test_startup_refuses_a_context_key_that_is_arqs(
+    monkeypatch: pytest.MonkeyPatch, database_settings: AppSettings, redis_url: str
+) -> None:
+    """The guard, exercised against a registry made to collide.
+
+    Raised before anything is written, so a process that would have destroyed ARQ's pool
+    refuses to start instead of draining a queue with a handle it has replaced. Asserted
+    with a forced collision because the real set has none — which is the point, and also
+    why the refusal would otherwise be a path nobody ever ran.
+    """
+    monkeypatch.setenv("DATABASE_URL", database_settings.database_url or "")
+    monkeypatch.setenv("REDIS_URL", redis_url)
+    monkeypatch.setattr(
+        "eulen.worker.APPLICATION_CONTEXT_KEYS", APPLICATION_CONTEXT_KEYS | {"redis"}
+    )
+    get_settings.cache_clear()
+
+    try:
+        with pytest.raises(ContextKeyCollisionError) as raised:
+            await on_startup({})
+    finally:
+        get_settings.cache_clear()
+
+    assert raised.value.keys == frozenset({"redis"})
+    assert "redis" in str(raised.value)
+
+
+async def test_startup_leaves_arqs_pool_where_arq_put_it(
+    monkeypatch: pytest.MonkeyPatch, database_settings: AppSettings, redis_url: str
+) -> None:
+    """The first half of the defect, from inside a running worker.
+
+    `ctx["redis"]` is ARQ's `ArqRedis`, and Eulen's own `RedisConnection` is somewhere
+    else entirely — two objects for two purposes (§4.4's text-decoding client against the
+    framework's raw-bytes pool), and therefore two keys.
+    """
+    monkeypatch.setenv("DATABASE_URL", database_settings.database_url or "")
+    monkeypatch.setenv("REDIS_URL", redis_url)
+    get_settings.cache_clear()
+
+    record: dict[str, Any] = {}
+    try:
+        await _drain(redis_url, _queue_name_for_test(), {"probe": _probe(record)}, lifecycle=True)
+    finally:
+        get_settings.cache_clear()
+
+    context = record["ctx"]
+    assert isinstance(context["redis"], ArqRedis)
+    assert [key for key, value in context.items() if isinstance(value, RedisConnection)]
+    # What `on_startup` actually wrote, against what it declares it writes. This is what
+    # keeps `APPLICATION_CONTEXT_KEYS` honest: the guard can only refuse a collision among
+    # the keys it knows about, so a key added to `on_startup` and not to that set would be
+    # unguarded — and this is the test that fails when that happens.
+    assert set(context) == ARQ_CONTEXT_KEYS | APPLICATION_CONTEXT_KEYS
+
+
+async def test_a_job_can_enqueue_follow_up_work_onto_its_own_queue(
+    monkeypatch: pytest.MonkeyPatch, database_settings: AppSettings, redis_url: str
+) -> None:
+    """The second half, and the one that was costing §11.4 its embeddings.
+
+    §11.3's memory judge enqueues `embed_memory` for a fact it just wrote, and it is the
+    only thing that ever enqueues it — so a worker whose runtime carries no queue does not
+    degrade, it drops that job class entirely. The queue is therefore asserted to be a
+    real pool pointed at *this* worker's queue: `embed_memory` is registered on the
+    post-turn queue (`QUEUE_FUNCTIONS`), which is the one the process running the judge
+    consumes, so the pool ARQ built for it dispatches there without naming it.
+
+    Proved by running the follow-up rather than by inspecting the handle — the burst
+    worker drains what the probe enqueued, so `enqueued` being filled is the second job
+    having actually executed on the queue under test.
+    """
+    monkeypatch.setenv("DATABASE_URL", database_settings.database_url or "")
+    monkeypatch.setenv("REDIS_URL", redis_url)
+    get_settings.cache_clear()
+
+    queue_name = _queue_name_for_test()
+    record: dict[str, Any] = {}
+    enqueued: list[str] = []
+
+    async def probe(ctx: dict[str, Any], *_: str) -> str:
+        runtime = ctx[CONTEXT_CHAT]
+        record["queue"] = runtime.queue
+        assert runtime.queue is not None
+        await runtime.queue.enqueue_job("follow_up")
+        return "probed"
+
+    async def follow_up(ctx: dict[str, Any], *_: str) -> str:
+        enqueued.append(str(ctx["job_id"]))
+        return "followed"
+
+    try:
+        await _drain(
+            redis_url, queue_name, {"probe": probe, "follow_up": follow_up}, lifecycle=True
+        )
+    finally:
+        get_settings.cache_clear()
+
+    assert isinstance(record["queue"], ArqRedis)
+    assert record["queue"].default_queue_name == queue_name
+    assert len(enqueued) == 1
+
+
+def test_a_context_from_no_running_worker_carries_no_queue(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """`None` rather than a second pool, and said out loud.
+
+    The absence is a real state — `ChatRuntime.queue` is `ArqRedis | None` and §11.6's
+    posture is that post-turn work is skipped, never failed — but it is also exactly what
+    the defect looked like from the inside for two phases, so it is logged rather than
+    absorbed.
+    """
+    with caplog.at_level("WARNING", logger="eulen.worker"):
+        assert worker_queue({}) is None
+
+    assert "no ARQ pool" in caplog.text
+
+
+async def test_shutdown_releases_eulens_connection_and_leaves_arqs_alone(
+    monkeypatch: pytest.MonkeyPatch, database_settings: AppSettings, redis_url: str
+) -> None:
+    """Moving the key must not have moved what `on_shutdown` releases.
+
+    Eulen's own connection is still closed — a worker that leaked one per deploy would
+    exhaust Redis's client limit on the deploy that doubled its replicas — and ARQ's pool
+    is not, because ARQ closes that itself in `Worker.close()`. Closing it here would be a
+    double close of a handle the framework still owns.
+    """
+    monkeypatch.setenv("DATABASE_URL", database_settings.database_url or "")
+    monkeypatch.setenv("REDIS_URL", redis_url)
+    get_settings.cache_clear()
+
+    closed: list[RedisConnection] = []
+    release = RedisConnection.close
+
+    async def record_close(self: RedisConnection) -> None:
+        closed.append(self)
+        await release(self)
+
+    pool_closes: list[ArqRedis] = []
+
+    async def record_pool_close(self: ArqRedis, *arguments: Any, **keywords: Any) -> None:
+        pool_closes.append(self)
+
+    settings = load_settings(Environment.TEST).model_copy(update={"redis_url": redis_url})
+    pool = await create_pool(redis_settings(settings))
+    context: dict[str, Any] = {"redis": pool}
+    try:
+        await on_startup(context)
+        monkeypatch.setattr(RedisConnection, "close", record_close)
+        monkeypatch.setattr(ArqRedis, "aclose", record_pool_close)
+        await on_shutdown(context)
+        monkeypatch.undo()
+    finally:
+        await pool.aclose()
+        get_settings.cache_clear()
+
+    assert len(closed) == 1
+    assert pool_closes == []
+
+
+# ------------------------------------------ every dispatch names the queue it means ---
+#
+# The second defect this module exists for, and the larger one. `create_pool` defaults
+# `default_queue_name` to ARQ's own `arq:queue` (`arq.constants`), and every dispatch in
+# the API omitted `_queue_name` — so a turn's memory extraction, a Deep Research run, an
+# attachment ingestion and a Stripe event were all written to a list no Eulen worker
+# consumes. Nothing raised, because writing to a queue nobody reads is a successful write.
+#
+# The scheduler was the only dispatcher that named its queue (`eulen/scheduler.py`), which
+# is why recurring work ran and nothing else did.
+
+
+def test_every_registered_job_maps_to_the_queue_that_registers_it() -> None:
+    """`JOB_QUEUES` is `QUEUE_FUNCTIONS` read the other way, and must stay so.
+
+    Derived rather than written precisely so the two cannot disagree — a hand-kept second
+    table is how a job ends up dispatched to a queue whose worker never registered it,
+    which is the same "nothing will ever run this" outcome by a different route.
+    """
+    derived = {
+        function.__qualname__: queue
+        for queue, functions in QUEUE_FUNCTIONS.items()
+        for function in functions
+    }
+    assert derived == JOB_QUEUES
+    assert len(JOB_QUEUES) == sum(len(functions) for functions in QUEUE_FUNCTIONS.values())
+
+
+@pytest.mark.parametrize("queue", list(JobQueue), ids=lambda queue: queue.name)
+def test_a_registered_job_resolves_to_its_own_class(queue: JobQueue) -> None:
+    for function in QUEUE_FUNCTIONS[queue]:
+        assert queue_for(function.__qualname__) is queue
+
+
+@pytest.mark.parametrize("job", ["", "embed_memories", "arq:queue", "ingest_attachments"])
+def test_an_unregistered_job_is_refused_rather_than_dispatched(job: str) -> None:
+    """A job no queue registers is a job nothing will ever run.
+
+    Refusing the dispatch is what turns that into a visible failure instead of ARQ's own
+    silent one — an unnamed queue is `arq:queue`, and a successful write to a list nothing
+    reads looks exactly like work being done.
+    """
+    with pytest.raises(UnregisteredJobError) as raised:
+        queue_for(job)
+
+    assert raised.value.job == job
+
+
+def _dispatch_sites() -> list[tuple[str, int, bool]]:
+    """Every `.enqueue_job(...)` in `eulen/`, and whether it names its queue.
+
+    Parsed rather than matched, because a regex over source counts the word in a comment
+    and misses a call split across lines — and this assertion is only worth having if it
+    is exact.
+    """
+    sites: list[tuple[str, int, bool]] = []
+    for path in sorted((REPOSITORY_ROOT / "eulen").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            function = node.func
+            if not isinstance(function, ast.Attribute) or function.attr != "enqueue_job":
+                continue
+            named = any(keyword.arg == "_queue_name" for keyword in node.keywords)
+            sites.append((path.relative_to(REPOSITORY_ROOT).as_posix(), node.lineno, named))
+    return sites
+
+
+def test_every_dispatch_in_the_application_names_its_queue() -> None:
+    """The regression, asserted over the source rather than over one call path.
+
+    A behavioural test proves the site it exercises and says nothing about the eleven it
+    does not, and eleven of the twelve were wrong. So the claim is made about all of them
+    at once: `_queue_name` is present at every dispatch, and the one exemption is stated
+    below rather than assumed.
+
+    **The exemption is `eulen/chat/jobs.py`'s `embed_memory` dispatch.** That one runs
+    *inside* a worker and goes through the pool ARQ built for it, whose default queue is
+    the one that process consumes — so the correct queue is the default there, and naming
+    it would mean `eulen/chat/jobs.py` importing the worker that imports it.
+    """
+    unnamed = [(path, line) for path, line, named in _dispatch_sites() if not named]
+
+    assert [path for path, _ in unnamed] == ["eulen/chat/jobs.py"]
+
+
+def test_the_application_dispatches_from_more_than_one_place() -> None:
+    """A guard on the guard above: a parse that found nothing would also find nothing
+    unnamed, and would pass while asserting the opposite of what it claims."""
+    assert len(_dispatch_sites()) >= 12
+
+
+async def test_a_dispatch_lands_on_eulens_queue_and_not_arqs(redis_url: str) -> None:
+    """The same claim, once, against real Redis.
+
+    The pool is built exactly as `eulen/main.py` builds the API's — `create_pool` with no
+    `default_queue_name` — so what this measures is the defect's actual mechanism: the
+    default that was silently in force at every API dispatch for as long as the routers
+    omitted `_queue_name`.
+    """
+    settings = load_settings(Environment.TEST).model_copy(update={"redis_url": redis_url})
+    pool = await create_pool(redis_settings(settings))
+    target = f"{queue_for('extract_memory').value}:test:{uuid.uuid4().hex}"
+    try:
+        assert pool.default_queue_name == "arq:queue"
+
+        job = await pool.enqueue_job("extract_memory", str(uuid.uuid4()), _queue_name=target)
+        assert job is not None
+        try:
+            assert await pool.zcard(target) == 1
+            assert await pool.zscore("arq:queue", job.job_id) is None
+        finally:
+            await pool.zrem(target, job.job_id)
+            await pool.delete(f"arq:job:{job.job_id}")
+    finally:
+        await pool.aclose()

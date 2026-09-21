@@ -52,6 +52,7 @@ from eulen.analytics.outbox import OutboundEvent
 from eulen.analytics.runtime import AnalyticsRuntime, runtime_of
 from eulen.analytics.sender import envelopes
 from eulen.analytics.signing import SIGNATURE_HEADER, verify
+from eulen.worker import queue_for
 
 logger = logging.getLogger(__name__)
 
@@ -303,7 +304,9 @@ async def request_account_export(request: Request, body: ExportRequest) -> Expor
         export_id = row.id
 
     if runtime.queue is not None:
-        await runtime.queue.enqueue_job(RUN_ACCOUNT_EXPORT, str(export_id))
+        await runtime.queue.enqueue_job(
+            RUN_ACCOUNT_EXPORT, str(export_id), _queue_name=queue_for(RUN_ACCOUNT_EXPORT).value
+        )
     else:
         # An unreachable broker leaves the audit row at `requested`, which is exactly what
         # that state means. The alternative -- assembling a complete account record inside

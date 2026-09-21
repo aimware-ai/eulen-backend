@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict
 
 from eulen.accounts import errors
 from eulen.accounts.dependencies import PrincipalDep
+from eulen.worker import queue_for
 from eulen.workspace.models import Export, ExportFormat, ExportStatus, ExportSubjectKind
 from eulen.workspace.runtime import runtime_of
 
@@ -74,7 +75,9 @@ async def create_export(
         logger.warning("No job queue is reachable; the export stays pending")
     else:
         try:
-            await runtime.queue.enqueue_job(RENDER_EXPORT_JOB, str(export_id))
+            await runtime.queue.enqueue_job(
+                RENDER_EXPORT_JOB, str(export_id), _queue_name=queue_for(RENDER_EXPORT_JOB).value
+            )
         except OSError:
             logger.warning("Export render could not be enqueued", exc_info=True)
 
