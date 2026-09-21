@@ -459,9 +459,7 @@ async def test_read_paper_also_returns_the_papers_own_record() -> None:
 async def test_the_year_is_not_backfilled_from_the_index_refresh_date() -> None:
     """`updateDate` is when Firecrawl's own record was last touched, not when the paper was
     published — an old paper refreshed recently must not look newly published."""
-    sdk = StubSdk(
-        passages={"paper": {"paperId": "p1", "updateDate": "2024-06-01"}, "passages": []}
-    )
+    sdk = StubSdk(passages={"paper": {"paperId": "p1", "updateDate": "2024-06-01"}, "passages": []})
 
     result = await build(sdk).read_paper("p1", "does it work", limit=5)
 

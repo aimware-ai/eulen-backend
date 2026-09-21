@@ -233,9 +233,7 @@ class _AlwaysRefusesPacer:
     about this rung's response to being refused.
     """
 
-    def reserve(
-        self, vendor: str, *, timeout_seconds: float, background: bool = False
-    ) -> object:
+    def reserve(self, vendor: str, *, timeout_seconds: float, background: bool = False) -> object:
         from collections.abc import AsyncIterator
         from contextlib import asynccontextmanager
 
@@ -278,9 +276,7 @@ async def test_an_abstract_survives_with_no_passage_at_all(
     """**The defect §33.1 item 6 found, fixed.** `read_paper` yielding nothing for a paper
     `search_papers` already found with an abstract no longer costs the rung that evidence —
     it is `ok`, not `empty`."""
-    firecrawl = StubFirecrawl(
-        hits=(hit("p1", abstract=ABSTRACT),), reads={"p1": read(passages=())}
-    )
+    firecrawl = StubFirecrawl(hits=(hit("p1", abstract=ABSTRACT),), reads={"p1": read(passages=())})
 
     outcome = await rung(firecrawl, database=database).search(request())
 
