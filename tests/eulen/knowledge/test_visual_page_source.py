@@ -170,9 +170,7 @@ async def test_a_visual_timeout_falls_back_to_the_existing_ranking(database: Dat
     await _chunk(database, document_id, page=1, text="Mitosis separates chromosomes.")
     embedder = FakeEmbedder(delay_seconds=5.0)
 
-    outcome = await _rung(
-        database, embedder, visual_query_timeout_seconds=0.05
-    ).search(_request())
+    outcome = await _rung(database, embedder, visual_query_timeout_seconds=0.05).search(_request())
 
     assert outcome.state is CapabilityState.OK
     assert any("Mitosis" in p.text for p in outcome.passages)

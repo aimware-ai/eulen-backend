@@ -420,9 +420,10 @@ class VisualPageSource:
         use is exactly what the fallback is given.
         """
         started = time.monotonic()
-        if not self._embedder.is_configured or _scope_exclusion(
-            request.scope, owned=False
-        ) is not None:
+        if (
+            not self._embedder.is_configured
+            or _scope_exclusion(request.scope, owned=False) is not None
+        ):
             return await self._delegate.search(request)
 
         try:
