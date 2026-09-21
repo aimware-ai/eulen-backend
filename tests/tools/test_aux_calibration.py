@@ -105,7 +105,7 @@ def test_overcharging_a_follow_up_is_flagged(settings: AppSettings) -> None:
 
 
 def test_the_cli_writes_what_it_prints(tmp_path: Path) -> None:
-    measurement = tmp_path / "aux.json"
+    measurement = tmp_path / "aux_overhead.json"
     measurement.write_text(json.dumps(TURN), encoding="utf-8")
     out = tmp_path / "nested" / "calibration.json"
 
