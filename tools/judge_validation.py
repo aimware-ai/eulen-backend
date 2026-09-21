@@ -63,6 +63,13 @@ arithmetic rather than about reading Arabic.
 
 **Raw evidence is preserved.** Every per-sample score from both sides is written under
 `validation/`, so the published rate can be recomputed by anyone who doubts it.
+
+**Its spend is §18.9 Group D, `activity = retrieval_eval_tier2`** (§32.72). `emit` drives the
+production judge against the configured provider — the same metrics, the same client, the same
+call shapes — so it is the same activity as a scored Tier-2 run and reaches §25.2's stream
+through the same in-application path, `tools/retrieval_eval.record_tier2_spend`. A validation is
+the judge being run, not a different kind of call, and recording it anywhere else would split one
+activity's cost across two places.
 """
 
 from __future__ import annotations
@@ -79,6 +86,7 @@ from typing import Any, Final
 from config import Environment, load_settings
 from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.evaluation import tier2
+from tools.retrieval_eval import record_tier2_spend
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent
 
@@ -205,11 +213,23 @@ async def emit(directory: Path, *, size: int) -> tuple[int, dict[str, Any]]:
         return EXIT_UNRUNNABLE, {"error": str(unavailable)}
 
     scores: list[dict[str, Any]] = []
-    for sample in drawn:
-        for name, metric in metrics.items():
-            value = await tier2.score_one(name, metric, sample)
-            if value is not None:
-                scores.append({"pair_id": sample.pair_id, "metric": name, "value": value})
+    spend: dict[str, object] = {}
+    try:
+        for sample in drawn:
+            for name, metric in metrics.items():
+                value = await tier2.score_one(name, metric, sample)
+                if value is not None:
+                    scores.append({"pair_id": sample.pair_id, "metric": name, "value": value})
+    finally:
+        # §32.72: these are Tier-2 judge calls against the configured provider, so their
+        # tokens are `retrieval_eval_tier2` spend on §25.2's stream exactly as a scored run's
+        # are — the same activity, recorded through the same in-application path, because a
+        # validation is the judge being run and not a different kind of call.
+        #
+        # In a `finally` because the provider bills for what it already answered. A run
+        # abandoned part-way has spent money, and leaving that out of the ledger would make
+        # the register understate the activity by however much a failed run cost.
+        spend = await record_tier2_spend(settings, client.usage)
 
     target = _validation_dir(directory)
     (target / JUDGE_SCORES).write_text(
@@ -222,6 +242,7 @@ async def emit(directory: Path, *, size: int) -> tuple[int, dict[str, Any]]:
                 "grounded_available": len(samples),
                 "arabic_rows": len(every),
                 "usage": client.usage.as_json(),
+                "spend": spend,
                 "scores": scores,
             },
             ensure_ascii=False,
@@ -260,6 +281,7 @@ async def emit(directory: Path, *, size: int) -> tuple[int, dict[str, Any]]:
         "judgments": len(scores),
         "wrote": [str(target / JUDGE_SCORES), str(target / EVALUATOR_SHEET)],
         "usage": client.usage.as_json(),
+        "spend": spend,
     }
 
 

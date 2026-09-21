@@ -217,7 +217,7 @@ async def _run_tier2(directory: Path, languages: tuple[str, ...]) -> tuple[int, 
         judge_model=settings.inference_model,
         agreement=agreement,
     )
-    spend = await _record_tier2_spend(settings, client.usage)
+    spend = await record_tier2_spend(settings, client.usage)
     breaches = report.failures(gold.manifest.thresholds)
     payload: dict[str, object] = {
         "tier": 2,
@@ -228,7 +228,7 @@ async def _run_tier2(directory: Path, languages: tuple[str, ...]) -> tuple[int, 
     return (EXIT_BREACH if breaches else EXIT_OK), payload
 
 
-async def _record_tier2_spend(settings: AppSettings, usage: tier2.JudgeUsage) -> dict[str, object]:
+async def record_tier2_spend(settings: AppSettings, usage: tier2.JudgeUsage) -> dict[str, object]:
     """File the judge's measured tokens against `activity = retrieval_eval_tier2` (§32.72).
 
     **The in-application path, not the offline recorder.** §32.72 splits Group D by who
@@ -239,6 +239,11 @@ async def _record_tier2_spend(settings: AppSettings, usage: tier2.JudgeUsage) ->
     The service is constructed with a bucket engine it never touches: `record_platform_call`
     moves no bucket by definition — there is no student — and handing it the real engine
     would only give it something it must not use.
+
+    **Public because `tools/judge_validation.py` runs the same judge.** §32.45's validation
+    drives `tier2.score_one` against the live provider over the same `MeasuredClient`, so its
+    spend is the same activity's and has to reach the same row. A second copy of this would
+    be a second place for the activity, the purpose or the pricing to drift.
     """
     async with httpx2.AsyncClient() as http:
         metering = CreditService(

@@ -877,8 +877,17 @@ async def grade_batch(
     A grade the model did not return is recorded as `-1` rather than as `0`: an ungraded
     pair is missing evidence, and scoring it as irrelevant would silently move every metric
     in the same direction. `-1` is excluded from the metrics and counted in the report.
+
+    **The returned usage covers every attempt the provider answered, not only the one that
+    parsed** (§32.72). A reply that arrives and then fails the JSON search is a reply that was
+    generated and billed; retrying it spends again. Returning only the last attempt's block
+    would understate the activity by exactly the calls that went wrong, which is the direction
+    §18.9's register cannot afford to be wrong in — a grader that needed three attempts would
+    be filed as having cost one. A batch that never parsed returns what its attempts spent
+    rather than `None`, and `None` now means the narrower fact it always should have: nothing
+    reached the provider at all.
     """
-    from tools.spend import usage_from
+    from tools.spend import Usage, usage_from
 
     rendered = "\n\n".join(
         f"[{index}] {work.title}\n{grading_text(work)[0] or '(no text available)'}"
@@ -889,6 +898,7 @@ async def grade_batch(
         query=query["text"],
         candidates=rendered,
     )
+    spent = Usage()
     for attempt in range(3):
         try:
             response = await client.chat.completions.create(
@@ -898,8 +908,10 @@ async def grade_batch(
                 temperature=0.0,
             )
         except Exception:
+            # No response, so no usage block and nothing billed that anyone can measure.
             await asyncio.sleep(2.0 * (attempt + 1))
             continue
+        spent = spent + usage_from(response.usage)
         content = response.choices[0].message.content or ""
         found = re.search(r"\{.*\}", content, re.S)
         if not found:
@@ -915,8 +927,8 @@ async def grade_batch(
             index, value = entry.get("i"), entry.get("g")
             if isinstance(index, int) and 0 <= index < len(works) and isinstance(value, int):
                 grades[index] = max(0, min(3, value))
-        return grades, usage_from(response.usage)
-    return [-1] * len(works), None
+        return grades, spent
+    return [-1] * len(works), (None if spent.empty else spent)
 
 
 # --------------------------------------------------------------------------------------

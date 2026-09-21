@@ -13,10 +13,14 @@ confirm only that the code is self-consistent.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
+from eulen.analytics.activity import Activity
 from eulen.knowledge.evaluation import tier2
 from tools import judge_validation
 
@@ -314,3 +318,120 @@ class TestLoadSamples:
         every = judge_validation.load_samples(tmp_path, grounded_only=False)
 
         assert [s.pair_id for s in every] == ["ar-1", "ar-2"]
+
+
+class TestSpendReachesTheLedger:
+    """§32.72 — the validation runs the judge, so its tokens are the judge's activity.
+
+    **The gap this pins.** `emit` drives 618 real provider calls in the published run and
+    measured every one of them, but the figure went only into `judge_scores.json`. A number in
+    an evaluation report is not §18.9's register: `activity_totals` cannot see it, so
+    `retrieval_eval_tier2` was understated by the whole cost of every validation ever run.
+    """
+
+    def _wire(
+        self, monkeypatch: Any, tmp_path: Path, *, raises: bool = False
+    ) -> list[tuple[str, tier2.JudgeUsage]]:
+        """Stand in for the provider, the judge and the recorder; keep the real `emit`."""
+        (tmp_path / "answers.jsonl").write_text(
+            json.dumps(
+                {
+                    "pair_id": "ar-1",
+                    "language": "ar",
+                    "question": "q",
+                    "answer": "a",
+                    "retrieved_contexts": ["c"],
+                    "reference": "r",
+                },
+                ensure_ascii=False,
+            )
+            + chr(10),
+            encoding="utf-8",
+        )
+
+        class _Settings:
+            inference_base_url = "https://provider.invalid"
+            inference_model = "model"
+            inference_api_key = "key"
+            embedding_model = "embedder"
+
+        monkeypatch.setattr(judge_validation, "load_settings", lambda _environment: _Settings())
+
+        class _Client:
+            def __init__(self, inner: Any) -> None:
+                self.client = inner
+                # What a real `MeasuredClient` would have accumulated by the time the loop
+                # ends — the provider's own counts, which is the whole point of measuring.
+                self.usage = tier2.JudgeUsage(
+                    calls=3, input_tokens=900, cached_input_tokens=100, output_tokens=200
+                )
+
+        monkeypatch.setattr(tier2, "MeasuredClient", _Client)
+        monkeypatch.setattr(tier2, "build_judge", lambda **_kwargs: {"faithfulness": object()})
+
+        async def _score(_name: str, _metric: Any, _sample: Any) -> float:
+            if raises:
+                raise RuntimeError("the provider went away mid-run")
+            return 0.5
+
+        monkeypatch.setattr(tier2, "score_one", _score)
+
+        recorded: list[tuple[str, tier2.JudgeUsage]] = []
+
+        async def _record(_settings: Any, usage: tier2.JudgeUsage) -> dict[str, object]:
+            recorded.append((Activity.RETRIEVAL_EVAL_TIER2.value, usage))
+            return {"activity": Activity.RETRIEVAL_EVAL_TIER2.value, **usage.as_json()}
+
+        monkeypatch.setattr(judge_validation, "record_tier2_spend", _record)
+        return recorded
+
+    def test_the_judges_measured_tokens_are_filed_under_tier_twos_activity(
+        self, monkeypatch: Any, tmp_path: Path
+    ) -> None:
+        recorded = self._wire(monkeypatch, tmp_path)
+
+        status, payload = asyncio.run(judge_validation.emit(tmp_path, size=1))
+
+        assert status == judge_validation.EXIT_OK
+        assert [activity for activity, _ in recorded] == [Activity.RETRIEVAL_EVAL_TIER2.value]
+        # The provider's own counts, not a re-estimate from the number of judgments.
+        assert recorded[0][1].as_json() == {
+            "calls": 3,
+            "input_tokens": 900,
+            "cached_input_tokens": 100,
+            "output_tokens": 200,
+        }
+        assert payload["spend"] == {
+            "activity": "retrieval_eval_tier2",
+            "calls": 3,
+            "input_tokens": 900,
+            "cached_input_tokens": 100,
+            "output_tokens": 200,
+        }
+
+    def test_the_written_evidence_carries_the_activity_the_spend_was_filed_under(
+        self, monkeypatch: Any, tmp_path: Path
+    ) -> None:
+        """So a run's report can be checked against the ledger rather than only trusted."""
+        self._wire(monkeypatch, tmp_path)
+
+        asyncio.run(judge_validation.emit(tmp_path, size=1))
+
+        written = json.loads(
+            (tmp_path / judge_validation.VALIDATION_DIR / judge_validation.JUDGE_SCORES).read_text(
+                encoding="utf-8"
+            )
+        )
+        assert written["spend"]["activity"] == "retrieval_eval_tier2"
+
+    def test_a_run_that_fails_part_way_still_records_what_it_spent(
+        self, monkeypatch: Any, tmp_path: Path
+    ) -> None:
+        """The provider bills for what it already answered, so an abandoned run has cost
+        money — and leaving that out would understate the activity by whatever failures cost."""
+        recorded = self._wire(monkeypatch, tmp_path, raises=True)
+
+        with pytest.raises(RuntimeError):
+            asyncio.run(judge_validation.emit(tmp_path, size=1))
+
+        assert [activity for activity, _ in recorded] == [Activity.RETRIEVAL_EVAL_TIER2.value]
