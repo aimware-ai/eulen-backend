@@ -54,7 +54,6 @@ import argparse
 import asyncio
 import json
 import math
-import os
 import random
 import re
 import statistics
@@ -674,8 +673,8 @@ def load_queries(limit: int | None) -> list[dict[str, str]]:
 
 async def discover(args: argparse.Namespace) -> int:
     settings = load_settings(Environment.LOCAL)
-    exa_key = os.environ.get("EVAL_EXA_API_KEY", "")
-    firecrawl_key = settings.firecrawl_api_key or os.environ.get("FIRECRAWL_API_KEY", "")
+    exa_key = settings.eval_exa_api_key or ""
+    firecrawl_key = settings.firecrawl_api_key or ""
     missing = [
         name
         for name, value in (("EVAL_EXA_API_KEY", exa_key), ("FIRECRAWL_API_KEY", firecrawl_key))
