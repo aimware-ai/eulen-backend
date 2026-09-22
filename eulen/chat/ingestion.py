@@ -45,7 +45,6 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Final
 
-from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.credits import CreditService
@@ -54,7 +53,7 @@ from eulen.accounts.subscriptions import Subscription
 from eulen.chat.attachments import Attachment, IngestStatus
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage, StoragePrefix, sha256_digest
-from eulen.knowledge import corpus
+from eulen.knowledge import corpus, lifecycle
 from eulen.knowledge.corpus import EmbedManyFn
 from eulen.knowledge.ingestion.grobid import GrobidClient
 from eulen.knowledge.ingestion.hardening import SanitisationError
@@ -64,7 +63,6 @@ from eulen.knowledge.ingestion.registry import IngestionRoute
 from eulen.knowledge.ingestion.sniff import UnrecognisedUploadError
 from eulen.knowledge.models import (
     CorpusChunk,
-    CorpusChunkEmbedding,
     CorpusDocument,
     DocumentKind,
 )
@@ -321,10 +319,16 @@ class AttachmentIngestor:
             existing = await session.get(CorpusDocument, attachment_id)
             if existing is not None:
                 # A re-run replaces rather than appends: appending would leave the previous
-                # run's chunks citable beside this run's, and a citation resolving to a
+                # run's chunks retrievable beside this run's, and a citation resolving to a
                 # paragraph the document no longer contains is exactly the failure §10.12
                 # exists to prevent — verified, and false.
-                await _delete_chunks(session, attachment_id)
+                #
+                # Superseded rather than deleted (`knowledge/lifecycle.py`). Only a
+                # not-yet-`ready` attachment reaches here, so nothing could have cited these
+                # chunks and deleting them was safe — but that safety lives in a guard in
+                # another function, and a replaced document has one lifecycle here rather
+                # than one per caller's reading of how it was reached.
+                await lifecycle.supersede(session, attachment_id)
                 existing.title = _title(filename)
                 existing.language = document_language
                 existing.born_digital = extraction.document.born_digital
@@ -437,26 +441,6 @@ def _title(filename: str) -> str:
     from content.
     """
     return filename.strip()[:200] or "Untitled upload"
-
-
-async def _delete_chunks(session: AsyncSession, document_id: uuid.UUID) -> None:
-    """Remove a document's chunks and their embeddings, for a re-run.
-
-    Reachable only before an attachment is `ready`, which is what keeps it safe against
-    `message_citations.chunk_id`: a turn can only cite a chunk of a ready attachment, and a
-    ready attachment short-circuits the job before this runs.
-    """
-    ids = (
-        await session.execute(select(CorpusChunk.id).where(CorpusChunk.document_id == document_id))
-    ).scalars()
-    chunk_ids = list(ids)
-    if not chunk_ids:
-        return
-    await session.execute(
-        delete(CorpusChunkEmbedding).where(CorpusChunkEmbedding.chunk_id.in_(chunk_ids))
-    )
-    await session.execute(delete(CorpusChunk).where(CorpusChunk.id.in_(chunk_ids)))
-    await session.flush()
 
 
 __all__ = [

@@ -45,14 +45,14 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import reference
 from eulen.accounts.models import Major, University
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage, StoragePrefix, sha256_digest
-from eulen.knowledge import corpus
+from eulen.knowledge import corpus, lifecycle
 from eulen.knowledge.corpus import EmbedManyFn, PageEmbedFn
 from eulen.knowledge.ingestion import manifest as manifest_reader
 from eulen.knowledge.ingestion.manifest import ManifestEntry
@@ -61,7 +61,6 @@ from eulen.knowledge.ingestion.pipeline import Extraction, Pipeline
 from eulen.knowledge.ingestion.sniff import UnrecognisedUploadError
 from eulen.knowledge.models import (
     CorpusChunk,
-    CorpusChunkEmbedding,
     CorpusDocument,
     DocumentKind,
     PageEmbeddingRole,
@@ -331,7 +330,7 @@ class BookLibraryIngestor:
             silo = await _resolve_silo(session, entry)
             document = await session.get(CorpusDocument, entry.document_id)
             if document is not None:
-                await _delete_chunks(session, entry.document_id)
+                await _supersede_document(session, entry.document_id)
                 document.title = entry.title
                 document.language = entry.language
                 document.university_id = silo[0]
@@ -459,13 +458,20 @@ async def _resolve_silo(
     )
 
 
-async def _delete_chunks(session: AsyncSession, document_id: uuid.UUID) -> None:
-    """Remove a document's chunks, chunk embeddings and page embeddings, so a re-ingest
-    replaces rather than appends.
+async def _supersede_document(session: AsyncSession, document_id: uuid.UUID) -> None:
+    """Retire a document's current chunks and drop every vector that could find them.
 
-    Appending would leave the superseded text citable, and a citation that resolves to a
-    paragraph the document no longer contains is exactly the failure §10.12 exists to prevent —
-    verified, and false.
+    A re-ingest replaces rather than appends: appending would leave superseded text
+    retrievable, and a citation that resolves to a paragraph the document no longer contains
+    is exactly the failure §10.12 exists to prevent — verified, and false.
+
+    **The chunks are superseded rather than deleted** (`knowledge/lifecycle.py`). A corpus
+    document's chunks are citable by every student, so deleting one a released answer had
+    cited raised a foreign-key violation on `message_citations.chunk_id` and failed the
+    whole document's re-ingest (`eval/thinking/REPORT.md` §3.6). Superseding retires the
+    text from retrieval while leaving the citation resolvable, which is what both guarantees
+    require. `lifecycle.supersede` removes the chunk embeddings for the same reason this
+    function already removed them: a vector exists only so a chunk can be found.
 
     **`corpus_page_embeddings` is deleted here too, not only overwritten by the upsert in
     `_embed_pages`** (§33.1 item 5). `add_page_embedding` upserts by `(document_id, page,
@@ -482,20 +488,7 @@ async def _delete_chunks(session: AsyncSession, document_id: uuid.UUID) -> None:
     await session.execute(
         delete(CorpusPageEmbedding).where(CorpusPageEmbedding.document_id == document_id)
     )
-    chunk_ids = list(
-        (
-            await session.execute(
-                select(CorpusChunk.id).where(CorpusChunk.document_id == document_id)
-            )
-        ).scalars()
-    )
-    if not chunk_ids:
-        return
-    await session.execute(
-        delete(CorpusChunkEmbedding).where(CorpusChunkEmbedding.chunk_id.in_(chunk_ids))
-    )
-    await session.execute(delete(CorpusChunk).where(CorpusChunk.id.in_(chunk_ids)))
-    await session.flush()
+    await lifecycle.supersede(session, document_id)
 
 
 __all__ = [

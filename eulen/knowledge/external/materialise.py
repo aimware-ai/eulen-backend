@@ -56,7 +56,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.knowledge import corpus
+from eulen.knowledge import corpus, lifecycle
 from eulen.knowledge.external.boundary import chunk_text
 from eulen.knowledge.external.credibility import CredibilitySignals
 from eulen.knowledge.external.models import document_identity
@@ -127,9 +127,17 @@ class MaterialisedPassage:
 
 
 async def _existing_chunks(session: AsyncSession, document_id: uuid.UUID) -> list[CorpusChunk]:
+    """The document's **current** chunks, in order.
+
+    `superseded_at IS NULL` is load-bearing rather than tidy: the caller joins these into
+    one string and compares it against the incoming body to decide whether the source
+    changed. Including superseded chunks would concatenate every historical version of the
+    document into that comparison, so it could never match, and every turn would supersede
+    the text again.
+    """
     rows = await session.execute(
         select(CorpusChunk)
-        .where(CorpusChunk.document_id == document_id)
+        .where(CorpusChunk.document_id == document_id, CorpusChunk.superseded_at.is_(None))
         .order_by(CorpusChunk.order_index)
     )
     return list(rows.scalars())
@@ -187,13 +195,17 @@ async def materialise(
         chunks = await _existing_chunks(session, document_id)
         stored = "\n\n".join(chunk.text for chunk in chunks)
         if stored != body:
-            # The source changed. Chunks are replaced rather than appended to: appending
-            # would leave the superseded text citable, and a citation that resolves to a
-            # paragraph the document no longer contains is exactly the failure §10.12
-            # exists to prevent — verified, and false.
-            for chunk in chunks:
-                await session.delete(chunk)
-            await session.flush()
+            # The source changed. The old chunks are superseded rather than deleted
+            # (`knowledge/lifecycle.py`): they stop being retrievable, so nothing can ground
+            # on text the document no longer contains, and they stay resolvable, so a
+            # citation a released answer already carries still resolves and still verifies.
+            #
+            # This is the request path, and deleting here was §3.6's defect: a source whose
+            # body had changed since a student cited it raised a foreign-key violation on
+            # `message_citations.chunk_id`, `materialise_all` logged "an external result
+            # could not be materialised", and that source was lost for that student on
+            # every subsequent turn, because the body would still differ next time.
+            await lifecycle.supersede(session, document_id, now=now)
             chunks = await _write_chunks(
                 session,
                 document,

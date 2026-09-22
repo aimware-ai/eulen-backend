@@ -172,6 +172,19 @@ def eligible(
     non-optional test and it asserts against this function, because a gate a caller can
     pass an argument to is a gate a caller can pass the wrong argument to.
 
+    **Then `superseded_at IS NULL`, on the same terms** (`knowledge/lifecycle.py`). A
+    superseded chunk is text the document used to contain, kept only so that a citation a
+    released answer already carries still resolves — grounding a *new* answer on it would
+    quote the source as saying something it no longer says. It is a parameterless gate for
+    the licence gate's reason: there is no caller for whom retired text is the right answer,
+    so there is nothing for an argument to select.
+
+    It sits here rather than in each arm because this is the function whose name promises
+    it: the vector arm is already closed by construction — `supersede` deletes the chunk's
+    embeddings, so an inner join to `corpus_chunk_embeddings` cannot reach one — and
+    stating the predicate once, where both arms pass, is what stops that remaining true only
+    for as long as nobody changes how embeddings are retired.
+
     **Then the tenant filter** (§32.21). A document with an owner is readable only by that
     owner; a document with none belongs to the corpus and is readable by everyone. Passing
     `user_id=None` therefore restricts to ownerless documents rather than widening to all
@@ -186,6 +199,7 @@ def eligible(
 
     narrowed = statement.join(CorpusDocument, CorpusDocument.id == CorpusChunk.document_id).where(
         CorpusDocument.licence_cleared_at.is_not(None),
+        CorpusChunk.superseded_at.is_(None),
         CorpusDocument.kind.in_(tuple(kinds)),
         owned,
     )
@@ -564,12 +578,18 @@ async def resolve_page_passages(
         select(*_columns())
         .join(CorpusDocument, CorpusDocument.id == CorpusChunk.document_id)
         .where(
+            # `superseded_at IS NULL` here as well as in `eligible()`, and it is not
+            # redundant: this path resolves already-ranked *pages* into chunks, so it never
+            # passes through `eligible()`, and supersession is a fact about a chunk rather
+            # than about its document — a re-ingested document holds retired and current
+            # chunks at once, and both answer to the same `(document_id, page)`.
+            CorpusChunk.superseded_at.is_(None),
             or_(
                 *(
                     and_(CorpusChunk.document_id == document_id, CorpusChunk.page == page)
                     for document_id, page in keys
                 )
-            )
+            ),
         )
     )
     rows = await session.execute(

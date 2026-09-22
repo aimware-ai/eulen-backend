@@ -439,12 +439,19 @@ async def test_a_changed_file_is_re_ingested_even_when_the_manifest_never_named_
     assert second.skipped == 0
 
 
-async def test_changed_content_replaces_its_chunks_rather_than_appending(
+async def test_changed_content_retires_its_chunks_rather_than_appending(
     database: Database,
 ) -> None:
-    """Appending would leave the superseded text citable, and a citation resolving to a
-    paragraph the document no longer contains is exactly what §10.12 exists to prevent —
-    verified, and false."""
+    """Appending would leave the superseded text retrievable, and a later answer grounded
+    on a paragraph the document no longer contains is exactly what §10.12 exists to prevent
+    — verified, and false.
+
+    The first edition's chunks are *retired* rather than deleted
+    (`knowledge/lifecycle.py`): `superseded_at` is set and `ranking.eligible()` stops
+    returning them, so the second edition is what grounds an answer while a citation
+    written against the first edition still resolves. Deleting them is what raised a
+    foreign-key violation the moment a student had cited the book (§3.6), and a corpus book
+    is citable by everyone."""
     first_edition = born_digital_pdf(LINES)
     second_edition = born_digital_pdf(
         [
@@ -468,17 +475,19 @@ async def test_changed_content_replaces_its_chunks_rather_than_appending(
     await ingestor.run()
 
     async with database.session() as session:
-        rows = list(
-            (
-                await session.execute(
-                    select(CorpusChunk.text).where(CorpusChunk.document_id == BOOK_ID)
+        rows = (
+            await session.execute(
+                select(CorpusChunk.text, CorpusChunk.superseded_at).where(
+                    CorpusChunk.document_id == BOOK_ID
                 )
-            ).scalars()
-        )
+            )
+        ).all()
 
-    body = "\n".join(rows)
-    assert "Peroxisomes" in body
-    assert "Ribosomes assemble polypeptides" not in body
+    current = "\n".join(text for text, superseded_at in rows if superseded_at is None)
+    retired = "\n".join(text for text, superseded_at in rows if superseded_at is not None)
+    assert "Peroxisomes" in current
+    assert "Ribosomes assemble polypeptides" not in current
+    assert "Ribosomes assemble polypeptides" in retired
 
 
 # ----------------------------------------------------------------- honest failures ---

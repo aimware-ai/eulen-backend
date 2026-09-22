@@ -447,15 +447,23 @@ async def test_a_re_run_after_a_failure_replaces_rather_than_appends(
     await ingestor.run(identifier, language="en")
 
     async with database.session() as session:
-        chunks = list(
-            (
-                await session.execute(
-                    select(CorpusChunk.id).where(CorpusChunk.document_id == identifier)
+        chunks = (
+            await session.execute(
+                select(CorpusChunk.id, CorpusChunk.superseded_at).where(
+                    CorpusChunk.document_id == identifier
                 )
-            ).scalars()
-        )
+            )
+        ).all()
 
-    assert len(chunks) == first.chunks
+    # The re-run's chunks are the current ones; the first run's are retired rather than
+    # deleted (`knowledge/lifecycle.py`), so "replaces rather than appends" is now a
+    # statement about the *current* set. An attachment reaches this path only before it is
+    # `ready`, so nothing could have cited either set — what this pins is that the lifecycle
+    # is uniform across every replacement path, not that a citation was rescued.
+    current = [chunk_id for chunk_id, superseded_at in chunks if superseded_at is None]
+    retired = [chunk_id for chunk_id, superseded_at in chunks if superseded_at is not None]
+    assert len(current) == first.chunks
+    assert len(retired) == first.chunks
 
 
 # ------------------------------------------------------------------------ metering ---

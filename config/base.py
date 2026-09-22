@@ -1078,6 +1078,33 @@ class AppSettings(BaseSettings):
     re-extracting, `Changed` re-extracts, and `Removed` marks the entry unusable for
     grounding rather than serving it stale."""
 
+    corpus_retention_sweep_hours: int = Field(default=24, gt=0)
+    """How often the superseded-chunk retention sweep runs (`knowledge/jobs.py`).
+
+    Daily. The sweep is not urgent and never has been: an unswept corpus is merely larger
+    than it needs to be, while every guarantee `knowledge/lifecycle.py` makes -- the
+    citation resolves, the retired text is unreachable from retrieval -- already holds
+    without it."""
+
+    corpus_retention_days: int = Field(default=30, gt=0)
+    """How long a superseded chunk is kept before an *uncited* one may be swept.
+
+    **Not a data-retention policy; a race horizon.** A cited chunk is kept for as long as
+    its citation exists, whatever this is set to, which is the guarantee superseding exists
+    to make. What this bounds is the window in which a chunk can be superseded and not yet
+    cited: a citation is written after its turn finishes streaming, so a document
+    re-ingested mid-turn briefly has retired chunks that nothing references and that a turn
+    is about to reference. Thirty days is far longer than that window needs to be, and the
+    cost of the margin is disk rather than correctness."""
+
+    corpus_retention_sweep_limit: int = Field(default=1000, gt=0)
+    """The most chunks one retention pass may delete.
+
+    Bounds the lock one sweep takes, so a first run over a long-neglected corpus is a
+    predictable amount of work rather than one proportional to the whole backlog. What a
+    pass does not finish stays due and the next run continues; the selection is by age
+    rather than by position, so nothing has to carry a cursor between runs."""
+
     retraction_refresh_hours: int = Field(default=24, gt=0)
     """How often §32.40's retraction sweep re-asks Crossref.
 

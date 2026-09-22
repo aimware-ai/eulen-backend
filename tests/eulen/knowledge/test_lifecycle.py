@@ -1,0 +1,267 @@
+"""Superseding, purging and retention, against real Postgres (§10.3, §10.12, §6.2).
+
+**The assertion this module exists for is `test_a_changed_source_no_longer_fails_when_a
+_released_answer_cites_it`.** `message_citations.chunk_id` is a real foreign key, and every
+replacement path used to delete a document's chunks outright — so the first time a student
+cited an external source and that source's body later changed, Postgres raised a foreign-key
+violation on the request path, `materialise_all` logged "an external result could not be
+materialised", and the source was gone for that student on every later turn, because the
+body would still differ next time (`eval/thinking/REPORT.md` §3.6).
+
+Everything else here holds the two halves of the guarantee apart, because that is where a
+regression would go: retrieval must stop returning a superseded chunk, and resolution must
+keep returning it. A change that filtered both would pass a test that only checked the
+first.
+
+Against the real queries rather than doubles, for `test_licence_gate.py`'s reason: the
+predicate under test is a `WHERE` clause, and a unit test over a stubbed repository proves
+that the stub filters.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from eulen.accounts.ledger import Purpose
+from eulen.accounts.models import User
+from eulen.chat.models import (
+    Generation,
+    GenerationStatus,
+    Message,
+    MessageCitation,
+    MessageRole,
+    Thread,
+)
+from eulen.knowledge import corpus, lifecycle, ranking
+from eulen.knowledge.models import CorpusChunk, CorpusChunkEmbedding, DocumentKind
+
+BODY = "Ribosomes translate messenger RNA into polypeptide chains during elongation."
+QUERY = "ribosomes translate messenger RNA polypeptide"
+
+
+async def _document(
+    session: AsyncSession, *, body: str = BODY, owner: uuid.UUID | None = None
+) -> tuple[uuid.UUID, uuid.UUID]:
+    """One cleared document with one chunk. Returns `(document_id, chunk_id)`."""
+    document = await corpus.add_document(
+        session,
+        kind=DocumentKind.BOOK,
+        title="A cell biology textbook",
+        language="en",
+        licence_cleared_at=datetime.now(UTC),
+        owner_user_id=owner,
+    )
+    chunk = await corpus.add_chunk(
+        session,
+        document,
+        body=body,
+        order_index=0,
+        english_configuration="english",
+        arabic_configuration="arabic",
+    )
+    return document.id, chunk.id
+
+
+async def _cite(session: AsyncSession, chunk_id: uuid.UUID) -> uuid.UUID:
+    """A released answer citing `chunk_id`, through the real rows a turn writes."""
+    user = User(email=f"cites-{uuid.uuid4().hex[:8]}@example.test")
+    session.add(user)
+    await session.flush()
+    thread = Thread(user_id=user.id, title="A thread")
+    session.add(thread)
+    await session.flush()
+    identifier = uuid.uuid4()
+    message = Message(
+        id=identifier,
+        thread_id=thread.id,
+        role=MessageRole.ASSISTANT,
+        content="Ribosomes translate mRNA.",
+        # A root message is its own branch root (§7.3), and the sequence is the position on
+        # the thread's path. Written directly rather than through `chat.service` because
+        # what this module needs is a citation with a real message behind it, not a turn.
+        branch_root_id=identifier,
+        sequence=0,
+    )
+    session.add(message)
+    await session.flush()
+    session.add(
+        Generation(
+            user_id=user.id,
+            message_id=message.id,
+            status=GenerationStatus.COMPLETE,
+            purpose=Purpose.CHAT,
+            reasoning_effort="high",
+        )
+    )
+    citation = MessageCitation(
+        message_id=message.id,
+        chunk_id=chunk_id,
+        quote="Ribosomes translate messenger RNA",
+        char_start=0,
+        char_end=33,
+        verified=True,
+    )
+    session.add(citation)
+    await session.flush()
+    return citation.id
+
+
+async def _retrievable(session: AsyncSession) -> set[uuid.UUID]:
+    found = await ranking.lexical_arm(
+        session,
+        query=QUERY,
+        configuration="english",
+        kinds=(DocumentKind.BOOK,),
+        user_id=None,
+        document_ids=None,
+        limit=50,
+    )
+    return {candidate.chunk_id for candidate in found}
+
+
+async def test_a_superseded_chunk_leaves_retrieval_but_stays_resolvable(
+    session: AsyncSession,
+) -> None:
+    """The two halves of the guarantee, asserted separately because they differ.
+
+    A change that filtered `superseded_at` in `corpus.chunk_texts` as well as in
+    `eligible()` would break §10.12's verification for every existing citation while still
+    passing an assertion that only checked retrieval.
+    """
+    document_id, chunk_id = await _document(session)
+    assert chunk_id in await _retrievable(session)
+
+    await lifecycle.supersede(session, document_id)
+
+    assert chunk_id not in await _retrievable(session)
+    resolved = await corpus.chunk_texts(session, [chunk_id])
+    assert chunk_id in resolved
+    assert resolved[chunk_id][0] == BODY
+
+
+async def test_superseding_removes_the_vectors_that_could_find_the_chunk(
+    session: AsyncSession,
+) -> None:
+    """A retained vector would leave the ANN index carrying an entry that can only ever be
+    filtered back out — the stale entry `ingestion/batch.py` already refuses to leave."""
+    document_id, chunk_id = await _document(session)
+    chunk = await session.get(CorpusChunk, chunk_id)
+    assert chunk is not None
+    await corpus.add_embedding(session, chunk, model="test-model", embedding=[0.1] * 1024)
+    await session.flush()
+
+    before = await session.scalar(select(func.count()).select_from(CorpusChunkEmbedding))
+    assert before == 1
+
+    outcome = await lifecycle.supersede(session, document_id)
+
+    assert outcome.embeddings == 1
+    after = await session.scalar(select(func.count()).select_from(CorpusChunkEmbedding))
+    assert after == 0
+    assert await session.get(CorpusChunk, chunk_id) is not None
+
+
+async def test_superseding_twice_does_not_restamp_the_first_retirement(
+    session: AsyncSession,
+) -> None:
+    """Idempotent, and honest about when each retirement happened: a document ingested
+    three times keeps three timestamps rather than having the newest run restamp them all.
+    """
+    document_id, chunk_id = await _document(session)
+    first = datetime(2026, 1, 1, tzinfo=UTC)
+    await lifecycle.supersede(session, document_id, now=first)
+
+    again = await lifecycle.supersede(session, document_id, now=datetime(2026, 6, 1, tzinfo=UTC))
+
+    assert again.chunks == 0
+    chunk = await session.get(CorpusChunk, chunk_id)
+    assert chunk is not None
+    assert chunk.superseded_at == first
+
+
+async def test_superseding_reports_how_many_retired_chunks_are_still_cited(
+    session: AsyncSession,
+) -> None:
+    """The count §25.3 watches: a source that supersedes cited chunks on every run is
+    churning under students' answers."""
+    document_id, chunk_id = await _document(session)
+    await _cite(session, chunk_id)
+
+    outcome = await lifecycle.supersede(session, document_id)
+
+    assert outcome.chunks == 1
+    assert outcome.cited == 1
+
+
+async def test_purging_removes_the_chunks_and_the_citations_together(
+    session: AsyncSession,
+) -> None:
+    """A student removing their own content is a different intent from a source changing.
+
+    The citation goes with the chunk because the foreign key means it cannot be left
+    dangling, and because the honest consequence of a removed source is a footnote that
+    stops rendering rather than one that resolves to nothing.
+    """
+    owner = User(email=f"owner-{uuid.uuid4().hex[:8]}@example.test")
+    session.add(owner)
+    await session.flush()
+    document_id, chunk_id = await _document(session, owner=owner.id)
+    await _cite(session, chunk_id)
+
+    removed = await lifecycle.purge(session, document_id)
+
+    assert removed == 1
+    assert await session.get(CorpusChunk, chunk_id) is None
+    remaining = await session.scalar(select(func.count()).select_from(MessageCitation))
+    assert remaining == 0
+
+
+async def test_the_sweep_keeps_a_cited_chunk_however_old_it_is(session: AsyncSession) -> None:
+    """Retention is a consequence of the citation guarantee, never an exception to it."""
+    document_id, chunk_id = await _document(session)
+    await _cite(session, chunk_id)
+    await lifecycle.supersede(session, document_id, now=datetime(2020, 1, 1, tzinfo=UTC))
+
+    removed = await lifecycle.sweep(session, older_than_days=30)
+
+    assert removed == 0
+    assert await session.get(CorpusChunk, chunk_id) is not None
+
+
+async def test_the_sweep_removes_an_uncited_chunk_past_the_horizon_only(
+    session: AsyncSession,
+) -> None:
+    """The horizon is what stops a sweep deleting rows a still-streaming turn is about to
+    cite — a citation is written after its turn finishes."""
+    old_document, old_chunk = await _document(session)
+    recent_document, recent_chunk = await _document(session)
+    now = datetime(2026, 6, 1, tzinfo=UTC)
+    await lifecycle.supersede(session, old_document, now=now - timedelta(days=90))
+    await lifecycle.supersede(session, recent_document, now=now - timedelta(days=2))
+
+    removed = await lifecycle.sweep(session, older_than_days=30, now=now)
+
+    assert removed == 1
+    assert await session.get(CorpusChunk, old_chunk) is None
+    assert await session.get(CorpusChunk, recent_chunk) is not None
+
+
+async def test_the_sweep_is_bounded_per_pass_and_convergent_across_them(
+    session: AsyncSession,
+) -> None:
+    """One pass takes a predictable lock; what it does not finish stays due."""
+    now = datetime(2026, 6, 1, tzinfo=UTC)
+    for _ in range(3):
+        document_id, _ = await _document(session)
+        await lifecycle.supersede(session, document_id, now=now - timedelta(days=90))
+
+    first = await lifecycle.sweep(session, older_than_days=30, now=now, limit=2)
+    second = await lifecycle.sweep(session, older_than_days=30, now=now, limit=2)
+    third = await lifecycle.sweep(session, older_than_days=30, now=now, limit=2)
+
+    assert (first, second, third) == (2, 1, 0)
+    assert await session.scalar(select(func.count()).select_from(CorpusChunk)) == 0

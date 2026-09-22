@@ -413,6 +413,17 @@ class CorpusChunk(Base):
         # §10.5's lexical arm. GIN over the stored vector, because computing
         # `to_tsvector` per query is a sequential scan of the corpus on every turn.
         Index("ix_corpus_chunks_search_vector", "search_vector", postgresql_using="gin"),
+        # Retention's scan, and deliberately the *small* half of `superseded_at`
+        # (`knowledge/lifecycle.py`). Retrieval asks `IS NULL`, which matches nearly every
+        # row and rides the two indexes above as a cheap filter; indexing that side would
+        # pay on every write to serve a predicate that excludes almost nothing. `sweep`
+        # asks `IS NOT NULL` and older than a horizon, which is a fraction of the table
+        # and the only scan here worth an index of its own.
+        Index(
+            "ix_corpus_chunks_superseded_at",
+            "superseded_at",
+            postgresql_where=sql_text("superseded_at IS NOT NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -479,6 +490,39 @@ class CorpusChunk(Base):
     The standing discipline is **flag rather than delete**: suspect content is marked and
     resolved at the retrieval boundary where context exists, never dropped silently at
     parse time. An empty array is a chunk nothing objected to.
+    """
+
+    superseded_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When this chunk stopped being the document's current text, or null while it is.
+
+    **The lifecycle column, and it exists because a citation and a corpus have guarantees
+    that pull against each other** (§6.2, §10.12). A released answer's citation must stay
+    resolvable for as long as the answer exists — `message_citations.chunk_id` is a real
+    foreign key precisely so an unresolvable one cannot be written. Superseded text must
+    stop being retrievable the moment the source changes, or a later turn grounds on a
+    paragraph the document no longer contains. Deleting the chunk honours the second and
+    breaks the first; keeping it citable honours the first and breaks the second.
+
+    Setting this column honours both: the row stays, so every existing citation still
+    resolves and still verifies against the text that was actually quoted, and
+    `ranking.eligible()` stops returning it, so nothing new can ever ground on it.
+
+    **This is the module's own standing discipline, not a new one.** `quality_flags` above
+    records it: "flag rather than delete — suspect content is marked and resolved at the
+    retrieval boundary where context exists, never dropped silently". Supersession is that
+    rule applied to a chunk's lifetime rather than to its quality.
+
+    A timestamp rather than a boolean because retention needs to know *when*
+    (`eulen/knowledge/lifecycle.py` sweeps superseded chunks no citation references), and
+    because it matches `messages.deleted_at` and `corpus_documents.licence_cleared_at` —
+    the same nullable-instant idiom this schema already uses for "this happened, and here
+    is when".
+
+    **Deliberately not paired with a surviving embedding.** `supersede()` deletes the
+    chunk's rows in `corpus_chunk_embeddings`: a vector exists only so a chunk can be
+    *found*, a superseded chunk must never be found, and a retained vector would leave the
+    ANN index carrying an entry that can only ever be filtered back out — the same stale
+    entry `ingestion/batch.py` already refuses to leave behind for page embeddings.
     """
 
     search_vector: Mapped[str | None] = mapped_column(TSVECTOR, default=None)

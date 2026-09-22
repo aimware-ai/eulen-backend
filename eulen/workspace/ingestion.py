@@ -23,12 +23,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Final
 
-from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage, sha256_digest
-from eulen.knowledge import corpus
+from eulen.knowledge import corpus, lifecycle
 from eulen.knowledge.corpus import EmbedManyFn
 from eulen.knowledge.ingestion.grobid import GrobidClient
 from eulen.knowledge.ingestion.hardening import SanitisationError
@@ -38,7 +37,6 @@ from eulen.knowledge.ingestion.registry import IngestionRoute
 from eulen.knowledge.ingestion.sniff import UnrecognisedUploadError
 from eulen.knowledge.models import (
     CorpusChunk,
-    CorpusChunkEmbedding,
     CorpusDocument,
     DocumentKind,
 )
@@ -203,7 +201,13 @@ class LibraryIngestor:
         async with self.database.session() as session:
             existing = await session.get(CorpusDocument, library_item_id)
             if existing is not None:
-                await _delete_chunks(session, library_item_id)
+                # Superseded rather than deleted (`knowledge/lifecycle.py`). A re-ingest
+                # reaching here has already passed the `READY` short-circuit above, so the
+                # item's chunks were never citable and deleting them was safe — but "safe
+                # because of a guard three call frames up" is not a property this file
+                # states or a future edit preserves, and there is one lifecycle for a
+                # replaced document rather than one per caller's confidence.
+                await lifecycle.supersede(session, library_item_id)
                 existing.title = filename.strip()[:200] or "Untitled upload"
                 existing.language = document_language
                 existing.born_digital = extraction.document.born_digital
@@ -251,20 +255,6 @@ class LibraryIngestor:
             return
         for chunk, vector in zip(chunks, vectors, strict=False):
             await corpus.add_embedding(session, chunk, model=self.embedding_model, embedding=vector)
-
-
-async def _delete_chunks(session: AsyncSession, document_id: uuid.UUID) -> None:
-    ids = (
-        await session.execute(select(CorpusChunk.id).where(CorpusChunk.document_id == document_id))
-    ).scalars()
-    chunk_ids = list(ids)
-    if not chunk_ids:
-        return
-    await session.execute(
-        delete(CorpusChunkEmbedding).where(CorpusChunkEmbedding.chunk_id.in_(chunk_ids))
-    )
-    await session.execute(delete(CorpusChunk).where(CorpusChunk.id.in_(chunk_ids)))
-    await session.flush()
 
 
 __all__ = [
