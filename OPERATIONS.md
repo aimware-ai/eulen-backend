@@ -78,10 +78,38 @@ to a job that exhausted its retries comes back on the next restart.
 | `snapshot_health` | 15m | Immediately | §25.3's metrics + §23.2's health event |
 | `roll_usage_windows` | 1h | Immediately | §4.5's usage rollups + §23.2's window summary |
 | `generate_weekly_recaps` | Weekly | Next Monday 00:00 UTC | §17.3's recap sweep |
+| `sweep_superseded_chunks` | 24h (configurable) | In 24h | §10.3.6's retention: deletes superseded chunks past the horizon that **nothing cites** |
 
 **Every one schedules its own successor before it does any work.** The dispatcher deletes
 a row once it has been enqueued, so a job that scheduled at the end would lose its schedule
 entirely on a failure that exhausted ARQ's retries.
+
+### The one schedule that is not seeded due immediately
+
+`sweep_superseded_chunks` is seeded a day out rather than at boot, and that is deliberate
+rather than an oversight. Nothing is wrong while it has not run: a superseded chunk is
+already unreachable from retrieval and its citation already resolves, so an unswept corpus
+is merely larger than it needs to be. A fresh deployment has nothing superseded at all, so
+a sweep at boot would be a table scan that could not find anything.
+
+**What it will not delete, whatever the horizon is set to.** A superseded chunk that a
+released answer still cites. That is the guarantee superseding exists to make, and the
+sweep is a consequence of it rather than an exception to it. If disk is the concern, the
+lever is `CORPUS_RETENTION_DAYS`; there is no lever that drops a cited chunk.
+
+```sql
+-- how much retired text is being retained, and how much of it is pinned by a citation
+SELECT count(*) FILTER (WHERE superseded_at IS NOT NULL)                        AS retired,
+       count(*) FILTER (WHERE superseded_at IS NOT NULL
+                          AND EXISTS (SELECT 1 FROM message_citations c
+                                       WHERE c.chunk_id = corpus_chunks.id))    AS pinned_by_a_citation
+FROM corpus_chunks;
+```
+
+A `retired` count that climbs while `pinned_by_a_citation` stays near zero means the sweep
+is not running — check `due_work` below. A `pinned_by_a_citation` count that climbs steadily
+means some source is churning under students' answers, which is worth knowing: the log line
+`Superseded chunks a released answer still cites` names the document each time.
 
 ### Checking a schedule
 
@@ -106,7 +134,7 @@ event. There is no second alerting system.
 |---|---|---|---|
 | Citation verification failure rate | > 5% | Retrieval or prompt regression (§10.12) | Run `tools.retrieval_eval --tier 1`; compare against the gold set's own floors |
 | Same, **per language** | > 5% on `ar` | An Arabic regression English numbers hide (§22.1) | Same, restricted to `--language ar` |
-| Estimated-vs-settled divergence | > 0.25 credits | A weight has stopped describing reality (§18.6). User turns are compared on their weight alone — the post-turn calls `w_aux` covers never reach the ledger row | Check the weights; for `w_aux` itself, `tools.ledger --report w-aux`, then `tools.aux_calibration` on the new measurement |
+| Estimated-vs-settled divergence | > 0.25 credits | A weight has stopped describing reality (§18.6). User turns are compared on their weight alone — the post-turn calls `w_aux` covers never reach the ledger row | Re-measure and re-derive: `tools.economics_calibration measure` then `derive`, which reports every configured weight beside its measured value |
 | Retrieval `error`-state share | > 10% | A source failing quietly (§10.11) | Check the capability-state distribution in the snapshot; `error` is never `empty` |
 | Cached-vs-uncached ratio | Falling | A prefix-cache regression — a silent cost increase (§9.4) | Look for a prepended message; §32.32 requires auxiliary calls to append |
 | Queue depth / in-flight | Rising | Capacity pressure (§20) | Re-run `tools.load_test`; the semaphore is sized on measured numbers |
@@ -236,7 +264,7 @@ against §32.72's `activity` dimension, so `tools.ledger --report register` repr
 | 33.1/4 — prefix cache | `uv run python -m tools.prefix_cache --replays 4 --panelists 3` | **Measured 2026-09-10** — `eval/launch/prefix_cache.json`. Council's trailing-role layout caches **62.4%** of input; a per-panelist system prompt caches **0%**. Cached input is priced at **$0.015/M against $0.06/M** (`eval/launch/deepinfra_cached_pricing.json`), so the trailing-role layout cuts a fan-out's input cost by **46.8%** |
 | 33.1/2 — `w_aux`, before traffic | `uv run python -m tools.aux_overhead --turns 40 --out eval/launch/aux_overhead.json` | §18.3's coefficient over real turns, from §25.2's own cost events — see below |
 | 33.1/2 — `w_aux`, from traffic | `uv run python -m tools.ledger --report w-aux --days 30` | The same coefficient from Tinybird, once real students exist |
-| 33.1/2 — `w_aux`, calibration | `uv run python -m tools.aux_calibration --out eval/launch/aux_calibration.json` | The configured value, from a measurement and the configuration — see below |
+| 33.1/2 — `w_aux`, calibration | `uv run --env-file .env python -m tools.economics_calibration derive` | Superseded 2026-09-22: `w_aux` is now the measured auxiliary cost over the measured peg, with no selection rule in between — see below |
 | 33.1/8 — language threshold | `uv run python -m tools.language_threshold --out eval/launch/language_threshold.json` | Sweeps §10.7.1's accept threshold over the gold set and a live DOAJ sample |
 | 33.1/5 — pixel retrieval, corpus | `uv run --env-file .env --group ingest python -m tools.pixel_corpus --out eval/pixel/books-v1` | Materialises the 74-document bilingual page corpus. Downloads and renders; the PDFs and caches are gitignored, the manifest is committed. **Measured 2026-09-16** |
 | 33.1/5 — pixel retrieval, run | `uv run --env-file .env --group ingest python -m tools.pixel_retrieval --corpus eval/pixel/books-v1` | Five arms over that corpus, writing `report.json` beside the manifest. **`do not adopt`** on the pre-registered rule — see below. Re-runs are near-free: page vectors and OCR pages are cached, so only what is missing is billed |
@@ -271,7 +299,7 @@ item is only "settled" where something was measured.
 | # | Status | Result | Evidence |
 |---|---|---|---|
 | 1 — OCR gate | **Settled**; standing input outstanding | Azure Document Intelligence adopted: ar typeset 0.931, handwriting bar 0.793 ≥ 0.75, 1/86 failed. The Jordanian scans and ~10 digital Arabic PDFs are not in the set — produced by the scanning operation, non-gating by decision (limitation 3) | `eval/ocr/README.md`, `acceptance-v1/report.json` |
-| 2 — `w_aux` | **Calibrated 2026-09-11** | Measured **2.7273** over 40 real turns (20 per language); **`CREDIT_WEIGHT_AUXILIARY` 0.4 → 1.2**, the lowest value that keeps the tier COGS ceilings, with ~10% fewer Medium turns per window. Settlement now keeps it, which it did not — see below | `eval/launch/aux_overhead.json`, `aux_calibration.json` |
+| 2 — `w_aux` | **Re-measured 2026-09-22; the whole credit model with it** | Superseded the 2026-09-11 calibration, which read `credit_ledger` and could therefore see only **half** the auxiliary work — the memory-lifecycle judge settles after the turn and never reaches that row. 324 multi-turn threads, both languages, all three dials, §25.2's per-call stream collected in process: auxiliary **$0.000597/turn**, `CREDIT_WEIGHT_AUXILIARY` **1.2 → 0.8075**. The same run re-pegged the credit itself: the unit was **4.25× too low** and the Medium/High multipliers roughly double, so every weight, `CREDIT_COST_USD` and every tier capacity moved. **Delivered turns per window are unchanged** — see the section below | `eval/economics/REPORT.md`, `calibration.json`, `calls.jsonl`, `turns.jsonl` |
 | 3 — 256K | **Settled** | 0 failures at every level to 200 concurrent; `INFERENCE_MAX_CONCURRENCY=200` stands | `eval/launch/load_test.json` |
 | 4 — prefix cache | **Settled** | 62.4% of Council input cached; cached input $0.015/M; **46.8%** of a fan-out's input cost saved. `INFERENCE_INPUT_PRICE_PER_MILLION` corrected 0.08 → **0.06**, the published rate | `eval/launch/prefix_cache.json`, `deepinfra_cached_pricing.json` |
 | 5 — pixel retrieval | **Settled 2026-09-16; do not adopt** | 74 documents, 6,026 pages, 859 human-written queries (ViDoRe V3 CC BY 4.0; TyDi QA Apache-2.0). The pre-registered `fusion` arm gained **+0.0086** nDCG@10 pooled, interval **[−0.0525, 0.0608]** containing zero, Arabic significantly worse (**−0.1282**) — the image-only arm collapses in Arabic (**−0.3658**). Two pre-specified arms the rule did not name beat text significantly in both languages: `visual+text` **+0.1480**, `fusion+text` **+0.1101**; on table/figure evidence the image arm gains **+0.2157**. Recorded as the substantive finding, not as an adoption. Cost $3.52 ($0.09 embeddings, $3.43 OCR) | `eval/launch/pixel_retrieval.json`, `eval/pixel/books-v1/report.json` |
@@ -279,6 +307,50 @@ item is only "settled" where something was measured.
 | 7 — web-search provider | **Settled 2026-09-17; Brave primary, Tavily secondary** | 400 paired discovery calls, 50 Arabic + 50 English, two arms. Arabic `rung_yield` **saturated** (0.92–1.00) so the primary metric did not decide (+0.080 [+0.020, +0.160], under the pre-registered 0.15 bar); Tier 2 unavailable (no inference credential); **Arabic p95 decided it — Brave 728 ms vs Tavily 4,531 ms, 6.2×**. `reachable_at_3` +0.580 [+0.340, +0.820] corroborates. Brave is also cheaper ($0.0050/call flat vs $0.008 PAYG). Cost of the run: $0 (inside both free allowances). **Legal/commercial check cleared 2026-09-17 — both providers COMPATIBLE, no remaining precondition:** Brave attribution is *optional* (ToS 1 Sep 2026 §3(d)) and §10.10's cache is permitted because it holds fetched page text, not Search Results. **Internal-only:** Tavily ToS §3.2(x) bars disclosing its performance figures to third parties — do not publish the numbers in this row | `eval/launch/websearch_provider.json`, `eval/websearch/raw-v1.jsonl` (URLs hashed) |
 | 8 — language threshold | **Settled; 0.25 stands** | Zero errors at 0.25 on 216 gold records; clean interval 0.01–0.67. 59 of 150 live DOAJ "Arabic" records (39.3%) are not Arabic, all rejected | `eval/launch/language_threshold.json` |
 | 9 — OpenAlex | **Settled; stay metered** | 0.88 academic consultations per turn (187/212, counted); the $1/day allowance covers ~34,500 turns a month, so the snapshot cannot win on cost at launch volume | `eval/launch/openalex_metered_vs_snapshot.json` |
+
+### The credit model — re-derived from measured traffic, 2026-09-22
+
+**What changed, in one line: nothing a student receives, and every number describing it.**
+
+| | Was | Now |
+|---|---|---|
+| the peg (1 credit = 1 Low-reasoning message) | ASSUMED 800 in / 700 out, $0.000174 | **measured** 2,609 / 433 cached / 3,199, **$0.000739** |
+| Medium / High weights | ASSUMED 2.5 / 6 | **measured 1.30 / 1.91** |
+| `CREDIT_WEIGHT_AUXILIARY` | 1.2 | **0.8075** |
+| safety margin | 35%, chosen | **19.07%, computed** from observed variance and tail risk |
+| `CREDIT_COST_USD` | $0.000257 | **$0.00088** |
+| Idle 5h / 5d | 292 / 950 credits | **166 / 541** |
+| turns per Idle 5h window | 78.9 | **78.9** |
+
+**Three things to know operationally.**
+
+1. **Every dial now consumes its window at the same rate.** A weight is its dial's measured
+   cost over the peg, so no mix of dials is cheaper or dearer to serve. Before, a High turn
+   was charged 7.2 credits and cost 2.7 Low-equivalents while a Low turn was charged 2.2 and
+   cost 1.8 — which dial a student preferred decided whether their window was profitable.
+   If the estimated-vs-settled metric starts drifting for one dial and not the others, a
+   weight has been edited without re-deriving it.
+2. **A window is now budgeted above what it costs.** 1.19× headroom, against a 0.61×
+   shortfall before. An exhausted Idle 5-hour window costs **$0.123**; the old model
+   believed $0.075.
+3. **The monthly COGS ceilings are still unmet, and always were.** `economics/`'s ASSUMED
+   $1.00 / $2.50 / $6.00 per user support 1.95× fewer turns than every tier delivers. This
+   rescaling did not cause that — delivered turns are identical before and after — it made
+   it visible. Closing it means roughly halving every window, or accepting that the ceilings
+   were never sourced. **Founder decision; not made here.**
+
+**Re-deriving it** — `derive` reads the configured values and reports them beside the
+measured ones, so running it after a configuration change is a check rather than a proposal:
+
+```
+uv run --env-file .env python -m tools.economics_calibration measure     --split all --concurrency 6 --directory <outside the repository>
+uv run --env-file .env python -m tools.economics_calibration derive --directory <the same>
+```
+
+**Write the run's output outside the working tree.** The first attempt wrote into the repo,
+which lives under OneDrive, and lost 13 of 317 turns and 42 of 1,063 calls between two reads
+minutes apart with the file's mtime unchanged. Git-tracked evidence is safe because git
+detects exactly this; an untracked file is not. That run was discarded, not repaired.
 
 ### The production thinking level — measured 2026-09-20, default unchanged
 
@@ -297,7 +369,7 @@ credit. **Total spend under $2.**
 | Held-out | The rule's provisional `xhigh` pick shrank 60% out of sample — fitted, not real |
 | Parameter structure | Seven values, **three behaviours**: `none`, a light band (`minimal`/`low`/`medium`, mutually indistinguishable), and a heavy band from `high` |
 | Economics | Every arm costs more than it charges. At the default a turn settles at **7.55 credits against a 3.70 charge** — §18.6 absorbs 3.85. §18.1's recalibration trigger, reported, weights untouched |
-| Bilingual | Arabic costs **1.33×–2.03×** English at the same setting, widening with the dial, while §18.3's weights are language-blind |
+| Bilingual | Arabic costs **1.04×–1.37×** English at the same setting, with no trend along the dial, while §18.3's weights are language-blind (corrected 2026-09-22; the earlier 1.33×–2.03× was hand-computed and wrong — `eval/thinking/REPORT.md` §6) |
 | Defects | Six found. Four fixed: the context estimator counting `reasoning_content` the route discards (+323% error), two agent-task shapes raising after reserving credits, no record of reasoning-token spend (migration 0014), three call sites computing one turn's effort. Two escalated: §3.5's timeouts (now resized) and §3.6's citation/chunk-deletion conflict |
 | Config changed | `INFERENCE_REQUEST_TIMEOUT_SECONDS` 120 → **600** (it sat below the median of the calls it bounded); new `INFERENCE_STREAM_DEADLINE_SECONDS` = **900** (a streamed turn had no total bound; one ran 26 minutes) |
 | Raw evidence | `eval/thinking/REPORT.md`, `PREREGISTRATION.md`, `statistics-primary.json`, `statistics-holdout.json` |
@@ -384,7 +456,18 @@ doing it. Agreement is reported beside rank correlation precisely so that trade 
 pair of 106. It is reported rather than edited because changing the set silently would
 invalidate Tier 1's thresholds, which were calibrated over it.
 
-### §33.1 item 2 — `w_aux` measured at 2.73, calibrated to 1.2
+### §33.1 item 2 — `w_aux` measured at 2.73, calibrated to 1.2 *(superseded)*
+
+> **Superseded 2026-09-22 by "The credit model — re-derived from measured traffic" above.**
+> Kept as the record of how the coefficient was set before it could be measured properly,
+> and because one of its limitations is the reason the figure was wrong: every turn here is
+> a **fresh, single-turn** gold question, and the measurement was drawn from
+> `credit_ledger`, which cannot see the memory-lifecycle judge because that settles after
+> the turn. `CREDIT_WEIGHT_AUXILIARY` is now **0.8075**, and `CREDIT_COST_USD` is
+> **$0.00088**; the $0.000257 and the 1.2 named below are both historical. The selection
+> rule itself no longer applies — weights are each dial's measured cost over the peg, so
+> there is no band to choose within. `tools/aux_calibration.py`, which implemented that
+> rule, has been removed.
 
 `tools.aux_overhead` drove 40 gold-set turns (20 English, 20 Arabic) through the real
 `TurnRunner` and the worker's post-turn jobs, and collected §25.2's own cost events over

@@ -24,7 +24,13 @@ from sqlalchemy import select
 from config.base import AppSettings
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService, Refusal
-from eulen.accounts.ledger import ModelCall, Purpose
+from eulen.accounts.ledger import (
+    BASELINE_CACHED_INPUT_TOKENS,
+    BASELINE_INPUT_TOKENS,
+    BASELINE_OUTPUT_TOKENS,
+    ModelCall,
+    Purpose,
+)
 from eulen.accounts.metering import Action, CreditLedgerEntry, LedgerStatus, Pool, Window
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
@@ -81,6 +87,22 @@ async def _entry(database: Database, reservation_id: uuid.UUID) -> CreditLedgerE
 
 
 # ------------------------------------------------------------------- admission ---
+
+
+def baseline_call(purpose: Purpose = Purpose.CHAT, *, scale: float = 1.0) -> ModelCall:
+    """A model call costing exactly `scale` credits, from the ledger's own definition.
+
+    Written against `BASELINE_*` rather than literal token counts, because what these tests
+    meant by "800 input and 700 output" was always *one credit's worth* -- and that shape
+    stopped being 800/700 when the peg was measured on 2026-09-22. A test that hardcodes the
+    shape silently changes what it asserts the next time the unit is recalibrated.
+    """
+    return ModelCall(
+        purpose=purpose,
+        input_tokens=round(BASELINE_INPUT_TOKENS * scale),
+        cached_input_tokens=round(BASELINE_CACHED_INPUT_TOKENS * scale),
+        output_tokens=round(BASELINE_OUTPUT_TOKENS * scale),
+    )
 
 
 async def test_a_reservation_carries_the_action_weight_plus_w_aux(
@@ -152,7 +174,7 @@ async def test_a_web_search_draws_the_separate_quota(
 
     assert admission.allowed
     assert after.general.remaining_5h == before.general.remaining_5h
-    assert before.web_search.remaining_5h - after.web_search.remaining_5h == Decimal("31.58")
+    assert before.web_search.remaining_5h - after.web_search.remaining_5h == Decimal("8.12")
 
 
 async def test_a_web_search_carries_no_auxiliary_weight(
@@ -165,7 +187,7 @@ async def test_a_web_search_carries_no_auxiliary_weight(
             session, plan(student), action=Action.WEB_SEARCH_CALL, now=datetime.now(UTC)
         )
     assert admission.reservation is not None
-    assert admission.reservation.credits == Decimal("31.58")
+    assert admission.reservation.credits == Decimal("8.12")
 
 
 # ------------------------------------------------------------------ tier gates ---
@@ -238,7 +260,7 @@ async def test_an_exhausted_window_says_which_one_and_when_it_returns(
     now = datetime.now(UTC)
 
     async with database.session() as session:
-        # Idle's 5-hour window is 292 credits; a Low turn costs 1.4.
+        # Idle's 5-hour window is 166 credits; a Low turn costs 1.8075.
         for _ in range(209):
             await metering.reserve(
                 session, subscription, action=Action.LOW_REASONING_MESSAGE, now=now
@@ -273,7 +295,9 @@ async def test_a_refusal_still_discloses_both_budgets(
     assert blocked.usage.general.remaining_5h < turn(api_settings, api_settings.credit_weight_low)
     # The other pool is untouched, and the response says so rather than reporting one
     # combined figure (§18.2).
-    assert blocked.usage.web_search.remaining_5h == Decimal("73")
+    assert blocked.usage.web_search.remaining_5h == Decimal(
+        str(api_settings.web_search_credits_idle_5h)
+    )
 
 
 async def test_an_admission_reports_both_budgets_too(
@@ -289,8 +313,8 @@ async def test_an_admission_reports_both_budgets_too(
 
     assert admission.usage.general.pool is Pool.GENERAL
     assert admission.usage.web_search.pool is Pool.WEB_SEARCH
-    assert admission.usage.general.remaining_5h == Decimal("731")
-    assert admission.usage.web_search.remaining_5h == Decimal("183") - Decimal("31.58")
+    assert admission.usage.general.remaining_5h == Decimal("416")
+    assert admission.usage.web_search.remaining_5h == Decimal("47.1") - Decimal("8.12")
 
 
 async def test_the_fraction_remaining_tracks_the_tighter_window(
@@ -336,7 +360,7 @@ async def test_settling_below_the_reservation_returns_the_difference(
             session,
             subscription,
             reservation=admission.reservation,
-            calls=(ModelCall(purpose=Purpose.CHAT, input_tokens=800, output_tokens=700),),
+            calls=(baseline_call(),),
             at=now,
         )
         after_settle = await metering.usage(session, subscription, now)
@@ -370,7 +394,7 @@ async def test_settling_above_the_reservation_is_absorbed_never_charged_back(
             subscription,
             reservation=admission.reservation,
             # Ten baseline messages' worth of tokens against a Low turn's reservation.
-            calls=(ModelCall(purpose=Purpose.CHAT, input_tokens=8000, output_tokens=7000),),
+            calls=(baseline_call(scale=10),),
             at=now,
         )
         after_settle = await metering.usage(session, subscription, now)
@@ -410,16 +434,20 @@ async def test_the_measured_overrun_is_still_recorded(
             session,
             subscription,
             reservation=admission.reservation,
-            calls=(ModelCall(purpose=Purpose.CHAT, input_tokens=8000, output_tokens=7000),),
+            calls=(baseline_call(scale=10),),
             at=now,
         )
 
     entry = await _entry(database, admission.reservation.id)
     assert entry.settled_credits == Decimal("10.000000")
     assert entry.estimated_credits == turn(api_settings, api_settings.credit_weight_low)
+    over = baseline_call(scale=10)
     expected = (
-        Decimal(8000) * Decimal(str(api_settings.inference_input_price_per_million))
-        + Decimal(7000) * Decimal(str(api_settings.inference_output_price_per_million))
+        Decimal(over.input_tokens) * Decimal(str(api_settings.inference_input_price_per_million))
+        + Decimal(over.cached_input_tokens)
+        * Decimal(str(api_settings.inference_cached_input_price_per_million))
+        + Decimal(over.output_tokens)
+        * Decimal(str(api_settings.inference_output_price_per_million))
     ) / Decimal(1_000_000)
     assert entry.real_cost_usd == expected
 
@@ -442,7 +470,7 @@ async def test_auxiliary_calls_settle_against_the_triggering_turn(
             subscription,
             reservation=admission.reservation,
             calls=(
-                ModelCall(purpose=Purpose.CHAT, input_tokens=800, output_tokens=700),
+                baseline_call(),
                 ModelCall(purpose=Purpose.ROUTER, input_tokens=200, output_tokens=20),
                 ModelCall(purpose=Purpose.MEMORY_LIFECYCLE, input_tokens=400, output_tokens=60),
                 ModelCall(purpose=Purpose.TITLE, input_tokens=150, output_tokens=15),
@@ -451,8 +479,12 @@ async def test_auxiliary_calls_settle_against_the_triggering_turn(
         )
 
     entry = await _entry(database, admission.reservation.id)
-    assert entry.usage_input_tokens == 1550
-    assert entry.usage_output_tokens == 795
+    generation = baseline_call()
+    # Summed from the calls above rather than restated, so the assertion keeps meaning
+    # "every call reached the one row" when the baseline shape is next recalibrated.
+    assert entry.usage_input_tokens == generation.input_tokens + 200 + 400 + 150
+    assert entry.usage_cached_input_tokens == generation.cached_input_tokens
+    assert entry.usage_output_tokens == generation.output_tokens + 20 + 60 + 15
     # One row for the action, not one per call (§25.2's "per student" versus "per
     # purpose" split).
     async with database.session() as session:
@@ -482,7 +514,7 @@ async def test_the_auxiliary_allowance_pays_for_the_work_after_the_answer(
     """
     subscription = plan(student)
     now = datetime.now(UTC)
-    generation = ModelCall(purpose=Purpose.CHAT, input_tokens=800, output_tokens=700)
+    generation = baseline_call()
     router = ModelCall(purpose=Purpose.ROUTER, input_tokens=544, output_tokens=458)
     settlements = []
     async with database.session() as session:
@@ -521,7 +553,7 @@ async def test_an_action_that_is_not_a_turn_carries_no_allowance(
             session,
             subscription,
             reservation=admission.reservation,
-            calls=(ModelCall(purpose=Purpose.CHAT, input_tokens=800, output_tokens=700),),
+            calls=(baseline_call(),),
             at=now,
         )
 
@@ -558,7 +590,7 @@ async def test_a_coefficient_raised_before_settlement_cannot_charge_beyond_admis
             session,
             subscription,
             reservation=admission.reservation,
-            calls=(ModelCall(purpose=Purpose.CHAT, input_tokens=80, output_tokens=70),),
+            calls=(baseline_call(scale=0.1),),
             at=now,
         )
 
@@ -573,7 +605,7 @@ async def test_settling_twice_changes_nothing(
     """§24.3 assumes at-least-once execution for the jobs that call this."""
     subscription = plan(student)
     now = datetime.now(UTC)
-    calls = (ModelCall(purpose=Purpose.CHAT, input_tokens=800, output_tokens=700),)
+    calls = (baseline_call(),)
     async with database.session() as session:
         admission = await metering.reserve(
             session, subscription, action=Action.HIGH_REASONING_MESSAGE, now=now
@@ -731,7 +763,7 @@ async def test_a_settled_reservation_cannot_then_be_released(
             session,
             subscription,
             reservation=admission.reservation,
-            calls=(ModelCall(purpose=Purpose.CHAT, input_tokens=800, output_tokens=700),),
+            calls=(baseline_call(),),
             at=now,
         )
         returned = await metering.release(

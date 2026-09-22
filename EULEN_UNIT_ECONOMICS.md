@@ -34,6 +34,31 @@ against a materially different cost basis.
 
 ---
 
+> ## ⚠ Superseded by measurement, 2026-09-22
+>
+> **Every ASSUMED figure in §1 and §2 has been measured, and each one was wrong — and §5's
+> and §10's tier tables inherit those figures, so they are superseded too.** This
+> document remains as the record of how the model was first built — the derivation is
+> sound, the inputs were placeholders, and it said so. What it must no longer be used for
+> is a current number.
+>
+> | | This document | Measured |
+> |---|---|---|
+> | Low-reasoning message, token shape | ASSUMED 800 in / 700 out | 2,609 in / 433 cached / 3,199 out |
+> | Low-reasoning message, cost | $0.00019 | **$0.000739** — the peg was 4.25× too low |
+> | Medium multiplier | ASSUMED ≈2.5× | **1.30×** |
+> | High multiplier | ASSUMED ≈6× | **1.91×** |
+> | `w_aux` | 0.4, later 1.2 | **0.8075** |
+> | Safety margin | ASSUMED 35% | **19.07%**, computed from observed variance and tail risk |
+> | Input price | $0.08/M | **$0.06/M** — corrected 2026-09-10 |
+>
+> The live numbers are in `config/base.py`; the measurement and its method are in
+> `eval/economics/REPORT.md`, over 648 production turns in both languages. §5's monthly
+> COGS ceilings ($1.00 / $2.50 / $6.00) remain **ASSUMED and unsourced**, and measured cost
+> shows every tier delivering 1.95× what they support — flagged there, not resolved.
+
+---
+
 ## §1. The real inference cost of an Eulen interaction
 
 ### 1.1 The priced input

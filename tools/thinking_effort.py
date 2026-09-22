@@ -275,7 +275,10 @@ def load_corpus() -> dict[str, Any]:
 
 
 async def _students(
-    database: Database, scenarios: list[dict[str, Any]]
+    database: Database,
+    scenarios: list[dict[str, Any]],
+    *,
+    dial: ReasoningTemperature = DIAL,
 ) -> dict[tuple[str | None, str | None, str], uuid.UUID]:
     """One account per (university, major, language) the corpus names.
 
@@ -287,6 +290,12 @@ async def _students(
 
     The row is written directly rather than through `subscriptions.transition`, also for
     that module's reason: every `TransitionReason` names something that did not happen here.
+
+    `dial` is a parameter rather than this module's constant because the stored preference
+    is what `TurnRunner` reads to pick an effort, so an account can sit at exactly one
+    position of it. A caller that needs several — `tools/economics_calibration.py` measures
+    all three charged positions in one database — builds one set of accounts per position,
+    which is why the address carries the dial as well as the index.
     """
     scopes = sorted(
         {(s["university"], s["major"], language) for s in scenarios for language in LANGUAGES},
@@ -296,11 +305,11 @@ async def _students(
     async with database.session() as session:
         for index, (university, major, language) in enumerate(scopes):
             user = User(
-                email=f"thinking-{index}@{EVAL_EMAIL_DOMAIN}",
+                email=f"thinking-{dial.value}-{index}@{EVAL_EMAIL_DOMAIN}",
                 university_id=tier1.scope_id(university),
                 major_id=tier1.scope_id(major),
                 preferred_language=Language(language),
-                reasoning_default=DIAL,
+                reasoning_default=dial,
             )
             session.add(user)
             await session.flush()

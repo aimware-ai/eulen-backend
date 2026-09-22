@@ -298,19 +298,34 @@ four. §5 reports it per language and §9 says what was done about it.
 
 ### 3.6 A released citation permanently blocks its own source from ever updating
 
-**Open. Escalated rather than fixed — the repair is an architectural decision (§8.8).**
+**Resolved 2026-09-22.** Escalated when this report was written, because the repair was an
+architectural decision; the founders granted that authority on 2026-09-22 and it is now
+implemented as a general lifecycle mechanism — `eulen/knowledge/lifecycle.py`, migration
+`0015`, and `tests/eulen/knowledge/test_lifecycle.py`. The regression test is
+`test_a_changed_source_no_longer_fails_when_a_released_answer_cites_it`, and it was
+confirmed to fail against the pre-fix code with exactly the violation below. The
+description that follows is what was found; §3.6.1 is what was done.
+
 Nothing to do with thinking levels; it surfaced in the sweep's own logs, on a live turn.
 
 **What.** `message_citations.chunk_id` is a real foreign key to `corpus_chunks.id` with no
 `ON DELETE` action. Three paths delete chunks outright:
 
-| Path | When |
-|---|---|
-| `knowledge/external/materialise.py` | an external source's body changed since it was last materialised |
-| `chat/ingestion.py` | an attachment is re-ingested |
-| `workspace/ingestion.py` | a library item is re-ingested |
+| Path | When | Reachable with a citation present? |
+|---|---|---|
+| `knowledge/external/materialise.py` | an external source's body changed since it was last materialised | **yes — on the request path** |
+| `knowledge/ingestion/batch.py` | a corpus book is re-ingested with changed content | **yes — a corpus book is citable by everyone** |
+| `workspace/library.py` | a student deletes their own Library item | **yes — and it fails the removal outright** |
+| `chat/ingestion.py` | an attachment is re-ingested | no — guarded by the `READY` short-circuit |
+| `workspace/ingestion.py` | a library item is re-ingested | no — guarded the same way |
 
-All three can reach a chunk that a released answer already cites. When they do, Postgres
+*(Corrected 2026-09-22: this table first listed three paths and named two of them wrongly.
+`chat/ingestion.py` and `workspace/ingestion.py` are guarded by a `READY` short-circuit, so
+their chunks are not citable when they delete. The two genuinely exposed replacement paths
+are `materialise.py` and `ingestion/batch.py`, and `workspace/library.py` is a third
+exposed path of a different kind that the original table missed entirely.)*
+
+The exposed paths can reach a chunk that a released answer already cites. When they do, Postgres
 raises `ForeignKeyViolationError: update or delete on table "corpus_chunks" violates
 constraint "fk_message_citations_chunk_id_corpus_chunks"`, and the external rung swallows
 it as *"An external result could not be materialised; the rung continues."*
@@ -339,8 +354,42 @@ elsewhere:
 **Superseding rather than deleting satisfies both**: mark the old chunks superseded, exclude
 them from retrieval, keep them resolvable for citations already released. That needs a
 column, a retrieval predicate and a decision about how long a superseded chunk is kept —
-blast radius well beyond a thinking-level investigation, so it goes to the founders with
-the options rather than being resolved inside this change (§8.8).
+blast radius well beyond a thinking-level investigation, so it went to the founders with
+the options rather than being resolved inside that change (§8.8).
+
+#### 3.6.1 What was implemented, once the authority was granted
+
+`eulen/knowledge/lifecycle.py` owns two operations, because the paths above have two
+different intents and collapsing them would have been the narrow patch this explicitly is
+not:
+
+- **`supersede(document_id)`** — for a document whose text was replaced. Sets
+  `corpus_chunks.superseded_at`, deletes the chunk's embeddings so the ANN index carries
+  nothing that can never be returned, and leaves the row. Idempotent, and it does not
+  restamp an earlier retirement.
+- **`purge(document_id)`** — for a student removing their own content. Deletes the chunks
+  *and* their citations, because the request is that the content stop existing and a
+  retention guarantee must not outrank a student's claim on their own material. This path
+  previously failed outright when anything had cited the item.
+
+**Retrieval and resolution are deliberately given different answers**, which is what lets
+both guarantees hold at once. `ranking.eligible()` — the function whose docstring already
+promised to hold "every predicate that decides whether a chunk may be returned at all" —
+gained `superseded_at IS NULL` on the same parameterless terms as the licence gate, and the
+visual arm's page-to-chunk resolution gained it separately because that path does not pass
+through `eligible()` and supersession is a fact about a chunk rather than its document.
+`corpus.chunk_texts()` and the citation renderer are untouched: they read by chunk id and
+answer "what did this citation point at", which does not change when the document moves on.
+
+**Retention** is `lifecycle.sweep()`, run daily by `knowledge/jobs.py` on the scheduled
+queue. It deletes superseded chunks past a 30-day horizon **that no citation references**;
+a cited chunk is kept for as long as its citation exists, whatever its age. The horizon
+exists because a citation is written after its turn finishes streaming, so a document
+re-ingested mid-turn briefly has retired chunks nothing references yet.
+
+This is the discipline `corpus_chunks` already stated for `quality_flags` — *flag rather
+than delete; resolve at the retrieval boundary* — applied to a chunk's lifetime instead of
+its quality.
 
 ### 3.7 Four harness defects, recorded because each could have spoiled the evidence
 
@@ -546,10 +595,39 @@ message at an assumed 800-in/700-out shape; real academic turns at the default p
 5,293 output tokens. **This is §18.1's recalibration trigger, reported and not acted on:
 §18.3's weights are founder-decided and nothing here touches them.**
 
-**Arabic costs more than English at the same setting, and the gap widens with the dial** —
-1.33× at `none`, 1.44× at `high`, 2.03× at `xhigh` — while §18.3's weights are
-language-blind. §22.1 makes the languages equal as a product commitment; nothing had
-measured what that commitment costs.
+> **Acted on, 2026-09-22 — and the sign of this finding has flipped.** The founders granted
+> the authority and the credit model was re-derived from 648 measured turns
+> (`eval/economics/REPORT.md`). The diagnosis above was right about the cause and wrong
+> about its size in one direction: the peg was **4.25×** too low, not merely low — but the
+> *weights* were about **twice** too high, because the assumed 2.5× and 6× multipliers
+> scaled the whole turn with the dial when only the output grows.
+>
+> The two errors were pulling against each other, and correcting both reverses this
+> paragraph. At the re-pegged unit a default-dial turn is charged 2.1075 credits =
+> **$0.001855** and costs **$0.001558**: it now charges more than it costs, by the
+> 1.19× margin §6 of that report derives. Every arm in the table above is likewise covered,
+> and every dial consumes its window at the same rate.
+>
+> The table itself is unchanged and still correct — those are dollars and seconds, not
+> credits, and nothing repriced them. What is superseded is only the credit arithmetic in
+> this paragraph.
+
+**Arabic costs more than English at the same setting** — **1.04× to 1.37×** across the
+seven arms, while §18.3's weights are language-blind. §22.1 makes the languages equal as a
+product commitment; nothing had measured what that commitment costs.
+
+> **Correction, 2026-09-22.** This paragraph first read "1.33× at `none`, 1.44× at `high`,
+> 2.03× at `xhigh` — and the gap widens with the dial". **Every one of those three figures
+> was wrong and the trend claim was unsupported.** They were arithmetic done by hand while
+> writing this section, not output of `tools/thinking_report.py`, and they did not match
+> the rows they claimed to summarise. The measured values are `none` 1.24, `minimal` 1.15,
+> `low` 1.27, `medium` 1.24, `high` 1.04, `xhigh` 1.37, `max` 1.30 on the primary split;
+> the ratio does not increase along the dial, and the largest is at an arm the product does
+> not use. The durable fix is that `economics()` now emits `by_language` per arm, so the
+> figure is regenerated with the statistics rather than transcribed — see
+> `statistics-primary.json` and `statistics-holdout.json`. The error is recorded here
+> rather than silently overwritten because it was quoted into a founder directive before it
+> was caught.
 
 **Per-tier projection.** The charge does not move with the arm, so turns per window are
 identical across arms; what moves is COGS. At the default, one fully exhausted window costs
@@ -601,10 +679,10 @@ default**, and both must be re-derived if that default ever moves. 600 s covers 
 `high` turn and would have failed 1 of 72 measured turns; 900 s would have failed none at
 the default and 2 of 504 overall.
 
-**Still open and escalated:** §3.6, the released citation that permanently blocks its own
-source from updating. Superseding rather than deleting satisfies both guarantees in
-tension, but needs a column, a retrieval predicate and a retention decision — an
-architectural change this investigation is not the right vehicle for (§8.8).
+**§3.6 is no longer open.** It was escalated when this report was written and the
+architectural authority was granted on 2026-09-22; superseding is implemented as a general
+lifecycle mechanism (`eulen/knowledge/lifecycle.py`, migration `0015`), and the regression
+test was confirmed to fail against the pre-fix code. See §3.6.1.
 
 ## 10. Verification
 

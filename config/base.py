@@ -698,13 +698,46 @@ class AppSettings(BaseSettings):
     # variables with documented defaults rather than constants: a recalibration is a
     # configuration change, not a release.
 
-    credit_cost_usd: float = Field(default=0.000257, gt=0.0)
+    credit_safety_margin: float = Field(default=1.1907, gt=0.0)
+    """The margin on the measured cost of a credit -- **computed, not chosen** (§18.1).
+
+    The previous figure was "a 35% padding", a round number with no derivation. This one is
+    the product of two measured factors (`eval/economics/calibration.json`):
+
+    * **1.1148 -- estimation and realisation, composed.** Resample the measured turns (the
+      peg is a mean over a few hundred of them, and the true mean is not exactly theirs),
+      then draw one window's worth of turns from each resample (a known mean still does not
+      say what one window will cost), and take the 95th percentile of the window mean over
+      the point estimate. 20,000 draws, seeded. Evaluated at the **tightest** window any
+      tier has -- 79 turns, Idle's 5-hour -- because the factor falls as a window grows, so
+      the smallest covers every other with room to spare.
+    * **1.0681 -- the language mix.** The corpus is half Arabic by construction, so the peg
+      describes a 50/50 population; real traffic will not be 50/50 and nobody knows which
+      way it leans. The charge is language-blind by founder decision of 2026-09-22, so the
+      peg has to stand up to a population that is entirely the dearer language. Pooled
+      across all three dials rather than taken at the default one, because the per-dial
+      ratios are 1.32/1.05/1.23 and a margin set by whichever cell was quietest would not
+      be a measurement.
+
+    Re-derive with `tools.economics_calibration derive`, which reads this file's values and
+    reports them beside the measured ones."""
+
+    credit_cost_usd: float = Field(default=0.00088, gt=0.0)
     """Safety-margin-inclusive cost of one credit, in USD (§18.1).
 
-    $0.000257 -- a 35% padding on the $0.00019 raw figure, which is the dollar cost of
-    one Low-reasoning message at DeepInfra's observed pricing. This is the number the
-    whole credit abstraction is pegged to, and the one from which overage pricing is
-    derived (§18.7)."""
+    **`credit_safety_margin` x the measured cost of one Low-reasoning message**, which is
+    what `accounts/ledger.py`'s `baseline_cost()` computes from the token shape recorded
+    there: 1.1907 x $0.000739 = $0.00088. This is the number the whole credit abstraction is
+    pegged to, and the one overage pricing derives from (§18.7).
+
+    **It was $0.000257, and that figure had already drifted.** It was `0.00019 x 1.35`, and
+    the `0.00019` implies an input price of $0.08/M -- the August rate, corrected to the
+    published $0.06/M on 2026-09-10. `baseline_cost()` followed that correction and this
+    constant did not, so the two disagreed by 9.4% with nothing to notice. §18.1 wants these
+    values environment-settable so a recalibration is a configuration change rather than a
+    release, which rules out deriving one from the other here -- `config` does not import the
+    application. `tests/eulen/accounts/test_ledger.py` asserts the relationship instead, so
+    the next drift is a failing test."""
 
     overage_price_multiplier: float = Field(default=1.4, ge=1.0)
     """Markup on `credit_cost_usd` at which overage credits are sold (§18.7).
@@ -716,22 +749,32 @@ class AppSettings(BaseSettings):
 
     # -- General pool: text, attachments, Council, Deep Research (§18.1, §18.2) --------
 
-    credits_idle_5h: float = Field(default=292.0, ge=0.0)
-    """Idle's 5-hour general-pool capacity, in credits (§18.1). [DECIDED]"""
+    credits_idle_5h: float = Field(default=166.0, ge=0.0)
+    """Idle's 5-hour general-pool capacity, in credits (§18.1). [DECIDED]
 
-    credits_idle_5d: float = Field(default=950.0, ge=0.0)
+    **Rescaled 2026-09-22, and the decided fact is unchanged.** Re-pegging the credit to
+    measured cost changes what a credit *is*, so every capacity denominated in one had to
+    move or silently mean something else. **[DECIDED -- founder, 2026-09-22]** the anchor is
+    *delivered turns*: 292 credits bought 78.9 default-dial turns per window and 166 buys
+    78.9, so a student sees no change at all. What changed is that the window is now
+    budgeted at $0.146 against a measured cost of $0.123, where before it was budgeted at
+    $0.075 against the same $0.123 -- a 1.19x headroom in place of a 0.61x shortfall.
+
+    Every other capacity below is rescaled by the same ratio and for the same reason."""
+
+    credits_idle_5d: float = Field(default=541.0, ge=0.0)
     """Idle's 5-day general-pool capacity (§18.1). [DECIDED]"""
 
-    credits_mach_5h: float = Field(default=731.0, ge=0.0)
+    credits_mach_5h: float = Field(default=416.0, ge=0.0)
     """Mach's 5-hour general-pool capacity (§18.1). [DECIDED]"""
 
-    credits_mach_5d: float = Field(default=2376.0, ge=0.0)
+    credits_mach_5d: float = Field(default=1353.0, ge=0.0)
     """Mach's 5-day general-pool capacity (§18.1). [DECIDED]"""
 
-    credits_escape_5h: float = Field(default=1754.0, ge=0.0)
+    credits_escape_5h: float = Field(default=999.0, ge=0.0)
     """Escape's 5-hour general-pool capacity (§18.1). [DECIDED]"""
 
-    credits_escape_5d: float = Field(default=5702.0, ge=0.0)
+    credits_escape_5d: float = Field(default=3248.0, ge=0.0)
     """Escape's 5-day general-pool capacity (§18.1). [DECIDED]
 
     The 5-day:5-hour ratio is 3.25x across every tier, deliberately widened from a
@@ -757,22 +800,22 @@ class AppSettings(BaseSettings):
     # would not have been. Full-allowance cost is +$0.19/user/month on Idle, +$0.46 on
     # Mach, +$1.11 on Escape, and the general-pool capacities above are unchanged by it.
 
-    web_search_credits_idle_5h: float = Field(default=73.0, ge=0.0)
+    web_search_credits_idle_5h: float = Field(default=18.8, ge=0.0)
     """Idle's 5-hour web-search capacity, in credits (§18.2). ~2.3 calls."""
 
-    web_search_credits_idle_5d: float = Field(default=238.0, ge=0.0)
+    web_search_credits_idle_5d: float = Field(default=61.2, ge=0.0)
     """Idle's 5-day web-search capacity (§18.2). ~7.5 calls."""
 
-    web_search_credits_mach_5h: float = Field(default=183.0, ge=0.0)
+    web_search_credits_mach_5h: float = Field(default=47.1, ge=0.0)
     """Mach's 5-hour web-search capacity (§18.2). ~5.8 calls."""
 
-    web_search_credits_mach_5d: float = Field(default=594.0, ge=0.0)
+    web_search_credits_mach_5d: float = Field(default=152.7, ge=0.0)
     """Mach's 5-day web-search capacity (§18.2). ~18.8 calls."""
 
-    web_search_credits_escape_5h: float = Field(default=439.0, ge=0.0)
+    web_search_credits_escape_5h: float = Field(default=112.9, ge=0.0)
     """Escape's 5-hour web-search capacity (§18.2). ~13.9 calls."""
 
-    web_search_credits_escape_5d: float = Field(default=1425.0, ge=0.0)
+    web_search_credits_escape_5d: float = Field(default=366.4, ge=0.0)
     """Escape's 5-day web-search capacity (§18.2). ~45.1 calls."""
 
     # -- Action weights (§18.3) --------------------------------------------------------
@@ -784,19 +827,45 @@ class AppSettings(BaseSettings):
     credit_weight_low: float = Field(default=1.0, gt=0.0)
     """A Low-reasoning message. The peg: 1 credit is this, by definition (§18.3)."""
 
-    credit_weight_medium: float = Field(default=2.5, gt=0.0)
-    """A Medium-reasoning message (§18.3)."""
+    credit_weight_medium: float = Field(default=1.3, gt=0.0)
+    """A Medium-reasoning message (§18.3). **Measured 2026-09-22**, was an assumed 2.5."""
 
-    credit_weight_high: float = Field(default=6.0, gt=0.0)
-    """A High-reasoning message (§18.3)."""
+    credit_weight_high: float = Field(default=1.9123, gt=0.0)
+    """A High-reasoning message (§18.3). **Measured 2026-09-22**, was an assumed 6.
 
-    credit_weight_council: float = Field(default=30.0, gt=0.0)
-    """One Council deliberation -- four panelists plus a synthesis pass (§18.3)."""
+    The two multipliers were `EULEN_UNIT_ECONOMICS.md` §2.1's words: *"Medium ~ 2.5x Low's
+    token volume, High ~ 6x"*, ASSUMED because no traffic existed. 216 turns at each dial
+    put them at **1.30** and **1.91**. The assumption was wrong in shape, not just in scale:
+    it treated the whole turn as scaling with the dial, when the input is roughly fixed and
+    only the output grows -- and the output grows sub-linearly because reasoning tokens
+    replace, rather than add to, part of the answer.
 
-    credit_weight_attachment: float = Field(default=84.21, gt=0.0)
-    """Processing one attachment, at an assumed five pages (§18.3)."""
+    **What this changes for a student.** A High turn cost 7.2 credits with `w_aux` and now
+    costs 2.72, so the same window buys 2.6x as many of them. That is not a concession: it
+    is what a High turn always cost, charged correctly. Corroborated independently by
+    wall-clock occupancy, which is the other constrained resource a turn consumes -- mean
+    latency across the same turns gives ratios of 1.00/1.47/1.92 against these 1.00/1.30/1.91
+    (`eval/thinking/`). Two unrelated measures of the same ladder agreeing is what makes
+    this a measurement rather than one number's opinion."""
 
-    credit_weight_deep_research: float = Field(default=2578.95, gt=0.0)
+    credit_weight_council: float = Field(default=9.5615, gt=0.0)
+    """One Council deliberation -- four panelists plus a synthesis pass (§18.3).
+
+    **5 x `credit_weight_high`**, which is the model §13.5 fixes and `council_panelist_count`
+    reconciles against. It moved because the High weight moved, not because Council's shape
+    was re-measured; the "5 High-reasoning-equivalent" basis is unchanged and still
+    un-measured."""
+
+    credit_weight_attachment: float = Field(default=21.6533, gt=0.0)
+    """Processing one attachment, at an assumed five pages (§18.3).
+
+    **$0.016 / the peg.** Re-pegged on 2026-09-22 and not re-measured: the dollar figure is
+    `ACADEMIC_SOURCE_RESEARCH.md` §4.1's observed per-page price against an ASSUMED page
+    count, exactly as before. Re-pegging the credit without rescaling this would have
+    quietly made an attachment 4.25x dearer in real terms, which is the opposite of leaving
+    it alone."""
+
+    credit_weight_deep_research: float = Field(default=663.132, gt=0.0)
     """One Deep Research run (§18.3).
 
     The single largest weight in the model, and the least certain: it amortizes a
@@ -806,11 +875,15 @@ class AppSettings(BaseSettings):
     what Deep Research actually costs without it -- not a live estimate. It stays
     configuration so that re-deriving it moves a variable rather than a release."""
 
-    credit_weight_web_search: float = Field(default=31.58, gt=0.0)
+    credit_weight_web_search: float = Field(default=8.12, gt=0.0)
     """One web-search call, drawn from the separate quota rather than the general pool
-    (§18.2, §18.3)."""
+    (§18.2, §18.3).
 
-    credit_weight_auxiliary: float = Field(default=1.2, ge=0.0)
+    **$0.006 / the peg.** Re-pegged on 2026-09-22, not re-measured. The web-search pool's
+    own capacities below are rescaled by the same ratio, so every tier buys the same number
+    of calls per window it bought before."""
+
+    credit_weight_auxiliary: float = Field(default=0.8075, ge=0.0)
     """`w_aux` -- the additive per-turn auxiliary weight (§18.3, §32.68).
 
     Covers the model calls a user turn causes but did not request: the router on every
@@ -824,16 +897,31 @@ class AppSettings(BaseSettings):
     multiplier would overcharge High-reasoning turns for work that costs the same on
     every turn.
 
-    **1.2, calibrated 2026-09-11 from measurement** (`eval/launch/aux_calibration.json`,
-    `uv run python -m tools.aux_calibration`). The initial 0.4 was an order-of-magnitude
-    estimate; 40 real turns measured the auxiliary work at 2.73 credits on a fresh thread
-    and 1.88 on a follow-up. 1.2 is the lowest value, rounded up to one decimal, at which
-    the heaviest measured turn costs no more per charged credit than `credit_cost_usd` --
-    the figure every tier's capacity was sized against -- and it stays below the lightest
-    turn's auxiliary cost, so no turn is charged more for that work than it costs. A Medium
-    turn is charged 3.23 credits instead of 2.9: ~10% fewer Medium turns per window. Taking
-    the full 2.73 would cost ~39% and overcharge every follow-up. Re-run the calibration
-    when `tools.ledger --report w-aux` measures production traffic."""
+    **0.8075, measured 2026-09-22** (`eval/economics/calibration.json`,
+    `uv run python -m tools.economics_calibration`). 324 multi-turn threads across both
+    languages and all three dials, with §25.2's cost stream collected in process: the
+    auxiliary work costs **$0.000597 per turn**, which is 0.8075 of the measured peg.
+
+    **The number moved for two reasons that pull opposite ways, and both are real.** The
+    peg it is expressed against grew 4.25x, which alone would have taken 1.2 down to about
+    0.28. Against that, the 2026-09-11 calibration could only see **half** the auxiliary
+    work: it drew on `credit_ledger`, and a ledger row sums the calls that settle inside the
+    turn's reservation -- the generation and the router. The memory-lifecycle judge runs
+    asynchronously after the turn settles (§11.3) and reaches the per-call stream only.
+    Measuring from that stream instead roughly doubles the figure.
+
+    **The additive form is now measured rather than asserted.** §18.3 argues `w_aux` must
+    not be a multiplier because the auxiliary work does not scale with the reasoning tier.
+    Across the three dials the measured auxiliary cost is $0.000598 / $0.000607 / $0.000593
+    -- a spread under 2.5%, against a generation call that varies 1.9-fold over the same
+    turns. Across all seven wire efforts on the ledger-visible portion, Kruskal-Wallis gives
+    p = 0.39.
+
+    That 1.2 was chosen as "the lowest value at which the heaviest measured turn costs no
+    more per charged credit than `credit_cost_usd`" no longer applies: the weights are now
+    each dial's measured cost over the peg, so **every dial consumes its window at exactly
+    the same rate** and no choice of coefficient is needed to make one of them fit.
+    `tests/eulen/accounts/test_ledger.py` asserts that."""
 
     # -- Provider token pricing, for the cost ledger (§25.2) ---------------------------
 
@@ -951,6 +1039,16 @@ class AppSettings(BaseSettings):
     eval_brave_api_key: str | None = None
     """The comparison's other side. See `eval_tavily_api_key` — same exemption, same
     reason, one field per vendor because the harness runs both at once."""
+
+    eval_exa_api_key: str | None = None
+    """Exa's key, for §33.1 item 6's paper-rung comparison. Same exemption as the two above.
+
+    Declared here rather than read from the environment at the call site, which is what
+    three harnesses were doing -- `tools/exa_jordan_probe.py`,
+    `tools/exa_websearch_arm.py` and `tools/paper_retrieval_comparison.py` all reached for
+    `os.environ` directly, so §30.3's "one configuration surface" was false for this one
+    vendor and `tests/config/test_configuration_surface.py` had been failing on it. The
+    field is the fix; the test is what found it."""
 
     disabled_retrieval_providers: tuple[str, ...] = ()
     """Outbound content vendors this deployment must not call (§32.44, §32.73).

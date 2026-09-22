@@ -5,12 +5,14 @@ from eulen_economics.config import ProviderName
 from eulen_economics.providers import default_config
 
 
-def test_low_reasoning_message_cost_matches_hand_calculation():
-    # EULEN_UNIT_ECONOMICS.md Sec 1.3: 800 input + 700 output tokens at
-    # DeepInfra's $0.08/M input, $0.18/M output -> $0.00019/message.
+def test_low_reasoning_message_cost_matches_the_measurement():
+    # MEASURED 2026-09-22 (eval/economics/): the mean Low-reasoning chat call over 216
+    # production turns costs $0.000739 at DeepInfra's published $0.06/M input, $0.015/M
+    # cache read and $0.18/M output. Was an ASSUMED 800/700 at a superseded $0.08/M,
+    # giving $0.00019 -- the credit was pegged 4.25x too low.
     config = default_config()
     cost = dollar_cost(ActionType.LOW, config)
-    assert math.isclose(cost, 0.00019, rel_tol=1e-6)
+    assert math.isclose(cost, 0.000739, rel_tol=1e-3)
 
 
 def test_baseline_unit_cost_equals_low_message_cost():
@@ -23,15 +25,17 @@ def test_low_message_credit_cost_is_exactly_one():
     assert math.isclose(credit_cost(ActionType.LOW, config), 1.0, rel_tol=1e-9)
 
 
-def test_medium_and_high_scale_correctly_relative_to_low():
+def test_medium_and_high_scale_as_measured_relative_to_low():
     config = default_config()
     low = dollar_cost(ActionType.LOW, config)
     medium = dollar_cost(ActionType.MEDIUM, config)
     high = dollar_cost(ActionType.HIGH, config)
-    # Medium/High token counts are ~2.5x/~6x Low's -- costs should scale
-    # roughly the same way (exactly, since input:output ratio is preserved).
-    assert medium / low > 2.0
-    assert high / low > 5.0
+    # MEASURED 2026-09-22: 1.30x and 1.91x, not the ASSUMED 2.5x and 6x. The assumption
+    # was wrong in shape as well as scale -- it scaled the whole turn with the dial, when
+    # the input is roughly fixed and only the output grows, and grows sub-linearly because
+    # reasoning tokens replace part of the answer rather than adding to it.
+    assert math.isclose(medium / low, 1.300, rel_tol=5e-3)
+    assert math.isclose(high / low, 1.912, rel_tol=5e-3)
 
 
 def test_provider_switch_changes_cost_without_touching_action_assumptions():

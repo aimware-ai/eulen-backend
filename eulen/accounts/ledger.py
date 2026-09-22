@@ -62,16 +62,28 @@ from eulen.accounts.metering import (
 
 logger = logging.getLogger(__name__)
 
-_BASELINE_INPUT_TOKENS: Final = 800
-_BASELINE_OUTPUT_TOKENS: Final = 700
+BASELINE_INPUT_TOKENS: Final = 2609
+BASELINE_CACHED_INPUT_TOKENS: Final = 433
+BASELINE_OUTPUT_TOKENS: Final = 3199
 """The token shape of the Low-reasoning message one credit is pegged to (§18.3).
 
-`EULEN_UNIT_ECONOMICS.md` §1.2's assumed baseline, and it is labelled ASSUMED there
-because no real Eulen traffic exists yet. It appears here rather than in configuration
-because it is not a tunable coefficient: it is the *definition* of the unit, and
-changing it silently would reprice every historical ledger row against a different
-credit. Recalibrating it is a deliberate act that re-derives every weight in §18.3
-alongside it, which is what `economics/run.py` does.
+**Measured, 2026-09-22.** It was `ASSUMED 800 input tokens + 700 output tokens` --
+`EULEN_UNIT_ECONOMICS.md` §1.2's own words, because no Eulen traffic existed when that
+was written. The shape above is the mean of a Low-reasoning chat call over **216 turns**
+through the production path, in both languages, across 18 university-level multi-turn
+scenarios (`eval/economics/`, `eval/thinking/`). It costs $0.000739, against the assumed
+shape's $0.000174: the credit was pegged **4.25x too low**, which is why every weight and
+every capacity moved with it.
+
+**The cached component is new and is not decoration.** The route prices cached input at a
+quarter of the uncached rate (§33.1 item 4), a real turn carries a warm prefix, and a
+baseline that pretended otherwise would overstate the unit by about 5%.
+
+It appears here rather than in configuration because it is not a tunable coefficient: it is
+the *definition* of the unit, and changing it silently would reprice every historical ledger
+row against a different credit. Recalibrating it is a deliberate act that re-derives every
+weight in §18.3 alongside it -- which is what `tools/economics_calibration.py` does, and
+what `tests/eulen/accounts/test_ledger.py` asserts has actually been done.
 """
 
 
@@ -213,9 +225,9 @@ def baseline_cost(rates: TokenRates) -> Decimal:
     derived from.
     """
     return rates.cost_usd(
-        input_tokens=_BASELINE_INPUT_TOKENS,
-        cached_input_tokens=0,
-        output_tokens=_BASELINE_OUTPUT_TOKENS,
+        input_tokens=BASELINE_INPUT_TOKENS,
+        cached_input_tokens=BASELINE_CACHED_INPUT_TOKENS,
+        output_tokens=BASELINE_OUTPUT_TOKENS,
     )
 
 

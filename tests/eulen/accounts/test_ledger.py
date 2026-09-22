@@ -7,11 +7,21 @@ Reserve, settle and release against real rows are in `test_credits.py`, which ne
 from __future__ import annotations
 
 from decimal import Decimal
+from typing import Final
 
 import pytest
 
 from config import Environment, load_settings
-from eulen.accounts.ledger import ModelCall, Purpose, TokenRates, Weights
+from eulen.accounts.ledger import (
+    BASELINE_CACHED_INPUT_TOKENS,
+    BASELINE_INPUT_TOKENS,
+    BASELINE_OUTPUT_TOKENS,
+    ModelCall,
+    Purpose,
+    TokenRates,
+    Weights,
+    baseline_cost,
+)
 from eulen.accounts.metering import ACTION_POOL, USER_TURN_ACTIONS, Action, Pool
 
 
@@ -53,13 +63,24 @@ def test_base_weights_match_the_economics_table() -> None:
     silently change what a tier's allowance buys.
     """
     base = weights().per_action
+    # The three message weights are measured (`eval/economics/`); the rest are the same
+    # dollar figures as before, divided by the re-pegged credit so that re-pegging did not
+    # quietly make an attachment or a web search 4.25x dearer in real terms.
     assert base[Action.LOW_REASONING_MESSAGE] == Decimal("1")
-    assert base[Action.MEDIUM_REASONING_MESSAGE] == Decimal("2.5")
-    assert base[Action.HIGH_REASONING_MESSAGE] == Decimal("6")
-    assert base[Action.COUNCIL_DELIBERATION] == Decimal("30")
-    assert base[Action.ATTACHMENT_PROCESSING] == Decimal("84.21")
-    assert base[Action.DEEP_RESEARCH] == Decimal("2578.95")
-    assert base[Action.WEB_SEARCH_CALL] == Decimal("31.58")
+    assert base[Action.MEDIUM_REASONING_MESSAGE] == Decimal("1.3")
+    assert base[Action.HIGH_REASONING_MESSAGE] == Decimal("1.9123")
+    assert base[Action.COUNCIL_DELIBERATION] == Decimal("9.5615")
+    assert base[Action.ATTACHMENT_PROCESSING] == Decimal("21.6533")
+    assert base[Action.DEEP_RESEARCH] == Decimal("663.132")
+    assert base[Action.WEB_SEARCH_CALL] == Decimal("8.12")
+
+
+def test_council_is_five_high_reasoning_turns() -> None:
+    """§13.5 models Council as four panelists plus a synthesis pass, and
+    `council_panelist_count` reconciles the implementation against it. The weight has to
+    follow the High weight or the two drift — which is exactly what §13.5 warns against."""
+    base = weights().per_action
+    assert base[Action.COUNCIL_DELIBERATION] == 5 * base[Action.HIGH_REASONING_MESSAGE]
 
 
 @pytest.mark.parametrize("action", sorted(USER_TURN_ACTIONS))
@@ -91,7 +112,9 @@ def test_the_auxiliary_weight_is_additive_not_a_multiplier() -> None:
     resolved = weights()
     low = resolved.credits_for(Action.LOW_REASONING_MESSAGE)
     high = resolved.credits_for(Action.HIGH_REASONING_MESSAGE)
-    assert high - low == Decimal("5")  # 6 - 1, and not 6*1.4 - 1*1.4
+    base = resolved.per_action
+    gap = base[Action.HIGH_REASONING_MESSAGE] - base[Action.LOW_REASONING_MESSAGE]
+    assert high - low == gap  # and not gap scaled by w_aux
 
 
 def test_the_auxiliary_weight_is_configuration_not_a_constant() -> None:
@@ -102,15 +125,20 @@ def test_the_auxiliary_weight_is_configuration_not_a_constant() -> None:
     assert weights("0.8").credits_for(Action.LOW_REASONING_MESSAGE) == Decimal("1.8")
 
 
-def test_the_documented_headroom_consequence_holds() -> None:
-    """§18.3 states the consequence plainly and this pins it: at the calibrated
-    `w_aux = 1.2` a Low-reasoning turn reserves 2.2 credits, so Idle's 292-credit 5-hour
-    window admits at least 132 of them — and a Medium turn reserves 3.7."""
+def test_the_rescaling_preserved_what_a_window_delivers() -> None:
+    """The founder decision of 2026-09-22: re-pegging the credit changed what a credit
+    *is*, and capacities were rescaled so that a window buys the number of turns it bought
+    before. A student sees no change; the arithmetic underneath becomes true.
+
+    Idle's 5-hour window bought ~79 default-dial turns at 292 credits and 3.7 per turn. It
+    must still buy ~79 at 166 credits and the measured charge."""
+    settings = load_settings(Environment.TEST)
     resolved = weights()
-    low = resolved.credits_for(Action.LOW_REASONING_MESSAGE)
-    assert low == Decimal("2.2")
-    assert int(Decimal(292) / low) == 132
-    assert resolved.credits_for(Action.MEDIUM_REASONING_MESSAGE) == Decimal("3.7")
+    default = resolved.credits_for(Action.MEDIUM_REASONING_MESSAGE)
+
+    turns = Decimal(str(settings.credits_idle_5h)) / default
+
+    assert 78 <= float(turns) <= 80
 
 
 # ------------------------------------------------------------------- pool mapping ---
@@ -209,3 +237,96 @@ def test_a_model_call_defaults_to_no_tokens() -> None:
     settle path."""
     call = ModelCall(purpose=Purpose.ROUTER)
     assert (call.input_tokens, call.cached_input_tokens, call.output_tokens) == (0, 0, 0)
+
+
+# -------------------------------------------- the credit unit holds together ---
+
+MEASURED_COMPLETE_COST_USD: Final[dict[str, Decimal]] = {
+    "low": Decimal("0.0013356"),
+    "medium": Decimal("0.0015573"),
+    "high": Decimal("0.0020097"),
+}
+"""What one whole turn costs at each dial: the chat call plus the auxiliary work.
+
+`complete_turn_cost_usd` from `eval/economics/calibration.json` -- the mean chat cost at
+that dial over 216 measured turns, plus the mean auxiliary cost over 324. Pinned here
+rather than read from the file, so the assertion below tests the *configuration* rather
+than whether a file happens to be present.
+"""
+
+
+def test_the_cost_of_a_credit_is_the_baseline_times_the_margin() -> None:
+    """The two sources of truth for what a credit costs must not drift apart (§18.1).
+
+    **They had.** `CREDIT_COST_USD` was `0.00019 x 1.35`, and that `0.00019` implies an
+    input price of $0.08/M -- the rate recorded in August. It was corrected to the published
+    $0.06/M on 2026-09-10 and `baseline_cost()` followed; the configured constant did not,
+    so the two disagreed by 9.4% with nothing in the system to notice.
+
+    §18.1 wants both values environment-settable, so that a recalibration is a configuration
+    change rather than a release -- which rules out deriving one from the other in `config`,
+    since `config` does not import the application. This assertion is the other way of
+    making the drift impossible: a failing test rather than a silent disagreement.
+    """
+    settings = load_settings(Environment.TEST)
+    rates = TokenRates(
+        input_per_million=Decimal(str(settings.inference_input_price_per_million)),
+        output_per_million=Decimal(str(settings.inference_output_price_per_million)),
+        cached_input_per_million=(
+            None
+            if settings.inference_cached_input_price_per_million is None
+            else Decimal(str(settings.inference_cached_input_price_per_million))
+        ),
+    )
+
+    derived = baseline_cost(rates) * Decimal(str(settings.credit_safety_margin))
+
+    assert Decimal(str(settings.credit_cost_usd)) == derived.quantize(Decimal("0.00001"))
+
+
+def test_every_dial_consumes_its_window_at_the_same_rate() -> None:
+    """A weight is its dial's measured cost over the peg, so the dial cancels out (§18.3).
+
+    What that buys: **no mix of dials is cheaper or dearer to serve than any other**, so a
+    window's budget covers it whatever the student spends it on, and §18.6's absorption is
+    left to handle the per-turn variance it exists for rather than a systematic gap.
+
+    Before the 2026-09-22 calibration this was badly false -- a High turn was charged 7.2
+    credits and cost 2.7 Low-equivalents, while a Low turn was charged 2.2 and cost 1.8 --
+    so which dial a student preferred decided whether their window was profitable. A weight
+    edited without re-deriving it from a measured cost breaks this again, and the breakage
+    would otherwise stay invisible until a tier's margin moved.
+    """
+    settings = load_settings(Environment.TEST)
+    auxiliary = Decimal(str(settings.credit_weight_auxiliary))
+    credit = Decimal(str(settings.credit_cost_usd))
+    charge = {
+        "low": Decimal(str(settings.credit_weight_low)),
+        "medium": Decimal(str(settings.credit_weight_medium)),
+        "high": Decimal(str(settings.credit_weight_high)),
+    }
+
+    coverage = {
+        dial: MEASURED_COMPLETE_COST_USD[dial] / ((weight + auxiliary) * credit)
+        for dial, weight in charge.items()
+    }
+
+    expected = 1 / settings.credit_safety_margin
+    for dial, ratio in coverage.items():
+        assert float(ratio) == pytest.approx(expected, rel=0.01), (
+            f"{dial} consumes its window at a different rate from the others"
+        )
+
+
+def test_the_baseline_is_the_measured_low_reasoning_message() -> None:
+    """The peg is a measurement now, not a placeholder (§18.3).
+
+    `EULEN_UNIT_ECONOMICS.md` §1.2 called its 800/700 shape ASSUMED in its own words,
+    because no traffic existed. This pins that the constants are the measured ones, so that
+    reverting them is a deliberate act with a red test rather than an edit nobody sees.
+    """
+    assert (
+        BASELINE_INPUT_TOKENS,
+        BASELINE_CACHED_INPUT_TOKENS,
+        BASELINE_OUTPUT_TOKENS,
+    ) == (2609, 433, 3199)

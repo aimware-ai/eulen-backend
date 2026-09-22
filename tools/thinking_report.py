@@ -388,8 +388,36 @@ def economics(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
             "estimated_credits_mean": float(np.mean(total("estimated_credits") or [0])),
             "answer_words_mean": float(np.mean([r["answer_words"] for r in arm_rows])),
             "grounded_rate": float(np.mean([1.0 if r["grounded"] else 0.0 for r in arm_rows])),
+            "by_language": _language_costs(arm_rows),
         }
     return out
+
+
+def _language_costs(arm_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """One arm's real cost split by language, and the ratio between them.
+
+    Computed here rather than anywhere else because it is the figure §22.1's equality
+    commitment is measured against, and an earlier version of `eval/thinking/REPORT.md`
+    stated it from arithmetic done by hand that did not match these rows. A number that
+    matters is a number the tool produces.
+
+    `ratio` is Arabic over English, so it reads as "what the same turn costs in Arabic".
+    Null where either language has no settled row in this arm, rather than a ratio against
+    zero.
+    """
+    costs: dict[str, list[float]] = defaultdict(list)
+    for row in arm_rows:
+        if row.get("real_cost_usd"):
+            costs[row["language"]].append(float(row["real_cost_usd"]))
+    means = {language: float(np.mean(values)) for language, values in costs.items() if values}
+    english, arabic = means.get("en"), means.get("ar")
+    return {
+        "usd_per_turn_mean": means,
+        "turns": {language: len(values) for language, values in costs.items()},
+        "ratio_ar_over_en": (
+            round(arabic / english, 4) if english and arabic is not None else None
+        ),
+    }
 
 
 def subscription_projection(money: dict[str, dict[str, Any]]) -> dict[str, Any]:

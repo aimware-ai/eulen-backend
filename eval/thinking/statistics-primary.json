@@ -710,7 +710,18 @@
       "settled_credits_mean": 2.954966513888889,
       "estimated_credits_mean": 3.6999999999999997,
       "answer_words_mean": 472.7083333333333,
-      "grounded_rate": 0.4583333333333333
+      "grounded_rate": 0.4583333333333333,
+      "by_language": {
+        "usd_per_turn_mean": {
+          "en": 0.0004592033333333333,
+          "ar": 0.000569125
+        },
+        "turns": {
+          "en": 36,
+          "ar": 36
+        },
+        "ratio_ar_over_en": 1.2394
+      }
     },
     "max": {
       "turns": 72,
@@ -742,7 +753,18 @@
       "settled_credits_mean": 9.60941086111111,
       "estimated_credits_mean": 3.6999999999999997,
       "answer_words_mean": 438.9583333333333,
-      "grounded_rate": 0.4027777777777778
+      "grounded_rate": 0.4027777777777778,
+      "by_language": {
+        "usd_per_turn_mean": {
+          "en": 0.0014559433333333333,
+          "ar": 0.0018881316666666665
+        },
+        "turns": {
+          "en": 36,
+          "ar": 36
+        },
+        "ratio_ar_over_en": 1.2968
+      }
     },
     "medium": {
       "turns": 72,
@@ -774,7 +796,18 @@
       "settled_credits_mean": 5.317595777777778,
       "estimated_credits_mean": 3.6999999999999997,
       "answer_words_mean": 491.69444444444446,
-      "grounded_rate": 0.4583333333333333
+      "grounded_rate": 0.4583333333333333,
+      "by_language": {
+        "usd_per_turn_mean": {
+          "en": 0.0008256150000000001,
+          "ar": 0.001024908333333333
+        },
+        "turns": {
+          "en": 36,
+          "ar": 36
+        },
+        "ratio_ar_over_en": 1.2414
+      }
     },
     "minimal": {
       "turns": 72,
@@ -806,7 +839,18 @@
       "settled_credits_mean": 5.2205268333333334,
       "estimated_credits_mean": 3.6999999999999997,
       "answer_words_mean": 465.6666666666667,
-      "grounded_rate": 0.4305555555555556
+      "grounded_rate": 0.4305555555555556,
+      "by_language": {
+        "usd_per_turn_mean": {
+          "ar": 0.0009721633333333332,
+          "en": 0.0008445799999999999
+        },
+        "turns": {
+          "ar": 36,
+          "en": 36
+        },
+        "ratio_ar_over_en": 1.1511
+      }
     },
     "high": {
       "turns": 72,
@@ -838,7 +882,18 @@
       "settled_credits_mean": 7.5529262500000005,
       "estimated_credits_mean": 3.6999999999999997,
       "answer_words_mean": 404.34722222222223,
-      "grounded_rate": 0.4027777777777778
+      "grounded_rate": 0.4027777777777778,
+      "by_language": {
+        "usd_per_turn_mean": {
+          "en": 0.0012897016666666666,
+          "ar": 0.0013387166666666665
+        },
+        "turns": {
+          "en": 36,
+          "ar": 36
+        },
+        "ratio_ar_over_en": 1.038
+      }
     },
     "low": {
       "turns": 72,
@@ -870,7 +925,18 @@
       "settled_credits_mean": 4.913237555555556,
       "estimated_credits_mean": 3.6999999999999997,
       "answer_words_mean": 477.69444444444446,
-      "grounded_rate": 0.4166666666666667
+      "grounded_rate": 0.4166666666666667,
+      "by_language": {
+        "usd_per_turn_mean": {
+          "en": 0.0007525716666666667,
+          "ar": 0.0009572350000000002
+        },
+        "turns": {
+          "en": 36,
+          "ar": 36
+        },
+        "ratio_ar_over_en": 1.272
+      }
     },
     "xhigh": {
       "turns": 72,
@@ -902,7 +968,18 @@
       "settled_credits_mean": 9.508826541666668,
       "estimated_credits_mean": 3.6999999999999997,
       "answer_words_mean": 457.59722222222223,
-      "grounded_rate": 0.3472222222222222
+      "grounded_rate": 0.3472222222222222,
+      "by_language": {
+        "usd_per_turn_mean": {
+          "ar": 0.0019143533333333337,
+          "en": 0.0013947183333333332
+        },
+        "turns": {
+          "ar": 36,
+          "en": 36
+        },
+        "ratio_ar_over_en": 1.3726
+      }
     }
   },
   "subscription_projection": {

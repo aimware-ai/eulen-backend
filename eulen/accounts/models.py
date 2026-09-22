@@ -100,17 +100,30 @@ class ReasoningTemperature(StrEnum):
 DEFAULT_REASONING_TEMPERATURE: Final = ReasoningTemperature.MEDIUM
 """Where the dial sits for an account that has never moved it.
 
-**[DECIDED — founder, 2026-08-24]** No upstream document fixed the starting position, and
-it is a user-visible product decision rather than an implementation detail: it decides
-what a student's first turn feels like, and — at §18.3's weights — what a tier's window
-actually buys, since a Medium message costs 2.5 credits against a Low message's 1.
+**[DECIDED — founder, 2026-08-24, and confirmed against measurement 2026-09-20.]** No
+upstream document fixed the starting position, and it is a user-visible product decision
+rather than an implementation detail: it decides what a student's first turn feels like,
+and — at §18.3's weights — what a tier's window actually buys.
 
-Recorded here rather than assumed, because `economics/`'s illustrative action mix assumes
-Low-dominant traffic (80% Low in the baseline scenario) and the bucket capacities were
-derived on that basis. Whether a Medium default moves real traffic far enough from that
-mix to matter is a measurement §25.2's ledger takes, not a question this default answers
-— and §33.1 item 2 already routes a large enough divergence back to the founders as a
-bucket-sizing question.
+**It is now a measured default rather than an assumed one, and the distinction is the
+point.** `eval/thinking/` ran 504 primary and 252 held-out turns through this path at every
+reasoning effort the route accepts, in both languages, judged blind by three independent
+sources. **No rung separated from any other on answer quality** — every preregistered
+comparison was null after Holm correction on both splits, and the reliability gate failed
+on English, which under the preregistration means no judge-derived ranking is reportable at
+all. The founders kept `MEDIUM` on 2026-09-20 knowing that.
+
+So what changed here is not the value but its standing: this is the position the product
+was measured at and held, rather than the position nobody had tested. A future change to it
+is a change to a measured baseline, and `eval/thinking/REPORT.md` is what it has to argue
+against.
+
+**The traffic-mix question that used to sit here has been answered.** It read: whether a
+Medium default moves real traffic far enough from `economics/`'s Low-dominant illustrative
+mix to matter is a measurement §25.2's ledger takes. It did matter — not because of the
+mix, but because the weights themselves were assumed. §18.3's weights and the cost of a
+credit were re-derived from measured traffic on 2026-09-22 (`eval/economics/`), and the
+dial's three positions are now priced at what they actually cost.
 """
 
 DEFAULT_LANGUAGE: Final = Language.EN

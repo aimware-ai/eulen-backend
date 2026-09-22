@@ -1,0 +1,30 @@
+{
+  "wrote": [
+    "C:\\Users\\moh19\\AppData\\Local\\Temp\\claude\\C--Users-moh19-OneDrive-Desktop-aimware-eulen-backend\\259b781e-b866-43af-b9d5-c5f2d01d31c9\\scratchpad\\econ-run\\calls.jsonl",
+    "C:\\Users\\moh19\\AppData\\Local\\Temp\\claude\\C--Users-moh19-OneDrive-Desktop-aimware-eulen-backend\\259b781e-b866-43af-b9d5-c5f2d01d31c9\\scratchpad\\econ-run\\turns.jsonl"
+  ],
+  "split": "all",
+  "dials": [
+    "low",
+    "medium",
+    "high"
+  ],
+  "languages": [
+    "en",
+    "ar"
+  ],
+  "scenarios": 18,
+  "units": 108,
+  "turns_indexed": 324,
+  "calls_collected": 1089,
+  "calls_refused": 0,
+  "seed": 20260921,
+  "concurrency": 6,
+  "model": "deepseek-ai/DeepSeek-V4-Flash-0731",
+  "rates_per_million": {
+    "input": "0.06",
+    "cached_input": "0.015",
+    "output": "0.18"
+  },
+  "failures": []
+}

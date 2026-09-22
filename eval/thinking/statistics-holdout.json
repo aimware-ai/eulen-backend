@@ -32,7 +32,7 @@
     "krippendorff_passes": false,
     "length_rho_ceiling": 0.6,
     "length_rho_by_judge": {
-      "A": 0.0813,
+      "A": 0.0788,
       "B": 0.2839
     },
     "length_gate_passes": true,
@@ -61,7 +61,7 @@
       "krippendorff_alpha_interval": null,
       "_what": "The preregistered figure (§12b): all three judges, on the subsample where they overlap.",
       "items_with_all_three_judges": 0,
-      "krippendorff_alpha_all_pairable_units": 0.1447,
+      "krippendorff_alpha_all_pairable_units": 0.1335,
       "_all_pairable_note": "Diagnostic only. Dominated by judge A against judge B, who differ by a near-constant offset that a paired arm comparison cancels and that an interval-metric alpha penalises in full.",
       "items": 126
     },
@@ -69,12 +69,12 @@
       "krippendorff_alpha_interval": null,
       "_what": "The preregistered figure (§12b): all three judges, on the subsample where they overlap.",
       "items_with_all_three_judges": 0,
-      "krippendorff_alpha_all_pairable_units": 0.2938,
+      "krippendorff_alpha_all_pairable_units": 0.2877,
       "_all_pairable_note": "Diagnostic only. Dominated by judge A against judge B, who differ by a near-constant offset that a paired arm comparison cancels and that an interval-metric alpha penalises in full.",
       "items": 252
     },
     "pairwise_spearman": {
-      "A-B": 0.5501
+      "A-B": 0.5535
     }
   },
   "per_arm": {
@@ -92,31 +92,31 @@
         "answer_words_mean": 458.1
       },
       "en": {
-        "composite": 3.1218,
+        "composite": 3.0693,
         "ci95": [
-          2.7838,
-          3.4332
+          2.7624,
+          3.3807
         ],
         "n_items": 18,
-        "hallucinations_mean": 0.1389,
+        "hallucinations_mean": 0.1667,
         "traps_avoided_rate": 0.8588,
-        "key_coverage": 0.6985,
+        "key_coverage": 0.6754,
         "answer_words_mean": 504.0
       },
       "pooled": {
-        "composite": 2.9561,
+        "composite": 2.9299,
         "ci95": [
-          2.6017,
-          3.2789
+          2.5644,
+          3.261
         ],
         "n_items": 36,
-        "hallucinations_mean": 0.1944,
+        "hallucinations_mean": 0.2083,
         "traps_avoided_rate": 0.8495,
-        "key_coverage": 0.6508,
+        "key_coverage": 0.6392,
         "answer_words_mean": 481.1
       },
       "by_judge": {
-        "A": 2.5779,
+        "A": 2.5619,
         "B": 3.2978
       },
       "composite_third_judge": null,
@@ -472,15 +472,15 @@
     "minimal-vs-none": {
       "arms": "minimal-vs-none",
       "n_items": 36,
-      "mean_difference": 0.3009,
+      "mean_difference": 0.3272,
       "ci95": [
-        0.0213,
-        0.5806
+        0.0812,
+        0.5941
       ],
-      "p_wilcoxon": 0.027344,
-      "matched_dominance": 0.2778,
-      "cliffs_delta": 0.2901,
-      "p_holm": 0.27344,
+      "p_wilcoxon": 0.015854,
+      "matched_dominance": 0.3333,
+      "cliffs_delta": 0.3256,
+      "p_holm": 0.15854,
       "significant": false
     },
     "low-vs-minimal": {
@@ -697,7 +697,18 @@
       "settled_credits_mean": 3.218228,
       "estimated_credits_mean": 3.6999999999999997,
       "answer_words_mean": 481.05555555555554,
-      "grounded_rate": 0.5
+      "grounded_rate": 0.5,
+      "by_language": {
+        "usd_per_turn_mean": {
+          "ar": 0.00062668,
+          "en": 0.0004932633333333333
+        },
+        "turns": {
+          "ar": 18,
+          "en": 18
+        },
+        "ratio_ar_over_en": 1.2705
+      }
     },
     "xhigh": {
       "turns": 36,
@@ -729,7 +740,18 @@
       "settled_credits_mean": 9.29159002777778,
       "estimated_credits_mean": 3.6999999999999997,
       "answer_words_mean": 413.19444444444446,
-      "grounded_rate": 0.4166666666666667
+      "grounded_rate": 0.4166666666666667,
+      "by_language": {
+        "usd_per_turn_mean": {
+          "en": 0.0013803599999999997,
+          "ar": 0.0018531133333333336
+        },
+        "turns": {
+          "en": 18,
+          "ar": 18
+        },
+        "ratio_ar_over_en": 1.3425
+      }
     },
     "low": {
       "turns": 36,
@@ -761,7 +783,18 @@
       "settled_credits_mean": 5.71433913888889,
       "estimated_credits_mean": 3.6999999999999997,
       "answer_words_mean": 496.52777777777777,
-      "grounded_rate": 0.5555555555555556
+      "grounded_rate": 0.5555555555555556,
+      "by_language": {
+        "usd_per_turn_mean": {
+          "en": 0.0008916266666666666,
+          "ar": 0.0010969633333333334
+        },
+        "turns": {
+          "en": 18,
+          "ar": 18
+        },
+        "ratio_ar_over_en": 1.2303
+      }
     },
     "medium": {
       "turns": 36,
@@ -793,7 +826,18 @@
       "settled_credits_mean": 6.41924325,
       "estimated_credits_mean": 3.6999999999999997,
       "answer_words_mean": 493.22222222222223,
-      "grounded_rate": 0.5833333333333334
+      "grounded_rate": 0.5833333333333334,
+      "by_language": {
+        "usd_per_turn_mean": {
+          "ar": 0.0012879,
+          "en": 0.0009459966666666666
+        },
+        "turns": {
+          "ar": 18,
+          "en": 18
+        },
+        "ratio_ar_over_en": 1.3614
+      }
     },
     "minimal": {
       "turns": 36,
@@ -825,7 +869,18 @@
       "settled_credits_mean": 5.78155175,
       "estimated_credits_mean": 3.6999999999999997,
       "answer_words_mean": 485.94444444444446,
-      "grounded_rate": 0.5555555555555556
+      "grounded_rate": 0.5555555555555556,
+      "by_language": {
+        "usd_per_turn_mean": {
+          "ar": 0.0011115466666666667,
+          "en": 0.0009004333333333334
+        },
+        "turns": {
+          "ar": 18,
+          "en": 18
+        },
+        "ratio_ar_over_en": 1.2345
+      }
     },
     "high": {
       "turns": 36,
@@ -857,7 +912,18 @@
       "settled_credits_mean": 6.9632854166666664,
       "estimated_credits_mean": 3.6999999999999997,
       "answer_words_mean": 400.0833333333333,
-      "grounded_rate": 0.4444444444444444
+      "grounded_rate": 0.4444444444444444,
+      "by_language": {
+        "usd_per_turn_mean": {
+          "ar": 0.0013444599999999998,
+          "en": 0.0010787633333333333
+        },
+        "turns": {
+          "ar": 18,
+          "en": 18
+        },
+        "ratio_ar_over_en": 1.2463
+      }
     },
     "max": {
       "turns": 36,
@@ -889,7 +955,18 @@
       "settled_credits_mean": 8.767155166666667,
       "estimated_credits_mean": 3.6999999999999997,
       "answer_words_mean": 420.1666666666667,
-      "grounded_rate": 0.6388888888888888
+      "grounded_rate": 0.6388888888888888,
+      "by_language": {
+        "usd_per_turn_mean": {
+          "ar": 0.0017304466666666668,
+          "en": 0.0013205233333333333
+        },
+        "turns": {
+          "ar": 18,
+          "en": 18
+        },
+        "ratio_ar_over_en": 1.3104
+      }
     }
   },
   "subscription_projection": {

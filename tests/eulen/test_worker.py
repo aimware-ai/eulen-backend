@@ -39,6 +39,7 @@ from eulen.data.engine import Database
 from eulen.data.redis import NAMESPACE, KeyRole, RedisNotConfiguredError
 from eulen.knowledge.external.jobs import refresh_retractions
 from eulen.knowledge.ingestion.jobs import ingest_attachment, ingest_book_library
+from eulen.knowledge.jobs import sweep_superseded_chunks
 from eulen.retention.jobs import generate_weekly_recaps, record_activity
 from eulen.security.jobs import (
     CONTEXT_DATABASE,
@@ -119,6 +120,11 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
     style retries" §24.1 already anticipated — §25.3's metrics snapshot, and §4.5's usage
     rollup. Every one is a recurring system-owned row seeded by the dispatcher at startup
     (§24.4), and every one schedules its own successor before it does any work.
+
+    §10.3.6's corpus retention sweep joins them: superseding a chunk rather than deleting
+    one keeps a released answer's citation resolvable, and this is what stops the text it
+    retains growing without bound. It is the one row on this queue seeded *due in a day*
+    rather than immediately — nothing is wrong while it has not run.
     """
     assert QUEUE_FUNCTIONS[JobQueue.SCHEDULED] == (
         refresh_disposable_domains,
@@ -129,6 +135,7 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
         deliver_outbound_events,
         snapshot_health,
         roll_usage_windows,
+        sweep_superseded_chunks,
     )
 
 

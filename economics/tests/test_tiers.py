@@ -1,5 +1,6 @@
 import math
 
+from eulen_economics.actions import baseline_unit_cost
 from eulen_economics.providers import default_config
 from eulen_economics.tiers import derive_bucket_capacities
 
@@ -7,8 +8,16 @@ from eulen_economics.tiers import derive_bucket_capacities
 def test_idle_budget_matches_hand_calculation():
     config = default_config()
     caps = derive_bucket_capacities(config, "idle")
-    # $1.00 target COGS / ($0.00019 * 1.35 safety-padded cost-per-credit)
-    expected_cost_per_credit = 0.00019 * 1.35
+    # $1.00 target COGS / the measured, margin-inclusive cost per credit. Was
+    # `0.00019 * 1.35` -- an input price superseded on 2026-09-10 and a token shape
+    # superseded on 2026-09-22 (see providers.py).
+    #
+    # Built from the package's own baseline and margin rather than from a literal, so it
+    # keeps asserting the *relationship* -- budget over margin-inclusive unit cost -- when
+    # either input is next recalibrated.
+    expected_cost_per_credit = baseline_unit_cost(config) * (
+        1 + config.safety_margin.padding_fraction
+    )
     expected_monthly = 1.00 / expected_cost_per_credit
     assert math.isclose(caps.cost_per_credit_usd, expected_cost_per_credit, rel_tol=1e-6)
     assert math.isclose(caps.monthly_credit_budget, expected_monthly, rel_tol=1e-6)
@@ -35,13 +44,23 @@ def test_5day_to_5hour_ratio_matches_benchmark_recommendation():
         assert math.isclose(ratio, 3.25, rel_tol=1e-6)
 
 
-def test_5hour_bucket_unchanged_by_the_ratio_widening():
+def test_the_widening_comes_from_the_5_day_bucket_not_the_5_hour_one():
     # The widening must come entirely from growing the 5-day bucket, not from
     # shrinking the already research-validated 5-hour bucket (see the
     # derivation comment in providers.py's default_tiers()).
+    #
+    # Asserted as the ratio rather than as a credit count. The count moved on 2026-09-22
+    # -- a credit costs 3.4x what this package believed, so a fixed dollar ceiling buys
+    # proportionally fewer of them -- while the property the test is named for did not.
     config = default_config()
+    tier = config.tiers["mach"]
     caps = derive_bucket_capacities(config, "mach")
-    assert math.isclose(caps.bucket_5h_credits, 731, abs_tol=1)
+    expected_5h = (
+        caps.monthly_credit_budget
+        * tier.bucket_5d_fraction_of_monthly
+        * tier.bucket_5h_fraction_of_5d
+    )
+    assert math.isclose(caps.bucket_5h_credits, expected_5h, rel_tol=1e-9)
 
 
 def test_tier_multipliers_are_independent_of_safety_margin():
