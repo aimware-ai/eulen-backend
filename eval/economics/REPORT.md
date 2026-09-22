@@ -373,3 +373,213 @@ the configuration has been updated is therefore a check rather than a proposal**
 `measure` writes one row per model call with its purpose and reservation, and one row per
 turn with its dial, language, scenario and position in the thread. Every figure in §4
 onward is computed from those two files and nothing else.
+
+---
+
+## 10. Conversation depth, instrumented (2026-09-22)
+
+§18.3 charges a flat weight per turn and the measured cost of a turn grows with the
+conversation behind it. Nothing in §25.2's stream could express that, so the one dimension
+the credit model is blind to was also the one the ledger could not measure.
+
+**Three dimensions added to `CostEvent`; two that were already there were left alone.** The
+dial is the `action` — §18.3 prices the three positions as three separate actions — and the
+cache behaviour is `cached_input_tokens` itself. What was missing is depth, language and
+grounding.
+
+| Field | What it answers |
+|---|---|
+| `thread_depth` | what a turn costs at depth *k*, and how often depth *k* happens |
+| `language` | §22.1.1's measured cost difference, as a query rather than a re-run |
+| `passage_count` | how much of region B a grounded turn carries, beside its cache share |
+
+**Depth is an ordinal, never a thread identifier.** The distribution falls out of the counts
+on its own — the turns recorded at depth ≥ *k* are exactly the conversations that reached
+depth *k* — so a thread id would answer the same question and additionally let anyone
+reassemble one student's conversation out of the analytics store.
+
+Every call a turn makes carries the same depth, including the memory-lifecycle judge that
+settles *after* the turn on a different path (§11.3). That matters: auxiliary work is a
+fifth of a long conversation's cost, and a depth aggregate that saw only the generation
+would understate it.
+
+`tools/ledger.py --report depth` reads both halves out of one aggregate — cost per turn by
+depth, and the survival curve. It applies nothing.
+
+## 11. The prefix cache, fixed and measured
+
+### 11.1 What was wrong
+
+§32.29's rule is that per-turn-varying content must not be emitted before shared content,
+because it invalidates the prefix cache. The implementation applied it at one boundary and
+not the next: region B held the student snapshot *and* the retrieved passages, and both were
+emitted before region C.
+
+**Region C is shared content.** The history is append-only — turn *k+1*'s is turn *k*'s with
+two messages added — which is precisely the shape a prefix cache rewards. Emitting the
+passages in front of it invalidated all of it on every grounded turn, and did so most on the
+turns whose history was longest.
+
+Measured over the 756 settled turns already in `eval/thinking/`: **grounded turns cached
+9.6% of their input, ungrounded turns 34.6%.**
+
+### 11.2 The fix, and the A/B that measures it
+
+The passages now sit **after** the history, immediately before the question they were
+retrieved to answer. Everything byte-stable — region A, the catalog, the snapshot, the
+history — is emitted in front of them. §8.4's *fitting* order is untouched; only emission
+moved.
+
+`tools/prefix_cache_layout.py` sends the same 10-turn grounded conversation to the live
+route in both layouts, salted apart so neither inherits the other's cache
+(`eval/economics/cache_layout.json`):
+
+| | Passages **before** history | Passages **after** history |
+|---|---|---|
+| Cached share, pooled | **5.9%** | **44.9%** |
+| Cached tokens, turn 1 → 10 | 0 → 512 *(plateaus)* | 256 → **7,168** *(tracks the history)* |
+| Cached share, turn 1 → 10 | 11.3% → **4.6%** *(falls)* | 9.7% → **64.2%** *(rises)* |
+| Uncached input per turn | grows **+949 tokens/turn** | **flat at 4,040 ± 68** |
+| Prompt tokens, total | 69,013 | 68,993 *(identical content)* |
+| **Input cost** | $0.003956 | **$0.002746 — 30.6% less** |
+
+**The structural result matters more than the 30.6%.** Before, the cache could only ever
+serve the fixed prefix in front of the passages, so cached tokens plateaued at 512 while
+uncached input grew linearly — a conversation cost **O(n²)** in turns. After, uncached input
+is flat and a conversation costs **O(n)**.
+
+### 11.3 Quality
+
+Content, framing and ordering *within* region B are unchanged; only the block's position
+moved. 57 tests across context assembly and the grounded-turn path — citation production,
+§10.12 enforcement, the corrective regeneration — pass unchanged, and a new test fails
+against the old order.
+
+The move is also independently supported: Liu et al., *Lost in the Middle* (TACL 2024)
+report a U-shaped position curve, with accuracy falling substantially for content in the
+middle of a context. The old layout pushed the passages toward the middle as a conversation
+grew; they now sit at the end, the strongest position.
+
+**What is not measured:** Eulen's own answer quality under the new layout, against a judge.
+The evidence above is a position-effect result from the literature plus an unchanged test
+suite, not an Eulen A/B on answer quality. Settling it properly means a judge run on the
+gold set, which is the one experiment this work did not buy.
+
+### 11.4 Effect on the calibration
+
+The peg was measured under the old layout, so it is now slightly conservative. At the
+calibration's depth (3-turn threads) the cache fix saves 9.8% / 7.2% / 0.05% of input on
+turns 1–3, and input is about 39% of a turn's cost — so the peg overstates by **1–2%**, well
+inside the 19.07% margin. **The calibration is not re-run**; a 1–2% conservative peg is not
+a defect, and re-measuring it would spend real money to move a number by less than its own
+confidence interval.
+
+## 12. Does the credit model need a depth term? No.
+
+The previous analysis extrapolated from 3-turn threads and suggested one. That
+extrapolation is now testable against two things it did not have: the cache fix, and
+published depth evidence.
+
+### 12.1 What the fix did to break-even
+
+| Dial | Break-even depth, before | after |
+|---|---|---|
+| Low | 7 | **18** |
+| Medium (default) | 5 | **9** |
+| High | 8 | **19** |
+
+### 12.2 Against published depth
+
+`DEPTH_EVIDENCE.md` collects it: three in-the-wild corpora, two at million-conversation
+scale, agree on **median 2, P75 ≤ 4, about 3.7% beyond 10 turns.** Assigned-task tutoring
+studies run far deeper (9–160 turns) and are a different product mode, recorded but not used
+as the baseline.
+
+Fitting a power law to those statistics and weighting by *turns* rather than conversations:
+
+| Longest conversation modelled | Turn-weighted mean depth | cost/charge before | **after** |
+|---|---|---|---|
+| 20 turns | 2.8 | 0.97× | **0.95×** |
+| 50 turns | 4.7 | 1.02× | **0.97×** |
+| 100 turns | 7.3 | 1.08× | **0.99×** |
+| 200 turns | 11.7 | 1.19× | **1.02×** |
+| 400 turns | 18.9 | 1.36× | **1.07×** |
+
+Flat charging leaked in four of five scenarios before the fix and holds in three of five
+after, with the worst residual falling from **36% to 7%**.
+
+### 12.3 A depth term would now make things worse
+
+| Scheme | CV of cost per charged credit | max/min |
+|---|---|---|
+| Flat per-turn, **before** the cache fix | 39.6% | 3.62× |
+| Flat per-turn, **after** the cache fix | **15.8%** | **1.79×** |
+| Depth-weighted ×(1 + k/30), after the fix | 19.9% | 2.12× |
+
+**The depth term over-corrects**, because the cache fix already removed what it was
+correcting for. It would also cost a student on a long conversation 57% of their turns —
+79 down to 34 in an Idle 5-hour window at depth 80 — to fix a residual that is inside the
+margin.
+
+**Conclusion: flat per-turn charging is retained, and nothing in §18.3 changes.** The fix
+was in the prompt layout, not the price list.
+
+### 12.4 The remaining uncertainty, stated exactly
+
+**Cost depends on the tail of the depth distribution, and nothing published pins the tail
+down.** Every row of the table in §12.2 reproduces WildChat's published statistics and they
+differ only in how long the longest conversations run — a 6.8× swing in the quantity the
+economics is sensitive to. §8.1's 262,144-token budget bounds it at roughly 285 turns, which
+is a real ceiling but not a tight one.
+
+This is why directive 1 came first. `tools/ledger.py --report depth` reports the
+turn-weighted mean depth directly, and the moment there is traffic it replaces the whole of
+§12.2 with a measurement. **If it comes back above about 9 at the default dial, revisit
+this.**
+
+## 13. The monthly COGS ceilings, derived
+
+`EULEN_UNIT_ECONOMICS.md` §5.1 held three unsourced numbers. They are now derived and
+cross-checked; two survive unchanged and the third is qualified.
+
+| Tier | Ceiling | Target GM | Inference ≈ 23% of revenue | AI-native GM band 50–60% | Verdict |
+|---|---|---|---|---|---|
+| Mach ($10/mo) | $2.50 | 75% | **$2.30** | $4.00 – $5.00 | **corroborated, conservative** |
+| Escape ($30/mo) | $6.00 | 80% | **$6.90** | $12.00 – $15.00 | **corroborated, conservative** |
+| Idle (free) | $1.00 | n/a — this is CAC | n/a | n/a | **optimistic** |
+
+The paid ceilings land within 8% of the independent inference-share benchmark, and the
+gross margins they imply (75%, 80%) are *more* conservative than the 50–60% band AI-native
+companies are reported to achieve.
+
+**Idle is not a margin question.** It earns nothing, so its ceiling is what Eulen may spend
+serving free students to acquire a paying one. At Mach's 75% margin a subscriber contributes
+$7.50/month, and LTV:CAC ≥ 3:1 with published freemium conversion (2–5% base case, 8–15%
+top quartile) gives **$0.10–$0.50 per free user-month** in the base case and $0.80 only at
+top-quartile conversion with a 12-month paid life. **$1.00 sits above the base case.**
+
+Measured against the simulator's own usage distribution, the population-average Idle student
+costs **$0.52/month** — at the top of the defensible range.
+
+**Retained, not changed, and now with a named falsifier:** the two inputs that would move it
+— Eulen's real freemium conversion and a student's real paid lifetime — cannot be known
+before launch, and swapping one unmeasurable number for another is not an improvement.
+**If conversion lands below 5%, Idle's ceiling should fall to $0.50.**
+
+### 13.1 The "1.95× over the ceiling" finding, resolved
+
+§5.1 of this report flagged that every tier delivers 1.95× what its ceiling supports. That
+is a statement about a student who **exhausts every window**. Total COGS does not follow
+that student — it follows the population average:
+
+| Tier | Ceiling | Median student | **Population mean** | P95 student | Fully-exhausting |
+|---|---|---|---|---|---|
+| Idle | $1.00 | $0.22 | **$0.52** | $2.45 | $3.07 |
+| Mach | $2.50 | $0.22 | **$0.59** | $2.45 | $7.67 |
+| Escape | $6.00 | $0.22 | **$0.63** | $2.45 | $18.41 |
+
+**Every tier is comfortably inside its ceiling on the average and over it at the maximum**,
+which is the correct shape for a capacity guard: §5.2 sizes buckets so the worst case is
+bounded, while §5.1's ceilings describe the budget. Conflating the two produced an alarming
+ratio out of a healthy system. Both readings are now stated separately in
+`EULEN_UNIT_ECONOMICS.md` §5.1.1.

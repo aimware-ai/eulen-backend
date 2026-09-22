@@ -265,6 +265,7 @@ against §32.72's `activity` dimension, so `tools.ledger --report register` repr
 | 33.1/2 — `w_aux`, before traffic | `uv run python -m tools.aux_overhead --turns 40 --out eval/launch/aux_overhead.json` | §18.3's coefficient over real turns, from §25.2's own cost events — see below |
 | 33.1/2 — `w_aux`, from traffic | `uv run python -m tools.ledger --report w-aux --days 30` | The same coefficient from Tinybird, once real students exist |
 | 33.1/2 — `w_aux`, calibration | `uv run --env-file .env python -m tools.economics_calibration derive` | Superseded 2026-09-22: `w_aux` is now the measured auxiliary cost over the measured peg, with no selection rule in between — see below |
+| Conversation depth | `uv run --env-file .env python -m tools.ledger --report depth --days 30` | **The one dimension the flat per-turn weight is blind to.** Reports cost per turn by depth *and* the depth distribution, from one aggregate. Needs production traffic; until then see `eval/economics/DEPTH_EVIDENCE.md` |
 | 33.1/8 — language threshold | `uv run python -m tools.language_threshold --out eval/launch/language_threshold.json` | Sweeps §10.7.1's accept threshold over the gold set and a live DOAJ sample |
 | 33.1/5 — pixel retrieval, corpus | `uv run --env-file .env --group ingest python -m tools.pixel_corpus --out eval/pixel/books-v1` | Materialises the 74-document bilingual page corpus. Downloads and renders; the PDFs and caches are gitignored, the manifest is committed. **Measured 2026-09-16** |
 | 33.1/5 — pixel retrieval, run | `uv run --env-file .env --group ingest python -m tools.pixel_retrieval --corpus eval/pixel/books-v1` | Five arms over that corpus, writing `report.json` beside the manifest. **`do not adopt`** on the pre-registered rule — see below. Re-runs are near-free: page vectors and OCR pages are cached, so only what is missing is billed |
@@ -308,6 +309,31 @@ item is only "settled" where something was measured.
 | 8 — language threshold | **Settled; 0.25 stands** | Zero errors at 0.25 on 216 gold records; clean interval 0.01–0.67. 59 of 150 live DOAJ "Arabic" records (39.3%) are not Arabic, all rejected | `eval/launch/language_threshold.json` |
 | 9 — OpenAlex | **Settled; stay metered** | 0.88 academic consultations per turn (187/212, counted); the $1/day allowance covers ~34,500 turns a month, so the snapshot cannot win on cost at launch volume | `eval/launch/openalex_metered_vs_snapshot.json` |
 
+### The prefix cache — region B reordered, 2026-09-22
+
+**What changed:** retrieved passages are now emitted *after* the conversation history,
+immediately before the question. They used to sit in front of it, which invalidated the
+whole history on every grounded turn.
+
+**Measured A/B against the live route**, same 10-turn grounded conversation both ways
+(`tools/prefix_cache_layout.py`, `eval/economics/cache_layout.json`):
+
+| | before | after |
+|---|---|---|
+| cached share | 5.9% | **44.9%** |
+| uncached input per turn | grows +949/turn | **flat at 4,040** |
+| input cost | — | **30.6% less** |
+| conversation cost scales as | O(n²) in turns | **O(n)** |
+
+**What to watch.** `cached_input_tokens` on the cost stream is the live signal. Cache share
+should now *rise* with `thread_depth`, not fall — `tools.ledger --report depth` prints
+`cached_share` per band for exactly this. A band series that falls with depth means
+something has been emitted in front of the history again, and the test that pins it is
+`test_retrieved_passages_are_emitted_after_the_history_they_would_invalidate`.
+
+**What this did not change:** the peg. It was measured under the old layout and is now 1–2%
+conservative, which is inside the 19.07% margin. The calibration is deliberately not re-run.
+
 ### The credit model — re-derived from measured traffic, 2026-09-22
 
 **What changed, in one line: nothing a student receives, and every number describing it.**
@@ -333,11 +359,14 @@ item is only "settled" where something was measured.
 2. **A window is now budgeted above what it costs.** 1.19× headroom, against a 0.61×
    shortfall before. An exhausted Idle 5-hour window costs **$0.123**; the old model
    believed $0.075.
-3. **The monthly COGS ceilings are still unmet, and always were.** `economics/`'s ASSUMED
-   $1.00 / $2.50 / $6.00 per user support 1.95× fewer turns than every tier delivers. This
-   rescaling did not cause that — delivered turns are identical before and after — it made
-   it visible. Closing it means roughly halving every window, or accepting that the ceilings
-   were never sourced. **Founder decision; not made here.**
+3. **The monthly COGS ceilings are derived as of 2026-09-22, and the 1.95× is resolved.**
+   Mach's $2.50 and Escape's $6.00 are corroborated by an independent inference-share
+   benchmark ($2.30 / $6.90) and are conservative against the AI-native gross-margin band.
+   Idle's $1.00 is supported only above ~8% freemium conversion; the base-case range is
+   $0.30–$0.50. **The 1.95× describes a student who exhausts every window** — on the
+   population average each tier costs $0.52 / $0.59 / $0.63 a month, inside every ceiling.
+   See `EULEN_UNIT_ECONOMICS.md` §5.1 and §5.1.1. **Falsifier: if real conversion lands
+   below 5%, Idle's ceiling should fall to $0.50.**
 
 **Re-deriving it** — `derive` reads the configured values and reports them beside the
 measured ones, so running it after a configuration change is a check rather than a proposal:

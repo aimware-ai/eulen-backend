@@ -530,10 +530,30 @@ The five layers above have different *eviction* and different *cache* properties
 | Region | Contents | Eviction | Cache property |
 |---|---|---|---|
 | **A — Stable prefix** | System prompt (identity, safety, language/dialect steering, skill catalog §15.3) | **Never evictable** | Must be byte-identical across turns for the same user; changing it invalidates the provider's prefix cache |
-| **B — Dynamic context snapshot** | User-specific prompt (§8.3), retrieved passages, memory output, active skill bodies | Evictable by priority (§8.4) | Materialised as a durable **user-role message appended after region A**, re-emitted only when its content changes |
+| **B1 — Student snapshot** | User-specific prompt (§8.3), memory output, active skill bodies | Evictable by priority (§8.4) | Stable across a student's turns. A durable **user-role message appended after region A**, re-emitted only when its content changes |
+| **B2 — Retrieved passages** | The passages §10.5 returned for *this* turn | Evictable by priority (§8.4), trimmed lowest-rank first | **Changes on every grounded turn**, so it is emitted last of all — after region C, immediately before the question (§8.2.1) |
 | **C — Message surface** | Conversation history along the active path | Evictable oldest-first, with a verbatim-retained tail | Grows monotonically within a turn |
 
 **Region B lives after the stable prefix, not inside the system prompt.** Eulen's stated stack ("system prompt → user-specific prompt → context knowledge → contextual memory layer") reads naturally as four system-prompt layers; putting the last three there would place per-turn-varying content *before* the shared content and destroy prefix-cache reuse on every single turn. `deepseek-harness`'s own design states this explicitly: a per-child persona given via system prompt invalidates the shared prefix before inherited history. **[EVIDENCE + ARCHITECTURE — synthesis §2.2; §32.29]**
+
+#### 8.2.1 Region B is two blocks with opposite cache properties
+
+**[MEASURED — 2026-09-22]** The rule above applies at *every* boundary, not only at the system prompt's, and the implementation was applying it at one. Region B held the student snapshot and the retrieved passages together, emitted before region C — so a grounded turn put per-turn-varying content in front of the entire conversation history, which is exactly what §32.29 forbids one level up.
+
+**Region C is stable content.** The history is append-only: turn k+1's is turn k's with two messages added, which is the shape a prefix cache rewards. Putting the passages in front of it invalidated all of it, on every grounded turn, and did so most on the turns whose history was longest.
+
+Measured over 756 settled turns: grounded turns cached **9.6%** of their input, ungrounded ones **34.6%** (`eval/economics/REPORT.md`). A controlled A/B against the live route over a 10-turn grounded conversation, same content in both arms, isolates the cause (`eval/economics/cache_layout.json`):
+
+| Emission order | Cached share | Uncached input per turn | Cost of a conversation |
+|---|---|---|---|
+| Passages **before** history | **5.9%** | grows **+949 tokens/turn** | **O(n²)** in turns |
+| Passages **after** history | **44.9%** | **flat at 4,040 ± 68** | **O(n)** in turns |
+
+**Input cost fell 30.6% over ten turns, and the saving grows with depth** — cached share rises 9.7% → 64.2% from turn 1 to turn 10, because the cache now tracks the history instead of a fixed prefix in front of it.
+
+The emission order is therefore: region A → catalog → B1 snapshot → **region C history** → **B2 passages** → the question. Everything byte-stable first, the one volatile block last. §8.4's *fitting* order is unchanged and still the priority table; only emission moved.
+
+**The move is independently supported on quality grounds.** Liu et al., *Lost in the Middle* (TACL 2024) report a U-shaped position curve — models use content at the beginning or end of a context most reliably, with accuracy falling substantially for content in the middle. Under the old order the passages drifted toward the middle as a conversation grew; they now sit at the end, adjacent to the question they were retrieved to answer. **[EVIDENCE]**
 
 This ordering does not change the **precedence** rule in §8.5 — precedence is enforced by the assembler and by the safety layer, not by physical position in the prompt.
 
