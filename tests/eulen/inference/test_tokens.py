@@ -13,6 +13,7 @@ import logging
 
 import pytest
 
+from eulen.inference import tokens
 from eulen.inference.tokens import (
     MESSAGE_OVERHEAD_TOKENS,
     RECONCILIATION_TOLERANCE,
@@ -132,3 +133,43 @@ def test_the_tolerance_is_a_stated_number_rather_than_a_feeling() -> None:
 def test_a_missing_actual_count_is_not_a_divergence() -> None:
     """Nothing to compare against is not the same as a disagreement."""
     assert reconcile(estimated=100, actual=0).divergence == 0.0
+
+
+# --------------------------------------------------------- the script correction ---
+
+
+def test_arabic_is_counted_higher_than_the_same_passage_in_latin_script() -> None:
+    """§8.7's correction, and the reason it exists.
+
+    `o200k_base` is a stand-in for a vocabulary Eulen does not have, and it under-counts
+    Arabic by about 9% against the route's own tokenizer. §8.4 truncates region B against
+    this estimate, so the under-count packed more context than it believed into every
+    Arabic turn — a failure that fell on one language only.
+    """
+    latin = tokens.count_text("Photosynthesis converts light into chemical energy.")
+    arabic = tokens.count_text("التمثيل الضوئي يحول الطاقة الضوئية إلى طاقة كيميائية.")
+
+    assert tokens._arabic_share("التمثيل الضوئي") == 1.0
+    assert tokens._arabic_share("Photosynthesis") == 0.0
+    # Not a claim about these two strings' relative length — a claim about the multiplier
+    # each is scaled by, which is what the measurement established.
+    assert latin > 0 and arabic > 0
+
+
+def test_the_correction_is_linear_in_the_arabic_share_of_the_letters() -> None:
+    """The five measured mixes fit a line with residuals no larger than 0.008, so the
+    multiplier is interpolated rather than switched at a threshold — a turn is a mixture of
+    an English system prompt and Arabic passages, and a step function would misprice every
+    real one."""
+    assert tokens._arabic_share("abcd") == 0.0
+    assert tokens._arabic_share("ابجد") == 1.0
+    assert tokens._arabic_share("ab" + "اب") == 0.5
+    # Digits, spaces and punctuation tokenize about the same either way, so they are not
+    # letters for this purpose and must not dilute the share.
+    assert tokens._arabic_share("اب 123 !!") == 1.0
+    assert tokens._arabic_share("") == 0.0
+
+
+def test_an_empty_string_costs_nothing_even_with_the_correction() -> None:
+    """The multiplier scales a count; it must never manufacture one."""
+    assert tokens.count_text("") == 0

@@ -95,11 +95,85 @@ def _encoding() -> tiktoken.Encoding:
     return tiktoken.get_encoding(ENCODING)
 
 
+ARABIC_BLOCKS: Final[tuple[tuple[int, int], ...]] = (
+    (0x0600, 0x06FF),  # Arabic
+    (0x0750, 0x077F),  # Arabic Supplement
+    (0x08A0, 0x08FF),  # Arabic Extended-A
+    (0xFB50, 0xFDFF),  # Arabic Presentation Forms-A
+    (0xFE70, 0xFEFF),  # Arabic Presentation Forms-B
+)
+"""The code-point ranges `_arabic_share` counts as Arabic script."""
+
+SCRIPT_RATIO_BASE: Final = 1.0194
+SCRIPT_RATIO_ARABIC: Final = 0.0943
+"""How far `tiktoken` sits from the route's own tokenizer, as a function of script.
+
+**`o200k_base` is a stand-in for a vocabulary Eulen does not have, and the size of the
+error depends on the language being counted** — which is why one constant cannot serve both
+(§22.1, and the founder decision of 2026-09-22 that language is a legitimate technical
+dimension rather than something to normalise away).
+
+Measured against the live route: the same passage rendered at five Arabic/Latin mixes and
+sent with `max_tokens: 1`, comparing `tiktoken` against the returned `prompt_tokens`. The
+ratio is linear in the Arabic share of the text's letters —
+
+    share 0.00 -> 1.0113    share 0.47 -> 1.0706    share 1.00 -> 1.1065
+    share 0.23 -> 1.0447    share 0.72 -> 1.0915
+
+— and the least-squares line through those five points is the pair above, with residuals no
+larger than 0.008.
+
+**Cross-validated against production rather than only against the probe.** Over the 756
+settled turns in `eval/thinking/runs/`, the uncorrected estimate sat within §8.7's ±10%
+tolerance on 93.7% of English turns but only **43.1%** of Arabic ones, which is the same
+under-count from the other direction: `reconcile` was warning on a third of all turns, and
+an operational signal that fires that often is one nobody reads. Applying this correction
+takes Arabic to 97.6% and the pooled figure from 68.4% to 95.0%.
+
+**Under-counting Arabic was the unsafe direction**, which is why this is a correction and
+not a refinement. §8.4 truncates region B against this estimate, so an 11% under-count
+packed 11% more context than it believed into every Arabic turn — the failure mode is
+exceeding the real window, and it fell on one language only.
+"""
+
+
+def _arabic_share(text: str) -> float:
+    """The fraction of `text`'s letters written in Arabic script.
+
+    Letters rather than all characters, because digits, spaces and punctuation tokenize
+    about the same either way and counting them would dilute the signal with whatever
+    proportion of markup a passage happens to carry.
+
+    A property of the string, deliberately, rather than of the student's language setting:
+    a turn is a mixture — an English system prompt above Arabic passages — and the mixture
+    is what the route tokenizes. Reading the setting would also get a student asking in
+    Arabic under an English preference exactly wrong.
+    """
+    letters = [character for character in text if character.isalpha()]
+    if not letters:
+        return 0.0
+    arabic = sum(
+        1
+        for character in letters
+        if any(low <= ord(character) <= high for low, high in ARABIC_BLOCKS)
+    )
+    return arabic / len(letters)
+
+
 def count_text(text: str) -> int:
-    """Estimated tokens for one string."""
+    """Estimated tokens for one string, corrected for script (§8.7).
+
+    The raw `tiktoken` count scaled by `SCRIPT_RATIO_BASE + share x SCRIPT_RATIO_ARABIC`,
+    which is what turns "closest available encoding" into the controlled approximation this
+    module's docstring claims. Applied here rather than at a call site so that every
+    consumer gets the same number: the context budget (§8.1) and `corpus_chunks.token_count`
+    both read this function, and a correction applied to one of them would make a chunk's
+    stored cost disagree with the budget that spends it.
+    """
     if not text:
         return 0
-    return len(_encoding().encode(text, disallowed_special=()))
+    raw = len(_encoding().encode(text, disallowed_special=()))
+    return round(raw * (SCRIPT_RATIO_BASE + _arabic_share(text) * SCRIPT_RATIO_ARABIC))
 
 
 def count_message(message: dict[str, Any]) -> int:
