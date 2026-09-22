@@ -17,21 +17,31 @@ grounded turn adds the passage block on top of that, which is the largest single
 an assembled context and is bounded by `retrieval_top_k` and by priority-4 truncation
 below.
 
-**KV cache effect:** region B sits **after** region A and is byte-identical between turns
-whose inputs have not changed, so an unchanged profile and an unchanged memory selection
-re-read free. It is **not** in the system prompt, and that placement is the whole of
-§32.29: putting per-turn-varying content before the shared content would invalidate the
-prefix on every single turn. When region B does change, everything after it re-enters as
-uncached input once — which is why memory selection is capped and stable-ordered rather
-than re-ranked freely.
+**KV cache effect:** everything byte-stable between turns is emitted before anything that
+changes, and that single rule decides the whole message order. §32.29 states the
+principle — putting per-turn-varying content before shared content invalidates the prefix
+— and it applies at every boundary, not only at the system prompt's.
 
-**Region B is two messages, and the order of the two is a cache decision.** The
-student-knowledge snapshot comes first and the retrieved-passage block second, because the
-snapshot is stable across turns and the passages change on every grounded one: putting the
-passages first would push the stable half behind the cache boundary and re-pay for a
-profile and a memory selection that had not changed. It also keeps
-`generations.context_hash` answering the question it was added for — whether the snapshot
-was byte-identical to last turn's — which a digest including per-turn passages could not.
+The stable part is longer than it first looks. Region A is byte-identical for a given
+student; so is the skill catalog; so is the student-knowledge snapshot, which is why memory
+selection is capped and stable-ordered rather than re-ranked freely. **And so is the
+history**, because it is append-only: turn k+1's history is turn k's with two messages
+added, which is exactly the shape a prefix cache rewards.
+
+**Region B is two messages with opposite cache properties, and they are emitted in
+different places.** The student-knowledge snapshot is stable, so it goes early, right after
+region A. The retrieved-passage block changes on every grounded turn, so it goes **after
+the history**, immediately before the question it was retrieved to answer.
+
+That placement was measured rather than reasoned into. With the passages emitted before the
+history, a grounded turn invalidated the entire conversation behind them: grounded turns
+cached **9.6%** of their input against **34.6%** for ungrounded ones, over 756 settled turns
+(`eval/economics/REPORT.md`). The passages were the only volatile thing in the prompt and
+they sat in front of everything stable.
+
+`generations.context_hash` still digests the snapshot alone, so it still answers the
+question it was added for — whether region B's stable half was byte-identical to last
+turn's — which a digest including per-turn passages could not.
 
 ---
 
@@ -325,10 +335,12 @@ def assemble(
     6. **History** (priority 6) is evicted oldest-first, with a verbatim-retained tail.
 
     **The fitting order is the priority order; the emission order is not.** Passages are
-    fitted before memory because §8.4 ranks them above it, and emitted after the whole
-    snapshot because the snapshot is the byte-stable half of region B and putting a
-    per-turn block in front of it would re-pay for a profile that had not changed. Those
-    are two different questions and this function answers both.
+    fitted before memory because §8.4 ranks them above it, and emitted **last of everything
+    except the question itself** because they are the only part of the prompt that changes
+    on every grounded turn. Everything stable — region A, the catalog, the snapshot, and
+    the append-only history — is emitted in front of them, so the prefix a cache can reuse
+    grows with the conversation instead of being invalidated by it. Those are two different
+    questions and this function answers both.
 
     **`catalog` is §15.3's stable skill catalog, optional and additive** (Phase 10). It
     sits in region A's own row of §8.2's table — "never evictable", per-user but
@@ -390,14 +402,21 @@ def assemble(
     kept, dropped_history = _fit_history(history(history_messages, summary), state.remaining)
     state.dropped_history = dropped_history
 
+    # The emission order is a cache decision, and this is the whole of it: everything
+    # byte-stable from one turn to the next goes first, everything that changes on every
+    # turn goes last. Region A, the catalog and the snapshot are stable for a given student;
+    # the history is append-only, so it is stable too -- turn k+1's history is turn k's
+    # with two messages added. The passages are the only part that changes on every
+    # grounded turn, so they sit after the history and immediately before the question
+    # they were retrieved to answer.
     assembled: list[Message] = [prefix]
     if catalog is not None:
         assembled.append(catalog)
     if snapshot is not None:
         assembled.append(snapshot)
+    assembled.extend(kept)
     if passages is not None:
         assembled.append(passages)
-    assembled.extend(kept)
     assembled.append(current)
 
     estimated = _tokens(assembled)

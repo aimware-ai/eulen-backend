@@ -1,0 +1,152 @@
+{
+  "measurement": "prefix cache reuse as a function of message order",
+  "model": "deepseek-ai/DeepSeek-V4-Flash-0731",
+  "rates_per_million": {
+    "input": 0.06,
+    "cached": 0.015
+  },
+  "history_tokens_per_turn": 1130,
+  "passage_tokens": 2281,
+  "passages_before_history": {
+    "turns": 10,
+    "prompt_tokens": 69013,
+    "cached_tokens": 4096,
+    "cached_share": 0.0594,
+    "input_cost_usd": 0.00395646,
+    "by_turn": [
+      {
+        "turn": 1,
+        "prompt_tokens": 2631,
+        "cached_tokens": 0,
+        "cached_share": 0.0
+      },
+      {
+        "turn": 2,
+        "prompt_tokens": 3580,
+        "cached_tokens": 0,
+        "cached_share": 0.0
+      },
+      {
+        "turn": 3,
+        "prompt_tokens": 4529,
+        "cached_tokens": 512,
+        "cached_share": 0.113
+      },
+      {
+        "turn": 4,
+        "prompt_tokens": 5478,
+        "cached_tokens": 512,
+        "cached_share": 0.0935
+      },
+      {
+        "turn": 5,
+        "prompt_tokens": 6427,
+        "cached_tokens": 512,
+        "cached_share": 0.0797
+      },
+      {
+        "turn": 6,
+        "prompt_tokens": 7376,
+        "cached_tokens": 512,
+        "cached_share": 0.0694
+      },
+      {
+        "turn": 7,
+        "prompt_tokens": 8325,
+        "cached_tokens": 512,
+        "cached_share": 0.0615
+      },
+      {
+        "turn": 8,
+        "prompt_tokens": 9274,
+        "cached_tokens": 512,
+        "cached_share": 0.0552
+      },
+      {
+        "turn": 9,
+        "prompt_tokens": 10223,
+        "cached_tokens": 512,
+        "cached_share": 0.0501
+      },
+      {
+        "turn": 10,
+        "prompt_tokens": 11170,
+        "cached_tokens": 512,
+        "cached_share": 0.0458
+      }
+    ]
+  },
+  "passages_after_history": {
+    "turns": 10,
+    "prompt_tokens": 68993,
+    "cached_tokens": 30976,
+    "cached_share": 0.449,
+    "input_cost_usd": 0.00274566,
+    "by_turn": [
+      {
+        "turn": 1,
+        "prompt_tokens": 2629,
+        "cached_tokens": 256,
+        "cached_share": 0.0974
+      },
+      {
+        "turn": 2,
+        "prompt_tokens": 3578,
+        "cached_tokens": 256,
+        "cached_share": 0.0715
+      },
+      {
+        "turn": 3,
+        "prompt_tokens": 4527,
+        "cached_tokens": 512,
+        "cached_share": 0.1131
+      },
+      {
+        "turn": 4,
+        "prompt_tokens": 5476,
+        "cached_tokens": 1536,
+        "cached_share": 0.2805
+      },
+      {
+        "turn": 5,
+        "prompt_tokens": 6425,
+        "cached_tokens": 2304,
+        "cached_share": 0.3586
+      },
+      {
+        "turn": 6,
+        "prompt_tokens": 7374,
+        "cached_tokens": 3328,
+        "cached_share": 0.4513
+      },
+      {
+        "turn": 7,
+        "prompt_tokens": 8323,
+        "cached_tokens": 4352,
+        "cached_share": 0.5229
+      },
+      {
+        "turn": 8,
+        "prompt_tokens": 9272,
+        "cached_tokens": 5120,
+        "cached_share": 0.5522
+      },
+      {
+        "turn": 9,
+        "prompt_tokens": 10221,
+        "cached_tokens": 6144,
+        "cached_share": 0.6011
+      },
+      {
+        "turn": 10,
+        "prompt_tokens": 11168,
+        "cached_tokens": 7168,
+        "cached_share": 0.6418
+      }
+    ]
+  },
+  "cached_share_before": 0.0594,
+  "cached_share_after": 0.449,
+  "input_cost_saved_usd": 0.0012108,
+  "input_cost_saved_share": 0.306
+}

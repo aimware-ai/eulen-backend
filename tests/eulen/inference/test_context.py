@@ -349,6 +349,40 @@ def test_retrieved_passages_are_emitted_after_the_student_snapshot() -> None:
     assert block < len(assembled.messages) - 1  # the current turn is still last
 
 
+def test_retrieved_passages_are_emitted_after_the_history_they_would_invalidate() -> None:
+    """§32.29's principle at the boundary the implementation used to miss.
+
+    **The history is stable content.** It is append-only, so turn k+1's history is turn
+    k's with two messages added — exactly the shape a prefix cache rewards. The passages
+    are the only part of the prompt that changes on every grounded turn, so emitting them
+    in front of the history put per-turn-varying content before shared content, which is
+    the one thing §32.29 exists to forbid.
+
+    It was not a theoretical cost. Over 756 settled turns, grounded turns cached **9.6%**
+    of their input against **34.6%** for ungrounded ones — the passages invalidated the
+    whole conversation behind them, and they did it on exactly the turns whose history was
+    longest (`eval/economics/REPORT.md`).
+    """
+    assembled = _assemble(
+        profile=Profile(display_name="Layla"),
+        history_messages=[
+            Message.user("first question"),
+            Message.assistant("first answer"),
+            Message.user("second question"),
+            Message.assistant("second answer"),
+        ],
+        grounding=_passages(2),
+        passage_count=2,
+    )
+
+    contents = [message.content for message in assembled.messages]
+    block = next(index for index, text in enumerate(contents) if "[retrieved]" in text)
+    newest_history = max(index for index, text in enumerate(contents) if "second answer" in text)
+
+    assert newest_history < block, "the passages must not sit in front of the history"
+    assert block == len(contents) - 2, "and nothing but the question may follow them"
+
+
 def test_the_context_hash_still_describes_only_the_student_snapshot() -> None:
     """`generations.context_hash` exists to answer "was region B byte-identical to last
     turn's" for prefix-cache purposes — a digest that included per-turn passages could not
