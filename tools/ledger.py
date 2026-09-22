@@ -3,6 +3,7 @@
 ```
 uv run python -m tools.ledger --report register --days 30
 uv run python -m tools.ledger --report w-aux --days 30
+uv run python -m tools.ledger --report depth  --days 30
 ```
 
 **Two reports over one stream, which is the whole point of §32.72's design.** `register`
@@ -181,11 +182,89 @@ async def w_aux(*, days: int) -> tuple[int, dict[str, Any]]:
     }
 
 
+async def depth(*, days: int) -> tuple[int, dict[str, Any]]:
+    """What a turn costs at each conversation depth, and how often each depth happens.
+
+    **The one dimension §18.3's flat per-turn weight is blind to.** A turn re-transmits
+    the conversation so far, so its cost grows with depth while its charge does not: the
+    modelled crossover sits at depth 7 at the default dial (`eval/economics/REPORT.md`).
+    Whether that matters is a question about the *distribution* of depth, and until this
+    report has traffic to read, the only evidence is external — published in-the-wild
+    telemetry puts the median at 2 and P75 at 4 (`eval/economics/DEPTH_EVIDENCE.md`).
+
+    Both halves come out of one aggregate. Cost per turn is the band's own arithmetic; the
+    distribution is the band's `turns` read as a survival curve, because a turn recorded at
+    depth k *is* a conversation that reached depth k.
+
+    Reports and applies nothing. Whether the weights should carry a depth term is
+    §18.3's question and the founders', and this is the measurement it needs.
+    """
+    settings = load_settings(Environment.LOCAL)
+    until = datetime.now(UTC).date()
+    since = until - timedelta(days=days)
+
+    async with httpx2.AsyncClient() as http:
+        stream = build_cost_ledger_stream(settings, http)
+        bands = await stream.depth_bands(since=since, until=until)
+
+    if not bands:
+        return EXIT_UNMEASURED, {
+            "report": "depth",
+            "since": since.isoformat(),
+            "until": until.isoformat(),
+            "error": (
+                "No turns carrying a depth in the window, or §25.2's stream is "
+                "unreachable. Rows written before the dimension existed carry null and "
+                "are excluded rather than counted as depth 1."
+            ),
+        }
+
+    first = next((band.turns for band in bands if band.depth == 1), 0)
+    charged = Decimal(str(settings.credit_cost_usd))
+    reached = {str(band.depth): round(band.turns / first, 4) for band in bands} if first else {}
+    return EXIT_OK, {
+        "report": "depth",
+        "since": since.isoformat(),
+        "until": until.isoformat(),
+        "conversations": first,
+        "turns": sum(band.turns for band in bands),
+        "mean_depth": (
+            round(
+                sum(band.depth * band.turns for band in bands) / sum(band.turns for band in bands),
+                3,
+            )
+            if bands
+            else None
+        ),
+        # P(reaching depth k), straight off the band counts -- no thread identifier needed.
+        "reached_depth": reached,
+        "bands": [
+            {
+                "depth": band.depth,
+                "turns": band.turns,
+                "calls_per_turn": round(band.calls / band.turns, 2) if band.turns else None,
+                "cost_per_turn_usd": str(band.cost_per_turn_usd.quantize(Decimal("0.0000001"))),
+                "cached_share": round(band.cached_share, 4),
+                "input_tokens_per_turn": round(
+                    (band.input_tokens + band.cached_input_tokens) / band.turns
+                )
+                if band.turns
+                else None,
+                "output_tokens_per_turn": round(band.output_tokens / band.turns)
+                if band.turns
+                else None,
+            }
+            for band in bands
+        ],
+        "credit_cost_usd": str(charged),
+    }
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="ledger", description="§18.9's register and §33.1 item 2's w_aux calibration."
     )
-    parser.add_argument("--report", choices=("register", "w-aux"), default="register")
+    parser.add_argument("--report", choices=("register", "w-aux", "depth"), default="register")
     parser.add_argument("--days", type=int, default=DEFAULT_DAYS)
     return parser
 
@@ -194,6 +273,8 @@ def main(argv: list[str] | None = None) -> int:
     arguments = _parser().parse_args(argv)
     if arguments.report == "register":
         status, payload = asyncio.run(register(days=arguments.days))
+    elif arguments.report == "depth":
+        status, payload = asyncio.run(depth(days=arguments.days))
     else:
         status, payload = asyncio.run(w_aux(days=arguments.days))
     print(json.dumps(payload, ensure_ascii=False, indent=2))  # noqa: T201 — this is a CLI

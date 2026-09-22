@@ -248,6 +248,47 @@ class ModelCall:
 
 
 @dataclass(frozen=True, slots=True)
+class TurnDimensions:
+    """What a turn's cost rows are analysed *by* (§25.2, §25.3).
+
+    **Three dimensions the cost stream could not answer, and one it could.** A `CostEvent`
+    already carries the action -- which names the dial, since §18.3 prices the three
+    positions as three separate actions -- and `cached_input_tokens`, which is the cache
+    behaviour itself. What it had no way to express was how deep into a conversation the
+    turn sat, which language it was in, and whether it grounded. Those are per-*turn*
+    facts, shared by every call the turn makes, so they belong here rather than on
+    `ModelCall`.
+
+    **Why depth is recorded as an ordinal and not a thread id.** The question this exists
+    to answer is "what does a turn cost at depth k", and the distribution of conversation
+    depth falls straight out of the counts: the number of turns recorded at depth >= k
+    *is* the number of conversations that reached depth k. A thread identifier would
+    answer the same question and additionally let anyone reassemble one student's
+    conversation from the analytics store, which is a privacy cost with no analytical
+    return (§21, §32.21).
+
+    Optional throughout, because a call with no turn behind it has no depth to report --
+    §18.9 Group A platform work is the case, and an absent dimension is the honest shape
+    for it rather than a zero that would sort alongside real first turns.
+    """
+
+    thread_depth: int | None = None
+    """This turn's 1-based position in its thread. `1` is a thread's first turn."""
+
+    language: str | None = None
+    """`users.preferred_language` as its wire value, so §22.1.1's measured cost difference
+    between the two languages is a query rather than a re-run of the calibration."""
+
+    passage_count: int | None = None
+    """How many retrieved passages reached region B, or `0` for an ungrounded turn.
+
+    The count rather than a boolean: it is the same cardinality to store and it explains
+    the cache behaviour beside it, because region B's size is what decides how much of the
+    prefix a grounded turn invalidates (§8.2).
+    """
+
+
+@dataclass(frozen=True, slots=True)
 class Reservation:
     """A held reservation, returned before any expensive work begins (§18.5)."""
 

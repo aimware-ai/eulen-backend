@@ -62,7 +62,7 @@ from pydantic import BaseModel
 
 from eulen.accounts.credits import CreditService, refusal_error
 from eulen.accounts.entitlements import QueuePriority, entitlements_for
-from eulen.accounts.ledger import ModelCall, Purpose, Reservation
+from eulen.accounts.ledger import ModelCall, Purpose, Reservation, TurnDimensions
 from eulen.accounts.metering import ACTION_POOL, Action
 from eulen.accounts.subscriptions import Subscription
 from eulen.data.engine import Database
@@ -127,6 +127,16 @@ class Turn:
         self._reservation = reservation
         self._calls: list[ModelCall] = []
         self._platform: list[tuple[Purpose, ModelCall]] = []
+        self.dimensions = TurnDimensions()
+        """How this turn's cost rows are labelled in §25.2's stream (§25.3).
+
+        Plain and mutable, unlike everything else on this object, because the caller does
+        not know all of it when the turn opens: a turn's depth and language are known at
+        `prepare`, but its passage count is only known once retrieval has run *inside* the
+        reservation. Defaulted to an empty set of dimensions so a caller that sets nothing
+        records nulls rather than failing -- an unlabelled row is a gap in an analysis, a
+        refused one is a lost turn.
+        """
 
     @property
     def reservation(self) -> Reservation:
@@ -379,6 +389,7 @@ class MeteredInference:
         user_id: uuid.UUID,
         reservation_id: uuid.UUID,
         action: Action,
+        dimensions: TurnDimensions | None = None,
     ) -> AsyncIterator[Turn]:
         """Run auxiliary calls that belong to a turn which has already settled.
 
@@ -409,6 +420,8 @@ class MeteredInference:
                 from_overage=False,
             ),
         )
+        if dimensions is not None:
+            turn.dimensions = dimensions
         try:
             yield turn
         finally:
@@ -421,6 +434,7 @@ class MeteredInference:
                     purpose=call.purpose,
                     call=call,
                     at=recorded_at,
+                    dimensions=turn.dimensions,
                 )
             for purpose, call in turn.platform_calls:
                 await self._credits.record_platform_call(purpose=purpose, call=call, at=recorded_at)
@@ -461,6 +475,7 @@ class MeteredInference:
                 reservation=turn.reservation,
                 calls=turn.calls,
                 at=settled_at,
+                dimensions=turn.dimensions,
             )
         for purpose, call in turn.platform_calls:
             await self._credits.record_platform_call(purpose=purpose, call=call, at=settled_at)

@@ -95,6 +95,21 @@ class CostEvent:
     action: str | None = None
     """The metered action that caused the call, where there was one."""
 
+    thread_depth: int | None = None
+    """How deep into its conversation the turn that caused this call sat (§25.3).
+
+    1-based; `None` for a call with no turn behind it. Every call a turn makes carries the
+    same value, so a depth aggregate sums the turn's whole cost rather than its generation
+    alone -- which matters, because the auxiliary work is 23% of a long conversation's cost
+    and settles on a different path from the answer.
+    """
+
+    language: str | None = None
+    """The student's interface language, for §22.1.1's cost dimension."""
+
+    passage_count: int | None = None
+    """Retrieved passages in region B on this turn; `0` ungrounded, `None` where no turn."""
+
     activity: Activity = Activity.PRODUCT
     """§32.72's second dimension: which piece of work this spend belongs to.
 
@@ -147,6 +162,9 @@ class CostEvent:
             "user_id": self.user_id,
             "reservation_id": self.reservation_id,
             "action": self.action,
+            "thread_depth": self.thread_depth,
+            "language": self.language,
+            "passage_count": self.passage_count,
             "input_tokens": self.input_tokens,
             "cached_input_tokens": self.cached_input_tokens,
             "output_tokens": self.output_tokens,
@@ -206,6 +224,46 @@ class AuxiliaryShare:
     """Everything that was not auxiliary — the turns' own generations. Carried so the
     overhead can be read as a ratio as well as an absolute, which is the form §18.3's
     "effective messages per window" question is actually asked in."""
+
+
+@dataclass(frozen=True, slots=True)
+class DepthBand:
+    """What turns at one conversation depth cost (§25.3, §18.3).
+
+    One row per depth, which is what makes both questions answerable from the same
+    aggregate: the **cost** question reads `cost_usd / turns`, and the **distribution**
+    question reads `turns` as a survival curve -- the turns recorded at depth k are
+    exactly the conversations that reached depth k, so `turns[k] / turns[1]` is the
+    fraction of conversations that got at least that far.
+
+    That second reading is the reason depth is stored as an ordinal and not a thread id
+    (`accounts/ledger.TurnDimensions`): the distribution falls out without anything in the
+    analytics store being able to reassemble a student's conversation.
+    """
+
+    depth: int
+    turns: int
+    """Distinct reservations at this depth -- conversations that reached it."""
+
+    calls: int
+    input_tokens: int
+    cached_input_tokens: int
+    output_tokens: int
+    cost_usd: Decimal
+
+    @property
+    def cost_per_turn_usd(self) -> Decimal:
+        return self.cost_usd / self.turns if self.turns else Decimal(0)
+
+    @property
+    def cached_share(self) -> float:
+        """How much of this depth's input the prefix cache served.
+
+        The measure §8.2's region-B placement is judged by: a grounded turn invalidates
+        everything after region B, and this is where that shows up as money.
+        """
+        total = self.input_tokens + self.cached_input_tokens
+        return self.cached_input_tokens / total if total else 0.0
 
 
 class CostLedgerStream:
@@ -419,6 +477,57 @@ class CostLedgerStream:
             auxiliary_calls=int(row.get("auxiliary_calls") or 0),
             auxiliary_cost_usd=Decimal(str(row.get("auxiliary_cost_usd") or "0")),
             primary_cost_usd=Decimal(str(row.get("primary_cost_usd") or "0")),
+        )
+
+    async def depth_bands(
+        self, *, since: date, until: date, language: str | None = None
+    ) -> tuple[DepthBand, ...]:
+        """Cost and volume per conversation depth (§25.3).
+
+        **The measurement §18.3's flat per-turn weight cannot see.** A turn's cost grows
+        with the history it re-transmits, so what a turn costs at depth 40 is not what it
+        costs at depth 1 -- and the credit model charges the same for both. This is the
+        query that says by how much, and how often it happens.
+
+        Every call a turn made carries the turn's depth, including the auxiliary work that
+        settles after it (§11.3), so a band sums a turn's whole cost rather than its
+        generation alone. That matters at depth: auxiliary is a fifth of a long
+        conversation's cost and reaches this stream by a different path from the answer.
+
+        Returns an empty tuple when Tinybird is not configured or does not answer -- an
+        unmeasured distribution, never an empty one presented as measured.
+        """
+        if not self.is_configured:
+            return ()
+
+        clause = f"AND language = '{language}' " if language is not None else ""
+        query = (
+            "SELECT thread_depth AS depth, countDistinct(reservation_id) AS turns, "
+            "count() AS calls, sum(input_tokens) AS input_tokens, "
+            "sum(cached_input_tokens) AS cached_input_tokens, "
+            "sum(output_tokens) AS output_tokens, "
+            "sum(toDecimal128(real_cost_usd, 10)) AS cost_usd "
+            f"FROM {self._datasource} "
+            f"WHERE toDate(occurred_at) >= toDate('{since.isoformat()}') "
+            f"AND toDate(occurred_at) <= toDate('{until.isoformat()}') "
+            "AND user_id IS NOT NULL AND thread_depth IS NOT NULL "
+            f"{clause}"
+            "GROUP BY depth ORDER BY depth FORMAT JSON"
+        )
+        rows = await self._rows(query)
+        if not rows:
+            return ()
+        return tuple(
+            DepthBand(
+                depth=int(row["depth"]),
+                turns=int(row.get("turns") or 0),
+                calls=int(row.get("calls") or 0),
+                input_tokens=int(row.get("input_tokens") or 0),
+                cached_input_tokens=int(row.get("cached_input_tokens") or 0),
+                output_tokens=int(row.get("output_tokens") or 0),
+                cost_usd=Decimal(str(row.get("cost_usd") or "0")),
+            )
+            for row in rows
         )
 
     async def _rows(self, query: str) -> list[dict[str, Any]] | None:

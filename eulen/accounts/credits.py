@@ -55,6 +55,7 @@ from eulen.accounts.ledger import (
     Reservation,
     Settlement,
     TokenRates,
+    TurnDimensions,
     Weights,
     open_reservation,
     release,
@@ -345,6 +346,7 @@ class CreditService:
         reservation: Reservation,
         calls: tuple[ModelCall, ...],
         at: datetime,
+        dimensions: TurnDimensions | None = None,
     ) -> Settlement | None:
         """Reconcile a reservation against real usage, and return the difference (§18.6).
 
@@ -357,6 +359,7 @@ class CreditService:
         exists to measure the cost of work, not to gate it, and a student's turn must
         never depend on an analytics endpoint being reachable.
         """
+        dims = dimensions if dimensions is not None else TurnDimensions()
         settlement = await settle(
             session,
             reservation=reservation,
@@ -385,6 +388,9 @@ class CreditService:
                     user_id=str(reservation.user_id),
                     reservation_id=str(reservation.id),
                     action=reservation.action.value,
+                    thread_depth=dims.thread_depth,
+                    language=dims.language,
+                    passage_count=dims.passage_count,
                     input_tokens=call.input_tokens,
                     cached_input_tokens=call.cached_input_tokens,
                     output_tokens=call.output_tokens,
@@ -439,6 +445,7 @@ class CreditService:
         purpose: Purpose,
         call: ModelCall,
         at: datetime,
+        dimensions: TurnDimensions | None = None,
     ) -> None:
         """Record an auxiliary call that reached the provider after its turn settled.
 
@@ -458,6 +465,7 @@ class CreditService:
         settled from the ledger against real auxiliary calls, and a call that reached no
         sink at all would make the coefficient permanently unfalsifiable.
         """
+        dims = dimensions if dimensions is not None else TurnDimensions()
         await self._stream.record(
             CostEvent(
                 occurred_at=at,
@@ -465,6 +473,9 @@ class CreditService:
                 user_id=str(user_id),
                 reservation_id=str(reservation_id),
                 action=action.value,
+                thread_depth=dims.thread_depth,
+                language=dims.language,
+                passage_count=dims.passage_count,
                 input_tokens=call.input_tokens,
                 cached_input_tokens=call.cached_input_tokens,
                 output_tokens=call.output_tokens,

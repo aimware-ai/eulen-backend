@@ -22,17 +22,18 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Sequence
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts.ledger import Purpose
+from eulen.accounts.ledger import Purpose, TurnDimensions
 from eulen.accounts.metering import MESSAGE_ACTION
-from eulen.accounts.models import ReasoningTemperature
+from eulen.accounts.models import ReasoningTemperature, User
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat import service, titles
-from eulen.chat.models import Generation, Thread
+from eulen.chat.models import Generation, MessageRole, Thread
 from eulen.chat.models import Message as MessageRow
 from eulen.chat.runtime import ChatRuntime
 from eulen.chat.turn import wire_history
@@ -54,6 +55,25 @@ def _runtime(ctx: dict[str, Any]) -> ChatRuntime:
     if not isinstance(runtime, ChatRuntime):  # pragma: no cover — wiring defect
         raise RuntimeError("The worker context carries no chat runtime.")
     return runtime
+
+
+def _dimensions(path: Sequence[MessageRow], language: str | None) -> TurnDimensions:
+    """How this job's calls are labelled in §25.2's stream (§25.3).
+
+    Depth is the student's own messages on the active path -- the same derivation
+    `TurnRunner.prepare` uses, and for the same reasons: `system_note` rows are not turns,
+    and a branch makes the path shorter than the thread. No `+ 1` here, unlike there,
+    because a post-turn job runs *after* its turn's message is on the path.
+
+    `passage_count` is deliberately left null. It is a fact about the turn rather than the
+    call, and only the turn knows it -- these jobs never ground. The turn's own chat row
+    carries it, so a grounding aggregate groups by `reservation_id` rather than reading it
+    from every row.
+    """
+    return TurnDimensions(
+        thread_depth=sum(1 for row in path if row.role is MessageRole.USER),
+        language=language,
+    )
 
 
 async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
@@ -90,6 +110,8 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
         path = await service.active_path(session, thread_id)
         subscription = await resolve_subscription(session, user_id)
         reservation_id = await _reservation_for(session, turn_id)
+        student = await session.get(User, user_id)
+        language = student.preferred_language.value if student is not None else None
         session.expunge_all()
 
     if reservation_id is None:
@@ -115,6 +137,7 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
             user_id=user_id,
             reservation_id=reservation_id,
             action=AUXILIARY_ACTION,
+            dimensions=_dimensions(path, language),
         ) as attributed:
             result = await attributed.parse(request, lifecycle.MemoryJudgement)
     except InferenceError:
@@ -173,6 +196,8 @@ async def generate_title(ctx: dict[str, Any], thread_id: str) -> str:
         path = await service.active_path(session, identifier)
         subscription = await resolve_subscription(session, user_id)
         reservation_id = await _latest_reservation(session, identifier)
+        student = await session.get(User, user_id)
+        language = student.preferred_language.value if student is not None else None
         session.expunge_all()
 
     if not path or reservation_id is None:
@@ -189,6 +214,7 @@ async def generate_title(ctx: dict[str, Any], thread_id: str) -> str:
             user_id=user_id,
             reservation_id=reservation_id,
             action=AUXILIARY_ACTION,
+            dimensions=_dimensions(path, language),
         ) as attributed:
             completion = await attributed.complete(request)
     except InferenceError:

@@ -71,7 +71,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.entitlements import entitlements_for
 from eulen.accounts.errors import ErrorCode
-from eulen.accounts.ledger import Purpose
+from eulen.accounts.ledger import Purpose, TurnDimensions
 from eulen.accounts.metering import MESSAGE_ACTION
 from eulen.accounts.models import Language, ReasoningTemperature, Role, User
 from eulen.accounts.subscriptions import Subscription
@@ -184,6 +184,20 @@ class Prepared:
     user_id: uuid.UUID
     temperature: float | None
     dial: ReasoningTemperature
+    depth: int
+    """This turn's 1-based position in its thread — §25.3's conversation-depth dimension.
+
+    Counted from the student's own messages on the active path plus this one, rather than
+    from the path's length: `system_note` rows are Eulen's interjections rather than turns
+    (§5.6), an assistant row may still be empty while a turn is in flight (§7.2), and a
+    branch (§7.3) makes the path shorter than the thread. Counting user messages is the
+    one derivation that is right under all three.
+
+    Carried on `Prepared` because the active path is already read here and reading it
+    again inside the reservation would put a second query on the request path to learn
+    something this function already knows.
+    """
+
     catalog: WireMessage | None = None
     """§15.3's stable skill catalog for this student, or `None` (Phase 10). Reserved
     in region A's own row rather than region B's, alongside the profile."""
@@ -438,6 +452,7 @@ class TurnRunner:
         async with self._database.session() as session:
             path = await service.active_path(session, thread.id)
             history = [row for row in path if row.id not in (assistant_message_id, user_message_id)]
+            depth = sum(1 for row in history if row.role is MessageRole.USER) + 1
             selected = await self.memories(session, user.id, content, embedding)
 
         language = language_of(user)
@@ -467,6 +482,7 @@ class TurnRunner:
             user_id=user.id,
             temperature=ALTERNATIVE_TEMPERATURE if alternative else None,
             dial=dial,
+            depth=depth,
             catalog=catalog,
         )
 
@@ -639,6 +655,15 @@ class TurnRunner:
                 grounding = await self.ground(prepared, decision)
                 assembled = self.assemble(prepared, grounding)
                 await self._record_preflight(prepared, assembled, grounding, decision)
+
+                # Set once retrieval has run, because the passage count is not knowable
+                # before it and every call this turn makes -- the router above included --
+                # is labelled from here when the turn settles (§25.3).
+                metered.dimensions = TurnDimensions(
+                    thread_depth=prepared.depth,
+                    language=prepared.language.value,
+                    passage_count=len(grounding.passages),
+                )
 
                 if nudge_applies(decision, prepared.profile):
                     yield await self._publish(generation_id, streaming.course_context_missing())
