@@ -574,7 +574,15 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="thinking_judge", description="Score eval/thinking's arms with three blinded judges."
     )
-    parser.add_argument("--split", default="primary", choices=("primary", "holdout"))
+    parser.add_argument(
+        "--split",
+        default="primary",
+        help="Which file in eval/thinking/runs/ to judge, by its stem. `primary` and "
+        "`holdout` are the reasoning sweep's own splits; any other label judges a run "
+        "written under that name, which is what `tools/thinking_effort.py --label` and "
+        "`tools/layout_ab.py` produce. The rubric, the blinding and the output shape are "
+        "the same whichever it reads.",
+    )
     parser.add_argument("--judge", action="append", choices=[j.name for j in JUDGES])
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--concurrency", type=int, default=DEFAULT_CONCURRENCY)

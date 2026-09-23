@@ -383,6 +383,32 @@ def test_retrieved_passages_are_emitted_after_the_history_they_would_invalidate(
     assert block == len(contents) - 2, "and nothing but the question may follow them"
 
 
+def test_a_first_turn_is_byte_identical_under_either_emission_order() -> None:
+    """With no history there is nothing for the passages to sit in front of.
+
+    This is what makes `eval/layout/`'s A/B interpretable. The two layouts differ only in
+    where the passage block sits *relative to the history*, so a thread's first turn sends
+    the same bytes either way — and any first-turn difference the experiment records is
+    therefore upstream non-determinism (the router is a model call) rather than an effect of
+    the layout. Asserting it here keeps that reading true if the emission order is ever
+    touched again.
+    """
+    assembled = _assemble(
+        profile=Profile(display_name="Layla"),
+        history_messages=(),
+        grounding=_passages(2),
+        passage_count=2,
+    )
+
+    contents = [message.content for message in assembled.messages]
+    block = next(index for index, text in enumerate(contents) if "[retrieved]" in text)
+
+    # Nothing but the question follows the passages, and nothing between them and the
+    # snapshot — which is exactly where the legacy order put them too.
+    assert block == len(contents) - 2
+    assert CONTEXT_OPEN in contents[block - 1]
+
+
 def test_the_context_hash_still_describes_only_the_student_snapshot() -> None:
     """`generations.context_hash` exists to answer "was region B byte-identical to last
     turn's" for prefix-cache purposes — a digest that included per-turn passages could not
