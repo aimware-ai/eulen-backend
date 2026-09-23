@@ -555,6 +555,8 @@ The emission order is therefore: region A → catalog → B1 snapshot → **regi
 
 **The move is independently supported on quality grounds.** Liu et al., *Lost in the Middle* (TACL 2024) report a U-shaped position curve — models use content at the beginning or end of a context most reliably, with accuracy falling substantially for content in the middle. Under the old order the passages drifted toward the middle as a conversation grew; they now sit at the end, adjacent to the question they were retrieved to answer. **[EVIDENCE]**
 
+**And measured on Eulen's own corpus** (`eval/layout/REPORT.md`, 2026-09-23). A preregistered A/B over **216 turns / 108 matched pairs** — both languages, three dependent turns per thread, judged blind by the same two-model panel and seven-dimension rubric §9.5's reasoning sweep used — finds the new layout **non-inferior**: mean composite difference **+0.032** on a 0–4 scale, 95% CI **[−0.061, +0.142]** against a −0.15 margin, directionally positive on English, Arabic, grounded and ungrounded turns alike. §10.12's own verification agrees — **12 of 12** citations verified under the new layout against **11 of 16** under the old. **[MEASURED]**
+
 This ordering does not change the **precedence** rule in §8.5 — precedence is enforced by the assembler and by the safety layer, not by physical position in the prompt.
 
 ### 8.3 The user-specific prompt

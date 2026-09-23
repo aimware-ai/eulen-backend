@@ -460,10 +460,22 @@ report a U-shaped position curve, with accuracy falling substantially for conten
 middle of a context. The old layout pushed the passages toward the middle as a conversation
 grew; they now sit at the end, the strongest position.
 
-**What is not measured:** Eulen's own answer quality under the new layout, against a judge.
-The evidence above is a position-effect result from the literature plus an unchanged test
-suite, not an Eulen A/B on answer quality. Settling it properly means a judge run on the
-gold set, which is the one experiment this work did not buy.
+**Measured 2026-09-23, and the gate is closed** (`eval/layout/REPORT.md`). This paragraph
+originally read "what is not measured: Eulen's own answer quality under the new layout" —
+that experiment has now been run. 216 turns, 108 matched pairs, both languages, three
+dependent turns per thread, judged blind by the same two-model panel and rubric
+`eval/thinking/` used.
+
+The layout is **non-inferior** on the preregistered test: mean composite difference
+**+0.032** on a 0–4 scale, 95% CI **[−0.061, +0.142]** against a −0.15 margin, and
+directionally positive on every breakdown — English, Arabic, grounded and ungrounded alike.
+The objective §10.12 measurement agrees: **12 of 12** citations verified under the new
+layout against **11 of 16** under the old.
+
+One dimension, `evidence_grounding`, tripped a preregistered follow-up condition; it is
+investigated in that report's §5 and traced to judge variance — median difference exactly
+zero, 61% ties, one of the two judges showing no difference at all, and the objective
+measurement moving the other way. No regression was found and nothing was reverted.
 
 ### 11.4 Effect on the calibration
 
