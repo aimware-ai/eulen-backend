@@ -70,7 +70,7 @@ class DeepResearchAccess(StrEnum):
     **What it is no longer waiting on is Elicit.** The founder removed Elicit as a
     dependency and as a candidate on 2026-09-18, which closes §33.2 item 1 and with it the
     reason item 2 was pending. The number now waits on a re-derived Deep Research cost —
-    the ≈2,579-credit weight amortised an Elicit seat nobody is buying — rather than on a
+    the weight was amortising an Elicit seat nobody is buying — rather than on a
     vendor's answer. The shape of this enum is unaffected either way.
     """
 

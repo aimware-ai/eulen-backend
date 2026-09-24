@@ -424,10 +424,10 @@ def subscription_projection(money: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """What each arm costs under §18's own buckets, per tier.
 
     **What a student is charged does not move with the arm, and that is the point.**
-    §18.3 prices a Medium message at 2.5 credits plus `w_aux`'s 1.2 whatever effort the
-    dial resolves to, so every arm buys a student exactly the same number of turns per
-    window. What moves is what those turns cost Eulen, and §18.6 absorbs the difference
-    rather than charging it back.
+    §18.3 charges a turn its configured weight plus `w_aux` whatever effort the dial
+    resolves to, so every arm buys a student exactly the same number of turns per window.
+    What moves is what those turns cost Eulen, and §18.6 absorbs the difference rather
+    than charging it back.
 
     So the figures below are not student-facing. They are the COGS of one fully exhausted
     window at each tier, which is what §18.1's recalibration trigger and §25.2's margin

@@ -56,20 +56,20 @@ CREDIT_SCALE: Final = 6
 """Precision of every credit column.
 
 `numeric`, never a float, and §4.2 says so for `credit_buckets.balance`. Credits are
-debited in fractional amounts — `w_aux` is 1.2, a web-search call is 31.58 — and a
-binary float accumulates a residue over thousands of debits that eventually shows up as
-a balance that will not reach zero, or one that overdraws by a hundredth of a credit.
-Six decimal places is well past the smallest weight in the model and still far inside
-what `numeric` handles exactly.
+debited in fractional amounts — `w_aux`, a web-search call, an attachment each take a
+fraction of a window — and a binary float accumulates a residue over thousands of debits
+that eventually shows up as a balance that will not reach zero, or one that overdraws by a
+hundredth of a credit. Six decimal places is well past the smallest weight in the model and
+still far inside what `numeric` handles exactly.
 """
 
 COST_PRECISION: Final = 18
 COST_SCALE: Final = 10
 """Precision of `real_cost_usd`.
 
-Ten decimal places because a single Low-reasoning message costs $0.00019 and an
-auxiliary router call roughly $0.00003 — rounding those to cents would record every one
-of them as zero, and the ledger exists precisely to sum them (§25.2).
+Ten decimal places because a single model call costs a small fraction of a cent — a
+Low-reasoning message is a few ten-thousandths of a dollar — and rounding those to cents
+would record every one of them as zero. The ledger exists precisely to sum them (§25.2).
 """
 
 

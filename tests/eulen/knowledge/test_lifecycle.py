@@ -23,7 +23,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.ledger import Purpose
@@ -37,10 +37,21 @@ from eulen.chat.models import (
     Thread,
 )
 from eulen.knowledge import corpus, lifecycle, ranking
-from eulen.knowledge.models import CorpusChunk, CorpusChunkEmbedding, DocumentKind
+from eulen.knowledge.models import (
+    VISUAL_EMBEDDING_DIMENSIONS,
+    CorpusChunk,
+    CorpusChunkEmbedding,
+    CorpusDocument,
+    CorpusPageEmbedding,
+    DocumentKind,
+    PageEmbeddingRole,
+)
 
 BODY = "Ribosomes translate messenger RNA into polypeptide chains during elongation."
 QUERY = "ribosomes translate messenger RNA polypeptide"
+
+VISUAL_MODEL = "nvidia/llama-nemotron-embed-vl-1b-v2"
+"""The one page-embedding model production writes (§33.1 item 5)."""
 
 
 async def _document(
@@ -218,6 +229,42 @@ async def test_purging_removes_the_chunks_and_the_citations_together(
     assert await session.get(CorpusChunk, chunk_id) is None
     remaining = await session.scalar(select(func.count()).select_from(MessageCitation))
     assert remaining == 0
+
+
+async def test_purging_takes_the_page_vectors_so_the_document_can_be_removed(
+    session: AsyncSession,
+) -> None:
+    """A document's page vectors go with its chunks, or the document itself cannot.
+
+    `corpus_page_embeddings` references `corpus_documents` with no `ondelete`, and removing
+    the document is exactly the next thing the Library path does (`workspace/library.py`).
+    A purge that left the page vectors behind would raise a foreign-key violation on the
+    student's own deletion — the same failure `_supersede_document` already guards against
+    on the replace path (§33.1 item 5). Nothing else in the knowledge layer deletes them.
+    """
+    owner = User(email=f"owner-{uuid.uuid4().hex[:8]}@example.test")
+    session.add(owner)
+    await session.flush()
+    document_id, _ = await _document(session, owner=owner.id)
+
+    document = await session.get(CorpusDocument, document_id)
+    assert document is not None
+    await corpus.add_page_embedding(
+        session,
+        document,
+        page=1,
+        model=VISUAL_MODEL,
+        role=PageEmbeddingRole.VISUAL_TEXT,
+        embedding=[0.0] * VISUAL_EMBEDDING_DIMENSIONS,
+    )
+    assert await session.scalar(select(func.count()).select_from(CorpusPageEmbedding)) == 1
+
+    await lifecycle.purge(session, document_id)
+
+    assert await session.scalar(select(func.count()).select_from(CorpusPageEmbedding)) == 0
+    # The removal the foreign key would have refused while a page vector pointed at it.
+    await session.execute(delete(CorpusDocument).where(CorpusDocument.id == document_id))
+    await session.flush()
 
 
 async def test_the_sweep_keeps_a_cited_chunk_however_old_it_is(session: AsyncSession) -> None:

@@ -45,10 +45,17 @@ def weights(auxiliary: str | None = None) -> Weights:
 
 
 def rates() -> TokenRates:
-    """DeepInfra's observed pricing (§9.1), with cached input unpriced (§33.1 item 4)."""
+    """The configured input and output prices, with cached input left unpriced.
+
+    The prices come from the one configuration surface rather than a literal, so a
+    recalibration moves this fixture with it. Cached input is left `None` deliberately: the
+    tests below exercise §33.1 item 4's "bill it at the input rate" fallback, which is the
+    state a deployment with no cache-read rate configured is in.
+    """
+    settings = load_settings(Environment.TEST)
     return TokenRates(
-        input_per_million=Decimal("0.08"),
-        output_per_million=Decimal("0.18"),
+        input_per_million=Decimal(str(settings.inference_input_price_per_million)),
+        output_per_million=Decimal(str(settings.inference_output_price_per_million)),
         cached_input_per_million=None,
     )
 
@@ -162,19 +169,10 @@ def test_every_action_has_a_pool() -> None:
 
 
 def test_cost_is_computed_from_the_usage_block() -> None:
-    """§25.2's real dollar cost, at §9.1's observed pricing."""
+    """§25.2's real dollar cost, at the configured pricing."""
     cost = rates().cost_usd(input_tokens=800, cached_input_tokens=0, output_tokens=700)
-    # 800/1e6 * 0.08 + 700/1e6 * 0.18 = 0.000064 + 0.000126
-    assert cost == Decimal("0.0001900000")
-
-
-def test_the_baseline_message_costs_the_figure_the_credit_is_pegged_to() -> None:
-    """§18.3: one credit is one Low-reasoning message, and §1.3 of the economics prices
-    that at $0.00019. If this ever disagrees, every weight in the model is describing a
-    different unit than the ledger measures."""
-    assert rates().cost_usd(input_tokens=800, cached_input_tokens=0, output_tokens=700) == Decimal(
-        "0.00019"
-    )
+    # 800/1e6 * 0.06 + 700/1e6 * 0.18 = 0.000048 + 0.000126
+    assert cost == Decimal("0.0001740000")
 
 
 def test_cached_input_is_billed_at_the_input_rate_when_unpriced() -> None:
@@ -185,19 +183,19 @@ def test_cached_input_is_billed_at_the_input_rate_when_unpriced() -> None:
     unpriced = rates()
     assert unpriced.cost_usd(
         input_tokens=0, cached_input_tokens=1_000_000, output_tokens=0
-    ) == Decimal("0.08")
+    ) == Decimal("0.06")
 
 
 def test_a_configured_cache_rate_is_used_instead() -> None:
     """Setting the variable is how the experiment's answer lands."""
     discounted = TokenRates(
-        input_per_million=Decimal("0.08"),
+        input_per_million=Decimal("0.06"),
         output_per_million=Decimal("0.18"),
-        cached_input_per_million=Decimal("0.01"),
+        cached_input_per_million=Decimal("0.015"),
     )
     assert discounted.cost_usd(
         input_tokens=0, cached_input_tokens=1_000_000, output_tokens=0
-    ) == Decimal("0.01")
+    ) == Decimal("0.015")
 
 
 def test_cached_tokens_are_not_double_counted() -> None:

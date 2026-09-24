@@ -52,7 +52,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import column, delete, func, select, table, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.knowledge.models import CorpusChunk, CorpusChunkEmbedding
+from eulen.knowledge.models import CorpusChunk, CorpusChunkEmbedding, CorpusPageEmbedding
 
 logger = logging.getLogger(__name__)
 
@@ -165,8 +165,20 @@ async def purge(session: AsyncSession, document_id: uuid.UUID) -> int:
     gone. `chat/service.py` joins citations to chunks, so a removed source simply stops
     rendering a footnote rather than rendering a broken one.
 
+    **The document's page vectors go too**, because they are a vector of the document and
+    the caller removes the document itself immediately afterwards: `corpus_page_embeddings`
+    references `corpus_documents`, so a page vector left behind makes that removal fail on a
+    foreign key. The replace path already drops them for this reason
+    (`batch._supersede_document`, §33.1 item 5); a student's own deletion must not be the one
+    path that does not.
+
     Returns the number of chunks removed.
     """
+    # Unconditional, and before the early return: a document with page vectors is a
+    # document whose vectors must go whatever its chunk count is.
+    await session.execute(
+        delete(CorpusPageEmbedding).where(CorpusPageEmbedding.document_id == document_id)
+    )
     chunk_ids = list(
         (
             await session.execute(
@@ -175,6 +187,7 @@ async def purge(session: AsyncSession, document_id: uuid.UUID) -> int:
         ).scalars()
     )
     if not chunk_ids:
+        await session.flush()
         return 0
     citations = int(
         (

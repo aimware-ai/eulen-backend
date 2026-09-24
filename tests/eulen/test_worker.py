@@ -30,6 +30,7 @@ from arq.worker import Worker, func
 
 from config import Environment, get_settings, load_settings
 from config.base import AppSettings, ServiceRole
+from eulen import worker as worker_module
 from eulen.agent.jobs import run_council, run_deep_research
 from eulen.agent.tasks import run_scheduled_task
 from eulen.analytics.jobs import (
@@ -536,6 +537,37 @@ def test_the_application_writes_no_key_arq_owns() -> None:
     silent loss of the framework's pool.
     """
     assert not (APPLICATION_CONTEXT_KEYS & ARQ_CONTEXT_KEYS)
+
+
+def test_every_key_on_startup_writes_is_in_the_declared_set() -> None:
+    """`APPLICATION_CONTEXT_KEYS` is what the collision guard reasons over; `on_startup` is
+    what actually writes the context. This keeps the two in step **without a database**.
+
+    `test_startup_leaves_arqs_pool_where_arq_put_it` proves the same agreement against a
+    running worker, but it needs Postgres and Redis — so a key added to `on_startup` and not
+    to the set would otherwise be caught only on a machine running both. `CONTEXT_CORPUS_
+    RETENTION` was exactly that: written by `on_startup`, absent from the set, and the seam
+    between two branches that each changed one side of it. Reading the source here makes the
+    omission a red test on every run, on any machine.
+    """
+    tree = ast.parse((REPOSITORY_ROOT / "eulen" / "worker.py").read_text(encoding="utf-8"))
+    written = {
+        target.slice.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign)
+        for target in node.targets
+        if isinstance(target, ast.Subscript)
+        and isinstance(target.value, ast.Name)
+        and target.value.id == "ctx"
+        and isinstance(target.slice, ast.Name)
+    }
+    assert written, "the scan found no `ctx[...]` writes in `eulen/worker.py`; it is stale"
+
+    missing = {getattr(worker_module, name) for name in written} - APPLICATION_CONTEXT_KEYS
+    assert not missing, (
+        f"`on_startup` writes {sorted(missing)}, which `APPLICATION_CONTEXT_KEYS` does not "
+        "declare; the collision guard cannot refuse a key it does not know about"
+    )
 
 
 async def test_the_keys_arq_owns_are_the_ones_it_actually_sets(redis_url: str) -> None:

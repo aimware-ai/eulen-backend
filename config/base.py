@@ -1115,10 +1115,12 @@ class AppSettings(BaseSettings):
     eval_exa_api_key: str | None = None
     """§33.1 item 6's Exa-against-Firecrawl paper-rung comparison
     (`tools/paper_retrieval_comparison.py`, `tools/exa_websearch_arm.py`,
-    `tools/exa_jordan_probe.py`). Same exemption and same reason as the two above, and
-    declared here for the reason `eval_tavily_api_key`'s own docstring records: the item 6
-    harness read this one straight from `os.environ`, which is the rule those two were
-    moved here to stop breaking. One surface, or eleven (§30.3)."""
+    `tools/exa_jordan_probe.py`). Declared here for the reason `eval_tavily_api_key`'s own
+    docstring records: the item 6 harness read this one straight from `os.environ`, which is
+    the rule those two were moved here to stop breaking. Unlike `eval_tavily_api_key` and
+    `eval_brave_api_key`, no `SWAPPABLE_VENDOR_NAMES` exemption is needed — `exa` is not one
+    of the names that list guards (`tests/config/test_configuration_surface.py`). One
+    surface, or eleven (§30.3)."""
 
     disabled_retrieval_providers: tuple[str, ...] = ()
     """Outbound content vendors this deployment must not call (§32.44, §32.73).
@@ -1497,17 +1499,18 @@ class AppSettings(BaseSettings):
 
     **This number is not founder-decided.** §33.2 item 2 defers the numeric allowance —
     no longer pending item 1, which closed 2026-09-18 with Elicit removed as a
-    dependency, but pending a Deep Research cost re-derived without the seat the
-    2,579-credit weight used to amortize — and the implementation plan places the
-    enforcing parameter here as "ships configurable" rather than holding the whole
-    tier gate for that re-derivation. **A run-count cap rather than a
-    credit-weight cap, deliberately**: §12.5 records that one Deep Research call
-    already costs more than Mach's *entire* 5-day general-pool capacity
-    (2,579 against 2,376), so a credit-weight gate on top of the general pool would
-    refuse every Mach attempt outright regardless of this setting — which is not what
-    "limited" means. Counted independently of the general pool's own admission check,
-    both of which a run must pass. **Revisit alongside §33.2 item 2** rather than
-    trusting this default as calibrated."""
+    dependency, but pending a Deep Research cost re-derived without the seat the weight
+    used to amortize — and the implementation plan places the enforcing parameter here as
+    "ships configurable" rather than holding the whole tier gate for that re-derivation.
+    **A run-count cap rather than a credit-weight cap**: §12.5's original premise was that
+    one Deep Research call cost more than Mach's *entire* 5-day general-pool capacity
+    (2,579 against 2,376), which would have made a credit-weight gate refuse every Mach
+    attempt outright. The 2026-09-22 re-peg moved both — `credit_weight_deep_research` is
+    now 663.132 against a 1,353-credit Mach pool — so that premise no longer holds, and
+    whether the run-count cap is still the right shape is part of §33.2 item 2's open
+    question rather than a settled reason. Counted independently of the general pool's own
+    admission check, both of which a run must pass. **Revisit alongside §33.2 item 2**
+    rather than trusting this default as calibrated."""
 
     council_panelist_count: int = Field(default=4, gt=0)
     """How many independent agents take Council's first stage (§13.2, §13.5).
