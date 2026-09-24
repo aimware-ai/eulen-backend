@@ -1,7 +1,7 @@
 """The simulator's derived capacities agree with the founder-decided production config.
 
 `economics/` sizes its token buckets from per-tier ceilings; `config/base.py` decides
-the capacities directly. Those two were **1.95x apart** until the 2026-09-22
+the capacities directly. Those two were **1.95x apart** until the 2026-09-24
 reconciliation, when the simulator's assumed ceilings were re-derived from the decided
 capacities (`providers.py`) -- before that, the simulator's own generated report showed
 Idle at 277/85 credits against production's 541/166.

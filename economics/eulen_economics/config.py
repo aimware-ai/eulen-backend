@@ -160,12 +160,13 @@ class ActionAssumptions(BaseModel):
 class TierEconomics(BaseModel):
     """Economic and entitlement parameters for one subscription tier.
 
-    `target_monthly_cogs_ceiling_usd` is the tier's budgeted monthly cost
-    ceiling, **derived from the founder-decided capacities** rather than chosen
-    (see `providers.py`): it is the monthly budget that reproduces
-    `config/base.py`'s `credits_{tier}_{window}` at the measured cost per credit.
-    It is stored as a resolved dollar figure so downstream code never has to know
-    how it was produced.
+    `target_monthly_cogs_ceiling_usd` is a **capacity-sizing constant, derived from
+    the founder-decided capacities** rather than chosen (see `providers.py`): the
+    monthly spend that reproduces `config/base.py`'s `credits_{tier}_{window}` at the
+    measured cost per credit, i.e. what one fully-exhausting student costs. It is
+    stored as a resolved dollar figure so downstream code never has to know how it was
+    produced. **It is not Aimware's per-user budget** -- that is the average, it is
+    still $1.00 / $2.50 / $6.00, and it lives in `eval/economics/REPORT.md` Sec 13.
 
     `web_search_budget_fraction_of_monthly_cogs` is the share of that same
     ceiling budgeted for the SEPARATE web-search quota

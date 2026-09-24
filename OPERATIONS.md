@@ -537,9 +537,10 @@ and Aimware absorbed the rest; it was wrong about the mechanics.) Settlement now
 user turn `min(weight, measured own work) + w_aux` — §18.3's "debits an auxiliary
 weight" — and keeps `settled_credits` as the measurement.
 
-**The calibration** (`tools/aux_calibration.py`, output `eval/launch/aux_calibration.json`)
-evaluates any value on the four things it moves, for a Medium turn — the default dial and
-the one measured. The rule was fixed before the numbers:
+**The calibration** (`tools/aux_calibration.py` — removed 2026-09-22; its output
+`eval/launch/aux_calibration.json` is kept as the record) evaluated any value on the four
+things it moves, for a Medium turn — the default dial and the one measured. The rule was
+fixed before the numbers:
 
 1. **Floor:** the heaviest measured turn (fresh, titled) must cost no more per charged
    credit than `CREDIT_COST_USD` ($0.000257) — the figure every tier's capacity was sized
@@ -573,8 +574,11 @@ Low turn reserves 2.2 instead of 1.4, at least 132 per Idle window. High reserve
 instead of 6.4. Their own-work costs were not measured, so neither is in the calibration.
 
 **Re-measure from production** with `tools.ledger --report w-aux --days 30` once real
-students exist, then re-run `tools.aux_calibration`: this traffic is academic, single-turn
-and freshly titled, and a real mix will differ.
+students exist: this traffic is academic, single-turn and freshly titled, and a real mix
+will differ. That report *is* the procedure now — `tools/aux_calibration.py` was removed
+on 2026-09-22 with the selection rule it implemented, and `w_aux` is the measured
+auxiliary cost over the peg rather than a value chosen from a band
+(`eval/economics/REPORT.md` §7.7).
 
 ### §33.1 item 3 — the 256K operating point, measured
 

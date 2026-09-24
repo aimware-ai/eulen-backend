@@ -35,7 +35,7 @@ Three properties of that second chain are deliberate and load-bearing:
    entire web-search allowance costs the real, unpadded dollar figure --
    the same relationship the general pool already has.
 
-**The ceiling input is now DERIVED, not assumed.** Until 2026-09-22
+**The ceiling input is now DERIVED, not assumed.** Until 2026-09-24
 `target_monthly_cogs_ceiling_usd` was an assumed business input that the
 capacities were computed *from*, and it disagreed with the founder-decided
 windows in `config/base.py` by 1.95x (`eval/economics/REPORT.md` Sec 5.1).
@@ -43,6 +43,13 @@ The founders resolved that by deciding the capacities, so `providers.py` now
 sets each ceiling to the value that reproduces the decided windows, and
 `tests/economics/test_canonical_capacities_match.py` asserts the two agree.
 The chain below is unchanged; only which end is the input changed.
+
+**It is a sizing constant, not a business budget.** It is the monthly spend
+that reproduces a decided window for a student who exhausts it. Aimware's
+per-user budget is a different number that kept its old value -- $1.00 /
+$2.50 / $6.00, checked against the business in `eval/economics/REPORT.md`
+Sec 13 -- and the two are held apart in `EULEN_UNIT_ECONOMICS.md` Sec 5.1.1.
+Nothing here is a margin input: margins are computed from simulated spend.
 """
 
 from __future__ import annotations

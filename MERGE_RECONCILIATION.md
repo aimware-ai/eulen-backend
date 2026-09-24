@@ -41,8 +41,9 @@ Corrections made:
   `tools/thinking_report.py` (2.5 + 1.2) were replaced with drift-proof prose.
 
 `economics/` remains a **separate offline simulator** that re-states the rates so it can run
-standalone. That is pre-existing, not a merge artifact; its window derivation disagrees with
-the runtime by ~1.95× — see *Open items*.
+standalone. That is pre-existing, not a merge artifact; its window derivation disagreed with
+the runtime by ~1.95× — closed the same day, see *Resolved under the production-economics
+precedence rule*.
 
 ### Analytics / Tinybird cost row — coherent; the dimensions are instrumentation
 The merge combined cost-ledger's `measure` union (§32.72's flat row) with eval's
@@ -96,6 +97,16 @@ above were therefore closed rather than left open:
    within 0.3%, the residual being that production stores whole credits and the simulator
    works in exact ones — where they were 1.95× apart. The generated
    `economics/EULEN_ECONOMIC_SIMULATION_RESULTS.md` was regenerated.
+
+   **What moved was the sizing constant, not Aimware's budget.** `economics/` computes each
+   window as `ceiling ÷ cost_per_credit`, so its ceiling is what one *fully-exhausting*
+   student costs; the per-user budget is the average, it is still $1.00 / $2.50 / $6.00, and
+   `eval/economics/REPORT.md` §13 derives and checks it against the business. Re-deriving the
+   constant left mean cost per user identical to the cent and every tier margin unchanged —
+   only the bucket sizes moved, and with them how often a student reaches overage (Escape
+   51.4% → 3.2%), which is the statistic that was wrong before. Conflating the two readings
+   is the error `EULEN_UNIT_ECONOMICS.md` §5.1.1 names and
+   `tests/economics/test_cogs_budget_is_not_the_sizing_constant.py` now guards.
 2. **Deep Research Mach run cap.** Under the canonical figures the original premise no longer
    holds: one Deep Research call (663 credits) fits Mach's 1,353-credit pool about twice. The
    run count is now stated as what holds Mach to its decided "limited" access, with the number
@@ -116,3 +127,35 @@ and the pre-re-peg research documents were left as the historical record they ar
 - Full suite: **3135 passed, 4 skipped, 0 failures**. 915 DB-backed tests error only at
   Postgres connection setup — a pre-existing local Windows defect (`could not reserve shared
   memory region`, error 487), unrelated to these changes.
+
+## Post-merge audit, 2026-09-24
+
+The eval branch's own scope was re-checked against `main` after both reconciliation passes,
+file by file. The A/B evidence and the production change it validates are byte-identical to
+the branch tip (`eval/layout/`, both `layout-ab.jsonl` files, `tools/layout_ab.py`,
+`tools/thinking_judge.py`, `eulen/inference/context.py`, `tests/eulen/inference/test_context.py`),
+and `tools.layout_ab report` and its `--resume` manifest still reproduce `statistics.json`
+and `run.json` byte-for-byte on `main`. The delete/modify conflict on
+`tests/tools/test_aux_calibration.py` resolved to the deletion, correctly.
+
+Three things the merge passes left inconsistent were corrected, none of them a reversal:
+
+- **The ceiling's two meanings had collapsed into one** in §5.1's amendment, in
+  `providers.py`, `tiers.py`, `config.py` and in item 1 above — which would have had a reader
+  take Idle's $1.9526 sizing constant for Aimware's cost of acquiring a student. The
+  distinction the branch established in `eval/economics/REPORT.md` §13.1 and
+  `EULEN_UNIT_ECONOMICS.md` §5.1.1 is restored alongside the re-derivation, which stands.
+- **`EULEN_BACKEND_ARCHITECTURE.md` §18 still read `[DERIVED — flagged, not resolved]`** for
+  an item `main` had resolved in code.
+- **The ceiling re-derivation was dated 2026-09-22** in four places — the date of the credit
+  re-peg, a different event two days earlier.
+
+`tests/economics/test_cogs_budget_is_not_the_sizing_constant.py` is the guard against the
+first recurring.
+
+**The database-backed tests were run for the first time since the merge**, against a real
+local Postgres 17 and Redis: **4,055 passed, 4 skipped, 0 failures**, `ruff format`/`check`
+clean and `mypy --strict` clean across 498 files. Both passes above recorded the 915–1,038
+DB-backed tests as erroring at connection setup and verified the rest — so the `purge`
+foreign-key fix, the worker context key, the chunk lifecycle, the depth instrumentation and
+the reasoning accounting had been reasoned about but not executed. They pass.

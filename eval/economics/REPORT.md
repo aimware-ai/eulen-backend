@@ -228,15 +228,38 @@ declined on 2026-09-22 when they chose to preserve delivered turns. The alternat
 the ceilings themselves are wrong — they are ASSUMED business inputs, never sourced
 (`EULEN_UNIT_ECONOMICS.md` §5.1 labels them so).
 
-**Resolved, 2026-09-24 — the ceilings gave, and this is retained as the record of the
-finding.** A founder directive made this branch's decided economics authoritative over
-conflicting local assumptions, and the founders had already declined to halve the windows.
-So the capacities stand and the ceilings were re-derived from them:
-`economics/eulen_economics/providers.py` now sets each tier's ceiling to the value that
-reproduces `config/base.py`'s capacities (Idle ≈$1.95/mo against the old $1.00, and the
-web-search share moved with it), and `tests/economics/test_canonical_capacities_match.py`
-asserts the two packages agree — where they were 1.95× apart they are now within 0.3%, the
-residual being that production stores whole credits and the simulator works in exact ones.
+**Resolved 2026-09-24, and the resolution is narrower than "the ceilings gave".** Two
+different quantities were wearing the word *ceiling*, and §13.1 and `EULEN_UNIT_ECONOMICS.md`
+§5.1.1 — *"a ceiling is a budget or a guard, and these were being read as both"* — exist to
+keep them apart. Both readings were settled, differently:
+
+- **As a capacity-sizing input, the number was wrong and was corrected.**
+  `economics/` computed each window as `ceiling ÷ cost_per_credit`, so its assumed $1.00 /
+  $2.50 / $6.00 produced buckets of 277/85, 693/213 and 1,662/512 credits against
+  `config/base.py`'s founder-decided 541/166, 1,353/416 and 3,248/999. Two packages, two
+  answers, one product — and the simulator's exhaustion and overage statistics were computed
+  on buckets 1.95× smaller than production grants. Since the capacities are `[DECIDED]` and
+  the founders had already declined to halve them, the sizing constant is now an *output* of
+  those capacities: `providers.py` sets it to $1.9526 / $4.8832 / $11.7226, the web-search
+  share moved with it, and `tests/economics/test_canonical_capacities_match.py` holds the two
+  packages together — 1.95× apart before, within 0.3% now, the residual being that production
+  stores whole credits and the simulator works in exact ones.
+
+- **As a budget, the ceilings did not move, because nothing in the business case did.**
+  §13's $1.00 / $2.50 / $6.00 are what Aimware is willing to spend per user per month on
+  average; they are checked in §13 against an independent inference-share benchmark and
+  against LTV:CAC, and **§13.1 already resolved this finding on that reading** — total COGS
+  follows the population average ($0.52 / $0.59 / $0.63), not the exhausting student. The
+  re-derivation above did not touch it and could not: re-running the simulator leaves mean
+  cost per user identical to the cent ($0.349064 / $1.35 / $1.26 expected) and Mach's and
+  Escape's margins unchanged at 86.5% and 95.8%, because margin is computed from simulated
+  spend and never from the sizing constant. What did change is what the buckets let a student
+  spend before overage — Escape's overage-purchase rate falls from 51.4% to 3.2%, which is
+  the statistic that was wrong before.
+
+**So $1.9526 is not Idle's cost of acquiring a student, and must not be read as one.** It is
+the budget that reproduces a 541-credit window for a student who exhausts it. Idle's CAC is
+§13's figure, and the simulator puts the actual Idle student at $0.35–$0.84 a month.
 
 ---
 
@@ -562,6 +585,13 @@ this.**
 
 `EULEN_UNIT_ECONOMICS.md` §5.1 held three unsourced numbers. They are now derived and
 cross-checked; two survive unchanged and the third is qualified.
+
+**These are budgets, not the sizing constant.** `economics/`'s
+`target_monthly_cogs_ceiling_usd` shares the word *ceiling* and is a different quantity —
+the monthly spend that reproduces a decided window for a student who exhausts it, re-derived
+to $1.9526 / $4.8832 / $11.7226 on 2026-09-24 (§5.1). The numbers below are what Aimware is
+willing to spend per user per month on average, they are checked against the business, and
+the re-derivation left them untouched.
 
 | Tier | Ceiling | Target GM | Inference ≈ 23% of revenue | AI-native GM band 50–60% | Verdict |
 |---|---|---|---|---|---|

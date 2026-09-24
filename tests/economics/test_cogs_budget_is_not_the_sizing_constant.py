@@ -1,0 +1,110 @@
+"""Two different numbers wear the word *ceiling*, and conflating them has happened once.
+
+`economics/`'s `target_monthly_cogs_ceiling_usd` is a **capacity-sizing constant**: the
+monthly spend that reproduces a decided window for a student who exhausts it. Aimware's
+**budget** — what it is willing to spend on the average user — is a separate figure,
+$1.00 / $2.50 / $6.00, derived and checked against the business in
+`eval/economics/REPORT.md` §13.
+
+They were read as one number on 2026-09-24, when re-deriving the sizing constant from the
+founder-decided capacities was recorded as "the ceilings gave" and Idle's ≈$1.95 was
+briefly the figure a reader would have taken for Idle's cost of acquiring a student. It is
+not: the simulator puts the actual Idle student at well under a dollar a month.
+`EULEN_UNIT_ECONOMICS.md` §5.1.1 — *"a ceiling is a budget or a guard, and these were being
+read as both"* — is the finding these tests hold in place.
+
+`test_canonical_capacities_match.py` guards the other half: that the sizing constant still
+reproduces production's windows.
+"""
+
+from __future__ import annotations
+
+import importlib
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+ECONOMICS = Path(__file__).resolve().parents[2] / "economics"
+
+# `eval/economics/REPORT.md` §13, and `EULEN_UNIT_ECONOMICS.md` §5.1. Deliberately a
+# literal: the point of this file is that these do not move when the sizing constant does.
+MONTHLY_BUDGET_CEILING_USD = {"idle": 1.00, "mach": 2.50, "escape": 6.00}
+
+
+@pytest.fixture(scope="module")
+def economics() -> Any:
+    """The package as it is committed."""
+    sys.path.insert(0, str(ECONOMICS))
+    try:
+        return {
+            name: importlib.import_module(f"eulen_economics.{name}")
+            for name in ("providers", "tiers", "scenarios")
+        }
+    finally:
+        sys.path.pop(0)
+
+
+def test_the_sizing_constant_is_not_the_budget(economics: Any) -> None:
+    """If a future edit sets one to the other, this is the test that says so."""
+    config = economics["providers"].default_config()
+    for name, budget in MONTHLY_BUDGET_CEILING_USD.items():
+        sizing = config.tiers[name].target_monthly_cogs_ceiling_usd
+        assert sizing > budget, (
+            f"{name}: the sizing constant ({sizing:.4f}) has collapsed onto the budget "
+            f"ceiling ({budget:.2f}). It is what a fully-exhausting student costs and is "
+            "expected to exceed the average budget -- see this module's docstring."
+        )
+
+
+def test_the_average_student_stays_inside_the_budget(economics: Any) -> None:
+    """§13.1's resolution of the "1.95x over the ceiling" finding, as an assertion.
+
+    The 1.95x describes a student who exhausts every window. Total COGS follows the
+    population average, and that is what has to sit inside the budget. Run at a reduced
+    population because the claim is about the mean, not about a tail quantile the report's
+    own 2,000-user run reports separately.
+    """
+    scenarios = economics["scenarios"]
+    config = economics["providers"].default_config()
+    results = scenarios.scenario_usage_stress(config, n_users=500, simulated_days=30)
+    for name, budget in MONTHLY_BUDGET_CEILING_USD.items():
+        mean = results.expected[name].mean_cost_per_user_usd
+        assert mean < budget, (
+            f"{name}: mean cost per user is ${mean:.4f}/month against a ${budget:.2f} "
+            "budget ceiling. Either costs moved or the budget needs re-deriving "
+            "(eval/economics/REPORT.md §13)."
+        )
+
+
+def test_re_deriving_the_sizing_constant_does_not_move_a_margin(economics: Any) -> None:
+    """Margins come from simulated spend, never from the sizing constant.
+
+    This is why re-deriving the constant on 2026-09-24 left every reported margin
+    unchanged, and why raising it is not a concession on the business case. Doubling it
+    doubles the buckets and must leave mean cost per user where it was.
+    """
+    providers, scenarios = economics["providers"], economics["scenarios"]
+    config = providers.default_config()
+    doubled = config.model_copy(
+        update={
+            "tiers": {
+                name: tier.model_copy(
+                    update={
+                        "target_monthly_cogs_ceiling_usd": (
+                            tier.target_monthly_cogs_ceiling_usd * 2
+                        )
+                    }
+                )
+                for name, tier in config.tiers.items()
+            }
+        }
+    )
+
+    before = scenarios.scenario_usage_stress(config, n_users=300, simulated_days=30)
+    after = scenarios.scenario_usage_stress(doubled, n_users=300, simulated_days=30)
+    for name in MONTHLY_BUDGET_CEILING_USD:
+        assert after.expected[name].mean_cost_per_user_usd == pytest.approx(
+            before.expected[name].mean_cost_per_user_usd, rel=1e-9
+        )

@@ -793,7 +793,7 @@ class AppSettings(BaseSettings):
     # One budget share across all three tiers, so the entitlement matrix's "Included,
     # capped / Higher cap / Highest cap" ladder (`EULEN_UX_BLUEPRINT.md` §10.2) falls out
     # of the ceilings rather than being three separate judgments. The ceilings were
-    # re-derived from these capacities on 2026-09-22 (`economics/`), so the share is now
+    # re-derived from these capacities on 2026-09-24 (`economics/`), so the share is now
     # the value that reproduces them rather than 0.25 of the old assumed budgets.
     #
     # The 5-hour bucket is what binds in practice, not the monthly budget: one call

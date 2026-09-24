@@ -172,10 +172,11 @@ def default_tiers() -> dict[str, TierEconomics]:
     # this model's actual backstops against a sustained-worst-case user. Re-run
     # after this change (Sec 4 of the regenerated report) to confirm margins
     # still hold; do not treat this literal as safe without that check.
-    # **The ceilings below are DERIVED, not assumed.** Until 2026-09-22 this package
+    # **The ceilings below are DERIVED, not assumed.** Until 2026-09-24 this package
     # sized every window from an ASSUMED monthly COGS ceiling ($1.00 / $2.50 / $6.00).
-    # Run against measured costs those supported only about half the turns the tiers
-    # actually deliver (a 1.95x overshoot, eval/economics/REPORT.md Sec 5.1). The
+    # Run against measured costs those produced buckets about half the size the tiers
+    # actually grant (a 1.95x gap, eval/economics/REPORT.md Sec 5.1) -- so this package's
+    # own exhaustion and overage statistics described a product Eulen does not ship. The
     # founder resolved it by deciding the *capacities*, not the ceilings: the windows
     # are config/base.py's founder-decided values (Idle 166/541, Mach 416/1,353,
     # Escape 999/3,248 credits). Each ceiling written below is therefore the value that
@@ -186,6 +187,14 @@ def default_tiers() -> dict[str, TierEconomics]:
     #
     # `tests/economics/test_canonical_capacities_match.py` asserts the agreement, so a
     # future change to either side is a failing test rather than a silent divergence.
+    #
+    # **Read these as sizing constants, not as Aimware's per-user budget.** A ceiling here
+    # is what one fully-exhausting student costs; the budget is the average, it is still
+    # $1.00 / $2.50 / $6.00, and it is checked against the business in
+    # eval/economics/REPORT.md Sec 13. Confusing the two is the error
+    # EULEN_UNIT_ECONOMICS.md Sec 5.1.1 exists to name. Re-deriving these changed no
+    # margin and no mean cost per user in the generated report -- only the bucket sizes,
+    # and with them how often a student reaches overage.
     _BUCKET_5D_FRACTION_OF_MONTHLY = 0.24375
     _BUCKET_5H_FRACTION_OF_5D = 1.0 / 3.25
 
