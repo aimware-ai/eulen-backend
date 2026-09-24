@@ -128,6 +128,11 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
         stored_id = outcome.memory.id if outcome.memory is not None else None
 
     if stored_id is not None and runtime.queue is not None:
+        # The one dispatch in the system that does not name its queue, and deliberately.
+        # This runs inside a worker, so `runtime.queue` is the pool ARQ built for that
+        # process and its default queue is the one the process consumes — which is the
+        # post-turn queue `embed_memory` is registered on. Naming it would mean importing
+        # `eulen.worker`, which imports this module.
         await runtime.queue.enqueue_job("embed_memory", str(stored_id))
     logger.info("Memory lifecycle resolved", extra={"memory_action": outcome.action.value})
     return outcome.action.value

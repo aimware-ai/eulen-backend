@@ -39,7 +39,7 @@ from enum import StrEnum
 from typing import Any, Final
 
 import httpx2
-from arq import run_worker
+from arq import ArqRedis, run_worker
 from arq.connections import RedisSettings
 from arq.typing import WorkerSettingsBase
 
@@ -168,12 +168,29 @@ for the common case. A job that exceeds it is not slow, it is stuck, and the hon
 failure state §14.1 requires is only reachable if something eventually declares it so.
 """
 
-_CONTEXT_REDIS: Final = "redis"
-"""Key under which this process's Redis connection lives.
+ARQ_CONTEXT_KEYS: Final = frozenset({"redis", "job_id", "job_try", "enqueue_time", "score"})
+"""The keys ARQ itself owns in the `ctx` dict, which application code must never write.
+
+ARQ constructs the context and seeds it before `on_startup` runs: `redis` is the worker's
+own `ArqRedis` pool (`arq.worker.Worker.main`), and `job_id`, `job_try`, `enqueue_time`
+and `score` are merged in per job (`arq.worker.Worker.run_job`). Writing any of them
+replaces something the framework put there for the jobs to use, and because ARQ reads its
+pool from `self.pool` rather than back out of the context, the replacement is silent —
+nothing raises, and the handle is simply gone. Named here so `_reserve_application_keys`
+can refuse the collision at startup rather than leaving it to be noticed in production.
+"""
+
+_CONTEXT_REDIS: Final = "eulen_redis"
+"""Key under which this process's own `RedisConnection` lives.
 
 Private to the worker: it exists so `on_shutdown` can release the pool, and jobs
 reach Redis through the collaborators built on top of it rather than through the raw
-connection."""
+connection.
+
+Deliberately **not** `"redis"`. That is ARQ's, and Eulen's client is a different object
+for a different purpose — §4.4's text-decoding client against the framework's raw-bytes
+pool. Two objects, two keys.
+"""
 
 CONTEXT_INFERENCE: Final = "inference"
 """Key under which this process's inference runtime lives, so shutdown can close it."""
@@ -185,6 +202,79 @@ Long enough for a client polling a long-running task to collect it, short enough
 Redis does not become the record of what ran. Redis is never the system of record
 (§4.4); durable outcomes are written to Postgres by the job itself.
 """
+
+APPLICATION_CONTEXT_KEYS: Final = frozenset(
+    {
+        CONTEXT_SETTINGS,
+        CONTEXT_DATABASE,
+        CONTEXT_HTTP,
+        _CONTEXT_REDIS,
+        CONTEXT_BILLING,
+        CONTEXT_INFERENCE,
+        CONTEXT_KNOWLEDGE,
+        CONTEXT_CHAT,
+        CONTEXT_INGESTION,
+        CONTEXT_AGENT,
+        CONTEXT_TASKS,
+        CONTEXT_WORKSPACE_JOBS,
+        CONTEXT_RETENTION,
+        CONTEXT_ANALYTICS,
+    }
+)
+"""Every key `on_startup` writes, enumerated so the collision with ARQ's can be refused.
+
+Each package that has jobs owns one key and declares its own name for it, which is what
+keeps a job reading its collaborators without importing this module. The cost of that
+arrangement is that no single place knew the whole set — so a key that happened to be
+ARQ's could be added without anything noticing. This is that place.
+"""
+
+
+class ContextKeyCollisionError(RuntimeError):
+    """`on_startup` was about to write over a key ARQ owns.
+
+    A wiring defect rather than a runtime condition: it can only be reached by adding a
+    context key that collides, and it is raised at startup so the process refuses to run
+    instead of draining a queue with a framework handle it has destroyed.
+    """
+
+    def __init__(self, keys: frozenset[str]) -> None:
+        self.keys = keys
+        named = ", ".join(sorted(keys))
+        super().__init__(
+            f"The worker context keys {named} belong to ARQ. Writing them replaces what "
+            "the framework put there for jobs to use; pick names of Eulen's own."
+        )
+
+
+def _reserve_application_keys() -> None:
+    """Refuse a context key that is ARQ's before anything is written to it."""
+    collisions = APPLICATION_CONTEXT_KEYS & ARQ_CONTEXT_KEYS
+    if collisions:
+        raise ContextKeyCollisionError(frozenset(collisions))
+
+
+def worker_queue(ctx: dict[str, Any]) -> ArqRedis | None:
+    """The pool ARQ built for this process, or `None` where the context carries none.
+
+    ARQ seeds `ctx["redis"]` with its own `ArqRedis` before `on_startup` runs, and that
+    pool's default queue is the one this process consumes — so a job enqueued through it
+    lands on this worker's own queue without naming it (`arq.worker.Worker.main`). It is
+    read rather than rebuilt: a second pool would be a second set of connections to the
+    same Redis for no gain, and ARQ closes this one itself on shutdown.
+
+    `None` is the honest answer for a context that never came from a running worker — a
+    unit test calling `on_startup` directly. It degrades exactly as `ChatRuntime.queue`
+    documents: post-turn follow-up work is skipped, never failed.
+    """
+    queue = ctx.get("redis")
+    if isinstance(queue, ArqRedis):
+        return queue
+    logger.warning(
+        "The worker context carries no ARQ pool; follow-up jobs will not be enqueued",
+        extra={"queue_handle": type(queue).__name__},
+    )
+    return None
 
 
 def redis_settings(settings: AppSettings) -> RedisSettings:
@@ -239,6 +329,49 @@ work on that queue yet, and it is also what stops the corresponding process from
 starting.
 """
 
+JOB_QUEUES: Final[dict[str, JobQueue]] = {
+    function.__qualname__: queue
+    for queue, functions in QUEUE_FUNCTIONS.items()
+    for function in functions
+}
+"""The same registry read the other way: which queue each job is registered on.
+
+Derived rather than written, so it cannot disagree with `QUEUE_FUNCTIONS`. Keyed on
+`__qualname__` because that is the name ARQ registers a function under
+(`arq.worker.func`), and therefore the name a caller has to enqueue it by.
+"""
+
+
+class UnregisteredJobError(KeyError):
+    """A job was dispatched by a name no queue registers.
+
+    A wiring defect: a job no worker registered is a job nothing will ever run, so the
+    dispatch is refused rather than written to a list nothing reads. That is the failure
+    ARQ's own default gives silently — an unnamed queue is `arq:queue`, which this system
+    has no worker for — and it is the one this function exists to make impossible.
+    """
+
+    def __init__(self, job: str) -> None:
+        self.job = job
+        super().__init__(
+            f"No queue registers a job named {job!r}. Register it in QUEUE_FUNCTIONS, or "
+            "dispatch the name that is registered."
+        )
+
+
+def queue_for(job: str) -> JobQueue:
+    """Which of §24.1's four classes a job belongs to.
+
+    Every dispatch names its queue, because ARQ's default is its own `arq:queue` and no
+    Eulen worker consumes that — an unnamed dispatch is a job written to a list nothing
+    reads. Naming it from the registry rather than at the call site is what keeps the
+    answer the same as the one the worker acted on when it registered the function.
+    """
+    try:
+        return JOB_QUEUES[job]
+    except KeyError as error:
+        raise UnregisteredJobError(job) from error
+
 
 class WorkerSettings(WorkerSettingsBase):
     """Job discipline shared by every worker, in the shape ARQ reads attributes from.
@@ -272,7 +405,13 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     configuration. Its `queue` is `None`: a worker processing an event has no reason to
     dispatch another one, and handing a job the means to enqueue itself is how a retry
     loop gets written by accident.
+
+    **Nothing here writes a key ARQ owns.** The context this is handed is the framework's
+    own, already carrying its pool and about to carry each job's identifiers, so every
+    name written below is Eulen's and the guard refuses the process that gets that wrong.
     """
+    _reserve_application_keys()
+    queue = worker_queue(ctx)
     settings = worker_settings()
     ctx[CONTEXT_SETTINGS] = settings
     ctx[CONTEXT_DATABASE] = Database(settings)
@@ -328,7 +467,7 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         knowledge,
         ingestion,
         storage,
-        ctx.get("redis_pool"),
+        queue,
     )
 
     batch_embedder = build_batch_embedder(inference.metered.client, settings.embedding_model)

@@ -62,6 +62,7 @@ from eulen.knowledge.ingestion.registry import (
     AcceptedType,
     by_mime,
 )
+from eulen.worker import queue_for
 
 logger = logging.getLogger(__name__)
 
@@ -388,7 +389,11 @@ async def _enqueue(
         return
     try:
         await runtime.queue.enqueue_job(
-            INGEST_ATTACHMENT_JOB, str(attachment_id), str(reservation_id), language
+            INGEST_ATTACHMENT_JOB,
+            str(attachment_id),
+            str(reservation_id),
+            language,
+            _queue_name=queue_for(INGEST_ATTACHMENT_JOB).value,
         )
     except OSError:
         logger.warning(

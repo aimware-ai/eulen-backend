@@ -38,6 +38,7 @@ from eulen.data.objects import (
     sha256_digest,
 )
 from eulen.knowledge.ingestion.registry import AUDIO_MAX_BYTES, DOCUMENT_MAX_BYTES
+from eulen.worker import JobQueue
 from tests.conftest import StubIdentityProvider, bearer
 
 PDF = "application/pdf"
@@ -496,12 +497,14 @@ class RecordingQueue:
 
     def __init__(self, *, fails: bool = False) -> None:
         self.jobs: list[tuple[str, tuple[str, ...]]] = []
+        self.queues: list[str] = []
         self._fails = fails
 
-    async def enqueue_job(self, name: str, *arguments: str) -> None:
+    async def enqueue_job(self, name: str, *arguments: str, _queue_name: str) -> None:
         if self._fails:
             raise OSError("no broker")
         self.jobs.append((name, arguments))
+        self.queues.append(_queue_name)
 
 
 @pytest.fixture
@@ -615,6 +618,9 @@ async def test_the_upload_dispatches_the_ingestion_with_what_it_needs(
     assert arguments[0] == created["id"]
     assert uuid.UUID(arguments[1]) is not None
     assert arguments[2] in {"en", "ar"}
+    # §24.1's long-running class, named rather than left to ARQ's own `arq:queue` default:
+    # no Eulen worker consumes that, so an unnamed dispatch never runs (§24.2).
+    assert queue.queues == [JobQueue.LONG_RUNNING.value]
 
 
 async def test_an_unreachable_broker_leaves_the_row_pending_rather_than_failing(

@@ -29,6 +29,7 @@ from eulen.accounts.metering import CreditLedgerEntry
 from eulen.chat.models import Generation, GenerationStatus, MessageRole
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
 from eulen.chat.turn import TurnRunner
+from eulen.worker import JobQueue
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.chat.conftest import answering, install
 
@@ -290,17 +291,20 @@ async def test_a_completed_turn_enqueues_its_memory_its_title_and_its_activity_r
     rather than the message, because the streak counts "a message sent and answered" and
     the generation is the only row that knows whether the second half happened.
     """
-    enqueued: list[str] = []
+    enqueued: list[tuple[str, str]] = []
 
     class _Queue:
-        async def enqueue_job(self, name: str, *args: str) -> None:
-            enqueued.append(name)
+        async def enqueue_job(self, name: str, *args: str, _queue_name: str) -> None:
+            enqueued.append((name, _queue_name))
 
     setattr(api_app.state, STATE_ATTRIBUTE, replace(student, queue=cast("ArqRedis", _Queue())))
     thread_id = await _thread(api)
     await _turn(api, thread_id)
 
-    assert enqueued == ["extract_memory", "generate_title", "record_activity"]
+    assert [name for name, _ in enqueued] == ["extract_memory", "generate_title", "record_activity"]
+    # Named rather than left to ARQ's own default, which is `arq:queue` — a list no Eulen
+    # worker consumes, so an unnamed dispatch is work nothing will ever run (§24.2).
+    assert {queue for _, queue in enqueued} == {JobQueue.POST_TURN.value}
 
 
 async def test_an_unreachable_broker_never_fails_a_turn(
@@ -310,7 +314,7 @@ async def test_an_unreachable_broker_never_fails_a_turn(
     fact and a thread's name — never the student's answer."""
 
     class _BrokenQueue:
-        async def enqueue_job(self, name: str, *args: str) -> None:
+        async def enqueue_job(self, name: str, *args: str, _queue_name: str) -> None:
             raise OSError("broker unreachable")
 
     setattr(

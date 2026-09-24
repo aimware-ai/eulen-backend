@@ -66,6 +66,7 @@ from eulen.billing.service import (
 )
 from eulen.billing.stripe_gateway import SIGNATURE_HEADER
 from eulen.security.abuse import client_address
+from eulen.worker import queue_for
 
 logger = logging.getLogger(__name__)
 
@@ -383,7 +384,12 @@ async def _dispatch(queue: ArqRedis | None, event_id: str) -> None:
     if queue is None:
         return
     try:
-        await queue.enqueue_job(PROCESS_STRIPE_EVENT, event_id, _job_id=f"stripe:{event_id}")
+        await queue.enqueue_job(
+            PROCESS_STRIPE_EVENT,
+            event_id,
+            _job_id=f"stripe:{event_id}",
+            _queue_name=queue_for(PROCESS_STRIPE_EVENT).value,
+        )
     except Exception:
         logger.warning(
             "Stripe event dispatch failed; the sweeper will collect it",

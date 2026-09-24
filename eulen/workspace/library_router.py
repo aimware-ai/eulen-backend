@@ -22,6 +22,7 @@ from eulen.accounts.dependencies import runtime_of as accounts_runtime_of
 from eulen.accounts.metering import Action
 from eulen.data.objects import StoragePrefix, content_addressed_key
 from eulen.knowledge.ingestion.registry import by_mime
+from eulen.worker import queue_for
 from eulen.workspace import library
 from eulen.workspace.models import LibraryIngestStatus, LibraryItem, LibraryItemKind
 from eulen.workspace.runtime import runtime_of
@@ -182,7 +183,11 @@ async def _enqueue(request: Request, *, item_id: uuid.UUID) -> None:
         logger.warning("No job queue is reachable; the Library upload stays pending")
         return
     try:
-        await runtime.queue.enqueue_job(INGEST_LIBRARY_ITEM_JOB, str(item_id))
+        await runtime.queue.enqueue_job(
+            INGEST_LIBRARY_ITEM_JOB,
+            str(item_id),
+            _queue_name=queue_for(INGEST_LIBRARY_ITEM_JOB).value,
+        )
     except OSError:
         logger.warning("Library ingestion could not be enqueued", exc_info=True)
 
