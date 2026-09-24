@@ -14,6 +14,7 @@ confident, wrong answer, so it is pinned here rather than left to a code comment
 
 from __future__ import annotations
 
+import asyncio
 import json
 import random
 from pathlib import Path
@@ -23,6 +24,17 @@ import pytest
 
 from tools import paper_retrieval_comparison as harness
 from tools import paper_retrieval_report as report
+
+
+class _GraderSettings:
+    """Only the two fields `grade_batch` reads."""
+
+    inference_model = "model"
+    inference_base_url = "https://provider.invalid"
+
+
+async def _no_sleep(_seconds: float) -> None:
+    """The backoff is real and tested elsewhere; three of them would only slow this down."""
 
 
 class TestCanonicalIdentity:
@@ -247,3 +259,94 @@ class TestSpendClassification:
         from eulen.analytics.activity import Activity
 
         assert Activity.PAPER_RETRIEVAL_COMPARISON.value == "paper_retrieval_comparison"
+
+
+class TestGradingSpendSurvivesRetries:
+    """§32.72 — what the grader spent is what the provider answered, not what parsed.
+
+    **The gap this pins.** `grade_batch` retries a reply it cannot parse, and a reply that
+    arrives has already been generated and billed. Returning only the successful attempt's
+    `usage` filed a batch that took three calls as having cost one, and a batch that never
+    parsed as having cost nothing — both understating `paper_retrieval_comparison` by exactly
+    the calls that went wrong.
+    """
+
+    class _Usage:
+        def __init__(self, prompt: int, completion: int) -> None:
+            self.prompt_tokens = prompt
+            self.completion_tokens = completion
+            self.prompt_tokens_details = None
+
+    class _Response:
+        def __init__(self, content: str, usage: Any) -> None:
+            self.choices = [type("C", (), {"message": type("M", (), {"content": content})()})()]
+            self.usage = usage
+
+    class _Client:
+        def __init__(self, replies: list[tuple[str | None, Any]]) -> None:
+            self._replies = list(replies)
+            self.chat = type("Chat", (), {"completions": self})()
+
+        async def create(self, **_kwargs: Any) -> Any:
+            content, usage = self._replies.pop(0)
+            if content is None:
+                raise RuntimeError("the provider refused")
+            return TestGradingSpendSurvivesRetries._Response(content, usage)
+
+    _QUERY: ClassVar[dict[str, str]] = {"id": "q1", "language": "en", "text": "t"}
+
+    def _work(self) -> harness.Work:
+        return TestGradingText._work(title="a title", abstract="an abstract")
+
+    def test_a_reply_that_did_not_parse_is_still_counted(self, monkeypatch: Any) -> None:
+        monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+        client = self._Client(
+            [
+                ("not json at all", self._Usage(100, 10)),
+                ('{"grades": [{"i": 0, "g": 3}]}', self._Usage(100, 12)),
+            ]
+        )
+
+        grades, usage = asyncio.run(
+            harness.grade_batch(client, _GraderSettings(), self._QUERY, [self._work()])
+        )
+
+        assert grades == [3]
+        # Both calls, not just the one that parsed.
+        assert (usage.input_tokens, usage.output_tokens) == (200, 22)
+
+    def test_a_batch_that_never_parsed_reports_what_it_spent(self, monkeypatch: Any) -> None:
+        monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+        client = self._Client([("junk", self._Usage(100, 10))] * 3)
+
+        grades, usage = asyncio.run(
+            harness.grade_batch(client, _GraderSettings(), self._QUERY, [self._work()])
+        )
+
+        assert grades == [-1]
+        assert (usage.input_tokens, usage.output_tokens) == (300, 30)
+
+    def test_a_batch_the_provider_never_answered_reports_nothing(self, monkeypatch: Any) -> None:
+        """`None` now means the narrower fact it always should have: no call was billed."""
+        monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+        client = self._Client([(None, None)] * 3)
+
+        grades, usage = asyncio.run(
+            harness.grade_batch(client, _GraderSettings(), self._QUERY, [self._work()])
+        )
+
+        assert grades == [-1]
+        assert usage is None
+
+    def test_a_cached_prefix_is_not_billed_twice(self, monkeypatch: Any) -> None:
+        """§25.2's `input_tokens` is the uncached remainder, so the two must not be added."""
+        monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+        usage_block = self._Usage(1000, 10)
+        usage_block.prompt_tokens_details = type("D", (), {"cached_tokens": 600})()
+        client = self._Client([('{"grades": [{"i": 0, "g": 2}]}', usage_block)])
+
+        _grades, usage = asyncio.run(
+            harness.grade_batch(client, _GraderSettings(), self._QUERY, [self._work()])
+        )
+
+        assert (usage.input_tokens, usage.cached_input_tokens) == (400, 600)

@@ -294,7 +294,7 @@ One Upstash Redis instance, TLS-only, serving five roles under separate key pref
 
 **Append-only event analytics.** Tinybird is committed infrastructure (`AIMWARE_CONCEPT.md` §4.4.3) and is architecturally suited to high-volume append, not single-row update (`EULEN_MEMORY_ARCHITECTURE.md` §2.8). Its role is exactly that:
 
-- The **cost ledger stream** (§25.2) — one row per model call, carrying `purpose`, **`activity`** (§32.72), token counts, cached-token counts and real dollar cost.
+- The **cost ledger stream** (§25.2) — one row per **billed call**, carrying `purpose`, **`activity`** (§32.72), **`cost_kind`**, and then whichever measure that kind has: token counts and cached-token counts for a model call, a vendor, a billing unit and a unit count for a vendor call. Real dollar cost on both, which is what keeps "how much did activity X cost" one question with one answer.
 - The **memory event log** (§11.6) — fact created/edited/superseded/deleted, timestamped.
 - **Retrieval telemetry** (§10.11) — per-turn source states, latencies, result counts.
 - **Usage rollups** feeding §23's `usage.window_summary` events and §17's Dashboard widgets.
@@ -1622,6 +1622,8 @@ First, **the tier COGS ceilings cover Group E and the per-turn portion of nothin
 
 Second, **most of these are currently unmeasured.** §25.2's ledger is what converts this list from an inventory into a number, and every item above is tagged so it can be summed independently. **Groups A, B, C, E and F are tagged by `purpose`** (§9.4), which classifies request-path calls. **Group D is tagged by `activity`** (§32.72) — a second, independent dimension on the same stream, because a development experiment is not a kind of request-path call and `purpose` is closed. Both dimensions are on every row, so product cost and development cost are one `GROUP BY` apart rather than two systems.
 
+Third, and until recently the sharpest hole in the register: **several of these items are not billed in tokens, and the ledger could not represent them at all.** Group C's book-library OCR is billed per page and Group F's marginal components per request, so every one of them summed to zero — a zero that meant "the ledger has no shape for this" and read as "this cost nothing", against the item this very table calls the largest single line. §25.2's rows now carry a `cost_kind`, and a `vendor_call` records the vendor, its billing unit and the unit count alongside the dollars. The per-page and per-request lines below are therefore measurable the same way the token ones are, and a vendor whose unit price a deployment has not configured is reported as *unpriced units* rather than as free.
+
 **Two consequences of the attribution rule, surfaced rather than buried.**
 
 A recurring-monitoring run (§14.3) that finds nothing worth surfacing is **billed to the student**, because the work genuinely happened in service of a standing instruction they set up. That follows directly from the rule, but it means a student can spend credits on silence.
@@ -2783,6 +2785,18 @@ platform-call path with an `activity` set. Activities that are *offline scripts*
 bake-off, the load test, `dspy` compilation — reach the same stream through a small
 development-spend recorder rather than through the application, because they never open a
 request. Both produce identical rows; only the caller differs.
+
+**And two *cost* shapes, which is a different axis again.** Several Group D activities buy
+things that are not tokens: the OCR bake-off buys pages, the web-search comparison and the
+paper-rung discovery arms buy vendor requests. The ledger originally had no shape that could
+hold one, so those activities recorded their spend in their own run reports and the register
+reported them as zero — "never recorded", displayed as "free", against items §18.9 elsewhere
+calls its largest. `cost_kind` resolves that: a row is a `model_call` measured in tokens or a
+`vendor_call` measured in the vendor's own billing unit, dollars sum across both, and the
+measures are counted apart. Where a vendor reports what a call cost — Exa's `costDollars` — that
+figure is used, on the same "reported, not estimated" rule the token half follows with a `usage`
+block. Where no unit price is configured, the units are recorded with a null cost and every
+aggregate carries `unpriced_vendor_units`, so a `$0.00` line can never be misread as free.
 
 **Ruled out.** Extending `purpose` (reasons 1–3 above). A free-text label (a column nobody
 can `GROUP BY` reliably is the reason `purpose` is an enum). A separate datasource per

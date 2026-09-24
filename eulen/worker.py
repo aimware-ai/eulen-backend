@@ -356,6 +356,9 @@ async def on_startup(ctx: dict[str, Any]) -> None:
             storage=storage,
             pipeline=ingestion.pipeline,
             manifest_key=ingestion.manifest_key,
+            # §18.9 Group C's largest line is billed per page, so the run that spends it is
+            # the run that files it (§25.2).
+            metering=metering,
             english_configuration=settings.retrieval_text_search_config_en,
             arabic_configuration=settings.retrieval_text_search_config_ar,
             embedding_model=settings.embedding_model,

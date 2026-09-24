@@ -230,6 +230,13 @@ presented — those rows say so.
 against §32.72's `activity` dimension, so `tools.ledger --report register` reproduces
 §18.9's register afterwards.
 
+**Both cost shapes, since the ledger learned to hold a vendor call** (§25.2). An item that buys
+tokens files them from the provider's own `usage`; an item that buys pages or requests — the OCR
+bake-off, the web-search comparison, the paper-rung discovery arms — files those, priced from the
+vendor's own reported charge where it gives one and from `VENDOR_PRICE_*` otherwise. A vendor
+with no configured price is reported as **unpriced units**, never as zero: `register` carries
+`fully_priced` and names the vendors whose spend the dollar total omits.
+
 | Item | Command | What it decides |
 |---|---|---|
 | 33.1/3 — 256K load test | `uv run python -m tools.load_test --concurrency 2 4 8 16 --prompt-tokens 24000` | §20.2's semaphore size, and whether 256K is practical. **Measured 2026-09-09** — `eval/launch/load_test.json` |

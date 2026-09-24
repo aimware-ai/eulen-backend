@@ -20,6 +20,12 @@ separates its own codes to prevent.
 **`SERVICE_ROLE` is fixed here rather than configured**, the same reasoning `eulen/scheduler.py`
 and `eulen/worker.py` record: the role answers "which process emitted this log line" during an
 incident, which is exactly when nobody can check what the environment was.
+
+**This process spends §18.9 Group C's largest single line, so it files it** (§25.2). The
+adopted OCR engine is a hosted service billed per page, and a corpus counted in hundreds of
+thousands of pages is the item that register calls largest. Until a page had a shape in the
+cost ledger it reached only `BatchReport.ocr_pages` — a figure in a run log that no aggregate
+could reach — and the register reported the whole line as zero.
 """
 
 from __future__ import annotations
@@ -34,8 +40,12 @@ import httpx2
 
 from config import get_settings
 from config.base import AppSettings, ServiceRole
+from eulen.accounts.buckets import BucketEngine
+from eulen.accounts.credits import CreditService
+from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
+from eulen.data.redis import RedisConnection
 from eulen.inference.client import CredentialReference, InferenceClient, InferenceError
 from eulen.inference.runtime import CREDENTIAL_ENTRY_POINT, build_inference_client
 from eulen.inference.visual_embedding import VisualEmbedder, VisualEmbeddingClient
@@ -157,6 +167,17 @@ async def run(settings: AppSettings) -> BatchReport:
             storage=storage,
             pipeline=ingestion.pipeline,
             manifest_key=ingestion.manifest_key,
+            # §18.9 Group C's largest single line is billed per page by a hosted engine, and
+            # this is the process that spends it — so this is the process that files it
+            # (§25.2). The bucket engine is one this service never touches:
+            # `record_vendor_call` moves no bucket by definition, there being no student to
+            # charge for a textbook that enters the corpus for everyone.
+            metering=CreditService(
+                settings,
+                BucketEngine(RedisConnection(settings)),
+                build_cost_ledger_stream(settings, client),
+                overage_purchasable=False,
+            ),
             english_configuration=settings.retrieval_text_search_config_en,
             arabic_configuration=settings.retrieval_text_search_config_ar,
             embedding_model=settings.embedding_model,

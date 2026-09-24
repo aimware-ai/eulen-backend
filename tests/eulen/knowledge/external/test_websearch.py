@@ -37,6 +37,7 @@ from eulen.knowledge.external.websearch import (
 )
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
 from eulen.knowledge.sources import SourceKind, SourceOutcome, SourceRequest
+from tests.eulen.knowledge.external.conftest import RecordingCredits
 
 POLICY = FetchPolicy(
     user_agent="EulenBot/1.0 (+https://eulen.ai/bot)", timeout_seconds=5.0, max_bytes=1_000_000
@@ -397,13 +398,16 @@ async def test_the_rung_hands_the_provider_the_turns_language() -> None:
         cache=None,  # type: ignore[arg-type]
         database=None,  # type: ignore[arg-type]
         reranker=None,  # type: ignore[arg-type]
-        metering=None,  # type: ignore[arg-type]
+        metering=RecordingCredits().as_service(),
         pacer=unpaced(),
         english_configuration="english",
         arabic_configuration="arabic",
     )
 
-    assert await source._consult(request(language="ar")) == ()
+    # `None` for the reservation: this asserts the language hop, and a call with no student
+    # never opened one. The vendor row it files is platform-borne, which is what a harness
+    # call is.
+    assert await source._consult(request(language="ar"), None) == ()
     assert provider.languages == ["ar"]
 
 

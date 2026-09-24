@@ -23,6 +23,13 @@ the purpose, the effort and the response schema are the production ones; only th
 absent, which changes what the call costs to account for and not what it produces. Region A and
 conversation history are also absent — they shape style and are what the prompt cache keys on,
 not the term set — and that is recorded as a limitation rather than hidden.
+
+**Its model spend is §18.9 Group D, `activity = paper_retrieval_comparison`** (§32.72). The
+grader is §33.1 item 6's grader, on item 6's rule, over item 6's query set — the same activity,
+so the same member — and every graded batch is recorded to §25.2's stream through
+`tools/spend.py`'s development recorder with the provider's own reported `usage`. The member's
+name predates this round's scoping and is deliberately unchanged: renaming a closed enum's member
+would orphan the rows already filed under it.
 """
 
 from __future__ import annotations
@@ -41,6 +48,7 @@ from typing import Any, Final
 import httpx2
 
 from config import load_settings
+from eulen.analytics.activity import Activity
 from eulen.knowledge.external import plans, query
 from eulen.knowledge.external.fusion import fuse
 from eulen.knowledge.external.providers.arxiv import ArxivProvider
@@ -52,6 +60,8 @@ from eulen.knowledge.sources import SourceKind
 from tools.free_stack_ablation import as_candidate
 from tools.free_stack_retrieval import LIMIT, RELEVANT_AT, load_queries, to_works
 from tools.paper_retrieval_comparison import Limiter, Work, grade_batch, paired
+from tools.spend import DevelopmentSpend, usage_from
+from tools.spend import recorder as spend_recorder
 
 SEED: Final = 20260919
 ARABIC: Final = "ar"
@@ -119,8 +129,16 @@ class TermSet:
     raw: str = ""
 
 
-async def ask_terms(client: Any, settings: Any, row: dict[str, Any]) -> TermSet:
-    """One term-generation call, parsed defensively in the style of the other tools here."""
+async def ask_terms(
+    client: Any, settings: Any, row: dict[str, Any], spend: DevelopmentSpend
+) -> TermSet:
+    """One term-generation call, parsed defensively in the style of the other tools here.
+
+    **Every attempt the provider answered is recorded, not only the one that parsed** — the
+    same rule `grade_batch` follows, and for the same reason: a reply that arrives and then
+    fails the JSON search was still generated and billed, so leaving it out would file a
+    question that took three calls as having cost one (§32.72).
+    """
     from eulen.knowledge.routing import instruction
 
     prompt = TERM_PROMPT.format(
@@ -137,8 +155,10 @@ async def ask_terms(client: Any, settings: Any, row: dict[str, Any]) -> TermSet:
                 temperature=0.0,
             )
         except Exception:
+            # No response, so no usage block and nothing billed that anyone can measure.
             await asyncio.sleep(2.0 * (attempt + 1))
             continue
+        await spend.record(usage_from(response.usage))
         content = response.choices[0].message.content or ""
         result.raw = content[:600]
         found = re.search(r"\{.*\}", content, re.S)
@@ -170,7 +190,9 @@ async def terms() -> int:
 
     rows = [row for row in load_queries(0) if row["language"] == ARABIC]
     client = AsyncOpenAI(api_key=settings.inference_api_key, base_url=settings.inference_base_url)
-    asked = [await ask_terms(client, settings, row) for row in rows]
+    async with httpx2.AsyncClient(timeout=30) as http:
+        spend = spend_recorder(settings, http, Activity.PAPER_RETRIEVAL_COMPARISON)
+        asked = [await ask_terms(client, settings, row, spend) for row in rows]
 
     recovered = [item for item in asked if item.terms or item.phrases]
     TERMS_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -187,6 +209,7 @@ async def terms() -> int:
                 "_model": settings.inference_model,
                 "queries": len(asked),
                 "recovered": len(recovered),
+                "spend": spend.report(),
                 "items": [asdict(item) for item in asked],
             },
             ensure_ascii=False,
@@ -387,31 +410,38 @@ async def grade() -> int:
     client = AsyncOpenAI(api_key=settings.inference_api_key, base_url=settings.inference_base_url)
     rng = random.Random(SEED)
     added = 0
-    with GRADES_PATH.open("a", encoding="utf-8") as handle:
-        for query_id, works in pool.items():
-            pending = [Work(**work) for key, work in works.items() if (query_id, key) not in done]
-            if not pending:
-                continue
-            rng.shuffle(pending)
-            for start in range(0, len(pending), GRADE_BATCH):
-                batch = pending[start : start + GRADE_BATCH]
-                marks, _usage = await grade_batch(client, settings, queries[query_id], batch)
-                for work, mark in zip(batch, marks, strict=True):
-                    handle.write(
-                        json.dumps(
-                            {
-                                "query_id": query_id,
-                                "key": work.key,
-                                "grade": mark,
-                                "title": work.title[:200],
-                            },
-                            ensure_ascii=False,
+    async with httpx2.AsyncClient(timeout=30) as http:
+        spend = spend_recorder(settings, http, Activity.PAPER_RETRIEVAL_COMPARISON)
+        with GRADES_PATH.open("a", encoding="utf-8") as handle:
+            for query_id, works in pool.items():
+                pending = [
+                    Work(**work) for key, work in works.items() if (query_id, key) not in done
+                ]
+                if not pending:
+                    continue
+                rng.shuffle(pending)
+                for start in range(0, len(pending), GRADE_BATCH):
+                    batch = pending[start : start + GRADE_BATCH]
+                    marks, usage = await grade_batch(client, settings, queries[query_id], batch)
+                    if usage is not None:
+                        await spend.record(usage)
+                    for work, mark in zip(batch, marks, strict=True):
+                        handle.write(
+                            json.dumps(
+                                {
+                                    "query_id": query_id,
+                                    "key": work.key,
+                                    "grade": mark,
+                                    "title": work.title[:200],
+                                },
+                                ensure_ascii=False,
+                            )
+                            + "\n"
                         )
-                        + "\n"
-                    )
-                    added += 1
-            print(f"{query_id} graded {len(pending)}", flush=True)  # noqa: T201
+                        added += 1
+                print(f"{query_id} graded {len(pending)}", flush=True)  # noqa: T201
     print(f"added {added} grades")  # noqa: T201
+    print(json.dumps(spend.report(), ensure_ascii=False))  # noqa: T201
     return 0
 
 

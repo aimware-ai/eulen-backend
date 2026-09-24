@@ -40,6 +40,13 @@ uv run --env-file .env python -m tools.free_stack_doaj measure
 uv run --env-file .env python -m tools.free_stack_doaj history
 uv run --env-file .env python -m tools.free_stack_doaj record --capture <file> --vantage <where>
 ```
+
+**Its model spend is §18.9 Group D, `activity = paper_retrieval_comparison`** (§32.72). The
+grader is §33.1 item 6's grader, on item 6's rule, over item 6's query set — the same activity,
+so the same member — and every graded batch is recorded to §25.2's stream through
+`tools/spend.py`'s development recorder with the provider's own reported `usage`. The member's
+name predates this round's scoping and is deliberately unchanged: renaming a closed enum's member
+would orphan the rows already filed under it.
 """
 
 from __future__ import annotations
@@ -60,6 +67,7 @@ from urllib.parse import quote
 import httpx2
 
 from config import load_settings
+from eulen.analytics.activity import Activity
 from eulen.knowledge.external.fusion import fuse
 from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.external.plans import ProviderPlan, plans_for
@@ -77,6 +85,8 @@ from tools.paper_retrieval_comparison import (
     grade_batch,
     paired,
 )
+from tools.spend import DevelopmentSpend
+from tools.spend import recorder as spend_recorder
 
 QUERIES: Final = Path("eval/websearch/queries-v1.json")
 EVIDENCE: Final = Path("eval/papers/free-stack-doaj.json")
@@ -631,7 +641,9 @@ def read_grades(path: Path) -> dict[tuple[str, str], int]:
     return grades
 
 
-async def grade_new(query_id: str, text: str, language: str, pending: list[Work]) -> None:
+async def grade_new(
+    query_id: str, text: str, language: str, pending: list[Work], spend: DevelopmentSpend
+) -> None:
     """Grade the works a DOAJ-inclusive arm introduces, blind, and append them.
 
     **Blind because `grade_batch` is only shown titles and abstracts.** Nothing in the prompt
@@ -639,6 +651,9 @@ async def grade_new(query_id: str, text: str, language: str, pending: list[Work]
     campaign shuffles its pool. Only works no earlier grade covers are sent, so a work's grade
     does not change between the campaign and this composition — which is what keeps the two
     arms' shared works genuinely common rather than separately re-judged.
+
+    `spend` is the caller's, not one built here: this runs once per query with pending works,
+    and a recorder per call would report a per-query total rather than the run's.
     """
     from openai import AsyncOpenAI
 
@@ -651,7 +666,9 @@ async def grade_new(query_id: str, text: str, language: str, pending: list[Work]
     with NEW_GRADES.open("a", encoding="utf-8") as handle:
         for start in range(0, len(shuffled), GRADE_BATCH):
             batch = shuffled[start : start + GRADE_BATCH]
-            marks, _usage = await grade_batch(client, settings, query, batch)
+            marks, usage = await grade_batch(client, settings, query, batch)
+            if usage is not None:
+                await spend.record(usage)
             for work, mark in zip(batch, marks, strict=True):
                 handle.write(
                     json.dumps(
@@ -747,22 +764,26 @@ async def measure() -> int:
     baseline: list[float] = []
     composed: list[float] = []
     reach: list[dict[str, Any]] = []
-    for row in after_rows:
-        with_doaj = {**row.per_provider, DOAJ: tuple(doaj_works.get(row.query_id, ()))}
-        rebuilt = fuse_works(with_doaj, weights)
-        pending = [work for work in rebuilt if (row.query_id, work.key) not in grades]
-        if pending:
-            await grade_new(row.query_id, queries[row.query_id]["text"], row.language, pending)
-            grades.update(read_grades(NEW_GRADES))
-        baseline.append(precision_of(row.works, row.query_id, grades))
-        composed.append(precision_of(rebuilt, row.query_id, grades))
-        reach.append(
-            {
-                "query_id": row.query_id,
-                "returned_baseline": len(row.works),
-                "returned_composed": len(rebuilt),
-            }
-        )
+    async with httpx2.AsyncClient(timeout=30) as http:
+        spend = spend_recorder(load_settings(), http, Activity.PAPER_RETRIEVAL_COMPARISON)
+        for row in after_rows:
+            with_doaj = {**row.per_provider, DOAJ: tuple(doaj_works.get(row.query_id, ()))}
+            rebuilt = fuse_works(with_doaj, weights)
+            pending = [work for work in rebuilt if (row.query_id, work.key) not in grades]
+            if pending:
+                await grade_new(
+                    row.query_id, queries[row.query_id]["text"], row.language, pending, spend
+                )
+                grades.update(read_grades(NEW_GRADES))
+            baseline.append(precision_of(row.works, row.query_id, grades))
+            composed.append(precision_of(rebuilt, row.query_id, grades))
+            reach.append(
+                {
+                    "query_id": row.query_id,
+                    "returned_baseline": len(row.works),
+                    "returned_composed": len(rebuilt),
+                }
+            )
 
     interval = paired(composed, baseline, random.Random(SEED))
     section["arms"] = {
@@ -790,6 +811,7 @@ async def measure() -> int:
     }
     section["per_query"] = reach
     section["doaj_arm"] = {"usable": True, "queries": len(doaj_works)}
+    section["spend"] = spend.report()
     document["measurement"] = section
     write_evidence(document)
     print(json.dumps({**section["arms"], "paired": section["paired"]}, indent=2))  # noqa: T201

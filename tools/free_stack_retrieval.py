@@ -25,6 +25,13 @@ the production model on the production route, blind to which arm returned it, wi
 ```
 uv run --env-file .env python -m tools.free_stack_retrieval
 ```
+
+**Its model spend is §18.9 Group D, `activity = paper_retrieval_comparison`** (§32.72). The
+grader is §33.1 item 6's grader, on item 6's rule, over item 6's query set — the same activity,
+so the same member — and every graded batch is recorded to §25.2's stream through
+`tools/spend.py`'s development recorder with the provider's own reported `usage`. The member's
+name predates this round's scoping and is deliberately unchanged: renaming a closed enum's member
+would orphan the rows already filed under it.
 """
 
 from __future__ import annotations
@@ -44,6 +51,7 @@ from urllib.parse import quote
 import httpx2
 
 from config import load_settings
+from eulen.analytics.activity import Activity
 from eulen.knowledge.external import plans, query
 from eulen.knowledge.external.fusion import fuse
 from eulen.knowledge.external.materialise import ExternalCandidate
@@ -62,6 +70,7 @@ from tools.paper_retrieval_comparison import (
     key_from_url,
     paired,
 )
+from tools.spend import recorder as spend_recorder
 
 QUERIES: Final = Path("eval/websearch/queries-v1.json")
 OUTPUT: Final = Path("eval/launch/free_stack_retrieval.json")
@@ -561,32 +570,37 @@ async def grade() -> int:
     client = AsyncOpenAI(api_key=settings.inference_api_key, base_url=settings.inference_base_url)
     rng = random.Random(SEED)
     graded = 0
-    with grades_path.open("a", encoding="utf-8") as handle:
-        for query_id, pool in pools.items():
-            pending = [work for key, work in pool.items() if (query_id, key) not in done]
-            if not pending:
-                continue
-            rng.shuffle(pending)
-            for start in range(0, len(pending), GRADE_BATCH):
-                batch = pending[start : start + GRADE_BATCH]
-                marks, _usage = await grade_batch(client, settings, queries[query_id], batch)
-                for work, mark in zip(batch, marks, strict=True):
-                    handle.write(
-                        json.dumps(
-                            {
-                                "query_id": query_id,
-                                "key": work.key,
-                                "grade": mark,
-                                "title": work.title[:200],
-                            },
-                            ensure_ascii=False,
+    async with httpx2.AsyncClient(timeout=30) as http:
+        spend = spend_recorder(settings, http, Activity.PAPER_RETRIEVAL_COMPARISON)
+        with grades_path.open("a", encoding="utf-8") as handle:
+            for query_id, pool in pools.items():
+                pending = [work for key, work in pool.items() if (query_id, key) not in done]
+                if not pending:
+                    continue
+                rng.shuffle(pending)
+                for start in range(0, len(pending), GRADE_BATCH):
+                    batch = pending[start : start + GRADE_BATCH]
+                    marks, usage = await grade_batch(client, settings, queries[query_id], batch)
+                    if usage is not None:
+                        await spend.record(usage)
+                    for work, mark in zip(batch, marks, strict=True):
+                        handle.write(
+                            json.dumps(
+                                {
+                                    "query_id": query_id,
+                                    "key": work.key,
+                                    "grade": mark,
+                                    "title": work.title[:200],
+                                },
+                                ensure_ascii=False,
+                            )
+                            + "\n"
                         )
-                        + "\n"
-                    )
-                    graded += 1
-                handle.flush()
-            print(f"graded {query_id}: {len(pending)} works", flush=True)  # noqa: T201 — CLI
+                        graded += 1
+                    handle.flush()
+                print(f"graded {query_id}: {len(pending)} works", flush=True)  # noqa: T201 — CLI
     print(f"graded {graded} pairs")  # noqa: T201 — this is a CLI
+    print(json.dumps(spend.report(), ensure_ascii=False))  # noqa: T201 — this is a CLI
     return 0
 
 

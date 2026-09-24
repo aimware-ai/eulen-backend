@@ -335,6 +335,15 @@ gates that permit go-live:
   activity is summable on its own and product cost sits beside it one
   `GROUP BY` away. A student-attributed row **cannot be constructed** carrying a
   development activity, and the offline recorder cannot write `product`.
+- **Vendor cost, as a first-class cost shape** (§25.2, §18.9 Groups C and F) —
+  not everything Eulen pays for is a model call. A page read by the OCR service,
+  a Firecrawl request, a Brave or Tavily search and an OpenAlex query are
+  invoices with no token count, and the ledger used to report every one of them
+  as zero: "never recorded", displayed as "free". Each row now declares a
+  `cost_kind` and carries either a token measure or a vendor, a billing unit and
+  a unit count. Dollars sum across both shapes, the measures are counted apart,
+  a vendor that prices its own call is taken at its word, and a vendor nobody
+  configured a price for is reported as **unpriced units** rather than as free.
 - **The Track A feed** (§23.2, §23.3, §32.63) — the outbox drained at least once
   with `event_id` reused verbatim on retry, signed with HMAC-SHA256 over the
   **raw body bytes** that are actually sent, a `400` terminal and alerted, and

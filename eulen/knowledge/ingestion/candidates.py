@@ -20,8 +20,8 @@ times and answer nothing about whether Eulen has picked the right *kind* of engi
 cost is CPU on a machine already paid for; a hosted one bills per page, and §18.9 Group C names
 book-library OCR the largest single item on the platform-cost register. `HostedVlmEngine`
 records the provider's own reported cost per call so the comparison is measured rather than
-estimated — which is also §32.72's standing obligation until Phase 12's `activity` dimension
-ships.
+estimated — and `tools/ocr_bakeoff.py` files that measurement against §32.72's `activity`
+dimension, so the same number is both in the run's report and in §18.9's register.
 """
 
 from __future__ import annotations

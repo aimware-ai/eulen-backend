@@ -122,6 +122,20 @@ class Extraction:
     for every born-digital document, and that emptiness is the assertion.
     """
 
+    ocr_engine: str = ""
+    """Which engine read `ocr_pages`, or empty where none did.
+
+    **Carried because the count alone cannot say whether it cost anything.** §10.3.4's gate
+    selected a hosted engine that bills per page, and three of the five engines this build
+    implements run on hardware Eulen already pays for. Eighty pages is an invoice line on
+    one and a CPU-second figure on the others, so the ledger needs the engine's own name to
+    tell them apart (§18.9 Group C, `runtime.BILLED_OCR_ENGINES`).
+
+    The engine's `name`, not `document.engine`: the latter joins every parser that touched a
+    mixed document into one string, which is the right thing for a provenance field and the
+    wrong thing to match a vendor on.
+    """
+
     @property
     def parse_confidence(self) -> float | None:
         """The mean per-page confidence, for `corpus_documents.parse_confidence`.
@@ -304,6 +318,9 @@ class Pipeline:
             triage=triage,
             page_images=images,
             ocr_pages=ocr_pages,
+            # The engine only where it read something: an empty `ocr_pages` with an engine
+            # name would read as "this engine was used and charged for nothing".
+            ocr_engine=(self._ocr.name if ocr_pages and self._ocr is not None else ""),
         )
 
 

@@ -43,6 +43,7 @@ from eulen.knowledge.external.papers import ABSTRACT_DISCLOSURE, MAX_PAPERS_READ
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
 from eulen.knowledge.rerank import NoReranker
 from eulen.knowledge.sources import SourceKind, SourceRequest
+from tests.eulen.knowledge.external.conftest import RecordingCredits
 
 ABSTRACT = (
     "Chloroplast thylakoid membranes convert absorbed light into a proton gradient that "
@@ -101,12 +102,17 @@ def unpaced() -> ProviderPacer:
 
 
 def rung(
-    firecrawl: StubFirecrawl, *, database: object = None, candidate_limit: int = 20
+    firecrawl: StubFirecrawl,
+    *,
+    database: object = None,
+    candidate_limit: int = 20,
+    ledger: RecordingCredits | None = None,
 ) -> PaperPassageSource:
     return PaperPassageSource(
         firecrawl=firecrawl,  # type: ignore[arg-type]
         pacer=unpaced(),
         database=database,  # type: ignore[arg-type]
+        metering=(ledger or RecordingCredits()).as_service(),
         reranker=NoReranker(),
         verifier=LanguageVerifier(arabic_ratio=0.25),
         english_configuration="english",
@@ -255,6 +261,7 @@ async def test_a_pacing_refusal_on_search_is_not_checked_rather_than_empty() -> 
         firecrawl=firecrawl,  # type: ignore[arg-type]
         pacer=_AlwaysRefusesPacer(),  # type: ignore[arg-type]
         database=None,  # type: ignore[arg-type]
+        metering=RecordingCredits().as_service(),
         reranker=NoReranker(),
         verifier=LanguageVerifier(arabic_ratio=0.25),
         english_configuration="english",

@@ -44,11 +44,14 @@ import logging
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import reference
+from eulen.accounts.credits import CreditService
+from eulen.accounts.ledger import Purpose
 from eulen.accounts.models import Major, University
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage, StoragePrefix, sha256_digest
@@ -58,6 +61,7 @@ from eulen.knowledge.ingestion import manifest as manifest_reader
 from eulen.knowledge.ingestion.manifest import ManifestEntry
 from eulen.knowledge.ingestion.parsers import DocumentParseError, PageImage
 from eulen.knowledge.ingestion.pipeline import Extraction, Pipeline
+from eulen.knowledge.ingestion.runtime import BILLED_OCR_ENGINES
 from eulen.knowledge.ingestion.sniff import UnrecognisedUploadError
 from eulen.knowledge.models import (
     CorpusChunk,
@@ -112,19 +116,24 @@ class BatchReport:
     The number that makes "born-digital documents consume no OCR budget" an assertion rather
     than a claim: a corpus of born-digital PDFs reports zero here.
 
-    **It is now literally an invoice line.** §10.3.4's acceptance gate selected a hosted
-    engine, so a page is billed rather than merely costed in CPU, and the page is the billing
-    unit — which makes this counter the quantity §18.9 Group C's largest item is reconstructed
-    from until Phase 12's `activity` dimension ships (§32.72). Every page the branch keeps on
-    the born-digital side is money, not just seconds.
+    **It is literally an invoice line, and it is now in the ledger rather than only here.**
+    §10.3.4's acceptance gate selected a hosted engine, so a page is billed rather than
+    merely costed in CPU. This counter used to be the *only* record of §18.9 Group C's
+    largest item — a figure in a run log, which nothing could sum against the product's
+    cost — and `activity_totals` reported the whole line as zero. Each billed page now
+    reaches §25.2's stream as a `vendor_call` row (`_record_ocr_pages`), and this stays
+    what it always was: the run's own account of what it did, checkable against the
+    register rather than standing in for it.
     """
 
     visual_pages: int = 0
-    """Pages the confirmed `visual_text` embedder read across the whole run (§33.1 item
-    5). The same "literally an invoice line" reasoning as `ocr_pages`: the embedder bills
-    per page (`config.base.AppSettings.visual_embedding_price_per_million_usd`), and this
-    is the quantity that reconstructs the run's real cost until this activity gets its own
-    line in §32.72's dimension, exactly as `ocr_pages` does today."""
+    """Pages the confirmed `visual_text` embedder read across the whole run (§33.1 item 5).
+
+    **Unlike `ocr_pages`, this is not a vendor unit.** The visual embedder is billed per
+    *token* at `visual_embedding_price_per_million_usd`, on the same route and the same
+    account as every other model call, so its spend belongs to §25.2's token half and this
+    counter is a page tally rather than an invoice quantity. It reconstructs the run's shape,
+    not its bill."""
 
     outcomes: list[DocumentOutcome] = field(default_factory=list)
 
@@ -161,6 +170,16 @@ class BookLibraryIngestor:
     manifest_key: str
     english_configuration: str
     arabic_configuration: str
+    metering: CreditService | None = None
+    """The cost ledger this run files its OCR pages against (§18.9 Group C, §25.2).
+
+    Optional because two callers legitimately have no metering to hand — the one-shot
+    `ingest.py` entry point and `tools/pixel_retrieval.py`'s harness — and a run that cannot
+    record still reports its page count in `BatchReport`, which is what it has always done.
+    The scheduled worker passes the real service, so the corpus ingestion that actually
+    spends money is the one that files it.
+    """
+
     embedding_model: str | None = None
     embed: EmbedManyFn | None = None
     visual_model: str | None = None
@@ -285,6 +304,7 @@ class BookLibraryIngestor:
                 StoragePrefix.PAGE_IMAGE, image.content, content_type="image/png"
             )
 
+        await self._record_ocr_pages(extraction)
         written, visual_pages = await self._write(entry, extraction, digest=digest)
         logger.info(
             "A textbook was ingested",
@@ -305,6 +325,44 @@ class BookLibraryIngestor:
             visual_pages=visual_pages,
             born_digital=extraction.document.born_digital,
         )
+
+    async def _record_ocr_pages(self, extraction: Extraction) -> None:
+        """File the pages a hosted OCR engine read, as the invoice line they are (§18.9).
+
+        **This is §18.9 Group C's largest single item, and the register used to report it as
+        zero.** Not "the book library cost nothing" — §25.2's ledger had no shape that could
+        hold a page, so nothing was ever written, and the aggregate could not tell the
+        difference between unmeasured and free. `BatchReport.ocr_pages` counted the quantity
+        into a run log, where no `GROUP BY` could reach it.
+
+        **Platform-borne, with no student and no reservation.** A textbook enters the shared
+        corpus for everyone; §18.9's attribution rule gives it to Aimware rather than to
+        whichever student happens to read it first, which is exactly the shape
+        `record_vendor_call` takes with its three identity arguments left null.
+
+        Only a **billed** engine writes a row. Four of the five engines this build implements
+        run on hardware the ingestion image already pays for, and carrying their pages as
+        money would overstate the register in the one direction it is otherwise careful never
+        to move.
+        """
+        vendor = BILLED_OCR_ENGINES.get(extraction.ocr_engine)
+        if self.metering is None or vendor is None or not extraction.ocr_pages:
+            return
+        try:
+            await self.metering.record_vendor_call(
+                vendor=vendor,
+                units=len(extraction.ocr_pages),
+                purpose=Purpose.CHAT,
+                at=datetime.now(UTC),
+            )
+        except Exception:
+            # §32.44: measuring what work cost never gates the work. A batch run that has
+            # already parsed a textbook does not lose it to an analytics append.
+            logger.warning(
+                "OCR page spend could not be recorded",
+                exc_info=True,
+                extra={"ingestion_engine": extraction.ocr_engine},
+            )
 
     async def _already_ingested(self, document_id: uuid.UUID, digest: str) -> bool:
         """Whether this exact content is already in the corpus (§10.3, plan §0.5).

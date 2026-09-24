@@ -1,0 +1,92 @@
+"""Shared doubles for the retrieval rungs that now file vendor spend (§18.9, §25.2).
+
+Every rung that reaches a paid provider takes a `CreditService`, because §0.3 puts nothing
+in front of a provider except that service. Most of these tests are about ranking, pacing
+and language verification and have no interest in the ledger — but they still have to hand
+the rung something, and handing it the real service would drag Redis and Postgres into unit
+tests that need neither.
+
+`RecordingCredits` is that something, and it is deliberately more than a no-op: it keeps
+what it was told, so a test that *is* about the ledger can assert on the same object the
+other tests merely satisfy. One double, two uses, no second stub that quietly diverges from
+what `record_vendor_call` actually takes.
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import cast
+
+import pytest
+
+from eulen.accounts.credits import CreditService
+from eulen.accounts.ledger import Purpose
+from eulen.accounts.metering import Action
+from eulen.analytics.activity import Activity
+from eulen.analytics.vendors import Vendor
+
+
+@dataclass(frozen=True, slots=True)
+class RecordedVendorCall:
+    """One `record_vendor_call`, as the rung made it."""
+
+    vendor: Vendor
+    units: int
+    purpose: Purpose
+    activity: Activity
+    user_id: uuid.UUID | None
+    reservation_id: uuid.UUID | None
+    action: Action | None
+
+
+@dataclass
+class RecordingCredits:
+    """A `CreditService` stand-in that remembers the vendor calls filed against it."""
+
+    vendor_calls: list[RecordedVendorCall] = field(default_factory=list)
+    fails: bool = False
+    """Whether the recorder raises, so a test can prove a failed append never fails a turn."""
+
+    async def record_vendor_call(
+        self,
+        *,
+        vendor: Vendor,
+        units: int,
+        purpose: Purpose,
+        at: datetime,
+        activity: Activity = Activity.PRODUCT,
+        user_id: uuid.UUID | None = None,
+        reservation_id: uuid.UUID | None = None,
+        action: Action | None = None,
+    ) -> None:
+        if self.fails:
+            raise RuntimeError("the cost stream is unreachable")
+        self.vendor_calls.append(
+            RecordedVendorCall(
+                vendor=vendor,
+                units=units,
+                purpose=purpose,
+                activity=activity,
+                user_id=user_id,
+                reservation_id=reservation_id,
+                action=action,
+            )
+        )
+
+    def as_service(self) -> CreditService:
+        """The same object, typed as what the rungs declare they take.
+
+        A cast rather than a subclass: `CreditService.__init__` wants settings, a bucket
+        engine and a stream, and constructing all three to reach one method would make the
+        double more expensive than the thing it stands in for. The cast is checked by the
+        one method the rungs actually call, whose signature is copied above and which
+        `mypy --strict` reads.
+        """
+        return cast("CreditService", self)
+
+
+@pytest.fixture
+def recording_credits() -> RecordingCredits:
+    return RecordingCredits()

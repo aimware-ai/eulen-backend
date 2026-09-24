@@ -31,10 +31,13 @@ system returned it. The Arabic half of that grader is validated against an indep
 before any Arabic number is treated as evidence, because §32.45's obligation is about
 exactly this risk and a graded-relevance judge has never been through it.
 
-**Spend.** Grading is §18.9 Group D and records to §25.2 under
-`Activity.PAPER_RETRIEVAL_COMPARISON`. Vendor calls are not token spend, so they are counted
-and priced from each vendor's own response: Exa reports `costDollars` per request, which is
-a measurement rather than a rate multiplied by a call count.
+**Spend.** Both halves of this item's cost reach §25.2 under
+`Activity.PAPER_RETRIEVAL_COMPARISON`, in the two shapes the ledger holds. Grading is token
+spend. Vendor calls are not, and they used to be counted here and nowhere else — the register
+reported this item's discovery arms as zero, which meant "never recorded" and read as "free".
+They are now `vendor_call` rows: Exa's are priced from its own `costDollars`, which is the
+invoice rather than a rate multiplied by a call count, and Firecrawl's are counted as requests
+and priced from the configured rate, or reported as unpriced where none is set.
 
 **Rate discipline.** Outbound calls are paced below every published ceiling. Exa's team
 limit is 10 QPS on `/search` (first-party billing docs, 2026-09-18) and Firecrawl's free
@@ -58,16 +61,19 @@ import random
 import re
 import statistics
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Final
 
 import httpx2
 
 from config import Environment, load_settings
 from eulen.analytics.activity import Activity
+from eulen.analytics.vendors import Vendor
 from eulen.knowledge.external.credibility import normalise_doi
 from eulen.knowledge.external.guard import normalise_url
 from eulen.knowledge.external.providers.arxiv import ArxivProvider
@@ -75,6 +81,8 @@ from eulen.knowledge.external.providers.crossref import CrossrefProvider
 from eulen.knowledge.external.providers.doaj import DoajProvider
 from eulen.knowledge.external.providers.openalex import _as_candidate as openalex_candidate
 from eulen.knowledge.external.providers.pubmed import PubMedProvider
+from tools.spend import DevelopmentSpend
+from tools.spend import recorder as spend_recorder
 
 QUERIES: Final = Path("eval/websearch/queries-v1.json")
 DIRECTORY: Final = Path("eval/papers")
@@ -698,6 +706,7 @@ async def discover(args: argparse.Namespace) -> int:
             ArxivProvider(client),
         )
         mailto = settings.crossref_contact_email or "hello@aimwarelabs.com"
+        spend = spend_recorder(settings, client, Activity.PAPER_RETRIEVAL_COMPARISON)
         rows: list[Discovery] = []
         for index, query in enumerate(queries, start=1):
             found = await asyncio.gather(
@@ -708,6 +717,7 @@ async def discover(args: argparse.Namespace) -> int:
                 discover_firecrawl(client, query, fire, api_key=firecrawl_key),
             )
             rows.extend(found)
+            await _record_discovery_spend(spend, found)
             counts = " ".join(f"{d.system}={len(d.works)}" for d in found)
             print(f"[{index:>3}/{len(queries)}] {query['id']} {counts}", flush=True)  # noqa: T201 — this is a CLI
 
@@ -731,7 +741,45 @@ async def discover(args: argparse.Namespace) -> int:
             handle.write(json.dumps(asdict(row), ensure_ascii=False) + "\n")
     spent = sum(row.cost_usd for row in rows)
     print(f"wrote {RAW} — {len(rows)} discoveries, Exa reported ${spent:.4f}")  # noqa: T201 — this is a CLI
+    print(json.dumps(spend.report(), ensure_ascii=False))  # noqa: T201 — this is a CLI
     return 0
+
+
+VENDOR_BY_SYSTEM: Final[Mapping[str, Vendor]] = MappingProxyType(
+    {"E": Vendor.EXA, "F": Vendor.FIRECRAWL}
+)
+"""Which arms of this comparison cost money, and to whom.
+
+`B` is the free academic stack and the two `OA` arms are keyless OpenAlex, which is free by
+construction — §10.7.2 bills `search` only against a key, and the keyless baseline is
+deliberately the unbilled route. Only the two vendor arms have an invoice, and filing the
+free ones would put spend in the register that nobody was charged for.
+"""
+
+
+async def _record_discovery_spend(spend: DevelopmentSpend, found: Sequence[Discovery]) -> None:
+    """File one query's vendor calls (§18.9 Group D).
+
+    **Priced from the vendor where the vendor says so.** Exa returns `costDollars.total` on
+    every response and that figure is the invoice, so it is passed through rather than
+    re-derived from a configured rate. Firecrawl says nothing, so its requests are counted
+    and priced from configuration — or reported as unpriced, which is the honest answer for a
+    plan whose per-request price §18.9 does not state.
+
+    `calls` rather than one row per `Discovery`, because the Firecrawl arm makes several: a
+    `search_papers` plus a `read_paper` per paper it enriches, each its own invoice line.
+    A call that failed before reaching the vendor leaves `calls` at zero and writes nothing.
+    """
+    for row in found:
+        vendor = VENDOR_BY_SYSTEM.get(row.system)
+        if vendor is None or row.calls <= 0:
+            continue
+        await spend.record_vendor(
+            vendor,
+            row.calls,
+            # Exa prices itself; a zero from Firecrawl means "not reported", not "free".
+            reported_cost_usd=Decimal(str(row.cost_usd)) if row.cost_usd else None,
+        )
 
 
 # --------------------------------------------------------------------------------------
@@ -811,8 +859,6 @@ def pool_per_query(rows: Sequence[Discovery]) -> dict[str, dict[str, Work]]:
 async def grade(args: argparse.Namespace) -> int:
     from openai import AsyncOpenAI
 
-    from tools import spend as spend_tools
-
     settings = load_settings(Environment.LOCAL)
     if not settings.inference_api_key:
         print("unrunnable: INFERENCE_API_KEY is not set, so there is no grader")  # noqa: T201 — this is a CLI
@@ -832,7 +878,7 @@ async def grade(args: argparse.Namespace) -> int:
 
     client = AsyncOpenAI(api_key=settings.inference_api_key, base_url=settings.inference_base_url)
     async with httpx2.AsyncClient(timeout=30) as http:
-        recorder = spend_tools.recorder(settings, http, Activity.PAPER_RETRIEVAL_COMPARISON)
+        recorder = spend_recorder(settings, http, Activity.PAPER_RETRIEVAL_COMPARISON)
         handle = GRADES.open("a" if done else "w", encoding="utf-8")
         try:
             for query_id in sorted(pools):
@@ -877,8 +923,17 @@ async def grade_batch(
     A grade the model did not return is recorded as `-1` rather than as `0`: an ungraded
     pair is missing evidence, and scoring it as irrelevant would silently move every metric
     in the same direction. `-1` is excluded from the metrics and counted in the report.
+
+    **The returned usage covers every attempt the provider answered, not only the one that
+    parsed** (§32.72). A reply that arrives and then fails the JSON search is a reply that was
+    generated and billed; retrying it spends again. Returning only the last attempt's block
+    would understate the activity by exactly the calls that went wrong, which is the direction
+    §18.9's register cannot afford to be wrong in — a grader that needed three attempts would
+    be filed as having cost one. A batch that never parsed returns what its attempts spent
+    rather than `None`, and `None` now means the narrower fact it always should have: nothing
+    reached the provider at all.
     """
-    from tools.spend import usage_from
+    from tools.spend import Usage, usage_from
 
     rendered = "\n\n".join(
         f"[{index}] {work.title}\n{grading_text(work)[0] or '(no text available)'}"
@@ -889,6 +944,7 @@ async def grade_batch(
         query=query["text"],
         candidates=rendered,
     )
+    spent = Usage()
     for attempt in range(3):
         try:
             response = await client.chat.completions.create(
@@ -898,8 +954,10 @@ async def grade_batch(
                 temperature=0.0,
             )
         except Exception:
+            # No response, so no usage block and nothing billed that anyone can measure.
             await asyncio.sleep(2.0 * (attempt + 1))
             continue
+        spent = spent + usage_from(response.usage)
         content = response.choices[0].message.content or ""
         found = re.search(r"\{.*\}", content, re.S)
         if not found:
@@ -915,8 +973,8 @@ async def grade_batch(
             index, value = entry.get("i"), entry.get("g")
             if isinstance(index, int) and 0 <= index < len(works) and isinstance(value, int):
                 grades[index] = max(0, min(3, value))
-        return grades, usage_from(response.usage)
-    return [-1] * len(works), None
+        return grades, spent
+    return [-1] * len(works), (None if spent.empty else spent)
 
 
 # --------------------------------------------------------------------------------------

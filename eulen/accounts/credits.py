@@ -54,16 +54,18 @@ from eulen.accounts.ledger import (
     Purpose,
     Reservation,
     Settlement,
-    TokenRates,
     Weights,
     open_reservation,
     release,
     settle,
+    token_rates_from,
+    vendor_rates_from,
 )
 from eulen.accounts.metering import ACTION_POOL, Action, Pool, Window
 from eulen.accounts.subscriptions import Subscription
 from eulen.analytics.activity import Activity
-from eulen.analytics.tinybird import CostEvent, CostLedgerStream
+from eulen.analytics.tinybird import CostEvent, CostLedgerStream, TokenMeasure, VendorMeasure
+from eulen.analytics.vendors import Vendor
 
 logger = logging.getLogger(__name__)
 
@@ -203,15 +205,8 @@ class CreditService:
             },
             auxiliary=Decimal(str(settings.credit_weight_auxiliary)),
         )
-        self._rates = TokenRates(
-            input_per_million=Decimal(str(settings.inference_input_price_per_million)),
-            output_per_million=Decimal(str(settings.inference_output_price_per_million)),
-            cached_input_per_million=(
-                None
-                if settings.inference_cached_input_price_per_million is None
-                else Decimal(str(settings.inference_cached_input_price_per_million))
-            ),
-        )
+        self._rates = token_rates_from(settings)
+        self._vendor_rates = vendor_rates_from(settings)
 
     @property
     def weights(self) -> Weights:
@@ -385,9 +380,11 @@ class CreditService:
                     user_id=str(reservation.user_id),
                     reservation_id=str(reservation.id),
                     action=reservation.action.value,
-                    input_tokens=call.input_tokens,
-                    cached_input_tokens=call.cached_input_tokens,
-                    output_tokens=call.output_tokens,
+                    measure=TokenMeasure(
+                        input_tokens=call.input_tokens,
+                        cached_input_tokens=call.cached_input_tokens,
+                        output_tokens=call.output_tokens,
+                    ),
                     real_cost_usd=self._rates.cost_usd(
                         input_tokens=call.input_tokens,
                         cached_input_tokens=call.cached_input_tokens,
@@ -465,9 +462,11 @@ class CreditService:
                 user_id=str(user_id),
                 reservation_id=str(reservation_id),
                 action=action.value,
-                input_tokens=call.input_tokens,
-                cached_input_tokens=call.cached_input_tokens,
-                output_tokens=call.output_tokens,
+                measure=TokenMeasure(
+                    input_tokens=call.input_tokens,
+                    cached_input_tokens=call.cached_input_tokens,
+                    output_tokens=call.output_tokens,
+                ),
                 real_cost_usd=self._rates.cost_usd(
                     input_tokens=call.input_tokens,
                     cached_input_tokens=call.cached_input_tokens,
@@ -513,13 +512,88 @@ class CreditService:
                 user_id=None,
                 reservation_id=None,
                 action=None,
-                input_tokens=call.input_tokens,
-                cached_input_tokens=call.cached_input_tokens,
-                output_tokens=call.output_tokens,
+                measure=TokenMeasure(
+                    input_tokens=call.input_tokens,
+                    cached_input_tokens=call.cached_input_tokens,
+                    output_tokens=call.output_tokens,
+                ),
                 real_cost_usd=self._rates.cost_usd(
                     input_tokens=call.input_tokens,
                     cached_input_tokens=call.cached_input_tokens,
                     output_tokens=call.output_tokens,
+                ),
+            )
+        )
+
+    async def record_vendor_call(
+        self,
+        *,
+        vendor: Vendor,
+        units: int,
+        purpose: Purpose,
+        at: datetime,
+        activity: Activity = Activity.PRODUCT,
+        reported_cost_usd: Decimal | None = None,
+        user_id: uuid.UUID | None = None,
+        reservation_id: uuid.UUID | None = None,
+        action: Action | None = None,
+    ) -> None:
+        """Record a call to a vendor that bills in something other than tokens (§18.9).
+
+        **§0.3 says nothing reaches a provider except through this service, and until now
+        that was only true of the providers that speak tokens.** A page read by Azure
+        Document Intelligence, a Firecrawl request, a Brave or Tavily search and an
+        OpenAlex query are all real invoices, and none of them produced a ledger row: the
+        register answered "what did this cost" with a zero that meant "never recorded".
+        §18.9 Group C calls book-library OCR the largest single line on that register, so
+        the gap was widest exactly where the number mattered most.
+
+        **What this changes is the measurement, never the charge.** §18.2 and §18.3 already
+        decide what a student pays for a web-search call — a fixed weight against a separate
+        quota, settled at that weight because there are no tokens to reconcile against — and
+        this method moves no bucket and opens no reservation. It carries `user_id`,
+        `reservation_id` and `action` where a turn caused the call, which is what makes
+        §18.9's attribution rule *visible* without repricing anything, and leaves all three
+        null for a platform-borne or development call.
+
+        **Only a call the vendor actually billed for.** A call Eulen paced itself out of,
+        or one that failed before reaching the vendor, cost nothing and is not recorded —
+        recording it would invent spend. A call that reached the vendor and then failed
+        downstream *was* billed and is recorded, which is the same rule the grading harness
+        follows for a reply that arrived and would not parse. Each retry that reached the
+        vendor is its own row, because each one is its own invoice line.
+
+        **An unpriced vendor is recorded with its units and no cost.** `VendorRates`
+        returns `None` where this deployment has not been told what the vendor charges, and
+        that `None` travels all the way to the aggregate as `unpriced_vendor_units` — so
+        the register reads "1,240 requests, not priced" rather than "$0.00". A vendor
+        genuinely free at its tier is configured at `0.0` and reports a measured zero.
+
+        **`reported_cost_usd` wins over the configured rate, for the same reason a `usage`
+        block wins over a token estimate.** Some vendors return what the call cost in the
+        response — Exa's `costDollars.total` is one — and that figure is the invoice, where
+        a configured rate is this deployment's belief about the invoice. Taking the vendor's
+        own number keeps §12's standard ("reported, not estimated") true for the half of the
+        ledger that is not tokens, and it prices a vendor nobody configured a rate for.
+        """
+        if units <= 0:
+            # Nothing was consumed, so there is no invoice line. Recording a zero-unit row
+            # would inflate the call count with calls that were never billed, which is the
+            # one measure in `VendorTotals` that has no other correction.
+            return
+        await self._stream.record(
+            CostEvent(
+                occurred_at=at,
+                purpose=purpose.value,
+                activity=activity,
+                measure=VendorMeasure(vendor=vendor, units=units),
+                user_id=None if user_id is None else str(user_id),
+                reservation_id=None if reservation_id is None else str(reservation_id),
+                action=None if action is None else action.value,
+                real_cost_usd=(
+                    reported_cost_usd
+                    if reported_cost_usd is not None
+                    else self._vendor_rates.cost_usd(vendor, units)
                 ),
             )
         )

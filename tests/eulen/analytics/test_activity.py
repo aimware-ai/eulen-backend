@@ -30,7 +30,7 @@ from eulen.analytics.activity import (
     Activity,
     ActivityMisattributedError,
 )
-from eulen.analytics.tinybird import CostEvent, CostLedgerStream
+from eulen.analytics.tinybird import CostEvent, CostLedgerStream, TokenMeasure
 from tests.conftest import REPOSITORY_ROOT
 from tools.spend import DevelopmentSpend, Usage
 
@@ -124,9 +124,11 @@ def test_a_student_attributed_row_cannot_carry_a_development_activity() -> None:
             user_id="11111111-1111-1111-1111-111111111111",
             reservation_id="22222222-2222-2222-2222-222222222222",
             action="low_reasoning_message",
-            input_tokens=800,
-            cached_input_tokens=0,
-            output_tokens=700,
+            measure=TokenMeasure(
+                input_tokens=800,
+                cached_input_tokens=0,
+                output_tokens=700,
+            ),
             real_cost_usd=Decimal("0.00019"),
         )
 
@@ -140,9 +142,11 @@ def test_a_student_attributed_row_carries_product_by_default() -> None:
         user_id="11111111-1111-1111-1111-111111111111",
         reservation_id="22222222-2222-2222-2222-222222222222",
         action="low_reasoning_message",
-        input_tokens=800,
-        cached_input_tokens=0,
-        output_tokens=700,
+        measure=TokenMeasure(
+            input_tokens=800,
+            cached_input_tokens=0,
+            output_tokens=700,
+        ),
         real_cost_usd=Decimal("0.00019"),
     )
 
@@ -167,9 +171,11 @@ def test_a_platform_row_may_carry_a_development_activity() -> None:
         occurred_at=datetime(2026, 9, 6, tzinfo=UTC),
         purpose=Purpose.CHAT.value,
         activity=Activity.OCR_BAKEOFF,
-        input_tokens=1_000,
-        cached_input_tokens=0,
-        output_tokens=200,
+        measure=TokenMeasure(
+            input_tokens=1_000,
+            cached_input_tokens=0,
+            output_tokens=200,
+        ),
         real_cost_usd=Decimal("0.000116"),
     )
 
@@ -190,30 +196,45 @@ def totals_transport(rows: list[dict[str, object]]) -> httpx2.MockTransport:
 
 
 async def test_every_activity_is_summable_on_its_own_over_a_seeded_stream() -> None:
-    """§18.9's register, as a number rather than an inventory."""
+    """§18.9's register, as a number rather than an inventory — across both cost shapes.
+
+    The OCR bake-off is the row that matters here. It is billed per **page**, not per token,
+    and before the ledger could represent a vendor call its register line was a zero that
+    meant "never recorded" and read as "free" — against the item §18.9 Group C names the
+    largest single line on the whole register.
+    """
     seeded = [
         {
             "activity": "product",
-            "calls": 1_200,
+            "model_calls": 1_200,
             "input_tokens": 960_000,
             "cached_input_tokens": 120_000,
             "output_tokens": 840_000,
-            "real_cost_usd": "0.2352",
+            "vendor_calls": 340,
+            "vendor_units": 340,
+            "unpriced_vendor_units": 0,
+            "real_cost_usd": "0.2355",
         },
         {
             "activity": "ocr_bakeoff",
-            "calls": 86,
-            "input_tokens": 86_000,
+            "model_calls": 0,
+            "input_tokens": 0,
             "cached_input_tokens": 0,
-            "output_tokens": 17_200,
-            "real_cost_usd": "0.0100",
+            "output_tokens": 0,
+            "vendor_calls": 86,
+            "vendor_units": 1_204,
+            "unpriced_vendor_units": 0,
+            "real_cost_usd": "12.0400",
         },
         {
             "activity": "load_test",
-            "calls": 128,
+            "model_calls": 128,
             "input_tokens": 3_072_000,
             "cached_input_tokens": 0,
             "output_tokens": 16_384,
+            "vendor_calls": 0,
+            "vendor_units": 0,
+            "unpriced_vendor_units": 0,
             "real_cost_usd": "0.2487",
         },
     ]
@@ -223,10 +244,68 @@ async def test_every_activity_is_summable_on_its_own_over_a_seeded_stream() -> N
     )
     by_activity = {total.activity: total for total in totals}
 
-    assert by_activity[Activity.OCR_BAKEOFF].calls == 86
+    bakeoff = by_activity[Activity.OCR_BAKEOFF]
+    # 1,204 pages at Azure S0's published $10 per 1,000 — a dollar figure where there used
+    # to be a zero, and one a reader can check against the vendor's own price.
+    assert bakeoff.real_cost_usd == Decimal("12.0400")
+    assert (bakeoff.vendor_calls, bakeoff.vendor_units) == (86, 1_204)
+    assert bakeoff.model_calls == 0 and bakeoff.input_tokens == 0
+    assert bakeoff.fully_priced
+
+    # `calls` spans both shapes; the measures beneath it do not mix.
+    assert by_activity[Activity.PRODUCT].calls == 1_540
+    assert by_activity[Activity.LOAD_TEST].calls == 128
     assert by_activity[Activity.LOAD_TEST].real_cost_usd == Decimal("0.2487")
-    # Product and development cost summable together, on one stream.
-    assert sum(total.real_cost_usd for total in totals) == Decimal("0.4939")
+    # Product, vendor and development cost summable together, on one stream.
+    assert sum(total.real_cost_usd for total in totals) == Decimal("12.5242")
+
+
+async def test_unpriced_vendor_units_are_reported_beside_the_dollar_total() -> None:
+    """A `$0.00` that means "nobody configured this price" must not read as "free".
+
+    This is the defect the whole vendor-cost shape exists to remove, so the register has to
+    be able to state it: `real_cost_usd` omits exactly the unpriced units, and the activity
+    says so on its own row rather than leaving a reader to infer it.
+    """
+    totals = await stream(
+        totals_transport(
+            [
+                {
+                    "activity": "web_search_evaluation",
+                    "model_calls": 0,
+                    "vendor_calls": 400,
+                    "vendor_units": 400,
+                    "unpriced_vendor_units": 400,
+                    "real_cost_usd": "0",
+                }
+            ]
+        )
+    ).activity_totals(since=date(2026, 9, 1), until=date(2026, 9, 6))
+
+    (measured,) = totals
+    assert measured.real_cost_usd == Decimal(0)
+    assert measured.unpriced_vendor_units == 400
+    assert not measured.fully_priced
+
+
+async def test_historical_token_rows_still_count_as_model_calls() -> None:
+    """Rows written before `cost_kind` existed were all model calls, and stay that way.
+
+    Tinybird backfills a new String column with the empty string, so a predicate that only
+    accepted `'model_call'` would silently drop every row the ledger recorded before this
+    shipped — turning a schema addition into a hole in the history it was meant to extend.
+    """
+    captured: dict[str, object] = {}
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        captured["query"] = request.url.params.get("q")
+        return httpx2.Response(200, json={"data": []})
+
+    await stream(httpx2.MockTransport(respond)).activity_totals(
+        since=date(2026, 9, 1), until=date(2026, 9, 6)
+    )
+
+    assert "cost_kind = ''" in str(captured["query"])
 
 
 async def test_an_unrecognised_activity_is_skipped_rather_than_folded_into_a_known_one() -> None:
@@ -238,8 +317,8 @@ async def test_an_unrecognised_activity_is_skipped_rather_than_folded_into_a_kno
     totals = await stream(
         totals_transport(
             [
-                {"activity": "product", "calls": 1, "real_cost_usd": "0.1"},
-                {"activity": "some_future_experiment", "calls": 9, "real_cost_usd": "9.9"},
+                {"activity": "product", "model_calls": 1, "real_cost_usd": "0.1"},
+                {"activity": "some_future_experiment", "model_calls": 9, "real_cost_usd": "9.9"},
             ]
         )
     ).activity_totals(since=date(2026, 9, 1), until=date(2026, 9, 6))
@@ -276,9 +355,11 @@ async def test_the_offline_recorder_and_the_in_application_path_write_the_same_s
     in_application = CostEvent(
         occurred_at=datetime(2026, 9, 6, tzinfo=UTC),
         purpose=Purpose.CHAT.value,
-        input_tokens=1_000,
-        cached_input_tokens=0,
-        output_tokens=250,
+        measure=TokenMeasure(
+            input_tokens=1_000,
+            cached_input_tokens=0,
+            output_tokens=250,
+        ),
         real_cost_usd=RATES.cost_usd(input_tokens=1_000, cached_input_tokens=0, output_tokens=250),
     )
 

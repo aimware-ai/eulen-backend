@@ -30,6 +30,15 @@ here without this file changing.
 scanned Jordanian page is a file and a line rather than a release — and so a score can be tied
 to the set that produced it through the report's fingerprint.
 
+**Its spend is §18.9 Group D, `activity = ocr_bakeoff`** (§32.72), and it is the one
+activity that spends in *both* of §25.2's cost shapes. The adopted engine bills per **page**
+and is filed as vendor spend against `azure_document_intelligence`; `paddleocr-vl` runs on
+`INFERENCE_BASE_URL` and is filed as token spend from its own reported usage; the three local
+engines spend CPU on hardware the image already pays for and are filed as nothing, which is a
+measured zero rather than an unrecorded one. Until this shipped the whole line reached only
+`report.json`, so §18.9's register — where Group C calls book-library OCR its largest single
+item — reported it as zero.
+
 **Three exit codes, deliberately distinct**, following `tools/retrieval_eval.py`: zero is a
 completed run, one is a run where no engine cleared §7.6's handwriting bar, and two is a run
 that could not happen — a missing set, an unimplemented engine, an absent dependency.
@@ -39,12 +48,16 @@ Collapsing the last two would let a broken harness look exactly like a failed en
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import sys
 from pathlib import Path
 from typing import Final
 
+import httpx2
+
 from config import Environment, load_settings
+from eulen.analytics.activity import Activity
 from eulen.knowledge.ingestion.bakeoff import (
     DEFAULT_GROUNDING_LIMIT,
     DEFAULT_HANDWRITING_FLOOR,
@@ -55,7 +68,8 @@ from eulen.knowledge.ingestion.bakeoff import (
     run,
 )
 from eulen.knowledge.ingestion.parsers import OcrEngine
-from eulen.knowledge.ingestion.runtime import OCR_ENGINES, build_ocr_engine
+from eulen.knowledge.ingestion.runtime import BILLED_OCR_ENGINES, OCR_ENGINES, build_ocr_engine
+from tools.spend import Usage, recorder
 
 CASES_FILE: Final = "cases.json"
 
@@ -180,6 +194,35 @@ def report_lines(report: RunReport) -> list[str]:
     return lines
 
 
+async def _record_spend(report: RunReport) -> dict[str, object]:
+    """File every engine's spend against `activity = ocr_bakeoff` (§32.72, §18.9 Group D).
+
+    **Both cost shapes, from one run, which is the clearest demonstration that §25.2 can now
+    hold both.** A page read by the hosted OCR service is a vendor unit priced from
+    `VENDOR_PRICE_AZURE_DOCUMENT_INTELLIGENCE_PER_1K_PAGES`; a page read by `paddleocr-vl` is
+    a model call priced from the same `TokenRates` every other token row uses; a page read by
+    a local engine is neither, and recording a zero-unit row for it would inflate the call
+    count with calls nobody was billed for.
+
+    Engines are filed by name through `BILLED_OCR_ENGINES`, not by guessing from a non-zero
+    `cost_usd`: an engine on a free tier legitimately reports zero and still consumed billable
+    pages against a quota, and the distinction between "free at this tier" and "cost nothing"
+    is the one this mechanism exists to keep.
+    """
+    settings = load_settings(Environment.LOCAL)
+    async with httpx2.AsyncClient() as http:
+        spend = recorder(settings, http, Activity.OCR_BAKEOFF)
+        for engine in report.engines:
+            vendor = BILLED_OCR_ENGINES.get(engine.engine)
+            if vendor is not None:
+                await spend.record_vendor(vendor, engine.pages)
+                continue
+            usage = Usage(input_tokens=engine.input_tokens, output_tokens=engine.output_tokens)
+            if not usage.empty:
+                await spend.record(usage)
+        return spend.report()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--set", dest="case_set", required=True, type=Path)
@@ -213,7 +256,9 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write(f"The bake-off could not run: {error}\n")
         return EXIT_UNRUNNABLE
 
+    spend = asyncio.run(_record_spend(report))
     sys.stdout.write("\n".join(report_lines(report)) + "\n")
+    sys.stdout.write(f"spend: {json.dumps(spend, ensure_ascii=False)}\n")
     if arguments.out is not None:
         report.write(arguments.out)
         sys.stdout.write(f"report written to {arguments.out}\n")

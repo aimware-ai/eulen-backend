@@ -881,6 +881,78 @@ class AppSettings(BaseSettings):
     correct local behaviour -- the Postgres ledger is the transactional record either
     way, and Tinybird is the aggregate sink beside it."""
 
+    # --------------------------------- vendor unit pricing (§18.9 Groups C, F) — P12 ---
+    #
+    # What a thousand of each vendor's own billing units cost, for the half of §25.2's
+    # ledger that is not measured in tokens (`eulen.accounts.ledger.VendorRates`). Per
+    # *thousand* because that is the denominator all of these vendors publish in.
+    #
+    # **`None` means "nobody has told this deployment the price", and it is a real answer
+    # rather than a missing one.** A vendor with no rate here still has every call
+    # recorded, with its unit count and a null cost, and every aggregate carries the
+    # unpriced units beside its dollar total -- so the register reads "1,240 requests, not
+    # priced" instead of "$0.00", which is what it used to say about spend it had simply
+    # never recorded. A rate of `0.0` is the other fact entirely: genuinely free at this
+    # tier, measured, and not to be confused with the first.
+    #
+    # Only the two figures this repository can source are defaulted. The rest are left
+    # unset on purpose: §8.3 forbids guesswork, and a plausible-looking invented price
+    # would be far worse than an honest absence, because it would sum.
+
+    vendor_price_azure_document_intelligence_per_1k_pages: float | None = Field(
+        default=10.0, ge=0.0
+    )
+    """USD per 1,000 pages read by Azure Document Intelligence (§18.9 Group C).
+
+    **The S0 standard-tier `prebuilt-layout` rate**, which is the model §10.3.4's
+    acceptance gate selected and the one `eval/ocr/README.md` records at "$10 per 1,000
+    pages" -- against `prebuilt-read`'s $1.50, rejected there because English handwriting
+    fidelity collapses from 0.808 to 0.551 and takes §7.6's bar with it.
+
+    A deployment scoring on the **F0 free tier** -- 500 pages a month, billed nothing --
+    sets this to `0.0`, and the resulting zero is a measured one rather than an unpriced
+    one. That distinction is exactly the one the OCR report already draws when it says its
+    published cost per page "is *not* the production figure"."""
+
+    vendor_price_openalex_per_1k_requests: float | None = Field(default=1.0, ge=0.0)
+    """USD per 1,000 billed OpenAlex searches (§10.7.2, §18.9 Group F, §33.1 item 9).
+
+    OpenAlex introduced usage-based pricing in February 2026: an API key is mandatory for
+    production, each key carries $1/day of free usage, and **search is billed at $1 per
+    1,000 calls** (`eulen/knowledge/external/providers/openalex.py`'s own correction of
+    record). Lookup of a single work by id is free and is not recorded.
+
+    **The free daily allowance is not modelled here and the resulting figure is an upper
+    bound.** Subtracting it would need the fleet's whole-day search count at the moment of
+    each call, which no single process has; an overstatement is the safe direction for a
+    cost figure, and §33.1 item 9 is settled on search *volume*, which this records
+    exactly."""
+
+    vendor_price_firecrawl_per_1k_requests: float | None = None
+    """USD per 1,000 Firecrawl requests (§18.9 Group F).
+
+    Unset: §18.9 records Firecrawl's plan minimum as a fixed floor and does not state a
+    per-request marginal price, and this repository has no measurement of one. Requests are
+    counted and reported as unpriced until an operator sets the figure from the plan they
+    actually bought."""
+
+    vendor_price_brave_per_1k_requests: float | None = None
+    """USD per 1,000 Brave Search API requests (§18.9 Group F). Unset for the same reason
+    as Firecrawl: §18.9 carries a plan minimum, not a per-call price."""
+
+    vendor_price_tavily_per_1k_requests: float | None = None
+    """USD per 1,000 Tavily requests (§18.9 Group F). Unset, as above -- and separately
+    from Brave rather than behind `web_search_provider`'s one interface, because the two
+    are billed by two vendors on two contracts even though §32.11 hides that from the
+    request path."""
+
+    vendor_price_exa_per_1k_requests: float | None = None
+    """USD per 1,000 Exa requests (§18.9 Group D, §33.1 item 6).
+
+    Unset: Exa is an evaluation-only vendor whose arm was run against a trial credential,
+    and no per-request price was recorded at the time. The requests are counted, which is
+    what makes the figure recoverable the day someone reads the invoice."""
+
     # ----------------------------------------------- external retrieval (§10) — P8 ---
 
     firecrawl_api_key: str | None = None

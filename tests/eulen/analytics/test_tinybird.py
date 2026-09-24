@@ -19,7 +19,7 @@ from decimal import Decimal
 import httpx2
 import pytest
 
-from eulen.analytics.tinybird import CostEvent, CostLedgerStream
+from eulen.analytics.tinybird import CostEvent, CostLedgerStream, TokenMeasure
 
 API_URL = "https://api.tinybird.example"
 TOKEN = "p.test-token"
@@ -30,9 +30,7 @@ def event(**overrides: object) -> CostEvent:
     fields: dict[str, object] = {
         "occurred_at": datetime(2026, 8, 23, 12, 0, tzinfo=UTC),
         "purpose": "chat",
-        "input_tokens": 800,
-        "cached_input_tokens": 0,
-        "output_tokens": 700,
+        "measure": TokenMeasure(input_tokens=800, cached_input_tokens=0, output_tokens=700),
         "real_cost_usd": Decimal("0.0001900000"),
         "user_id": "11111111-1111-1111-1111-111111111111",
         "reservation_id": "22222222-2222-2222-2222-222222222222",

@@ -308,10 +308,18 @@ registry rather than failing an upload a student has waited for (§32.44).
 
 ## Cost
 
-The bake-off is §18.9 Group D spend, tagged `ocr_bakeoff` (§32.72). The `activity` dimension on
-§25.2's cost stream is Phase 12's; until it ships, §32.72's standing obligation is that **any
-Group D activity run before then records its own spend in its run report** — so every report
-carries the activity name, the page count, the wall-clock and the cost per engine.
+The bake-off is §18.9 Group D spend, tagged `ocr_bakeoff` (§32.72), and it now reaches §25.2's
+cost stream as well as this report. **It is the one activity that spends in both of the ledger's
+cost shapes**: the adopted engine bills per *page* and is filed as a `vendor_call` against
+`azure_document_intelligence`, `paddleocr-vl` runs on `INFERENCE_BASE_URL` and is filed as a
+`model_call` from its own reported token usage, and the three local engines spend CPU on hardware
+the image already pays for and are filed as nothing.
+
+Every report still carries the activity name, the page count, the wall-clock and the cost per
+engine — not as a substitute for the register but as the run's own account, checkable against
+`uv run python -m tools.ledger --report register`. Before the vendor shape existed, a page had
+nowhere to go in the ledger and this line read as zero there, which meant "never recorded" and
+looked like "free".
 
 The published run spent **$0.0094** in total, all of it on `paddleocr-vl`. The adopted engine
 was scored on the **F0 free tier**, which allows 500 pages a month and bills nothing, so its

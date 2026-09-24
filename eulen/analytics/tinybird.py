@@ -3,10 +3,11 @@
 
 **Two sinks, and they are not redundant** (§25.2). Postgres holds one `credit_ledger`
 row per metered action — transactional, per student, and the record a support
-conversation or a refund reads. Tinybird holds one row per **model call**, carrying its
-`purpose`, its token counts and its real dollar cost, which is what makes §18.9's
+conversation or a refund reads. Tinybird holds one row per **billed call**, carrying its
+`purpose`, what it consumed and its real dollar cost, which is what makes §18.9's
 platform-cost register summable item by item rather than an inventory. Neither is a copy
-of the other, and the nightly reconciliation compares the part they share.
+of the other, and the nightly reconciliation compares the part they share — which is the
+model-call part, because tokens are the only cost shape Postgres settles.
 
 **Why this exists at all**, in §25.2's own words: Eulen's credit model "currently has no
 verification mechanism at all" — it rests on an assumed token baseline, assumed
@@ -31,6 +32,31 @@ that reason, and the reconciliation is what notices the gap.
 dimension is what makes §18.9's register — product cost and the eight Group D development
 activities alike — one `GROUP BY` on one stream rather than two systems. See
 `eulen/analytics/activity.py` for why it is a dimension and not a `purpose`.
+
+**And every row declares its `cost_kind`, because not everything Eulen pays for is a model
+call.** §25.2 was written when "one row per model call" and "one row per billed call" were
+the same sentence. They stopped being the same the moment the ledger had to hold a page
+read by Azure Document Intelligence, a Firecrawl request or a Brave search — none of which
+produces a token count, all of which produce an invoice. Until this shipped the register
+answered "what did the book library's OCR cost" with zero, and the zero meant "never
+recorded" while reading as "free": §18.9 Group C names that item the largest single line on
+the platform-cost register, so the understatement was largest exactly where it mattered
+most.
+
+The fix is one stream with a discriminated measure, not a second stream. `CostEvent`
+carries the envelope every billed call shares — when, what for, which activity, which
+student, which reservation, what it cost — and a `measure` that is either a `TokenMeasure`
+or a `VendorMeasure`. Dollars sum across both, which is what makes "how much did activity X
+cost" one question with one answer; tokens and vendor units are counted apart, because
+adding a page to a token is not an operation. See `eulen/analytics/vendors.py` for the
+vendor taxonomy and `eulen.accounts.ledger.VendorRates` for how a unit becomes a dollar.
+
+**An unpriced vendor is recorded, not dropped, and never reported as free.** A deployment
+that has not configured a vendor's unit price still records how many units it consumed, with
+a null cost, and every aggregate carries `unpriced_vendor_units` beside its dollar total —
+so a `$0.00` line is readable as "nobody priced this" rather than as "this was free". The
+distinction is real in both directions: Azure's F0 tier genuinely bills nothing, and a
+measured zero and an unknown must not look alike.
 """
 
 from __future__ import annotations
@@ -40,14 +66,28 @@ import logging
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
+from enum import StrEnum
 from typing import Any, Final
 
 import httpx2
 
 from config.base import AppSettings
 from eulen.analytics.activity import Activity, ActivityMisattributedError
+from eulen.analytics.vendors import Vendor, VendorUnit, unit_for
 
 logger = logging.getLogger(__name__)
+
+
+class UnpricedModelCallError(ValueError):
+    """A model call was recorded without a cost.
+
+    Its own class rather than a bare `ValueError`, because it means something specific and
+    actionable: a vendor call may honestly be unpriced — nobody configured the rate — but a
+    model call cannot, since `TokenRates` prices every `usage` block it is handed. Reaching
+    this is a defect in a recording path, not a deployment that is missing a variable, and
+    the two want different responses from whoever sees them.
+    """
+
 
 EVENTS_PATH: Final = "/v0/events"
 """Tinybird's high-frequency append endpoint. NDJSON in, one row per line."""
@@ -65,14 +105,109 @@ QUERY_TIMEOUT: Final = 30.0
 delay a turn, and a nightly aggregate that may legitimately take a while."""
 
 
+class CostKind(StrEnum):
+    """Which shape of cost a row carries (§25.2).
+
+    **The discriminator, and the reason one stream can hold two cost shapes without either
+    pretending to be the other.** A model call is measured in tokens and priced by
+    `TokenRates`; a vendor call is measured in requests or pages and priced by
+    `VendorRates`. Summing dollars across both is the whole point — "what did activity X
+    cost" has one answer — but summing *tokens* across both would be summing a number
+    against a blank, and summing units across both would be worse.
+
+    Wire values, stable in §26.3's sense, and read back by the aggregates below.
+    """
+
+    MODEL_CALL = "model_call"
+    VENDOR_CALL = "vendor_call"
+
+
+MODEL_CALL_ROWS: Final = f"(cost_kind = '{CostKind.MODEL_CALL.value}' OR cost_kind = '')"
+"""The SQL predicate selecting model-call rows, historical ones included.
+
+**An empty `cost_kind` is a model call, and that is a fact about history rather than a
+default.** Every row written before this column existed was a model call — it was the only
+shape the ledger could represent — and Tinybird backfills a new String column with the
+empty string on the rows that predate it. So the predicate has to accept both, and stating
+it once here is what keeps the three aggregates from disagreeing about what history was.
+
+Not a parameter: a caller that could pass its own predicate is a caller that can
+accidentally reconcile Postgres against a population Postgres does not hold.
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class TokenMeasure:
+    """What a model call consumed (§9.3's `usage` block).
+
+    `input_tokens` is the **uncached remainder**: providers report cached input separately
+    and adding the two would bill the cached portion twice (`TokenRates.cost_usd`).
+    """
+
+    input_tokens: int = 0
+    cached_input_tokens: int = 0
+    output_tokens: int = 0
+
+    @property
+    def kind(self) -> CostKind:
+        return CostKind.MODEL_CALL
+
+
+@dataclass(frozen=True, slots=True)
+class VendorMeasure:
+    """What a vendor call consumed — a count of the vendor's own billing unit.
+
+    The unit is not a field. It is read from `vendors.unit_for`, so a page can never be
+    filed as a request by a call site that passed the wrong constant; see that module for
+    why the unit belongs to the vendor rather than to the caller.
+    """
+
+    vendor: Vendor
+    units: int
+
+    def __post_init__(self) -> None:
+        if self.units < 0:
+            raise ValueError(
+                f"A vendor call cannot consume {self.units} units. A call that was never "
+                "made is not recorded at all, which is a different fact from a negative one."
+            )
+
+    @property
+    def kind(self) -> CostKind:
+        return CostKind.VENDOR_CALL
+
+    @property
+    def unit(self) -> VendorUnit:
+        return unit_for(self.vendor)
+
+
+Measure = TokenMeasure | VendorMeasure
+"""The two cost shapes §25.2 records.
+
+A union rather than one class with two sets of optional fields, because `mypy --strict`
+can then refuse a vendor call carrying token counts at the point it is written rather than
+at the point somebody reads the aggregate — by which time the row is already in an
+append-only store and cannot be corrected. A third shape, if a vendor ever bills in one,
+is a third member here and a third `case` in `as_row`; nothing else moves.
+"""
+
+
 @dataclass(frozen=True, slots=True)
 class CostEvent:
-    """One model call, as §25.2 requires it recorded.
+    """One billed call, as §25.2 requires it recorded.
+
+    **The grain is a billed call, not a model call.** §25.2 was written when the two were
+    the same thing; they stopped being the same the moment Eulen paid a vendor that bills
+    per page. The envelope below — when, what for, which activity, which student, which
+    reservation, what it cost — is identical for both, and `measure` carries the part that
+    is not.
 
     Deliberately built from primitives rather than from the metering types. `analytics`
     and `accounts` are both functional areas, and `accounts` already imports this
     package's outbox — so a type flowing the other way would make the two mutually
-    dependent for the sake of a serialization detail.
+    dependent for the sake of a serialization detail. `measure` is the one exception and
+    it points the permitted way: `Vendor` lives in this package, so `accounts` importing
+    it is the dependency that already exists rather than a new one.
     """
 
     occurred_at: datetime
@@ -80,10 +215,22 @@ class CostEvent:
     """§9.4's closed enum, as its wire value. The column every item in §18.9's register
     is summed by."""
 
-    input_tokens: int
-    cached_input_tokens: int
-    output_tokens: int
-    real_cost_usd: Decimal
+    measure: Measure
+    """What was consumed, and implicitly which of the two shapes this row is."""
+
+    real_cost_usd: Decimal | None
+    """What this call really cost, or `None` where it could not be priced.
+
+    **`None` is not zero, and the difference is the whole reason this field is nullable.**
+    A vendor whose unit price is not configured produces a row that records *how many*
+    units were consumed and declines to say what they cost; a vendor on a free tier —
+    Azure's F0 allows 500 pages a month and bills nothing — produces a measured
+    `Decimal(0)`. Collapsing the two would reintroduce the exact defect this shape exists
+    to remove: a cost that was never recorded, displayed as a cost that was zero.
+
+    A model call is always priced, because `TokenRates` always yields a figure, and
+    `__post_init__` holds it to that.
+    """
 
     user_id: str | None = None
     """The student this call is attributed to, or null for a platform-borne call
@@ -106,15 +253,21 @@ class CostEvent:
     """
 
     def __post_init__(self) -> None:
-        """Refuse a student-attributed row that claims a development activity (§32.72).
+        """Refuse the two rows that would corrupt the register irrecoverably.
 
-        **This is the acceptance criterion "no student turn can carry any other value",
-        implemented rather than documented.** A `user_id` means a student's turn caused
+        **First, a student-attributed row that claims a development activity** (§32.72).
+        This is the acceptance criterion "no student turn can carry any other value",
+        implemented rather than documented. A `user_id` means a student's turn caused
         this call; a Group D activity means it was development spend with no student at
         all. A row asserting both is not a row with a wrong label — it is two mutually
         exclusive facts, and it would corrupt §18.9's register in the one way that cannot
         be corrected afterwards, because by the time anyone reads the aggregate the row
         is already in an append-only store.
+
+        **Second, an unpriced model call.** `None` means "this could not be priced", which
+        is a true thing to say about a vendor whose rate nobody configured and never a true
+        thing to say about a model call: `TokenRates` prices every `usage` block it is
+        given, so a `None` here would be a defect reporting itself as missing configuration.
 
         Raising here rather than in each recording path is deliberate: this is the one
         place every row passes through, so no future caller can route around it.
@@ -125,6 +278,15 @@ class CostEvent:
                 f"{self.activity.value!r}. §18.9 Group D spend has no student, and "
                 "§32.72 makes `product` the only value a request-path call may carry."
             )
+        if self.real_cost_usd is None and isinstance(self.measure, TokenMeasure):
+            raise UnpricedModelCallError(
+                "A model call cannot be unpriced. `TokenRates` prices every `usage` block, "
+                "so a null cost here is a defect wearing missing configuration's clothes."
+            )
+
+    @property
+    def cost_kind(self) -> CostKind:
+        return self.measure.kind
 
     def as_row(self) -> dict[str, Any]:
         """The NDJSON row.
@@ -135,28 +297,60 @@ class CostEvent:
         binary float on the way into an analytics store would introduce exactly the
         drift the sum exists to measure.
 
-        **One row shape, whichever path produced it** (§32.72). The in-application
-        platform-call path and the offline development-spend recorder both build a
-        `CostEvent` and both serialise through here, so a reader cannot tell which wrote
-        a row and no aggregate has to union two sources.
+        **One flat row shape, whichever path and whichever cost shape produced it**
+        (§32.72). Both recording paths and both measures serialise through here, so a
+        reader cannot tell which wrote a row and no aggregate has to union two sources.
+        The columns a row does not use carry the identity of their sum — zero for a count,
+        the empty string for a dimension — rather than null, so `sum()` and `GROUP BY`
+        over a mixed population need no `coalesce` and cannot silently drop a row.
+
+        **`unpriced_vendor_units` is derived, never passed.** It is `units` exactly when
+        the cost is unknown, which makes every aggregate self-describing: a register line
+        showing `$0.00` beside 4,000 unpriced pages cannot be read as four thousand free
+        pages, and one showing `$0.00` beside zero unpriced pages is a measured zero.
         """
-        return {
+        row: dict[str, Any] = {
             "occurred_at": self.occurred_at.isoformat(),
             "purpose": self.purpose,
             "activity": self.activity.value,
+            "cost_kind": self.cost_kind.value,
             "user_id": self.user_id,
             "reservation_id": self.reservation_id,
             "action": self.action,
-            "input_tokens": self.input_tokens,
-            "cached_input_tokens": self.cached_input_tokens,
-            "output_tokens": self.output_tokens,
-            "real_cost_usd": str(self.real_cost_usd),
+            "input_tokens": 0,
+            "cached_input_tokens": 0,
+            "output_tokens": 0,
+            "vendor": "",
+            "vendor_unit": "",
+            "vendor_units": 0,
+            "unpriced_vendor_units": 0,
+            "real_cost_usd": str(self.real_cost_usd if self.real_cost_usd is not None else 0),
         }
+        match self.measure:
+            case TokenMeasure() as tokens:
+                row["input_tokens"] = tokens.input_tokens
+                row["cached_input_tokens"] = tokens.cached_input_tokens
+                row["output_tokens"] = tokens.output_tokens
+            case VendorMeasure() as vendor:
+                row["vendor"] = vendor.vendor.value
+                row["vendor_unit"] = vendor.unit.value
+                row["vendor_units"] = vendor.units
+                row["unpriced_vendor_units"] = vendor.units if self.real_cost_usd is None else 0
+        return row
 
 
 @dataclass(frozen=True, slots=True)
 class DailyTotals:
-    """One day's user-attributed totals, as one side of the reconciliation."""
+    """One day's user-attributed **model-call** totals, as one side of the reconciliation.
+
+    Model calls only, because that is what the other side holds. `credit_ledger`'s
+    `real_cost_usd` is settled from a turn's `usage` blocks and nothing else — a
+    web-search action's row carries no dollar figure at all, since §18.3 gives that action
+    a fixed weight and there are no tokens to reconcile against. Including vendor rows
+    here would guarantee a discrepancy on every run against a Postgres column that was
+    never going to carry them, which is the same way of making a reconciliation useless
+    that excluding platform-borne rows already avoids.
+    """
 
     day: date
     calls: int
@@ -174,13 +368,70 @@ class ActivityTotals:
     Group D activity has no student, and the `product` row aggregates every student
     together, so a per-user breakdown would be a different question answered by the
     Postgres ledger.
+
+    **`real_cost_usd` spans both cost shapes and the measures beneath it do not.** "How
+    much did activity X cost" has one answer in dollars, which is the question §18.9 asks;
+    "how many tokens" and "how many vendor units" are two different questions about two
+    different populations, and a single `calls` count over both would be the third. So the
+    calls are split, the measures are not mixed, and the totals add up in the one column
+    where adding them up means something.
     """
 
     activity: Activity
-    calls: int
+    model_calls: int
     input_tokens: int
     cached_input_tokens: int
     output_tokens: int
+    vendor_calls: int
+    vendor_units: int
+    unpriced_vendor_units: int
+    """Units consumed by vendor calls whose unit price is not configured (§18.9).
+
+    **The column that stops a zero from lying.** `real_cost_usd` omits exactly this much
+    spend, so a register line reporting `$0.00` against a non-zero figure here is saying
+    "this was not priced", and one reporting `$0.00` against zero is saying "this was
+    free". Before this existed the two were the same number and the first was much more
+    often the true one.
+    """
+
+    real_cost_usd: Decimal
+    """Every priced row's dollars, both shapes together. Understated by whatever
+    `unpriced_vendor_units` counts, and never silently: see that field."""
+
+    @property
+    def calls(self) -> int:
+        """Billed calls of both shapes.
+
+        A property rather than a stored column, so it cannot drift from its two parts.
+        """
+        return self.model_calls + self.vendor_calls
+
+    @property
+    def fully_priced(self) -> bool:
+        """Whether `real_cost_usd` accounts for everything this activity consumed."""
+        return self.unpriced_vendor_units == 0
+
+
+@dataclass(frozen=True, slots=True)
+class VendorTotals:
+    """One `(activity, vendor)` pair's consumption over a window (§18.9 Groups C, D, F).
+
+    **The decomposition `ActivityTotals` deliberately does not carry.** A register line
+    saying an activity spent $4,120 is the answer to §18.9's question; "on what" is the
+    next question anybody asks, and for a vendor-billed activity it is the one that makes
+    the figure checkable — 412,000 pages at $10 per thousand is an arithmetic claim a
+    reader can verify against a published price, where a bare dollar total is not.
+
+    `unit` travels with the row rather than being looked up, because it is what the count
+    means and a reader of a stored aggregate should not need this module to interpret one.
+    """
+
+    activity: Activity
+    vendor: Vendor
+    unit: VendorUnit
+    calls: int
+    units: int
+    unpriced_units: int
     real_cost_usd: Decimal
 
 
@@ -274,10 +525,12 @@ class CostLedgerStream:
     async def daily_totals(self, day: date) -> DailyTotals | None:
         """The stream's own totals for one day, for reconciliation (§25.2).
 
-        Restricted to **user-attributed** rows. Platform-borne calls exist only in this
-        stream, so including them would guarantee a discrepancy against Postgres on
-        every run and make the check useless — a reconciliation that never agrees is a
-        reconciliation nobody reads.
+        Restricted to **user-attributed model calls**, on both counts for the same reason:
+        each is a population the other side does not hold. Platform-borne calls exist only
+        in this stream, and vendor calls carry dollars `credit_ledger` never settles —
+        §18.3 prices a web-search action by weight, not by tokens, so its Postgres row has
+        no cost to compare against. Including either would guarantee a discrepancy on every
+        run, and a reconciliation that never agrees is a reconciliation nobody reads.
 
         Returns `None` when Tinybird is not configured or does not answer, which the
         caller reports as an unreconciled day rather than as a reconciled one.
@@ -294,6 +547,7 @@ class CostLedgerStream:
             f"FROM {self._datasource} "
             f"WHERE toDate(occurred_at) = toDate('{day.isoformat()}') "
             "AND user_id IS NOT NULL "
+            f"AND {MODEL_CALL_ROWS} "
             "FORMAT JSON"
         )
         rows = await self._rows(query)
@@ -333,15 +587,26 @@ class CostLedgerStream:
         Returns an empty tuple when Tinybird is not configured or does not answer, which
         a caller reports as "no measurement" rather than as "no spend". The two are not
         the same fact and a zero would assert the wrong one.
+
+        **Both cost shapes, counted apart and summed together.** The dollar column spans
+        every row because that is the question; the token and unit columns are computed
+        with `sumIf`/`countIf` over each shape's own rows, so a vendor call contributes no
+        tokens and a model call contributes no units. A plain `sum(input_tokens)` over a
+        mixed population would still be right — a vendor row carries zero — but stating the
+        restriction makes the row's meaning independent of that coincidence, and it is what
+        keeps `model_calls` from counting page reads.
         """
         if not self.is_configured:
             return ()
 
         query = (
-            "SELECT activity, count() AS calls, "
-            "sum(input_tokens) AS input_tokens, "
-            "sum(cached_input_tokens) AS cached_input_tokens, "
-            "sum(output_tokens) AS output_tokens, "
+            f"SELECT activity, countIf({MODEL_CALL_ROWS}) AS model_calls, "
+            f"sumIf(input_tokens, {MODEL_CALL_ROWS}) AS input_tokens, "
+            f"sumIf(cached_input_tokens, {MODEL_CALL_ROWS}) AS cached_input_tokens, "
+            f"sumIf(output_tokens, {MODEL_CALL_ROWS}) AS output_tokens, "
+            f"countIf(cost_kind = '{CostKind.VENDOR_CALL.value}') AS vendor_calls, "
+            "sum(vendor_units) AS vendor_units, "
+            "sum(unpriced_vendor_units) AS unpriced_vendor_units, "
             "sum(toDecimal128(real_cost_usd, 10)) AS real_cost_usd "
             f"FROM {self._datasource} "
             f"WHERE toDate(occurred_at) >= toDate('{since.isoformat()}') "
@@ -365,10 +630,77 @@ class CostLedgerStream:
             totals.append(
                 ActivityTotals(
                     activity=Activity(name),
-                    calls=int(row.get("calls") or 0),
+                    model_calls=int(row.get("model_calls") or 0),
                     input_tokens=int(row.get("input_tokens") or 0),
                     cached_input_tokens=int(row.get("cached_input_tokens") or 0),
                     output_tokens=int(row.get("output_tokens") or 0),
+                    vendor_calls=int(row.get("vendor_calls") or 0),
+                    vendor_units=int(row.get("vendor_units") or 0),
+                    unpriced_vendor_units=int(row.get("unpriced_vendor_units") or 0),
+                    real_cost_usd=Decimal(str(row.get("real_cost_usd") or "0")),
+                )
+            )
+        return tuple(totals)
+
+    async def vendor_totals(self, *, since: date, until: date) -> tuple[VendorTotals, ...]:
+        """What each activity consumed from each vendor over a window (§18.9 Groups C, F).
+
+        **The breakdown that makes a vendor-billed figure checkable.** `activity_totals`
+        answers §18.9's question in dollars; this answers "on what", in the vendor's own
+        billing unit, so a total can be verified against a published price instead of
+        trusted. It is also where an unpriced vendor becomes nameable rather than merely
+        countable: the activity row says spend is missing, this row says whose.
+
+        Restricted to vendor rows. A model call has no vendor, and grouping it under the
+        empty string would invent a seventh vendor named nothing.
+
+        Empty tuple for an unconfigured or unreachable sink, on the same "no measurement is
+        not no spend" rule as every other read here.
+        """
+        if not self.is_configured:
+            return ()
+
+        query = (
+            "SELECT activity, vendor, vendor_unit, count() AS calls, "
+            "sum(vendor_units) AS units, "
+            "sum(unpriced_vendor_units) AS unpriced_units, "
+            "sum(toDecimal128(real_cost_usd, 10)) AS real_cost_usd "
+            f"FROM {self._datasource} "
+            f"WHERE toDate(occurred_at) >= toDate('{since.isoformat()}') "
+            f"AND toDate(occurred_at) <= toDate('{until.isoformat()}') "
+            f"AND cost_kind = '{CostKind.VENDOR_CALL.value}' "
+            "GROUP BY activity, vendor, vendor_unit "
+            "ORDER BY activity, vendor FORMAT JSON"
+        )
+        rows = await self._rows(query)
+        if rows is None:
+            return ()
+
+        totals: list[VendorTotals] = []
+        for row in rows:
+            activity = str(row.get("activity") or "")
+            vendor = str(row.get("vendor") or "")
+            unit = str(row.get("vendor_unit") or "")
+            if (
+                activity not in set(Activity)
+                or vendor not in set(Vendor)
+                or unit not in set(VendorUnit)
+            ):
+                # Same rule as `activity_totals`: a value this build does not know belongs
+                # to a newer one, and coercing it would attribute somebody else's spend.
+                logger.warning(
+                    "Unrecognised vendor cost row skipped",
+                    extra={"activity": activity, "cost_vendor": vendor, "cost_unit": unit},
+                )
+                continue
+            totals.append(
+                VendorTotals(
+                    activity=Activity(activity),
+                    vendor=Vendor(vendor),
+                    unit=VendorUnit(unit),
+                    calls=int(row.get("calls") or 0),
+                    units=int(row.get("units") or 0),
+                    unpriced_units=int(row.get("unpriced_units") or 0),
                     real_cost_usd=Decimal(str(row.get("real_cost_usd") or "0")),
                 )
             )
@@ -390,6 +722,13 @@ class CostLedgerStream:
         Restricted to user-attributed rows, because `w_aux` is a coefficient on a
         student's turn. A platform-borne call has no turn to be an overhead *of*.
 
+        **And restricted to model calls, because that is what `w_aux` is a coefficient
+        over.** §32.57 names the five purposes it covers and every one of them is a model
+        call; a vendor call a turn also caused — a web search — is priced by §18.2's own
+        separate weight against its own quota, not folded into this one. Letting a vendor
+        row into `primary_cost_usd` would inflate the denominator with spend `w_aux` was
+        never meant to describe and quietly drag the measured coefficient down.
+
         Returns `None` when Tinybird is not configured or does not answer — an
         unmeasured coefficient, not a measured zero.
         """
@@ -408,6 +747,7 @@ class CostLedgerStream:
             f"WHERE toDate(occurred_at) >= toDate('{since.isoformat()}') "
             f"AND toDate(occurred_at) <= toDate('{until.isoformat()}') "
             "AND user_id IS NOT NULL AND reservation_id IS NOT NULL "
+            f"AND {MODEL_CALL_ROWS} "
             "FORMAT JSON"
         )
         rows = await self._rows(query)

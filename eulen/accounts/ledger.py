@@ -30,16 +30,31 @@ it reaches the Tinybird stream with its `purpose` and no student, and never touc
 bucket.
 
 **The ledger's two sinks are not redundant** (§25.2). Postgres holds one row per metered
-action, transactional and per student. Tinybird holds one row per model call, aggregate
+action, transactional and per student. Tinybird holds one row per billed call, aggregate
 and per `purpose` — which is what makes §18.9's register summable item by item. They are
 reconciled nightly, and the reconciliation compares the user-attributed subset, because
 platform-borne calls exist only in the second.
+
+**Not every billed call is a model call, and this module prices both** (§18.9 Groups C and
+F). `TokenRates` turns a `usage` block into dollars; `VendorRates` turns a count of a
+vendor's own billing unit — a page read by Azure Document Intelligence, a Firecrawl or
+Brave request — into dollars the same way. They are separate types because their measures
+have nothing in common, and they live in the same module because a cost priced by two
+pieces of arithmetic eventually disagrees with itself.
+
+**Vendor spend reaches the stream and never the buckets, and that is not an oversight.**
+§18.2 and §18.3 already decide what a student pays for a web-search call: a fixed weight
+against a separate quota, settled at that weight because there are no tokens to reconcile.
+Recording what the vendor charged Aimware changes nothing about what the student is
+charged — it makes §18.9's register true. Pricing and measurement are separate questions
+here, exactly as they are for an absorbed overrun (§18.6).
 """
 
 from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -49,6 +64,7 @@ from typing import Final
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config.base import AppSettings
 from eulen.accounts.metering import (
     ACTION_POOL,
     COST_SCALE,
@@ -59,6 +75,7 @@ from eulen.accounts.metering import (
     LedgerStatus,
     Pool,
 )
+from eulen.analytics.vendors import Vendor
 
 logger = logging.getLogger(__name__)
 
@@ -197,6 +214,99 @@ class TokenRates:
             + Decimal(output_tokens) / million * self.output_per_million
         )
         return total.quantize(_COST_QUANTUM)
+
+
+@dataclass(frozen=True, slots=True)
+class VendorRates:
+    """Per-unit pricing for the vendors that do not bill in tokens (§18.9 Groups C, F).
+
+    **`TokenRates`'s counterpart, and deliberately its sibling rather than its extension.**
+    The two answer the same question — what did this call really cost — from measures that
+    have nothing in common, and a single class taking either would be a class with two
+    mutually exclusive halves. What they do share is where they live: one module decides
+    what a thing costs, so a figure in the register and a figure in a run report cannot be
+    priced by two different pieces of arithmetic.
+
+    **Per *thousand* units, because that is the denominator every one of these vendors
+    publishes in** — Azure's `prebuilt-layout` at $10 per 1,000 pages, OpenAlex search at
+    $1 per 1,000 calls. Converting a published price into a per-unit fraction before storing
+    it would put a rounding decision between the vendor's own number and the ledger's, for
+    no gain.
+    """
+
+    per_thousand_units: Mapping[Vendor, Decimal | None]
+    """What a thousand of each vendor's billing units cost, or `None` where nobody said.
+
+    **`None` and `Decimal(0)` are different facts and this mapping keeps them apart.**
+    `None` is "this deployment has not been told what this vendor charges", and the honest
+    response is to record the units and decline to price them. `Decimal(0)` is "this really
+    is free at this tier" — Azure's F0 allows 500 pages a month and bills nothing, and
+    `eval/ocr/README.md` reports a measured zero against it that is *not* the production
+    figure. Folding the first into the second is how a register comes to report unmeasured
+    spend as free spend, which is the defect this whole mechanism exists to remove.
+    """
+
+    def cost_usd(self, vendor: Vendor, units: int) -> Decimal | None:
+        """What `units` of `vendor`'s billing unit cost, or `None` where it is unpriced.
+
+        Quantised to the ledger column's scale for the reason the token path quantises: a
+        value that rounds on its way into a column is a value the application never saw.
+        """
+        rate = self.per_thousand_units.get(vendor)
+        if rate is None:
+            return None
+        return (Decimal(units) / Decimal(1000) * rate).quantize(_COST_QUANTUM)
+
+    def prices(self, vendor: Vendor) -> bool:
+        """Whether this deployment knows what `vendor` charges."""
+        return self.per_thousand_units.get(vendor) is not None
+
+
+def token_rates_from(settings: AppSettings) -> TokenRates:
+    """Provider token pricing, from the one configuration surface (§25.2).
+
+    Here rather than at each call site because there were two copies of this arithmetic —
+    `CreditService`'s and the offline recorder's — and "product and development cost are one
+    `GROUP BY` apart" is only true while both price a `usage` block identically. A second
+    copy is not a duplication risk in the abstract; it is the specific way this particular
+    invariant breaks.
+    """
+    return TokenRates(
+        input_per_million=Decimal(str(settings.inference_input_price_per_million)),
+        output_per_million=Decimal(str(settings.inference_output_price_per_million)),
+        cached_input_per_million=(
+            None
+            if settings.inference_cached_input_price_per_million is None
+            else Decimal(str(settings.inference_cached_input_price_per_million))
+        ),
+    )
+
+
+def vendor_rates_from(settings: AppSettings) -> VendorRates:
+    """Per-unit vendor pricing, from the same surface (§18.9 Groups C, F).
+
+    Exhaustive over `Vendor` by construction: every member is named, so a seventh vendor
+    added without a configuration field fails to type-check here rather than silently
+    pricing at `None` and reporting its spend as unpriced forever. That failure mode is the
+    quiet one — unpriced units *are* reported, so nobody would be alerted by a zero — which
+    is why the check belongs at the one place the mapping is built.
+    """
+
+    def rate(value: float | None) -> Decimal | None:
+        return None if value is None else Decimal(str(value))
+
+    return VendorRates(
+        per_thousand_units={
+            Vendor.AZURE_DOCUMENT_INTELLIGENCE: rate(
+                settings.vendor_price_azure_document_intelligence_per_1k_pages
+            ),
+            Vendor.OPENALEX: rate(settings.vendor_price_openalex_per_1k_requests),
+            Vendor.FIRECRAWL: rate(settings.vendor_price_firecrawl_per_1k_requests),
+            Vendor.BRAVE: rate(settings.vendor_price_brave_per_1k_requests),
+            Vendor.TAVILY: rate(settings.vendor_price_tavily_per_1k_requests),
+            Vendor.EXA: rate(settings.vendor_price_exa_per_1k_requests),
+        }
+    )
 
 
 def baseline_cost(rates: TokenRates) -> Decimal:
