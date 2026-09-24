@@ -242,7 +242,7 @@ Tables are grouped by the functional area that owns them. One package owns each 
 | Table | Purpose | Notable columns |
 |---|---|---|
 | `corpus_documents` | One source document (textbook, uploaded file, saved paper, cached page) | `id`, `kind enum('book','user_upload','paper','web')`, `title`, `language`, `university_id null`, `major_id null`, `licence_cleared_at null` (§10.3.1), `born_digital bool`, `parse_engine`, `parse_confidence` |
-| `corpus_chunks` | The retrieval unit (§10.4) | `id`, `document_id`, `page int null`, `bbox jsonb null`, `text`, `token_count`, `order_index`, `quality_flags text[]` |
+| `corpus_chunks` | The retrieval unit (§10.4) | `id`, `document_id`, `page int null`, `bbox jsonb null`, `text`, `token_count`, `order_index`, `quality_flags text[]`, `superseded_at timestamptz null` (§10.3.6) |
 | `corpus_chunk_embeddings` | pgvector; separate table so re-embedding never rewrites chunk rows | `chunk_id`, `model`, `embedding vector(N)` |
 | `source_records` | Academic-source metadata + credibility signals (§10.7) | `id`, `doi null`, `external_ids jsonb`, `in_doaj bool null`, `retracted bool`, `citation_count null`, `year null`, `fetched_at` |
 | `web_cache` | Shared scraped-content cache (§10.10) | `url_hash`, `url`, `content_hash`, `extracted_text`, `fetched_at`, `firecrawl_change_status`, `expires_at` |
@@ -530,10 +530,32 @@ The five layers above have different *eviction* and different *cache* properties
 | Region | Contents | Eviction | Cache property |
 |---|---|---|---|
 | **A — Stable prefix** | System prompt (identity, safety, language/dialect steering, skill catalog §15.3) | **Never evictable** | Must be byte-identical across turns for the same user; changing it invalidates the provider's prefix cache |
-| **B — Dynamic context snapshot** | User-specific prompt (§8.3), retrieved passages, memory output, active skill bodies | Evictable by priority (§8.4) | Materialised as a durable **user-role message appended after region A**, re-emitted only when its content changes |
+| **B1 — Student snapshot** | User-specific prompt (§8.3), memory output, active skill bodies | Evictable by priority (§8.4) | Stable across a student's turns. A durable **user-role message appended after region A**, re-emitted only when its content changes |
+| **B2 — Retrieved passages** | The passages §10.5 returned for *this* turn | Evictable by priority (§8.4), trimmed lowest-rank first | **Changes on every grounded turn**, so it is emitted last of all — after region C, immediately before the question (§8.2.1) |
 | **C — Message surface** | Conversation history along the active path | Evictable oldest-first, with a verbatim-retained tail | Grows monotonically within a turn |
 
 **Region B lives after the stable prefix, not inside the system prompt.** Eulen's stated stack ("system prompt → user-specific prompt → context knowledge → contextual memory layer") reads naturally as four system-prompt layers; putting the last three there would place per-turn-varying content *before* the shared content and destroy prefix-cache reuse on every single turn. `deepseek-harness`'s own design states this explicitly: a per-child persona given via system prompt invalidates the shared prefix before inherited history. **[EVIDENCE + ARCHITECTURE — synthesis §2.2; §32.29]**
+
+#### 8.2.1 Region B is two blocks with opposite cache properties
+
+**[MEASURED — 2026-09-22]** The rule above applies at *every* boundary, not only at the system prompt's, and the implementation was applying it at one. Region B held the student snapshot and the retrieved passages together, emitted before region C — so a grounded turn put per-turn-varying content in front of the entire conversation history, which is exactly what §32.29 forbids one level up.
+
+**Region C is stable content.** The history is append-only: turn k+1's is turn k's with two messages added, which is the shape a prefix cache rewards. Putting the passages in front of it invalidated all of it, on every grounded turn, and did so most on the turns whose history was longest.
+
+Measured over 756 settled turns: grounded turns cached **9.6%** of their input, ungrounded ones **34.6%** (`eval/economics/REPORT.md`). A controlled A/B against the live route over a 10-turn grounded conversation, same content in both arms, isolates the cause (`eval/economics/cache_layout.json`):
+
+| Emission order | Cached share | Uncached input per turn | Cost of a conversation |
+|---|---|---|---|
+| Passages **before** history | **5.9%** | grows **+949 tokens/turn** | **O(n²)** in turns |
+| Passages **after** history | **44.9%** | **flat at 4,040 ± 68** | **O(n)** in turns |
+
+**Input cost fell 30.6% over ten turns, and the saving grows with depth** — cached share rises 9.7% → 64.2% from turn 1 to turn 10, because the cache now tracks the history instead of a fixed prefix in front of it.
+
+The emission order is therefore: region A → catalog → B1 snapshot → **region C history** → **B2 passages** → the question. Everything byte-stable first, the one volatile block last. §8.4's *fitting* order is unchanged and still the priority table; only emission moved.
+
+**The move is independently supported on quality grounds.** Liu et al., *Lost in the Middle* (TACL 2024) report a U-shaped position curve — models use content at the beginning or end of a context most reliably, with accuracy falling substantially for content in the middle. Under the old order the passages drifted toward the middle as a conversation grew; they now sit at the end, adjacent to the question they were retrieved to answer. **[EVIDENCE]**
+
+**And measured on Eulen's own corpus** (`eval/layout/REPORT.md`, 2026-09-23). A preregistered A/B over **216 turns / 108 matched pairs** — both languages, three dependent turns per thread, judged blind by the same two-model panel and seven-dimension rubric §9.5's reasoning sweep used — finds the new layout **non-inferior**: mean composite difference **+0.032** on a 0–4 scale, 95% CI **[−0.061, +0.142]** against a −0.15 margin, directionally positive on English, Arabic, grounded and ungrounded turns alike. §10.12's own verification agrees — **12 of 12** citations verified under the new layout against **11 of 16** under the old. **[MEASURED]**
 
 This ordering does not change the **precedence** rule in §8.5 — precedence is enforced by the assembler and by the safety layer, not by physical position in the prompt.
 
@@ -650,6 +672,10 @@ Two consequences follow from the shift, and both are why it is a shift rather th
 - **The internal rung stays strictly cheaper than anything a student selects**, which is what keeps `w_aux` small (§18.3).
 
 `minimal` and `xhigh` are real states on the route that sit between Eulen's rungs; they are unused, deliberately, so that four rungs mean four distinct behaviours.
+
+**Measured 2026-09-20, and one premise of the shift is not what it was assumed to be.** `eval/thinking/` ran 504 real academic turns through the production turn path at every effort the route accepts. Paired on the same task, the route's seven values are **three behaviours**, not seven: `minimal`, `low` and `medium` are statistically indistinguishable from one another in reasoning tokens (every pairwise p > 0.19), and the one decisive step is `medium` → `high`, worth **+2,832 reasoning tokens** (p = 4.6e-08). So the ladder keeps three distinct behaviours rather than four: the internal rung (`low`) and a student's Low (`medium`) are the same behaviour. The offset's *other* justification stands — `none` is never sent, and the internal rung is never dearer than a student's cheapest — and no rung moved. **[EVIDENCE — `eval/thinking/REPORT.md` §2]**
+
+**Quality did not separate the rungs, and the default stands.** No arm differed materially from any other on a preregistered rubric judged by three independent sources; the reliability gate failed on English (α = 0.392 against a 0.40 floor) so no winner is declared, and the decision rule's provisional pick did not replicate on a held-out split. `DEFAULT_REASONING_TEMPERATURE` **stays `MEDIUM`**. **[DECIDED — founder, 2026-09-20; `eval/thinking/REPORT.md` §8]** What the run did change is what surrounds the dial: six defects, four fixed, and both provider timeouts resized from the measured latency distribution at this default.
 
 **[ARCHITECTURE — §32.34]**
 
@@ -782,6 +808,29 @@ Until the gate runs, the ingestion pipeline is built **engine-agnostic**: every 
 #### 10.3.5 Continuous ingestion is not MVP
 
 Expanding the one-time scan-and-index pass into an ongoing pipeline is explicitly future scope. **[DECIDED — §6.1]** The schema does not preclude it; no scheduler entry exists for it.
+
+#### 10.3.6 Chunk lifecycle: superseding, purging and retention
+
+**[DECIDED — founder, 2026-09-22]** A chunk whose document was *replaced* is retired, not deleted; a chunk whose document a student *removed* is deleted, citations included. `eulen/knowledge/lifecycle.py` owns both, and every path that used to delete chunks calls one of them by name.
+
+**The defect this closes.** `message_citations.chunk_id` is a real foreign key onto `corpus_chunks`, because §6.2 promises the passage rather than the title and a citation resolving to nothing cannot keep that promise. Every replacement path nevertheless deleted the chunks it replaced — so the first time a student cited a source that later changed, Postgres raised a foreign-key violation. On the external rung that is the *request path*, and `materialise_all` swallowed it as "an external result could not be materialised": the student lost that source silently, and lost it again on every later turn, because the body still differed. On a Library removal the deletion simply failed. Measured on live turns during the reasoning-effort sweep; see `eval/thinking/REPORT.md` §3.6. **[EVIDENCE — measured 2026-09-20]**
+
+**Two guarantees were in tension and superseding satisfies both rather than choosing.** A citation must stay resolvable; superseded text must not stay retrievable. `corpus_chunks.superseded_at` holds the row so the citation resolves and §10.12 still verifies a quotation against the text that was actually quoted, while §10.5's eligibility predicate stops returning it so nothing new can ground on it.
+
+**Retrieval and resolution are given different answers, deliberately.**
+
+| Read | Sees superseded chunks? | Why |
+|---|---|---|
+| `ranking.eligible()` — the hybrid arms | no | a superseded chunk is not what the document says any more |
+| the visual arm's page-to-chunk resolution | no | filtered separately: that path does not pass through `eligible()`, and supersession is a fact about a chunk, not its document — a re-ingested document holds retired and current chunks under the same `(document_id, page)` |
+| `corpus.chunk_texts()` — §10.12's verification | **yes** | the question is "what did this citation point at", and that does not change when the document moves on |
+| the citation renderer | **yes** | same reason |
+
+The predicate sits inside `eligible()` on the same parameterless terms as §10.3.1's licence gate: there is no caller for whom retired text is the right answer, so there is nothing for an argument to select. Superseding also deletes the chunk's embeddings — a vector exists only so a chunk can be *found*, and a retained one would leave the ANN index carrying an entry that can only ever be filtered back out.
+
+**Retention.** A superseded chunk that no citation references is deleted by a daily scheduled sweep (§24.1) once it is older than `CORPUS_RETENTION_DAYS`. A chunk that *is* cited is kept for as long as the citation exists, whatever its age — retention here is a consequence of the citation guarantee, never an exception to it. The horizon exists because a citation is written *after* its turn finishes streaming, so a document re-ingested mid-turn briefly has retired chunks nothing references yet.
+
+This is §10.3.3's own standing discipline — **flag rather than delete, resolve at the retrieval boundary** — applied to a chunk's lifetime instead of its quality.
 
 ### 10.4 The chunk and grounding schema
 
@@ -1445,13 +1494,21 @@ Limits operate on a **dual rolling-window structure: 5 hours and 5 days.** **[DE
 
 **The numeric credit values are set** (`EULEN_UNIT_ECONOMICS.md` §10.4), derived by the executable simulation package and calibrated against real comparable-product benchmarks:
 
-| Tier | 5-hour window (credits) | 5-day window (credits) |
-|---|---|---|
-| Idle | **292** | **950** |
-| Mach | **731** | **2,376** |
-| Escape | **1,754** | **5,702** |
+| Tier | 5-hour window (credits) | 5-day window (credits) | Was |
+|---|---|---|---|
+| Idle | **166** | **541** | 292 / 950 |
+| Mach | **416** | **1,353** | 731 / 2,376 |
+| Escape | **999** | **3,248** | 1,754 / 5,702 |
 
-1 credit = 1 Low-reasoning message (≈1,500 tokens at DeepInfra's DeepSeek-V4-Flash-0731 pricing). The 5-day:5-hour ratio is **3.25×**, deliberately widened to absorb a realistic multi-day exam-period pattern without granting five independent maximal days. Safety-margin-inclusive cost per credit: **$0.000257** (a 35% padding on the $0.00019 raw figure). **[DECIDED — §4.8.1; `EULEN_UNIT_ECONOMICS.md` §10.2–§10.4]**
+1 credit = 1 Low-reasoning message. The 5-day:5-hour ratio is **3.25×**, deliberately widened to absorb a realistic multi-day exam-period pattern without granting five independent maximal days. Safety-margin-inclusive cost per credit: **$0.00088**. **[DECIDED — §4.8.1; `EULEN_UNIT_ECONOMICS.md` §10.2–§10.4]**
+
+**Rescaled 2026-09-22, and the decided fact is unchanged. [DECIDED — founder, 2026-09-22]** Re-pegging the credit to measured cost (§18.3) changed what a credit *is*, so every capacity denominated in one had to move or silently mean something else. The anchor chosen was **delivered turns**: 292 credits bought 78.9 default-dial turns per 5-hour window and 166 buys 78.9. A student sees no change at all.
+
+What changed is the arithmetic underneath. An exhausted Idle 5-hour window was budgeted at $0.075 and costs **$0.123**; it is now budgeted at $0.146. Every window moves from a **0.61× shortfall to a 1.19× headroom**. The previous cost per credit, $0.000257, was `0.00019 × 1.35` — a 4.25×-too-low peg times a margin nobody derived, and the `0.00019` itself implied an input price superseded on 2026-09-10.
+
+**The margin is now computed rather than chosen**: 1.1907, the product of 1.1148 (estimation and realisation composed — resample the measured turns, draw one window's worth from each resample, take the 95th percentile of the window mean, evaluated at the tightest window any tier has) and 1.0681 (the language mix — the charge is language-blind by decision, so the peg must hold for a population that is entirely the dearer language). See `eval/economics/REPORT.md` §6. **[MEASURED]**
+
+**One thing this surfaces and does not resolve.** `economics/`'s tier derivation sizes each window from an ASSUMED monthly COGS ceiling of $1.00 / $2.50 / $6.00 per user (`EULEN_UNIT_ECONOMICS.md` §5.1 labels them so). Run with measured costs, every tier delivers **1.95×** what its ceiling supports. That is not a consequence of this rescaling — delivered turns are identical before and after, so the real cost of a tier did not move by a cent. The overshoot was always there and the mis-pegged credit hid it. Closing it means roughly halving every window; the alternative is that the ceilings are wrong. **[DERIVED — flagged, not resolved]**
 
 **Usage limits do not differ between student and teacher roles.** **[DECIDED — §4.8.2]**
 
@@ -1472,17 +1529,36 @@ The separate quota is enforced by the same token-bucket mechanism as the general
 
 ### 18.3 Weights, and the auxiliary overhead
 
-Base action weights (`EULEN_UNIT_ECONOMICS.md` §2.2):
+Base action weights, **re-derived from measured traffic on 2026-09-22** (`eval/economics/`):
 
-| Action | Base weight | Pool |
-|---|---|---|
-| Low-reasoning message | 1 | General |
-| Medium-reasoning message | 2.5 | General |
-| High-reasoning message | 6 | General |
-| Council deliberation | ≈30 | General |
-| Attachment processing | ≈84 | General |
-| Deep Research | ≈2,579 | General |
-| **Web search call** | ≈32 | **Web-search quota** (§18.2) |
+| Action | Base weight | Was | Basis | Pool |
+|---|---|---|---|---|
+| Low-reasoning message | 1 | 1 | the peg, by definition | General |
+| Medium-reasoning message | **1.30** | 2.5 | **measured**, 216 turns | General |
+| High-reasoning message | **1.91** | 6 | **measured**, 216 turns | General |
+| Council deliberation | **≈9.56** | ≈30 | 5 × High (§13.5's model, unchanged) | General |
+| Attachment processing | **≈21.65** | ≈84 | $0.016 ÷ the peg — re-pegged, not re-measured | General |
+| Deep Research | **≈663** | ≈2,579 | $0.49 ÷ the peg — re-pegged; the $0.49 is still §33.2 item 2's stale basis | General |
+| **Web search call** | **≈8.12** | ≈32 | $0.006 ÷ the peg — re-pegged, not re-measured | **Web-search quota** (§18.2) |
+
+**The credit itself was mispriced, which is why every row moved.** One credit is *defined*
+as one Low-reasoning message, and that message was `ASSUMED 800 input tokens + 700 output`
+— `EULEN_UNIT_ECONOMICS.md` §1.2's own words, because no traffic existed. Measured over 216
+production turns it is 2,609 input / 433 cached / 3,199 output, costing **$0.000739 against
+the assumed $0.000174: the peg was 4.25× too low.** The two multipliers were also roughly
+double what they should be — the assumption scaled the whole turn with the dial, when the
+input is near-constant and only the output grows, sub-linearly. **[MEASURED — 2026-09-22]**
+
+**Rows that were not re-measured were still re-pegged.** Attachment, web search and Deep
+Research keep the same dollar figures they always had, divided by the corrected unit.
+Leaving them alone would have made each of them 4.25× dearer in real terms — a silent
+repricing of three capabilities nobody asked to reprice.
+
+**Every dial now consumes its window at the same rate**, because a weight is its dial's
+measured cost over the peg and the dial cancels out. Before, a High turn was charged 7.2
+credits and cost 2.7 Low-equivalents while a Low turn was charged 2.2 and cost 1.8, so
+which dial a student preferred decided whether their window was profitable.
+`tests/eulen/accounts/test_ledger.py` asserts the equality. **[MEASURED]**
 
 **Every user-initiated turn additionally debits an auxiliary weight `w_aux`**, covering the model calls the turn causes but did not explicitly request — the router (every turn), the memory lifecycle judge, compaction when it fires, title generation on a thread's first turn, and skill suggestion. **[DECIDED — founder, 2026-08-21]**
 
@@ -1490,7 +1566,9 @@ Base action weights (`EULEN_UNIT_ECONOMICS.md` §2.2):
 
 **Initial value: `w_aux = 0.4` credits per user turn**, then measured and recalibrated from the ledger (§25.2) at the first opportunity — this is a coefficient, held in the same configuration source as the bucket capacities, not a constant in code. The initial figure is an order-of-magnitude estimate: a router call on the internal rung against a warm prefix costs roughly $0.00003, and a memory-lifecycle judgement roughly $0.0001 when it fires, against a $0.00019 baseline message; title and compaction amortize to near-nothing per turn. **The real value could plausibly land anywhere between 0.2 and 0.8, and nothing but measurement will settle it.** **[ARCHITECTURE — §32.68]**
 
-**Calibrated to `w_aux = 1.2` on 2026-09-11** (§33.1 item 2). Measurement put the auxiliary work at **2.73 credits** on a turn that opens a thread and **1.88** on a follow-up — well outside the estimate, because the internal rung reasons at wire `low` by decision (§9.5). 1.2 is the lowest value, rounded up to one decimal, at which the heaviest measured turn costs no more per charged credit than `CREDIT_COST_USD` — the figure every tier's capacity was sized against, so below it a student at their limit breaks the tier's COGS ceiling — and it stays under the lightest turn's auxiliary cost, so no turn pays more for that work than it costs. Adopting the full 2.73 would have cut Medium turns per window by ~39% and overcharged every follow-up. The calculation is `tools/aux_calibration.py`, its output `eval/launch/aux_calibration.json`. **[MEASURED]**
+**Re-measured to `w_aux = 0.8075` on 2026-09-22** (`eval/economics/`). 324 multi-turn threads across both languages and all three dials, with §25.2's per-call stream collected in process: the auxiliary work costs **$0.000597 per turn**, which is 0.8075 of the measured peg. It moved for two reasons pulling opposite ways — the peg it is expressed against grew 4.25×, which alone would have taken 1.2 to about 0.28, while the 2026-09-11 calibration could see only **half** the auxiliary work, because it read `credit_ledger` and the memory-lifecycle judge settles after the turn and never reaches that row. **The additive form is now measured rather than argued**: across the three dials the auxiliary cost is $0.000598 / $0.000607 / $0.000593, a spread under 2.5%, against a generation call that varies 1.9-fold over the same turns. **[MEASURED — supersedes the calibration below]**
+
+**Calibrated to `w_aux = 1.2` on 2026-09-11** (§33.1 item 2), *superseded — retained as the record of how the coefficient was set before it could be measured properly.* Measurement put the auxiliary work at **2.73 credits** on a turn that opens a thread and **1.88** on a follow-up — well outside the estimate, because the internal rung reasons at wire `low` by decision (§9.5). 1.2 is the lowest value, rounded up to one decimal, at which the heaviest measured turn costs no more per charged credit than `CREDIT_COST_USD` — the figure every tier's capacity was sized against, so below it a student at their limit breaks the tier's COGS ceiling — and it stays under the lightest turn's auxiliary cost, so no turn pays more for that work than it costs. Adopting the full 2.73 would have cut Medium turns per window by ~39% and overcharged every follow-up. The calculation is `tools/aux_calibration.py`, its output `eval/launch/aux_calibration.json`. **[MEASURED]**
 
 **The consequence, stated plainly because it reduces disclosed generosity.** The bucket capacities in §18.1 are `[DECIDED]` and unchanged, so folding auxiliary cost in means **fewer messages per window**, not a bigger window. At the initial `w_aux = 0.4` a Low-reasoning turn reserved 1.4 credits, so Idle's 292-credit 5-hour window bought roughly 208 messages instead of 292. **At the calibrated 1.2 a Low turn reserves 2.2** — at least 132 per Idle window — and a Medium turn reserves 3.7 and is charged its measured own work plus 1.2, **3.23 credits: ~90 Medium turns per Idle window, against ~100 at the initial allowance.** If that is unacceptable against `AIMWARE_CONCEPT.md` §4.8.1's "more generous than typical market limits" calibration principle, the correct response is to revisit the bucket capacities, which is a founder decision this document does not make. **[DERIVED — flagged, not resolved]**
 
@@ -1830,6 +1908,19 @@ This binds the backend in four concrete, testable ways, and they are the reason 
 3. **Every export format has an Arabic shaping and direction acceptance test** (§16.4).
 4. **The ingestion stack cannot be chosen on English evidence alone** (§10.3.4).
 
+### 22.1.1 Equal to the student, not identical underneath
+
+**[DECIDED — founder, 2026-09-22]** §22.1's equality is a commitment about **what a student receives**: the same confidence, accuracy, polish and functional completeness, and the same charge for the same turn. It is **not** a claim that the two languages cost or behave identically inside the system, and no product rule — §18.3's weights, this section, or any other — should impose an equality the workload makes technically or economically false.
+
+Two measured places where they differ, and what each one does about it:
+
+| Measured difference | What it is | What follows |
+|---|---|---|
+| Arabic costs **1.04×–1.37×** English per turn at the same setting, across seven reasoning levels (`eval/thinking/`, 756 settled turns) | more tokens for the same meaning under the served model's vocabulary | **The charge stays language-blind.** A student is never debited more for writing in Arabic — the cause is tokenization, not anything they did. The *margin* on `CREDIT_COST_USD` is instead sized against an all-Arabic population, so the business is solvent at either extreme of the mix (§18.1) |
+| `tiktoken` under-counts Arabic input by ~9% against the route's own tokenizer, and by ~1% for Latin script | the estimator is a stand-in for a vocabulary Eulen does not have, and the error is script-dependent | **The estimate is corrected per script** (§8.7). Before the correction, §8.4 truncated region B against an estimate that was within tolerance on 93.7% of English turns and **43.1%** of Arabic ones — so Arabic turns were packing more context than the system believed. A single language-blind constant could not fix that for both |
+
+The distinction is the same one §22.1 already draws for quality: *equal outcomes, measured separately.* An implementation that assumed the languages were identical underneath produced a worse Arabic experience, not an equal one. **[EVIDENCE — measured 2026-09-20 and 2026-09-22; `eval/thinking/REPORT.md` §6, `eval/economics/calibration.json`]**
+
 ### 22.2 Dialect
 
 Eulen is steered toward **Jordanian Arabic (Northern Levantine)** as a system-prompt/inference-time instruction, but **at inference time it detects the dialect present in the user's input and mirrors it** rather than defaulting to Jordanian regardless. A Gulf-dialect speaker writing in Khaleeji receives Khaleeji-inflected responses. **[DECIDED — §4.16.2]**
@@ -1922,7 +2013,7 @@ Four distinct classes of work cannot run on a request:
 |---|---|---|
 | **Post-turn** | Memory lifecycle, streak/recap counters, analytics, ledger writes | Seconds, must not block the response |
 | **Long-running** | Deep Research, Council, agent tasks, attachment ingestion, exports, reference-manager import | Minutes |
-| **Scheduled** | Agent tasks, weekly recap, retraction refresh, disposable-domain list refresh, outbox retries | Recurring |
+| **Scheduled** | Agent tasks, weekly recap, retraction refresh, disposable-domain list refresh, outbox retries, superseded-chunk retention sweep (§10.3.6) | Recurring |
 | **Batch** | Book-library ingestion | Hours, separate image |
 
 ### 24.2 Worker
@@ -2211,7 +2302,7 @@ Every architectural decision this document makes or carries, in one place. **Bas
 | 13 | Context ceiling & budgeting | 256K, one shared budget, three structural regions, priority truncation, safety never evictable | DECIDED §4.2.3 / ARCHITECTURE §32.29 |
 | 14 | Prefix-cache discipline | Auxiliary calls append, never prepend; Council roles as trailing messages | ARCHITECTURE §32.32 |
 | 15 | Compaction | Merge, never copy-forward | ARCHITECTURE §32.31 |
-| 16 | Reasoning temperature | Low/Medium/High, per-user default, structurally decoupled from tools; mapped one step above their namesakes — `medium`/`high`/`max`, with `low` for internal calls and `none` never sent | DECIDED §4.2.4, founder 2026-08-25 / ARCHITECTURE §32.33, §32.34 |
+| 16 | Reasoning temperature | Low/Medium/High, per-user default, structurally decoupled from tools; mapped one step above their namesakes — `medium`/`high`/`max`, with `low` for internal calls and `none` never sent. **Default confirmed `MEDIUM` → wire `high` on 504 measured turns; no rung separated on quality** | DECIDED §4.2.4, founder 2026-08-25 and 2026-09-20 / ARCHITECTURE §32.33, §32.34 / EVIDENCE `eval/thinking/` |
 | 17 | Structured output | `instructor` + `json-repair`, with the DeepSeek `json_schema`-rejection fallback verified before reliance | ARCHITECTURE §32.10 |
 | 18 | Prompt optimization | `dspy` offline only, frozen artifact, never on the request path | ARCHITECTURE §32.35 |
 | 19 | Model-visible content | Mandatory `Model Experience` block, lint-enforced | ARCHITECTURE §32.36 |
@@ -2252,7 +2343,7 @@ Every architectural decision this document makes or carries, in one place. **Bas
 | 54 | Weekly recap | Fixed weekly cadence; no recap generated for an empty week; full content never share-gated | DECIDED blueprint §11.4 |
 | 55 | Notifications | Closed category enum; in-app SSE + email at MVP; transport-agnostic model | DECIDED blueprint §9.6 / ARCHITECTURE §32.56 |
 | 56 | Usage enforcement | Two continuous token buckets, most-restrictive-wins, atomic Lua; overage as a third non-time ledger | DECIDED §4.8 / usage-limit research §1.4 |
-| 57 | Credit values | Idle 292/950, Mach 731/2,376, Escape 1,754/5,702; 3.25× ratio; $0.000257/credit | DECIDED §4.8.1 |
+| 57 | Credit values | Idle 166/541, Mach 416/1,353, Escape 999/3,248; 3.25× ratio; $0.00088/credit. **Rescaled 2026-09-22 to preserve delivered turns when the credit was re-pegged to measured cost** — a student's allowance is unchanged; the unit it is counted in is now truthful | DECIDED §4.8.1, founder 2026-09-22 / EVIDENCE `eval/economics/` |
 | 58 | Reserve-then-settle | Reservation before work; settlement against provider `usage`; divergence monitored | DERIVED / ARCHITECTURE §32.65 |
 | 59 | Auxiliary model calls | **Billed to the triggering turn** via an additive `w_aux` (init 0.4 credits; calibrated to 1.2 on 2026-09-11), measured from the ledger | DECIDED founder 2026-08-21 / ARCHITECTURE §32.68 |
 | 60 | Overage | 1.4× markup; offered only at the moment of block | DECIDED unit economics §10.2 |

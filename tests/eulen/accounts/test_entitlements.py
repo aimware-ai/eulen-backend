@@ -226,10 +226,13 @@ def test_capacities_match_the_decided_values() -> None:
     that read the same field it checks would pass after a typo changed both.
     """
     settings = load_settings(Environment.TEST)
+    # Rescaled 2026-09-22 when the credit was re-pegged to measured cost. The decided fact
+    # is what a window *delivers*, and that is unchanged -- these numbers are the same
+    # allowances counted in a truthful unit (`eval/economics/REPORT.md` §5).
     expected = {
-        Tier.IDLE: ((292, 950), (73, 238)),
-        Tier.MACH: ((731, 2376), (183, 594)),
-        Tier.ESCAPE: ((1754, 5702), (439, 1425)),
+        Tier.IDLE: ((166, 541), (18, 61)),
+        Tier.MACH: ((416, 1353), (47, 152)),
+        Tier.ESCAPE: ((999, 3248), (112, 366)),
     }
     for tier, ((general_5h, general_5d), (search_5h, search_5d)) in expected.items():
         general = capacities_for(settings, tier, Pool.GENERAL)

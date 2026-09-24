@@ -92,6 +92,11 @@ from eulen.knowledge.ingestion.jobs import (
     ingest_book_library,
 )
 from eulen.knowledge.ingestion.runtime import build_ingestion_runtime
+from eulen.knowledge.jobs import (
+    CONTEXT_CORPUS_RETENTION,
+    CorpusRetention,
+    sweep_superseded_chunks,
+)
 from eulen.knowledge.runtime import build_knowledge_runtime
 from eulen.observability import configure_observability
 from eulen.retention.jobs import (
@@ -317,6 +322,7 @@ QUEUE_FUNCTIONS: Final[dict[JobQueue, tuple[Any, ...]]] = {
         deliver_outbound_events,
         snapshot_health,
         roll_usage_windows,
+        sweep_superseded_chunks,
     ),
     JobQueue.BATCH: (ingest_book_library,),
 }
@@ -453,6 +459,15 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         pacer=knowledge.pacer,
         interval=timedelta(hours=settings.retraction_refresh_hours),
         timeout_seconds=settings.fetch_timeout_seconds,
+    )
+    # The superseded-chunk retention sweep, also on the scheduled queue. It needs the
+    # database and nothing else: `knowledge/lifecycle.py` answers "is anything citing this"
+    # in SQL, so the sweep has no provider, no pacer and no client to be given.
+    ctx[CONTEXT_CORPUS_RETENTION] = CorpusRetention(
+        database=ctx[CONTEXT_DATABASE],
+        interval=timedelta(hours=settings.corpus_retention_sweep_hours),
+        older_than_days=settings.corpus_retention_days,
+        limit=settings.corpus_retention_sweep_limit,
     )
     # §10.3's ingestion layer, shared by both of §24.1's ingestion jobs. Built once because
     # a structural parser holds a loaded layout model and an OCR engine holds an ONNX session;

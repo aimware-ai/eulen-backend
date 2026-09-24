@@ -579,6 +579,15 @@ ignore_missing_imports = true
 module = ["bibtexparser.*", "rispy.*"]
 ignore_missing_imports = true
 
+# `scipy` ships no `py.typed` marker and its stub package is a separate distribution.
+# The boundary is `tools/thinking_report.py`, the only module that imports it: every
+# value it returns — a Wilcoxon p-value, a Spearman coefficient — is converted to a
+# `float` on the line that reads it, before it reaches any structure the report writes.
+# Narrowed to the one module rather than relaxed globally, like every entry above.
+[[tool.mypy.overrides]]
+module = ["scipy.*"]
+ignore_missing_imports = true
+
 # `oauthlib` (§16.1, §32.53, Phase 11) ships no `py.typed` marker. The boundary is
 # `eulen/workspace/reference_manager/zotero.py`, whose OAuth1 signing is the one call
 # site that touches it — every signed request it produces is read into `httpx2`'s own

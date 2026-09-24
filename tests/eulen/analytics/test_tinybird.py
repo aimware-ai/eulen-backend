@@ -286,3 +286,54 @@ async def test_a_malformed_answer_does_not_crash_the_reconciliation(
 
     totals = await stream(httpx2.MockTransport(respond)).daily_totals(date(2026, 8, 23))
     assert totals is None or totals.calls == 0
+
+
+# ------------------------------------------- §25.3's conversation-depth dimensions ---
+
+
+def test_a_cost_row_carries_the_dimensions_a_depth_analysis_needs() -> None:
+    """§25.3: what a turn costs at depth k must be a query, not a reconstruction.
+
+    Before these three columns the cost stream could say what a call cost and which
+    metered action caused it, but not how deep into a conversation the student was, which
+    language they were working in, or whether the turn had grounded — so the one question
+    the credit model is blind to could only be answered by joining Tinybird back to
+    Postgres and walking `messages` per thread.
+    """
+    row = event(thread_depth=7, language="ar", passage_count=3).as_row()
+
+    assert row["thread_depth"] == 7
+    assert row["language"] == "ar"
+    assert row["passage_count"] == 3
+    # Already present, and the reason two more dimensions were not added: the dial is the
+    # action (§18.3 prices the three positions as three actions), and the cache behaviour
+    # is the cached-token count itself.
+    assert row["action"] == "low_reasoning_message"
+    assert row["cached_input_tokens"] == 0
+
+
+def test_the_dimensions_are_absent_rather_than_zero_where_there_was_no_turn() -> None:
+    """§18.9 Group A platform work has no conversation behind it.
+
+    Null rather than zero, because a zero would sort alongside real first turns and
+    silently pull a depth-1 average toward work no student caused.
+    """
+    row = event(user_id=None, reservation_id=None, action=None).as_row()
+
+    assert row["thread_depth"] is None
+    assert row["language"] is None
+    assert row["passage_count"] is None
+
+
+def test_depth_is_recorded_as_an_ordinal_and_never_as_a_thread_identifier() -> None:
+    """The privacy line this instrumentation is drawn on (§21, §32.21).
+
+    The depth *distribution* falls out of the ordinal on its own — the number of turns
+    recorded at depth ≥ k is the number of conversations that reached depth k — so a
+    thread id would answer the same question while additionally letting anyone reassemble
+    one student's conversation out of the analytics store.
+    """
+    row = event(thread_depth=4).as_row()
+
+    assert "thread_id" not in row
+    assert not any("thread" in key and key != "thread_depth" for key in row)

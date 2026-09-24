@@ -117,14 +117,28 @@ def chunk_payload(
 
 
 def usage_payload(
-    *, prompt_tokens: int = 800, cached_tokens: int = 0, completion_tokens: int = 700
+    *,
+    prompt_tokens: int = 800,
+    cached_tokens: int = 0,
+    completion_tokens: int = 700,
+    reasoning_tokens: int | None = None,
 ) -> dict[str, Any]:
-    return {
+    """The provider's `usage` block.
+
+    `completion_tokens_details` is **omitted unless `reasoning_tokens` is given**, because
+    that is what the real route does on roughly a third of its responses
+    (`eval/thinking/route_contract.json`). The default therefore exercises the
+    unreported path, which is the one a fixture would otherwise never reach.
+    """
+    payload: dict[str, Any] = {
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
         "total_tokens": prompt_tokens + completion_tokens,
         "prompt_tokens_details": {"cached_tokens": cached_tokens},
     }
+    if reasoning_tokens is not None:
+        payload["completion_tokens_details"] = {"reasoning_tokens": reasoning_tokens}
+    return payload
 
 
 def sse(chunks: Sequence[dict[str, Any]]) -> bytes:
@@ -157,6 +171,7 @@ def build_client(
     reader: Callable[[], str | None] | None = None,
     attachment_byte_budget: int = ATTACHMENT_BYTE_BUDGET,
     max_retries: int = 0,
+    stream_deadline_seconds: float | None = None,
 ) -> InferenceClient:
     """An `InferenceClient` answered by `handler`, recording what it sent.
 
@@ -180,6 +195,7 @@ def build_client(
             read=reader if reader is not None else (lambda: api_key),
         ),
         timeout_seconds=5.0,
+        stream_deadline_seconds=stream_deadline_seconds,
         max_retries=max_retries,
         attachment_byte_budget=attachment_byte_budget,
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),

@@ -24,11 +24,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
 from eulen.chat.models import Message, MessageCitation, Thread
-from eulen.knowledge import corpus
+from eulen.knowledge import corpus, lifecycle
 from eulen.knowledge.corpus import EmbedManyFn
 from eulen.knowledge.models import (
     CorpusChunk,
-    CorpusChunkEmbedding,
     CorpusDocument,
     DocumentKind,
 )
@@ -99,20 +98,13 @@ async def delete_item(session: AsyncSession, owner_user_id: uuid.UUID, item_id: 
     """
     item = await get_item(session, owner_user_id, item_id)
     if item.kind is not LibraryItemKind.BOOKMARK:
-        chunk_ids = (
-            (
-                await session.execute(
-                    select(CorpusChunk.id).where(CorpusChunk.document_id == item.id)
-                )
-            )
-            .scalars()
-            .all()
-        )
-        if chunk_ids:
-            await session.execute(
-                delete(CorpusChunkEmbedding).where(CorpusChunkEmbedding.chunk_id.in_(chunk_ids))
-            )
-            await session.execute(delete(CorpusChunk).where(CorpusChunk.id.in_(chunk_ids)))
+        # Purged, not superseded (`knowledge/lifecycle.py`). The student asked for their own
+        # content to stop existing, so retaining the chunks to keep an old citation
+        # resolvable would answer a data-ownership request with a retention guarantee.
+        # `purge` takes the citations with the chunks, which is what this path could not do
+        # before: deleting a chunk a released answer had cited raised a foreign-key
+        # violation and the removal failed outright (`eval/thinking/REPORT.md` §3.6).
+        await lifecycle.purge(session, item.id)
         await session.execute(delete(CorpusDocument).where(CorpusDocument.id == item.id))
     await session.delete(item)
     await session.flush()

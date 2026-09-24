@@ -197,10 +197,18 @@ def test_the_overage_rate_is_derived_from_the_two_decided_values() -> None:
     separately would be a number that can disagree with the two it is the product of."""
     from config import Environment, load_settings
 
-    rate = build_overage_rate(load_settings(Environment.TEST))
-    assert rate.credit_cost_usd == Decimal("0.000257")
-    assert rate.multiplier == Decimal("1.4")
-    assert rate.price_per_credit_usd == Decimal("0.0003598")
+    settings = load_settings(Environment.TEST)
+
+    rate = build_overage_rate(settings)
+
+    # Read from the settings rather than restated: the two values are what the assertion is
+    # about, and `credit_cost_usd` moved on 2026-09-22 when the credit was re-pegged to
+    # measured cost. What must hold is that the price is their product and nothing else --
+    # §18.7's "a price written down separately would be a number that can disagree with the
+    # two it is the product of".
+    assert rate.credit_cost_usd == Decimal(str(settings.credit_cost_usd))
+    assert rate.multiplier == Decimal(str(settings.overage_price_multiplier))
+    assert rate.price_per_credit_usd == rate.credit_cost_usd * rate.multiplier
 
 
 @pytest.mark.parametrize(

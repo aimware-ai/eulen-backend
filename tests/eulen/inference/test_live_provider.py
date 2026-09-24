@@ -310,6 +310,66 @@ async def test_an_identical_prefix_is_reported_as_cached_input(
     )
 
 
+async def test_the_route_does_not_count_a_reasoning_trace_it_was_sent(
+    live_client: InferenceClient,
+) -> None:
+    """The measurement §8.1's budget now depends on, against the endpoint that decides it.
+
+    §9.3 requires `reasoning_content` to round-trip and `wire.py` sends it. Whether the
+    route *reads* it had never been established, and `eulen/inference/tokens.py` assumed it
+    did — which charged the shared context budget several thousand phantom tokens on every
+    reasoning-carrying turn, evicting real passages and real history to make room for text
+    the model never saw. The error grew with the reasoning dial, so it was worst exactly
+    where a student had asked for the most thought.
+
+    Three requests, identical but for where the trace sits. The assertion is the *contrast*
+    rather than an absolute count: a trace in `reasoning_content` must cost what no trace
+    costs, and the same text in `content` must cost more. If the route ever starts reading
+    the field, `UNCOUNTED_KEYS` deserves re-reading and this test is what says so.
+    """
+    trace = "Let me think about this carefully. " * 400
+    base: list[dict[str, str]] = [
+        {"role": "user", "content": "What is six times seven?"},
+        {"role": "assistant", "content": "Forty-two."},
+        {"role": "user", "content": "And nine times nine?"},
+    ]
+
+    async def prompt_tokens(messages: list[dict[str, str]]) -> int:
+        response = await live_client.sdk.post(
+            "/chat/completions",
+            body={
+                "model": AMBIENT_ENVIRONMENT["INFERENCE_MODEL"],
+                "messages": messages,
+                "max_tokens": 1,
+                "reasoning_effort": ReasoningEffort.LOW.value,
+            },
+            cast_to=httpx.Response,
+        )
+        return int(response.json()["usage"]["prompt_tokens"])
+
+    try:
+        without = await prompt_tokens(base)
+        with_trace = await prompt_tokens(
+            [base[0], {**base[1], "reasoning_content": trace}, base[2]]
+        )
+        as_content = await prompt_tokens(
+            [base[0], {"role": "assistant", "content": trace + "Forty-two."}, base[2]]
+        )
+    except openai.APIStatusError as rejected:
+        _skip_if_unfunded(translate(rejected))
+        raise
+    finally:
+        await live_client.aclose()
+
+    assert with_trace == without, (
+        "the route now counts `reasoning_content`; `tokens.UNCOUNTED_KEYS` excludes it on "
+        "the measurement that it does not"
+    )
+    assert as_content > without, (
+        "the same text in `content` must be counted, or the probe is measuring nothing"
+    )
+
+
 def test_the_live_module_is_skipped_rather_than_stubbed() -> None:
     """A guard on the guard: this module must never quietly run against a stub.
 

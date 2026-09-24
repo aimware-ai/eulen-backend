@@ -71,7 +71,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.entitlements import entitlements_for
 from eulen.accounts.errors import ErrorCode
-from eulen.accounts.ledger import Purpose
+from eulen.accounts.ledger import Purpose, TurnDimensions
 from eulen.accounts.metering import MESSAGE_ACTION
 from eulen.accounts.models import Language, ReasoningTemperature, Role, User
 from eulen.accounts.subscriptions import Subscription
@@ -93,7 +93,7 @@ from eulen.inference.client import (
 from eulen.inference.metered import Attribution, MeteredInference
 from eulen.inference.metered import Turn as MeteredTurn
 from eulen.inference.prompt import region_a
-from eulen.inference.reasoning import effort_for
+from eulen.inference.reasoning import ReasoningEffort, effort_for
 from eulen.inference.tokens import reconcile
 from eulen.inference.wire import Message as WireMessage
 from eulen.knowledge import citations as citation_rules
@@ -147,6 +147,7 @@ class TurnRecord:
     usage_input: int = 0
     usage_cached: int = 0
     usage_output: int = 0
+    usage_reasoning: int | None = None
     provider_request_id: str | None = None
 
     @property
@@ -183,6 +184,20 @@ class Prepared:
     user_id: uuid.UUID
     temperature: float | None
     dial: ReasoningTemperature
+    depth: int
+    """This turn's 1-based position in its thread — §25.3's conversation-depth dimension.
+
+    Counted from the student's own messages on the active path plus this one, rather than
+    from the path's length: `system_note` rows are Eulen's interjections rather than turns
+    (§5.6), an assistant row may still be empty while a turn is in flight (§7.2), and a
+    branch (§7.3) makes the path shorter than the thread. Counting user messages is the
+    one derivation that is right under all three.
+
+    Carried on `Prepared` because the active path is already read here and reading it
+    again inside the reservation would put a second query on the request path to learn
+    something this function already knows.
+    """
+
     catalog: WireMessage | None = None
     """§15.3's stable skill catalog for this student, or `None` (Phase 10). Reserved
     in region A's own row rather than region B's, alongside the profile."""
@@ -269,6 +284,7 @@ def translate(event: StreamEvent, record: TurnRecord) -> list[Event]:
         record.usage_input = event.usage.input_tokens
         record.usage_cached = event.usage.cached_input_tokens
         record.usage_output = event.usage.output_tokens
+        record.usage_reasoning = event.usage.reasoning_tokens
         return [
             streaming.usage(
                 input_tokens=event.usage.input_tokens,
@@ -307,6 +323,21 @@ class TurnRunner:
         self._budget = context_budget
         self._attachment_budget = attachment_byte_budget
         self._embed = embed
+
+    def effort(self, dial: ReasoningTemperature) -> ReasoningEffort:
+        """The wire effort this runner sends for a chat turn (§9.5, §32.34).
+
+        One method rather than three identical calls, because three call sites — the
+        `generations` row `prepare` writes, the generation itself, and §10.12's corrective
+        regeneration — must agree on what was sent, and a recorded effort that differs from
+        the effort on the wire is a row that lies about the turn it describes.
+
+        It is also the seam the reasoning-effort experiment drives
+        (`tools/thinking_effort.py`, `eval/thinking/`): an arm pins the effort here and
+        every other step of the turn stays the production one, exactly as
+        `tools/gold_answers.py`'s recorder overrides `ground` and `assemble`.
+        """
+        return effort_for(Purpose.CHAT, dial)
 
     # ------------------------------------------------------------------ preparation ---
 
@@ -394,7 +425,7 @@ class TurnRunner:
         no new message, no new region, nothing the tool-selection function could ever see.
         """
         dial = user.reasoning_default
-        effort = effort_for(Purpose.CHAT, dial)
+        effort = self.effort(dial)
 
         async with self._database.session() as session:
             user_message = await service.append(
@@ -421,6 +452,7 @@ class TurnRunner:
         async with self._database.session() as session:
             path = await service.active_path(session, thread.id)
             history = [row for row in path if row.id not in (assistant_message_id, user_message_id)]
+            depth = sum(1 for row in history if row.role is MessageRole.USER) + 1
             selected = await self.memories(session, user.id, content, embedding)
 
         language = language_of(user)
@@ -450,6 +482,7 @@ class TurnRunner:
             user_id=user.id,
             temperature=ALTERNATIVE_TEMPERATURE if alternative else None,
             dial=dial,
+            depth=depth,
             catalog=catalog,
         )
 
@@ -623,6 +656,15 @@ class TurnRunner:
                 assembled = self.assemble(prepared, grounding)
                 await self._record_preflight(prepared, assembled, grounding, decision)
 
+                # Set once retrieval has run, because the passage count is not knowable
+                # before it and every call this turn makes -- the router above included --
+                # is labelled from here when the turn settles (§25.3).
+                metered.dimensions = TurnDimensions(
+                    thread_depth=prepared.depth,
+                    language=prepared.language.value,
+                    passage_count=len(grounding.passages),
+                )
+
                 if nudge_applies(decision, prepared.profile):
                     yield await self._publish(generation_id, streaming.course_context_missing())
                 if grounding.is_grounded:
@@ -634,7 +676,7 @@ class TurnRunner:
                 request = InferenceRequest(
                     messages=assembled.messages,
                     purpose=Purpose.CHAT,
-                    effort=effort_for(Purpose.CHAT, prepared.dial),
+                    effort=self.effort(prepared.dial),
                     temperature=prepared.temperature,
                 )
                 held = grounding.is_grounded
@@ -757,7 +799,7 @@ class TurnRunner:
                 WireMessage.user(citation_rules.CORRECTIVE_INSTRUCTION),
             ),
             purpose=Purpose.CHAT,
-            effort=effort_for(Purpose.CHAT, prepared.dial),
+            effort=self.effort(prepared.dial),
             temperature=prepared.temperature,
         )
         try:
@@ -870,6 +912,7 @@ class TurnRunner:
                 generation.usage_input_tokens = record.usage_input
                 generation.usage_cached_input_tokens = record.usage_cached
                 generation.usage_output_tokens = record.usage_output
+                generation.usage_reasoning_tokens = record.usage_reasoning
                 generation.provider_request_id = record.provider_request_id
             await session.flush()
 

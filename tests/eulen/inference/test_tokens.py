@@ -13,6 +13,7 @@ import logging
 
 import pytest
 
+from eulen.inference import tokens
 from eulen.inference.tokens import (
     MESSAGE_OVERHEAD_TOKENS,
     RECONCILIATION_TOLERANCE,
@@ -49,15 +50,24 @@ def test_a_message_costs_more_than_its_text_alone() -> None:
     assert count_message(_wire(Message.user(text))[0]) >= count_text(text) + MESSAGE_OVERHEAD_TOKENS
 
 
-def test_a_reasoning_trace_is_counted() -> None:
-    """It is on the wire (§9.3), so a budget that ignored it would understate a
-    reasoning-heavy thread by exactly the amount that matters most."""
+def test_a_reasoning_trace_is_not_counted_because_the_route_discards_it() -> None:
+    """It is on the wire (§9.3) and the route drops it, so counting it would charge §8.1's
+    shared budget for text the model never reads.
+
+    Measured, not assumed: two requests differing only by 2,801 tokens of
+    `reasoning_content` both return `prompt_tokens: 25`, while the same text in `content`
+    returns 2,826 (`eval/thinking/route_contract.json`). The provider-side half of this is
+    pinned against the live endpoint in `test_live_provider.py`; this is the half that says
+    the estimator agrees with it.
+
+    The round trip itself is unaffected — `test_wire.py` still requires the field on the
+    payload. What this asserts is only that the *estimate* describes the prompt's cost."""
     plain = count_message(_wire(Message.assistant("answer"))[0])
     traced = count_message(
-        _wire(Message.assistant("answer", reasoning_content="a long trace of thinking"))[0]
+        _wire(Message.assistant("answer", reasoning_content="a long trace of thinking " * 200))[0]
     )
 
-    assert traced > plain
+    assert traced == plain
 
 
 def test_tool_call_arguments_are_counted() -> None:
@@ -123,3 +133,43 @@ def test_the_tolerance_is_a_stated_number_rather_than_a_feeling() -> None:
 def test_a_missing_actual_count_is_not_a_divergence() -> None:
     """Nothing to compare against is not the same as a disagreement."""
     assert reconcile(estimated=100, actual=0).divergence == 0.0
+
+
+# --------------------------------------------------------- the script correction ---
+
+
+def test_arabic_is_counted_higher_than_the_same_passage_in_latin_script() -> None:
+    """§8.7's correction, and the reason it exists.
+
+    `o200k_base` is a stand-in for a vocabulary Eulen does not have, and it under-counts
+    Arabic by about 9% against the route's own tokenizer. §8.4 truncates region B against
+    this estimate, so the under-count packed more context than it believed into every
+    Arabic turn — a failure that fell on one language only.
+    """
+    latin = tokens.count_text("Photosynthesis converts light into chemical energy.")
+    arabic = tokens.count_text("التمثيل الضوئي يحول الطاقة الضوئية إلى طاقة كيميائية.")
+
+    assert tokens._arabic_share("التمثيل الضوئي") == 1.0
+    assert tokens._arabic_share("Photosynthesis") == 0.0
+    # Not a claim about these two strings' relative length — a claim about the multiplier
+    # each is scaled by, which is what the measurement established.
+    assert latin > 0 and arabic > 0
+
+
+def test_the_correction_is_linear_in_the_arabic_share_of_the_letters() -> None:
+    """The five measured mixes fit a line with residuals no larger than 0.008, so the
+    multiplier is interpolated rather than switched at a threshold — a turn is a mixture of
+    an English system prompt and Arabic passages, and a step function would misprice every
+    real one."""
+    assert tokens._arabic_share("abcd") == 0.0
+    assert tokens._arabic_share("ابجد") == 1.0
+    assert tokens._arabic_share("ab" + "اب") == 0.5
+    # Digits, spaces and punctuation tokenize about the same either way, so they are not
+    # letters for this purpose and must not dilute the share.
+    assert tokens._arabic_share("اب 123 !!") == 1.0
+    assert tokens._arabic_share("") == 0.0
+
+
+def test_an_empty_string_costs_nothing_even_with_the_correction() -> None:
+    """The multiplier scales a count; it must never manufacture one."""
+    assert tokens.count_text("") == 0

@@ -35,17 +35,18 @@ from .config import (
 DEEPINFRA_DEEPSEEK_V4_FLASH = ProviderPricing(
     provider=ProviderName.DEEPINFRA,
     model_name="deepseek-ai/DeepSeek-V4-Flash-0731",
-    input_price_per_million=0.08,
+    input_price_per_million=0.06,
     output_price_per_million=0.18,
-    cached_input_price_per_million=None,  # DeepInfra's cache-read rate not
-    # broken out in the sourced OpenRouter table; treat as unknown rather
-    # than assumed -- see EULEN_UNIT_ECONOMICS.md Sec 8 on caching.
+    cached_input_price_per_million=0.015,
     context_window_tokens=1_000_000,
     source_note=(
-        "Observed: doc/INFERENCE_PROVIDER_COMPARISON.md Sec 2.3, OpenRouter "
-        "live telemetry, 2026-08-19. $0.08/M input, $0.18/M output, 97.43% "
-        "measured uptime. Recommended provider/model (Sec 4.2 "
-        "of that document)."
+        "Observed: DeepInfra's own API (/v1/openai/models, metadata.pricing), "
+        "read 2026-09-10 -- $0.06/M input, $0.18/M output, $0.015/M cache read. "
+        "Supersedes the $0.08/M input and unknown cache rate this file carried "
+        "from doc/INFERENCE_PROVIDER_COMPARISON.md Sec 2.3 (OpenRouter telemetry, "
+        "2026-08-19); config/base.py was corrected then and this was not, so every "
+        "figure this package produced between those dates overstated input cost by "
+        "33%. See eval/launch/deepinfra_cached_pricing.json."
     ),
 )
 
@@ -85,13 +86,23 @@ RUNPOD_CONTEXT_WINDOW_TOKENS = 200_000  # AIMWARE_CONCEPT.md Sec 4.2.3's 128K-20
 
 def default_action_assumptions() -> ActionAssumptions:
     return ActionAssumptions(
-        # ASSUMED: EULEN_UNIT_ECONOMICS.md Sec 1.2 / Sec 2.2. No real Eulen
-        # traffic exists yet -- token counts per reasoning tier are
-        # illustrative, carried forward unchanged from the prior research
-        # pass for continuity.
-        low=ReasoningTierTokens(input_tokens=800, output_tokens=700),
-        medium=ReasoningTierTokens(input_tokens=2000, output_tokens=1750),  # ~2.5x Low's tokens
-        high=ReasoningTierTokens(input_tokens=4800, output_tokens=4200),  # ~6x Low's tokens
+        # MEASURED 2026-09-22, superseding the ASSUMED shapes this file carried from
+        # EULEN_UNIT_ECONOMICS.md Sec 1.2 / Sec 2.2 (800/700, x2.5, x6 -- illustrative,
+        # because no Eulen traffic existed). 216 turns at each dial through the production
+        # path, in both languages: eval/economics/calibration.json.
+        #
+        # `input_tokens` is the *effective* input -- the uncached tokens plus the cached
+        # ones discounted to the uncached rate -- because this model prices one input
+        # number and a real turn carries a warm prefix billed at a quarter. Folding it in
+        # here makes the dollar cost match the measurement exactly; ignoring it would
+        # overstate every figure this package produces by about 5%.
+        #
+        # The assumed multipliers were wrong in shape, not only in scale: they scaled the
+        # whole turn with the dial, when the input is roughly fixed and only the output
+        # grows -- and it grows sub-linearly. Measured, the ladder is 1.00 / 1.30 / 1.91.
+        low=ReasoningTierTokens(input_tokens=2717, output_tokens=3199),
+        medium=ReasoningTierTokens(input_tokens=2557, output_tokens=4484),
+        high=ReasoningTierTokens(input_tokens=2769, output_tokens=6927),
         # Observed: doc/ACADEMIC_SOURCE_RESEARCH.md Part 4.2 (Tavily/Brave
         # web-search API per-call pricing, ~$0.005-0.007/call; midpoint used).
         web_search_cost_usd=0.006,
@@ -248,9 +259,15 @@ def default_tiers() -> dict[str, TierEconomics]:
 
 
 def default_safety_margin() -> SafetyMargin:
-    # ASSUMED: EULEN_UNIT_ECONOMICS.md Sec 8 -- a starting point within the
-    # 20%-50% range that document suggests, itself not a sourced number.
-    return SafetyMargin(padding_fraction=0.35)
+    # COMPUTED 2026-09-22, superseding the ASSUMED 0.35 -- "a starting point within the
+    # 20%-50% range" EULEN_UNIT_ECONOMICS.md Sec 8 suggested, itself not a sourced number.
+    # 0.1907 is the product of two measured factors: 1.1148 for estimation and realisation
+    # composed (resample the measured turns, draw one window's worth from each resample,
+    # take the 95th percentile of the window mean, at the tightest window any tier has),
+    # and 1.0681 for the language mix (the charge is language-blind by founder decision, so
+    # the peg must hold for a population that is entirely the dearer language).
+    # See eval/economics/REPORT.md Sec 6.
+    return SafetyMargin(padding_fraction=0.1907)
 
 
 def default_overage_pricing() -> OveragePricing:

@@ -22,6 +22,8 @@ than a prompt.
 |---|---|
 | `models` | §4.2's `knowledge` tables — documents, chunks, embeddings, `retrieval_events` |
 | `corpus` | Writing and describing the corpus; the `absent`-versus-`empty` coverage query |
+| `lifecycle` | A chunk when its document changes or goes away — superseding, purging, retention |
+| `jobs` | The scheduled sweep that bounds what superseding retains |
 | `sources` | §10.1.1's hierarchy as a registry, its budget, and §10.11's outcomes |
 | `library` | The two internal rungs — the book library and the student's own material |
 | `retrieval` | The descent: one walk down the hierarchy, and its complete record |
@@ -52,6 +54,15 @@ states, the citation guarantee and the honesty copy are exactly as Phase 7 left 
 born-digital branch, §10.3.3's three quality gates and §10.3.4's engine-agnostic parse
 contract — and it writes through `corpus.add_chunk` like everything else, so the lexical
 arm can rank what it produced and §10.12 can verify a quotation against it.
+
+**A replaced document retires its chunks; a removed one deletes them** (`lifecycle`).
+`message_citations.chunk_id` is a real foreign key, so §6.2's promise that a citation
+resolves to its passage is a schema fact — and every replacement path used to delete the
+chunks it was replacing, which meant the first student to cite a source that later changed
+took a foreign-key violation on the request path and lost that source silently and
+permanently. Retiring the chunk keeps both halves: retrieval stops returning it, and the
+citation still resolves. A student deleting their own Library item is the other intent and
+still deletes, citations included.
 
 **Two pipelines, one chunk schema** (§32.28). The interactive attachment path lives in
 `chat/ingestion.py`, because `chat` owns the `attachments` table; the batch book-library

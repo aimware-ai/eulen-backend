@@ -1,0 +1,74 @@
+{
+  "_what": "How judge B was chosen, after the founder amendment of 2026-09-20 removed anthropic/claude-sonnet-5 from the panel. Selected on measured judging suitability, reliability and cost together, not from a price list.",
+  "measured_at": "2026-09-20",
+  "method": {
+    "probe_1": "Four candidates scored the same 8 real items (4 English, 4 Arabic) already judged by both superseded judges. The reference is the mean of those two composites; the statistic is the mean absolute difference from it, on the 0-4 composite scale. One attempt per item, no retry, so the failure count is the raw parse-failure rate rather than the rate the harness would see.",
+    "probe_2": "A tie-break over 24 items (12 English, 12 Arabic) against the anthropic/claude-sonnet-5 composite ALONE, because probe 1's reference contained a Qwen model and would have favoured Qwen candidates. Run concurrently, 6 at a time."
+  },
+  "probe_1_reference_is_mean_of_superseded_judges": {
+    "Qwen/Qwen3-235B-A22B-Instruct-2507": {
+      "n": 8,
+      "failures": 0,
+      "mean_abs_delta_vs_reference": 0.326,
+      "usd_per_call": 0.00049,
+      "usd_per_504": 0.25,
+      "mean_latency_s": 14.6
+    },
+    "openai/gpt-oss-120b": {
+      "n": 8,
+      "failures": 0,
+      "mean_abs_delta_vs_reference": 0.273,
+      "usd_per_call": 0.00045,
+      "usd_per_504": 0.23,
+      "mean_latency_s": 28.2
+    },
+    "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B": {
+      "n": 0,
+      "failures": 8,
+      "mean_abs_delta_vs_reference": null,
+      "usd_per_call": null,
+      "usd_per_504": null,
+      "mean_latency_s": null
+    },
+    "Qwen/Qwen3.5-35B-A3B": {
+      "n": 7,
+      "failures": 1,
+      "mean_abs_delta_vs_reference": 0.093,
+      "usd_per_call": 0.00604,
+      "usd_per_504": 3.05,
+      "mean_latency_s": 32.9
+    }
+  },
+  "probe_2_reference_is_sonnet_alone": {
+    "Qwen/Qwen3-235B-A22B-Instruct-2507": {
+      "n": 24,
+      "failures": 0,
+      "mean_abs_delta_vs_sonnet": 0.747,
+      "by_language": {
+        "en": 0.896,
+        "ar": 0.597
+      },
+      "usd_per_504": 0.24,
+      "mean_latency_s": 11.1
+    },
+    "openai/gpt-oss-120b": {
+      "n": null,
+      "failures": null,
+      "_note": "Abandoned. It answers a trivial prompt in 1.9 s, but did not finish 24 real judge prompts in 25 minutes at 6 concurrent while the arm sweep was running. A judge that cannot complete 504 judgments is not a candidate, whatever it scores."
+    },
+    "Qwen/Qwen3.5-35B-A3B": {
+      "n": null,
+      "failures": null,
+      "_note": "Not reached before the probe was stopped; probe 1's figures stand."
+    }
+  },
+  "selected": "Qwen/Qwen3-235B-A22B-Instruct-2507",
+  "why": [
+    "Zero parse failures across all 32 measured calls (8 in probe 1, 24 in probe 2). nvidia/NVIDIA-Nemotron-3-Super-120B-A12B failed 8 of 8 and was eliminated outright.",
+    "Throughput that makes the job possible: 11-15 s per judgment against 33 s for Qwen/Qwen3.5-35B-A3B, and against openai/gpt-oss-120b not finishing at all.",
+    "Arabic is not an afterthought for it: its agreement with the independent reference is BETTER on Arabic (0.597) than on English (0.896), which matters because §22.1 makes the two languages equal and half the corpus is Arabic.",
+    "$0.24 for all 504 judgments, against $3.05 for Qwen/Qwen3.5-35B-A3B, inside a budget the founder capped at $10 additional.",
+    "Independent of judge A: a different lab, a different family, and no shared weights."
+  ],
+  "what_was_not_decided_by_agreement": "Qwen/Qwen3.5-35B-A3B had the best agreement in probe 1 (0.093). Two reasons it did not win. Probe 1's reference contained Qwen/Qwen3.5-397B, the same family, which is the confound probe 2 existed to remove. And at n = 8 the spread between 0.093, 0.273 and 0.326 on a 0-4 scale is inside the noise of a mean absolute deviation over eight items. Reliability and throughput, which were measured over 32 calls rather than 8, decided it."
+}

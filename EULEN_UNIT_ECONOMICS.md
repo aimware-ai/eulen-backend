@@ -34,6 +34,36 @@ against a materially different cost basis.
 
 ---
 
+> ## ⚠ Superseded by measurement, 2026-09-22
+>
+> **Every ASSUMED figure in §1 and §2 has been measured, and each one was wrong — and §5's
+> and §10's tier tables inherit those figures, so they are superseded too.** This
+> document remains as the record of how the model was first built — the derivation is
+> sound, the inputs were placeholders, and it said so. What it must no longer be used for
+> is a current number.
+>
+> | | This document | Measured |
+> |---|---|---|
+> | Low-reasoning message, token shape | ASSUMED 800 in / 700 out | 2,609 in / 433 cached / 3,199 out |
+> | Low-reasoning message, cost | $0.00019 | **$0.000739** — the peg was 4.25× too low |
+> | Medium multiplier | ASSUMED ≈2.5× | **1.30×** |
+> | High multiplier | ASSUMED ≈6× | **1.91×** |
+> | `w_aux` | 0.4, later 1.2 | **0.8075** |
+> | Safety margin | ASSUMED 35% | **19.07%**, computed from observed variance and tail risk |
+> | Input price | $0.08/M | **$0.06/M** — corrected 2026-09-10 |
+>
+> The live numbers are in `config/base.py`; the measurement and its method are in
+> `eval/economics/REPORT.md`, over 648 production turns in both languages.
+>
+> **§5's monthly COGS ceilings are no longer unsourced** (derived 2026-09-22, §5.1). Mach's
+> $2.50 and Escape's $6.00 are corroborated by two independent benchmarks and are
+> conservative against the AI-native gross-margin band; Idle's $1.00 is supported only
+> above ~8% freemium conversion, with $0.30–$0.50 the base-case range. The "1.95× over the
+> ceiling" reading is resolved in §5.1.1: it describes a student who exhausts every window,
+> while the population average sits at $0.52 / $0.59 / $0.63 — inside every ceiling.
+
+---
+
 ## §1. The real inference cost of an Eulen interaction
 
 ### 1.1 The priced input
@@ -188,13 +218,82 @@ is exactly why §6 below (the aggregate case) is where the real modeling work ha
 > `economics/` and reported in §10.4 — check the generated report
 > (`economics/EULEN_ECONOMIC_SIMULATION_RESULTS.md`) first after any input change.
 
-### 5.1 Target budget ceilings — ASSUMED, pending real figures
+### 5.1 Target budget ceilings — DERIVED 2026-09-22, superseding the assumption
 
-| Tier | Assumed target | Assumed monthly COGS ceiling |
-|---|---|---|
-| Idle (free) | ASSUMED flat ceiling: **$1.00/user/month** | $1.00 |
-| Mach ($10/mo) | ASSUMED **75% target gross margin** | $2.50 |
-| Escape ($30/mo) | ASSUMED **80% target gross margin** | $6.00 |
+These were three unsourced numbers. They are now derived, cross-checked against published
+benchmarks, and **two of the three survive unchanged**.
+
+| Tier | Monthly COGS ceiling | Implied gross margin | Status |
+|---|---|---|---|
+| Idle (free) | **$1.00** — retained, but see below | n/a (this is CAC, not margin) | **Supported only at the optimistic end** |
+| Mach ($10/mo) | **$2.50** | 75% | **Corroborated, and conservative** |
+| Escape ($30/mo) | **$6.00** | 80% | **Corroborated, and conservative** |
+
+**The paid tiers, by three independent methods.**
+
+| Tier | (a) target GM | (b) inference ≈ 23% of revenue | (c) AI-native GM band 50–60% |
+|---|---|---|---|
+| Mach ($10) | $2.50 | **$2.30** | $4.00 – $5.00 |
+| Escape ($30) | $6.00 | **$6.90** | $12.00 – $15.00 |
+
+Method (b) is the industry figure for what inference actually consumes of AI product
+revenue; method (c) is the gross-margin band AI-native companies are reported to operate
+in, against roughly 80% for traditional SaaS and 60–79% for AI-*enabled* products.
+Eulen is AI-native — inference *is* the product — so (c) is the relevant band, and the
+existing ceilings sit **well inside it**: 75% and 80% gross margins are considerably more
+conservative than the 50–60% the category achieves. Method (a) and method (b) agree to
+within 8%. **[EVIDENCE — ICONIQ/CloudZero 2026 AI gross-margin benchmarks]**
+
+**The free tier is not a margin question and never was.** Idle earns nothing, so its
+ceiling is a customer-acquisition cost: what Eulen may spend serving free students to
+acquire one paying one. At Mach's 75% margin a subscriber contributes $7.50/month of gross
+profit, and the standard LTV:CAC ≥ 3:1 rule gives:
+
+| Freemium conversion | Paid life | LTV (gross profit) | Allowable CAC | Per free user-month* |
+|---|---|---|---|---|
+| 2% | 6 mo | $45 | $15 | **$0.10** |
+| 3% | 12 mo | $90 | $30 | **$0.30** |
+| 5% | 12 mo | $90 | $30 | **$0.50** |
+| 8% | 12 mo | $90 | $30 | **$0.80** |
+
+_* assuming a free student stays about three months before converting or churning._
+
+Published freemium conversion sits at **2–5% base case**, 6–8% "great", 8–15% top
+quartile. **So $1.00/user/month is supported only above roughly 8% conversion with a
+12-month paid life** — the top-quartile corner of the benchmark. The defensible base-case
+range is **$0.30–$0.50**.
+
+**What Eulen actually spends is inside that range.** Measured against the simulator's own
+usage distribution (lognormal, median 3.7 messages/day, P95:P50 = 11, from NBER/OpenAI
+observed data) and this repository's measured per-turn cost, the **population-average**
+Idle student costs **$0.52/month** — at the top of the base-case allowance, and half the
+stated ceiling.
+
+**[DERIVED — flagged, not changed.]** The ceiling is retained at $1.00 because the two
+inputs that would move it — Eulen's real freemium conversion and a student's real paid
+lifetime — cannot be known before launch, and replacing one unmeasurable number with
+another is not an improvement. What has changed is that the number now has a derivation, a
+sensitivity, and a named condition under which it is wrong: **if conversion lands below 5%,
+Idle's ceiling should fall to $0.50.**
+
+### 5.1.1 A ceiling is a budget or a guard, and these were being read as both
+
+The "every tier delivers 1.95× what its ceiling supports" finding in
+`eval/economics/REPORT.md` §5.1 is a statement about a student who **exhausts every
+window**. Total COGS does not follow that student; it follows the population average.
+Against the same usage distribution:
+
+| Tier | Ceiling | Median student | **Population mean** | P95 student | Fully-exhausting student |
+|---|---|---|---|---|---|
+| Idle | $1.00 | $0.22 | **$0.52** | $2.45 | $3.07 |
+| Mach | $2.50 | $0.22 | **$0.59** | $2.45 | $7.67 |
+| Escape | $6.00 | $0.22 | **$0.63** | $2.45 | $18.41 |
+
+**Every tier is comfortably inside its ceiling on the average, and over it at the
+maximum** — which is the correct and intended shape for a capacity guard. §5.2's
+derivation sizes the buckets so the *worst case* is bounded; §5.1's ceilings describe the
+*budget*. Both are right; conflating them is what produced an alarming ratio out of a
+healthy system.
 
 ### 5.2 Monthly credit budget
 

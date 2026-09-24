@@ -79,16 +79,28 @@ from eulen.analytics.vendors import Vendor
 
 logger = logging.getLogger(__name__)
 
-_BASELINE_INPUT_TOKENS: Final = 800
-_BASELINE_OUTPUT_TOKENS: Final = 700
+BASELINE_INPUT_TOKENS: Final = 2609
+BASELINE_CACHED_INPUT_TOKENS: Final = 433
+BASELINE_OUTPUT_TOKENS: Final = 3199
 """The token shape of the Low-reasoning message one credit is pegged to (§18.3).
 
-`EULEN_UNIT_ECONOMICS.md` §1.2's assumed baseline, and it is labelled ASSUMED there
-because no real Eulen traffic exists yet. It appears here rather than in configuration
-because it is not a tunable coefficient: it is the *definition* of the unit, and
-changing it silently would reprice every historical ledger row against a different
-credit. Recalibrating it is a deliberate act that re-derives every weight in §18.3
-alongside it, which is what `economics/run.py` does.
+**Measured, 2026-09-22.** It was `ASSUMED 800 input tokens + 700 output tokens` --
+`EULEN_UNIT_ECONOMICS.md` §1.2's own words, because no Eulen traffic existed when that
+was written. The shape above is the mean of a Low-reasoning chat call over **216 turns**
+through the production path, in both languages, across 18 university-level multi-turn
+scenarios (`eval/economics/`, `eval/thinking/`). It costs $0.000739, against the assumed
+shape's $0.000174: the credit was pegged **4.25x too low**, which is why every weight and
+every capacity moved with it.
+
+**The cached component is new and is not decoration.** The route prices cached input at a
+quarter of the uncached rate (§33.1 item 4), a real turn carries a warm prefix, and a
+baseline that pretended otherwise would overstate the unit by about 5%.
+
+It appears here rather than in configuration because it is not a tunable coefficient: it is
+the *definition* of the unit, and changing it silently would reprice every historical ledger
+row against a different credit. Recalibrating it is a deliberate act that re-derives every
+weight in §18.3 alongside it -- which is what `tools/economics_calibration.py` does, and
+what `tests/eulen/accounts/test_ledger.py` asserts has actually been done.
 """
 
 
@@ -323,9 +335,9 @@ def baseline_cost(rates: TokenRates) -> Decimal:
     derived from.
     """
     return rates.cost_usd(
-        input_tokens=_BASELINE_INPUT_TOKENS,
-        cached_input_tokens=0,
-        output_tokens=_BASELINE_OUTPUT_TOKENS,
+        input_tokens=BASELINE_INPUT_TOKENS,
+        cached_input_tokens=BASELINE_CACHED_INPUT_TOKENS,
+        output_tokens=BASELINE_OUTPUT_TOKENS,
     )
 
 
@@ -343,6 +355,47 @@ class ModelCall:
     input_tokens: int = 0
     cached_input_tokens: int = 0
     output_tokens: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class TurnDimensions:
+    """What a turn's cost rows are analysed *by* (§25.2, §25.3).
+
+    **Three dimensions the cost stream could not answer, and one it could.** A `CostEvent`
+    already carries the action -- which names the dial, since §18.3 prices the three
+    positions as three separate actions -- and `cached_input_tokens`, which is the cache
+    behaviour itself. What it had no way to express was how deep into a conversation the
+    turn sat, which language it was in, and whether it grounded. Those are per-*turn*
+    facts, shared by every call the turn makes, so they belong here rather than on
+    `ModelCall`.
+
+    **Why depth is recorded as an ordinal and not a thread id.** The question this exists
+    to answer is "what does a turn cost at depth k", and the distribution of conversation
+    depth falls straight out of the counts: the number of turns recorded at depth >= k
+    *is* the number of conversations that reached depth k. A thread identifier would
+    answer the same question and additionally let anyone reassemble one student's
+    conversation from the analytics store, which is a privacy cost with no analytical
+    return (§21, §32.21).
+
+    Optional throughout, because a call with no turn behind it has no depth to report --
+    §18.9 Group A platform work is the case, and an absent dimension is the honest shape
+    for it rather than a zero that would sort alongside real first turns.
+    """
+
+    thread_depth: int | None = None
+    """This turn's 1-based position in its thread. `1` is a thread's first turn."""
+
+    language: str | None = None
+    """`users.preferred_language` as its wire value, so §22.1.1's measured cost difference
+    between the two languages is a query rather than a re-run of the calibration."""
+
+    passage_count: int | None = None
+    """How many retrieved passages reached region B, or `0` for an ungrounded turn.
+
+    The count rather than a boolean: it is the same cardinality to store and it explains
+    the cache behaviour beside it, because region B's size is what decides how much of the
+    prefix a grounded turn invalidates (§8.2).
+    """
 
 
 @dataclass(frozen=True, slots=True)

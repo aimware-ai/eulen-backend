@@ -22,8 +22,10 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts.models import User
+from eulen.chat.models import Message, MessageCitation, MessageRole, Thread
 from eulen.data.engine import Database
-from eulen.knowledge import ranking
+from eulen.knowledge import corpus, ranking
 from eulen.knowledge.external import materialise as materialise_module
 from eulen.knowledge.external.materialise import (
     ExternalCandidate,
@@ -193,27 +195,122 @@ async def test_re_encountering_a_source_updates_rather_than_duplicates(
     assert {p.chunk_id for p in first} == {p.chunk_id for p in second}
 
 
-async def test_changed_source_text_replaces_the_chunks_rather_than_appending(
+async def test_changed_source_text_retires_the_old_chunks_rather_than_appending(
     session: AsyncSession,
 ) -> None:
-    """**Appending would leave the superseded text citable.**
+    """**Appending would leave the superseded text retrievable.**
 
-    A citation that resolves to a paragraph the document no longer contains is exactly the
+    A later answer grounded on a paragraph the document no longer contains is exactly the
     failure §10.12 exists to prevent — verified, and false.
+
+    The old chunk is *retired*, not deleted (`knowledge/lifecycle.py`): it carries a
+    `superseded_at` and `ranking.eligible()` no longer returns it, so nothing can ground on
+    it again, while a citation a released answer already wrote still resolves to it. This
+    assertion used to read "the old text is not in the table at all", which was the same
+    guarantee enforced by destroying the row — and destroying it is what raised a
+    foreign-key violation the moment anything had cited it (§3.6).
     """
     await write(session, candidate())
     revised = ABSTRACT.replace("1,200 participants", "1,450 participants")
 
     await write(session, candidate(text=revised))
 
-    rows = (
-        await session.execute(
-            select(CorpusChunk).where(CorpusChunk.document_id == document_identity("doi:10.1/x"))
+    rows = list(
+        (
+            await session.execute(
+                select(CorpusChunk).where(
+                    CorpusChunk.document_id == document_identity("doi:10.1/x")
+                )
+            )
+        ).scalars()
+    )
+    current = " ".join(row.text for row in rows if row.superseded_at is None)
+    retired = " ".join(row.text for row in rows if row.superseded_at is not None)
+    assert "1,450 participants" in current
+    assert "1,200 participants" not in current
+    assert "1,200 participants" in retired
+
+    found = await ranking.lexical_arm(
+        session,
+        query="participants recruited hospitals pre-registered cohort",
+        configuration="english",
+        kinds=(DocumentKind.PAPER,),
+        user_id=None,
+        document_ids=None,
+        limit=50,
+    )
+    retrievable = {candidate_row.chunk_id for candidate_row in found}
+    assert retrievable and all(row.superseded_at is None for row in rows if row.id in retrievable)
+
+
+async def test_a_changed_source_no_longer_fails_when_a_released_answer_cites_it(
+    session: AsyncSession,
+) -> None:
+    """§3.6's defect, as the regression test it never had.
+
+    This is the sharpest of the paths that deleted chunks, because it is the **request
+    path**: a student meets an external source, its body has changed since somebody cited
+    it, and the delete violates `fk_message_citations_chunk_id_corpus_chunks`.
+    `materialise_all` catches that as "an external result could not be materialised" and
+    the rung continues without it — so the student silently loses the source, and loses it
+    again on every later turn, because the body still differs.
+
+    The assertion is deliberately end-to-end rather than on the lifecycle call: what
+    regressed was not `supersede`, it was whether this path reaches it at all.
+    """
+    first = await write(session, candidate())
+    assert first
+    await _cite(session, first[0].chunk_id)
+
+    revised = ABSTRACT.replace("1,200 participants", "1,450 participants")
+    passages = await materialise_all(
+        session,
+        (candidate(text=revised),),
+        disclosure=SourceKind.ACADEMIC.disclosure,
+        english_configuration="english",
+        arabic_configuration="arabic",
+        now=NOW,
+    )
+
+    # Before the fix this was `()` — the violation was swallowed and the source vanished.
+    assert passages
+    assert "1,450 participants" in " ".join(passage.text for passage in passages)
+    # And the citation that caused the violation still resolves to what it quoted.
+    resolved = await corpus.chunk_texts(session, [first[0].chunk_id])
+    assert "1,200 participants" in resolved[first[0].chunk_id][0]
+
+
+async def _cite(session: AsyncSession, chunk_id: uuid.UUID) -> None:
+    """A released answer citing `chunk_id` — the row that made the delete a violation."""
+    user = User(email=f"cites-{uuid.uuid4().hex[:8]}@example.test")
+    session.add(user)
+    await session.flush()
+    thread = Thread(user_id=user.id, title="A thread")
+    session.add(thread)
+    await session.flush()
+    identifier = uuid.uuid4()
+    session.add(
+        Message(
+            id=identifier,
+            thread_id=thread.id,
+            role=MessageRole.ASSISTANT,
+            content="The cohort was 1,200 participants.",
+            branch_root_id=identifier,
+            sequence=0,
         )
-    ).scalars()
-    stored = " ".join(row.text for row in rows)
-    assert "1,450 participants" in stored
-    assert "1,200 participants" not in stored
+    )
+    await session.flush()
+    session.add(
+        MessageCitation(
+            message_id=identifier,
+            chunk_id=chunk_id,
+            quote="1,200 participants",
+            char_start=0,
+            char_end=18,
+            verified=True,
+        )
+    )
+    await session.flush()
 
 
 async def test_a_retitled_document_takes_the_newer_title(session: AsyncSession) -> None:
