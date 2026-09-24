@@ -770,7 +770,8 @@ class CostLedgerStream:
         """`w_aux`'s measured input: auxiliary spend against the turns that caused it
         (§18.3, §33.1 item 2).
 
-        §18.3 initialises the auxiliary coefficient at 0.4 credits and §33.1 item 2 says
+        §18.3 initialises the auxiliary coefficient at a placeholder (0.4 credits, now
+        measured at 0.8075) and §33.1 item 2 says
         it is "measured directly from §25.2's ledger as soon as real traffic exists".
         This is that measurement's raw material, and it is available from this stream
         alone: every auxiliary call carries the **triggering turn's** `reservation_id`

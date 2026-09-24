@@ -34,6 +34,15 @@ Three properties of that second chain are deliberate and load-bearing:
    budgeted at the padded cost per credit, so a student who spends an
    entire web-search allowance costs the real, unpadded dollar figure --
    the same relationship the general pool already has.
+
+**The ceiling input is now DERIVED, not assumed.** Until 2026-09-22
+`target_monthly_cogs_ceiling_usd` was an assumed business input that the
+capacities were computed *from*, and it disagreed with the founder-decided
+windows in `config/base.py` by 1.95x (`eval/economics/REPORT.md` Sec 5.1).
+The founders resolved that by deciding the capacities, so `providers.py` now
+sets each ceiling to the value that reproduces the decided windows, and
+`tests/economics/test_canonical_capacities_match.py` asserts the two agree.
+The chain below is unchanged; only which end is the input changed.
 """
 
 from __future__ import annotations

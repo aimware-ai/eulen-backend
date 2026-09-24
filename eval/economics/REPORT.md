@@ -226,8 +226,17 @@ were written.
 Closing it would mean roughly halving every window, which is the option the founders
 declined on 2026-09-22 when they chose to preserve delivered turns. The alternative is that
 the ceilings themselves are wrong — they are ASSUMED business inputs, never sourced
-(`EULEN_UNIT_ECONOMICS.md` §5.1 labels them so). **Flagged, not resolved: which of the two
-gives is a founder decision, and neither this work nor this document makes it.**
+(`EULEN_UNIT_ECONOMICS.md` §5.1 labels them so).
+
+**Resolved, 2026-09-24 — the ceilings gave, and this is retained as the record of the
+finding.** A founder directive made this branch's decided economics authoritative over
+conflicting local assumptions, and the founders had already declined to halve the windows.
+So the capacities stand and the ceilings were re-derived from them:
+`economics/eulen_economics/providers.py` now sets each tier's ceiling to the value that
+reproduces `config/base.py`'s capacities (Idle ≈$1.95/mo against the old $1.00, and the
+web-search share moved with it), and `tests/economics/test_canonical_capacities_match.py`
+asserts the two packages agree — where they were 1.95× apart they are now within 0.3%, the
+residual being that production stores whole credits and the simulator works in exact ones.
 
 ---
 

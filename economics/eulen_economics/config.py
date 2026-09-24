@@ -161,10 +161,11 @@ class TierEconomics(BaseModel):
     """Economic and entitlement parameters for one subscription tier.
 
     `target_monthly_cogs_ceiling_usd` is the tier's budgeted monthly cost
-    ceiling -- for Idle this is a flat cap; for Mach/Escape it is derived
-    from a target gross-margin percentage (see providers.py) and stored
-    here as a resolved dollar figure so downstream code never has to know
-    which derivation path produced it.
+    ceiling, **derived from the founder-decided capacities** rather than chosen
+    (see `providers.py`): it is the monthly budget that reproduces
+    `config/base.py`'s `credits_{tier}_{window}` at the measured cost per credit.
+    It is stored as a resolved dollar figure so downstream code never has to know
+    how it was produced.
 
     `web_search_budget_fraction_of_monthly_cogs` is the share of that same
     ceiling budgeted for the SEPARATE web-search quota

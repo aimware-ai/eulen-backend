@@ -11,7 +11,7 @@ same reasoning §32.70 applied to diagrams: the cheap option is the one that add
 **A transcription is not a `Purpose` and does not want to be** (§9.4, §32.72). §9.4's enum is
 closed at twelve members classifying *request-path model calls*, every one of which creates a
 `generations` row; transcribing an attachment creates none. The spend is already accounted
-for: attachment processing is a metered student action drawing ≈84 credits from the general
+for: attachment processing is a metered student action drawing ≈21.65 credits from the general
 pool (§18.3), and the platform absorbs the difference exactly as it does for the OCR of an
 uploaded scan (§18.9 Group C). Adding an enum member would mean an `ALTER TYPE` for values
 that can never appear in the column.

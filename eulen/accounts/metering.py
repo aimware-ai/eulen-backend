@@ -163,7 +163,7 @@ MESSAGE_ACTION: Final[dict[ReasoningTemperature, Action]] = {
 }
 """Which metered action one chat message is, at each position of §9.5's dial.
 
-§18.3 prices the three positions separately — 1, 2.5 and 6 credits — so the dial is not
+§18.3 prices the three positions separately — 1, 1.3 and 1.9123 credits — so the dial is not
 a modifier on one action but a selector among three, and this is the only place that
 knows which is which. Phase 5's inference path reads it; nothing invents an action at a
 call site.

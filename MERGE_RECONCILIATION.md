@@ -81,16 +81,33 @@ standalone experiment drivers with their own small statistics helpers; that dupl
 pre-existing and deliberate — each script runs alone and they are frozen experiment records —
 so it was left alone.
 
-## Open items — flagged for the founders, not decided here
+## Resolved under the production-economics precedence rule (2026-09-24)
 
-1. **`economics/` capacities vs the runtime (~1.95×).** The simulator sizes each window from
-   an assumed monthly COGS ceiling; the runtime capacities were rescaled on 2026-09-22 to
-   preserve delivered turns. Both are documented, and reconciling them is a product decision
-   (`eval/economics/REPORT.md` — "flagged, not resolved").
-2. **Deep Research Mach run cap.** `config/base.py`'s `deep_research_mach_run_cap_per_5d`
-   justified itself on a premise the 2026-09-22 re-peg inverted (one Deep Research call no
-   longer exceeds Mach's whole 5-day pool). The docstring now states the current numbers and
-   records the open question under §33.2 item 2; the cap itself is unchanged.
+A follow-up directive made this branch's decided and measured economics authoritative over
+conflicting local documentation, assumptions, simulations and legacy values. The two items
+above were therefore closed rather than left open:
+
+1. **`economics/` capacities vs the runtime.** The simulator's ASSUMED ceilings
+   ($1.00 / $2.50 / $6.00) were the conflicting artifact, and the founders had already
+   declined to halve the windows. So the capacities stand (Idle 166/541, Mach 416/1,353,
+   Escape 999/3,248 — `config/base.py`) and the simulator's ceilings were re-derived from
+   them, and the web-search share with them (`economics/eulen_economics/providers.py`).
+   `tests/economics/test_canonical_capacities_match.py` now asserts the two packages agree —
+   within 0.3%, the residual being that production stores whole credits and the simulator
+   works in exact ones — where they were 1.95× apart. The generated
+   `economics/EULEN_ECONOMIC_SIMULATION_RESULTS.md` was regenerated.
+2. **Deep Research Mach run cap.** Under the canonical figures the original premise no longer
+   holds: one Deep Research call (663 credits) fits Mach's 1,353-credit pool about twice. The
+   run count is now stated as what holds Mach to its decided "limited" access, with the number
+   itself still §33.2 item 2's — `config/base.py` says this definitively instead of leaving it
+   open.
+
+The live documents still carrying superseded magnitudes were corrected in the same pass:
+`EULEN_BACKEND_ARCHITECTURE.md`, `EULEN_UNIT_ECONOMICS.md`'s status header, `config/base.py`,
+`eulen/accounts/metering.py`, `eulen/knowledge/external/websearch.py`,
+`eulen/knowledge/ingestion/transcribe.py`, `eulen/analytics/tinybird.py` and
+`eulen/billing/factories.py`. Was/Now tables, migration docstrings, `eval/` evidence artifacts
+and the pre-re-peg research documents were left as the historical record they are.
 
 ## Verification
 

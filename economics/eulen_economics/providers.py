@@ -137,13 +137,14 @@ def default_tiers() -> dict[str, TierEconomics]:
     # That research pass found the 5-hour bucket generously sized against every
     # real comparable it located (WildChat/LMSYS token data, LearnLM/Chrysalis
     # tutoring data, and -- most load-bearing -- OpenAI's own real, telemetry-
-    # tuned ChatGPT Plus rolling-window rate limit, rescaled to a 5-hour window:
-    # Eulen's 731-credit Mach allowance is ~2.7-4.5x that comparable). It also
-    # found the 5-hour bucket is NOT oversized once High-reasoning weighting is
-    # considered (a realistic 250-message/5hr cram session at High-reasoning
-    # weighting costs ~1,500 credits, exceeding 731) -- so the 5-hour number is
+    # tuned ChatGPT Plus rolling-window rate limit, rescaled to a 5-hour window).
+    # It also found the 5-hour bucket is NOT oversized once High-reasoning weighting
+    # is considered -- a realistic 250-message/5hr cram session at High-reasoning
+    # weighting exceeds the whole 5-hour window -- so the 5-hour number is
     # not a candidate for reduction, it is already the binding constraint for
-    # heavy-reasoning single-window usage. The document's own recommendation
+    # heavy-reasoning single-window usage. (The comparator ratios in that pass were
+    # computed against the pre-2026-09-22 credit; eval/economics/REPORT.md Sec 5 carries
+    # the re-pegged figures.) The document's own recommendation
     # (Sec 5.5) is therefore to leave the 5-hour bucket alone and instead widen
     # the 5-day:5-hour RATIO to roughly 3.0-3.5x, so a realistic 4-5-heavy-night
     # exam-period pattern (Sec 5.4: 1,000-1,250 credits at the upper end of its
@@ -171,6 +172,20 @@ def default_tiers() -> dict[str, TierEconomics]:
     # this model's actual backstops against a sustained-worst-case user. Re-run
     # after this change (Sec 4 of the regenerated report) to confirm margins
     # still hold; do not treat this literal as safe without that check.
+    # **The ceilings below are DERIVED, not assumed.** Until 2026-09-22 this package
+    # sized every window from an ASSUMED monthly COGS ceiling ($1.00 / $2.50 / $6.00).
+    # Run against measured costs those supported only about half the turns the tiers
+    # actually deliver (a 1.95x overshoot, eval/economics/REPORT.md Sec 5.1). The
+    # founder resolved it by deciding the *capacities*, not the ceilings: the windows
+    # are config/base.py's founder-decided values (Idle 166/541, Mach 416/1,353,
+    # Escape 999/3,248 credits). Each ceiling written below is therefore the value that
+    # reproduces those capacities at the measured, margin-inclusive cost per credit
+    # ($0.00087974) -- an output of the decided model, not an input to it:
+    #
+    #   ceiling = bucket_5d_credits * cost_per_credit / bucket_5d_fraction_of_monthly
+    #
+    # `tests/economics/test_canonical_capacities_match.py` asserts the agreement, so a
+    # future change to either side is a failing test rather than a silent divergence.
     _BUCKET_5D_FRACTION_OF_MONTHLY = 0.24375
     _BUCKET_5H_FRACTION_OF_5D = 1.0 / 3.25
 
@@ -187,26 +202,24 @@ def default_tiers() -> dict[str, TierEconomics]:
     # separate judgments to defend. It is also one number to revisit when
     # real web-search invocation rates exist, not three.
     #
-    # Sized at 0.25 by the following reasoning, all of it visible in the
-    # regenerated report's web-search section:
+    # Sized to reproduce the decided caps (see the note on the ceilings above); the
+    # reasoning below is why those caps are the right shape:
     #
     #  * The binding constraint is the 5-HOUR bucket, not the monthly
-    #    budget. Web search is a coarse action -- one call is ~31.6 credits
+    #    budget. Web search is a coarse action -- one call is 8.12 credits
     #    against a ~1-credit baseline message -- so a fraction that looks
     #    generous monthly can still leave the free tier unable to run two
-    #    searches in one sitting. At 0.25, Idle's 5-hour bucket holds ~2.3
-    #    calls, so two consecutive searches on one research question fit;
-    #    at 0.20 it holds ~1.85 and the second search blocks. That is the
-    #    difference this number is actually buying.
-    #  * Monthly, it lands Idle at ~31 calls, Mach ~77, Escape ~185.
-    #    EULEN_BACKEND_ARCHITECTURE.md Sec 33.2 item 8's own reference point
-    #    -- "~120 calls/month is ~$0.72 against Idle's entire $1.00 ceiling"
-    #    -- is named there as the figure that is too much for Idle; this is
-    #    roughly a quarter of it.
+    #    searches in one sitting. At the active fraction, Idle's 5-hour bucket holds
+    #    ~2.3 calls, so two consecutive searches on one research question fit;
+    #    a fraction below ~0.09 holds fewer than two and the second search blocks.
+    #    That is the difference the sizing is actually buying.
+    #  * Monthly, it lands Idle at ~31 calls, Mach ~77, Escape ~185 -- unchanged
+    #    across the re-peg, because the caps moved with the web-search weight so a
+    #    window still buys the same number of calls.
     #  * The cost, stated plainly rather than buried: because the quota is
     #    additive to the general pool rather than carved out of it (Sec 18.1's
     #    capacities are [DECIDED] and unchanged), a student who spends the
-    #    whole allowance adds ~18.5% to their tier's monthly COGS ceiling --
+    #    whole allowance adds ~9.5% to their tier's monthly COGS ceiling --
     #    $0.185 on Idle, $0.463 on Mach, $1.11 on Escape. That is the real
     #    budget decision, and `scenario_web_search_cap_sweep` measures what
     #    every other candidate fraction would cost instead.
@@ -215,15 +228,24 @@ def default_tiers() -> dict[str, TierEconomics]:
     # exists. The recalibration trigger for this number is the same one Sec
     # 18.1 sets for the bucket capacities -- the first 30 days of production
     # traffic or the first 1,000 active users.
-    _WEB_SEARCH_BUDGET_FRACTION = 0.25
+    #
+    # DERIVED like the ceilings above, not chosen: 0.11312 is the share of the (now
+    # higher) general ceiling that reproduces the founder-decided web-search caps in
+    # config/base.py -- Idle 18.8/61.2, Mach 47.1/152.7, Escape 112.9/366.4 credits,
+    # which kept the same calls-per-window as before the 2026-09-22 re-peg. It replaces
+    # the 0.25 that was sized against the old $1.00/$2.50/$6.00 ceilings; the caps it
+    # now reproduces are the same ones 0.25 used to.
+    _WEB_SEARCH_BUDGET_FRACTION = 0.11312
 
     return {
         "idle": TierEconomics(
             name="Idle",
             monthly_price_usd=0.0,
-            # ASSUMED: EULEN_UNIT_ECONOMICS.md Sec 5.1 -- flat COGS ceiling,
-            # not derived from a margin (Idle is a cost center by design).
-            target_monthly_cogs_ceiling_usd=1.00,
+            # DERIVED, not assumed: the monthly ceiling that reproduces Idle's
+            # founder-decided capacities (166/541 credits) at the measured,
+            # margin-inclusive cost per credit. See this function's header note and
+            # config/base.py, the source of the decided capacities.
+            target_monthly_cogs_ceiling_usd=1.9526,
             bucket_5d_fraction_of_monthly=_BUCKET_5D_FRACTION_OF_MONTHLY,
             bucket_5h_fraction_of_5d=_BUCKET_5H_FRACTION_OF_5D,
             web_search_budget_fraction_of_monthly_cogs=_WEB_SEARCH_BUDGET_FRACTION,
@@ -234,8 +256,10 @@ def default_tiers() -> dict[str, TierEconomics]:
         "mach": TierEconomics(
             name="Mach",
             monthly_price_usd=10.0,
-            # ASSUMED 75% target gross margin -> $2.50 COGS ceiling.
-            target_monthly_cogs_ceiling_usd=10.0 * (1 - 0.75),
+            # DERIVED: the ceiling that reproduces Mach's founder-decided capacities
+            # (416/1,353 credits). No longer the assumed 75%-target-margin figure -- see
+            # this function's header note.
+            target_monthly_cogs_ceiling_usd=4.8832,
             bucket_5d_fraction_of_monthly=_BUCKET_5D_FRACTION_OF_MONTHLY,
             bucket_5h_fraction_of_5d=_BUCKET_5H_FRACTION_OF_5D,
             web_search_budget_fraction_of_monthly_cogs=_WEB_SEARCH_BUDGET_FRACTION,
@@ -246,8 +270,9 @@ def default_tiers() -> dict[str, TierEconomics]:
         "escape": TierEconomics(
             name="Escape",
             monthly_price_usd=30.0,
-            # ASSUMED 80% target gross margin -> $6.00 COGS ceiling.
-            target_monthly_cogs_ceiling_usd=30.0 * (1 - 0.80),
+            # DERIVED: the ceiling that reproduces Escape's founder-decided capacities
+            # (999/3,248 credits). No longer the assumed 80%-target-margin figure.
+            target_monthly_cogs_ceiling_usd=11.7226,
             bucket_5d_fraction_of_monthly=_BUCKET_5D_FRACTION_OF_MONTHLY,
             bucket_5h_fraction_of_5d=_BUCKET_5H_FRACTION_OF_5D,
             web_search_budget_fraction_of_monthly_cogs=_WEB_SEARCH_BUDGET_FRACTION,

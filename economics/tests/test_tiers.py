@@ -5,22 +5,26 @@ from eulen_economics.providers import default_config
 from eulen_economics.tiers import derive_bucket_capacities
 
 
-def test_idle_budget_matches_hand_calculation():
+def test_idle_budget_reproduces_the_founder_decided_capacity():
     config = default_config()
     caps = derive_bucket_capacities(config, "idle")
-    # $1.00 target COGS / the measured, margin-inclusive cost per credit. Was
-    # `0.00019 * 1.35` -- an input price superseded on 2026-09-10 and a token shape
-    # superseded on 2026-09-22 (see providers.py).
-    #
+    # The ceiling is now DERIVED from config/base.py's founder-decided capacities
+    # (Idle 166/541) rather than assumed -- see providers.py's note on the ceilings.
     # Built from the package's own baseline and margin rather than from a literal, so it
-    # keeps asserting the *relationship* -- budget over margin-inclusive unit cost -- when
-    # either input is next recalibrated.
+    # keeps asserting the *relationship* when either input is recalibrated.
     expected_cost_per_credit = baseline_unit_cost(config) * (
         1 + config.safety_margin.padding_fraction
     )
-    expected_monthly = 1.00 / expected_cost_per_credit
+    expected_ceiling = (
+        541.0
+        * expected_cost_per_credit
+        / config.tiers["idle"].bucket_5d_fraction_of_monthly
+    )
     assert math.isclose(caps.cost_per_credit_usd, expected_cost_per_credit, rel_tol=1e-6)
-    assert math.isclose(caps.monthly_credit_budget, expected_monthly, rel_tol=1e-6)
+    assert math.isclose(caps.bucket_5d_credits, 541.0, rel_tol=1e-3)
+    assert math.isclose(
+        config.tiers["idle"].target_monthly_cogs_ceiling_usd, expected_ceiling, rel_tol=1e-3
+    )
 
 
 def test_bucket_split_fractions_applied_correctly():
@@ -63,19 +67,21 @@ def test_the_widening_comes_from_the_5_day_bucket_not_the_5_hour_one():
     assert math.isclose(caps.bucket_5h_credits, expected_5h, rel_tol=1e-9)
 
 
-def test_tier_multipliers_are_independent_of_safety_margin():
+def test_tier_capacities_are_the_founder_decided_values():
     config = default_config()
-    idle = derive_bucket_capacities(config, "idle")
-    mach = derive_bucket_capacities(config, "mach")
-    escape = derive_bucket_capacities(config, "escape")
-    # Multipliers come from the ratio of COGS ceilings, which safety margin
-    # (a multiplicative factor on cost-per-credit) cancels out of.
-    assert math.isclose(
-        mach.monthly_credit_budget / idle.monthly_credit_budget, 2.5, rel_tol=1e-9
-    )
-    assert math.isclose(
-        escape.monthly_credit_budget / idle.monthly_credit_budget, 6.0, rel_tol=1e-9
-    )
+    # config/base.py's `credits_{tier}_{window}`: the windows the founders decided on
+    # 2026-09-22 to preserve delivered turns, which the ceilings are now derived from.
+    expected = {
+        "idle": (166.0, 541.0),
+        "mach": (416.0, 1353.0),
+        "escape": (999.0, 3248.0),
+    }
+    for name, (five_hour, five_day) in expected.items():
+        caps = derive_bucket_capacities(config, name)
+        # 0.5%, not exact: production stores whole credits (166) while this package works
+        # in exact ones (166.46), because the two are rounded independently.
+        assert math.isclose(caps.bucket_5h_credits, five_hour, rel_tol=0.005)
+        assert math.isclose(caps.bucket_5d_credits, five_day, rel_tol=0.005)
 
 
 def test_unknown_tier_raises():

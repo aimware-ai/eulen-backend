@@ -27,7 +27,7 @@ def build_overage_rate(settings: AppSettings) -> OverageRate:
     safety-margin-inclusive cost per credit, and the 1.4x markup. A price written down
     separately would be a number that can disagree with the two it is the product of.
 
-    Via `str`, never `Decimal(float)`: `Decimal(0.000257)` carries the float's full
+    Via `str`, never `Decimal(float)`: `Decimal(0.00088)` carries the float's full
     binary expansion, and this is the divisor that decides how many credits a student's
     payment buys.
     """

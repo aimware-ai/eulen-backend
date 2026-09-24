@@ -53,7 +53,7 @@ gets `not_checked` with `not_entitled` — recorded, so an answer that could hav
 with the web says so rather than being quietly worse.
 
 **It draws the separate web-search quota, not the general pool** (§18.2, §18.3). One call
-weighs ~31.6 credits against a ~1-credit baseline message, and §18.2 shows the two budgets
+weighs 8.12 credits against a ~1-credit baseline message, and §18.2 shows the two budgets
 independently *"so a student who is out of web search but not out of messages is never told
 they are out."* A spent quota is `not_checked` with `quota_exhausted` — a rung skipped, never
 a failed turn: the general pool paid for the turn and this pool paid for one optional source.
@@ -254,7 +254,7 @@ MAX_FETCHES: Final = 3
 Each fetch is a full trip down §32.43's ladder and through §21.4's pipeline, and the ladder's
 upper rungs cost real money per page (§18.9 Group F). Three is enough that one blocked or
 empty page does not lose the rung, and few enough that a web-search call has a bounded cost
-the ~31.6-credit weight (§18.3) can honestly represent.
+the 8.12-credit weight (§18.3) can honestly represent.
 """
 
 
