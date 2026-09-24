@@ -186,9 +186,7 @@ class VisualEmbeddingClient:
         string) where a page carries none, exactly as `tools/pixel_retrieval.py`'s
         `visual+text` arm built its document message.
         """
-        uri = _image_data_uri(
-            image, long_side=self.image_long_side, jpeg_quality=self.jpeg_quality
-        )
+        uri = _image_data_uri(image, long_side=self.image_long_side, jpeg_quality=self.jpeg_quality)
         message = _document_message(uri, text, page_text_characters=self.page_text_characters)
         return await self._embed(message)
 

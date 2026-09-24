@@ -400,7 +400,7 @@ def test_the_cli_writes_what_it_prints(
         return ao.EXIT_INCOMPLETE, {"measured_w_aux": "1.0"}
 
     monkeypatch.setattr(ao, "run", run)
-    out = tmp_path / "nested" / "aux.json"
+    out = tmp_path / "nested" / "aux_overhead.json"
 
     status = ao.main(["--turns", "6", "--out", str(out)])
 

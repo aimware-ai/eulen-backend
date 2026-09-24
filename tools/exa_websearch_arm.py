@@ -27,7 +27,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import os
 import random
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -132,7 +131,7 @@ class ExaSearch:
 
 async def run(args: argparse.Namespace) -> int:
     settings = load_settings(Environment.LOCAL)
-    exa_key = os.environ.get("EVAL_EXA_API_KEY", "")
+    exa_key = settings.eval_exa_api_key or ""
     brave_key = settings.eval_brave_api_key
     if not exa_key or not brave_key:
         print("unrunnable: both EVAL_EXA_API_KEY and EVAL_BRAVE_API_KEY are required")  # noqa: T201 — this is a CLI

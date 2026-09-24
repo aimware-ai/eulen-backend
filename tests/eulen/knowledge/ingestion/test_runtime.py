@@ -12,8 +12,6 @@ filtered by what the *engines* report rather than by what configuration claims (
 
 from __future__ import annotations
 
-import sys
-
 import httpx2
 import pytest
 
@@ -36,6 +34,7 @@ from eulen.knowledge.ingestion.runtime import (
     build_ocr_engine,
     build_parsers,
 )
+from tests.eulen.knowledge.ingestion.conftest import without_packages
 
 
 @pytest.fixture
@@ -55,28 +54,6 @@ def settings() -> AppSettings:
 @pytest.fixture
 def client() -> httpx2.AsyncClient:
     return httpx2.AsyncClient()
-
-
-def _without(monkeypatch: pytest.MonkeyPatch, packages: frozenset[str]) -> None:
-    """Simulate an image that never installed `packages`.
-
-    Both halves are needed and the second is the one that is easy to forget: an import hook
-    alone is not enough, because `import x` consults `sys.modules` before it consults
-    `sys.meta_path`, and by the time these tests run the suite has already imported most of
-    the document-processing stack. A test that only installed the hook would pass while
-    measuring nothing.
-    """
-
-    class Blocker:
-        def find_spec(self, name: str, path: object = None, target: object = None) -> None:
-            if name.split(".")[0] in packages:
-                raise ImportError(f"No module named {name!r} (this image did not install it)")
-            return None
-
-    for name in list(sys.modules):
-        if name.split(".")[0] in packages:
-            monkeypatch.delitem(sys.modules, name, raising=False)
-    monkeypatch.setattr(sys, "meta_path", [Blocker(), *sys.meta_path])
 
 
 # ---------------------------------------------------------------- engine selection ---
@@ -315,7 +292,7 @@ def test_the_ingestion_image_needs_no_local_ocr_engine(
     images.
     """
 
-    _without(
+    without_packages(
         monkeypatch,
         frozenset({"rapidocr", "easyocr", "paddleocr", "paddlepaddle", "paddlex", "onnxruntime"}),
     )
@@ -349,7 +326,7 @@ def test_the_api_image_must_install_the_group_it_publishes_from(
     offers a student nothing to upload.
     """
 
-    _without(
+    without_packages(
         monkeypatch,
         frozenset(
             {"docling", "docling_core", "docling_ibm_models", "pdfplumber", "pypdf", "azure"}

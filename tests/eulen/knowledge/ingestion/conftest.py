@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import io
 import json
+import sys
 import zipfile
 from pathlib import Path
 
@@ -349,3 +350,29 @@ def assets(tmp_path: Path) -> Path:
     directory = tmp_path / "cases"
     directory.mkdir()
     return directory
+
+
+def without_packages(monkeypatch: pytest.MonkeyPatch, packages: frozenset[str]) -> None:
+    """Simulate an image that never installed `packages`.
+
+    Both halves are needed and the second is the one that is easy to forget: an import hook
+    alone is not enough, because `import x` consults `sys.modules` before it consults
+    `sys.meta_path`, and by the time these tests run the suite has already imported most of
+    the document-processing stack. A test that only installed the hook would pass while
+    measuring nothing.
+
+    Shared rather than written twice: §32.44 makes availability an import probe, so every
+    test that holds a probe honest has to be able to take a package away, and a second copy
+    of the `sys.modules` half is a second place to forget it.
+    """
+
+    class Blocker:
+        def find_spec(self, name: str, path: object = None, target: object = None) -> None:
+            if name.split(".")[0] in packages:
+                raise ImportError(f"No module named {name!r} (this image did not install it)")
+            return None
+
+    for name in list(sys.modules):
+        if name.split(".")[0] in packages:
+            monkeypatch.delitem(sys.modules, name, raising=False)
+    monkeypatch.setattr(sys, "meta_path", [Blocker(), *sys.meta_path])

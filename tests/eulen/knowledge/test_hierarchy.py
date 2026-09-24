@@ -242,9 +242,7 @@ async def test_accumulation_does_not_duplicate_one_document_across_two_rungs() -
     shared = uuid.uuid4()
     registry = SourceRegistry()
     registry.register(Stub(SourceKind.ACADEMIC, count=1, document_ids=(shared,)))
-    registry.register(
-        Stub(SourceKind.PAPER_PASSAGES, count=2, document_ids=(shared, uuid.uuid4()))
-    )
+    registry.register(Stub(SourceKind.PAPER_PASSAGES, count=2, document_ids=(shared, uuid.uuid4())))
 
     grounding = await walk(registry, top_k=8)
 

@@ -381,10 +381,20 @@ consumes for internal reporting.
 Python 3.13 and [`uv`](https://docs.astral.sh/uv/) are the only prerequisites.
 
 ```bash
-uv sync                                  # create the environment from uv.lock
+uv sync --all-groups                     # create the environment from uv.lock
 uv run pre-commit install                # lint, types and hygiene at commit time
 uv run uvicorn eulen.main:create_app --factory --reload
 ```
+
+`--all-groups`, because that is what CI installs and a development environment
+that installs less does not fail the same way a deployment would. §32.44 makes a
+parser's availability an **import probe**, so an environment without the `ingest`
+group does not skip the ingestion tests the way a missing service skips its own —
+it publishes a smaller accepted-type registry, and the attachment tests fail
+asserting a PDF may be uploaded. `bakeoff` is the same shape one layer down:
+`rapidocr` arrives with `docling`, and `onnxruntime` — the backend it defaults to
+— is declared there. A deployment still installs groups per image, which is a
+different question and is answered under *Deploying* below.
 
 A fresh checkout runs with **no environment configured at all**. Every external
 dependency is optional in the `local` profile, so `GET /health` returns `alive`

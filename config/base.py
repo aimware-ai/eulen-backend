@@ -911,6 +911,14 @@ class AppSettings(BaseSettings):
     """The comparison's other side. See `eval_tavily_api_key` — same exemption, same
     reason, one field per vendor because the harness runs both at once."""
 
+    eval_exa_api_key: str | None = None
+    """§33.1 item 6's Exa-against-Firecrawl paper-rung comparison
+    (`tools/paper_retrieval_comparison.py`, `tools/exa_websearch_arm.py`,
+    `tools/exa_jordan_probe.py`). Same exemption and same reason as the two above, and
+    declared here for the reason `eval_tavily_api_key`'s own docstring records: the item 6
+    harness read this one straight from `os.environ`, which is the rule those two were
+    moved here to stop breaking. One surface, or eleven (§30.3)."""
+
     disabled_retrieval_providers: tuple[str, ...] = ()
     """Outbound content vendors this deployment must not call (§32.44, §32.73).
 

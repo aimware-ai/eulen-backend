@@ -304,9 +304,7 @@ class PaperPassageSource:
                 # copy of the paper's record did not. The paper is real evidence either
                 # way, so it is not dropped for which of the two calls carried the text.
                 rebuilt = _abstract_candidate(
-                    replace(
-                        hit, abstract=read.paper.abstract, title=hit.title or read.paper.title
-                    ),
+                    replace(hit, abstract=read.paper.abstract, title=hit.title or read.paper.title),
                     signals,
                     request,
                 )

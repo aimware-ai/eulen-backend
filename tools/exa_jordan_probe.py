@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -54,7 +53,7 @@ with the existing stack visible rather than assumed.
 
 async def run() -> int:
     settings = load_settings(Environment.LOCAL)
-    key = os.environ.get("EVAL_EXA_API_KEY", "")
+    key = settings.eval_exa_api_key or ""
     if not key:
         print("unrunnable: EVAL_EXA_API_KEY is not set")  # noqa: T201 — this is a CLI
         return 2

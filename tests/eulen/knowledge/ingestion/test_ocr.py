@@ -28,7 +28,12 @@ from eulen.knowledge.ingestion.ocr import (
     render_pages,
     single_image,
 )
-from tests.eulen.knowledge.ingestion.conftest import born_digital_pdf, imageless_pdf, png
+from tests.eulen.knowledge.ingestion.conftest import (
+    born_digital_pdf,
+    imageless_pdf,
+    png,
+    without_packages,
+)
 
 LINES = [
     "Cell Structure and Function",
@@ -138,11 +143,39 @@ def test_a_scored_engine_declares_the_capability() -> None:
     assert RapidOcrEngine(handwriting_accepted=True).handles_handwriting()
 
 
+# -------------------------------------------------------------- the availability probe ---
+
+
+def test_no_inference_backend_means_no_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+    """§32.44, at the one place where the wrapper and its runtime come from different groups.
+
+    `rapidocr` is not declared in `ingest` — it arrives there transitively, because `docling`
+    requires it — while `onnxruntime`, the backend it defaults to and declares nothing about,
+    is declared in `bakeoff`. So the `ingest` image the `Procfile` builds is exactly this
+    state: the wrapper imports and nothing can run under it.
+
+    A probe that asked only about the wrapper would answer `True` here, the IMAGE route would
+    be offered, and a student would be shown an image type in the composer whose parse raises
+    `ImportError` from inside the library. That is the rejection state §7.6 says should not
+    exist, reached through the one door an import probe was supposed to close.
+    """
+    without_packages(monkeypatch, frozenset({"onnxruntime"}))
+
+    assert not RapidOcrEngine().available()
+
+
+def test_no_wrapper_means_no_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The other half, so the probe cannot be satisfied by the backend alone."""
+    without_packages(monkeypatch, frozenset({"rapidocr"}))
+
+    assert not RapidOcrEngine().available()
+
+
 # ------------------------------------------------------------------ the real engine ---
 
 real_engine = pytest.mark.skipif(
     not RapidOcrEngine().available(),
-    reason="The ingestion dependency group is not installed; no OCR engine is present.",
+    reason="the bakeoff group is not installed; rapidocr has no inference backend here",
 )
 
 
