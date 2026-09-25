@@ -391,6 +391,114 @@ async def test_one_provider_failing_does_not_cost_the_others(
     assert outcome.passages
 
 
+# ------------------------------------------------------ the rung's own time budget ---
+
+
+@dataclass
+class SlowProvider(StubProvider):
+    """A provider that answers, eventually — later than any turn can wait."""
+
+    delay: float = 30.0
+
+    async def search(
+        self,
+        plan: QueryPlan,
+        *,
+        policy: ProviderPlan,
+        language: str,
+        limit: int,
+        timeout: float,
+    ) -> tuple[ExternalCandidate, ...]:
+        self.calls.append(plan.original)
+        await asyncio.sleep(self.delay)
+        return self.candidates
+
+
+async def test_a_provider_that_outlasts_its_share_is_timed_out_not_waited_for(
+    session: AsyncSession, database: object
+) -> None:
+    """Each provider gets a share of the rung's deadline, so one slow vendor costs its own
+    answer and never the turn — and a stack where every provider timed out learned nothing,
+    which is an error rather than an empty literature (§10.11)."""
+    started = asyncio.get_running_loop().time()
+
+    outcome = await academic(SlowProvider("arxiv"), database=database).search(
+        request(deadline_seconds=0.5)
+    )
+
+    assert outcome.state is CapabilityState.ERROR
+    assert asyncio.get_running_loop().time() - started < 5.0
+
+
+async def test_ranking_that_outlasts_the_rung_is_an_error_rather_than_an_empty(
+    session: AsyncSession, database: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Candidates were found and never ranked: saying there was nothing would be a false
+    statement about the literature."""
+    source = academic(
+        StubProvider("crossref", candidates=(candidate(SOUND_DOI, "A replication", SOUND_TEXT),)),
+        database=database,
+    )
+
+    async def slow_rank(*_args: object) -> tuple[object, ...]:
+        await asyncio.sleep(30.0)
+        return ()
+
+    monkeypatch.setattr(source, "_rank", slow_rank)
+
+    outcome = await source.search(request(deadline_seconds=0.5))
+
+    assert outcome.state is CapabilityState.ERROR
+
+
+@pytest.mark.parametrize("failure", ["hangs", "raises"])
+async def test_a_rung_whose_own_code_fails_is_an_error_and_the_descent_continues(
+    session: AsyncSession, database: object, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """The backstop deadline and the catch-all: both stages are bounded inside the rung's
+    budget, so reaching either means Eulen's code failed rather than a vendor — reported as
+    an error, never raised into the turn."""
+    source = academic(StubProvider("crossref"), database=database)
+
+    async def broken(_request: object) -> object:
+        if failure == "hangs":
+            await asyncio.sleep(30.0)
+        raise RuntimeError("the harvest broke")
+
+    monkeypatch.setattr(source, "_harvest", broken)
+
+    outcome = await source.search(request(deadline_seconds=0.5))
+
+    assert outcome.state is CapabilityState.ERROR
+
+
+async def test_a_billed_call_whose_spend_cannot_be_recorded_still_grounds(
+    session: AsyncSession, database: object
+) -> None:
+    """§32.44: measuring what a vendor charged never gates the answer it gave."""
+    source = AcademicSource(
+        providers=[
+            StubProvider(
+                "openalex", candidates=(candidate(SOUND_DOI, "A replication", SOUND_TEXT),)
+            )
+        ],
+        pacer=stub_pacer(StubProvider("openalex")),
+        database=database,  # type: ignore[arg-type]
+        metering=RecordingCredits(fails=True).as_service(),
+        reranker=NoReranker(),
+        verifier=LanguageVerifier(arabic_ratio=0.25),
+        english_configuration="english",
+        arabic_configuration="arabic",
+        candidate_limit=20,
+        relevance_floor=0.0,
+    )
+
+    outcome = await source.search(request())
+
+    assert outcome.state is CapabilityState.OK
+    assert outcome.passages
+
+
 # --------------------------------------------------- the Arabic re-verification path ---
 
 
