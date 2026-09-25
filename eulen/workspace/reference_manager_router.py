@@ -26,7 +26,7 @@ from typing import NoReturn
 
 import httpx2
 from fastapi import APIRouter, Query, Request, Response, status
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -311,9 +311,11 @@ class FileImportRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    filename: str
-    bytes: int
-    sha256: str
+    filename: str = Field(min_length=1, max_length=255)
+    bytes: int = Field(gt=0)
+    sha256: str = Field(pattern=r"^[0-9a-fA-F]{64}$")
+    """Validated here rather than left to the storage key: `content_addressed_key` refuses
+    anything but a hex digest by raising, which reached a student as a `500`."""
 
 
 class FileImportResponse(BaseModel):
@@ -336,24 +338,33 @@ async def import_endnote_file(
     if body.bytes > _MAX_FILE_BYTES:
         raise errors.attachment_too_large(_MAX_FILE_BYTES)
     if not runtime.storage.is_configured():
-        raise errors.billing_unavailable()
+        # A capability this deployment does not have is not offered (§32.44), which is how
+        # this router answers every unconfigured vendor. It used to answer
+        # `billing_unavailable` — a payment-processor error, with copy about a charge.
+        _unconfigured()
 
     digest = body.sha256.casefold()
     key = content_addressed_key(StoragePrefix.TEMPORARY, digest)
+
+    # Dispatched before an upload URL is handed out, and refused if it cannot be: the job
+    # is what imports the file, so a URL with no job behind it invited an upload nothing
+    # would ever read — answered `201`, and silently dropped.
+    if runtime.queue is None:
+        logger.warning("No job queue is reachable; the reference-file import was refused")
+        raise errors.provider_unavailable()
+    try:
+        await runtime.queue.enqueue_job(
+            import_reference_file.__name__,
+            str(principal.user_id),
+            body.filename,
+            key,
+            _queue_name=queue_for(import_reference_file.__name__).value,
+        )
+    except BROKER_UNAVAILABLE as error:
+        logger.warning("Reference-file import could not be enqueued", exc_info=True)
+        raise errors.provider_unavailable() from error
+
     url = await runtime.storage.presigned_write_url(key, content_type="application/octet-stream")
-
-    if runtime.queue is not None:
-        try:
-            await runtime.queue.enqueue_job(
-                import_reference_file.__name__,
-                str(principal.user_id),
-                body.filename,
-                key,
-                _queue_name=queue_for(import_reference_file.__name__).value,
-            )
-        except BROKER_UNAVAILABLE:
-            logger.warning("Reference-file import could not be enqueued", exc_info=True)
-
     return FileImportResponse(url=url)
 
 
