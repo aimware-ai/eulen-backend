@@ -110,3 +110,20 @@ def test_resume_counts_only_complete_clean_units(tmp_path: Path) -> None:
     path.write_text("\n".join(json.dumps(row) for row in rows) + "\n\n", encoding="utf-8")
     assert sweep._already_done(path) == {"a"}
     assert sweep._already_done(tmp_path / "absent.jsonl") == set()
+
+
+def test_a_retried_turn_keeps_its_answer_over_a_later_failure() -> None:
+    """A failed row has no usage, cost or answer; letting it shadow a real answer would
+    silently drop the measurement. Between two answers, or two failures, the later wins."""
+    rows = [
+        {"unit": "a", "turn": 1, "error": None, "answer": "first"},
+        {"unit": "a", "turn": 1, "error": "provider_unavailable", "answer": ""},
+        {"unit": "b", "turn": 1, "error": "provider_unavailable", "answer": ""},
+        {"unit": "b", "turn": 1, "error": None, "answer": "recovered"},
+        {"unit": "c", "turn": 1, "error": None, "answer": "old"},
+        {"unit": "c", "turn": 1, "error": None, "answer": "new"},
+    ]
+
+    kept = {row["unit"]: row["answer"] for row in sweep.deduplicate(rows)}
+
+    assert kept == {"a": "first", "b": "recovered", "c": "new"}
