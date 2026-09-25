@@ -28,6 +28,7 @@ import base64
 import uuid
 from collections.abc import Mapping
 from html import escape
+from typing import Any
 
 from eulen.accounts.copy import EXPORT_DIAGRAM_SOURCE, EXPORT_REFERENCES
 from eulen.accounts.models import Language
@@ -43,6 +44,33 @@ from eulen.workspace.writer_content import (
     Slide,
     SlidesContent,
 )
+
+
+def _weasyprint_html() -> Any:
+    """WeasyPrint's `HTML`, imported without leaving its Pillow setting behind.
+
+    Importing `weasyprint` sets `PIL.ImageFile.LOAD_TRUNCATED_IMAGES = True` for the whole
+    process (`weasyprint/images.py`). A worker that had rendered one export would from then
+    on decode a truncated upload as a partial picture rather than refusing it
+    (`knowledge/ingestion/ocr.single_image`), so the same file would be refused or half-read
+    depending on whether an export had run first. The setting is put back as it was: every
+    image this module hands WeasyPrint is one Eulen rendered itself, so strict decoding costs
+    the export nothing.
+
+    Imported here rather than at module level because WeasyPrint needs Pango, which the
+    ingest image and a bare development machine do not have.
+    """
+    from PIL import ImageFile
+
+    strict = ImageFile.LOAD_TRUNCATED_IMAGES
+    try:
+        from weasyprint import HTML
+    finally:
+        # Restored even when the import fails part-way: where Pango is missing the flag may
+        # already have been set by the time the import raises.
+        ImageFile.LOAD_TRUNCATED_IMAGES = strict
+    return HTML
+
 
 _BASE_STYLE = """
 @page { margin: 2.5cm; }
@@ -135,10 +163,8 @@ def render_doc_pdf(
     sources: Mapping[uuid.UUID, Source],
     diagrams: Mapping[int, bytes],
 ) -> bytes:
-    from weasyprint import HTML
-
     html = _doc_html(content, title=title, language=language, sources=sources, diagrams=diagrams)
-    return bytes(HTML(string=html).write_pdf())
+    return bytes(_weasyprint_html()(string=html).write_pdf())
 
 
 def _slides_html(content: SlidesContent) -> str:
@@ -161,10 +187,8 @@ def _slide_html(slide: Slide) -> str:
 
 
 def render_slides_pdf(content: SlidesContent) -> bytes:
-    from weasyprint import HTML
-
     html = _slides_html(content)
-    return bytes(HTML(string=html).write_pdf())
+    return bytes(_weasyprint_html()(string=html).write_pdf())
 
 
 __all__ = ["render_doc_pdf", "render_slides_pdf"]

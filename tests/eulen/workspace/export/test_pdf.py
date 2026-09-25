@@ -15,6 +15,7 @@ step before the suite runs, so a missing library fails the build instead of quie
 from __future__ import annotations
 
 import base64
+import contextlib
 import io
 import unicodedata
 import uuid
@@ -44,8 +45,13 @@ ENGLISH_PARAGRAPH = "This is an English paragraph for comparison."
 
 
 def _weasyprint_loads() -> tuple[bool, str]:
+    """Probed through the exporter's own import, which puts back the Pillow setting that
+    importing WeasyPrint changes for the whole process — a bare `import weasyprint` here,
+    at collection time, changed it for every test in the session."""
+    from eulen.workspace.export.pdf_export import _weasyprint_html
+
     try:
-        import weasyprint  # noqa: F401
+        _weasyprint_html()
     except OSError as error:
         return False, f"WeasyPrint's system libraries are not installed here: {error}"
     return True, ""
@@ -220,3 +226,35 @@ def test_a_slide_deck_renders_one_page_per_slide() -> None:
     assert set(_arabic_letters(ARABIC_HEADING)) <= set(
         _arabic_letters(reader.pages[1].extract_text())
     )
+
+
+def test_loading_the_exporter_leaves_pillows_decoding_strict() -> None:
+    """Importing WeasyPrint sets `PIL.ImageFile.LOAD_TRUNCATED_IMAGES` process-wide, which
+    would make every later image ingestion in the worker accept a truncated upload as a
+    partial picture. Whether or not WeasyPrint loads here, the setting is left as it was."""
+    from PIL import ImageFile
+
+    from eulen.workspace.export.pdf_export import _weasyprint_html
+
+    assert ImageFile.LOAD_TRUNCATED_IMAGES is False
+    # Where Pango is absent the import fails, and must still have restored the setting.
+    with contextlib.suppress(OSError):
+        _weasyprint_html()
+    assert ImageFile.LOAD_TRUNCATED_IMAGES is False
+
+
+@renders
+def test_rendering_a_pdf_leaves_pillows_decoding_strict() -> None:
+    from PIL import ImageFile
+
+    from eulen.workspace.export.pdf_export import render_doc_pdf
+
+    render_doc_pdf(
+        DocContent(blocks=(ParagraphBlock(runs=(Run(text=ENGLISH_PARAGRAPH),)),)),
+        title="t",
+        language=Language.EN,
+        sources={},
+        diagrams={},
+    )
+
+    assert ImageFile.LOAD_TRUNCATED_IMAGES is False
