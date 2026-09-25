@@ -256,7 +256,7 @@ class NotCheckedReason(StrEnum):
     Recording it as `error` would blame a vendor that was never called, and as `empty` would
     claim the web had nothing when Eulen never looked.
 
-    Reached from §32.11's provider ceiling (`web_search_requests_per_second`), which refuses
+    Reached from the search vendor's §32.73 pacing ceiling (`pacing.POLICIES`), which refuses
     a discovery call *before* any credit is reserved — so a skipped rung costs nothing and
     its `latency_ms` of zero is truthful rather than a placeholder.
 

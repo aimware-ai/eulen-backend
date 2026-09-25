@@ -44,7 +44,6 @@ import statistics
 import time
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any, Final
 from urllib.parse import quote
 
@@ -62,6 +61,7 @@ from eulen.knowledge.external.providers.doaj import DoajProvider
 from eulen.knowledge.external.providers.openalex import OpenAlexProvider
 from eulen.knowledge.external.providers.pubmed import PubMedProvider
 from eulen.knowledge.external.providers.springer import SpringerProvider
+from tools import clients
 from tools.paper_retrieval_comparison import (
     GRADE_BATCH,
     Limiter,
@@ -70,11 +70,13 @@ from tools.paper_retrieval_comparison import (
     key_from_url,
     paired,
 )
+from tools.paths import REPOSITORY_ROOT
 from tools.spend import recorder as spend_recorder
 
-QUERIES: Final = Path("eval/websearch/queries-v1.json")
-OUTPUT: Final = Path("eval/launch/free_stack_retrieval.json")
-RAW: Final = Path("eval/papers/free-stack-raw-v1.jsonl")
+QUERIES: Final = REPOSITORY_ROOT / "eval/websearch/queries-v1.json"
+OUTPUT: Final = REPOSITORY_ROOT / "eval/launch/free_stack_retrieval.json"
+RAW: Final = REPOSITORY_ROOT / "eval/papers/free-stack-raw-v1.jsonl"
+GRADES: Final = REPOSITORY_ROOT / "eval/papers/free-stack-grades-v1.jsonl"
 
 LIMIT: Final = 10
 """Results per arm per query — item 6's depth, so the two measurements are the same question."""
@@ -124,6 +126,14 @@ class Discovery:
     have opposite remedies. Recorded as the class name rather than the message because §21.1
     scrubs provider text and an exception message can carry a response body.
     """
+
+
+def now() -> datetime:
+    """The clock every record this tool writes is stamped with.
+
+    One seam rather than a call at each field, so a reproduction test can hold time still and
+    compare a regenerated record with the committed one byte for byte."""
+    return datetime.now(UTC)
 
 
 def key_of(candidate: ExternalCandidate) -> str:
@@ -464,7 +474,7 @@ async def discover(limit: int) -> int:
     limiters = {name: Limiter(rate) for name, rate in RATES.items()}
     rows: list[Discovery] = []
 
-    async with httpx2.AsyncClient(
+    async with clients.web(
         headers={"User-Agent": "EulenBot/1.0 (+https://eulen.ai/bot)"}, timeout=60.0
     ) as client:
         providers = (
@@ -517,7 +527,6 @@ async def discover(limit: int) -> int:
 
 async def grade() -> int:
     settings = load_settings()
-    from openai import AsyncOpenAI
 
     rows: list[Discovery] = []
     for line in RAW.read_text(encoding="utf-8").splitlines()[1:]:
@@ -559,20 +568,19 @@ async def grade() -> int:
             for work in provider_works:
                 pool.setdefault(work.key, work)
 
-    grades_path = Path("eval/papers/free-stack-grades-v1.jsonl")
     done: set[tuple[str, str]] = set()
-    if grades_path.exists():
-        for line in grades_path.read_text(encoding="utf-8").splitlines():
+    if GRADES.exists():
+        for line in GRADES.read_text(encoding="utf-8").splitlines():
             if line.strip():
                 stored = json.loads(line)
                 done.add((stored["query_id"], stored["key"]))
 
-    client = AsyncOpenAI(api_key=settings.inference_api_key, base_url=settings.inference_base_url)
+    client = clients.model(settings)
     rng = random.Random(SEED)
     graded = 0
-    async with httpx2.AsyncClient(timeout=30) as http:
+    async with clients.web(timeout=30) as http:
         spend = spend_recorder(settings, http, Activity.PAPER_RETRIEVAL_COMPARISON)
-        with grades_path.open("a", encoding="utf-8") as handle:
+        with GRADES.open("a", encoding="utf-8") as handle:
             for query_id, pool in pools.items():
                 pending = [work for key, work in pool.items() if (query_id, key) not in done]
                 if not pending:
@@ -619,7 +627,7 @@ def report() -> int:
             )
 
     grades: dict[tuple[str, str], int] = {}
-    for line in Path("eval/papers/free-stack-grades-v1.jsonl").read_text("utf-8").splitlines():
+    for line in GRADES.read_text("utf-8").splitlines():
         if line.strip():
             stored = json.loads(line)
             grades[(stored["query_id"], stored["key"])] = stored["grade"]
@@ -660,7 +668,7 @@ def report() -> int:
 
     document = {
         "_set": "free-stack-retrieval-v1",
-        "_at": datetime.now(UTC).isoformat(),
+        "_at": now().isoformat(),
         "_what": (
             "Precision@10 for the free academic stack before and after the query-construction, "
             "routing and fusion change, on the 100 queries §33.1 item 6 used."

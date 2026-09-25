@@ -33,19 +33,18 @@ import json
 import time
 from datetime import UTC, datetime
 from decimal import Decimal
-from pathlib import Path
 from typing import Any, Final
-
-import httpx2
 
 from config import Environment, load_settings
 from eulen.analytics.activity import Activity
 from eulen.analytics.vendors import Vendor
 from eulen.knowledge.external.language import letter_count, script_ratio
+from tools import clients
 from tools.paper_retrieval_comparison import EXA_SEARCH, LIMIT, Limiter, load_queries
+from tools.paths import REPOSITORY_ROOT
 from tools.spend import recorder as spend_recorder
 
-REPORT: Final = Path("eval/launch/exa_jordan_probe.json")
+REPORT: Final = REPOSITORY_ROOT / "eval/launch/exa_jordan_probe.json"
 
 DOMAINS: Final = ("*.edu.jo", "*.gov.jo", "doaj.org")
 """Jordanian universities, Jordanian government, and the one open-access index §10.7 already
@@ -67,7 +66,7 @@ async def run() -> int:
     rows: list[dict[str, Any]] = []
     spent = 0.0
 
-    async with httpx2.AsyncClient(timeout=90) as client:
+    async with clients.web(timeout=90) as client:
         # §18.9 Group D: every request here is an Exa invoice line, filed under item 6's
         # activity. Exa reports `costDollars.total` per response, which is the invoice
         # itself — better than any rate this deployment could configure (§25.2).

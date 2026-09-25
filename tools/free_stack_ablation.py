@@ -72,8 +72,9 @@ from tools.free_stack_retrieval import (
     to_works,
 )
 from tools.paper_retrieval_comparison import Work, paired
+from tools.paths import REPOSITORY_ROOT, recorded
 
-OUTPUT: Final = Path("eval/launch/free_stack_ablation.json")
+OUTPUT: Final = REPOSITORY_ROOT / "eval/launch/free_stack_ablation.json"
 """The ablation record: four arms, the decomposition, and the reconstruction check."""
 
 RECORDS: Final = 200
@@ -773,7 +774,7 @@ def build_report(campaign: Campaign, grades: dict[tuple[str, str], int]) -> dict
             "legacy concatenation or production reciprocal-rank fusion. L0 and L3 are the "
             "published before and after arms."
         ),
-        "_evidence": str(RAW),
+        "_evidence": recorded(RAW),
         "_derivation": (
             "L0/L1 rank the recorded `before` arm's per_provider lists; L2/L3 rank the "
             "recorded `after` arm's. L0 and L2 concatenate in the legacy declaration order and "
@@ -818,7 +819,7 @@ def report(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--raw", type=Path, default=RAW)
     parser.add_argument(
-        "--grades", type=Path, default=Path("eval/papers/free-stack-grades-v1.jsonl")
+        "--grades", type=Path, default=REPOSITORY_ROOT / "eval/papers/free-stack-grades-v1.jsonl"
     )
     parser.add_argument("--out", type=Path, default=OUTPUT)
     arguments = parser.parse_args(argv)

@@ -37,6 +37,7 @@ from tools.paper_retrieval_comparison import (
     percentile,
     read_raw,
 )
+from tools.paths import recorded
 
 MINIMUM_AGREEMENT: Final = 0.70
 """`tier2.MINIMUM_AGREEMENT`, restated for the grader this item introduced. §3.1."""
@@ -44,6 +45,14 @@ MINIMUM_AGREEMENT: Final = 0.70
 CANDIDATES: Final = ("E", "F")
 BASELINES: Final = ("B", "B_oa", "B_oa_or")
 LANGUAGES: Final = ("en", "ar")
+
+
+def now() -> datetime:
+    """The clock the report is dated by.
+
+    One seam rather than a call inline, so a reproduction test can hold the date still and
+    compare a rebuilt report with the committed one byte for byte."""
+    return datetime.now(UTC)
 
 
 def load_grades() -> dict[tuple[str, str], int]:
@@ -477,9 +486,13 @@ def build() -> int:
             "as a dependency and as a candidate; it is not a blocker here."
         ),
         "activity": "paper_retrieval_comparison (eulen/analytics/activity.py)",
-        "at": datetime.now(UTC).date().isoformat(),
+        "at": now().date().isoformat(),
         "preregistration": "eval/papers/PREREGISTRATION.md",
-        "raw_evidence": {"discoveries": str(RAW), "grades": str(GRADES), "rater": str(RATER)},
+        "raw_evidence": {
+            "discoveries": recorded(RAW),
+            "grades": recorded(GRADES),
+            "rater": recorded(RATER),
+        },
         "run": {
             "queries": header.get("_queries"),
             "results_per_system": LIMIT,

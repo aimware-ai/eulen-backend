@@ -1677,6 +1677,7 @@ is that value.
 | Web-search provider bilingual evaluation | `web_search_evaluation` | §33.1 item 7 | **No — one-off** |
 | `dspy` offline prompt compilation | `dspy_compilation` | §9.7 | **No — periodic** |
 | Pixel-space retrieval experiment | `pixel_retrieval_experiment` | §33.1 item 5 | **No — one-off** |
+| Reasoning-effort evaluation — the judge panel | `reasoning_effort_evaluation` | `eval/thinking/` (founder, 2026-09-25) | **No — one-off** |
 
 **Group E — structurally unbilled populations**
 
@@ -2461,7 +2462,7 @@ Each record states the decision, the constraint that determines it, the alternat
 - **One live constraint on this repository.** Tavily Platform Terms (4 May 2026) §3.2(x) forbids disclosing performance information about its Services to third parties. **The Tavily figures in this section and in `OPERATIONS.md` are internal to Aimware and must not be published externally.**
 - **A privacy difference that is not a blocker but is a disclosure duty.** Brave keeps query logs ≤90 days and trains on nothing; Tavily's §9.2/§6.5 permit retaining Customer Input and using it to train AI models. Both vendors place the end-user notice on Eulen. The mechanism already exists — `users.web_search_enabled` defaults to **false**, so no query reaches any vendor without an affirmative opt-in — and the copy at that toggle must name the configured provider and its retention posture. Switching `WEB_SEARCH_PROVIDER` to Tavily is therefore a disclosure change as well as a configuration change.
 **Full record, with URLs, effective dates and quotations:** `eval/launch/websearch_provider.json` → `legal_commercial_compatibility`.
-**Eulen's own ceiling on discovery calls, 2026-09-17.** `WEB_SEARCH_REQUESTS_PER_SECOND` (default **5/s**) is stated separately from the vendor's limit and set an order of magnitude below Brave's published 50 req/s — because Tavily publishes no per-second figure at all, so the stricter thing Eulen can be certain of is the one that is unstated. It is enforced fleet-wide through the same Redis token bucket §21.4's per-host throttle uses (§30.1 makes a per-process limit an N-times-larger limit under N replicas), and it is checked **before** the credit reservation: a discovery call Eulen paced itself out of is `not_checked` with `rate_limited` (migration 0012) and costs the student nothing. §33.1 item 7's harness reads this value rather than keeping a number of its own.
+**Eulen's own ceiling on discovery calls, 2026-09-17.** `WEB_SEARCH_REQUESTS_PER_SECOND` (default **5/s**) is stated separately from the vendor's limit and set an order of magnitude below Brave's published 50 req/s — because Tavily publishes no per-second figure at all, so the stricter thing Eulen can be certain of is the one that is unstated. It is enforced fleet-wide through the same Redis token bucket §21.4's per-host throttle uses (§30.1 makes a per-process limit an N-times-larger limit under N replicas), and it is checked **before** the credit reservation: a discovery call Eulen paced itself out of is `not_checked` with `rate_limited` (migration 0012) and costs the student nothing. §33.1 item 7's harness reads this value rather than keeping a number of its own. *Superseded the same day by §32.73:* the ceiling is no longer a setting — `WEB_SEARCH_REQUESTS_PER_SECOND` was removed, and each vendor's rate is its row in `pacing.POLICIES` (Brave 5/s, unchanged; Tavily 1/s, §21.4's norm for a vendor that publishes none). The harness reads that table.
 **Governs.** §3, §10.9.
 
 ### 32.12 Document parser — Docling presumptive primary
@@ -2856,7 +2857,7 @@ one-off experiments alike.
 
 **Shape.** `activity` is a closed enum declared in full from the outset, for the same
 reason `purpose` was (§9.4): a value added later leaves every earlier row unclassifiable.
-Its members are Group D's eight activities plus `product`, the value every request-path
+Its members are Group D's nine activities plus `product`, the value every request-path
 call carries — so "what did the product cost" and "what did developing it cost" are one
 `GROUP BY` apart rather than two systems.
 
@@ -2871,6 +2872,7 @@ call carries — so "what did the product cost" and "what did developing it cost
 | `web_search_evaluation` | §33.1 item 7's bilingual provider comparison |
 | `dspy_compilation` | §9.7's offline prompt compilation |
 | `pixel_retrieval_experiment` | §33.1 item 5, run 2026-09-16 ($0.09 of embeddings, $3.43 of OCR) |
+| `reasoning_effort_evaluation` | `eval/thinking/`'s judge panel — the judges' own calls. Added 2026-09-25 (founder) when `tools/thinking_judge.py` was found spending with no member to file under; the generations it scores are metered turns and stay `product` |
 
 **Two recording paths, because Group D has two shapes.** Activities that run *inside* the
 application (Tier 2 drives the configured provider) record through §25.2's existing

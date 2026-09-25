@@ -215,11 +215,11 @@
       ]
     }
   ],
-  "_at": "2026-09-19T14:39:18.775453+00:00",
+  "_at": "2026-09-25T00:42:52.585833+00:00",
   "history": {
     "_what": "Every work in the last grade set DOAJ could answer into that the DOAJ provider itself returned, with the grade it was given.",
-    "_at": "2026-09-19T14:39:14.364035+00:00",
-    "source": "eval\\papers\\grades-v1.jsonl",
+    "_at": "2026-09-25T00:42:49.373010+00:00",
+    "source": "eval/papers/grades-v1.jsonl",
     "identified_by": "keys prefixed `doaj:`, which only `DoajProvider._as_candidate` writes, for a record whose only identifier is DOAJ's own article id",
     "works": 22,
     "ungraded": 0,
@@ -269,7 +269,7 @@
   },
   "measurement": {
     "_what": "The Arabic arm as the campaign measured it, against the same arm with DOAJ's own answers composed in through the production fuser and the Arabic plan's weights.",
-    "_at": "2026-09-19T14:39:18.775221+00:00",
+    "_at": "2026-09-25T00:42:52.585660+00:00",
     "reconstruction": {
       "matched": 50,
       "checked": 50,
@@ -288,13 +288,23 @@
       "usable": false,
       "reason": "No uncontaminated DOAJ pass exists — `arm` was either not run or saw a 403 on part of the query set, and a partly-refused arm measures neither DOAJ nor its absence.",
       "attribution_from_campaign": {
-        "works_contributed": 0,
-        "discoveries_without_doaj": 100,
-        "discoveries": 200,
-        "failure_classes": {
-          "ProviderRejectedError": 100
+        "by_arm": {
+          "after": {
+            "discoveries": 100,
+            "works_contributed": 0,
+            "discoveries_listing_doaj": 0,
+            "failures_by_type": {
+              "ProviderRejectedError": 100
+            }
+          },
+          "before": {
+            "discoveries": 100,
+            "works_contributed": 0,
+            "discoveries_listing_doaj": 100,
+            "failures_by_type": {}
+          }
         },
-        "_reading": "Zero contributed works across every discovery, with a provider-rejection failure recorded on each, is DOAJ's measured contribution to that campaign — not an estimate of what DOAJ would contribute if it answered."
+        "_reading": "Zero contributed works in every arm is DOAJ's measured contribution to that campaign — not an estimate of what DOAJ would contribute if it answered. Where an arm also records a provider-rejection failure, the refusal is proved; where it lists DOAJ with an empty result and no failure, the refusal is invisible and the campaign cannot distinguish it from an empty answer."
       }
     }
   }

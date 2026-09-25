@@ -30,6 +30,12 @@ instrument here, not a participant.
 
 Output is `eval/thinking/judgments/<split>.jsonl`, one row per (row, judge), appended as it
 is produced.
+
+**The judges' spend is §18.9 Group D, `activity = reasoning_effort_evaluation`** (§32.72,
+founder decision 2026-09-25). Every reply the route answered is filed with its own `usage`,
+including a truncated one that is then retried — it was generated and billed, and filing only
+the attempt that parsed would understate the panel by exactly the calls that went wrong.
+Judge C costs the provider nothing and files nothing.
 """
 
 from __future__ import annotations
@@ -45,8 +51,11 @@ from pathlib import Path
 from typing import Any, Final
 
 import httpx
-from dotenv import dotenv_values
 
+from config import Environment, load_settings
+from eulen.analytics.activity import Activity
+from tools import clients
+from tools.spend import DevelopmentSpend, recorder, usage_from
 from tools.thinking_effort import deduplicate
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent
@@ -334,10 +343,17 @@ class Provider:
     student's buckets or tagged with a production purpose.
     """
 
-    def __init__(self, *, base_url: str, api_key: str, timeout: float = 600.0) -> None:
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        api_key: str,
+        timeout: float = 600.0,
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
         self._base_url = base_url.rstrip("/")
         self._key = api_key
-        self._client = httpx.AsyncClient(timeout=timeout)
+        self._client = client if client is not None else httpx.AsyncClient(timeout=timeout)
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -418,9 +434,12 @@ async def judge_split(
     limit: int | None,
     evidence_characters: int,
 ) -> tuple[int, dict[str, Any]]:
-    environment = dotenv_values(REPOSITORY_ROOT / ".env")
-    base_url = environment.get("INFERENCE_BASE_URL")
-    api_key = environment.get("INFERENCE_API_KEY")
+    # The one settings surface (§32.66), as every other harness reads it. This used to parse
+    # `.env` itself, which ignored the process environment the documented `--env-file`
+    # invocation sets and imported a package the project never declared.
+    settings = load_settings(Environment.LOCAL)
+    base_url = settings.inference_base_url
+    api_key = settings.inference_api_key
     if not base_url or not api_key:
         return EXIT_UNRUNNABLE, {"error": "INFERENCE_BASE_URL / INFERENCE_API_KEY are not set."}
 
@@ -460,6 +479,8 @@ async def judge_split(
     written = 0
     failures: list[dict[str, str]] = []
     write_lock = asyncio.Lock()
+    http = clients.web()
+    spend: DevelopmentSpend = recorder(settings, http, Activity.REASONING_EFFORT_EVALUATION)
 
     async def worker(index: int) -> None:
         nonlocal written
@@ -486,6 +507,7 @@ async def judge_split(
                         model=judge.model, system=SYSTEM_PROMPT, user=prompt
                     )
                     usage, latency = reply["usage"], reply["latency_seconds"]
+                    await spend.record(usage_from(usage))
                     if reply["finish_reason"] == "length":
                         raise ValueError(
                             "the judge's reply was truncated at max_tokens before it "
@@ -552,6 +574,7 @@ async def judge_split(
         await asyncio.gather(*(worker(i) for i in range(max(1, concurrency))))
     finally:
         await provider.aclose()
+        await http.aclose()
 
     payload = {
         "wrote": str(output),
@@ -565,6 +588,7 @@ async def judge_split(
         "judge_temperature": JUDGE_TEMPERATURE,
         "rubric_weights": dict(DIMENSIONS),
         "seed": seed,
+        "spend": spend.report(),
         "failures": failures,
     }
     return (EXIT_INCOMPLETE if failures else EXIT_OK), payload
@@ -598,8 +622,8 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main() -> int:
-    arguments = _parser().parse_args()
+def main(argv: list[str] | None = None) -> int:
+    arguments = _parser().parse_args(argv)
     selected = (
         tuple(j for j in JUDGES if j.name in set(arguments.judge)) if arguments.judge else JUDGES
     )

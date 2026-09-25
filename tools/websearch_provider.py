@@ -84,10 +84,7 @@ import time
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any, Final
-
-import httpx2
 
 from config import Environment, load_settings
 from eulen.analytics.activity import Activity
@@ -102,12 +99,14 @@ from eulen.knowledge.external.pacing import policy_for
 from eulen.knowledge.external.throttle import host_of
 from eulen.knowledge.external.websearch import MAX_FETCHES, BraveSearch, TavilySearch, WebSearch
 from eulen.knowledge.runtime import build_fetch_policy, build_host_throttle
+from tools import clients
+from tools.paths import REPOSITORY_ROOT, recorded
 from tools.spend import DevelopmentSpend
 from tools.spend import recorder as spend_recorder
 
-QUERIES: Final = Path("eval/websearch/queries-v1.json")
-REPORT: Final = Path("eval/launch/websearch_provider.json")
-RAW: Final = Path("eval/websearch/raw-v1.jsonl")
+QUERIES: Final = REPOSITORY_ROOT / "eval/websearch/queries-v1.json"
+REPORT: Final = REPOSITORY_ROOT / "eval/launch/websearch_provider.json"
+RAW: Final = REPOSITORY_ROOT / "eval/websearch/raw-v1.jsonl"
 
 ARMS: Final = ("A_as_integrated", "B_language_hinted")
 """Arm A sends no language; arm B sends the turn's. See the module docstring."""
@@ -502,7 +501,7 @@ async def run(args: argparse.Namespace) -> int:
         )
 
     policy = build_fetch_policy(settings)
-    http = httpx2.AsyncClient()
+    http = clients.web()
     providers: list[WebSearch] = []
     if tavily_key:
         providers.append(TavilySearch(tavily_key, policy=policy))
@@ -531,6 +530,9 @@ async def run(args: argparse.Namespace) -> int:
     # and Tavily's differ exactly as their published limits do. `--provider-rps` survives only
     # to slow a smoke run down; the default is what ships.
     rates = {provider.name: policy_for(provider.name).rate_per_second for provider in providers}
+    if args.provider_rps is not None:
+        # A cap, never a raise: a smoke run may go slower than what ships, not faster.
+        rates = {name: min(rate, args.provider_rps) for name, rate in rates.items()}
     limiters = {name: RateLimiter(rate) for name, rate in rates.items()}
     provider_rps = max(rates.values())
     budget = Budget(limit=args.call_budget)
@@ -663,8 +665,8 @@ def build_report(
         "finished": datetime.now(UTC).isoformat(),
         "providers_measured": names,
         "reproducibility": {
-            "query_set": str(QUERIES),
-            "raw_evidence": str(RAW),
+            "query_set": recorded(QUERIES),
+            "raw_evidence": recorded(RAW),
             "bootstrap_resamples": BOOTSTRAP,
             "seed": SEED,
             "arms": list(ARMS),
@@ -721,15 +723,16 @@ def build_report(
     }
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--provider-rps",
         type=float,
         default=None,
         help=(
-            "Provider discovery calls per second for this run. Defaults to the production "
-            "ceiling, WEB_SEARCH_REQUESTS_PER_SECOND."
+            "Cap each provider's discovery rate below its production ceiling, to slow a smoke "
+            "run down. Defaults to the ceiling itself, `pacing.POLICIES` (§32.73); a value "
+            "above a ceiling is ignored for that provider."
         ),
     )
     parser.add_argument("--fetch-concurrency", type=int, default=6)
@@ -742,7 +745,7 @@ def main() -> int:
         default=0,
         help="Use only the first N ids per language. For smoke-testing the harness.",
     )
-    return asyncio.run(run(parser.parse_args()))
+    return asyncio.run(run(parser.parse_args(argv)))
 
 
 if __name__ == "__main__":

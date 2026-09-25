@@ -226,3 +226,61 @@ def test_the_vendors_those_tools_name_are_vendors_the_ledger_knows() -> None:
 
     named = {vendor for vendors in PAID_VENDOR_TOOLS.values() for vendor in vendors}
     assert named <= {vendor.value for vendor in Vendor}
+
+
+# ------------------------------------------------ token spend outside `grade_batch` ---
+
+MODEL_CALL_MARKERS: Final = (
+    "chat/completions",
+    "clients.model(",
+    "chat.completions.create(",
+    "MeasuredClient(",
+)
+"""What a tool's source contains when it calls the inference route itself.
+
+The raw path, the shared SDK factory, an SDK call and Tier 2's measured client. A tool that
+drives the product's own turn path instead (`gold_answers`, `thinking_effort`, `layout_ab`)
+matches none of these, and correctly: its turns are metered like a student's and are
+`product` spend by design.
+"""
+
+TOOL_MODULES_EXEMPT: Final = frozenset({"clients.py", RECORDER_MODULE})
+"""The factory that builds the client, and the recorder itself. Neither calls anything."""
+
+
+def _modules_that_call_the_model() -> list[Path]:
+    found = [
+        path
+        for path in sorted(TOOLS.glob("*.py"))
+        if path.name not in TOOL_MODULES_EXEMPT
+        and any(marker in path.read_text(encoding="utf-8") for marker in MODEL_CALL_MARKERS)
+    ]
+    assert found, "no tool calls the model; the rule below is no longer checking anything"
+    return found
+
+
+@pytest.mark.parametrize("path", _modules_that_call_the_model(), ids=lambda path: path.name)
+def test_every_tool_that_calls_the_model_files_what_it_spent(path: Path) -> None:
+    """Token spend reaches the register whichever way a tool reaches the model (§32.72).
+
+    `grade_batch` is one way in, and the rule above covers it. Two tools had others and filed
+    nothing: `prefix_cache_layout` posted to the route itself, and `thinking_judge` called two
+    judge models through its own client — the second with no Group D member to file under
+    until the founder added `reasoning_effort_evaluation` on 2026-09-25. A rule stated over
+    the call site catches the next one on the day it is written.
+    """
+    own = path.read_text(encoding="utf-8")
+    tree = ast.parse(own)
+    records = any(
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "record"
+        for node in ast.walk(tree)
+    )
+    assert records or "record_tier2_spend(" in own, (
+        f"{path.name} calls the model and never records its usage. §18.9 Group D spend that "
+        "reaches only a run report is not in the register."
+    )
+    assert "Activity." in own or "record_tier2_spend(" in own, (
+        f"{path.name} calls the model without naming the activity its spend belongs to."
+    )

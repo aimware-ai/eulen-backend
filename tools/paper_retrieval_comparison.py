@@ -74,22 +74,30 @@ import httpx2
 from config import Environment, load_settings
 from eulen.analytics.activity import Activity
 from eulen.analytics.vendors import Vendor
+from eulen.knowledge.external import plans
 from eulen.knowledge.external.credibility import normalise_doi
+from eulen.knowledge.external.fusion import fuse
 from eulen.knowledge.external.guard import normalise_url
+from eulen.knowledge.external.materialise import ExternalCandidate
+from eulen.knowledge.external.plans import ProviderPlan
+from eulen.knowledge.external.providers import AcademicProvider
 from eulen.knowledge.external.providers.arxiv import ArxivProvider
 from eulen.knowledge.external.providers.crossref import CrossrefProvider
 from eulen.knowledge.external.providers.doaj import DoajProvider
 from eulen.knowledge.external.providers.openalex import _as_candidate as openalex_candidate
 from eulen.knowledge.external.providers.pubmed import PubMedProvider
+from eulen.knowledge.external.query import build as build_plan
+from tools import clients
+from tools.paths import REPOSITORY_ROOT, recorded
 from tools.spend import DevelopmentSpend
 from tools.spend import recorder as spend_recorder
 
-QUERIES: Final = Path("eval/websearch/queries-v1.json")
-DIRECTORY: Final = Path("eval/papers")
+QUERIES: Final = REPOSITORY_ROOT / "eval/websearch/queries-v1.json"
+DIRECTORY: Final = REPOSITORY_ROOT / "eval/papers"
 RAW: Final = DIRECTORY / "raw-v1.jsonl"
 GRADES: Final = DIRECTORY / "grades-v1.jsonl"
 RATER: Final = DIRECTORY / "rater-v1.json"
-REPORT: Final = Path("eval/launch/exa_vs_firecrawl.json")
+REPORT: Final = REPOSITORY_ROOT / "eval/launch/exa_vs_firecrawl.json"
 
 EXA_SEARCH: Final = "https://api.exa.ai/search"
 FIRECRAWL_PAPERS: Final = "https://api.firecrawl.dev/v2/search/research/papers"
@@ -301,57 +309,81 @@ def key_from_url(url: str) -> str:
 
 
 async def discover_baseline(
-    providers: Sequence[Any], query: dict[str, str], limiter: Limiter, *, system: str
+    providers: Sequence[AcademicProvider],
+    query: dict[str, str],
+    limiter: Limiter,
+    *,
+    system: str,
 ) -> Discovery:
-    """`B` / the shared half of `B_oa`: the production provider classes, unchanged.
+    """`B` / the shared half of `B_oa`: the production provider classes, asked as production asks.
 
-    Fanned out concurrently and merged, which is what `AcademicSource` does. Per-provider
-    failure is absorbed exactly as the rung absorbs it (§10.11: a provider returning nothing
-    is how it says it had nothing), and is counted rather than raised.
+    The rung's own sequence, minus its database and reranker: `query.build` analyses the
+    question, `plans.select` decides which of these providers the language routes to and at
+    what weight, each selected provider renders the plan into its own syntax, and
+    `fusion.fuse` merges the answers. Per-provider failure is absorbed exactly as the rung
+    absorbs it (§10.11: a provider returning nothing is how it says it had nothing), and is
+    counted rather than raised.
+
+    **It used to pass the student's sentence straight to `search`**, which is what the
+    providers accepted when item 6 ran. The query-construction change (`d8c7e0a`) gave
+    `search` a plan and a policy instead, and because every call sat inside the failure
+    absorption above, a re-run recorded a `TypeError` per provider and an empty baseline — a
+    stack that returns nothing, reported as a measurement. `eval/papers/raw-v1.jsonl` was taken
+    before that change, with the sentence shapes `tools/free_stack_retrieval.py`'s `before`
+    arm re-implements; a run of this arm now measures the stack as it ships.
     """
     out = Discovery(system=system, query_id=query["id"], language=query["language"])
     started = time.perf_counter()
     failures: list[str] = []
+    plan = build_plan(query["text"], language=query["language"])
+    policies = plans.select(
+        query["language"],
+        available=frozenset(provider.name for provider in providers),
+        translated=bool(plan.translated),
+    )
+    by_name = {provider.name: provider for provider in providers}
 
-    async def one(provider: Any) -> tuple[Any, ...]:
+    async def one(policy: ProviderPlan) -> tuple[ExternalCandidate, ...]:
         await limiter.acquire()
         try:
-            found: tuple[Any, ...] = await provider.search(
-                query["text"], language=query["language"], limit=LIMIT, timeout=30.0
+            return await by_name[policy.provider].search(
+                plan, policy=policy, language=query["language"], limit=LIMIT, timeout=30.0
             )
-            return found
         except Exception as error:
-            failures.append(f"{provider.name}: {type(error).__name__}")
+            failures.append(f"{policy.provider}: {type(error).__name__}")
             return ()
 
-    harvest = await asyncio.gather(*(one(provider) for provider in providers))
+    harvest = await asyncio.gather(*(one(policy) for policy in policies))
     out.latency_ms = (time.perf_counter() - started) * 1000
-    out.calls = len(providers)
+    out.calls = len(policies)
+    fused = fuse(
+        {policy.provider: found for policy, found in zip(policies, harvest, strict=True)},
+        weights={policy.provider: policy.weight for policy in policies},
+    )
     seen: set[str] = set()
-    for candidates in harvest:
-        for rank, candidate in enumerate(candidates):
-            key = candidate.canonical_id
-            if key.startswith("url:") or ":" not in key:
-                key = key_from_url(candidate.url) or key
-            if not key or key in seen:
-                continue
-            seen.add(key)
-            signals = candidate.signals
-            out.works.append(
-                Work(
-                    key=key,
-                    rank=rank,
-                    title=candidate.title,
-                    abstract=candidate.text,
-                    passage="",
-                    url=candidate.url,
-                    doi=(normalise_doi(candidate.external_ids.get("doi", "")) or ""),
-                    authors=(),
-                    year=getattr(signals, "year", None) if signals else None,
-                    venue=getattr(signals, "venue", "") if signals else "",
-                    language=candidate.language,
-                )
+    for candidate in fused:
+        key = candidate.canonical_id
+        if key.startswith("url:") or ":" not in key:
+            key = key_from_url(candidate.url) or key
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        signals = candidate.signals
+        out.works.append(
+            Work(
+                key=key,
+                rank=len(out.works),
+                title=candidate.title,
+                abstract=candidate.text,
+                passage="",
+                url=candidate.url,
+                doi=(normalise_doi(candidate.external_ids.get("doi", "")) or ""),
+                authors=(),
+                year=getattr(signals, "year", None) if signals else None,
+                venue=getattr(signals, "venue", "") if signals else "",
+                language=candidate.language,
             )
+        )
     if failures:
         out.error = "; ".join(sorted(set(failures)))
     return out
@@ -698,11 +730,15 @@ async def discover(args: argparse.Namespace) -> int:
     fire = Limiter(FIRECRAWL_QPS)
     base = Limiter(BASELINE_QPS)
 
-    async with httpx2.AsyncClient(timeout=90) as client:
+    async with clients.web(timeout=90) as client:
         providers = (
             DoajProvider(client),
             CrossrefProvider(client, contact_email=settings.crossref_contact_email),
-            PubMedProvider(client, api_key=settings.pubmed_api_key),
+            PubMedProvider(
+                client,
+                api_key=settings.pubmed_api_key,
+                contact_email=settings.crossref_contact_email,
+            ),
             ArxivProvider(client),
         )
         mailto = settings.crossref_contact_email or "hello@aimwarelabs.com"
@@ -727,7 +763,7 @@ async def discover(args: argparse.Namespace) -> int:
                 {
                     "_set": "papers-raw-v1",
                     "_item": "EULEN_BACKEND_ARCHITECTURE.md §33.1 item 6",
-                    "_preregistration": str(DIRECTORY / "PREREGISTRATION.md"),
+                    "_preregistration": recorded(DIRECTORY / "PREREGISTRATION.md"),
                     "_at": datetime.now(UTC).isoformat(),
                     "_queries": len(queries),
                     "_limit": LIMIT,
@@ -857,7 +893,6 @@ def pool_per_query(rows: Sequence[Discovery]) -> dict[str, dict[str, Work]]:
 
 
 async def grade(args: argparse.Namespace) -> int:
-    from openai import AsyncOpenAI
 
     settings = load_settings(Environment.LOCAL)
     if not settings.inference_api_key:
@@ -876,8 +911,8 @@ async def grade(args: argparse.Namespace) -> int:
                 row = json.loads(line)
                 done.add((row["query_id"], row["key"]))
 
-    client = AsyncOpenAI(api_key=settings.inference_api_key, base_url=settings.inference_base_url)
-    async with httpx2.AsyncClient(timeout=30) as http:
+    client = clients.model(settings)
+    async with clients.web(timeout=30) as http:
         recorder = spend_recorder(settings, http, Activity.PAPER_RETRIEVAL_COMPARISON)
         handle = GRADES.open("a" if done else "w", encoding="utf-8")
         try:
@@ -1074,7 +1109,7 @@ async def accessibility(args: argparse.Namespace) -> int:
         "sample_per_system": ACCESS_SAMPLE,
         "by_system": {},
     }
-    async with httpx2.AsyncClient(timeout=30) as client:
+    async with clients.web(timeout=30) as client:
         cache: dict[str, str] = {}
         for system in sorted(by_system):
             works = by_system[system]
@@ -1190,7 +1225,7 @@ def sample_for_rating(args: argparse.Namespace) -> int:
     return 0
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     run = sub.add_parser("discover", help="call every arm over the query set")
@@ -1202,7 +1237,7 @@ def main() -> int:
     judge = sub.add_parser("grade", help="grade the pooled works")
     judge.add_argument("--restart", action="store_true")
     sub.add_parser("report", help="build eval/launch/exa_vs_firecrawl.json")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.command == "discover":
         return asyncio.run(discover(args))
     if args.command == "sample-for-rating":

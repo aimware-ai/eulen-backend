@@ -8,13 +8,18 @@ is about 40 minutes of pure model time on four CPU threads, and the process did 
 So this measures fewer queries and says so. The paired interval will be wide and that is the honest
 consequence; the latency figures already decide the production question, and a ranking gain nobody
 can afford to compute cannot change it. What this can settle is whether a gain exists at all.
+
+**Every runtime figure in the report is read from the run that wrote it.** The memory after load,
+the torch build, the device, the thread count and the per-candidate cost were once literals copied
+from one manual reading, so any later run would have reported that machine's numbers as its own.
+They are measured now; `eval/launch/free_stack_rerank.json` predates the change and its values are
+that one reading.
 """
 
 from __future__ import annotations
 
 import json
 import math
-import pathlib
 import random
 import statistics
 import time
@@ -25,15 +30,16 @@ from rerankers import Reranker as RerankerFactory
 from tools.free_stack_ablation import as_candidate
 from tools.free_stack_retrieval import RELEVANT_AT, load_queries, to_works
 from tools.paper_retrieval_comparison import Work, paired
+from tools.paths import REPOSITORY_ROOT
 
 SEED = 20260919
 DEPTH = 10
 SAMPLE = 12
 """Queries per language. Twelve is what fits in the time the model actually takes."""
 
-RAW = pathlib.Path("eval/papers/free-stack-raw-v1.jsonl")
-GRADES = pathlib.Path("eval/papers/free-stack-grades-v1.jsonl")
-OUT = pathlib.Path("eval/launch/free_stack_rerank.json")
+RAW = REPOSITORY_ROOT / "eval/papers/free-stack-raw-v1.jsonl"
+GRADES = REPOSITORY_ROOT / "eval/papers/free-stack-grades-v1.jsonl"
+OUT = REPOSITORY_ROOT / "eval/launch/free_stack_rerank.json"
 MODEL = "BAAI/bge-reranker-v2-m3"
 
 
@@ -58,6 +64,19 @@ def ndcg(works: list[Work], table: dict[tuple[str, str], int], query_id: str) ->
     ideal = sorted(gains, reverse=True)
     idcg = sum((2**g - 1) / math.log2(i + 2) for i, g in enumerate(ideal))
     return dcg / idcg if idcg else 0.0
+
+
+def runtime_facts() -> dict[str, Any]:
+    """What the model is running on, read from this process rather than written down."""
+    import psutil
+    import torch
+
+    return {
+        "rss_after_load_mb": round(psutil.Process().memory_info().rss / 2**20),
+        "torch": str(torch.__version__),
+        "cuda": bool(torch.cuda.is_available()),
+        "threads": int(torch.get_num_threads()),
+    }
 
 
 def main() -> int:
@@ -99,13 +118,12 @@ def main() -> int:
         "bound": DEPTH,
         "sample_per_language": SAMPLE,
         "load_seconds": round(load_seconds, 1),
-        "rss_after_load_mb": 694,
-        "torch": "2.13.0+cpu",
-        "cuda": False,
-        "threads": 4,
-        "per_candidate_ms_measured": 2400,
+        **runtime_facts(),
+        "per_candidate_ms_measured": None,
         "results": {},
     }
+    ranked_ms = 0.0
+    ranked_candidates = 0
 
     for language in ("en", "ar"):
         ids = sorted(
@@ -123,6 +141,8 @@ def main() -> int:
             began = time.perf_counter()
             result = ranker.rank(queries[query_id]["text"], payload)
             latencies.append((time.perf_counter() - began) * 1000)
+            ranked_ms += latencies[-1]
+            ranked_candidates += len(payload)
             order = [
                 str(getattr(e.document, "text", "") or getattr(e.document, "content", ""))
                 for e in result.results
@@ -176,6 +196,9 @@ def main() -> int:
             flush=True,
         )
 
+    report["per_candidate_ms_measured"] = (
+        round(ranked_ms / ranked_candidates) if ranked_candidates else None
+    )
     OUT.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"wrote {OUT}", flush=True)  # noqa: T201
     return 0

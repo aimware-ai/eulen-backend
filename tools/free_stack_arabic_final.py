@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import math
-import pathlib
 import random
 import statistics
 from typing import Any, cast
@@ -17,15 +16,16 @@ from typing import Any, cast
 from tools.free_stack_ablation import as_candidate
 from tools.free_stack_retrieval import RELEVANT_AT, to_works
 from tools.paper_retrieval_comparison import Work, paired
+from tools.paths import REPOSITORY_ROOT
 
 SEED = 20260919
 DEPTH = 10
 CHOSEN = ("openalex", "crossref")
 
-CAMPAIGN = pathlib.Path("eval/papers/free-stack-raw-v1.jsonl")
-TRANSLATED = pathlib.Path("eval/papers/free-stack-translated-raw-v1.jsonl")
-GRADES = pathlib.Path("eval/papers/free-stack-grades-v1.jsonl")
-OUT = pathlib.Path("eval/launch/free_stack_arabic_final.json")
+CAMPAIGN = REPOSITORY_ROOT / "eval/papers/free-stack-raw-v1.jsonl"
+TRANSLATED = REPOSITORY_ROOT / "eval/papers/free-stack-translated-raw-v1.jsonl"
+GRADES = REPOSITORY_ROOT / "eval/papers/free-stack-grades-v1.jsonl"
+OUT = REPOSITORY_ROOT / "eval/launch/free_stack_arabic_final.json"
 
 
 def table() -> dict[tuple[str, str], int]:

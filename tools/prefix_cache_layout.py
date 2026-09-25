@@ -25,6 +25,11 @@ hand whichever ran second a saving that had nothing to do with its order.
 
 **Cheap by construction.** Every request asks for one output token, so the run pays for
 input and nothing else: a 2 x 8-turn sweep is a few tenths of a cent.
+
+**Every call is filed to §18.9's register** under `prefix_cache_measurement` (§32.72), with
+the provider's own `usage`, exactly as `tools/prefix_cache.py` files its sibling measurement.
+It used to report its cost only in its own output, which left the register a zero for spend
+that happened.
 """
 
 from __future__ import annotations
@@ -41,8 +46,11 @@ import httpx2
 
 from config import Environment, load_settings
 from eulen.accounts.models import Language
+from eulen.analytics.activity import Activity
 from eulen.inference.context import CONTEXT_CLOSE, CONTEXT_OPEN
 from eulen.inference.prompt import region_a
+from tools import clients
+from tools.spend import DevelopmentSpend, recorder, usage_from
 
 EXIT_OK: Final = 0
 EXIT_UNRUNNABLE: Final = 2
@@ -99,7 +107,10 @@ def _messages(turn: int, *, passages_last: bool, nonce: str) -> list[dict[str, s
 
 
 async def _ask(
-    http: httpx2.AsyncClient, settings: Any, messages: list[dict[str, str]]
+    http: httpx2.AsyncClient,
+    settings: Any,
+    messages: list[dict[str, str]],
+    spend: DevelopmentSpend,
 ) -> dict[str, int]:
     body = {
         "model": settings.inference_model,
@@ -117,6 +128,7 @@ async def _ask(
     prompt = int(usage["prompt_tokens"])
     details = usage.get("prompt_tokens_details") or {}
     cached = int(details.get("cached_tokens") or 0)
+    await spend.record(usage_from(usage))
     return {"prompt_tokens": prompt, "cached_tokens": cached, "uncached": prompt - cached}
 
 
@@ -126,7 +138,8 @@ async def run(*, turns: int) -> tuple[int, dict[str, Any]]:
         return EXIT_UNRUNNABLE, {"error": "The inference provider is not configured."}
 
     layouts: dict[str, list[dict[str, int]]] = {}
-    async with httpx2.AsyncClient(timeout=120.0) as http:
+    async with clients.web(timeout=120.0) as http:
+        spend = recorder(settings, http, Activity.PREFIX_CACHE_MEASUREMENT)
         for name, passages_last in (
             ("passages_before_history", False),
             ("passages_after_history", True),
@@ -135,7 +148,10 @@ async def run(*, turns: int) -> tuple[int, dict[str, Any]]:
             rows: list[dict[str, int]] = []
             for turn in range(1, turns + 1):
                 measured = await _ask(
-                    http, settings, _messages(turn, passages_last=passages_last, nonce=nonce)
+                    http,
+                    settings,
+                    _messages(turn, passages_last=passages_last, nonce=nonce),
+                    spend,
                 )
                 measured["turn"] = turn
                 rows.append(measured)
@@ -145,6 +161,7 @@ async def run(*, turns: int) -> tuple[int, dict[str, Any]]:
                     flush=True,
                 )
             layouts[name] = rows
+        spend_report = spend.report()
 
     rates = {
         "input": float(settings.inference_input_price_per_million),
@@ -191,6 +208,7 @@ async def run(*, turns: int) -> tuple[int, dict[str, Any]]:
         "input_cost_saved_share": (
             round(saved / before["input_cost_usd"], 4) if before["input_cost_usd"] else 0.0
         ),
+        "spend": spend_report,
     }
 
 

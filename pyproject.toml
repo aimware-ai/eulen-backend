@@ -369,6 +369,13 @@ dev = [
     # (`eulen/workspace/reference_manager/file_import.py`), so no untyped value travels
     # further than the function that produced it.
     "types-defusedxml>=0.7",
+    # `psutil` reads a process's resident memory portably — `resource` is POSIX-only and the
+    # tools run on Windows too. `tools/free_stack_rerank_bounded.py` records the reranker's
+    # footprint after load, which it used to write as a constant from one manual reading. It
+    # was already in the lock through `accelerate`; a direct import is a direct dependency.
+    # BSD-3. Its stubs are the same `mypy --strict` obligation as every `types-*` above.
+    "psutil>=7.0",
+    "types-psutil>=7.0",
 ]
 
 # The CPU-only PyTorch wheel index (§10.3, §30.1). `explicit = true` means nothing is

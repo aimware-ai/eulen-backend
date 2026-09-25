@@ -4,9 +4,9 @@
   "at": "2026-09-18",
   "preregistration": "eval/papers/PREREGISTRATION.md",
   "raw_evidence": {
-    "discoveries": "eval\\papers\\raw-v1.jsonl",
-    "grades": "eval\\papers\\grades-v1.jsonl",
-    "rater": "eval\\papers\\rater-v1.json"
+    "discoveries": "eval/papers/raw-v1.jsonl",
+    "grades": "eval/papers/grades-v1.jsonl",
+    "rater": "eval/papers/rater-v1.json"
   },
   "run": {
     "queries": 100,

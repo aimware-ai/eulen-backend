@@ -38,7 +38,7 @@ from typing import Final
 
 
 class Activity(StrEnum):
-    """§32.72's closed dimension. Nine members: Group D's eight, plus `product`.
+    """§32.72's closed dimension. Ten members: Group D's nine, plus `product`.
 
     The values are wire values on the Tinybird stream, so renaming one silently
     reclassifies every historical row that carried it. They are stable API surface in the
@@ -78,6 +78,15 @@ class Activity(StrEnum):
 
     DSPY_COMPILATION = "dspy_compilation"
     """§9.7's offline prompt compilation."""
+
+    REASONING_EFFORT_EVALUATION = "reasoning_effort_evaluation"
+    """`eval/thinking/`'s reasoning-effort sweep: the judge panel's own model calls.
+
+    Added 2026-09-25 by founder decision, after `tools/thinking_judge.py` was found spending
+    on two judge models with nowhere in the register to file it. The generations the judges
+    score are real turns on the metered path and stay `product`, for the reason
+    `tools/thinking_effort.py` gives; only the judging is development spend.
+    """
 
     PIXEL_RETRIEVAL_EXPERIMENT = "pixel_retrieval_experiment"
     """§33.1 item 5, if it is ever run.

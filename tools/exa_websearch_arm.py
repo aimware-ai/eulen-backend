@@ -30,7 +30,6 @@ import json
 import random
 from dataclasses import asdict
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any, Final
 
 import httpx2
@@ -48,6 +47,8 @@ from eulen.knowledge.external.websearch import (
     WebSearch,
 )
 from eulen.knowledge.runtime import build_fetch_policy, build_host_throttle
+from tools import clients
+from tools.paths import REPOSITORY_ROOT, recorded
 from tools.spend import DevelopmentSpend
 from tools.spend import recorder as spend_recorder
 from tools.websearch_provider import (
@@ -66,8 +67,8 @@ from tools.websearch_provider import (
     score,
 )
 
-REPORT: Final = Path("eval/launch/exa_websearch_arm.json")
-RAW: Final = Path("eval/papers/websearch-raw-v1.jsonl")
+REPORT: Final = REPOSITORY_ROOT / "eval/launch/exa_websearch_arm.json"
+RAW: Final = REPOSITORY_ROOT / "eval/papers/websearch-raw-v1.jsonl"
 SEED: Final = 20260918
 ARM: Final = "B_language_hinted"
 """Only the language-hinted arm.
@@ -145,7 +146,7 @@ async def run(args: argparse.Namespace) -> int:
         queries = [q for q in queries if int(q["id"].split("-")[1]) <= args.limit_queries]
 
     policy = build_fetch_policy(settings)
-    http = httpx2.AsyncClient()
+    http = clients.web()
     providers: list[WebSearch] = [
         ExaSearch(exa_key, client=http),
         BraveSearch(brave_key, client=http, policy=policy),
@@ -308,19 +309,19 @@ def build_report(
         "spend": spend.report(),
         "bootstrap_resamples": BOOTSTRAP,
         "seed": SEED,
-        "raw_evidence": str(RAW),
+        "raw_evidence": recorded(RAW),
         "summary": summary,
     }
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--limit-queries", type=int, default=0)
     parser.add_argument("--fetch-concurrency", type=int, default=6)
     parser.add_argument("--call-budget", type=int, default=440)
     parser.add_argument("--attempts", type=int, default=3)
     parser.add_argument("--discovery-timeout", type=float, default=20.0)
-    return asyncio.run(run(parser.parse_args()))
+    return asyncio.run(run(parser.parse_args(argv)))
 
 
 if __name__ == "__main__":

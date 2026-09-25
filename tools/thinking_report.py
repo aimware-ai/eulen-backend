@@ -40,6 +40,7 @@ import numpy as np
 from scipy import stats
 
 from config import Environment, load_settings
+from config.base import AppSettings
 from tools.thinking_effort import deduplicate
 from tools.thinking_judge import DIMENSIONS
 
@@ -420,7 +421,40 @@ def _language_costs(arm_rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def subscription_projection(money: dict[str, dict[str, Any]]) -> dict[str, Any]:
+@dataclass(frozen=True, slots=True)
+class CreditModel:
+    """The §18 credit model a projection is computed under.
+
+    **An input, not a lookup.** The projection used to read the live settings, so the
+    committed `statistics-*.json` stopped being reproducible from the raw rows beside them
+    the moment the credit model moved: the 2026-09-22 re-peg changed the charge and every
+    capacity after these statistics were computed. Everything else in `analyse` is a function
+    of the committed evidence; with the model an explicit input, so is this, and a record
+    reproduces under the model it was made with (`tests/tools/test_thinking_report.py`).
+    """
+
+    charged_per_turn: float
+    """A default-dial turn's charge: the Medium weight plus `w_aux` (§18.3)."""
+
+    credit_cost_usd: float
+    windows: dict[str, tuple[float, float]]
+    """Each tier's general-pool capacities, `(5h, 5d)`."""
+
+    @classmethod
+    def from_settings(cls, settings: AppSettings) -> CreditModel:
+        """The model this deployment runs today."""
+        return cls(
+            charged_per_turn=settings.credit_weight_medium + settings.credit_weight_auxiliary,
+            credit_cost_usd=settings.credit_cost_usd,
+            windows={
+                "idle": (settings.credits_idle_5h, settings.credits_idle_5d),
+                "mach": (settings.credits_mach_5h, settings.credits_mach_5d),
+                "escape": (settings.credits_escape_5h, settings.credits_escape_5d),
+            },
+        )
+
+
+def subscription_projection(money: dict[str, dict[str, Any]], model: CreditModel) -> dict[str, Any]:
     """What each arm costs under §18's own buckets, per tier.
 
     **What a student is charged does not move with the arm, and that is the point.**
@@ -433,13 +467,8 @@ def subscription_projection(money: dict[str, dict[str, Any]]) -> dict[str, Any]:
     window at each tier, which is what §18.1's recalibration trigger and §25.2's margin
     math are actually about.
     """
-    settings = load_settings(Environment.LOCAL)
-    charged = settings.credit_weight_medium + settings.credit_weight_auxiliary
-    windows = {
-        "idle": (settings.credits_idle_5h, settings.credits_idle_5d),
-        "mach": (settings.credits_mach_5h, settings.credits_mach_5d),
-        "escape": (settings.credits_escape_5h, settings.credits_escape_5d),
-    }
+    charged = model.charged_per_turn
+    windows = model.windows
     by_arm: dict[str, Any] = {}
     for arm, figures in money.items():
         per_turn = figures.get("usd_per_turn_mean")
@@ -462,7 +491,7 @@ def subscription_projection(money: dict[str, dict[str, Any]]) -> dict[str, Any]:
         "_what": "Cost to Eulen of one fully exhausted general-pool window, per tier and "
         "per arm. Turns per window are identical across arms because the charge is.",
         "charged_credits_per_turn": round(charged, 3),
-        "credit_cost_usd": settings.credit_cost_usd,
+        "credit_cost_usd": model.credit_cost_usd,
         "turns_per_window": {
             tier: {
                 "five_hour": round(five / charged, 1),
@@ -571,9 +600,25 @@ def compare(
     }
 
 
-def analyse(split: str, *, cost_ceiling_usd: float | None = None) -> dict[str, Any]:
-    rows = deduplicate(_read(THINKING / "runs" / f"{split}.jsonl"))
-    judgments = _read(THINKING / "judgments" / f"{split}.jsonl")
+def analyse(
+    split: str,
+    *,
+    cost_ceiling_usd: float | None = None,
+    credit_model: CreditModel | None = None,
+    directory: Path = THINKING,
+) -> dict[str, Any]:
+    """The whole statistics document for one split.
+
+    `credit_model` defaults to the one this deployment runs; pass the model a record was
+    made under to reproduce that record (see `CreditModel`).
+    """
+    model = (
+        credit_model
+        if credit_model is not None
+        else CreditModel.from_settings(load_settings(Environment.LOCAL))
+    )
+    rows = deduplicate(_read(directory / "runs" / f"{split}.jsonl"))
+    judgments = _read(directory / "judgments" / f"{split}.jsonl")
     if not rows or not judgments:
         return {"error": f"missing runs or judgments for split {split!r}"}
 
@@ -748,7 +793,7 @@ def analyse(split: str, *, cost_ceiling_usd: float | None = None) -> dict[str, A
 
     # ---- economics and the frontier ------------------------------------------------------
     money = economics(rows)
-    projection = subscription_projection(money)
+    projection = subscription_projection(money, model)
     frontier_input = {
         arm: {
             "composite": per_arm[arm]["pooled"]["composite"],
@@ -944,7 +989,7 @@ def apply_decision_rule(
     }
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="thinking_report")
     parser.add_argument("--split", default="primary", choices=("primary", "holdout"))
     parser.add_argument(
@@ -956,16 +1001,31 @@ def main() -> int:
         "case the decision reports the candidate and flags the pending decision rather "
         "than applying a ceiling nobody approved.",
     )
-    arguments = parser.parse_args()
-    payload = _finite(analyse(arguments.split, cost_ceiling_usd=arguments.cost_ceiling))
-    destination = THINKING / f"statistics-{arguments.split}.json"
-    destination.write_text(
-        json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
-        encoding="utf-8",
+    parser.add_argument(
+        "--directory",
+        type=Path,
+        default=THINKING,
+        help="Where the runs and judgments are read from and the statistics written to.",
     )
-    print(json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False)[:8000])  # noqa: T201
+    arguments = parser.parse_args(argv)
+    payload = _finite(
+        analyse(
+            arguments.split,
+            cost_ceiling_usd=arguments.cost_ceiling,
+            directory=arguments.directory,
+        )
+    )
+    text = render(payload)
+    destination = arguments.directory / f"statistics-{arguments.split}.json"
+    destination.write_text(text, encoding="utf-8")
+    print(text[:8000])  # noqa: T201
     print(f"\nwrote {destination}")  # noqa: T201
     return 0 if "error" not in payload else 2
+
+
+def render(payload: dict[str, Any]) -> str:
+    """The statistics document exactly as it is committed: indented, UTF-8, strict JSON."""
+    return json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
 
 
 if __name__ == "__main__":

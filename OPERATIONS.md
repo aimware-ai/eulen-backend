@@ -620,14 +620,15 @@ contract a student experiences is intact.
 
 ### The two outbound pacing controls, and what moves them
 
-Both are politeness promises Eulen makes on a third party's behalf, both are Redis-backed so
-they hold across replicas, and both are read from configuration rather than kept as constants
-in the code that uses them.
+Both are politeness promises Eulen makes on a third party's behalf, and both are Redis-backed
+so they hold across replicas. They are set in different places, deliberately: a per-host rate
+is Eulen's own norm and is configuration, while a vendor's ceiling is a fact about that vendor
+and lives in code (§32.73, §30.3 — no vendor-named variables).
 
-| Control | Setting | Default | What it promises |
+| Control | Where it is set | Default | What it promises |
 |---|---|---|---|
 | Per-host fetch rate (§21.4) | `FETCH_HOST_REQUESTS_PER_MINUTE` | **60/min (1/s)** | that no single host sees more than a request a second from Eulen, fleet-wide, with a burst of 6 covering one turn's own fetches |
-| Search-vendor discovery rate (§32.11) | `WEB_SEARCH_REQUESTS_PER_SECOND` | **5/s** | an order of magnitude under Brave's published 50 req/s, and the only bound on a burst of simultaneous turns |
+| Search-vendor discovery rate (§32.11, §32.73) | `eulen/knowledge/external/pacing.py` `POLICIES` — no environment variable | **Brave 5/s, Tavily 1/s** | Brave an order of magnitude under its published 50 req/s; Tavily, which publishes no figure, at §21.4's one-a-second norm; the only bound on a burst of simultaneous turns |
 
 **Raising either is a politeness decision rather than a tuning one.** 60/min is the standing
 norm for an identified crawler that obeys `429`/`Retry-After`, and 5/s is a tenth of the only

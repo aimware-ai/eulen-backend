@@ -59,10 +59,11 @@ from pathlib import Path
 from typing import Any, Final
 
 from tools.paper_retrieval_comparison import BOOTSTRAP, RELEVANT_AT, paired
+from tools.paths import REPOSITORY_ROOT
 
-RAW: Final = Path("eval/papers/free-stack-raw-v1.jsonl")
-GRADES: Final = Path("eval/papers/free-stack-grades-v1.jsonl")
-OUTPUT: Final = Path("eval/launch/free_stack_ndcg.json")
+RAW: Final = REPOSITORY_ROOT / "eval/papers/free-stack-raw-v1.jsonl"
+GRADES: Final = REPOSITORY_ROOT / "eval/papers/free-stack-grades-v1.jsonl"
+OUTPUT: Final = REPOSITORY_ROOT / "eval/launch/free_stack_ndcg.json"
 
 DEPTHS: Final[tuple[int, ...]] = (5, 10, 20)
 """The depths reported. Ten is the production rung's own depth; five and twenty bound the

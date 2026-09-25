@@ -37,15 +37,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import pathlib
 import random
 import re
 import statistics
 import time
 from dataclasses import asdict, dataclass, field
 from typing import Any, Final
-
-import httpx2
 
 from config import load_settings
 from eulen.analytics.activity import Activity
@@ -57,9 +54,11 @@ from eulen.knowledge.external.providers.doaj import DoajProvider
 from eulen.knowledge.external.providers.pubmed import PubMedProvider
 from eulen.knowledge.external.providers.springer import SpringerProvider
 from eulen.knowledge.sources import SourceKind
+from tools import clients
 from tools.free_stack_ablation import as_candidate
 from tools.free_stack_retrieval import LIMIT, RELEVANT_AT, load_queries, to_works
 from tools.paper_retrieval_comparison import Limiter, Work, grade_batch, paired
+from tools.paths import REPOSITORY_ROOT
 from tools.spend import DevelopmentSpend, usage_from
 from tools.spend import recorder as spend_recorder
 
@@ -67,11 +66,11 @@ SEED: Final = 20260919
 ARABIC: Final = "ar"
 """The language under test. English already has all six providers and does not need this path."""
 
-TERMS_PATH: Final = pathlib.Path("eval/papers/free-stack-translation-terms.json")
-RAW_PATH: Final = pathlib.Path("eval/papers/free-stack-translated-raw-v1.jsonl")
-LAUNCH_PATH: Final = pathlib.Path("eval/launch/free_stack_translation.json")
-CAMPAIGN_RAW: Final = pathlib.Path("eval/papers/free-stack-raw-v1.jsonl")
-GRADES_PATH: Final = pathlib.Path("eval/papers/free-stack-grades-v1.jsonl")
+TERMS_PATH: Final = REPOSITORY_ROOT / "eval/papers/free-stack-translation-terms.json"
+RAW_PATH: Final = REPOSITORY_ROOT / "eval/papers/free-stack-translated-raw-v1.jsonl"
+LAUNCH_PATH: Final = REPOSITORY_ROOT / "eval/launch/free_stack_translation.json"
+CAMPAIGN_RAW: Final = REPOSITORY_ROOT / "eval/papers/free-stack-raw-v1.jsonl"
+GRADES_PATH: Final = REPOSITORY_ROOT / "eval/papers/free-stack-grades-v1.jsonl"
 
 RATES: Final = {
     "doaj": 2.0,
@@ -186,11 +185,10 @@ async def ask_terms(
 
 async def terms() -> int:
     settings = load_settings()
-    from openai import AsyncOpenAI
 
     rows = [row for row in load_queries(0) if row["language"] == ARABIC]
-    client = AsyncOpenAI(api_key=settings.inference_api_key, base_url=settings.inference_base_url)
-    async with httpx2.AsyncClient(timeout=30) as http:
+    client = clients.model(settings)
+    async with clients.web(timeout=30) as http:
         spend = spend_recorder(settings, http, Activity.PAPER_RETRIEVAL_COMPARISON)
         asked = [await ask_terms(client, settings, row, spend) for row in rows]
 
@@ -250,7 +248,7 @@ async def translated_arm() -> int:
     limiters = {name: Limiter(rate) for name, rate in RATES.items()}
 
     rows: list[dict[str, Any]] = []
-    async with httpx2.AsyncClient(
+    async with clients.web(
         headers={"User-Agent": "EulenBot/1.0 (+https://eulen.ai/bot)"}, timeout=60.0
     ) as client:
         built: dict[str, Any] = {
@@ -383,7 +381,6 @@ async def grade() -> int:
     discipline holds: one grader, one file, one scale, and no previously graded pair changed.
     """
     settings = load_settings()
-    from openai import AsyncOpenAI
 
     from tools.paper_retrieval_comparison import GRADE_BATCH
 
@@ -407,10 +404,10 @@ async def grade() -> int:
                 stored = json.loads(line)
                 done.add((stored["query_id"], stored["key"]))
 
-    client = AsyncOpenAI(api_key=settings.inference_api_key, base_url=settings.inference_base_url)
+    client = clients.model(settings)
     rng = random.Random(SEED)
     added = 0
-    async with httpx2.AsyncClient(timeout=30) as http:
+    async with clients.web(timeout=30) as http:
         spend = spend_recorder(settings, http, Activity.PAPER_RETRIEVAL_COMPARISON)
         with GRADES_PATH.open("a", encoding="utf-8") as handle:
             for query_id, works in pool.items():

@@ -31,7 +31,6 @@ import time
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
-from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final
 from urllib.parse import quote
@@ -48,12 +47,15 @@ from eulen.knowledge.external.providers.doaj import _as_candidate as doaj_candid
 from eulen.knowledge.external.providers.openalex import WORKS_ENDPOINT as OPENALEX_ENDPOINT
 from eulen.knowledge.external.providers.openalex import _as_candidate as openalex_candidate
 from eulen.knowledge.external.providers.pubmed import EFETCH, ESEARCH, OPEN_ACCESS_FILTER
+from eulen.knowledge.external.providers.pubmed import _as_candidate as pubmed_candidate
 from eulen.knowledge.external.providers.springer import OPEN_ACCESS_ENDPOINT
 from eulen.knowledge.external.providers.springer import _as_candidate as springer_candidate
+from tools import clients
 from tools.paper_retrieval_comparison import Limiter
+from tools.paths import REPOSITORY_ROOT, recorded
 
-QUERIES: Final = Path("eval/websearch/queries-v1.json")
-OUTPUT: Final = Path("eval/papers/free-stack-probes.json")
+QUERIES: Final = REPOSITORY_ROOT / "eval/websearch/queries-v1.json"
+OUTPUT: Final = REPOSITORY_ROOT / "eval/papers/free-stack-probes.json"
 
 RATES: Final[Mapping[str, float]] = MappingProxyType(
     {
@@ -250,7 +252,20 @@ async def pubmed_shape(
             },
             timeout=30.0,
         )
-        shape.kept = records.text.count("<article ")
+        if records.status_code != 200:
+            shape.error = f"efetch {records.status_code}: {records.text[:200]}"
+            return shape
+        from eulen.knowledge.external.providers import parse_xml
+
+        # Counted by the production parser, as every other provider's `kept` is. Counting the
+        # `<article ` substring instead reported every fetched record as kept — groundable or
+        # not — and missed an element written without attributes.
+        root = parse_xml("pubmed", records.text)
+        shape.kept = sum(
+            1
+            for article in root.iter("article")
+            if pubmed_candidate(article, language="en") is not None
+        )
     return shape
 
 
@@ -448,7 +463,7 @@ async def run(limit: int, wanted: frozenset[str]) -> int:
     probes: list[ProviderProbe] = []
     credit_total = 0
 
-    async with httpx2.AsyncClient(
+    async with clients.web(
         headers={"User-Agent": "EulenBot/1.0 (+https://eulen.ai/bot)"}
     ) as client:
         for row in queries:
@@ -477,7 +492,7 @@ async def run(limit: int, wanted: frozenset[str]) -> int:
         "_sample": {
             "queries_per_language": limit,
             "rule": "evenly spaced over the sorted query ids, so the sample is reproducible",
-            "source": str(QUERIES),
+            "source": recorded(QUERIES),
         },
         "_openalex_credits_used": credit_total,
         "_openalex_credit_budget": 10000,

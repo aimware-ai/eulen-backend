@@ -38,6 +38,7 @@ through the same stream, and `report()` carries whichever the run actually spent
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -380,13 +381,17 @@ def usage_from(block: Any) -> Usage:
     A missing or unparseable block yields an empty `Usage` rather than a guess. §12's test
     list requires these counts to *equal* the provider's own, and a fabricated number is
     the one thing that cannot satisfy that.
+
+    **Either shape the block arrives in**: the SDK's typed object, or the decoded JSON a
+    harness that speaks raw HTTP holds. One reader for both, so the uncached-remainder rule
+    below cannot be applied in one place and forgotten in another.
     """
     if block is None:
         return Usage()
-    prompt = int(getattr(block, "prompt_tokens", 0) or 0)
-    completion = int(getattr(block, "completion_tokens", 0) or 0)
-    details = getattr(block, "prompt_tokens_details", None)
-    cached = int(getattr(details, "cached_tokens", 0) or 0) if details is not None else 0
+    prompt = int(_field(block, "prompt_tokens") or 0)
+    completion = int(_field(block, "completion_tokens") or 0)
+    details = _field(block, "prompt_tokens_details")
+    cached = int(_field(details, "cached_tokens") or 0) if details is not None else 0
     return Usage(
         # `prompt_tokens` is the total; the ledger's `input_tokens` is the **uncached
         # remainder**, because adding the two would bill the cached portion twice
@@ -395,6 +400,13 @@ def usage_from(block: Any) -> Usage:
         cached_input_tokens=cached,
         output_tokens=completion,
     )
+
+
+def _field(block: Any, name: str) -> Any:
+    """One field of a usage block, whether it is a mapping or an attribute-bearing object."""
+    if isinstance(block, Mapping):
+        return block.get(name)
+    return getattr(block, name, None)
 
 
 CACHE_BLOCK_TOKENS: Final = 1024

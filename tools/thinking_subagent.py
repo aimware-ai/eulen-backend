@@ -38,6 +38,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Final
 
+from tools.paths import recorded
 from tools.thinking_effort import deduplicate
 from tools.thinking_judge import (
     DIMENSIONS,
@@ -203,7 +204,7 @@ def emit(
             + "\n",
             encoding="utf-8",
         )
-        batches.append(str(path.relative_to(REPOSITORY_ROOT)).replace("\\", "/"))
+        batches.append(recorded(path))
 
     (directory / "manifest.json").write_text(
         json.dumps({"seed": seed, "items": manifest}, indent=1, ensure_ascii=False) + "\n",
@@ -219,9 +220,7 @@ def emit(
         "batches": batches,
         "per_arm_language": dict(sorted(per_arm.items())),
         "seed": seed,
-        "manifest": str((directory / "manifest.json").relative_to(REPOSITORY_ROOT)).replace(
-            "\\", "/"
-        ),
+        "manifest": recorded(directory / "manifest.json"),
     }
 
 
@@ -321,7 +320,7 @@ def ingest(split: str) -> dict[str, Any]:
     }
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="thinking_subagent")
     parser.add_argument("action", choices=("emit", "ingest"))
     parser.add_argument("--split", default="primary", choices=("primary", "holdout"))
@@ -335,7 +334,7 @@ def main() -> int:
         "PREREGISTRATION.md §12c — it exists for the sub-agent safety filter, and it "
         "never touches the deciding composite.",
     )
-    arguments = parser.parse_args()
+    arguments = parser.parse_args(argv)
     if arguments.action == "emit":
         payload = emit(
             arguments.split,

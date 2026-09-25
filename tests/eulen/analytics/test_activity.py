@@ -79,7 +79,7 @@ register gained a ninth activity.
 
 
 def group_d_activities() -> set[str]:
-    """The eight `activity` values §18.9's Group D table names.
+    """The nine `activity` values §18.9's Group D table names.
 
     The table's own header cell is literally `` `activity` ``, so it matches the row
     pattern and is dropped by name — the alternative is a pattern that has to know the
@@ -93,10 +93,10 @@ def group_d_activities() -> set[str]:
 
 
 def test_the_enum_covers_group_d_exactly_plus_product() -> None:
-    """§32.72's shape: Group D's eight activities, plus the value every request carries."""
+    """§32.72's shape: Group D's nine activities, plus the value every request carries."""
     register = group_d_activities()
 
-    assert len(register) == 8, register
+    assert len(register) == 9, register
     assert {activity.value for activity in DEVELOPMENT_ACTIVITIES} == register
     assert {activity.value for activity in Activity} == register | {"product"}
 

@@ -77,6 +77,7 @@ from eulen.knowledge.external.providers.doaj import NAME as DOAJ
 from eulen.knowledge.external.providers.doaj import _expression as doaj_expression
 from eulen.knowledge.external.query import Rung, build
 from eulen.knowledge.models import DocumentKind
+from tools import clients
 from tools.free_stack_retrieval import LIMIT, to_works
 from tools.paper_retrieval_comparison import (
     GRADE_BATCH,
@@ -85,16 +86,17 @@ from tools.paper_retrieval_comparison import (
     grade_batch,
     paired,
 )
+from tools.paths import REPOSITORY_ROOT, recorded
 from tools.spend import DevelopmentSpend
 from tools.spend import recorder as spend_recorder
 
-QUERIES: Final = Path("eval/websearch/queries-v1.json")
-EVIDENCE: Final = Path("eval/papers/free-stack-doaj.json")
-ARM: Final = Path("eval/papers/free-stack-doaj-arm.jsonl")
-NEW_GRADES: Final = Path("eval/papers/free-stack-doaj-grades.jsonl")
-CAMPAIGN: Final = Path("eval/papers/free-stack-raw-v1.jsonl")
-CAMPAIGN_GRADES: Final = Path("eval/papers/free-stack-grades-v1.jsonl")
-HISTORY_GRADES: Final = Path("eval/papers/grades-v1.jsonl")
+QUERIES: Final = REPOSITORY_ROOT / "eval/websearch/queries-v1.json"
+EVIDENCE: Final = REPOSITORY_ROOT / "eval/papers/free-stack-doaj.json"
+ARM: Final = REPOSITORY_ROOT / "eval/papers/free-stack-doaj-arm.jsonl"
+NEW_GRADES: Final = REPOSITORY_ROOT / "eval/papers/free-stack-doaj-grades.jsonl"
+CAMPAIGN: Final = REPOSITORY_ROOT / "eval/papers/free-stack-raw-v1.jsonl"
+CAMPAIGN_GRADES: Final = REPOSITORY_ROOT / "eval/papers/free-stack-grades-v1.jsonl"
+HISTORY_GRADES: Final = REPOSITORY_ROOT / "eval/papers/grades-v1.jsonl"
 
 RATE_PER_SECOND: Final = 2.0
 """DOAJ's documented rate, from its API FAQ, and the rate every request here is held to.
@@ -196,6 +198,14 @@ class Round:
     spacing_seconds: float
     vantage: str
     probes: tuple[EndpointProbe, ...]
+
+
+def now() -> datetime:
+    """The clock every record this tool writes is stamped with.
+
+    One seam rather than a call at each field, so a reproduction test can hold time still and
+    compare a regenerated record with the committed one byte for byte."""
+    return datetime.now(UTC)
 
 
 def load_queries() -> list[dict[str, Any]]:
@@ -348,9 +358,7 @@ async def probe(spacing: float, vantage: str, only: frozenset[str]) -> int:
     probes: list[EndpointProbe] = []
     endpoints = [endpoint for endpoint in probe_matrix() if not only or endpoint.label in only]
 
-    async with httpx2.AsyncClient(
-        headers={"User-Agent": USER_AGENT}, timeout=HTTP_TIMEOUT
-    ) as client:
+    async with clients.web(headers={"User-Agent": USER_AGENT}, timeout=HTTP_TIMEOUT) as client:
         for index, endpoint in enumerate(endpoints):
             if index:
                 # The rate limit is the vendor's; the extra gap is this investigation's. Both
@@ -368,7 +376,7 @@ async def probe(spacing: float, vantage: str, only: frozenset[str]) -> int:
         asdict(
             Round(
                 round=len(rounds) + 1,
-                at=datetime.now(UTC).isoformat(),
+                at=now().isoformat(),
                 rate_per_second=RATE_PER_SECOND,
                 spacing_seconds=spacing,
                 vantage=vantage,
@@ -426,7 +434,7 @@ async def arm(limit_queries: int, spacing: float) -> int:
     async def pace(_request: httpx2.Request) -> None:
         await limiter.acquire()
 
-    async with httpx2.AsyncClient(
+    async with clients.web(
         headers={"User-Agent": USER_AGENT},
         timeout=HTTP_TIMEOUT,
         event_hooks={"request": [pace]},
@@ -475,7 +483,7 @@ async def arm(limit_queries: int, spacing: float) -> int:
     document = read_evidence()
     document["arm"] = {
         "_what": "The production DOAJ provider asked the Arabic queries, paced to DOAJ's rate.",
-        "_at": datetime.now(UTC).isoformat(),
+        "_at": now().isoformat(),
         "queries": len(recorded),
         "works": sum(len(item.works) for item in recorded),
         "queries_without_works": sum(1 for item in recorded if not item.works),
@@ -499,7 +507,7 @@ def write_arm(recorded: list[ArmQuery], contaminated: list[str]) -> None:
     ARM.parent.mkdir(parents=True, exist_ok=True)
     header = {
         "_set": "free-stack-doaj-arm-v1",
-        "_at": datetime.now(UTC).isoformat(),
+        "_at": now().isoformat(),
         "_limit": LIMIT,
         "_provider": DOAJ,
         "_rate_per_second": RATE_PER_SECOND,
@@ -655,10 +663,9 @@ async def grade_new(
     `spend` is the caller's, not one built here: this runs once per query with pending works,
     and a recorder per call would report a per-query total rather than the run's.
     """
-    from openai import AsyncOpenAI
 
     settings = load_settings()
-    client = AsyncOpenAI(api_key=settings.inference_api_key, base_url=settings.inference_base_url)
+    client = clients.model(settings)
     query = {"id": query_id, "language": language, "text": text}
     shuffled = list(pending)
     random.Random(SEED).shuffle(shuffled)
@@ -724,7 +731,7 @@ async def measure() -> int:
             "The Arabic arm as the campaign measured it, against the same arm with DOAJ's own "
             "answers composed in through the production fuser and the Arabic plan's weights."
         ),
-        "_at": datetime.now(UTC).isoformat(),
+        "_at": now().isoformat(),
         "reconstruction": {
             "matched": matched,
             "checked": checked,
@@ -764,7 +771,7 @@ async def measure() -> int:
     baseline: list[float] = []
     composed: list[float] = []
     reach: list[dict[str, Any]] = []
-    async with httpx2.AsyncClient(timeout=30) as http:
+    async with clients.web(timeout=30) as http:
         spend = spend_recorder(load_settings(), http, Activity.PAPER_RETRIEVAL_COMPARISON)
         for row in after_rows:
             with_doaj = {**row.per_provider, DOAJ: tuple(doaj_works.get(row.query_id, ()))}
@@ -931,8 +938,8 @@ def history() -> int:
             "Every work in the last grade set DOAJ could answer into that the DOAJ provider "
             "itself returned, with the grade it was given."
         ),
-        "_at": datetime.now(UTC).isoformat(),
-        "source": str(HISTORY_GRADES),
+        "_at": now().isoformat(),
+        "source": recorded(HISTORY_GRADES),
         "identified_by": (
             "keys prefixed `doaj:`, which only `DoajProvider._as_candidate` writes, for a record "
             "whose only identifier is DOAJ's own article id"
@@ -1024,7 +1031,7 @@ def read_capture(path: Path, *, vantage: str, captured_by: str) -> list[Captured
             status=int(entry["status"]) if entry.get("status") is not None else None,
             vantage=vantage,
             captured_by=captured_by,
-            captured_at=str(entry.get("at") or datetime.now(UTC).isoformat()),
+            captured_at=str(entry.get("at") or now().isoformat()),
             body=str(entry.get("body") or "")[:BODY_PREVIEW_CHARACTERS],
             body_characters=len(str(entry.get("body") or "")),
             body_truncated=len(str(entry.get("body") or "")) > BODY_PREVIEW_CHARACTERS,
@@ -1090,7 +1097,7 @@ def read_evidence() -> dict[str, Any]:
 
 def write_evidence(document: dict[str, Any]) -> None:
     """Write the evidence document, with the timestamp of its last update."""
-    document["_at"] = datetime.now(UTC).isoformat()
+    document["_at"] = now().isoformat()
     EVIDENCE.parent.mkdir(parents=True, exist_ok=True)
     EVIDENCE.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 

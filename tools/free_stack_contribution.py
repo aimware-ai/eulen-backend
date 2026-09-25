@@ -58,10 +58,11 @@ from tools.free_stack_ndcg import (
 )
 from tools.free_stack_retrieval import to_works
 from tools.paper_retrieval_comparison import RELEVANT_AT, Work, paired
+from tools.paths import REPOSITORY_ROOT
 
-RAW: Final = Path("eval/papers/free-stack-raw-v1.jsonl")
-GRADES: Final = Path("eval/papers/free-stack-grades-v1.jsonl")
-OUTPUT: Final = Path("eval/launch/free_stack_contribution.json")
+RAW: Final = REPOSITORY_ROOT / "eval/papers/free-stack-raw-v1.jsonl"
+GRADES: Final = REPOSITORY_ROOT / "eval/papers/free-stack-grades-v1.jsonl"
+OUTPUT: Final = REPOSITORY_ROOT / "eval/launch/free_stack_contribution.json"
 
 DEPTH: Final = 10
 """The production rung's own depth, and the depth every contribution figure is stated at."""
