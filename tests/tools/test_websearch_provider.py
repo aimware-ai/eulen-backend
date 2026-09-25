@@ -198,7 +198,7 @@ def _tavily(requests: list[dict[str, Any]]) -> Any:
     def respond(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         requests.append(body)
-        if any("؀" <= character <= "ۿ" for character in body["query"]):
+        if any("\u0600" <= character <= "\u06ff" for character in body["query"]):
             return httpx.Response(200, json={"results": []})
         results = [
             {"url": "https://english.example/tavily", "title": "t", "content": "c"},

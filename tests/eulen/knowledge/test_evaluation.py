@@ -240,6 +240,74 @@ def test_an_unrecognised_silo_expectation_is_refused() -> None:
         ).validate()
 
 
+def test_duplicate_ids_and_an_unlabelled_pair_are_refused_together() -> None:
+    """A duplicate id makes two rows one and silently shrinks the set; a pair with no
+    relevant chunk can never be scored. Every problem is named in one refusal, so a
+    hand-edited set is fixed in one pass rather than one error at a time."""
+    pair = GoldPair(
+        id="en-1",
+        query="q",
+        language="en",
+        relevant_chunk_ids=(),
+        supporting_quote="separates",
+    )
+    duplicated = _minimal(pairs=(pair, pair))
+
+    with pytest.raises(GoldSetError) as refused:
+        duplicated.validate()
+
+    message = str(refused.value)
+    assert "duplicate pair ids: en-1" in message
+    assert "pair en-1 labels no relevant chunk" in message
+    assert "the set holds no ar pairs" in message
+
+
+def test_a_chunk_is_traced_back_to_its_document() -> None:
+    loaded = _minimal()
+
+    [document] = loaded.documents
+    assert loaded.document_of("c1") is document
+    assert loaded.document_of("no-such-chunk") is None
+
+
+@pytest.mark.parametrize(
+    ("pairs_file", "message"),
+    [
+        (None, "missing pairs.jsonl"),
+        ('{"id": "en-1"\n', "line 1 is not valid JSON"),
+        ('\n["a list"]\n', "line 2 is not a JSON object"),
+    ],
+    ids=["absent", "malformed", "not-an-object"],
+)
+def test_a_pairs_file_that_cannot_be_read_is_refused_by_line(
+    tmp_path: Path, pairs_file: str | None, message: str
+) -> None:
+    """A hand-edited JSONL file fails where the edit went wrong, and says which line."""
+    (tmp_path / gold_set.MANIFEST_FILE).write_text(
+        json.dumps({"version": "v", "description": "d"}), encoding="utf-8"
+    )
+    (tmp_path / gold_set.CORPUS_FILE).write_text(
+        json.dumps(
+            {
+                "id": "d",
+                "title": "t",
+                "language": "en",
+                "kind": "book",
+                "source": "s",
+                "licence": "l",
+                "chunks": [{"id": "c", "text": "a passage"}],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    if pairs_file is not None:
+        (tmp_path / gold_set.PAIRS_FILE).write_text(pairs_file, encoding="utf-8")
+
+    with pytest.raises(GoldSetError, match=message):
+        gold_set.load(tmp_path)
+
+
 # ------------------------------------------------------------------- the metrics ---
 
 

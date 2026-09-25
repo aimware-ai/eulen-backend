@@ -208,3 +208,93 @@ def test_an_unreadable_file_raises_rather_than_returning_nothing(
 
     with pytest.raises(DocumentParseError):
         parser.parse(b"%PDF-1.4\nthis is not a pdf body at all")
+
+
+# ------------------------------------------- what Docling reports, at its edges ---
+
+
+def _item(text: str, label: str = "text", prov: list[object] | None = None) -> object:
+    from types import SimpleNamespace
+
+    return SimpleNamespace(text=text, label=SimpleNamespace(value=label), prov=prov)
+
+
+def _prov(page_no: int, box: object | None) -> object:
+    from types import SimpleNamespace
+
+    return SimpleNamespace(page_no=page_no, bbox=box)
+
+
+def _box(left: float, top: float, right: float, bottom: float) -> object:
+    from types import SimpleNamespace
+
+    return SimpleNamespace(l=left, t=top, r=right, b=bottom)
+
+
+def test_every_item_keeps_its_text_and_loses_only_what_cannot_be_addressed() -> None:
+    """The parser output a highlight cannot resolve — no provenance, no page, a page with no
+    size, a box with no area — keeps its text and travels unpaginated, never dropped and
+    never carrying a page number nothing can highlight (§10.4)."""
+    from types import SimpleNamespace
+
+    from eulen.knowledge.ingestion import structural
+
+    sized = SimpleNamespace(size=SimpleNamespace(width=612.0, height=792.0))
+    pages = {
+        1: sized,
+        2: SimpleNamespace(size=None),
+        3: SimpleNamespace(size=SimpleNamespace(width=0.0, height=792.0)),
+    }
+    items = [
+        _item("   "),
+        _item("Running header", "page_header", [_prov(1, _box(72, 780, 300, 770))]),
+        _item("Chapter One", "title"),
+        _item("Table 1", "table", [_prov(0, _box(72, 700, 300, 690))]),
+        _item("Figure 1: a cell", "caption", [_prov(2, _box(72, 700, 300, 690))]),
+        _item("Zero-width page", "text", [_prov(3, _box(72, 700, 300, 690))]),
+        _item("No box", "text", [_prov(1, None)]),
+        _item("A flat box", "text", [_prov(1, _box(72, 700, 72, 690))]),
+        _item("An unreadable box", "text", [_prov(1, _box("x", 700, 300, 690))]),  # type: ignore[arg-type]
+        _item("Addressed text", "text", [_prov(1, _box(72, 700, 300, 690))]),
+    ]
+    document = SimpleNamespace(iterate_items=lambda: [(item, 0) for item in items], pages=pages)
+
+    blocks = list(structural._blocks(document))
+
+    assert [block.text for _, block in blocks] == [
+        "Running header",
+        "Chapter One",
+        "Table 1",
+        "Figure 1: a cell",
+        "Zero-width page",
+        "No box",
+        "A flat box",
+        "An unreadable box",
+        "Addressed text",
+    ]
+    assert [block.kind for _, block in blocks[:4]] == [
+        BlockKind.FURNITURE,
+        BlockKind.HEADING,
+        BlockKind.TABLE,
+        BlockKind.CAPTION,
+    ]
+    assert [number for number, _ in blocks] == [1, None, None, None, None, None, None, None, 1]
+    assert blocks[-1][1].bbox is not None
+
+
+def test_a_converter_that_raises_is_a_parse_error_naming_the_engine(
+    parser: DoclingParser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Docling raises a wide family from its backends; each is one typed refusal here."""
+    from types import SimpleNamespace
+
+    from eulen.knowledge.ingestion.parsers import DocumentParseError
+
+    def explode(*_args: object, **_kwargs: object) -> object:
+        raise MemoryError("the backend gave up")
+
+    monkeypatch.setattr(parser, "_converter", SimpleNamespace(convert=explode))
+
+    assert parser.name == ENGINE_NAME
+    with pytest.raises(DocumentParseError, match="MemoryError"):
+        parser.parse(b"%PDF-1.4")
