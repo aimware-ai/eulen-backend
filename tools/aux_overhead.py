@@ -73,7 +73,7 @@ from eulen.chat import jobs as chat_jobs
 from eulen.chat import service as chat_service
 from eulen.chat.runtime import build_chat_runtime
 from eulen.chat.streaming import EventKind
-from eulen.data.engine import Database, normalise_database_url
+from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
 from eulen.data.redis import RedisConnection
 from eulen.inference.runtime import build_inference_runtime
@@ -83,6 +83,7 @@ from eulen.knowledge.evaluation.gold import GoldPair
 from eulen.knowledge.ingestion.runtime import build_ingestion_runtime
 from eulen.knowledge.runtime import build_knowledge_runtime
 from tools import gold_answers
+from tools.scratch import ScratchDatabase
 from tools.spend import rates_from
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent
@@ -280,19 +281,18 @@ async def run(directory: Path, *, turns: int) -> tuple[int, dict[str, Any]]:
 
     gold = gold_set.load(directory)
     pairs = draw(gold.pairs, turns)
-    admin_url, connect_args = normalise_database_url(base.database_url)
-    name = gold_answers._database_name()
+    scratch_database = ScratchDatabase(base.database_url, prefix="eulen_aux")
     failures: list[str] = []
 
     with Collector() as collector:
         settings = base.model_copy(
             update={
-                "database_url": gold_answers._with_database(admin_url, name),
+                "database_url": scratch_database.url,
                 "analytics_api_url": collector.url,
                 "analytics_token": COLLECTOR_TOKEN,
             }
         )
-        await gold_answers._create_scratch(admin_url, connect_args, name)
+        await scratch_database.create()
         try:
             database = Database(settings)
             redis = RedisConnection(settings)
@@ -344,7 +344,7 @@ async def run(directory: Path, *, turns: int) -> tuple[int, dict[str, Any]]:
                     await database.dispose()
                     await redis.close()
         finally:
-            await gold_answers._drop_scratch(admin_url, connect_args, name)
+            await scratch_database.drop()
         rows = list(collector.rows)
         refused = collector.refused
 

@@ -63,7 +63,6 @@ from typing import Any, Final
 
 import httpx2
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import create_async_engine
 
 from config import Environment, load_settings
 from eulen.accounts.buckets import BucketEngine
@@ -78,7 +77,7 @@ from eulen.chat.models import Generation
 from eulen.chat.runtime import build_embedder
 from eulen.chat.streaming import EventKind, GenerationStream
 from eulen.chat.turn import Prepared, TurnRunner
-from eulen.data.engine import Database, normalise_database_url
+from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
 from eulen.inference import context as assembly
 from eulen.inference.reasoning import ReasoningEffort
@@ -87,6 +86,7 @@ from eulen.knowledge import retrieval
 from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.evaluation import tier1
 from eulen.knowledge.runtime import build_knowledge_runtime
+from tools.scratch import ScratchDatabase
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent
 CORPUS_FILE: Final = REPOSITORY_ROOT / "eval" / "thinking" / "corpus.json"
@@ -220,53 +220,6 @@ class Unit:
     @property
     def key(self) -> str:
         return f"{self.scenario_id}|{self.language}|{self.arm.value}"
-
-
-def _database_name() -> str:
-    return f"eulen_thinking_{uuid.uuid4().hex}"
-
-
-def _with_database(url: str, name: str) -> str:
-    from urllib.parse import urlsplit, urlunsplit
-
-    parts = urlsplit(url)
-    return urlunsplit(parts._replace(path=f"/{name}"))
-
-
-async def _create_scratch(admin_url: str, connect_args: dict[str, Any], name: str) -> None:
-    from alembic import command
-    from alembic.config import Config as AlembicConfig
-    from sqlalchemy import Connection, text
-
-    def upgrade(connection: Connection) -> None:
-        config = AlembicConfig(str(REPOSITORY_ROOT / "alembic.ini"))
-        config.attributes["connection"] = connection
-        command.upgrade(config, "head")
-
-    admin = create_async_engine(admin_url, connect_args=connect_args, isolation_level="AUTOCOMMIT")
-    try:
-        async with admin.connect() as connection:
-            await connection.execute(text(f'CREATE DATABASE "{name}"'))
-    finally:
-        await admin.dispose()
-
-    engine = create_async_engine(_with_database(admin_url, name), connect_args=connect_args)
-    try:
-        async with engine.begin() as connection:
-            await connection.run_sync(upgrade)
-    finally:
-        await engine.dispose()
-
-
-async def _drop_scratch(admin_url: str, connect_args: dict[str, Any], name: str) -> None:
-    from sqlalchemy import text
-
-    admin = create_async_engine(admin_url, connect_args=connect_args, isolation_level="AUTOCOMMIT")
-    try:
-        async with admin.connect() as connection:
-            await connection.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
-    finally:
-        await admin.dispose()
 
 
 def load_corpus() -> dict[str, Any]:
@@ -578,15 +531,14 @@ async def sweep(
         units = units[:limit]
 
     by_id = {s["id"]: s for s in scenarios}
-    admin_url, connect_args = normalise_database_url(settings.database_url)
-    name = _database_name()
+    scratch_database = ScratchDatabase(settings.database_url, prefix="eulen_thinking")
     written = 0
     failures: list[dict[str, str]] = []
     write_lock = asyncio.Lock()
 
-    await _create_scratch(admin_url, connect_args, name)
+    await scratch_database.create()
     try:
-        scratch = settings.model_copy(update={"database_url": _with_database(admin_url, name)})
+        scratch = settings.model_copy(update={"database_url": scratch_database.url})
         database = Database(scratch)
         redis = RedisConnection(scratch)
         async with httpx2.AsyncClient() as http:
@@ -661,7 +613,7 @@ async def sweep(
                 await database.dispose()
                 await redis.close()
     finally:
-        await _drop_scratch(admin_url, connect_args, name)
+        await scratch_database.drop()
 
     payload: dict[str, Any] = {
         "wrote": str(output),
@@ -714,8 +666,8 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main() -> int:
-    arguments = _parser().parse_args()
+def main(argv: list[str] | None = None) -> int:
+    arguments = _parser().parse_args(argv)
     status, payload = asyncio.run(
         sweep(
             split=arguments.split,

@@ -60,7 +60,7 @@ from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.chat.models import Generation, MessageCitation
 from eulen.chat.runtime import build_embedder
 from eulen.chat.streaming import GenerationStream
-from eulen.data.engine import Database, normalise_database_url
+from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
 from eulen.inference import context as context_module
 from eulen.inference.reasoning import WIRE_EFFORT
@@ -71,6 +71,8 @@ from eulen.knowledge.evaluation import tier1
 from eulen.knowledge.passages import GROUNDING_OPEN
 from eulen.knowledge.runtime import build_knowledge_runtime
 from tools import thinking_effort
+from tools.paths import recorded
+from tools.scratch import ScratchDatabase
 from tools.thinking_effort import ArmEffort, PinnedEffortRunner, Unit, deduplicate
 from tools.thinking_judge import DIMENSIONS
 from tools.thinking_report import (
@@ -305,7 +307,7 @@ async def sweep(
         return {
             # Repository-relative: an absolute path from the machine that produced this is
             # noise to every other reader.
-            "wrote": output.relative_to(REPOSITORY_ROOT).as_posix(),
+            "wrote": recorded(output),
             "label": label,
             "layouts": list(LAYOUTS),
             "scenarios": len(scenarios),
@@ -328,17 +330,14 @@ async def sweep(
         return EXIT_OK, manifest(0, [])
 
     by_id = {s["id"]: s for s in scenarios}
-    admin_url, connect_args = normalise_database_url(settings.database_url)
-    name = thinking_effort._database_name()
+    scratch_database = ScratchDatabase(settings.database_url, prefix="eulen_layout")
     written = 0
     failures: list[dict[str, str]] = []
     lock = asyncio.Lock()
 
-    await thinking_effort._create_scratch(admin_url, connect_args, name)
+    await scratch_database.create()
     try:
-        scratch = settings.model_copy(
-            update={"database_url": thinking_effort._with_database(admin_url, name)}
-        )
+        scratch = settings.model_copy(update={"database_url": scratch_database.url})
         database = Database(scratch)
         redis = RedisConnection(scratch)
         async with httpx2.AsyncClient() as http:
@@ -450,7 +449,7 @@ async def sweep(
                 await database.dispose()
                 await redis.close()
     finally:
-        await thinking_effort._drop_scratch(admin_url, connect_args, name)
+        await scratch_database.drop()
 
     return (EXIT_INCOMPLETE if failures else EXIT_OK), manifest(written, failures)
 

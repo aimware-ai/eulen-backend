@@ -67,7 +67,7 @@ from eulen.chat import service as chat_service
 from eulen.chat.models import Generation
 from eulen.chat.runtime import build_chat_runtime
 from eulen.chat.streaming import EventKind
-from eulen.data.engine import Database, normalise_database_url
+from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
 from eulen.data.redis import RedisConnection
 from eulen.inference.runtime import build_inference_runtime
@@ -77,6 +77,7 @@ from eulen.knowledge.ingestion.runtime import build_ingestion_runtime
 from eulen.knowledge.runtime import build_knowledge_runtime
 from tools import thinking_effort
 from tools.aux_overhead import COLLECTOR_TOKEN, Collector
+from tools.scratch import ScratchDatabase
 from tools.spend import rates_from
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent
@@ -228,8 +229,7 @@ async def measure(
         units = units[:limit]
 
     by_id = {s["id"]: s for s in scenarios}
-    admin_url, connect_args = normalise_database_url(base.database_url)
-    name = thinking_effort._database_name()
+    scratch_database = ScratchDatabase(base.database_url, prefix="eulen_calibration")
     failures: list[str] = []
     index: list[dict[str, Any]] = []
 
@@ -237,12 +237,12 @@ async def measure(
     with Collector() as collector:
         settings = base.model_copy(
             update={
-                "database_url": thinking_effort._with_database(admin_url, name),
+                "database_url": scratch_database.url,
                 "analytics_api_url": collector.url,
                 "analytics_token": COLLECTOR_TOKEN,
             }
         )
-        await thinking_effort._create_scratch(admin_url, connect_args, name)
+        await scratch_database.create()
         try:
             database = Database(settings)
             redis = RedisConnection(settings)
@@ -324,7 +324,7 @@ async def measure(
                     await database.dispose()
                     await redis.close()
         finally:
-            await thinking_effort._drop_scratch(admin_url, connect_args, name)
+            await scratch_database.drop()
         rows = list(collector.rows)
         refused = collector.refused
 

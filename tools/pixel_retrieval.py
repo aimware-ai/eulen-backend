@@ -597,7 +597,7 @@ async def text_rankings(
     pipeline: Any,
 ) -> tuple[dict[str, list[PageKey]], dict[str, list[PageKey]]]:
     """Index the corpus through the batch path's own write, then ask the rung each query."""
-    from eulen.data.engine import Database, normalise_database_url
+    from eulen.data.engine import Database
     from eulen.data.objects import ObjectStorage
     from eulen.inference.client import CredentialReference, InferenceClient
     from eulen.inference.runtime import CREDENTIAL_ENTRY_POINT
@@ -605,7 +605,7 @@ async def text_rankings(
     from eulen.knowledge.ingestion.batch import BookLibraryIngestor
     from eulen.knowledge.ingestion.manifest import ManifestEntry
     from eulen.knowledge.sources import SourceRequest
-    from tools import gold_answers
+    from tools.scratch import ScratchDatabase
     from tools.spend import Usage as SpendUsage
 
     async def count(response: httpx.Response) -> None:
@@ -630,12 +630,9 @@ async def text_rankings(
     if embed is None:
         raise RuntimeError("EMBEDDING_MODEL is not configured, so the text arm cannot run.")
 
-    admin_url, connect_args = normalise_database_url(settings.database_url)
-    name = gold_answers._database_name()
-    await gold_answers._create_scratch(admin_url, connect_args, name)
-    database = Database(
-        settings.model_copy(update={"database_url": gold_answers._with_database(admin_url, name)})
-    )
+    scratch_database = ScratchDatabase(settings.database_url, prefix="eulen_pixel")
+    await scratch_database.create()
+    database = Database(settings.model_copy(update={"database_url": scratch_database.url}))
     try:
         ingestor = BookLibraryIngestor(
             database=database,
@@ -693,7 +690,7 @@ async def text_rankings(
         return full, product
     finally:
         await database.dispose()
-        await gold_answers._drop_scratch(admin_url, connect_args, name)
+        await scratch_database.drop()
         await client.aclose()
 
 

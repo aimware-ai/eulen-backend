@@ -41,13 +41,11 @@ import argparse
 import asyncio
 import json
 import sys
-import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
 
 import httpx2
-from sqlalchemy.ext.asyncio import create_async_engine
 
 from config import Environment, load_settings
 from config.base import AppSettings
@@ -56,10 +54,11 @@ from eulen.accounts.credits import CreditService
 from eulen.accounts.ledger import ModelCall, Purpose
 from eulen.analytics.activity import Activity
 from eulen.analytics.tinybird import build_cost_ledger_stream
-from eulen.data.engine import Database, normalise_database_url
+from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
 from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.evaluation import tier1, tier2
+from tools.scratch import ScratchDatabase
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent
 
@@ -75,49 +74,19 @@ exactly like one that measured and passed.
 """
 
 
-def _database_name() -> str:
-    """A throwaway database for one run.
-
-    A database of its own rather than the one `DATABASE_URL` names, for the reason the test
-    suite's fixture gives: a harness run must never truncate a developer's working data, and
-    building the schema from nothing on every run is what keeps `alembic upgrade` against an
-    empty database a tested path rather than a remembered one.
-    """
-    return f"eulen_eval_{uuid.uuid4().hex}"
-
-
 async def _run_tier1(directory: Path, database_url: str, k: int) -> tuple[int, dict[str, object]]:
-    """Load the gold corpus into a scratch database and score it."""
-    from alembic import command
-    from alembic.config import Config as AlembicConfig
-    from sqlalchemy import Connection, text
+    """Load the gold corpus into a scratch database and score it.
 
+    A database of its own rather than the one `DATABASE_URL` names (`tools/scratch.py`): a
+    harness run must never truncate a developer's working data.
+    """
     gold = gold_set.load(directory)
-
-    def upgrade(connection: Connection) -> None:
-        config = AlembicConfig(str(REPOSITORY_ROOT / "alembic.ini"))
-        config.attributes["connection"] = connection
-        command.upgrade(config, "head")
-
-    normalised, connect_args = normalise_database_url(database_url)
-    name = _database_name()
-    admin = create_async_engine(normalised, connect_args=connect_args, isolation_level="AUTOCOMMIT")
+    scratch_database = ScratchDatabase(database_url, prefix="eulen_eval")
+    await scratch_database.create()
     try:
-        async with admin.connect() as connection:
-            await connection.execute(text(f'CREATE DATABASE "{name}"'))
-    finally:
-        await admin.dispose()
-
-    scratch_url = _with_database(normalised, name)
-    try:
-        engine = create_async_engine(scratch_url, connect_args=connect_args)
-        try:
-            async with engine.begin() as connection:
-                await connection.run_sync(upgrade)
-        finally:
-            await engine.dispose()
-
-        settings = load_settings(Environment.TEST).model_copy(update={"database_url": scratch_url})
+        settings = load_settings(Environment.TEST).model_copy(
+            update={"database_url": scratch_database.url}
+        )
         database = Database(settings)
         try:
             async with database.session() as session:
@@ -127,14 +96,7 @@ async def _run_tier1(directory: Path, database_url: str, k: int) -> tuple[int, d
         finally:
             await database.dispose()
     finally:
-        admin = create_async_engine(
-            normalised, connect_args=connect_args, isolation_level="AUTOCOMMIT"
-        )
-        try:
-            async with admin.connect() as connection:
-                await connection.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
-        finally:
-            await admin.dispose()
+        await scratch_database.drop()
 
     breaches = report.failures(gold.manifest.thresholds)
     payload: dict[str, object] = {
@@ -144,13 +106,6 @@ async def _run_tier1(directory: Path, database_url: str, k: int) -> tuple[int, d
         "breaches": list(breaches),
     }
     return (EXIT_BREACH if breaches else EXIT_OK), payload
-
-
-def _with_database(url: str, name: str) -> str:
-    from urllib.parse import urlsplit, urlunsplit
-
-    parts = urlsplit(url)
-    return urlunsplit(parts._replace(path=f"/{name}"))
 
 
 async def _run_tier2(directory: Path, languages: tuple[str, ...]) -> tuple[int, dict[str, object]]:

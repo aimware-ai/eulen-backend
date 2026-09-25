@@ -20,6 +20,7 @@ import pytest
 
 from eulen.knowledge.evaluation import gold as gold_set
 from tools import retrieval_eval
+from tools.scratch import ScratchDatabase
 
 
 def _run(
@@ -312,5 +313,10 @@ def test_the_parser_accepts_only_the_two_tiers() -> None:
 
 def test_a_scratch_database_name_is_never_the_configured_one() -> None:
     """A harness run must never truncate a developer's working data."""
-    assert retrieval_eval._database_name().startswith("eulen_eval_")
-    assert retrieval_eval._database_name() != retrieval_eval._database_name()
+    configured = "postgresql://eulen@localhost:5432/eulen"
+    first = ScratchDatabase(configured, prefix="eulen_eval")
+    second = ScratchDatabase(configured, prefix="eulen_eval")
+    assert first.name.startswith("eulen_eval_")
+    assert first.name != second.name
+    assert first.url.endswith(f"/{first.name}")
+    assert "/eulen" not in first.url.removesuffix(f"/{first.name}").split("@", 1)[1]

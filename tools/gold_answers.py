@@ -56,7 +56,6 @@ from pathlib import Path
 from typing import Any, Final
 
 import httpx2
-from sqlalchemy.ext.asyncio import create_async_engine
 
 from config import Environment, load_settings
 from eulen.accounts.buckets import BucketEngine
@@ -68,7 +67,7 @@ from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.chat import service as chat_service
 from eulen.chat.streaming import EventKind, GenerationStream
 from eulen.chat.turn import Prepared, TurnRunner
-from eulen.data.engine import Database, normalise_database_url
+from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
 from eulen.inference import context as assembly
 from eulen.inference.runtime import build_inference_runtime
@@ -77,6 +76,7 @@ from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.evaluation import tier1
 from eulen.knowledge.evaluation.gold import GoldPair, GoldSet
 from eulen.knowledge.runtime import build_knowledge_runtime
+from tools.scratch import ScratchDatabase
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent
 
@@ -155,53 +155,6 @@ class RecordingRunner(TurnRunner):
             return ()
         included = max(len(grounding.passages) - assembled.dropped_passages, 0)
         return tuple(passage.text for passage in grounding.passages[:included])
-
-
-def _database_name() -> str:
-    return f"eulen_answers_{uuid.uuid4().hex}"
-
-
-def _with_database(url: str, name: str) -> str:
-    from urllib.parse import urlsplit, urlunsplit
-
-    parts = urlsplit(url)
-    return urlunsplit(parts._replace(path=f"/{name}"))
-
-
-async def _create_scratch(admin_url: str, connect_args: dict[str, Any], name: str) -> None:
-    from alembic import command
-    from alembic.config import Config as AlembicConfig
-    from sqlalchemy import Connection, text
-
-    def upgrade(connection: Connection) -> None:
-        config = AlembicConfig(str(REPOSITORY_ROOT / "alembic.ini"))
-        config.attributes["connection"] = connection
-        command.upgrade(config, "head")
-
-    admin = create_async_engine(admin_url, connect_args=connect_args, isolation_level="AUTOCOMMIT")
-    try:
-        async with admin.connect() as connection:
-            await connection.execute(text(f'CREATE DATABASE "{name}"'))
-    finally:
-        await admin.dispose()
-
-    engine = create_async_engine(_with_database(admin_url, name), connect_args=connect_args)
-    try:
-        async with engine.begin() as connection:
-            await connection.run_sync(upgrade)
-    finally:
-        await engine.dispose()
-
-
-async def _drop_scratch(admin_url: str, connect_args: dict[str, Any], name: str) -> None:
-    from sqlalchemy import text
-
-    admin = create_async_engine(admin_url, connect_args=connect_args, isolation_level="AUTOCOMMIT")
-    try:
-        async with admin.connect() as connection:
-            await connection.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
-    finally:
-        await admin.dispose()
 
 
 def _scope_key(pair: GoldPair) -> Scope:
@@ -327,8 +280,7 @@ async def generate(
     if settings.database_url is None:
         return EXIT_UNRUNNABLE, {"error": "DATABASE_URL is not set, so there is nowhere to run."}
 
-    admin_url, connect_args = normalise_database_url(settings.database_url)
-    name = _database_name()
+    scratch_database = ScratchDatabase(settings.database_url, prefix="eulen_answers")
     path = directory / ANSWERS_FILE
     done = _already_answered(path) if resume else set()
     selected = tuple(
@@ -348,9 +300,9 @@ async def generate(
     if not (append or resume) or not path.exists():
         path.write_text("", encoding="utf-8")
 
-    await _create_scratch(admin_url, connect_args, name)
+    await scratch_database.create()
     try:
-        scratch = settings.model_copy(update={"database_url": _with_database(admin_url, name)})
+        scratch = settings.model_copy(update={"database_url": scratch_database.url})
         database = Database(scratch)
         redis = RedisConnection(scratch)
         async with httpx2.AsyncClient() as http:
@@ -417,7 +369,7 @@ async def generate(
                 await database.dispose()
                 await redis.close()
     finally:
-        await _drop_scratch(admin_url, connect_args, name)
+        await scratch_database.drop()
 
     # Nothing is written here. Every row was appended as it was produced (see the loop
     # above), and a final rewrite from `written` would discard whatever --append or
