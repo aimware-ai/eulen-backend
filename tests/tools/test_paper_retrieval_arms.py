@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -259,6 +258,27 @@ class TestTheCampaign:
         assert blocks["F"]["unknown"] >= 1  # a 404 is unknown, never open
         assert blocks["F"]["no_identifier"] == 1  # a PMID has no Unpaywall route
 
+        # The report, over this campaign. The committed item-6 report cannot be rebuilt in
+        # CI: its raw discoveries are deliberately not committed (Exa's terms, `.gitignore`).
+        # So the whole of `build` runs here over evidence the test produced, with the
+        # independent rater's sample filled in as a rater would.
+        rater = json.loads((tmp_path / "rater.json").read_text(encoding="utf-8"))
+        for rating in rater["ratings"]:
+            rating["grade"] = 2
+        (tmp_path / "rater.json").write_text(json.dumps(rater), encoding="utf-8")
+        monkeypatch.setattr(report, "RAW", tmp_path / "raw.jsonl")
+        monkeypatch.setattr(report, "GRADES", tmp_path / "grades.jsonl")
+        monkeypatch.setattr(report, "RATER", tmp_path / "rater.json")
+        monkeypatch.setattr(report, "ACCESSIBILITY", access)
+        monkeypatch.setattr(report, "REPORT", tmp_path / "report.json")
+
+        assert comparison.main(["report"]) == 0
+
+        built = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
+        assert built["run"]["queries"] == 2
+        assert built["judge_validation"]["status"] == "performed"
+        assert built["accessibility"]["by_system"]["E"]["open"] >= 2
+
     def test_missing_vendor_keys_are_unrunnable(
         self, keyed: AppSettings, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -315,19 +335,6 @@ class TestTheCampaign:
         assert exa.error is not None and exa.error.startswith("HTTPStatusError")
         assert firecrawl.error is not None and firecrawl.error.startswith("HTTPStatusError")
         assert (exa.calls, firecrawl.calls) == (0, 0)
-
-
-def test_the_committed_report_is_reproduced(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    committed = comparison.REPORT.read_text(encoding="utf-8")
-    dated = datetime.fromisoformat(json.loads(committed)["at"]).replace(tzinfo=UTC)
-    monkeypatch.setattr(report, "REPORT", tmp_path / "report.json")
-    monkeypatch.setattr(report, "now", lambda: dated)
-
-    assert report.build() == 0
-
-    assert (tmp_path / "report.json").read_text(encoding="utf-8") == committed
 
 
 def test_main_dispatches_the_report(monkeypatch: pytest.MonkeyPatch) -> None:

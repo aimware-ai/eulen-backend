@@ -1,0 +1,119 @@
+"""The shipping turn path, for the harnesses that drive it, with only the provider recorded.
+
+`thinking_effort`, `layout_ab`, `gold_answers`, `economics_calibration measure` and
+`aux_overhead` exist to put real turns through `TurnRunner` — classification, descent,
+assembly, streaming, metering, settlement — on a scratch database. Tested here the same way
+`tests/eulen/chat/conftest.py` tests a route: the database, Redis, admission, metering and
+the runner are the real ones, and the one thing replaced is the inference client, whose
+provider answers in-process in its own wire shape (§29.3). What these prove is the harness
+and its wiring, never a model's behaviour.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from typing import Any
+
+import httpx
+import pytest
+
+from config.base import AppSettings
+from eulen.inference import runtime as inference_runtime
+from eulen.inference.client import CredentialReference, InferenceClient
+from eulen.knowledge.external.pacing import KNOWN_VENDORS
+from tests.eulen.inference.conftest import API_KEY, MODEL
+
+BASE_URL = "https://inference.recorded/v1"
+
+
+def harness_settings(api_settings: AppSettings) -> AppSettings:
+    """The suite's real Postgres and Redis, a configured route, and no outbound vendor."""
+    return api_settings.model_copy(
+        update={
+            "inference_base_url": BASE_URL,
+            "inference_model": MODEL,
+            "inference_api_key": API_KEY,
+            "disabled_retrieval_providers": tuple(sorted(KNOWN_VENDORS)),
+            "embedding_model": None,
+        }
+    )
+
+
+def recorded_route(
+    monkeypatch: pytest.MonkeyPatch, handler: Callable[[httpx.Request], httpx.Response]
+) -> None:
+    """Every inference client the process builds answers from `handler`."""
+
+    def build(settings: AppSettings) -> InferenceClient:
+        return InferenceClient(
+            base_url=settings.inference_base_url,
+            model=settings.inference_model,
+            credential=CredentialReference(
+                entry_point=inference_runtime.CREDENTIAL_ENTRY_POINT,
+                read=lambda: settings.inference_api_key,
+            ),
+            timeout_seconds=10.0,
+            max_retries=0,
+            attachment_byte_budget=settings.inference_attachment_byte_budget,
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+
+    monkeypatch.setattr(inference_runtime, "build_inference_client", build)
+
+
+ANSWER = "Photosynthesis converts light energy into chemical energy [1]."
+
+
+class Provider:
+    """The route, answering each call by the purpose the client declared on it.
+
+    The router's structured call gets a real `RoutingDecision`, so a turn descends and
+    grounds exactly as `needs_retrieval` says; a streamed generation gets an answer with the
+    provider's own usage frames; every other call (title, memory, a corrective regeneration)
+    gets a plain completion. Every request is kept, so a test can read what went out.
+    """
+
+    def __init__(self, *, needs_retrieval: bool = True, failing: frozenset[str] = frozenset()):
+        from eulen.knowledge.routing import RoutingDecision
+
+        self.routing = RoutingDecision(needs_retrieval=needs_retrieval, detected_language="en")
+        self.failing = failing
+        self.requests: list[httpx.Request] = []
+
+    def purposes(self) -> list[str]:
+        return [request.headers.get("X-Eulen-Purpose", "") for request in self.requests]
+
+    def bodies(self, purpose: str) -> list[dict[str, Any]]:
+        return [
+            json.loads(request.content)
+            for request in self.requests
+            if request.headers.get("X-Eulen-Purpose") == purpose
+        ]
+
+    def respond(self, request: httpx.Request) -> httpx.Response:
+        from tests.eulen.inference.conftest import (
+            chunk_payload,
+            completion_payload,
+            stream_response,
+            usage_payload,
+        )
+
+        self.requests.append(request)
+        purpose = request.headers.get("X-Eulen-Purpose", "")
+        if purpose in self.failing:
+            return httpx.Response(503, json={"error": "unavailable"})
+        body: dict[str, Any] = json.loads(request.content)
+        if body.get("stream"):
+            return stream_response(
+                [
+                    chunk_payload(delta={"content": ANSWER}),
+                    chunk_payload(delta={}, finish_reason="stop"),
+                    chunk_payload(usage=usage_payload(prompt_tokens=400, completion_tokens=20)),
+                ]
+            )
+        if purpose == "router":
+            return httpx.Response(
+                200, json=completion_payload(content=self.routing.model_dump_json())
+            )
+        return httpx.Response(200, json=completion_payload(content=ANSWER))

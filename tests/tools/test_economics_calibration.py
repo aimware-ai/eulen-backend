@@ -106,3 +106,49 @@ def test_a_dial_with_no_measured_turns_is_unrunnable(
 def test_no_command_is_unrunnable() -> None:
     with pytest.raises(SystemExit):
         calibration.main([])
+
+
+def test_measure_collects_every_call_a_turn_causes(
+    api_settings: AppSettings, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The generation, the router, and the post-turn work that settles after the turn.
+
+    Driven through the shipping turn path with a recorded provider; §25.2's stream reaches
+    the tool's in-process collector exactly as it would reach Tinybird.
+    """
+    from tests.tools.product_path import Provider, harness_settings, recorded_route
+
+    settings = harness_settings(api_settings)
+    monkeypatch.setattr(calibration, "load_settings", lambda environment: settings)
+    provider = Provider(needs_retrieval=False)
+    recorded_route(monkeypatch, provider.respond)
+    out = tmp_path / "measure.json"
+
+    arguments = ["measure", "--scenario", "chem-diprotic-titration", "--dial", "low"]
+    arguments += ["--language", "en", "--directory", str(tmp_path), "--out", str(out)]
+    assert calibration.main(arguments) == 0
+
+    turns = [json.loads(line) for line in (tmp_path / "turns.jsonl").read_text().splitlines()]
+    calls = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()]
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert [turn["turn"] for turn in turns] == [1, 2, 3]
+    assert {turn["dial"] for turn in turns} == {"low"}
+    assert payload["turns_indexed"] == 3
+    assert payload["calls_refused"] == 0
+    reservations = {turn["reservation_id"] for turn in turns}
+    purposes = {call["purpose"] for call in calls if call.get("reservation_id") in reservations}
+    assert {"chat", "router"} <= purposes
+    assert purposes & {"memory_lifecycle", "title"}, purposes
+
+
+def test_measure_refuses_without_a_route_a_database_or_a_scenario(
+    api_settings: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.tools.product_path import harness_settings
+
+    assert calibration.main(["measure", "--scenario", "no-such-scenario"]) == 2
+    settings = harness_settings(api_settings)
+    for broken in ({"inference_base_url": None}, {"database_url": None}):
+        unusable = settings.model_copy(update=broken)
+        monkeypatch.setattr(calibration, "load_settings", lambda environment, s=unusable: s)
+        assert calibration.main(["measure", "--scenario", "chem-diprotic-titration"]) == 2

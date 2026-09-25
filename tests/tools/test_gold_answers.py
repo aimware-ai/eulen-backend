@@ -16,7 +16,11 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+import pytest
+
+from config.base import AppSettings
 from eulen.knowledge.evaluation.gold import GoldPair
+from tests.tools.product_path import Provider, harness_settings, recorded_route
 from tools import gold_answers
 
 
@@ -170,3 +174,75 @@ def test_the_module_has_exactly_one_writer_of_answered_rows() -> None:
 
     assert source.count("write_text") == 1
     assert 'path.open("a"' in source
+
+
+class TestGeneration:
+    """`generate` through the shipping turn path, on a copy of the gold set."""
+
+    @staticmethod
+    def _gold(tmp_path: Path) -> Path:
+        import shutil
+
+        directory = tmp_path / "gold"
+        shutil.copytree(
+            gold_answers.REPOSITORY_ROOT / "eval" / "gold" / "v1",
+            directory,
+            ignore=shutil.ignore_patterns("answers.jsonl", "validation"),
+        )
+        return directory
+
+    def test_pairs_are_answered_appended_and_resumed(
+        self, api_settings: AppSettings, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        settings = harness_settings(api_settings)
+        monkeypatch.setattr(gold_answers, "load_settings", lambda environment: settings)
+        provider = Provider(needs_retrieval=True)
+        recorded_route(monkeypatch, provider.respond)
+        gold = self._gold(tmp_path)
+
+        assert gold_answers.main(["--gold", str(gold), "--language", "en", "--limit", "2"]) == 0
+
+        answered = [
+            json.loads(line)
+            for line in (gold / "answers.jsonl").read_text(encoding="utf-8").splitlines()
+        ]
+        assert len(answered) == 2
+        assert {row["language"] for row in answered} == {"en"}
+        assert all(row["answer"] for row in answered)
+        assert set(answered[0]) == {
+            "pair_id",
+            "language",
+            "question",
+            "answer",
+            "retrieved_contexts",
+            "reference",
+        }
+
+        # --resume keeps what is there and answers only what is missing.
+        assert (
+            gold_answers.main(["--gold", str(gold), "--language", "en", "--limit", "1", "--resume"])
+            == 0
+        )
+        resumed = (gold / "answers.jsonl").read_text(encoding="utf-8").splitlines()
+        assert len(resumed) == 3
+        assert len({json.loads(line)["pair_id"] for line in resumed}) == 3
+
+    def test_a_failed_turn_is_a_hole_not_a_crash(
+        self, api_settings: AppSettings, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        settings = harness_settings(api_settings)
+        monkeypatch.setattr(gold_answers, "load_settings", lambda environment: settings)
+        recorded_route(monkeypatch, Provider(failing=frozenset({"chat"})).respond)
+        gold = self._gold(tmp_path)
+
+        assert gold_answers.main(["--gold", str(gold), "--language", "ar", "--limit", "1"]) == 1
+        assert (gold / "answers.jsonl").read_text(encoding="utf-8") == ""
+
+    def test_no_route_or_no_database_is_unrunnable(
+        self, api_settings: AppSettings, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        settings = harness_settings(api_settings)
+        for index, broken in enumerate(({"inference_base_url": None}, {"database_url": None})):
+            unusable = settings.model_copy(update=broken)
+            monkeypatch.setattr(gold_answers, "load_settings", lambda environment, s=unusable: s)
+            assert gold_answers.main(["--gold", str(self._gold(tmp_path / f"case{index}"))]) == 2

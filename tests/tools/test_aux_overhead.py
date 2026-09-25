@@ -501,3 +501,22 @@ class TestReport:
         spread = payload["per_turn_w_aux"]
         assert spread["median"] == spread["p90"] == spread["max"]
         assert spread["stdev"] == 0.0
+
+
+async def test_a_run_measures_the_auxiliary_work_of_real_turns(
+    api_settings: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two gold turns through the shipping path, the post-turn jobs run as the worker runs
+    them, and §25.2's stream collected in process — with only the provider recorded."""
+    from tests.tools.product_path import Provider, harness_settings, recorded_route
+
+    settings = harness_settings(api_settings)
+    monkeypatch.setattr(ao, "load_settings", lambda environment: settings)
+    provider = Provider(needs_retrieval=False)
+    recorded_route(monkeypatch, provider.respond)
+
+    status, payload = await ao.run(ao.REPOSITORY_ROOT / "eval" / "gold" / "v1", turns=2)
+
+    assert status == ao.EXIT_OK, payload
+    assert {"chat", "router"} <= set(provider.purposes())
+    assert set(provider.purposes()) & {"memory_lifecycle", "title"}
