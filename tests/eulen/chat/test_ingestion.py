@@ -590,3 +590,99 @@ def test_the_error_reasons_are_stable_codes_rather_than_prose() -> None:
 
     assert all(code == code.lower() and " " not in code for code in codes)
     assert len(set(codes)) == len(codes)
+
+
+# ------------------------------------------------ billed OCR, page images, vectors ---
+
+
+def _billed_pipeline() -> Pipeline:
+    """The attachment pipeline with a scan-reading engine that bills per page (§18.9)."""
+    from eulen.knowledge.ingestion.azure_ocr import AZURE_DOCUMENT_INTELLIGENCE_ENGINE
+    from tests.eulen.knowledge.ingestion.test_pipeline import CountingOcr
+
+    class BilledOcr(CountingOcr):
+        @property
+        def name(self) -> str:
+            return AZURE_DOCUMENT_INTELLIGENCE_ENGINE
+
+    structural = DoclingParser()
+    return Pipeline(
+        parsers={
+            IngestionRoute.PAGED: structural,
+            IngestionRoute.STRUCTURAL: structural,
+            IngestionRoute.SPREADSHEET: SpreadsheetParser(),
+            IngestionRoute.TEXT: TextParser(),
+            IngestionRoute.CITATION: CitationParser(),
+        },
+        ocr_engine=BilledOcr(),
+    )
+
+
+class RecordingCredits(CreditService):
+    """The real service, recording each vendor call — or refusing it, as an unreachable
+    analytics sink would."""
+
+    def __init__(self, inner: CreditService, *, fails: bool = False) -> None:
+        self.__dict__.update(inner.__dict__)
+        self.vendor_calls: list[tuple[str, int]] = []
+        self._fails = fails
+
+    async def record_vendor_call(self, **kwargs: Any) -> None:
+        if self._fails:
+            raise ConnectionError("the analytics sink is unreachable")
+        self.vendor_calls.append((kwargs["vendor"].value, kwargs["units"]))
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["recorded", "sink-down"])
+async def test_a_scan_read_by_a_billed_engine_files_its_pages_and_keeps_their_images(
+    database: Database, student: uuid.UUID, metering: CreditService, fails: bool
+) -> None:
+    """§18.9 Group C: the pages a hosted engine read are an invoice line, filed as one — and
+    an analytics sink that cannot take the row never costs the student their upload."""
+    from dataclasses import replace
+
+    from tests.eulen.knowledge.ingestion.conftest import imageless_pdf
+
+    document = imageless_pdf(2)
+    identifier, key = await _attachment(database, student, document)
+    storage = FakeStorage({key: document})
+    recording = RecordingCredits(metering, fails=fails)
+    ingestor = replace(
+        _ingestor(database, storage, metering), pipeline=_billed_pipeline(), credits=recording
+    )
+
+    result = await ingestor.run(identifier, language="en")
+
+    assert result.status is IngestStatus.READY
+    assert result.ocr_pages == 2
+    assert recording.vendor_calls == ([] if fails else [("azure_document_intelligence", 2)])
+    assert len([written for written in storage.written if written.startswith("page/")]) == 2
+
+
+@pytest.mark.parametrize("answers", [True, False], ids=["vectors", "unavailable"])
+async def test_an_upload_is_embedded_when_an_embedder_answers(
+    database: Database, student: uuid.UUID, metering: CreditService, answers: bool
+) -> None:
+    """§10.4: vectors attach to the chunks just written; an embedder that answers nothing
+    leaves them lexically rankable rather than failing the upload (§11.6)."""
+    from dataclasses import replace
+
+    from eulen.knowledge.models import CorpusChunkEmbedding
+
+    async def embed(texts: Sequence[str]) -> tuple[list[float], ...] | None:
+        return tuple([0.1] * 1024 for _ in texts) if answers else None
+
+    document = born_digital_pdf(LINES)
+    identifier, key = await _attachment(database, student, document)
+    ingestor = replace(
+        _ingestor(database, FakeStorage({key: document}), metering),
+        embedding_model="text-embedder",
+        embed=embed,
+    )
+
+    result = await ingestor.run(identifier, language="en")
+
+    assert result.status is IngestStatus.READY
+    async with database.session() as session:
+        vectors = (await session.execute(select(CorpusChunkEmbedding))).scalars().all()
+    assert len(vectors) == (result.chunks if answers else 0)

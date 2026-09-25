@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import replace
-from typing import cast
+from typing import Any, cast
 
 import httpx2
 import pytest
@@ -424,3 +424,101 @@ async def test_a_memory_that_does_not_exist_cannot_be_edited(
     )
 
     assert response.status_code == status.HTTP_404_NOT_FOUND
+
+
+# ------------------------------------------------------------------- degradation ---
+
+
+def _embedding(runtime: ChatRuntime, embed: object) -> ChatRuntime:
+    """The same runtime, with a query embedder in place of none."""
+    return replace(
+        runtime,
+        runner=TurnRunner(
+            database=runtime.database,
+            metered=runtime.metered,
+            stream=runtime.stream,
+            knowledge=runtime.knowledge,
+            context_budget=262_144,
+            attachment_byte_budget=65_536,
+            embed=embed,  # type: ignore[arg-type]
+        ),
+    )
+
+
+async def _answered(runtime: ChatRuntime) -> bool:
+    async with runtime.database.session() as session:
+        generation = (await session.execute(select(Generation))).scalars().one()
+    return generation.status is GenerationStatus.COMPLETE
+
+
+async def test_the_query_vector_reaches_memory_ranking(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    student: ChatRuntime,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§11.5: the turn's one query vector is what memory ranking's vector arm reads."""
+    from eulen.memory import service as memory_service
+
+    seen: list[object] = []
+    real_retrieve = memory_service.retrieve
+
+    async def spying(*args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs["embedding"])
+        return await real_retrieve(*args, **kwargs)
+
+    async def embed(_query: str) -> list[float]:
+        return [0.25] * 1024
+
+    monkeypatch.setattr(memory_service, "retrieve", spying)
+    thread_id = await _thread(api)
+    setattr(api_app.state, STATE_ATTRIBUTE, _embedding(student, embed))
+
+    await _turn(api, thread_id)
+
+    assert seen == [tuple([0.25] * 1024)]
+    assert await _answered(student)
+
+
+async def test_an_embedder_that_fails_degrades_ranking_rather_than_the_turn(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: ChatRuntime
+) -> None:
+    """§11.6: without the vector, memory keeps its keyword and recency arms and retrieval
+    its lexical one — degradation, not a failed turn."""
+
+    async def embed(_query: str) -> list[float]:
+        raise ConnectionError("the embedding route went away")
+
+    thread_id = await _thread(api)
+    setattr(api_app.state, STATE_ATTRIBUTE, _embedding(student, embed))
+
+    await _turn(api, thread_id)
+
+    assert await _answered(student)
+
+
+async def test_a_memory_store_that_fails_answers_without_memory(
+    api: httpx2.AsyncClient, student: ChatRuntime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§11.6 is explicit: a memory-store failure degrades the turn to "answer without
+    injected memory", never fails it."""
+    from eulen.memory import service as memory_service
+
+    async def unavailable(*_args: object, **_kwargs: object) -> object:
+        raise TimeoutError("memory store timed out")
+
+    monkeypatch.setattr(memory_service, "retrieve", unavailable)
+    thread_id = await _thread(api)
+
+    await _turn(api, thread_id)
+
+    assert await _answered(student)
+
+
+async def test_cancelling_a_generation_that_does_not_exist_is_a_no_op(
+    student: ChatRuntime,
+) -> None:
+    await student.runner.cancel(uuid.uuid4())
+
+    async with student.database.session() as session:
+        assert await session.scalar(select(func.count()).select_from(Generation)) == 0
