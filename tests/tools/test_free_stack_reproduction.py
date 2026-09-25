@@ -18,16 +18,21 @@ import json
 import shutil
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from tools import (
+    free_stack_ablation,
     free_stack_arabic_final,
+    free_stack_contribution,
     free_stack_doaj,
+    free_stack_ndcg,
     free_stack_retrieval,
     free_stack_translation,
     free_stack_translation_subsets,
 )
+from tools.paths import fingerprint
 
 
 def _committed(path: Path) -> str:
@@ -104,3 +109,33 @@ def test_the_history_names_its_source_relative_to_the_repository() -> None:
     never a separator the reader's platform does not use."""
     committed = json.loads(_committed(free_stack_doaj.EVIDENCE))
     assert committed["history"]["source"] == "eval/papers/grades-v1.jsonl"
+
+
+def test_the_ordering_ablation_is_reproduced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    committed = free_stack_ablation.OUTPUT
+    stamped = datetime.fromisoformat(json.loads(_committed(committed))["_at"])
+    monkeypatch.setattr(free_stack_ablation, "now", lambda: stamped)
+    out = tmp_path / committed.name
+
+    assert free_stack_ablation.report(["--out", str(out)]) == 0
+
+    assert out.read_text(encoding="utf-8") == _committed(committed)
+
+
+@pytest.mark.parametrize(
+    "tool", [free_stack_ndcg, free_stack_contribution], ids=lambda m: m.__name__
+)
+def test_a_report_over_an_appendable_input_pins_what_it_read(tool: Any, tmp_path: Path) -> None:
+    """Not a reproduction: these two read the canonical grades file, which later experiments
+    append to, and `eval/papers/free-stack-ndcg-contribution.md` records which state produced
+    the committed tables. What is held is that a record written now names its inputs exactly."""
+    out = tmp_path / "report.json"
+
+    assert tool.main(["report", "--out", str(out)]) == 0
+
+    source = json.loads(out.read_text(encoding="utf-8"))["_source"]
+    assert source["grades"] == fingerprint(tool.GRADES)
+    assert source["raw"] == fingerprint(tool.RAW)
+    assert source["grades"]["path"] == "eval/papers/free-stack-grades-v1.jsonl"

@@ -48,6 +48,31 @@ in the `before` arm, so the `before` figures here are the corrected baseline, no
 §4 of the follow-up report; the paired differences are still the same question asked of the same
 queries.
 
+**Reproducing these figures (recorded 2026-09-25).** Every table here is exactly what the tools
+compute from two inputs as they stood when it was written, and both have moved since, so a re-run
+against today's tree computes other numbers:
+
+- **The grades file** is the canonical one every free-stack experiment grades into. These tables
+  read it at `3ec6e3e` — the 2,329 pairs above — and `5475fe2` then appended the translation arm's
+  635. The larger pool lowers every Arabic nDCG: fixed-depth nDCG@10 becomes 0.289 → 0.443, paired
+  **+0.1535 [+0.0409, +0.2654]**, against +0.2027 [+0.0570, +0.3456] here. Part A's conclusions
+  keep their direction and every separation (all intervals still exclude zero); English is
+  unaffected.
+- **The fusion weights.** Part B composes each arm through the production `plans.py`, and its
+  tables were computed under the weights that preceded `3ec6e3e` — English 1.0 / 0.9 / 0.8 / 0.7 /
+  0.6 / 0.5 — which that same commit replaced with 1.0 everywhere, in part because of this
+  analysis. **Under today's equal weights Part B's English classification changes:** Crossref is
+  *essential* (removing it lowers nDCG@10 by −0.1252 [−0.1734, −0.0811]), and PubMed is
+  *net-negative* — **removing it raises English nDCG@10 by +0.0861 [+0.0562, +0.1183]**. That is a
+  measurement of the stack as it now ships, not of the one §3 describes, and it bears on the
+  topology decision §6 leaves open; it is reported here rather than acted on.
+
+To reproduce these tables exactly, run both tools from a checkout of `3ec6e3e`'s parent with
+`--grades` pointed at `git show 3ec6e3e:eval/papers/free-stack-grades-v1.jsonl` (Part A needs only
+the grades). Records written from now on carry each input's path, SHA-256 and line count
+(`tools/paths.py`'s `fingerprint`), and the contribution record also carries the weights it
+composed with, so a later reader can tell which state produced them.
+
 ---
 
 ## 2. Part A — ranking-sensitive metrics

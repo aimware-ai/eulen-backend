@@ -2,7 +2,7 @@
   "_set": "free-stack-ablation-v1",
   "_at": "2026-09-19T14:56:46.117787+00:00",
   "_what": "A four-arm ablation of §33.1 item 6's free-academic-stack change, derived offline from one recorded campaign: legacy or improved query construction, crossed with legacy concatenation or production reciprocal-rank fusion. L0 and L3 are the published before and after arms.",
-  "_evidence": "eval\\papers\\free-stack-raw-v1.jsonl",
+  "_evidence": "eval/papers/free-stack-raw-v1.jsonl",
   "_derivation": "L0/L1 rank the recorded `before` arm's per_provider lists; L2/L3 rank the recorded `after` arm's. L0 and L2 concatenate in the legacy declaration order and cut at 10; L1 and L3 call the production `eulen.knowledge.external.fusion.fuse` with the weights `plans.plans_for(language)` declares and k=60.",
   "_metrics": "precision@10 with the works returned as the denominator (item 6's registered rule), and nDCG@10 with the query's judged candidate pool as the ideal; `ndcg_self_ideal` uses the arm's own returned list instead and is reported as the degenerate reading the pool ideal exists to avoid.",
   "_relevant_at": 2,

@@ -177,6 +177,11 @@ class Campaign:
         return [qid for qid in self.query_ids if self.language_of(qid) == language]
 
 
+def now() -> datetime:
+    """The clock the record is stamped with — one seam, so a reproduction can hold it still."""
+    return datetime.now(UTC)
+
+
 def load_campaign(path: Path = RAW) -> Campaign:
     """Read the raw evidence, refusing a file that is missing or mid-write.
 
@@ -767,7 +772,7 @@ def build_report(campaign: Campaign, grades: dict[tuple[str, str], int]) -> dict
 
     document = {
         "_set": "free-stack-ablation-v1",
-        "_at": datetime.now(UTC).isoformat(),
+        "_at": now().isoformat(),
         "_what": (
             "A four-arm ablation of §33.1 item 6's free-academic-stack change, derived offline "
             "from one recorded campaign: legacy or improved query construction, crossed with "

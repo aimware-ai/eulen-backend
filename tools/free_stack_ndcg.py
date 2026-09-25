@@ -59,7 +59,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from tools.paper_retrieval_comparison import BOOTSTRAP, RELEVANT_AT, paired
-from tools.paths import REPOSITORY_ROOT
+from tools.paths import REPOSITORY_ROOT, fingerprint
 
 RAW: Final = REPOSITORY_ROOT / "eval/papers/free-stack-raw-v1.jsonl"
 GRADES: Final = REPOSITORY_ROOT / "eval/papers/free-stack-grades-v1.jsonl"
@@ -413,8 +413,8 @@ def analyse(raw: Path, grades_path: Path) -> dict[str, Any]:
             "control for the `after` arm's fused order."
         ),
         "_source": {
-            "raw": str(raw),
-            "grades": str(grades_path),
+            "raw": fingerprint(raw),
+            "grades": fingerprint(grades_path),
             "relevant_at": RELEVANT_AT,
         },
         "_gain": {

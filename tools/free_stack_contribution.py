@@ -58,7 +58,7 @@ from tools.free_stack_ndcg import (
 )
 from tools.free_stack_retrieval import to_works
 from tools.paper_retrieval_comparison import RELEVANT_AT, Work, paired
-from tools.paths import REPOSITORY_ROOT
+from tools.paths import REPOSITORY_ROOT, fingerprint
 
 RAW: Final = REPOSITORY_ROOT / "eval/papers/free-stack-raw-v1.jsonl"
 GRADES: Final = REPOSITORY_ROOT / "eval/papers/free-stack-grades-v1.jsonl"
@@ -519,8 +519,12 @@ def analyse(raw: Path, grades_path: Path) -> dict[str, Any]:
             "and nDCG@10, Arabic and English separately."
         ),
         "_source": {
-            "raw": str(raw),
-            "grades": str(grades_path),
+            "raw": fingerprint(raw),
+            "grades": fingerprint(grades_path),
+            # The production plan's weights as this run read them: the arms are composed
+            # through the live `plans.py`, so a later routing change changes what a re-run
+            # computes, and the record has to say what it was computed with.
+            "weights": {language: weights_for(language) for language in ("en", "ar")},
             "relevant_at": RELEVANT_AT,
             "depth": DEPTH,
         },
