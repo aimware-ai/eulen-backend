@@ -117,9 +117,13 @@ async def redeem_invite(
 ) -> StudyGroupMember:
     """Join a group by invite (§16.5). Mach and Escape only — an Idle student holding
     an invite is refused with the entitlement error naming the requirement, never a
-    silent redemption."""
+    silent redemption.
+
+    Gated on `study_group_membership`, not on `study_groups`: the latter is the *create*
+    gate, Escape only, and reading it here refused every Mach student the founder
+    decision admits (§32.55)."""
     moment = now if now is not None else datetime.now(UTC)
-    if not entitlements_for(subscription).study_groups:
+    if not entitlements_for(subscription).study_group_membership:
         raise errors.not_entitled()
 
     found = await session.execute(

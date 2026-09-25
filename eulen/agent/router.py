@@ -12,22 +12,27 @@ deliberation itself is what takes minutes and belongs on a worker (§24.1).
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Query, Request, status
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
 from eulen.accounts.dependencies import ConsumingPrincipalDep, PrincipalDep
 from eulen.accounts.entitlements import entitlements_for
+from eulen.accounts.subscriptions import Subscription
 from eulen.agent import council, deep_research, skills, study_groups, tasks
 from eulen.agent.jobs import RUN_COUNCIL, RUN_DEEP_RESEARCH
 from eulen.agent.models import (
     CouncilSession,
+    CouncilStatus,
     CouncilTake,
     DeepResearchRun,
     DeepResearchStatus,
+    DeepResearchStopReason,
     ScheduledTask,
     Skill,
     SkillProvenance,
@@ -36,7 +41,7 @@ from eulen.agent.models import (
     StudyGroup,
     TaskRun,
 )
-from eulen.agent.runtime import runtime_of
+from eulen.agent.runtime import AgentRuntime, runtime_of
 from eulen.agent.schemas import (
     CouncilRequest,
     CouncilResponse,
@@ -60,7 +65,10 @@ from eulen.agent.schemas import (
 from eulen.billing.admin import SignedRequest
 from eulen.chat import service as chat_service
 from eulen.data.engine import Database
+from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.worker import queue_for
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1", tags=["agent"])
 internal_router = APIRouter(prefix="/internal/v1/agent", tags=["internal"], include_in_schema=False)
@@ -96,10 +104,9 @@ async def start_deep_research(
             settings=runtime.settings,
         )
         run_id = run.id
-    if runtime.queue is not None:
-        await runtime.queue.enqueue_job(
-            RUN_DEEP_RESEARCH, str(run_id), _queue_name=queue_for(RUN_DEEP_RESEARCH).value
-        )
+    if not await _dispatch(runtime, RUN_DEEP_RESEARCH, run_id):
+        await _abandon_deep_research(runtime, run_id, principal.entitlements.subscription)
+        raise errors.provider_unavailable()
     return await _deep_research_response(runtime.database, run_id, principal.user_id)
 
 
@@ -138,16 +145,112 @@ async def cancel_deep_research(
 ) -> DeepResearchResponse:
     """First-class cancellation (§12.3): the running job checks status between
     batches and settles against work actually performed, never a hard stop that
-    leaves the reservation unaccounted for."""
+    leaves the reservation unaccounted for.
+
+    **A run cancelled before its job started is released here, because nothing else
+    ever will be.** `deep_research.execute` returns at once for a run that is no longer
+    `queued` or `running` — which is what makes a redelivered job a no-op (§24.3) — so a
+    run cancelled while still queued never reaches the settlement in its `finally`. The
+    whole reservation goes back (§18.5: a cancelled operation never leaves a student
+    charged), with nothing performed. The row is locked for the decision, and the job
+    takes the same lock to move `queued` to `running`, so exactly one side releases."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        run = await session.get(DeepResearchRun, run_id)
+        run = await session.get(DeepResearchRun, run_id, with_for_update=True)
         if run is None or run.user_id != principal.user_id:
             raise errors.not_found()
-        if run.status in (DeepResearchStatus.QUEUED, DeepResearchStatus.RUNNING):
+        if run.status is DeepResearchStatus.QUEUED:
+            await _close_unstarted(
+                runtime,
+                session,
+                run,
+                principal.entitlements.subscription,
+                status=DeepResearchStatus.CANCELLED,
+                stop_reason=DeepResearchStopReason.CANCELLED,
+            )
+        elif run.status is DeepResearchStatus.RUNNING:
             run.status = DeepResearchStatus.CANCELLED
         await session.flush()
     return await _deep_research_response(runtime.database, run_id, principal.user_id)
+
+
+async def _dispatch(runtime: AgentRuntime, job: str, target_id: uuid.UUID) -> bool:
+    """Hand one reserved run to the long-running queue, and say whether it arrived.
+
+    Unlike an attachment, a queued Deep Research run or Council session is **holding a
+    reservation**, and nothing sweeps a queued row back into the queue. A run no worker
+    will ever pick up is therefore a student charged for work that never happens, so a
+    failed dispatch is not logged and left pending the way an upload is — the caller
+    closes the run and releases the reservation.
+    """
+    if runtime.queue is None:
+        logger.warning("No job queue is reachable; the run cannot be dispatched")
+        return False
+    try:
+        await runtime.queue.enqueue_job(job, str(target_id), _queue_name=queue_for(job).value)
+    except BROKER_UNAVAILABLE:
+        logger.warning(
+            "A reserved run could not be enqueued",
+            exc_info=True,
+            extra={"agent_job": job, "agent_run_id": str(target_id)},
+        )
+        return False
+    return True
+
+
+async def _release_unstarted(
+    runtime: AgentRuntime,
+    session: AsyncSession,
+    reservation_id: uuid.UUID | None,
+    subscription: Subscription,
+) -> None:
+    """Return the whole of a reservation whose work never started (§18.5)."""
+    if reservation_id is None:
+        return
+    await runtime.credits.close(
+        session,
+        subscription,
+        reservation_id=reservation_id,
+        performed=False,
+        at=datetime.now(UTC),
+    )
+
+
+async def _close_unstarted(
+    runtime: AgentRuntime,
+    session: AsyncSession,
+    run: DeepResearchRun,
+    subscription: Subscription,
+    *,
+    status: DeepResearchStatus,
+    stop_reason: DeepResearchStopReason,
+) -> None:
+    run.status = status
+    run.stop_reason = stop_reason
+    run.finished_at = datetime.now(UTC)
+    await _release_unstarted(runtime, session, run.reservation_id, subscription)
+
+
+async def _abandon_deep_research(
+    runtime: AgentRuntime, run_id: uuid.UUID, subscription: Subscription
+) -> None:
+    """Close a run the broker never received, and give the reservation back.
+
+    Only while it is still `queued`: a dispatch that timed out may nonetheless have
+    arrived, and a worker that already moved the run to `running` owns its settlement.
+    """
+    async with runtime.database.session() as session:
+        run = await session.get(DeepResearchRun, run_id, with_for_update=True)
+        if run is not None and run.status is DeepResearchStatus.QUEUED:
+            await _close_unstarted(
+                runtime,
+                session,
+                run,
+                subscription,
+                status=DeepResearchStatus.FAILED,
+                stop_reason=DeepResearchStopReason.FAILED,
+            )
+            await session.flush()
 
 
 # ----------------------------------------------------------------------------- Council ---
@@ -169,11 +272,23 @@ async def start_council(
             credit_service=runtime.credits,
         )
         session_id = session_row.id
-    if runtime.queue is not None:
-        await runtime.queue.enqueue_job(
-            RUN_COUNCIL, str(session_id), _queue_name=queue_for(RUN_COUNCIL).value
-        )
+    if not await _dispatch(runtime, RUN_COUNCIL, session_id):
+        await _abandon_council(runtime, session_id, principal.entitlements.subscription)
+        raise errors.provider_unavailable()
     return await _council_response(runtime.database, session_id, principal.user_id)
+
+
+async def _abandon_council(
+    runtime: AgentRuntime, session_id: uuid.UUID, subscription: Subscription
+) -> None:
+    """`_abandon_deep_research`'s counterpart, for the same reason and under the same lock."""
+    async with runtime.database.session() as session:
+        found = await session.get(CouncilSession, session_id, with_for_update=True)
+        if found is not None and found.status is CouncilStatus.QUEUED:
+            found.status = CouncilStatus.FAILED
+            found.finished_at = datetime.now(UTC)
+            await _release_unstarted(runtime, session, found.reservation_id, subscription)
+            await session.flush()
 
 
 @router.get("/council/sessions/{session_id}", summary="Read a Council session")
@@ -221,19 +336,25 @@ async def create_task(
 ) -> TaskResponse:
     """Two ownership checks §32.21 requires before this ever reaches `tasks.create`:
     the thread a task hands off from must be the caller's own (the same lookup Deep
-    Research's own start route uses), and a named skill must be either platform-
-    provided or owned by the caller — never another student's private skill."""
+    Research's own start route uses), and a named skill must be one the caller could
+    invoke in a turn right now — platform-provided or their own, active, and not dormant
+    (§15.2, §15.5) — never another student's private skill. The same gate the task runs
+    it through at every occurrence (`tasks._skill_body`)."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
         thread = await chat_service.thread_for(session, body.thread_id, principal.user_id)
         if thread is None:
             raise errors.not_found()
         if body.skill_id is not None:
-            skill = await session.get(Skill, body.skill_id)
-            if skill is None or (
-                skill.owner_user_id is not None and skill.owner_user_id != principal.user_id
-            ):
-                raise errors.not_found()
+            try:
+                await skills.resolve_invocation(
+                    session,
+                    user_id=principal.user_id,
+                    skill_id=body.skill_id,
+                    subscription=principal.entitlements.subscription,
+                )
+            except skills.SkillNotInvocableError as error:
+                raise errors.not_found() from error
         try:
             task = await tasks.create(
                 session,
@@ -351,7 +472,10 @@ async def list_skills(request: Request, principal: PrincipalDep) -> list[SkillRe
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
         entries = await skills.catalog_for(
-            session, principal.user_id, max_entries=runtime.settings.skill_catalog_max_entries
+            session,
+            principal.user_id,
+            subscription=principal.entitlements.subscription,
+            max_entries=runtime.settings.skill_catalog_max_entries,
         )
         return [_skill_response(entry, user_id=principal.user_id) for entry in entries]
 
@@ -405,7 +529,40 @@ async def delete_skill(
         skill = await session.get(Skill, skill_id)
         if skill is None or skill.owner_user_id != principal.user_id:
             raise errors.not_found()
+        await _detach_dependents(session, skill.id)
         await session.delete(skill)
+
+
+async def _detach_dependents(session: AsyncSession, skill_id: uuid.UUID) -> None:
+    """Everything that names a skill by foreign key, let go before the skill goes (§15.4).
+
+    Without this a skill anyone had adopted, published or attached to a task could never be
+    deleted — every one of those rows holds a real constraint on `skills.id` (see
+    `eulen/agent/models.py`) and the delete failed on it. Each dependent is let go the way
+    §15 already says it relates to the original:
+
+    - **An adopted copy keeps everything.** Adoption copied the body precisely so the author
+      could never change an adopter's skill afterwards (§15.4), and deleting is the last
+      such change; only the provenance pointer, which nothing reads, is cleared.
+    - **A publication goes with its skill.** The community library lists skills, and a
+      listing of one that no longer exists is not a listing.
+    - **A task keeps running on its own instruction.** The skill it named is gone, so it
+      runs as a task created without one would.
+    """
+    await session.execute(
+        update(Skill)
+        .where(Skill.adopted_from_skill_id == skill_id)
+        .values(adopted_from_skill_id=None)
+    )
+    await session.execute(
+        update(ScheduledTask).where(ScheduledTask.skill_id == skill_id).values(skill_id=None)
+    )
+    publications = await session.execute(
+        select(SkillPublication).where(SkillPublication.skill_id == skill_id)
+    )
+    for publication in publications.scalars().all():
+        await session.delete(publication)
+    await session.flush()
 
 
 @router.post("/skills/{skill_id}/publish", summary="Submit a skill for community review")
@@ -423,8 +580,13 @@ async def publish_skill(
 
 @router.get("/skills/community", summary="The published community library")
 async def community_skills(
-    request: Request, principal: PrincipalDep, before: datetime | None = None, limit: int = 25
+    request: Request,
+    principal: PrincipalDep,
+    before: datetime | None = None,
+    limit: int = Query(default=25, ge=1),
 ) -> list[SkillResponse]:
+    """Cursor-paginated. `limit` is capped at 100 rather than refused above it, and must be
+    positive: Postgres rejects a negative `LIMIT`, so an unvalidated one was a `500`."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
         found = await skills.community_library(session, limit=min(limit, 100), before=before)
@@ -451,7 +613,12 @@ async def adopt_skill(
         )
         if listed.scalars().first() is None:
             raise errors.not_found()
-        copy = await skills.adopt(session, published, adopting_user_id=principal.user_id)
+        copy = await skills.adopt(
+            session,
+            published,
+            adopting_user_id=principal.user_id,
+            subscription=principal.entitlements.subscription,
+        )
         return _skill_response(copy, user_id=principal.user_id)
 
 
@@ -548,6 +715,10 @@ async def create_invite(
             )
         except study_groups.NotGroupOwnerError as error:
             raise errors.not_entitled() from error
+        except study_groups.InviteInvalidError as error:
+            # An invite for the `owner` role: ownership has no succession (§16.5), so the
+            # request is well-typed and cannot be honoured — a validation refusal, not a 500.
+            raise errors.invalid_scope(str(error)) from error
         return InviteResponse(token=token, expires_at=expires_at)
 
 

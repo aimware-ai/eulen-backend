@@ -96,6 +96,7 @@ def test_the_matrix_matches_the_blueprint_row_by_row() -> None:
     assert idle.agent_tasks is False
     assert idle.scheduled_tasks is False
     assert idle.study_groups is False
+    assert idle.study_group_membership is False
     assert idle.weekly_recap is False
     assert idle.dashboard is DashboardAccess.NONE
     assert idle.skills is SkillAccess.PLATFORM
@@ -109,6 +110,8 @@ def test_the_matrix_matches_the_blueprint_row_by_row() -> None:
     assert mach.agent_tasks is False
     assert mach.scheduled_tasks is False
     assert mach.study_groups is False
+    # §32.55 (founder, 2026-08-21): Mach joins by invite without being able to create.
+    assert mach.study_group_membership is True
     assert mach.weekly_recap is True
     assert mach.dashboard is DashboardAccess.BASIC
     assert mach.skills is SkillAccess.AGENT_CREATED
@@ -122,6 +125,7 @@ def test_the_matrix_matches_the_blueprint_row_by_row() -> None:
     assert escape.agent_tasks is True
     assert escape.scheduled_tasks is True
     assert escape.study_groups is True
+    assert escape.study_group_membership is True
     assert escape.weekly_recap is True
     assert escape.dashboard is DashboardAccess.FULL
     assert escape.skills is SkillAccess.USER_CREATED

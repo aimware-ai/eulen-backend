@@ -140,6 +140,16 @@ class TierEntitlements:
     agent_tasks: bool
     scheduled_tasks: bool
     study_groups: bool
+    """Whether this tier may **create** a study group — Escape only (§16.5, §32.55)."""
+
+    study_group_membership: bool
+    """Whether this tier may **join** one, by invite — Mach and Escape, never Idle
+    (founder, 2026-08-21; §16.5, §32.55).
+
+    A separate field rather than folded into `study_groups`, because the two gates differ
+    by decision: a group is reachable without every member paying for the creator's tier,
+    and a single flag could only ever say one of those two things."""
+
     weekly_recap: bool
     dashboard: DashboardAccess
     skills: SkillAccess
@@ -164,6 +174,7 @@ MATRIX: Final[dict[Tier, TierEntitlements]] = {
         agent_tasks=False,
         scheduled_tasks=False,
         study_groups=False,
+        study_group_membership=False,
         weekly_recap=False,
         dashboard=DashboardAccess.NONE,
         skills=SkillAccess.PLATFORM,
@@ -181,6 +192,7 @@ MATRIX: Final[dict[Tier, TierEntitlements]] = {
         agent_tasks=False,
         scheduled_tasks=False,
         study_groups=False,
+        study_group_membership=True,
         weekly_recap=True,
         dashboard=DashboardAccess.BASIC,
         skills=SkillAccess.AGENT_CREATED,
@@ -202,6 +214,7 @@ MATRIX: Final[dict[Tier, TierEntitlements]] = {
         agent_tasks=True,
         scheduled_tasks=True,
         study_groups=True,
+        study_group_membership=True,
         weekly_recap=True,
         dashboard=DashboardAccess.FULL,
         skills=SkillAccess.USER_CREATED,

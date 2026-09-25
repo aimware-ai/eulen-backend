@@ -111,6 +111,7 @@ class CapabilityMatrix(BaseModel):
     agent_tasks: bool
     scheduled_tasks: bool
     study_groups: bool
+    study_group_membership: bool
     weekly_recap: bool
     dashboard: DashboardAccess
     skills: SkillAccess
@@ -207,6 +208,7 @@ def _matrix(entitlements: TierEntitlements) -> CapabilityMatrix:
         agent_tasks=entitlements.agent_tasks,
         scheduled_tasks=entitlements.scheduled_tasks,
         study_groups=entitlements.study_groups,
+        study_group_membership=entitlements.study_group_membership,
         weekly_recap=entitlements.weekly_recap,
         dashboard=entitlements.dashboard,
         skills=entitlements.skills,

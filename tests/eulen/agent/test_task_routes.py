@@ -1,0 +1,378 @@
+"""Standing agent tasks over the wire (§14.1, §14.2).
+
+**The schedule and the run share one id** (`eulen/agent/tasks.py`): creating a task opens
+a `task_runs` row and the `due_work` row the dispatcher claims, under the same id, so the job
+ARQ runs can find its task after the dispatcher has already deleted the work row. Pausing and
+cancelling withdraw the pending work; resuming schedules a fresh occurrence from now.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import httpx2
+import pytest
+from fastapi import status
+from sqlalchemy import select
+
+from eulen.accounts.subscriptions import Subscription, Tier
+from eulen.agent.models import (
+    ScheduleKind,
+    Skill,
+    SkillProvenance,
+    SkillStatus,
+    TaskKind,
+    TaskRun,
+    TaskRunStatus,
+    TaskStatus,
+)
+from eulen.agent.runtime import AgentRuntime
+from eulen.agent.tasks import RUN_SCHEDULED_TASK
+from eulen.data.scheduling import DueWork
+from tests.conftest import StubIdentityProvider, bearer
+from tests.eulen.agent.conftest import open_thread, signed_in
+
+Subscribe = Callable[..., Awaitable[Subscription]]
+
+TOKEN = "planner"
+OTHER = "someone-else"
+AMMAN = "Asia/Amman"
+
+
+async def _escape(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, subscribe: Subscribe
+) -> uuid.UUID:
+    user_id = await signed_in(api, identity, TOKEN)
+    await subscribe(user_id, Tier.ESCAPE)
+    return user_id
+
+
+def _monitoring(thread_id: uuid.UUID, **overrides: Any) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "thread_id": str(thread_id),
+        "kind": TaskKind.RECURRING_MONITORING.value,
+        "instruction": "Tell me when the syllabus changes",
+        "schedule_kind": ScheduleKind.RECURRING.value,
+        "timezone": AMMAN,
+        "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+        "monitoring_target_url": "https://example.edu/syllabus",
+    }
+    body.update(overrides)
+    return body
+
+
+async def _create(api: httpx2.AsyncClient, body: dict[str, Any]) -> httpx2.Response:
+    return await api.post("/v1/tasks", json=body, headers=bearer(TOKEN))
+
+
+async def _pending(runtime: AgentRuntime, task_id: uuid.UUID) -> list[DueWork]:
+    """The `due_work` rows still waiting for this task's runs."""
+    async with runtime.database.session() as session:
+        runs = await session.execute(select(TaskRun.id).where(TaskRun.task_id == task_id))
+        ids = [run_id for (run_id,) in runs.all()]
+        found = await session.execute(select(DueWork).where(DueWork.id.in_(ids)))
+        return list(found.scalars().all())
+
+
+async def test_a_task_is_scheduled_with_its_run_and_its_work_sharing_one_id(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+
+    created = await _create(api, _monitoring(thread_id))
+
+    assert created.status_code == status.HTTP_200_OK, created.text
+    task = created.json()
+    assert task["status"] == TaskStatus.ACTIVE.value
+    assert task["timezone"] == AMMAN
+    next_run = datetime.fromisoformat(task["next_run_at"])
+    assert next_run > datetime.now(UTC)
+
+    runs = await api.get(f"/v1/tasks/{task['id']}/runs", headers=bearer(TOKEN))
+    assert runs.status_code == status.HTTP_200_OK
+    [run] = runs.json()
+    assert run["status"] == TaskRunStatus.RUNNING.value
+    assert datetime.fromisoformat(run["scheduled_instant"]) == next_run
+
+    [work] = await _pending(agent, uuid.UUID(task["id"]))
+    assert str(work.id) == run["id"]
+    assert work.kind == RUN_SCHEDULED_TASK
+    assert work.next_run_at == next_run
+
+    listed = await api.get("/v1/tasks", headers=bearer(TOKEN))
+    assert [entry["id"] for entry in listed.json()] == [task["id"]]
+
+
+@pytest.mark.parametrize(
+    ("overrides", "reason"),
+    [
+        ({"monitoring_target_url": None}, "target URL"),
+        ({"rrule": None}, "recurrence rule"),
+        (
+            {
+                "kind": TaskKind.DEADLINE_PREP.value,
+                "schedule_kind": ScheduleKind.DEADLINE.value,
+                "rrule": None,
+                "deadline_at": None,
+            },
+            "deadline",
+        ),
+        (
+            {
+                "kind": TaskKind.DEADLINE_PREP.value,
+                "schedule_kind": ScheduleKind.DEADLINE.value,
+                "rrule": None,
+                "deadline_at": (datetime.now(UTC) - timedelta(days=1)).isoformat(),
+            },
+            "no future occurrence",
+        ),
+    ],
+)
+async def test_a_task_that_cannot_run_is_refused_with_the_reason(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    overrides: dict[str, Any],
+    reason: str,
+) -> None:
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+
+    response = await _create(api, _monitoring(thread_id, **overrides))
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert reason in response.json()["error"]["details"]["reason"]
+
+
+@pytest.mark.parametrize(
+    ("overrides", "reason"),
+    [
+        ({"timezone": "Mars/Olympus_Mons"}, "IANA"),
+        ({"rrule": "EVERY SO OFTEN"}, "could not be parsed"),
+        ({"rrule": "FREQ=MINUTELY;INTERVAL=1"}, "floor"),
+    ],
+)
+async def test_a_schedule_breaking_a_stated_rule_is_a_validation_refusal_not_a_500(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    overrides: dict[str, Any],
+    reason: str,
+) -> None:
+    """§14.2's rules — an explicit, real timezone; a parseable rule; the five-minute floor —
+    raised their own errors, which the route never caught: each was a `500`."""
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+
+    response = await _create(api, _monitoring(thread_id, **overrides))
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert reason in response.json()["error"]["details"]["reason"]
+
+
+async def test_agent_tasks_are_escape_only(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    user_id = await signed_in(api, identity, TOKEN)
+    await subscribe(user_id, Tier.MACH)
+    thread_id = await open_thread(api, TOKEN)
+
+    response = await _create(api, _monitoring(thread_id))
+
+    assert response.status_code == status.HTTP_403_FORBIDDEN
+
+
+async def test_a_task_hands_off_only_from_the_callers_own_thread(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    await signed_in(api, identity, OTHER)
+    theirs = await open_thread(api, OTHER)
+    await _escape(api, identity, subscribe)
+
+    response = await _create(api, _monitoring(theirs))
+
+    assert response.status_code == status.HTTP_404_NOT_FOUND
+
+
+async def test_a_task_cannot_name_a_skill_the_student_could_not_invoke(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """Another student's private skill, a switched-off one, and one that does not exist
+    are refused identically (§21.2) — the same gate a turn's own invocation passes."""
+    other_id = await signed_in(api, identity, OTHER)
+    user_id = await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    async with agent.database.session() as session:
+        theirs = Skill(
+            owner_user_id=other_id,
+            provenance=SkillProvenance.USER_CREATED,
+            name="Theirs",
+            description="d",
+            body="b",
+            status=SkillStatus.ACTIVE,
+        )
+        switched_off = Skill(
+            owner_user_id=user_id,
+            provenance=SkillProvenance.USER_CREATED,
+            name="Off",
+            description="d",
+            body="b",
+            status=SkillStatus.DORMANT,
+        )
+        session.add_all([theirs, switched_off])
+        await session.flush()
+        refused = [theirs.id, switched_off.id, uuid.uuid4()]
+
+    for skill_id in refused:
+        response = await _create(api, _monitoring(thread_id, skill_id=str(skill_id)))
+        assert response.status_code == status.HTTP_404_NOT_FOUND
+
+
+async def test_pause_withdraws_the_pending_run_and_resume_schedules_a_fresh_one(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    task_id = uuid.UUID((await _create(api, _monitoring(thread_id))).json()["id"])
+    path = f"/v1/tasks/{task_id}"
+
+    paused = await api.patch(path, params={"action": "pause"}, headers=bearer(TOKEN))
+    assert paused.json()["status"] == TaskStatus.PAUSED.value
+    assert await _pending(agent, task_id) == []
+
+    resumed = await api.patch(path, params={"action": "resume"}, headers=bearer(TOKEN))
+    assert resumed.json()["status"] == TaskStatus.ACTIVE.value
+    assert len(await _pending(agent, task_id)) == 1
+
+    # Resuming a task that is not paused changes nothing.
+    again = await api.patch(path, params={"action": "resume"}, headers=bearer(TOKEN))
+    assert again.json()["status"] == TaskStatus.ACTIVE.value
+    assert len(await _pending(agent, task_id)) == 1
+
+    cancelled = await api.patch(path, params={"action": "cancel"}, headers=bearer(TOKEN))
+    assert cancelled.json()["status"] == TaskStatus.CANCELLED.value
+    assert await _pending(agent, task_id) == []
+
+
+async def test_a_deadline_task_resumed_after_its_deadline_completes(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """Nothing is left to prepare for, so there is nothing to schedule (§14.1)."""
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    deadline = datetime.now(UTC) + timedelta(days=2)
+    task_id = (
+        await _create(
+            api,
+            _monitoring(
+                thread_id,
+                kind=TaskKind.DEADLINE_PREP.value,
+                schedule_kind=ScheduleKind.DEADLINE.value,
+                rrule=None,
+                monitoring_target_url=None,
+                deadline_at=deadline.isoformat(),
+            ),
+        )
+    ).json()["id"]
+    await api.patch(f"/v1/tasks/{task_id}", params={"action": "pause"}, headers=bearer(TOKEN))
+    async with agent.database.session() as session:
+        from eulen.agent.models import ScheduledTask
+
+        task = await session.get(ScheduledTask, uuid.UUID(task_id))
+        assert task is not None
+        task.deadline_at = datetime.now(UTC) - timedelta(minutes=1)
+
+    resumed = await api.patch(
+        f"/v1/tasks/{task_id}", params={"action": "resume"}, headers=bearer(TOKEN)
+    )
+
+    assert resumed.json()["status"] == TaskStatus.COMPLETED.value
+
+
+async def test_delete_cancels_the_task_and_withdraws_what_never_ran(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """The task stays, as a cancelled task the student can still see. The occurrence that
+    was only ever scheduled is withdrawn with its work row: it is not history, nothing ran,
+    and a run left "running" forever would be a record of something that never happened."""
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    task_id = (await _create(api, _monitoring(thread_id))).json()["id"]
+
+    deleted = await api.delete(f"/v1/tasks/{task_id}", headers=bearer(TOKEN))
+
+    assert deleted.status_code == status.HTTP_204_NO_CONTENT
+    [task] = (await api.get("/v1/tasks", headers=bearer(TOKEN))).json()
+    assert task["status"] == TaskStatus.CANCELLED.value
+    runs = await api.get(f"/v1/tasks/{task_id}/runs", headers=bearer(TOKEN))
+    assert runs.json() == []
+    assert await _pending(agent, uuid.UUID(task_id)) == []
+
+
+async def test_another_students_task_is_not_found_everywhere(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    task_id = (await _create(api, _monitoring(thread_id))).json()["id"]
+    other_id = await signed_in(api, identity, OTHER)
+    await subscribe(other_id, Tier.ESCAPE)
+
+    patch = await api.patch(
+        f"/v1/tasks/{task_id}", params={"action": "pause"}, headers=bearer(OTHER)
+    )
+    delete = await api.delete(f"/v1/tasks/{task_id}", headers=bearer(OTHER))
+    runs = await api.get(f"/v1/tasks/{task_id}/runs", headers=bearer(OTHER))
+    listed = await api.get("/v1/tasks", headers=bearer(OTHER))
+
+    assert patch.status_code == status.HTTP_404_NOT_FOUND
+    assert delete.status_code == status.HTTP_404_NOT_FOUND
+    assert runs.status_code == status.HTTP_404_NOT_FOUND
+    assert listed.json() == []
+
+
+async def test_an_unknown_action_is_refused_by_the_schema(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    task_id = (await _create(api, _monitoring(thread_id))).json()["id"]
+
+    response = await api.patch(
+        f"/v1/tasks/{task_id}", params={"action": "delete"}, headers=bearer(TOKEN)
+    )
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT

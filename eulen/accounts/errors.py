@@ -40,6 +40,8 @@ from eulen.accounts.copy import (
     CONTEXT_TOO_LARGE,
     DEEP_RESEARCH_ALLOWANCE_EXHAUSTED,
     EMAIL_UNVERIFIED,
+    EXCEEDS_WINDOW,
+    EXCEEDS_WINDOW_WITH_OVERAGE,
     NO_BILLING_ACCOUNT,
     NOT_EDITABLE,
     NOT_ENTITLED,
@@ -100,6 +102,14 @@ class ErrorCode(StrEnum):
     undisclosed mid-task cliff (`EULEN_COMPETITIVE_LANDSCAPE.md` point 5). This code
     exists so that a limit is never a generic error, and its `details` exist so the
     client can say when, not merely that."""
+
+    EXCEEDS_WINDOW = "exceeds_window"
+    """An action larger than one of the tier's windows can ever hold (§18.8).
+
+    Distinct from `window_exhausted`, whose remedy is waiting — here waiting never helps —
+    and from `not_entitled`, whose remedy is upgrading: the tier includes the capability.
+    Carries the same disclosure `details` as `window_exhausted` minus a reset instant,
+    because there is none."""
 
     BILLING_UNAVAILABLE = "billing_unavailable"
     """The payment processor is unconfigured or unreachable (§32.44). Nothing was
@@ -413,6 +423,35 @@ def window_exhausted(
             # client renders it in the device's timezone; this backend does not yet know
             # the student's (§14.2 brings `users.timezone` with the scheduler).
             "reset_at": reset_at.isoformat() if reset_at is not None else None,
+            "overage_available": overage_available,
+            "remaining_5h": remaining_5h,
+            "remaining_5d": remaining_5d,
+        },
+    )
+
+
+def exceeds_window(
+    *,
+    pool: str,
+    binding_window: str,
+    overage_available: bool,
+    remaining_5h: str,
+    remaining_5d: str,
+) -> ApiError:
+    """An action no amount of waiting makes affordable on this tier (§18.8).
+
+    `403` rather than `429`: `429` tells a client to retry later, and later never comes.
+    The details are §18.8's disclosure — which pool, which window cannot hold it, both
+    balances, and whether purchased credits could pay for it — so the client can render the
+    one remedy that exists, where it exists.
+    """
+    return ApiError(
+        ErrorCode.EXCEEDS_WINDOW,
+        status.HTTP_403_FORBIDDEN,
+        copy=EXCEEDS_WINDOW_WITH_OVERAGE if overage_available else EXCEEDS_WINDOW,
+        details={
+            "pool": pool,
+            "binding_window": binding_window,
             "overage_available": overage_available,
             "remaining_5h": remaining_5h,
             "remaining_5d": remaining_5d,

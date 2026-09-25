@@ -56,8 +56,8 @@ from config.base import AppSettings
 from eulen.accounts import errors
 from eulen.accounts.credits import CreditService, refusal_error
 from eulen.accounts.entitlements import DeepResearchAccess, entitlements_for, permits
-from eulen.accounts.ledger import Purpose, Reservation
-from eulen.accounts.metering import Action, Pool
+from eulen.accounts.ledger import Purpose, reservation_for
+from eulen.accounts.metering import Action
 from eulen.accounts.models import ReasoningTemperature, User
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
@@ -256,11 +256,26 @@ async def execute(run_id: uuid.UUID, collaborators: RunCollaborators) -> None:
     settings = collaborators.settings
 
     async with collaborators.database.session() as session:
-        run = await session.get(DeepResearchRun, run_id)
+        # Locked for the `queued` → `running` move: the cancel route takes the same lock to
+        # decide whether a still-queued run is its to release, so exactly one side does.
+        run = await session.get(DeepResearchRun, run_id, with_for_update=True)
         if run is None or run.status not in (DeepResearchStatus.QUEUED, DeepResearchStatus.RUNNING):
             return
         user = await session.get(User, run.user_id)
         if user is None or run.reservation_id is None:  # pragma: no cover — invariant
+            return
+        # Read back from the ledger rather than rebuilt from the run row: only the ledger
+        # records whether purchased credits paid for this, and a refund has to return them
+        # there — rebuilt with `from_overage=False`, an overage-funded run's refund landed
+        # in the rolling window, a purchase silently converted into an allowance.
+        reservation = await reservation_for(session, run.reservation_id)
+        if reservation is None:
+            # Closed already — settled or released by whoever closed it — so there is
+            # nothing left to charge this run against, and running it would be unpaid work.
+            run.status = DeepResearchStatus.FAILED
+            run.stop_reason = DeepResearchStopReason.FAILED
+            run.finished_at = datetime.now(UTC)
+            await session.flush()
             return
         subscription = await resolve_subscription(session, run.user_id)
         run.status = DeepResearchStatus.RUNNING
@@ -269,14 +284,6 @@ async def execute(run_id: uuid.UUID, collaborators: RunCollaborators) -> None:
         user_id = run.user_id
         thread_id = run.thread_id
         query = run.query
-        reservation = Reservation(
-            id=run.reservation_id,
-            user_id=user_id,
-            action=Action.DEEP_RESEARCH,
-            pool=Pool.GENERAL,
-            credits=run.credits_reserved if run.credits_reserved is not None else Decimal(0),
-            from_overage=False,
-        )
         language = user.preferred_language
         university_id = user.university_id
         major_id = user.major_id

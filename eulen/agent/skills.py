@@ -45,7 +45,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.base import AppSettings
@@ -75,11 +75,52 @@ class SkillNotInvocableError(ValueError):
     """
 
 
+_ACCESS_LADDER: tuple[SkillAccess, ...] = (
+    SkillAccess.PLATFORM,
+    SkillAccess.AGENT_CREATED,
+    SkillAccess.USER_CREATED,
+)
+"""§10.2's skills ladder, least entitled first."""
+
+_CREATED_AT: dict[SkillProvenance, SkillAccess] = {
+    SkillProvenance.PLATFORM: SkillAccess.PLATFORM,
+    SkillProvenance.AGENT_CREATED: SkillAccess.AGENT_CREATED,
+    SkillProvenance.USER_CREATED: SkillAccess.USER_CREATED,
+}
+"""The rung of the ladder each provenance needs (§15.1): who could have made it."""
+
+
+def usable_provenances(subscription: Subscription) -> tuple[SkillProvenance, ...]:
+    """The provenances an account may invoke **right now** — §15.5's dormancy, computed.
+
+    A skill is usable while its owner still holds the tier that could have created it, and
+    dormant — invisible in the catalog and un-invokable — for as long as they do not. That
+    is §10.8's pause-not-delete rule for everything a paid tier unlocked: nothing about the
+    row changes on a downgrade, so a re-upgrade restores it exactly, and nothing about it is
+    stored, because §32.58 makes dormancy a computation at the point of use rather than a
+    write a job would have to make and unmake. `SkillStatus.DORMANT` is the student's own
+    switch and is independent of this.
+
+    Agent-created skills follow the same rule on a drop to Idle (founder, 2026-09-24): they
+    are a Mach+ capability like the rest.
+    """
+    reach = _ACCESS_LADDER.index(entitlements_for(subscription).skills)
+    return tuple(
+        provenance
+        for provenance, needed in _CREATED_AT.items()
+        if _ACCESS_LADDER.index(needed) <= reach
+    )
+
+
 async def catalog_for(
-    session: AsyncSession, user_id: uuid.UUID, *, max_entries: int
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    *,
+    subscription: Subscription,
+    max_entries: int,
 ) -> tuple[Skill, ...]:
-    """§15.3's per-user catalog: platform skills plus this student's own, active only,
-    deterministically ordered and capped.
+    """§15.3's per-user catalog: platform skills plus this student's own, active and not
+    dormant (§15.5), deterministically ordered and capped.
 
     Sorted by name rather than by recency, because §15.3 requires the catalog "byte-
     identical across turns until the set genuinely changes" — an order that depended
@@ -90,7 +131,13 @@ async def catalog_for(
         select(Skill)
         .where(
             Skill.status == SkillStatus.ACTIVE,
-            or_(Skill.owner_user_id.is_(None), Skill.owner_user_id == user_id),
+            or_(
+                Skill.owner_user_id.is_(None),
+                and_(
+                    Skill.owner_user_id == user_id,
+                    Skill.provenance.in_(usable_provenances(subscription)),
+                ),
+            ),
         )
         .order_by(Skill.name)
         .limit(max_entries)
@@ -113,19 +160,27 @@ def catalog_message(entries: tuple[Skill, ...], *, description_limit: int) -> Me
 
 
 async def resolve_invocation(
-    session: AsyncSession, *, user_id: uuid.UUID, skill_id: uuid.UUID
+    session: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    skill_id: uuid.UUID,
+    subscription: Subscription,
 ) -> str:
     """The one skill body a student explicitly invoked, or an honest refusal (§15.2).
 
-    Invocable means: active (not dormant), and either platform-provided or owned by
-    this student. A skill another student owns is refused identically to one that
-    does not exist (§21.2).
+    Invocable means: active, not dormant on this account's current tier (§15.5), and
+    either platform-provided or owned by this student. A skill another student owns is
+    refused identically to one that does not exist (§21.2).
     """
     skill = await session.get(Skill, skill_id)
     if (
         skill is None
         or skill.status is not SkillStatus.ACTIVE
         or (skill.owner_user_id is not None and skill.owner_user_id != user_id)
+        or (
+            skill.owner_user_id is not None
+            and skill.provenance not in usable_provenances(subscription)
+        )
     ):
         raise SkillNotInvocableError
     return skill.body
@@ -232,13 +287,26 @@ async def community_library(
     return list(found.scalars().all())
 
 
-async def adopt(session: AsyncSession, published: Skill, *, adopting_user_id: uuid.UUID) -> Skill:
+async def adopt(
+    session: AsyncSession,
+    published: Skill,
+    *,
+    adopting_user_id: uuid.UUID,
+    subscription: Subscription,
+) -> Skill:
     """Copy a published skill's body into a new row this student owns (§15.4).
 
     **The copy, not a reference.** `adopted_from_skill_id` records provenance only;
     nothing here or anywhere else reads the original again once this row exists, which
     is what makes a later edit by the original author invisible to every adopter.
+
+    **Escape only** (founder, 2026-09-24). The copy is user-created, and a user-created
+    skill is dormant below Escape (§15.5) — so adoption on a lower tier would hand the
+    student a skill that is unusable on arrival. Refused up front with the entitlement
+    error instead, which names what would make it work.
     """
+    if entitlements_for(subscription).skills is not SkillAccess.USER_CREATED:
+        raise errors.not_entitled()
     copy = Skill(
         owner_user_id=adopting_user_id,
         provenance=SkillProvenance.USER_CREATED,
@@ -307,4 +375,5 @@ __all__ = [
     "resolve_invocation",
     "submit_for_review",
     "update",
+    "usable_provenances",
 ]

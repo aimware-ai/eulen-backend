@@ -43,7 +43,7 @@ from eulen.accounts.metering import Action
 from eulen.accounts.models import Language, ReasoningTemperature, User
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
-from eulen.agent import deep_research, monitoring, scheduling
+from eulen.agent import deep_research, monitoring, scheduling, skills
 from eulen.agent.models import (
     ScheduledTask,
     ScheduleKind,
@@ -145,16 +145,34 @@ async def create(
     if schedule_kind is ScheduleKind.RECURRING and not rrule:
         raise TaskValidationError("A recurring task needs a recurrence rule.")
 
-    scheduling.resolve_zone(timezone_name)
-    if rrule:
-        scheduling.validate_recurrence(rrule, timezone_name=timezone_name, now=moment)
-        next_run = scheduling.next_occurrence(
-            rrule, timezone_name=timezone_name, after=moment, deadline=deadline_at
-        )
-    else:
-        next_run = deadline_at
+    try:
+        scheduling.resolve_zone(timezone_name)
+        if rrule:
+            scheduling.validate_recurrence(rrule, timezone_name=timezone_name, now=moment)
+            next_run = scheduling.next_occurrence(
+                rrule,
+                timezone_name=timezone_name,
+                after=moment,
+                anchor=moment,
+                deadline=deadline_at,
+            )
+        else:
+            next_run = deadline_at
+    except (
+        scheduling.InvalidTimezoneError,
+        scheduling.InvalidRecurrenceError,
+        scheduling.IntervalTooShortError,
+    ) as error:
+        # §14.2's refusals are the student's schedule failing a stated rule, not a fault:
+        # an unknown zone, a rule that does not parse, one denser than the five-minute
+        # floor. Raised as the validation error the route answers with a typed `422`;
+        # left as themselves they escaped the route as a `500`.
+        raise TaskValidationError(str(error)) from error
 
-    if next_run is None:
+    # A deadline already behind us is no future occurrence either: scheduled as given, it
+    # would be claimed the moment the dispatcher next polled, preparing for a date that
+    # has passed.
+    if next_run is None or next_run <= moment:
         raise TaskValidationError("This schedule has no future occurrence.")
 
     task = ScheduledTask(
@@ -170,6 +188,10 @@ async def create(
         deadline_at=deadline_at,
         status=TaskStatus.ACTIVE,
         monitoring_target_url=monitoring_target_url,
+        # The recurrence's fixed anchor (`scheduling._anchor`), so it is set to the instant
+        # the first occurrence was computed from rather than left to the database's clock:
+        # every later lookup must walk the same series this one did.
+        created_at=moment,
     )
     session.add(task)
     await session.flush()
@@ -237,19 +259,47 @@ async def resume(session: AsyncSession, task: ScheduledTask, *, now: datetime) -
 
 
 async def _drop_pending(session: AsyncSession, task_id: uuid.UUID) -> None:
-    found = await session.execute(select(TaskRun).where(TaskRun.task_id == task_id))
+    """Withdraw every occurrence that has not started: its `due_work` row **and** its run.
+
+    Both, because the run is not history yet — nothing happened — and because leaving it
+    is what broke resuming: `task_runs` is unique on `(task_id, scheduled_instant)`, so a
+    task paused before an occurrence and resumed before that same occurrence re-opened a
+    run that already existed and failed on the constraint. An occurrence already under way
+    (`started_at` set) is left alone; it finishes, and `_advance` sees the task is no longer
+    active and schedules nothing after it.
+    """
+    found = await session.execute(
+        select(TaskRun)
+        .where(
+            TaskRun.task_id == task_id,
+            TaskRun.status == TaskRunStatus.RUNNING,
+            TaskRun.started_at.is_(None),
+        )
+        .with_for_update()
+    )
     for run in found.scalars().all():
-        if run.status is TaskRunStatus.RUNNING and run.finished_at is None:
-            work = await session.get(DueWork, run.id)
-            if work is not None:
-                await session.delete(work)
+        work = await session.get(DueWork, run.id)
+        if work is not None:
+            await session.delete(work)
+        await session.delete(run)
     await session.flush()
 
 
 def _next_for(task: ScheduledTask, *, after: datetime) -> datetime | None:
-    if task.schedule_kind is ScheduleKind.RECURRING and task.rrule:
+    """The occurrence after `after`, by the same rule `create` scheduled the first one by.
+
+    A rule where the task has one — bounded by its deadline where it has that too — and the
+    one-shot deadline otherwise, whatever the schedule kind: `create` decides on the rule's
+    presence, and deciding here on the kind instead gave a deadline task with a rule its
+    first occurrence from the rule and every later one from the deadline.
+    """
+    if task.rrule:
         return scheduling.next_occurrence(
-            task.rrule, timezone_name=task.timezone, after=after, deadline=task.deadline_at
+            task.rrule,
+            timezone_name=task.timezone,
+            after=after,
+            anchor=task.created_at,
+            deadline=task.deadline_at,
         )
     window = scheduling.DeadlineWindow(task.deadline_at) if task.deadline_at else None
     return window.next_run(after=after) if window is not None else None
@@ -298,9 +348,16 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
     run_id = uuid.UUID(due_work_id)
 
     async with collaborators.database.session() as session:
-        run = await session.get(TaskRun, run_id)
+        # Locked, as `_drop_pending` locks what it withdraws: a pause and this start cannot
+        # both win the same occurrence.
+        run = await session.get(TaskRun, run_id, with_for_update=True)
         if run is None or run.status is not TaskRunStatus.RUNNING:
             return "already_handled"
+        # Recorded as the first thing the job does, so the run history can tell an
+        # occurrence that ran from one that was only ever scheduled — and so a pause can
+        # tell which occurrences it may still withdraw (`_drop_pending`).
+        run.started_at = datetime.now(UTC)
+        occurred = run.scheduled_instant
         task = await session.get(ScheduledTask, run.task_id)
         if task is None:
             return "missing_task"
@@ -316,6 +373,11 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
         monitoring_url = task.monitoring_target_url
         known_fingerprint = task.monitoring_fingerprint
         language = user.preferred_language
+        skill_body = (
+            await _skill_body(session, task, task.skill_id, subscription)
+            if task.skill_id is not None
+            else None
+        )
 
     if not entitled:
         await _finish_run(
@@ -327,6 +389,7 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
         await _advance(
             collaborators.database,
             task_id,
+            occurred=occurred,
             max_monitoring_failures=collaborators.settings.monitoring_max_consecutive_failures,
         )
         return "skipped_dormant"
@@ -341,6 +404,7 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
                 thread_id=thread_id,
                 language=language,
                 subscription=subscription,
+                skill_body=skill_body,
             )
         elif kind is TaskKind.DEADLINE_PREP:
             outcome = await _run_deadline_prep(
@@ -349,12 +413,13 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
                 instruction=instruction,
                 language=language,
                 subscription=subscription,
+                skill_body=skill_body,
             )
         else:
             outcome = await _run_parallel_research(
                 collaborators,
                 thread_id=thread_id,
-                instruction=instruction,
+                instruction=_with_skill(skill_body, instruction),
                 user=user,
                 subscription=subscription,
             )
@@ -369,6 +434,7 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
         await _advance(
             collaborators.database,
             task_id,
+            occurred=occurred,
             max_monitoring_failures=collaborators.settings.monitoring_max_consecutive_failures,
             failed=True,
         )
@@ -386,6 +452,7 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
     await _advance(
         collaborators.database,
         task_id,
+        occurred=occurred,
         max_monitoring_failures=collaborators.settings.monitoring_max_consecutive_failures,
         failed=outcome.failure_reason is not None,
     )
@@ -408,6 +475,40 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
     return "ok"
 
 
+async def _skill_body(
+    session: AsyncSession, task: ScheduledTask, skill_id: uuid.UUID, subscription: Subscription
+) -> str | None:
+    """The body of the skill this task was created with, if it may still be invoked.
+
+    Resolved through `skills.resolve_invocation`, the same gate a chat turn's invocation
+    passes (§15.2): active, the owner's own or a platform skill, and not dormant on the
+    owner's current tier (§15.5). A skill the student has since switched off is not
+    applied, and the task runs on its own instruction exactly as one created without a
+    skill does — the student's switching it off is the instruction to stop using it.
+    """
+    try:
+        return await skills.resolve_invocation(
+            session, user_id=task.user_id, skill_id=skill_id, subscription=subscription
+        )
+    except skills.SkillNotInvocableError:
+        logger.info(
+            "A task's skill is no longer invocable; running on the instruction alone",
+            extra={"scheduled_task_id": str(task.id)},
+        )
+        return None
+
+
+def _with_skill(skill_body: str | None, text: str) -> str:
+    """`text` as the model reads it with the task's skill invoked (§15.2).
+
+    Exactly `eulen/chat/turn.py`'s folding: the skill's body prefaces the student's own
+    words as ordinary user-role content — no new message, no region of its own, nothing
+    tool selection could see — which is what "architecturally identical to the student
+    typing it" means taken literally.
+    """
+    return f"{skill_body}\n\n{text}" if skill_body else text
+
+
 @dataclass(frozen=True, slots=True)
 class _RunOutcome:
     surfaced: bool
@@ -425,6 +526,7 @@ async def _run_monitoring(
     thread_id: uuid.UUID | None,
     language: Language,
     subscription: Subscription,
+    skill_body: str | None,
 ) -> _RunOutcome:
     # §32.73: a scheduled check is background work — nobody is watching a turn — so it takes
     # a pacing slot from §14.3's vendor without ever taking the token a turn needs, and it
@@ -466,6 +568,7 @@ async def _run_monitoring(
         excerpt=result.excerpt or "",
         language=language,
         subscription=subscription,
+        skill_body=skill_body,
     )
     result_ref: str | None = None
     if digest and thread_id is not None:
@@ -486,6 +589,7 @@ async def _summarise_change(
     excerpt: str,
     language: Language,
     subscription: Subscription,
+    skill_body: str | None,
 ) -> str | None:
     """One short model call turning a raw excerpt into §16.4's monitoring digest.
 
@@ -511,7 +615,9 @@ async def _summarise_change(
     request = InferenceRequest(
         messages=(
             region_a(language),
-            WireMessage.user(MONITORING_DIGEST_TEMPLATE.format(url=url, excerpt=excerpt)),
+            WireMessage.user(
+                _with_skill(skill_body, MONITORING_DIGEST_TEMPLATE.format(url=url, excerpt=excerpt))
+            ),
         ),
         purpose=Purpose.AGENT_TASK,
         effort=effort_for(Purpose.AGENT_TASK, TASK_TEMPERATURE),
@@ -537,10 +643,11 @@ async def _run_deadline_prep(
     instruction: str,
     language: Language,
     subscription: Subscription,
+    skill_body: str | None,
 ) -> _RunOutcome:
     knowledge = collaborators.knowledge
     request = SourceRequest(
-        query=instruction,
+        query=_with_skill(skill_body, instruction),
         language=language.value,
         embedding=None,
         wanted=knowledge.top_k,
@@ -555,7 +662,9 @@ async def _run_deadline_prep(
         top_k=knowledge.top_k,
     )
     body = passages.block(grounding.passages, grounding.states()) or ""
-    prompt = DEADLINE_PREP_INSTRUCTION_TEMPLATE.format(instruction=instruction)
+    prompt = _with_skill(
+        skill_body, DEADLINE_PREP_INSTRUCTION_TEMPLATE.format(instruction=instruction)
+    )
 
     async with collaborators.database.session() as session:
         admission = await collaborators.credits.reserve(
@@ -665,10 +774,19 @@ async def _advance(
     database: Database,
     task_id: uuid.UUID,
     *,
+    occurred: datetime,
     max_monitoring_failures: int,
     failed: bool = False,
 ) -> None:
-    """Schedule this task's next occurrence, or complete it (§14.2, §14.3's self-pause)."""
+    """Schedule this task's next occurrence, or complete it (§14.2, §14.3's self-pause).
+
+    The next occurrence follows **both** the one that just ran and the present: the present
+    so occurrences missed while nothing ran are skipped rather than fired late in a burst,
+    and `occurred` so a run can never book itself again — a job that ran before its own
+    instant (a redelivery, a clock a few seconds apart from the dispatcher's) would
+    otherwise find that same instant still ahead and re-open it, failing on
+    `task_runs`' unique `(task_id, scheduled_instant)`.
+    """
     async with database.session() as session:
         task = await session.get(ScheduledTask, task_id)
         if task is None or task.status is not TaskStatus.ACTIVE:
@@ -686,7 +804,7 @@ async def _advance(
             await session.flush()
             return
 
-        next_run = _next_for(task, after=datetime.now(UTC))
+        next_run = _next_for(task, after=max(datetime.now(UTC), occurred))
         if next_run is None:
             task.status = TaskStatus.COMPLETED
             await session.flush()

@@ -245,6 +245,36 @@ WINDOW_EXHAUSTED_WEB_SEARCH_WITH_OVERAGE: Final = LocalisedText(
 )
 """The same, where overage is for sale."""
 
+EXCEEDS_WINDOW: Final = LocalisedText(
+    en=(
+        "This needs more than your plan's allowance can hold at once, so waiting won't "
+        "make room for it. Everything else is still open to you."
+    ),
+    ar=(
+        "يحتاج هذا إلى أكثر مما تتسع له حصة خطتك دفعةً واحدة، لذا لن يُتيحه الانتظار. "
+        "وكل ما عداه ما زال متاحًا لك."
+    ),
+)
+"""An action larger than a window can ever hold, where overage cannot be bought (§18.8).
+
+Worded against both of its neighbours. Not "you're out of messages" — the student may have
+full windows, and nothing is used up. Not "back when your window refills" — a window refills
+only to its capacity, and this is above it. And not "your plan doesn't include this" — it
+does, and saying otherwise would be the tier gate's sentence for a different fact."""
+
+EXCEEDS_WINDOW_WITH_OVERAGE: Final = LocalisedText(
+    en=(
+        "This needs more than your plan's allowance can hold at once, so waiting won't "
+        "make room for it. Adding credits lets you run it."
+    ),
+    ar=(
+        "يحتاج هذا إلى أكثر مما تتسع له حصة خطتك دفعةً واحدة، لذا لن يُتيحه الانتظار. "
+        "يمكنك تشغيله بإضافة رصيد."
+    ),
+)
+"""The same, where overage is for sale — true because §18.7's overage is drawn whole, so a
+purchased balance at least the size of the action pays for it."""
+
 NOT_ENTITLED: Final = LocalisedText(
     en="Your plan doesn't include this one. Everything else is still open to you.",
     ar="خطتك الحالية لا تشمل هذه الميزة. وكل ما عداها ما زال متاحًا لك.",
@@ -427,3 +457,25 @@ NO_BILLING_ACCOUNT: Final = LocalisedText(
 
 Not an error the student caused, and worded so it does not read like one.
 """
+
+
+# -------------------------------------------------------------------- export (§16.4) ---
+
+EXPORT_REFERENCES: Final = LocalisedText(en="References", ar="المراجع")
+"""The heading over an exported document's list of sources (§16.4).
+
+Resolved by the student's preferred language like every other string (§22.1): an Arabic
+essay exported with an English heading over its sources is the "English primary, Arabic
+afterthought" §22.1 rules out, in the one artifact a student hands in."""
+
+EXPORT_PAGE: Final = LocalisedText(en="p. {0}", ar="ص. {0}")
+"""The page a cited passage came from, in a reference line — `{0}` is the page number."""
+
+EXPORT_DIAGRAM_SOURCE: Final = LocalisedText(
+    en="Diagram, as its source text:",
+    ar="مخطط، بنصه المصدري:",
+)
+"""The label over a diagram an export carries as its specification rather than a picture
+(§16.4.1). Rendering diagrams to images for export is an open item; until it is closed the
+specification itself is what the student gets, labelled as what it is, never a placeholder
+that silently drops what they wrote."""

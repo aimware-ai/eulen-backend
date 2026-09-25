@@ -23,7 +23,8 @@ from sqlalchemy import select
 
 from config.base import AppSettings
 from eulen.accounts.buckets import BucketEngine
-from eulen.accounts.credits import CreditService, Refusal
+from eulen.accounts.credits import CreditService, Refusal, refusal_error
+from eulen.accounts.errors import ErrorCode
 from eulen.accounts.ledger import (
     BASELINE_CACHED_INPUT_TOKENS,
     BASELINE_INPUT_TOKENS,
@@ -274,6 +275,40 @@ async def test_an_exhausted_window_says_which_one_and_when_it_returns(
     assert blocked.reset_at is not None
     assert blocked.reset_at > now
     assert blocked.overage_available is True
+
+
+async def test_an_action_larger_than_the_window_is_not_reported_as_exhaustion(
+    metering: CreditService, database: Database, student: uuid.UUID, api_settings: AppSettings
+) -> None:
+    """The regression: a Mach student with full windows asking for Deep Research.
+
+    One run is larger than Mach's entire 5-hour window, so no refill ever makes it
+    affordable. It used to come back as `WINDOW_EXHAUSTED` — "you're out of messages for
+    now, back when your window refills" — to a student who had spent nothing, with no reset
+    instant because none exists. It is its own refusal, and it spends nothing.
+    """
+    assert api_settings.credit_weight_deep_research > api_settings.credits_mach_5h
+    subscription = plan(student, Tier.MACH)
+    now = datetime.now(UTC)
+    async with database.session() as session:
+        before = await metering.usage(session, subscription, now)
+        refused = await metering.reserve(
+            session, subscription, action=Action.DEEP_RESEARCH, now=now
+        )
+        after = await metering.usage(session, subscription, now)
+
+    assert refused.reservation is None
+    assert refused.refusal is Refusal.EXCEEDS_WINDOW
+    assert refused.reset_at is None
+    assert refused.binding_window is Window.FIVE_HOURS
+    assert after.general.remaining_5h == before.general.remaining_5h
+
+    error = refusal_error(refused)
+    assert error.status_code == 403
+    assert error.code is ErrorCode.EXCEEDS_WINDOW
+    assert error.details is not None
+    assert error.details["overage_available"] is True
+    assert "reset_at" not in error.details
 
 
 async def test_a_refusal_still_discloses_both_budgets(

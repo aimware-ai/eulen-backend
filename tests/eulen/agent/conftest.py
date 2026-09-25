@@ -1,0 +1,227 @@
+"""Phase 10's application-level fixtures: the real application, answered in-process.
+
+**What is swapped is exactly what reaches a third party, and nothing else.** The provider is
+answered at its transport by recorded fixtures (§29.3), as `tests/eulen/chat/conftest.py`
+does for a turn; the database, Redis, admission, metering, streams and the notifier are the
+ones `create_app` assembled.
+
+**Every outbound retrieval vendor is disabled** through the deployment's own
+`disabled_retrieval_providers` setting (§32.44's availability fact), so a Deep Research
+search walks the database-backed rungs and nothing leaves the process. The external rungs
+are exercised against recorded fixtures in `tests/eulen/knowledge/external`; here they
+would only turn a deterministic test into one that depends on OpenAlex being up.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import Awaitable, Callable, Iterator
+from dataclasses import dataclass, field, replace
+from typing import Any
+
+import httpx
+import httpx2
+import pytest
+from fastapi import FastAPI, status
+
+from config.base import AppSettings
+from eulen.agent.runtime import STATE_ATTRIBUTE, AgentRuntime
+from eulen.inference.client import PURPOSE_HEADER, CredentialReference, InferenceClient
+from eulen.inference.structured import StructuredOutput
+from eulen.knowledge.external.pacing import KNOWN_VENDORS
+from tests.conftest import StubIdentityProvider, bearer
+from tests.eulen.inference.conftest import API_KEY, MODEL, completion_payload
+
+
+@pytest.fixture
+def api_settings(api_settings: AppSettings) -> AppSettings:
+    """The suite's settings, with every outbound retrieval vendor switched off."""
+    return api_settings.model_copy(
+        update={"disabled_retrieval_providers": tuple(sorted(KNOWN_VENDORS))}
+    )
+
+
+# ------------------------------------------------------------------------ the provider ---
+
+
+@dataclass(slots=True)
+class Provider:
+    """A provider answered per `X-Eulen-Purpose`, recording every request it received.
+
+    Keyed by purpose because that is what distinguishes Phase 10's calls on the wire: a
+    Deep Research plan, a batch of searching, a synthesis, a Council take and review are all
+    non-streamed completions and differ only in what they are for. Each purpose holds a queue
+    of answers; the last one repeats, so a loop that asks more often than a test scripted
+    still gets a coherent answer rather than an index error.
+    """
+
+    answers: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    failing: set[str] = field(default_factory=set)
+    hooks: dict[str, Callable[[], Awaitable[None]]] = field(default_factory=dict)
+    requests: list[httpx.Request] = field(default_factory=list)
+
+    def say(self, purpose: str, *payloads: dict[str, Any]) -> None:
+        self.answers.setdefault(purpose, []).extend(payloads)
+
+    def fail(self, purpose: str) -> None:
+        """Every call for `purpose` fails, as an unavailable provider answers."""
+        self.failing.add(purpose)
+
+    def before(self, purpose: str, hook: Callable[[], Awaitable[None]]) -> None:
+        """Run `hook` once, just before answering the next call for `purpose`.
+
+        What lets a test act *during* a run — a student cancelling while the plan is being
+        written — at the one moment the run is provably mid-flight, rather than sleeping and
+        hoping it is.
+        """
+        self.hooks[purpose] = hook
+
+    async def respond(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        purpose = request.headers.get(PURPOSE_HEADER, "")
+        hook = self.hooks.pop(purpose, None)
+        if hook is not None:
+            await hook()
+        if purpose in self.failing:
+            return httpx.Response(503, json={"error": "unavailable"})
+        queue = self.answers.get(purpose)
+        if not queue:
+            return httpx.Response(200, json=completion_payload(content=f"{purpose} answer"))
+        payload = queue.pop(0) if len(queue) > 1 else queue[0]
+        if UNAVAILABLE in payload:
+            return httpx.Response(503, json={"error": "unavailable"})
+        return httpx.Response(200, json=payload)
+
+    def bodies(self, purpose: str) -> list[dict[str, Any]]:
+        """Every request body sent for `purpose`, in order."""
+        return [
+            json.loads(request.content)
+            for request in self.requests
+            if request.headers.get(PURPOSE_HEADER) == purpose
+        ]
+
+
+UNAVAILABLE = "__unavailable__"
+"""A scripted answer that is a `503` rather than a completion — one failed call in a queue."""
+
+
+def answer(content: str, **fields: Any) -> dict[str, Any]:
+    """One completion, in the provider's own shape."""
+    return completion_payload(content=content, **fields)
+
+
+def unavailable() -> dict[str, Any]:
+    return {UNAVAILABLE: True}
+
+
+def tool_call(query: str, *, call_id: str = "call-1") -> dict[str, Any]:
+    """A completion asking for one `search`, in the provider's own tool-call shape."""
+    return completion_payload(
+        content="",
+        tool_calls=[
+            {
+                "id": call_id,
+                "type": "function",
+                "function": {"name": "search", "arguments": json.dumps({"query": query})},
+            }
+        ],
+        finish_reason="tool_calls",
+    )
+
+
+# ------------------------------------------------------------------------- the broker ---
+
+
+class RecordingQueue:
+    """The ARQ pool's one method, recording what was dispatched and onto which queue.
+
+    A double for the *broker*, not for the route — the same one `tests/eulen/chat/
+    test_attachments.py` uses. Broker failure is exercised against a real pool pointed at
+    nothing (`tests.conftest.unreachable_broker`), never against a double told what to raise.
+    """
+
+    def __init__(self) -> None:
+        self.jobs: list[tuple[str, tuple[str, ...]]] = []
+        self.queues: list[str] = []
+
+    async def enqueue_job(self, name: str, *arguments: str, _queue_name: str) -> None:
+        self.jobs.append((name, arguments))
+        self.queues.append(_queue_name)
+
+
+# ------------------------------------------------------------------------ the wiring ---
+
+
+def runtime_of(app: FastAPI) -> AgentRuntime:
+    runtime = getattr(app.state, STATE_ATTRIBUTE)
+    assert isinstance(runtime, AgentRuntime)
+    return runtime
+
+
+def install(
+    app: FastAPI,
+    provider: Provider,
+    *,
+    queue: object | None = None,
+    **overrides: Any,
+) -> AgentRuntime:
+    """Point the running application's agent runtime at `provider` (and `queue`).
+
+    Rebuilds only the client and the structured-output wrapper that holds it; every other
+    collaborator is the instance the lifespan assembled.
+    """
+    runtime = runtime_of(app)
+    client = InferenceClient(
+        base_url="https://inference.test/v1",
+        model=MODEL,
+        credential=CredentialReference(entry_point="INFERENCE_API_KEY", read=lambda: API_KEY),
+        timeout_seconds=10.0,
+        max_retries=0,
+        attachment_byte_budget=65_536,
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(provider.respond)),
+    )
+    swapped = replace(
+        runtime,
+        client=client,
+        structured=StructuredOutput(client),
+        queue=queue,  # type: ignore[arg-type]
+        **overrides,
+    )
+    setattr(app.state, STATE_ATTRIBUTE, swapped)
+    return swapped
+
+
+@pytest.fixture
+def provider() -> Provider:
+    return Provider()
+
+
+@pytest.fixture
+def queue() -> RecordingQueue:
+    return RecordingQueue()
+
+
+@pytest.fixture
+def agent(api_app: FastAPI, provider: Provider, queue: RecordingQueue) -> Iterator[AgentRuntime]:
+    """The application's agent runtime, answered by `provider`, dispatching onto `queue`."""
+    yield install(api_app, provider, queue=queue)
+
+
+# --------------------------------------------------------------------------- accounts ---
+
+
+async def signed_in(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, token: str
+) -> uuid.UUID:
+    """Sign an account in through the stub provider and return its id."""
+    identity.issue(token, email=f"{token}@example.edu.jo")
+    response = await api.get("/v1/me", headers=bearer(token))
+    assert response.status_code == status.HTTP_200_OK, response.text
+    return uuid.UUID(response.json()["id"])
+
+
+async def open_thread(api: httpx2.AsyncClient, token: str) -> uuid.UUID:
+    created = await api.post("/v1/threads", headers=bearer(token))
+    assert created.status_code == status.HTTP_201_CREATED, created.text
+    return uuid.UUID(created.json()["id"])

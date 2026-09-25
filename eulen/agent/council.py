@@ -47,7 +47,6 @@ import asyncio
 import logging
 import uuid
 from datetime import UTC, datetime
-from decimal import Decimal
 from typing import Final
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -55,8 +54,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config.base import AppSettings
 from eulen.accounts import errors as accounts_errors
 from eulen.accounts.credits import CreditService, refusal_error
-from eulen.accounts.ledger import Purpose, Reservation
-from eulen.accounts.metering import Action, Pool
+from eulen.accounts.ledger import Purpose, reservation_for
+from eulen.accounts.metering import Action
 from eulen.accounts.models import ReasoningTemperature, User
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
@@ -190,7 +189,9 @@ class RunCollaborators:
 async def execute(session_id: uuid.UUID, collaborators: RunCollaborators) -> None:
     """The worker job body: takes, reviews, synthesis, settle."""
     async with collaborators.database.session() as session:
-        council_session = await session.get(CouncilSession, session_id)
+        # Locked for the `queued` → `running` move, as `deep_research.execute` is: the start
+        # route closes a session its dispatch never delivered under the same lock.
+        council_session = await session.get(CouncilSession, session_id, with_for_update=True)
         if council_session is None or council_session.status not in (
             CouncilStatus.QUEUED,
             CouncilStatus.RUNNING,
@@ -199,6 +200,14 @@ async def execute(session_id: uuid.UUID, collaborators: RunCollaborators) -> Non
         user = await session.get(User, council_session.user_id)
         if user is None or council_session.reservation_id is None:  # pragma: no cover
             return
+        # From the ledger, which alone records whether overage paid — see
+        # `deep_research.execute` for what rebuilding it with `from_overage=False` cost.
+        reservation = await reservation_for(session, council_session.reservation_id)
+        if reservation is None:
+            council_session.status = CouncilStatus.FAILED
+            council_session.finished_at = datetime.now(UTC)
+            await session.flush()
+            return
         subscription = await resolve_subscription(session, council_session.user_id)
         council_session.status = CouncilStatus.RUNNING
         await session.flush()
@@ -206,18 +215,6 @@ async def execute(session_id: uuid.UUID, collaborators: RunCollaborators) -> Non
         question = council_session.question
         dial = user.council_reasoning_default
         language = user.preferred_language
-        reservation = Reservation(
-            id=council_session.reservation_id,
-            user_id=user_id,
-            action=Action.COUNCIL_DELIBERATION,
-            pool=Pool.GENERAL,
-            credits=(
-                council_session.credits_reserved
-                if council_session.credits_reserved is not None
-                else Decimal(0)
-            ),
-            from_overage=False,
-        )
 
     turn = MeteredTurn(
         client=collaborators.client,

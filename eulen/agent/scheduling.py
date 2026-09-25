@@ -104,26 +104,46 @@ def _to_utc(candidate: datetime, zone: ZoneInfo) -> datetime:
     return candidate.replace(tzinfo=zone, fold=0).astimezone(UTC)
 
 
+def _anchor(anchor: datetime, zone: ZoneInfo) -> datetime:
+    """A rule's `DTSTART`: the task's own anchor, in its local wall-clock time, to the minute.
+
+    **Fixed, and to the minute, because RFC 5545 reads everything a rule leaves unsaid from
+    `DTSTART`.** A rule without `BYSECOND` fires at `DTSTART`'s second, and `COUNT` counts
+    from `DTSTART`. Anchoring each lookup at the moment it was made — which this module used
+    to do — therefore made "daily at 09:00" fire at 09:00 plus whatever second the task was
+    created or last advanced in, drifting by the job's latency every run, and made `COUNT`
+    restart at every advance, so a rule asking for five occurrences never ended. A
+    human-authored recurrence has minute resolution; the seconds are truncated so the clock
+    face it describes is the one it fires on.
+    """
+    return anchor.astimezone(zone).replace(tzinfo=None, second=0, microsecond=0)
+
+
 def next_occurrence(
-    rrule_text: str, *, timezone_name: str, after: datetime, deadline: datetime | None = None
+    rrule_text: str,
+    *,
+    timezone_name: str,
+    after: datetime,
+    anchor: datetime,
+    deadline: datetime | None = None,
 ) -> datetime | None:
     """The next valid RFC-3339 UTC instant this rule produces strictly after `after`
     (§14.2), or `None` if the rule has no further occurrence.
 
-    `after` and the return value are both UTC; the rule itself is walked in the task's
-    own local wall-clock time, because that is what a human-authored recurrence means
+    `after`, `anchor` and the return value are all UTC; the rule itself is walked in the
+    task's own local wall-clock time, because that is what a human-authored recurrence means
     — "every Tuesday at 9pm" is a statement about a clock face, not an offset from UTC.
+    `anchor` is the task's fixed `DTSTART` (see `_anchor`): the same value on every lookup,
+    so every lookup walks the same series.
     """
     zone = resolve_zone(timezone_name)
     local_after = after.astimezone(zone).replace(tzinfo=None)
     try:
-        rule = rrulestr(rrule_text, dtstart=local_after)
+        rule = rrulestr(rrule_text, dtstart=_anchor(anchor, zone))
     except (ValueError, TypeError) as error:
         raise InvalidRecurrenceError(f"'{rrule_text}' could not be parsed: {error}") from error
 
-    for candidate in rule:
-        if candidate <= local_after:
-            continue
+    for candidate in rule.xafter(local_after, inc=False):
         if deadline is not None and _to_utc(candidate, zone) > deadline:
             return None
         if not _exists(candidate, zone):
@@ -145,7 +165,9 @@ def validate_recurrence(rrule_text: str, *, timezone_name: str, now: datetime) -
     """
     zone = resolve_zone(timezone_name)
     try:
-        rule = rrulestr(rrule_text, dtstart=now.astimezone(zone).replace(tzinfo=None))
+        # The anchor a task created `now` walks its series from (`_anchor`), so the
+        # occurrences probed here are the ones it will actually fire on.
+        rule = rrulestr(rrule_text, dtstart=_anchor(now, zone))
     except (ValueError, TypeError) as error:
         raise InvalidRecurrenceError(f"'{rrule_text}' could not be parsed: {error}") from error
 
