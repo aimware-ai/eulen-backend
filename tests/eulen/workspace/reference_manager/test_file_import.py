@@ -93,8 +93,16 @@ def test_a_malicious_external_entity_is_never_resolved() -> None:
         assert "/etc/passwd" not in entry.title
 
 
-def test_dispatch_by_extension_routes_to_the_right_parser() -> None:
-    entries = file_import.parse("library.ris", RIS_SAMPLE.encode("utf-8"))
+@pytest.mark.parametrize(
+    ("filename", "sample"),
+    [
+        ("library.ris", RIS_SAMPLE),
+        ("Library.BIB", BIBTEX_SAMPLE),
+        ("endnote-export.xml", ENDNOTE_XML_SAMPLE),
+    ],
+)
+def test_dispatch_by_extension_routes_to_the_right_parser(filename: str, sample: str) -> None:
+    entries = file_import.parse(filename, sample.encode("utf-8"))
     assert entries[0].title == "The Structure of Scientific Revolutions"
 
 
@@ -111,3 +119,58 @@ def test_malformed_ris_is_refused_rather_than_silently_producing_nothing() -> No
 def test_malformed_endnote_xml_is_refused() -> None:
     with pytest.raises(file_import.UnrecognisedReferenceFileError):
         file_import.parse_endnote_xml(b"<not><valid")
+
+
+def test_a_ris_export_with_a_byte_order_mark_is_read() -> None:
+    """EndNote writes its RIS export with a UTF-8 byte-order mark. Left in place, the mark
+    hid the first `TY` tag and a valid library was refused as having no entries."""
+    [entry] = file_import.parse_ris("\ufeff".encode() + RIS_SAMPLE.encode())
+
+    assert entry.title == "The Structure of Scientific Revolutions"
+    assert entry.year == 1962
+
+
+def test_an_empty_ris_author_line_is_no_author() -> None:
+    [entry] = file_import.parse_ris(b"TY  - JOUR\nTI  - A title\nAU  - \nAU  - Kuhn, T.\nER  - \n")
+
+    assert [author.literal for author in entry.authors] == ["Kuhn, T."]
+
+
+def test_an_empty_bibtex_or_endnote_file_is_refused_rather_than_imported_as_nothing() -> None:
+    with pytest.raises(file_import.UnrecognisedReferenceFileError, match="no entries"):
+        file_import.parse_bibtex(b"@comment{an export with nothing in it}")
+    with pytest.raises(file_import.UnrecognisedReferenceFileError, match="no <record>"):
+        file_import.parse_endnote_xml(b"<xml><records></records></xml>")
+
+
+def test_a_bibtex_file_that_cannot_be_read_is_refused() -> None:
+    """A title built from a string macro the file never defines is a file the parser
+    cannot resolve — refused, never imported with the field silently dropped."""
+    with pytest.raises(file_import.UnrecognisedReferenceFileError, match="BibTeX"):
+        file_import.parse_bibtex(b"@article{k, title = undefined # macro}")
+
+
+@pytest.mark.parametrize(
+    ("year", "expected"),
+    [("1962", 1962), ("c. 1962 (reprinted)", 1962), ("62", None), ("", None), ("²⁰²⁰", None)],
+    ids=["plain", "embedded", "too-short", "empty", "not-ascii-digits"],
+)
+def test_a_year_is_four_digits_or_nothing(year: str, expected: int | None) -> None:
+    """A year that cannot be read as four decimal digits is absent rather than guessed —
+    superscript digits pass `isdigit` and must still not become a year."""
+    ris = f"TY  - JOUR\nTI  - A title\nPY  - {year}\nER  - \n".encode()
+
+    [entry] = file_import.parse_ris(ris)
+
+    assert entry.year == expected
+
+
+def test_an_author_field_of_any_shape_is_normalised_to_a_list() -> None:
+    """`rispy` hands authors back as a list today; a single string or an unexpected value
+    from another version must not become one author per character or an exception."""
+    [entry] = file_import.parse_ris(b"TY  - JOUR\nTI  - A title\nER  - \n")
+
+    assert entry.authors == ()
+    assert file_import._as_list("Kuhn, T.") == ("Kuhn, T.",)
+    assert file_import._as_list(["A", 2]) == ("A", "2")
+    assert file_import._as_list(1962) == ()

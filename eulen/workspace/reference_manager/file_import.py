@@ -39,7 +39,9 @@ class UnrecognisedReferenceFileError(ValueError):
 def parse_ris(data: bytes) -> tuple[ImportedEntry, ...]:
     """A `.ris` export — EndNote's, or any vendor's RIS interchange (§16.1)."""
     try:
-        records = rispy.loads(data.decode("utf-8", errors="replace"))
+        # `utf-8-sig`: EndNote writes RIS with a byte-order mark, and a mark left in front of
+        # the first `TY` tag makes `rispy` read a valid export as one with no entries.
+        records = rispy.loads(data.decode("utf-8-sig", errors="replace"))
     except Exception as error:
         raise UnrecognisedReferenceFileError(f"not a readable RIS file: {error}") from error
     if not records:
@@ -48,7 +50,12 @@ def parse_ris(data: bytes) -> tuple[ImportedEntry, ...]:
 
 
 def _from_ris(record: dict[str, object]) -> ImportedEntry:
-    authors = tuple(Author(literal=str(name)) for name in _as_list(record.get("authors")))
+    # An empty `AU  -` line is no author, as it already is in the BibTeX and EndNote paths.
+    authors = tuple(
+        Author(literal=str(name).strip())
+        for name in _as_list(record.get("authors"))
+        if str(name).strip()
+    )
     year_raw = record.get("year") or record.get("publication_year")
     return ImportedEntry(
         title=str(record.get("title") or record.get("primary_title") or "Untitled"),
