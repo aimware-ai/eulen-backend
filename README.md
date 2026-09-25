@@ -534,8 +534,9 @@ and installs PDF's system libraries before the suite. The only tests that skip i
 the opt-in live-provider ones (`tests/eulen/inference/test_live_provider.py`), because
 §29.3 exercises the provider against recorded fixtures and a live call costs money on every
 run. Coverage is measured over `config`, `eulen` and `tools` with branch coverage, and
-**95% is the floor** (`pyproject.toml`); the XML report is uploaded as an artifact even when
-the suite fails, so a red build still says where it stands.
+**95% is the floor** (`pyproject.toml`), compared at two decimals — lines and branches
+together, so 94.99% fails rather than rounding up to a pass. The XML report is uploaded as an
+artifact even when the suite fails, so a red build still says where it stands.
 
 The gates, each of which also runs in CI:
 
