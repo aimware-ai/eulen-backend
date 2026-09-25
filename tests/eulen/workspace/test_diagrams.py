@@ -195,3 +195,23 @@ def test_a_closing_script_tag_is_neutralised_even_if_validation_were_bypassed() 
     page = diagrams._mermaid_page(payload)
     assert "</script><img" not in page
     assert "\\u003c/script\\u003e" in page
+
+
+def _refused_endpoint() -> str:
+    """A CDP URL on a local port nothing is listening on, so the connection is refused."""
+    import socket
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    return f"http://127.0.0.1:{port}"
+
+
+async def test_a_renderer_whose_browser_cannot_be_reached_degrades_to_none() -> None:
+    """Configured is not available (§32.44): the export embeds the diagram as text rather
+    than failing, and the caller is not asked to tell the two apart."""
+    renderer = diagrams.MermaidRenderer(cdp_url=_refused_endpoint(), timeout_seconds=10.0)
+    assert renderer.is_configured is True
+    spec = diagrams.validate_mermaid("flowchart TD\nA-->B", max_characters=1_000)
+
+    assert await renderer.render(spec) is None

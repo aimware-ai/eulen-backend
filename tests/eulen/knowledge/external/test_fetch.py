@@ -436,6 +436,27 @@ async def test_an_unconfigured_browser_refuses_to_fetch_rather_than_guessing() -
         await BrowserFetcher(None, policy=POLICY).fetch(pinned)
 
 
+async def test_a_browser_that_cannot_be_reached_raises_for_the_ladder_to_absorb() -> None:
+    """The rung raises rather than inventing a page; `_climb` keeps the best response the
+    ladder already had (see the failing-browser test above)."""
+    import socket
+
+    from playwright.async_api import Error as PlaywrightError
+
+    from eulen.knowledge.external.guard import resolve_and_pin
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    pinned = resolve_and_pin(
+        "https://example.org/p", resolver=lambda host, port: ("93.184.216.34",)
+    )
+    policy = FetchPolicy(user_agent=POLICY.user_agent, timeout_seconds=10.0, max_bytes=1024)
+
+    with pytest.raises(PlaywrightError):
+        await BrowserFetcher(f"http://127.0.0.1:{port}", policy=policy).fetch(pinned)
+
+
 def test_the_fetch_policy_carries_honest_identification() -> None:
     """§21.4's first operational constraint, and it has no honest "unset" state: a fetch
     without a `User-Agent` identifies itself as nobody."""

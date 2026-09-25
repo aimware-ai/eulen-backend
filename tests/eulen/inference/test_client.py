@@ -633,3 +633,64 @@ async def test_the_probe_refuses_when_no_provider_is_configured() -> None:
 
     with pytest.raises(InferenceNotConfiguredError):
         await client.probe()
+
+
+# ------------------------------------------------------------ the classification ---
+
+
+def _status(code: int) -> openai.APIStatusError:
+    return openai.APIStatusError(
+        f"status {code}",
+        response=httpx.Response(code, request=httpx.Request("POST", "http://x")),
+        body=None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("error", "expected", "rejected"),
+    [
+        (openai.APIConnectionError(request=httpx.Request("POST", "http://x")), "reached", False),
+        (_status(403), "INFERENCE_API_KEY", True),
+        (_status(404), "status 404", True),
+        (_status(502), "status 502", False),
+        (openai.APIError("odd", httpx.Request("POST", "http://x"), body=None), "failed", False),
+        (RuntimeError("not the SDK's"), "failed", False),
+    ],
+    ids=["unreachable", "forbidden", "not-found", "bad-gateway", "sdk-other", "foreign"],
+)
+def test_every_failure_lands_on_one_side_of_the_transient_split(
+    error: Exception, expected: str, rejected: bool
+) -> None:
+    """§20.5: a refusal the provider understood must never trip the breaker, and a
+    transport failure must never be reported as the student's request being wrong."""
+    translated = translate(error)
+
+    assert isinstance(translated, ProviderRejectedRequestError if rejected else ProviderError)
+    assert expected in str(translated)
+
+
+def test_an_unconfigured_client_names_no_sdk_and_no_model() -> None:
+    client = build_client(base_url=None, model=None)
+
+    with pytest.raises(InferenceNotConfiguredError):
+        _ = client.sdk
+    with pytest.raises(InferenceNotConfiguredError):
+        _ = client.model
+
+
+async def test_a_completion_with_no_choices_violates_the_wire_contract() -> None:
+    payload = completion_payload()
+    payload["choices"] = []
+    client = build_client(lambda _: httpx.Response(200, json=payload))
+
+    with pytest.raises(WireContractViolationError, match="no choices"):
+        await client.complete(chat())
+
+
+async def test_embedding_refuses_unconfigured_and_translates_a_provider_failure() -> None:
+    with pytest.raises(InferenceNotConfiguredError):
+        await build_client(base_url=None, model=None).embed(("a",), model="bge-m3")
+
+    refusing = build_client(lambda _: httpx.Response(422, json={"detail": "too many"}))
+    with pytest.raises(ProviderRejectedRequestError, match="status 422"):
+        await refusing.embed(("a",), model="bge-m3")
