@@ -251,6 +251,48 @@ class TestJudgeValidationGate:
         assert result["n"] == 1
         assert result["binary_agreement"] == pytest.approx(1.0)
 
+    def test_a_rater_file_sharing_no_graded_pair_is_no_overlap_rather_than_a_rate(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        rater = tmp_path / "rater.json"
+        rater.write_text(
+            json.dumps({"ratings": [{"query_id": "ar-09", "key": "z", "grade": 3}]}),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(report, "RATER", rater)
+
+        assert report.judge_validation({("ar-01", "a"): 3}) == {
+            "status": "no_overlap",
+            "meets_floor": False,
+            "n": 0,
+        }
+
+
+class TestReportInputs:
+    """What the report reads before it computes anything."""
+
+    def test_blank_lines_in_the_grades_file_are_not_grades(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        grades = tmp_path / "grades.jsonl"
+        grades.write_text(
+            "\n" + json.dumps({"query_id": "en-01", "key": "a", "grade": 2}) + "\n\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(report, "GRADES", grades)
+
+        assert report.load_grades() == {("en-01", "a"): 2}
+
+    def test_an_accessibility_pass_that_has_not_run_says_so(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(report, "ACCESSIBILITY", tmp_path / "absent.json")
+
+        assert report.accessibility_block()["status"] == "not_run"
+
+    def test_a_system_that_returned_no_works_has_no_metadata_line(self) -> None:
+        assert "E" not in report.metadata_metrics({"E": []})
+
 
 class TestSpendClassification:
     """§32.72 — this item's spend files under its own activity, like every other."""
