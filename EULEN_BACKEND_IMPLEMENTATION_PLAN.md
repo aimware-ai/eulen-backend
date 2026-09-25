@@ -532,11 +532,15 @@ Every section of `EULEN_BACKEND_ARCHITECTURE.md` maps to at least one phase. Thi
 | 33.2/8 Per-tier web-search caps | **4** | **Needs a number before Phase 4 can enforce the quota.** Blocked on 33.2/9 |
 | 33.2/9 `economics/` models one pool | **Before Phase 4** | Add a third bucket and re-run `run.py`. **The only open item on this plan's critical path** |
 
-One item that is **not** from §33 is scheduled the same way, because it was found during
+Items that are **not** from §33 are scheduled the same way, because they were found during
 implementation rather than by the decision round and would otherwise have no home:
 
 | Item | Phase | Note |
 |---|---|---|
+| Mach Deep Research against the 5-hour window (§33.2/2) | **Open** | A run weighs 663.132 credits; Mach's 5-hour window holds 416, and a reservation must fit both windows, so every Mach attempt is refused as `exceeds_window` (`accounts/credits.py`, with localised copy) regardless of `deep_research_mach_run_cap_per_5d`. Found 2026-09-24; the honest refusal ships by founder decision, and the resolution — a smaller Mach run, a larger window, or no Mach access — is §33.2 item 2's |
+| Study-group thread sharing (§16.5, §32.55) | **Open** | Membership and invitations ship (Mach and Escape may join; Escape creates). Sharing a thread *into* a group does not exist yet: recorded as an open gap by founder decision (2026-09-24) rather than built under deadline |
+| Diagrams in DOCX exports (§16.4.1) | **Open** | PDF embeds each chart and Mermaid diagram as SVG; DOCX carries the diagram's labelled source, because embedding needs a rasteriser this stack does not have. Founder decision (2026-09-24): embed in PDF, source in DOCX, rasterisation recorded here |
+| Free-stack topology under equal weights (§10.7) | **Open** | Re-running `tools/free_stack_contribution.py` under the equal weights now shipping reclassifies English PubMed as net-negative — removing it raises English nDCG@10 by +0.0861 [+0.0562, +0.1183] — and Crossref as essential. Found 2026-09-25 while reproducing the committed record (`eval/papers/free-stack-ndcg-contribution.md`); a routing decision, reported rather than acted on |
 | §18.9 Group D `activity` tracking (§32.72) | **12** | §18.9 required every Group D item "tagged so it can be summed independently" and §9.4's closed `purpose` enum provided no mechanism. Resolved as a second dimension by founder decision (2026-08-27) and scheduled in Phase 12 with scope, acceptance criteria, migration requirements, ledger integration and tests stated there. **Blocks no earlier phase**; Phase 8's own costs are marginal per-request costs, user-attributed under §18.9's rule and already carried by `purpose` |
 
 ## 15. The one thing on the critical path

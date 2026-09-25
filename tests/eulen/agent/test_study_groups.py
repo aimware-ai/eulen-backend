@@ -4,7 +4,7 @@ lifecycle against a clock the test controls.
 `chat.service.thread_for_participant` is the mechanism §16.5 names for reaching a shared
 thread — its creator always, and an active member at or above a role. No route shares a
 thread into a group yet (recorded as an open item in `EULEN_BACKEND_IMPLEMENTATION_PLAN.md`
-§15), so its rules are pinned here directly, against real rows, where the first route that
+§14), so its rules are pinned here directly, against real rows, where the first route that
 uses it will inherit them.
 """
 

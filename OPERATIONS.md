@@ -42,6 +42,16 @@ uv sync --frozen                     # scheduler, worker-post-turn
 the process that answers it, and `api` is what answers `GET /v1/capabilities/attachments`.
 An `api` image without the group publishes a product with no attachments.
 
+**System packages, not only Python ones.** PDF export (§16.4) renders on
+`worker-long-running` through WeasyPrint, which shapes text with Pango and HarfBuzz and needs
+a font carrying Arabic. `nixpacks.toml` installs `libpango-1.0-0`, `libpangoft2-1.0-0`,
+`libharfbuzz-subset0` and `fonts-noto-core` into the image; without them the worker cannot
+import WeasyPrint and every PDF export ends `failed` with the render-failed reason, while
+DOCX, XLSX, PPTX, CSV, BibTeX and RIS keep working. CI installs the same list and imports
+WeasyPrint before its suite, which is where the list is verified — **it has not yet been
+verified on a Railway build**, so the first deploy after this change should export one PDF
+and check it opens.
+
 ---
 
 ## 2. Health, readiness, and what each state means

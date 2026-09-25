@@ -273,3 +273,21 @@ and the same reasoning is why arXiv was removed from the Arabic plan only as a c
 | `eval/launch/free_stack_rerank.json` | reranker quality, latency, resources |
 
 Rebuild: `tools/free_stack_{retrieval,probe,ablation,ndcg,contribution,translation,translation_subsets,rerank_bounded}.py`.
+
+**Notes on three of these, recorded 2026-09-25 while the tools were brought under test.**
+
+- `free-stack-probes.json` — each PubMed shape's `kept` counted every record `efetch` returned
+  (the tool matched the `<article ` substring), not the records Eulen's parser would keep, as
+  every other provider's `kept` does. The tool now counts through the production parser; the
+  committed PubMed `kept` figures predate that and read as "records returned". Nothing in
+  §1–§10 above rests on them.
+- `free_stack_rerank.json` — `rss_after_load_mb`, `torch`, `cuda`, `threads` and
+  `per_candidate_ms_measured` were written by the tool as constants from one manual reading on
+  the machine that ran it. The tool now measures all five on every run; the committed values
+  remain that one reading.
+- `free_stack_ndcg.json` and `free_stack_contribution.json` are computed from inputs that have
+  moved since — the canonical grades file and the production fusion weights.
+  `eval/papers/free-stack-ndcg-contribution.md` records exactly which state produced them, how
+  to reproduce them, and what a re-run under today's inputs gives. The ablation, retrieval,
+  translation, translation-subset and Arabic-final records are reproduced byte for byte by
+  `tests/tools/test_free_stack_reproduction.py`.

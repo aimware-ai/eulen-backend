@@ -7,7 +7,7 @@ token can be wrong is refused identically so a prober learns nothing (§21.2).
 
 **What this module deliberately does not test is a shared thread** — `Thread.shared_thread_id`
 and `chat.service.thread_for_participant` exist, but no route yet shares a thread into a
-group. That is recorded as an open item (`EULEN_BACKEND_IMPLEMENTATION_PLAN.md` §15) rather
+group. That is recorded as an open item (`EULEN_BACKEND_IMPLEMENTATION_PLAN.md` §14) rather
 than exercised here; the resolver's own rules are tested directly in
 `test_study_groups.py`.
 """

@@ -1508,12 +1508,19 @@ class AppSettings(BaseSettings):
     one Deep Research call cost more than Mach's *entire* 5-day general-pool capacity
     (2,579 against 2,376), so a credit-weight gate would have refused every attempt — is
     superseded by the 2026-09-22 re-peg: measured, `credit_weight_deep_research` is 663.132
-    against a 1,353-credit Mach pool, so a run now fits the pool with room for about one
+    against a 1,353-credit Mach 5-day pool, so a run fits that pool with room for about one
     more. The run count is therefore what holds Mach to its decided "limited" access while
     the general pool bounds the spend. Counted independently of the general pool's own
     admission check, both of which a run must pass. **The number itself remains §33.2 item
     2's** — a product allowance — so this default is a placeholder for it rather than a
-    calibrated figure."""
+    calibrated figure.
+
+    **In practice no Mach run is admitted today, and not because of this cap.** A reservation
+    must fit *both* windows (most-restrictive-wins, §18.1), and Mach's 5-hour window holds
+    416 credits against the run's 663, so every attempt is refused as `exceeds_window` — an
+    honest refusal naming the window, rather than a run that could never start (§26.3).
+    Resolving it is §33.2 item 2's, alongside the allowance itself; it is recorded in the
+    implementation plan's §14."""
 
     council_panelist_count: int = Field(default=4, gt=0)
     """How many independent agents take Council's first stage (§13.2, §13.5).

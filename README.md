@@ -437,63 +437,47 @@ asserts the migration set needs **only** `plpgsql` and `vector`, which is what m
 "portable to Railway Postgres, or to any managed Postgres offering pgvector" a fact
 rather than a claim.
 
-Any such instance works. The one this checkout is configured against is a
-self-contained PostgreSQL 16 with pgvector, installed from conda-forge and living
-entirely under its own directory:
+Any such instance works. The one this checkout is configured against is a dedicated
+**PostgreSQL 18.4 with pgvector 0.8.1**, created for this project alone under
+`%USERPROFILE%\.eulen\postgres\18\data`, listening on `127.0.0.1:55433` only. pgvector was
+built from source against that installation and reached through the cluster's
+`extension_control_path`; `.env`'s own comments record the paths.
 
-```bash
-conda create -y -p <prefix> -c conda-forge postgresql pgvector
-initdb -D <data> -U eulen --pwfile=<file> -A scram-sha-256 -E UTF8 --locale=C
-# then set `port = 55433` and `listen_addresses = '127.0.0.1'` in postgresql.conf
-pg_ctl -D <data> -l <log> start
-```
-
-Port 55433 rather than 5432 so it never collides with a system PostgreSQL, and
-loopback only: it holds development data and has no business on a network. The
-suite never touches the database `DATABASE_URL` names — it creates a throwaway
-database per session and drops it — so the migration set is proved to build a
-schema from nothing on every run.
-
-`.env` records the exact paths and the restart command for the configured
-instance.
+Port 55433 rather than 5432 so it never collides with the machine's other clusters, and
+loopback only: it holds development data and has no business on a network. The suite
+never touches the database `DATABASE_URL` names — it creates a throwaway database per
+session and drops it — so the migration set is proved to build a schema from nothing on
+every run.
 
 ### Bringing the local services up
 
-The suite needs **both** a real Postgres carrying `pgvector` and a real Redis (§29.3).
-Neither starts with Windows, so a fresh session brings them up like this — the whole
-procedure, in the order it has to happen:
+The suite needs a real Postgres carrying `pgvector`, a real Redis, and — for the storage
+tests — the real private bucket (§29.3). Only Postgres needs starting by hand:
 
 ```bash
-# 1. PostgreSQL 17.10 + pgvector 0.8.1, on 127.0.0.1:55433 (the DATABASE_URL in .env)
+# 1. PostgreSQL 18.4 + pgvector 0.8.1, on 127.0.0.1:55433 (the DATABASE_URL in .env)
 %USERPROFILE%\.eulen\start-postgres.cmd          # stop-postgres.cmd beside it
 
-# 2. Redis 8, on 127.0.0.1:6380 (the REDIS_URL in .env)
-#    `--restart unless-stopped` means it returns with Docker Desktop; if Docker is not
-#    running, start Docker Desktop first and the container comes back on its own.
-docker start eulen-redis
+# 2. Redis is the hosted development instance `REDIS_URL` in .env names (TLS, Redis 8).
+#    Nothing to start. It is reached over the network, so a full local run is slow — every
+#    Lua-scripted path pays a round trip — and CI, which runs a local Redis service, is the
+#    fast measurement.
 
-# 3. Run the suite with those values in the environment
-uv run --env-file .env pytest
+# 3. Run a suite with those values in the environment (the storage variables too, or the
+#    storage tests skip locally; in CI they are required and their absence fails the build)
+uv run --env-file .env pytest tests/eulen/workspace
 ```
-
-If `eulen-redis` has been removed rather than merely stopped, recreate it verbatim:
-
-```bash
-docker run -d --name eulen-redis --restart unless-stopped -p 6380:6379   --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s   --health-retries 10 redis:8-alpine
-```
-
-Two things worth knowing before reaching for something else. **The Upstash `REDIS_URL`
-that `.env` used to carry does not work from this machine** — it accepts a connection and
-then closes it, so even a bare `PING` fails and every Lua-scripted path (§18.4's credit
-buckets, §6.4's rate limiter, §21.4's per-host fetch throttle) is unusable; the old value
-is kept commented in `.env` because it is still the credential of record for a deployment.
-And **port 6380 rather than 6379, and 55433 rather than 5432**, so neither collides with
-anything already on the machine — including the unrelated `de-postgres` container this
-machine also runs.
 
 Both services hold only development data. A test run creates a throwaway database per
 session and drops it, and Redis is namespaced under `eulen:` (`eulen/data/redis.py`), so
-neither accumulates state between runs.
+neither accumulates state between runs. The one exception is pacing state that is
+fleet-wide by design (§32.73): a suite that depends on it starts from a fresh key rather
+than inheriting the last test's tokens (`tests/eulen/agent/conftest.py`'s `fresh_pacing`).
+
+**PDF exports need WeasyPrint's system libraries** (Pango, HarfBuzz) and an Arabic font.
+A Windows development machine usually lacks them, so the PDF-rendering tests skip there and
+say why; CI installs them and imports WeasyPrint as its own step before the suite runs, so
+they cannot skip there.
 
 ### The authorization boundary
 
@@ -544,8 +528,14 @@ connection string" (§32.67) true in practice rather than on paper.
 Tests run against **real** Postgres, Redis and object storage (§29.3) — never
 stubs. Each run creates a throwaway database, migrates it from nothing, and
 drops it at the end, so `alembic upgrade` against an empty database is a tested
-path on every run. A missing service skips rather than fails; the coverage floor
-is what stops a silent skip in CI passing as a green build.
+path on every run. A missing service skips locally; **in CI none may**: the workflow runs
+Postgres and Redis as services, fails the build if the object-storage secrets are absent,
+and installs PDF's system libraries before the suite. The only tests that skip in CI are
+the opt-in live-provider ones (`tests/eulen/inference/test_live_provider.py`), because
+§29.3 exercises the provider against recorded fixtures and a live call costs money on every
+run. Coverage is measured over `config`, `eulen` and `tools` with branch coverage, and
+**95% is the floor** (`pyproject.toml`); the XML report is uploaded as an artifact even when
+the suite fails, so a red build still says where it stands.
 
 The gates, each of which also runs in CI:
 
