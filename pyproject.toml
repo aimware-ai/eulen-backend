@@ -654,6 +654,10 @@ skip_covered = false
 # codebase that will grow to include provider clients and ingestion would be satisfied by
 # pragma comments rather than by tests.
 fail_under = 95
+# Two places, because `fail_under` is compared with the total *as rounded to this
+# precision*: at the default of 0, 94.56% printed as 95% and passed a 95% floor. The floor
+# is the number written above, not the nearest whole number to it.
+precision = 2
 exclude_also = [
     # Script entry points, exercised through `main()` rather than through import.
     "if __name__ == .__main__.:",
