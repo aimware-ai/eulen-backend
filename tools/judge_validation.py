@@ -86,6 +86,7 @@ from typing import Any, Final
 from config import Environment, load_settings
 from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.evaluation import tier2
+from tools import clients
 from tools.retrieval_eval import record_tier2_spend
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent
@@ -192,15 +193,17 @@ async def emit(directory: Path, *, size: int) -> tuple[int, dict[str, Any]]:
         }
 
     settings = load_settings(Environment.LOCAL)
-    if settings.inference_base_url is None or settings.inference_model is None:
+    # A key is part of being configured: the SDK refuses to build a client without one,
+    # which would otherwise surface as its traceback rather than this refusal.
+    if (
+        settings.inference_base_url is None
+        or settings.inference_model is None
+        or not settings.inference_api_key
+    ):
         return EXIT_UNRUNNABLE, {"error": "The inference provider is not configured."}
 
-    from openai import AsyncOpenAI
-
     drawn = draw(samples, size)
-    client = tier2.MeasuredClient(
-        AsyncOpenAI(api_key=settings.inference_api_key or "", base_url=settings.inference_base_url)
-    )
+    client = tier2.MeasuredClient(clients.model(settings))
     try:
         metrics = tier2.build_judge(
             client=client.client,

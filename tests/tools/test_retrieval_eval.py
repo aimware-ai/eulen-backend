@@ -16,9 +16,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import httpx2
 import pytest
 
+from config.base import AppSettings
 from eulen.knowledge.evaluation import gold as gold_set
+from eulen.knowledge.evaluation import tier2
 from tools import retrieval_eval
 from tools.scratch import ScratchDatabase
 
@@ -320,3 +323,136 @@ def test_a_scratch_database_name_is_never_the_configured_one() -> None:
     assert first.name != second.name
     assert first.url.endswith(f"/{first.name}")
     assert "/eulen" not in first.url.removesuffix(f"/{first.name}").split("@", 1)[1]
+
+
+def _answers(directory: Path) -> None:
+    rows = (
+        ("en-1", "en", "Mitosis yields two identical nuclei."),
+        ("ar-1", "ar", "الانقسام المتساوي ينتج نواتين متطابقتين."),
+    )
+    (directory / "answers.jsonl").write_text(
+        "".join(
+            json.dumps(
+                {
+                    "pair_id": pair_id,
+                    "language": language,
+                    "question": "q",
+                    "answer": answer,
+                    "retrieved_contexts": ["a passage about mitosis"],
+                    "reference": "r",
+                },
+                ensure_ascii=False,
+            )
+            + "\n"
+            for pair_id, language, answer in rows
+        ),
+        encoding="utf-8",
+    )
+
+
+def _tier_two_settings(api_settings: AppSettings, **overrides: object) -> AppSettings:
+    return api_settings.model_copy(
+        update={
+            "inference_base_url": "https://inference.recorded/v1",
+            "inference_model": "judge",
+            "inference_api_key": "recorded-key",
+            "embedding_model": "embedder",
+            "analytics_api_url": "https://analytics.recorded",
+            "analytics_token": "recorded-token",
+            **overrides,
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [{"inference_model": None}, {"inference_api_key": None}],
+    ids=["no-model", "no-key"],
+)
+def test_tier_two_without_a_usable_provider_is_unrunnable(
+    api_settings: AppSettings,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    overrides: dict[str, object],
+) -> None:
+    """A missing key is as unconfigured as a missing model: the SDK refuses to build a
+    client without one, and that refusal must be exit 2, not a traceback read as a breach."""
+    _minimal_gold(tmp_path)
+    _answers(tmp_path)
+    settings = _tier_two_settings(api_settings, **overrides)
+    monkeypatch.setattr(retrieval_eval, "load_settings", lambda environment: settings)
+
+    status, payload = _run(capsys, ["--tier", "2", "--gold", str(tmp_path), "--language", "en"])
+
+    assert status == retrieval_eval.EXIT_UNRUNNABLE
+    assert "not configured" in str(payload["error"])
+
+
+def test_tier_two_without_an_embedding_model_refuses_rather_than_scoring_three(
+    api_settings: AppSettings,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _minimal_gold(tmp_path)
+    _answers(tmp_path)
+    settings = _tier_two_settings(api_settings, embedding_model=None)
+    monkeypatch.setattr(retrieval_eval, "load_settings", lambda environment: settings)
+
+    status, payload = _run(capsys, ["--tier", "2", "--gold", str(tmp_path), "--language", "en"])
+
+    assert status == retrieval_eval.EXIT_UNRUNNABLE
+    assert "answer_relevancy" in str(payload["error"])
+
+
+def test_a_judge_that_answers_nothing_usable_is_a_breach_and_its_spend_is_filed(
+    api_settings: AppSettings,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The whole Tier-2 command over a recorded provider that answers every judge prompt
+    with prose no metric can parse. Nothing is scored, so the run is a breach — never a
+    pass over zero judgments — and the tokens the provider did bill reach §25.2's stream
+    under `retrieval_eval_tier2` (§32.72)."""
+    from tests.tools.recorded import RecordedModel, RecordedWeb, install
+
+    _minimal_gold(tmp_path)
+    _answers(tmp_path)
+    # Every floor configured, so what the run reports is the missing scores themselves.
+    floors = {f"tier2_{metric}": 0.5 for metric in tier2.METRICS}
+    (tmp_path / gold_set.MANIFEST_FILE).write_text(
+        json.dumps({"version": "v", "description": "d", "thresholds": floors}), encoding="utf-8"
+    )
+    settings = _tier_two_settings(api_settings)
+    monkeypatch.setattr(retrieval_eval, "load_settings", lambda environment: settings)
+    ledger: list[dict[str, object]] = []
+
+    def analytics(request: httpx2.Request) -> httpx2.Response:
+        ledger.extend(json.loads(line) for line in request.content.decode().splitlines())
+        return httpx2.Response(202, json={"successful_rows": 1})
+
+    model = RecordedModel(answer=lambda body: "I would rather not say.")
+    install(monkeypatch, RecordedWeb(extra={"analytics.recorded": analytics}), model)
+
+    status, payload = _run(capsys, ["--tier", "2", "--gold", str(tmp_path), "--language", "en"])
+
+    assert status == retrieval_eval.EXIT_BREACH
+    breaches = payload["breaches"]
+    assert isinstance(breaches, list)
+    arabic, *english = breaches
+    # An English-only run is not a pass either: §22.1 requires both languages.
+    assert str(arabic).startswith("ar has no samples")
+    assert english == [f"en.{metric} produced no score" for metric in sorted(tier2.METRICS)]
+    assert model.requests
+    # The Arabic answer was filtered out before the judge saw anything.
+    assert "الانقسام" not in json.dumps(model.requests, ensure_ascii=False)
+    spend = payload["spend"]
+    assert isinstance(spend, dict)
+    assert spend["activity"] == "retrieval_eval_tier2"
+    assert spend["calls"] == len(model.requests)
+    [row] = ledger
+    assert row["activity"] == "retrieval_eval_tier2"
+    assert row["user_id"] is None
+    assert row["input_tokens"] == spend["input_tokens"]

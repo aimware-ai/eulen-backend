@@ -435,3 +435,136 @@ class TestSpendReachesTheLedger:
             asyncio.run(judge_validation.emit(tmp_path, size=1))
 
         assert [activity for activity, _ in recorded] == [Activity.RETRIEVAL_EVAL_TIER2.value]
+
+
+class TestUnrunnable:
+    """Every way the validation cannot run says so and exits 2 — never a number."""
+
+    def _grounded(self, directory: Path) -> None:
+        (directory / "answers.jsonl").write_text(
+            json.dumps(
+                {
+                    "pair_id": "ar-1",
+                    "language": "ar",
+                    "question": "q",
+                    "answer": "a",
+                    "retrieved_contexts": ["c"],
+                    "reference": "r",
+                }
+            )
+            + chr(10),
+            encoding="utf-8",
+        )
+
+    def test_no_grounded_arabic_rows_is_unrunnable_and_counts_what_there_was(
+        self, tmp_path: Path
+    ) -> None:
+        (tmp_path / "answers.jsonl").write_text(
+            json.dumps(
+                {
+                    "pair_id": "ar-1",
+                    "language": "ar",
+                    "question": "q",
+                    "answer": "a",
+                    "retrieved_contexts": [],
+                    "reference": "r",
+                }
+            )
+            + chr(10),
+            encoding="utf-8",
+        )
+
+        status, payload = asyncio.run(judge_validation.emit(tmp_path, size=5))
+
+        assert status == judge_validation.EXIT_UNRUNNABLE
+        assert payload["arabic_rows"] == 1
+        assert not (tmp_path / judge_validation.VALIDATION_DIR).exists()
+
+    def test_an_unconfigured_provider_is_unrunnable(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        self._grounded(tmp_path)
+
+        class _Unconfigured:
+            inference_base_url: str | None = None
+            inference_model: str | None = None
+            inference_api_key: str | None = None
+
+        class _Keyless(_Unconfigured):
+            inference_base_url = "https://provider.invalid"
+            inference_model = "model"
+
+        for settings in (_Unconfigured(), _Keyless()):
+            monkeypatch.setattr(
+                judge_validation, "load_settings", lambda _environment, s=settings: s
+            )
+
+            status, payload = asyncio.run(judge_validation.emit(tmp_path, size=5))
+
+            assert status == judge_validation.EXIT_UNRUNNABLE
+            assert "not configured" in str(payload["error"])
+
+    def test_a_judge_missing_a_metric_is_unrunnable_rather_than_narrower(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        self._grounded(tmp_path)
+
+        class _Settings:
+            inference_base_url = "https://provider.invalid"
+            inference_model = "model"
+            inference_api_key = "key"
+            embedding_model = None
+
+        monkeypatch.setattr(judge_validation, "load_settings", lambda _environment: _Settings())
+
+        status, payload = asyncio.run(judge_validation.emit(tmp_path, size=5))
+
+        assert status == judge_validation.EXIT_UNRUNNABLE
+        assert "answer_relevancy" in str(payload["error"])
+        assert not (tmp_path / judge_validation.VALIDATION_DIR).exists()
+
+    def test_agreeing_before_the_judge_has_scored_is_unrunnable(self, tmp_path: Path) -> None:
+        status, payload = judge_validation.agree(tmp_path, write=True)
+
+        assert status == judge_validation.EXIT_UNRUNNABLE
+        assert "Run `emit` first" in str(payload["error"])
+
+    def test_two_sides_that_scored_nothing_in_common_are_unrunnable(self, tmp_path: Path) -> None:
+        target = tmp_path / judge_validation.VALIDATION_DIR
+        target.mkdir(parents=True)
+        (target / judge_validation.JUDGE_SCORES).write_text(
+            json.dumps({"scores": _scores([("a", "faithfulness", 0.9)])}), encoding="utf-8"
+        )
+        (target / judge_validation.EVALUATOR_SCORES).write_text(
+            json.dumps({"scores": _scores([("b", "faithfulness", 0.9)])}), encoding="utf-8"
+        )
+
+        status, payload = judge_validation.agree(tmp_path, write=True)
+
+        assert status == judge_validation.EXIT_UNRUNNABLE
+        assert payload["error"] == "No judgment was scored by both sides."
+        assert not (target / judge_validation.AGREEMENT_EVIDENCE).exists()
+
+
+class TestCommandLine:
+    def test_agree_prints_the_evidence_and_exits_with_its_status(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        rows = [("a", "faithfulness", 0.9), ("b", "faithfulness", 0.1)]
+        TestAgree()._write(tmp_path, _scores(rows), _scores(rows))
+
+        status = judge_validation.main(["agree", "--gold", str(tmp_path), "--no-write"])
+
+        assert status == judge_validation.EXIT_OK
+        assert json.loads(capsys.readouterr().out)["wrote_gate_file"] is False
+        assert not (tmp_path / tier2.AGREEMENT_FILE).exists()
+
+    def test_emit_runs_through_the_same_entry_point(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        (tmp_path / "answers.jsonl").write_text("", encoding="utf-8")
+
+        status = judge_validation.main(["emit", "--gold", str(tmp_path), "--size", "3"])
+
+        assert status == judge_validation.EXIT_UNRUNNABLE
+        assert json.loads(capsys.readouterr().out)["arabic_rows"] == 0

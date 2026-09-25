@@ -45,8 +45,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
 
-import httpx2
-
 from config import Environment, load_settings
 from config.base import AppSettings
 from eulen.accounts.buckets import BucketEngine
@@ -58,6 +56,7 @@ from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
 from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.evaluation import tier1, tier2
+from tools import clients
 from tools.scratch import ScratchDatabase
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent
@@ -131,19 +130,21 @@ async def _run_tier2(directory: Path, languages: tuple[str, ...]) -> tuple[int, 
         }
 
     settings = load_settings(Environment.LOCAL)
-    if settings.inference_base_url is None or settings.inference_model is None:
+    # A key is part of being configured: the SDK refuses to build a client without one,
+    # which would otherwise surface as its traceback rather than this refusal.
+    if (
+        settings.inference_base_url is None
+        or settings.inference_model is None
+        or not settings.inference_api_key
+    ):
         return EXIT_UNRUNNABLE, {
             "tier": 2,
             "error": "The inference provider is not configured, so there is no judge to run.",
         }
 
-    from openai import AsyncOpenAI
-
     # Wrapped, because `ragas` drives the client itself and the only place the provider's
     # own `usage` block can be observed is between the SDK and the judge (§32.72).
-    client = tier2.MeasuredClient(
-        AsyncOpenAI(api_key=settings.inference_api_key or "", base_url=settings.inference_base_url)
-    )
+    client = tier2.MeasuredClient(clients.model(settings))
     metrics = tier2.build_judge(
         client=client.client,
         model=settings.inference_model,
@@ -200,7 +201,7 @@ async def record_tier2_spend(settings: AppSettings, usage: tier2.JudgeUsage) -> 
     spend is the same activity's and has to reach the same row. A second copy of this would
     be a second place for the activity, the purpose or the pricing to drift.
     """
-    async with httpx2.AsyncClient() as http:
+    async with clients.web() as http:
         metering = CreditService(
             settings,
             BucketEngine(RedisConnection(settings)),
