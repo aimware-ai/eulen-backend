@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.accounts import errors
 from eulen.accounts.dependencies import PrincipalDep
 from eulen.data.objects import StoragePrefix, content_addressed_key
+from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.worker import queue_for
 from eulen.workspace.jobs import import_mendeley, import_reference_file, import_zotero
 from eulen.workspace.models import ReferenceManagerConnection, ReferenceManagerVendor
@@ -159,10 +160,7 @@ async def zotero_callback(
     await runtime.oauth_state.delete("zotero-user", state)
     response.delete_cookie(_ZOTERO_STATE_COOKIE, path="/v1/reference-managers")
 
-    if runtime.queue is not None:
-        await runtime.queue.enqueue_job(
-            import_zotero.__name__, owner, _queue_name=queue_for(import_zotero.__name__).value
-        )
+    await _dispatch_import(request, import_zotero.__name__, owner)
     return {"status": "connected"}
 
 
@@ -229,11 +227,29 @@ async def mendeley_callback(
     await runtime.oauth_state.delete("mendeley-user", state)
     response.delete_cookie(_MENDELEY_STATE_COOKIE, path="/v1/reference-managers")
 
-    if runtime.queue is not None:
-        await runtime.queue.enqueue_job(
-            import_mendeley.__name__, owner, _queue_name=queue_for(import_mendeley.__name__).value
-        )
+    await _dispatch_import(request, import_mendeley.__name__, owner)
     return {"status": "connected"}
+
+
+async def _dispatch_import(request: Request, job: str, owner: str) -> bool:
+    """Enqueue one vendor import, and say whether it was.
+
+    The connection is already saved when this runs, so an unreachable broker costs the
+    *first* import rather than the connection: the callback still answers `connected`, and
+    `POST /v1/reference-managers/{vendor}/sync` runs the same import once the broker is
+    back. Failing the callback instead would tell a student their account is not linked
+    when it is.
+    """
+    runtime = runtime_of(request)
+    if runtime.queue is None:
+        logger.warning("No job queue is reachable; the import was not dispatched")
+        return False
+    try:
+        await runtime.queue.enqueue_job(job, owner, _queue_name=queue_for(job).value)
+    except BROKER_UNAVAILABLE:
+        logger.warning("Reference-manager import could not be enqueued", exc_info=True)
+        return False
+    return True
 
 
 async def _upsert_connection(
@@ -281,12 +297,10 @@ async def sync_reference_manager(
 ) -> dict[str, str]:
     if vendor is ReferenceManagerVendor.ENDNOTE:
         raise errors.not_found()
-    runtime = runtime_of(request)
-    if runtime.queue is None:
-        return {"status": "queue_unavailable"}
     is_zotero = vendor is ReferenceManagerVendor.ZOTERO
     job = import_zotero.__name__ if is_zotero else import_mendeley.__name__
-    await runtime.queue.enqueue_job(job, str(principal.user_id), _queue_name=queue_for(job).value)
+    if not await _dispatch_import(request, job, str(principal.user_id)):
+        return {"status": "queue_unavailable"}
     return {"status": "queued"}
 
 
@@ -337,7 +351,7 @@ async def import_endnote_file(
                 key,
                 _queue_name=queue_for(import_reference_file.__name__).value,
             )
-        except OSError:
+        except BROKER_UNAVAILABLE:
             logger.warning("Reference-file import could not be enqueued", exc_info=True)
 
     return FileImportResponse(url=url)

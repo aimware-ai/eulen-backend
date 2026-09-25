@@ -25,6 +25,8 @@ from typing import Final
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts.credits import CreditService
+from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage, sha256_digest
 from eulen.knowledge import corpus, lifecycle
@@ -65,6 +67,9 @@ class LibraryIngestErrorReason:
     ROUTE_UNAVAILABLE: Final = "route_unavailable"
     NO_CONTENT: Final = "no_content"
     UPLOAD_NOT_RECEIVED: Final = "upload_not_received"
+    NOT_DISPATCHED: Final = "not_dispatched"
+    """The ingestion could not be handed to a worker at all, so nothing will ever run it —
+    recorded, with the reservation returned, rather than left `pending` holding credits."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,10 +120,9 @@ class LibraryIngestor:
         if storage_key is None or declared_mime is None or expected_digest is None:
             return await self._fail(library_item_id, LibraryIngestErrorReason.TYPE_REJECTED)
 
-        try:
-            data = await self._download(storage_key)
-        except ObjectNotUploadedError:
-            raise
+        # Raises `ObjectNotUploadedError` while the upload is still in flight; the job retries,
+        # and on its last attempt calls `abandon` instead (`eulen/workspace/jobs.py`).
+        data = await self._download(storage_key)
 
         digest = sha256_digest(data)
         if digest != expected_digest:
@@ -177,6 +181,17 @@ class LibraryIngestor:
         if not await self.storage.exists(key):
             raise ObjectNotUploadedError(key)
         return await self.storage.get(key)
+
+    async def abandon(self, library_item_id: uuid.UUID, reason: str) -> LibraryIngestionResult:
+        """The terminal state for an item whose work never ran — an upload that never arrived
+        after every retry, or one that could not be dispatched at all (§24.3's durable failure
+        record, never a row left `processing`). A row that did become `ready` meanwhile is
+        left as it is."""
+        async with self.database.session() as session:
+            item = await session.get(LibraryItem, library_item_id)
+            if item is not None and item.ingest_status is LibraryIngestStatus.READY:
+                return LibraryIngestionResult(status=LibraryIngestStatus.READY)
+        return await self._fail(library_item_id, reason)
 
     async def _fail(self, library_item_id: uuid.UUID, reason: str) -> LibraryIngestionResult:
         async with self.database.session() as session:
@@ -257,9 +272,39 @@ class LibraryIngestor:
             await corpus.add_embedding(session, chunk, model=self.embedding_model, embedding=vector)
 
 
+async def close_upload_reservation(
+    database: Database,
+    metering: CreditService,
+    *,
+    user_id: uuid.UUID,
+    reservation_id: uuid.UUID,
+    succeeded: bool,
+) -> None:
+    """Close a Library upload's reservation: at full weight on success, returned in full
+    otherwise (§18.5, §18.6, §29.2).
+
+    Exactly `chat/ingestion.py`'s rule for an attachment, because the reservation is the same
+    one — `POST /v1/library/uploads` reserves attachment processing — and processing is not
+    token-priced, so there is nothing to reconcile a settlement against. **It used to be closed
+    by nothing**: the route reserved, the job never learned the reservation's id, and every
+    Library upload left an open reservation behind — charged in full on success, and never
+    refunded on failure. `release` is idempotent, so a retried job cannot refund twice.
+    """
+    async with database.session() as session:
+        subscription = await resolve_subscription(session, user_id)
+        await metering.close(
+            session,
+            subscription,
+            reservation_id=reservation_id,
+            performed=succeeded,
+            at=datetime.now(UTC),
+        )
+
+
 __all__ = [
     "LibraryIngestErrorReason",
     "LibraryIngestionResult",
     "LibraryIngestor",
     "ObjectNotUploadedError",
+    "close_upload_reservation",
 ]

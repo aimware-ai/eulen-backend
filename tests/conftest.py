@@ -29,6 +29,7 @@ import asyncio
 import hashlib
 import hmac
 import os
+import socket
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
@@ -42,8 +43,10 @@ import httpx2
 import pytest
 from alembic import command
 from alembic.config import Config as AlembicConfig
+from arq import ArqRedis
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from redis.asyncio import ConnectionPool
 from sqlalchemy import Connection, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
@@ -285,6 +288,26 @@ def redis_url() -> str:
     if not configured:
         pytest.skip("REDIS_URL is not set; skipping the tests that need real Redis.")
     return configured
+
+
+def unreachable_broker() -> ArqRedis:
+    """A real ARQ pool pointed at a port nothing is listening on — an actual broker outage.
+
+    Not a double that raises an exception of the test's choosing: a double is only as good
+    as its author's guess about what arrives, and the guess `OSError` was wrong — `redis-py`
+    wraps a refused or timed-out connection in `redis.exceptions.ConnectionError` /
+    `TimeoutError`, neither an `OSError`, so every guard written against the double passed
+    its test and failed in production. The port is reserved and released here, so nothing
+    holds it when the pool dials it; the connect timeout keeps the failure quick.
+    """
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    return ArqRedis(
+        connection_pool=ConnectionPool(
+            host="127.0.0.1", port=port, socket_connect_timeout=1.0, socket_timeout=1.0
+        )
+    )
 
 
 @pytest.fixture

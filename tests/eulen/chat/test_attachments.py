@@ -39,7 +39,7 @@ from eulen.data.objects import (
 )
 from eulen.knowledge.ingestion.registry import AUDIO_MAX_BYTES, DOCUMENT_MAX_BYTES
 from eulen.worker import JobQueue
-from tests.conftest import StubIdentityProvider, bearer
+from tests.conftest import StubIdentityProvider, bearer, unreachable_broker
 
 PDF = "application/pdf"
 MP3 = "audio/mpeg"
@@ -495,14 +495,11 @@ class RecordingQueue:
     and a real Redis-backed pool would answer that same question through a second process.
     """
 
-    def __init__(self, *, fails: bool = False) -> None:
+    def __init__(self) -> None:
         self.jobs: list[tuple[str, tuple[str, ...]]] = []
         self.queues: list[str] = []
-        self._fails = fails
 
     async def enqueue_job(self, name: str, *arguments: str, _queue_name: str) -> None:
-        if self._fails:
-            raise OSError("no broker")
         self.jobs.append((name, arguments))
         self.queues.append(_queue_name)
 
@@ -623,12 +620,14 @@ async def test_the_upload_dispatches_the_ingestion_with_what_it_needs(
     assert queue.queues == [JobQueue.LONG_RUNNING.value]
 
 
-async def test_an_unreachable_broker_leaves_the_row_pending_rather_than_failing(
-    api: httpx2.AsyncClient, student: uuid.UUID, api_app: FastAPI
+async def test_an_unreachable_broker_fails_the_row_and_returns_the_reservation(
+    api: httpx2.AsyncClient, student: uuid.UUID, api_app: FastAPI, database_from: Database
 ) -> None:
-    """Unlike post-turn work this is not optional, so it is logged at warning — but a student
-    whose upload never ingests is told so by `GET /v1/attachments/{id}`, which is the visible
-    state §7.7 requires rather than a failed request."""
+    """The request still succeeds — the attachment's own state is what tells the student
+    (§7.7) — but that state is `failed`, not `pending`. Nothing sweeps a pending attachment
+    back into the queue and the row holds a reservation, so the regression left an upload that
+    would never ingest with its credits spent. It is failed as `not_dispatched` and the
+    reservation is returned in full (§18.5). A real pool against a port nothing listens on."""
     from dataclasses import replace
 
     from eulen.chat.runtime import STATE_ATTRIBUTE as CHAT_STATE
@@ -639,10 +638,18 @@ async def test_an_unreachable_broker_leaves_the_row_pending_rather_than_failing(
     setattr(
         api_app.state,
         CHAT_STATE,
-        replace(runtime, queue=RecordingQueue(fails=True)),  # type: ignore[arg-type]
+        replace(runtime, queue=unreachable_broker()),
     )
 
     response = await api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))
 
     assert response.status_code == status.HTTP_201_CREATED
-    assert response.json()["ingest_status"] == IngestStatus.PENDING.value
+    body = response.json()
+    assert body["ingest_status"] == IngestStatus.FAILED.value
+    assert body["error_reason"] == "not_dispatched"
+    assert body["upload"] is None
+    read = await api.get(f"/v1/attachments/{body['id']}", headers=bearer(TOKEN))
+    assert read.json()["ingest_status"] == IngestStatus.FAILED.value
+    async with database_from.session() as session:
+        entry = (await session.execute(select(CreditLedgerEntry))).scalars().one()
+    assert entry.status is LedgerStatus.RELEASED

@@ -87,8 +87,9 @@ async def ingest_attachment(
     Returns the terminal status as a string, which is what ARQ records as the job's result and
     what makes "ingested and empty" distinguishable from "ingested" in the worker's own log.
 
-    **Raises rather than recording a failure while the upload has not arrived**, so ARQ's
-    bounded exponential backoff retries — a student uploading a 200 MB recording over a slow
+    **Raises rather than recording a failure while the upload has not arrived**, so the
+    worker's bounded backoff retries (`eulen/worker.py`'s `retrying`; ARQ alone retries no
+    ordinary exception) — a student uploading a 200 MB recording over a slow
     link is the ordinary case, not an error. On the *last* attempt it stops raising and takes
     the terminal path instead, because raising there would abandon the row and the reservation
     in silence (§24.3, §18.5).

@@ -30,7 +30,7 @@ from eulen.chat.models import Generation, GenerationStatus, MessageRole
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
 from eulen.chat.turn import TurnRunner
 from eulen.worker import JobQueue
-from tests.conftest import StubIdentityProvider, bearer
+from tests.conftest import StubIdentityProvider, bearer, unreachable_broker
 from tests.eulen.chat.conftest import answering, install
 
 TOKEN = "edges-student"
@@ -311,15 +311,11 @@ async def test_an_unreachable_broker_never_fails_a_turn(
     api: httpx2.AsyncClient, api_app: FastAPI, student: ChatRuntime
 ) -> None:
     """§11.6's posture: the answer already streamed, so a broker that is down costs a
-    fact and a thread's name — never the student's answer."""
+    fact and a thread's name — never the student's answer.
 
-    class _BrokenQueue:
-        async def enqueue_job(self, name: str, *args: str, _queue_name: str) -> None:
-            raise OSError("broker unreachable")
-
-    setattr(
-        api_app.state, STATE_ATTRIBUTE, replace(student, queue=cast("ArqRedis", _BrokenQueue()))
-    )
+    A real pool against a port nothing listens on, so what the guard meets is what an
+    outage actually raises rather than what a double was told to."""
+    setattr(api_app.state, STATE_ATTRIBUTE, replace(student, queue=unreachable_broker()))
     thread_id = await _thread(api)
 
     sent = await api.post(

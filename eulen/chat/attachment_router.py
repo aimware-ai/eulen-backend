@@ -54,8 +54,10 @@ from eulen.accounts.dependencies import ConsumingPrincipalDep, PrincipalDep
 from eulen.accounts.dependencies import runtime_of as accounts_runtime_of
 from eulen.accounts.metering import Action
 from eulen.chat.attachments import Attachment, IngestStatus
+from eulen.chat.ingestion import IngestErrorReason
 from eulen.chat.runtime import runtime_of
 from eulen.data.objects import StoragePrefix, content_addressed_key
+from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.knowledge.ingestion.registry import (
     AUDIO_MAX_BYTES,
     DOCUMENT_MAX_BYTES,
@@ -311,13 +313,24 @@ async def create_attachment(
             upload=None if already_stored else await _upload_for(request, attachment),
         )
 
-    await _enqueue(
+    dispatched = await _enqueue(
         request,
         attachment_id=created.id,
         reservation_id=admission.reservation.id,
         language=principal.user.preferred_language.value,
+        principal=principal,
     )
-    return created
+    if dispatched:
+        return created
+    # Failed rather than pending, with nothing to upload to: the response says what the row
+    # now says.
+    return created.model_copy(
+        update={
+            "ingest_status": IngestStatus.FAILED,
+            "error_reason": IngestErrorReason.NOT_DISPATCHED,
+            "upload": None,
+        }
+    )
 
 
 @router.get("/attachments/{attachment_id}", summary="One attachment")
@@ -371,36 +384,59 @@ async def _existing(session: AsyncSession, user_id: uuid.UUID, digest: str) -> A
 
 
 async def _enqueue(
-    request: Request, *, attachment_id: uuid.UUID, reservation_id: uuid.UUID, language: str
-) -> None:
-    """Hand the ingestion to §24.1's long-running queue.
+    request: Request,
+    *,
+    attachment_id: uuid.UUID,
+    reservation_id: uuid.UUID,
+    language: str,
+    principal: ConsumingPrincipalDep,
+) -> bool:
+    """Hand the ingestion to §24.1's long-running queue, and say whether it arrived.
 
-    An unreachable broker leaves the row `pending` and the reservation open rather than
-    failing the request — but unlike post-turn work, this one is *not* optional, so it is
-    logged at warning. A student whose upload never ingests is told so by
-    `GET /v1/attachments/{id}`, which is the visible state §7.7 requires.
+    An unreachable broker does not fail the request — the student is told what happened by
+    the attachment's own state, `GET /v1/attachments/{id}`, which is the visible state §7.7
+    requires. **But it does not leave the row `pending` either.** Nothing sweeps a pending
+    attachment back into the queue and the row holds a reservation, so "pending" would mean
+    an upload that never ingests with the credits spent (§18.5). It is failed as
+    `not_dispatched` and the reservation returned in full.
     """
     runtime = runtime_of(request)
-    if runtime.queue is None:
+    if runtime.queue is not None:
+        try:
+            await runtime.queue.enqueue_job(
+                INGEST_ATTACHMENT_JOB,
+                str(attachment_id),
+                str(reservation_id),
+                language,
+                _queue_name=queue_for(INGEST_ATTACHMENT_JOB).value,
+            )
+            return True
+        except BROKER_UNAVAILABLE:
+            logger.warning(
+                "The attachment ingestion could not be enqueued",
+                exc_info=True,
+                extra={"attachment_id": str(attachment_id)},
+            )
+    else:
         logger.warning(
-            "No job queue is reachable; the attachment stays pending",
+            "No job queue is reachable; the attachment cannot be ingested",
             extra={"attachment_id": str(attachment_id)},
         )
-        return
-    try:
-        await runtime.queue.enqueue_job(
-            INGEST_ATTACHMENT_JOB,
-            str(attachment_id),
-            str(reservation_id),
-            language,
-            _queue_name=queue_for(INGEST_ATTACHMENT_JOB).value,
+    async with runtime.database.session() as session:
+        attachment = await session.get(Attachment, attachment_id)
+        if attachment is not None and attachment.ingest_status is IngestStatus.PENDING:
+            attachment.ingest_status = IngestStatus.FAILED
+            attachment.error_reason = IngestErrorReason.NOT_DISPATCHED
+    accounts = accounts_runtime_of(request)
+    async with accounts.database.session() as session:
+        await accounts.credits.close(
+            session,
+            principal.entitlements.subscription,
+            reservation_id=reservation_id,
+            performed=False,
+            at=datetime.now(UTC),
         )
-    except OSError:
-        logger.warning(
-            "The attachment ingestion could not be enqueued",
-            exc_info=True,
-            extra={"attachment_id": str(attachment_id)},
-        )
+    return False
 
 
 __all__ = [

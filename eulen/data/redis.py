@@ -33,10 +33,24 @@ from typing import Final
 from urllib.parse import urlsplit
 
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
 
 from config.base import AppSettings, Environment
 
 logger = logging.getLogger(__name__)
+
+BROKER_UNAVAILABLE: Final[tuple[type[Exception], ...]] = (OSError, RedisError)
+"""What an unreachable or failing broker actually raises, for every guard that degrades
+around one.
+
+**Both, because neither alone is what arrives.** `redis-py` wraps a refused connection, a
+timeout and a dropped socket in its own `ConnectionError`/`TimeoutError`, which derive from
+`RedisError` and **not** from `OSError` — measured, not assumed: an ARQ pool pointed at a
+closed port raises `redis.exceptions.TimeoutError` from both `create_pool` and
+`enqueue_job`. A guard written as `except OSError` therefore never catches a real outage;
+it catches only the bare socket errors that escape before the client wraps them. Every
+"the row stays pending" or "degrade rather than fail" promise around a broker call is only
+true if it names this tuple."""
 
 NAMESPACE: Final = "eulen"
 """Root of every key this backend owns."""

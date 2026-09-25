@@ -25,7 +25,8 @@ the thing they describe — before any parser touches them.
 
 **The object may not have arrived yet, and that is not a failure.** `POST /v1/attachments`
 returns a presigned URL and enqueues this job; the upload happens afterwards, over a link a
-student may be on. A missing object raises so ARQ's bounded exponential backoff retries it,
+student may be on. A missing object raises so the worker retries it with bounded backoff
+(`eulen/worker.py`'s `retrying` — ARQ itself retries no ordinary exception),
 and an upload that never arrives ends as an honest `failed` row rather than a `pending` one
 nobody explains.
 
@@ -74,10 +75,11 @@ logger = logging.getLogger(__name__)
 class ObjectNotUploadedError(RuntimeError):
     """The presigned upload has not landed yet.
 
-    Raised rather than recorded, so ARQ's bounded exponential backoff retries — which is the
-    correct response to a student still uploading over a slow link. When the retries are
-    exhausted the job's failure handler writes `upload_not_received`, which is the honest
-    terminal state for an upload that never arrived.
+    Raised rather than recorded, so the worker retries with bounded backoff
+    (`eulen/worker.py`'s `retrying`) — which is the correct response to a student still
+    uploading over a slow link. On the last attempt the job stops raising and writes
+    `upload_not_received` (`eulen/knowledge/ingestion/jobs.py`), the honest terminal state
+    for an upload that never arrived.
     """
 
     def __init__(self, key: str) -> None:
@@ -116,6 +118,10 @@ class IngestErrorReason:
 
     UPLOAD_NOT_RECEIVED: Final = "upload_not_received"
     """The presigned upload never arrived."""
+
+    NOT_DISPATCHED: Final = "not_dispatched"
+    """The ingestion could not be handed to a worker at all, so nothing would ever have run
+    it. Recorded, with the reservation returned, rather than left `pending` holding credits."""
 
 
 @dataclass(frozen=True, slots=True)

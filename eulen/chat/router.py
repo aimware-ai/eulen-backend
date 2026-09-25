@@ -50,6 +50,7 @@ from eulen.chat.schemas import (
 )
 from eulen.chat.turn import Prepared
 from eulen.data.engine import Database
+from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.inference.context import ContextTooLargeError
 from eulen.inference.wire import Message as WireMessage
 from eulen.knowledge import scope as scoping
@@ -280,7 +281,10 @@ async def _skill_inputs(
     try:
         async with runtime.database.session() as session:
             entries = await skills.catalog_for(
-                session, principal.user_id, max_entries=settings.skill_catalog_max_entries
+                session,
+                principal.user_id,
+                subscription=principal.entitlements.subscription,
+                max_entries=settings.skill_catalog_max_entries,
             )
             catalog_message = skills.catalog_message(
                 entries, description_limit=settings.skill_description_max_characters
@@ -293,7 +297,10 @@ async def _skill_inputs(
         async with runtime.database.session() as session:
             try:
                 content_prefix = await skills.resolve_invocation(
-                    session, user_id=principal.user_id, skill_id=skill_id
+                    session,
+                    user_id=principal.user_id,
+                    skill_id=skill_id,
+                    subscription=principal.entitlements.subscription,
                 )
             except skills.SkillNotInvocableError as error:
                 raise errors.not_found() from error
@@ -376,7 +383,7 @@ async def _dispatch_post_turn(request: Request, prepared: Prepared) -> None:
             ("record_activity", str(prepared.generation_id)),
         ):
             await runtime.queue.enqueue_job(job, argument, _queue_name=queue_for(job).value)
-    except OSError:
+    except BROKER_UNAVAILABLE:
         logger.warning("Post-turn work could not be enqueued", exc_info=True)
 
 

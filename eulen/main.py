@@ -79,6 +79,7 @@ from eulen.chat.runtime import STATE_ATTRIBUTE as CHAT_STATE_ATTRIBUTE
 from eulen.chat.runtime import build_chat_runtime
 from eulen.chat.streaming import GenerationStream, NotificationStream
 from eulen.data import Database, ObjectStorage, RedisConnection, register_dependencies
+from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.inference.runtime import STATE_ATTRIBUTE as INFERENCE_STATE_ATTRIBUTE
 from eulen.inference.runtime import (
     build_inference_runtime,
@@ -299,7 +300,7 @@ async def _open_queue(settings: AppSettings) -> ArqRedis | None:
         return None
     try:
         return await create_pool(redis_settings(settings))
-    except OSError as error:
+    except BROKER_UNAVAILABLE as error:
         logger.warning(
             "Webhook dispatch queue unavailable; the sweeper will process events",
             extra={"queue_error": type(error).__name__},

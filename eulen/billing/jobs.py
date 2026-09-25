@@ -14,8 +14,9 @@ already do.
 
 **A failure is recorded on the row, not swallowed.** `attempts` and `last_error` are
 what turn a poisoned event into something visible rather than into a plan change that
-silently never happened (§24.3). The exception is re-raised so ARQ's bounded backoff
-gets its turn, and the sweeper picks the row up again afterwards regardless.
+silently never happened (§24.3). The exception is re-raised so the worker's bounded
+backoff gets its turn (`eulen/worker.py`'s `retrying`), and the sweeper picks the row up
+again afterwards regardless.
 
 **Which queue, and why.** The post-turn class (§24.1), whose contract is "seconds, must
 not block the response" — the closest match by latency requirement to a payment that has

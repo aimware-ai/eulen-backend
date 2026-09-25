@@ -57,7 +57,8 @@ LIST_FETCH_TIMEOUT_SECONDS: Final = 30.0
 """How long the refresh job waits on the list endpoint.
 
 Generous, because this is a scheduled job with no user waiting on it and the file is
-fetched once a day. A failure is retried by ARQ (§24.3) and leaves the previous list in
+fetched once a day. A failure is retried with backoff (`eulen/worker.py`'s `retrying`, §24.3)
+and leaves the previous list in
 place, which is the correct degradation: a stale blocklist is a weaker signal, and an
 emptied one is no signal at all.
 """

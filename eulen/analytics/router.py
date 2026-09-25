@@ -52,6 +52,7 @@ from eulen.analytics.outbox import OutboundEvent
 from eulen.analytics.runtime import AnalyticsRuntime, runtime_of
 from eulen.analytics.sender import envelopes
 from eulen.analytics.signing import SIGNATURE_HEADER, verify
+from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.worker import queue_for
 
 logger = logging.getLogger(__name__)
@@ -303,14 +304,20 @@ async def request_account_export(request: Request, body: ExportRequest) -> Expor
         response = await _response(runtime, row)
         export_id = row.id
 
+    # An unreachable broker leaves the audit row at `requested`, which is exactly what that
+    # state means. The alternative -- assembling a complete account record inside a request
+    # handler -- is the one thing this endpoint must not do. That holds whether the broker
+    # was never reached at startup or fails on this dispatch, so both answer the same way.
+    dispatched = False
     if runtime.queue is not None:
-        await runtime.queue.enqueue_job(
-            RUN_ACCOUNT_EXPORT, str(export_id), _queue_name=queue_for(RUN_ACCOUNT_EXPORT).value
-        )
-    else:
-        # An unreachable broker leaves the audit row at `requested`, which is exactly what
-        # that state means. The alternative -- assembling a complete account record inside
-        # a request handler -- is the one thing this endpoint must not do.
+        try:
+            await runtime.queue.enqueue_job(
+                RUN_ACCOUNT_EXPORT, str(export_id), _queue_name=queue_for(RUN_ACCOUNT_EXPORT).value
+            )
+            dispatched = True
+        except BROKER_UNAVAILABLE:
+            pass
+    if not dispatched:
         logger.warning(
             "Account export queued nowhere; no broker is reachable",
             extra={"account_export_id": str(export_id)},

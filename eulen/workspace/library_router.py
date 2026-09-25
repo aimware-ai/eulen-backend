@@ -21,9 +21,11 @@ from eulen.accounts.dependencies import ConsumingPrincipalDep, PrincipalDep
 from eulen.accounts.dependencies import runtime_of as accounts_runtime_of
 from eulen.accounts.metering import Action
 from eulen.data.objects import StoragePrefix, content_addressed_key
+from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.knowledge.ingestion.registry import by_mime
 from eulen.worker import queue_for
 from eulen.workspace import library
+from eulen.workspace.ingestion import LibraryIngestErrorReason, close_upload_reservation
 from eulen.workspace.models import LibraryIngestStatus, LibraryItem, LibraryItemKind
 from eulen.workspace.runtime import runtime_of
 
@@ -149,8 +151,23 @@ async def create_upload(
         upload = None if already_stored else await _upload_for(request, item)
         created = _response(item, upload=upload)
 
-    await _enqueue(request, item_id=created.id)
-    return created
+    dispatched = await _enqueue(
+        request,
+        item_id=created.id,
+        reservation_id=admission.reservation.id,
+        user_id=principal.user_id,
+    )
+    if dispatched:
+        return created
+    # Failed rather than pending, with nothing to upload to: the response says what the
+    # row now says.
+    return created.model_copy(
+        update={
+            "ingest_status": LibraryIngestStatus.FAILED.value,
+            "error_reason": LibraryIngestErrorReason.NOT_DISPATCHED,
+            "upload": None,
+        }
+    )
 
 
 async def _existing_upload(
@@ -177,19 +194,44 @@ async def _upload_for(request: Request, item: LibraryItem) -> dict[str, str] | N
     return {"url": url, "method": "PUT", "content_type": item.mime}
 
 
-async def _enqueue(request: Request, *, item_id: uuid.UUID) -> None:
+async def _enqueue(
+    request: Request, *, item_id: uuid.UUID, reservation_id: uuid.UUID, user_id: uuid.UUID
+) -> bool:
+    """Hand the upload to a worker with the reservation it has to close.
+
+    **An upload no worker receives is failed, not left `pending`.** Nothing sweeps a pending
+    Library item back into the queue, and this one holds a reservation: left as it was, the
+    student would watch it "pending" forever with the credits spent. The row records
+    `not_dispatched` and the reservation is returned in full — the request itself still
+    succeeds, and the item's own state is what says what happened (§7.7's visible state).
+    """
     runtime = runtime_of(request)
-    if runtime.queue is None:
-        logger.warning("No job queue is reachable; the Library upload stays pending")
-        return
-    try:
-        await runtime.queue.enqueue_job(
-            INGEST_LIBRARY_ITEM_JOB,
-            str(item_id),
-            _queue_name=queue_for(INGEST_LIBRARY_ITEM_JOB).value,
-        )
-    except OSError:
-        logger.warning("Library ingestion could not be enqueued", exc_info=True)
+    if runtime.queue is not None:
+        try:
+            await runtime.queue.enqueue_job(
+                INGEST_LIBRARY_ITEM_JOB,
+                str(item_id),
+                str(reservation_id),
+                _queue_name=queue_for(INGEST_LIBRARY_ITEM_JOB).value,
+            )
+            return True
+        except BROKER_UNAVAILABLE:
+            logger.warning("Library ingestion could not be enqueued", exc_info=True)
+    else:
+        logger.warning("No job queue is reachable; the Library upload cannot be ingested")
+    async with runtime.database.session() as session:
+        item = await session.get(LibraryItem, item_id)
+        if item is not None and item.ingest_status is LibraryIngestStatus.PENDING:
+            item.ingest_status = LibraryIngestStatus.FAILED
+            item.error_reason = LibraryIngestErrorReason.NOT_DISPATCHED
+    await close_upload_reservation(
+        runtime.database,
+        accounts_runtime_of(request).credits,
+        user_id=user_id,
+        reservation_id=reservation_id,
+        succeeded=False,
+    )
+    return False
 
 
 @router.get("/library/items/{item_id}", summary="One Library item")

@@ -58,6 +58,7 @@ from eulen.accounts.ledger import (
     Weights,
     open_reservation,
     release,
+    reservation_for,
     settle,
     token_rates_from,
     vendor_rates_from,
@@ -80,6 +81,16 @@ class Refusal(StrEnum):
 
     WINDOW_EXHAUSTED = "window_exhausted"
     """§18.8's hard block. Waiting helps, and the response says exactly how long for."""
+
+    EXCEEDS_WINDOW = "exceeds_window"
+    """The action costs more than one of this tier's windows can ever hold (§18.8).
+
+    Neither of the two above. The tier includes the capability, so it is not a tier gate;
+    and waiting never helps, because a window refills only to its capacity and the cost is
+    above it, so it is not a usage block with a reset instant either. Reporting it as
+    `WINDOW_EXHAUSTED` told a student with full windows that they were out of messages and
+    would be back when the window refilled — both untrue. Only purchased credits, where a
+    deployment sells them, can pay for such an action (§18.7's overage is drawn whole)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -280,13 +291,18 @@ class CreditService:
 
         if result.outcome is Outcome.BLOCKED:
             usage = await self.usage(session, subscription, now)
+            reset_at = result.state.reset_at(cost, capacities, now)
             return Admission(
                 reservation=None,
-                refusal=Refusal.WINDOW_EXHAUSTED,
+                # No reset instant means no amount of waiting makes this affordable
+                # (`PoolState.reset_at`), which is a different fact with a different remedy.
+                refusal=Refusal.WINDOW_EXHAUSTED
+                if reset_at is not None
+                else Refusal.EXCEEDS_WINDOW,
                 usage=usage,
                 pool=pool,
                 binding_window=result.state.binding_window,
-                reset_at=result.state.reset_at(cost, capacities, now),
+                reset_at=reset_at,
                 # §18.7: overage is offered **only at the moment of the block**, never
                 # pre-sold or pushed proactively. A student whose purchased balance
                 # already covered this would have been admitted against it, so what this
@@ -432,6 +448,34 @@ class CreditService:
         )
         await self._mirror(session, subscription, reservation.pool, at)
         return returned
+
+    async def close(
+        self,
+        session: AsyncSession,
+        subscription: Subscription,
+        *,
+        reservation_id: uuid.UUID,
+        performed: bool,
+        at: datetime,
+    ) -> Decimal:
+        """Close a reservation held by id, for work that is not token-priced (§18.5).
+
+        For the callers that hold a reservation's id and not the reservation — a job that did
+        not open it, or a request whose work could not be handed to one. `performed` closes it
+        at its full weight (the work happened), and otherwise returns all of it (the work never
+        started). A reservation already closed is left alone, which is what makes this safe to
+        call from a retried handler: it returns zero rather than refunding twice.
+        """
+        reservation = await reservation_for(session, reservation_id)
+        if reservation is None:
+            return Decimal(0)
+        return await self.release(
+            session,
+            subscription,
+            reservation=reservation,
+            performed_credits=reservation.credits if performed else Decimal(0),
+            at=at,
+        )
 
     async def record_attributed_call(
         self,
@@ -651,6 +695,14 @@ def refusal_error(admission: Admission) -> errors.ApiError:
     pool = admission.pool if admission.pool is not None else Pool.GENERAL
     budget = admission.usage.budget(pool)
     window = admission.binding_window if admission.binding_window is not None else Window.FIVE_HOURS
+    if admission.refusal is Refusal.EXCEEDS_WINDOW:
+        return errors.exceeds_window(
+            pool=pool.value,
+            binding_window=window.value,
+            overage_available=admission.overage_available,
+            remaining_5h=str(budget.remaining_5h),
+            remaining_5d=str(budget.remaining_5d),
+        )
     return errors.window_exhausted(
         pool=pool.value,
         binding_window=window.value,

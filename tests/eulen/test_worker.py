@@ -26,7 +26,7 @@ import httpx2
 import pytest
 from arq import ArqRedis
 from arq.connections import RedisSettings, create_pool
-from arq.worker import Worker, func
+from arq.worker import Function, Retry, Worker, func
 
 from config import Environment, get_settings, load_settings
 from config.base import AppSettings, ServiceRole
@@ -74,6 +74,9 @@ from eulen.worker import (
     queue_for,
     redis_settings,
     resolve_queue,
+    retry_delay,
+    retrying,
+    worker_functions,
     worker_queue,
     worker_settings,
 )
@@ -833,10 +836,34 @@ def test_every_dispatch_in_the_application_names_its_queue() -> None:
     assert [path for path, _ in unnamed] == ["eulen/chat/jobs.py"]
 
 
-def test_the_application_dispatches_from_more_than_one_place() -> None:
+DISPATCHING_MODULES: frozenset[str] = frozenset(
+    {
+        "eulen/agent/router.py",
+        "eulen/analytics/router.py",
+        "eulen/billing/router.py",
+        "eulen/chat/attachment_router.py",
+        "eulen/chat/jobs.py",
+        "eulen/chat/router.py",
+        "eulen/scheduler.py",
+        "eulen/workspace/export_router.py",
+        "eulen/workspace/library_router.py",
+        "eulen/workspace/reference_manager_router.py",
+    }
+)
+"""Every module in `eulen/` that hands work to the broker."""
+
+
+def test_the_parse_finds_every_module_that_dispatches() -> None:
     """A guard on the guard above: a parse that found nothing would also find nothing
-    unnamed, and would pass while asserting the opposite of what it claims."""
-    assert len(_dispatch_sites()) >= 12
+    unnamed, and would pass while asserting the opposite of what it claims.
+
+    Asserted as the exact set of dispatching modules rather than a count of call sites. A
+    count moves whenever two sites are folded into one helper, which is a refactor rather
+    than a regression, and says nothing about *where* the parse looked; the set fails on an
+    empty parse, on a module the parse stopped seeing, and on a new dispatching module
+    nobody acknowledged here.
+    """
+    assert {path for path, _, _ in _dispatch_sites()} == DISPATCHING_MODULES
 
 
 async def test_a_dispatch_lands_on_eulens_queue_and_not_arqs(redis_url: str) -> None:
@@ -863,3 +890,110 @@ async def test_a_dispatch_lands_on_eulens_queue_and_not_arqs(redis_url: str) -> 
             await pool.delete(f"arq:job:{job.job_id}")
     finally:
         await pool.aclose()
+
+
+# ------------------------------------------------------------------------ retrying ---
+
+
+async def _run_burst(redis_url: str, functions: list[Function], job: str) -> None:
+    """Enqueue `job` and drain it with a real burst worker, retries included."""
+    settings = RedisSettings.from_dsn(redis_url)
+    queue_name = f"{NAMESPACE}:test:{uuid.uuid4().hex}"
+    pool = await create_pool(settings, default_queue_name=queue_name)
+    try:
+        await pool.enqueue_job(job)
+        worker = Worker(
+            functions=functions,
+            queue_name=queue_name,
+            redis_settings=settings,
+            burst=True,
+            poll_delay=0.05,
+            max_tries=MAX_TRIES,
+        )
+        try:
+            await worker.async_run()
+        finally:
+            await worker.close()
+    finally:
+        await pool.aclose()
+
+
+async def test_arq_itself_never_retries_an_ordinary_exception(redis_url: str) -> None:
+    """The premise `retrying` exists for, pinned so it cannot quietly change under us.
+
+    Every job in this codebase was written to raise and be retried "by ARQ's bounded
+    exponential backoff". Against a real worker a job raising an ordinary exception runs
+    exactly once, whatever `max_tries` says.
+    """
+    attempts: list[int] = []
+
+    async def flaky(ctx: dict[str, Any]) -> str:
+        attempts.append(int(ctx["job_try"]))
+        raise RuntimeError("the upload has not arrived yet")
+
+    await _run_burst(redis_url, [func(flaky, name="flaky")], "flaky")
+
+    assert attempts == [1]
+
+
+async def test_a_failed_attempt_is_retried_until_the_job_succeeds(redis_url: str) -> None:
+    """Registered through `retrying`, the same job is re-run — with backoff — until it works."""
+    attempts: list[int] = []
+
+    async def flaky(ctx: dict[str, Any]) -> str:
+        attempts.append(int(ctx["job_try"]))
+        if len(attempts) < 3:
+            raise RuntimeError("the upload has not arrived yet")
+        return "done"
+
+    flaky.__qualname__ = "flaky"
+    await _run_burst(redis_url, [retrying(flaky)], "flaky")
+
+    assert attempts == [1, 2, 3]
+
+
+async def test_the_last_attempt_raises_the_original_error() -> None:
+    """So ARQ records the failure, and nothing is re-queued past the ceiling."""
+
+    async def broken(ctx: dict[str, Any]) -> str:
+        raise LookupError("still missing")
+
+    wrapped = retrying(broken).coroutine
+
+    with pytest.raises(Retry) as retried:
+        await wrapped({"job_try": 1})
+    assert isinstance(retried.value.__cause__, LookupError)
+    assert retried.value.defer_score == retry_delay(1) * 1000
+
+    with pytest.raises(LookupError):
+        await wrapped({"job_try": MAX_TRIES})
+
+
+async def test_a_retry_the_job_asked_for_itself_passes_through_unchanged() -> None:
+    async def deferring(ctx: dict[str, Any]) -> str:
+        raise Retry(defer=90)
+
+    with pytest.raises(Retry) as retried:
+        await retrying(deferring).coroutine({"job_try": 1})
+
+    assert retried.value.defer_score == 90_000
+
+
+def test_the_backoff_doubles_and_is_bounded() -> None:
+    delays = [retry_delay(attempt) for attempt in range(1, 10)]
+
+    assert delays[:4] == [2.0, 4.0, 8.0, 16.0]
+    assert max(delays) == 60.0
+    # Across the attempts the ceiling allows, the whole wait is about a minute (§24.3).
+    assert sum(retry_delay(attempt) for attempt in range(1, MAX_TRIES)) == 30.0
+
+
+@pytest.mark.parametrize("queue", [queue for queue in JobQueue if QUEUE_FUNCTIONS[queue]])
+def test_every_job_a_worker_registers_is_wrapped_under_its_own_name(queue: JobQueue) -> None:
+    """The name ARQ runs is the name `queue_for` dispatches by, and every one retries."""
+    registered = worker_functions(queue)
+
+    assert [function.name for function in registered] == [
+        job.__qualname__ for job in QUEUE_FUNCTIONS[queue]
+    ]
+    assert all(function.coroutine.__qualname__ == function.name for function in registered)

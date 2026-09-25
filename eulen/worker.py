@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import logging
 import sys
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import timedelta
 from enum import StrEnum
 from typing import Any, Final
@@ -42,6 +42,7 @@ import httpx2
 from arq import ArqRedis, run_worker
 from arq.connections import RedisSettings
 from arq.typing import WorkerSettingsBase
+from arq.worker import Function, Retry, func
 
 from config import get_settings
 from config.base import AppSettings, ServiceRole
@@ -113,6 +114,7 @@ from eulen.security.jobs import (
     CONTEXT_SETTINGS,
     refresh_disposable_domains,
 )
+from eulen.workspace.diagrams import MermaidRenderer
 from eulen.workspace.ingestion import LibraryIngestor
 from eulen.workspace.jobs import STATE_KEY as CONTEXT_WORKSPACE_JOBS
 from eulen.workspace.jobs import (
@@ -160,10 +162,72 @@ MAX_TRIES: Final = 5
 """Attempts before a job is abandoned.
 
 §24.3 assumes at-least-once execution and requires every job to be idempotent, so a
-retry is safe by design rather than by luck. Five bounded attempts with ARQ's
-exponential backoff spans roughly a minute of transient failure, which covers a provider
-blip or a database failover without turning a genuine bug into an unbounded retry loop.
+retry is safe by design rather than by luck. Five bounded attempts with `retry_delay`'s
+exponential backoff span roughly a minute of transient failure, which covers a provider
+blip, a database failover or an upload still in flight without turning a genuine bug into
+an unbounded retry loop. **The retrying is `retrying`'s, not ARQ's** — see there.
 """
+
+RETRY_BASE_SECONDS: Final = 2.0
+"""The first retry's delay; each later one doubles it."""
+
+RETRY_CEILING_SECONDS: Final = 60.0
+"""The longest any one retry waits, however many attempts came before it."""
+
+
+def retry_delay(attempt: int) -> float:
+    """How long to wait after failed attempt `attempt` (1-based): 2s, 4s, 8s, 16s…, capped."""
+    return min(RETRY_BASE_SECONDS * 2.0 ** (attempt - 1), RETRY_CEILING_SECONDS)
+
+
+def retrying(job: Callable[..., Awaitable[Any]]) -> Function:
+    """`job`, registered so that a failure is retried with backoff until its last attempt.
+
+    **ARQ does not do this on its own, and this codebase assumed it did.** Measured against a
+    real worker: a job raising an ordinary exception runs once and is abandoned, whatever
+    `max_tries` says — only `arq.worker.Retry` is re-run, and only after the delay it carries,
+    because ARQ has no backoff of its own. Every job here was written to "raise, and ARQ's
+    bounded exponential backoff retries" — attachment and Library ingestion waiting for an
+    upload still in flight, most visibly — so without this each of those failed for good on
+    its first attempt, leaving its row `processing` and its reservation held.
+
+    The last attempt re-raises the original error instead, so ARQ records the failure — and a
+    job whose final attempt must leave a durable record (§24.3) recognises itself through
+    `ctx["job_try"]` and takes its terminal path before raising at all. `Retry` raised by the
+    job itself passes through untouched.
+    """
+
+    async def run(ctx: dict[str, Any], *args: Any, **kwargs: Any) -> Any:
+        try:
+            return await job(ctx, *args, **kwargs)
+        except Retry:
+            raise
+        except Exception as error:
+            attempt = int(ctx.get("job_try", 1))
+            if attempt >= MAX_TRIES:
+                raise
+            delay = retry_delay(attempt)
+            logger.warning(
+                "Job attempt failed; it will be retried",
+                exc_info=True,
+                extra={
+                    "job_name": job.__qualname__,
+                    "job_try": attempt,
+                    "retry_in_seconds": delay,
+                },
+            )
+            raise Retry(defer=delay) from error
+
+    run.__qualname__ = job.__qualname__
+    run.__name__ = job.__name__
+    run.__doc__ = job.__doc__
+    return func(run, name=job.__qualname__)
+
+
+def worker_functions(queue: JobQueue) -> list[Function]:
+    """What a worker for `queue` registers: each of its jobs, wrapped in `retrying`."""
+    return [retrying(job) for job in QUEUE_FUNCTIONS[queue]]
+
 
 JOB_TIMEOUT_SECONDS: Final = 900
 """Ceiling on a single job.
@@ -579,6 +643,15 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         mendeley_client_secret=settings.mendeley_client_secret,
         embedding_model=settings.embedding_model,
         embed=batch_embedder,
+        # A Library upload's reservation is closed by its job, and the last attempt has to
+        # recognise itself to close it rather than raise into silence.
+        credits=metering,
+        max_tries=MAX_TRIES,
+        diagrams=MermaidRenderer(
+            cdp_url=settings.diagram_render_cdp_url,
+            timeout_seconds=settings.diagram_render_timeout_seconds,
+        ),
+        diagram_max_characters=settings.diagram_mermaid_max_characters,
     )
 
     # §17's two jobs. The notifier is built from the same three collaborators the `api`
@@ -688,8 +761,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise UnknownQueueError(" ".join(arguments))
 
     queue = resolve_queue(arguments[0])
-    functions = QUEUE_FUNCTIONS[queue]
-    if not functions:
+    if not QUEUE_FUNCTIONS[queue]:
         raise EmptyQueueRegistryError(queue)
 
     settings = worker_settings()
@@ -700,7 +772,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         WorkerSettings,
         redis_settings=redis_settings(settings),
         queue_name=queue.value,
-        functions=list(functions),
+        functions=worker_functions(queue),
         on_startup=on_startup,
         on_shutdown=on_shutdown,
     )
