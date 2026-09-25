@@ -182,6 +182,8 @@ class SpreadsheetParser:
         return self._document(rows[:MAXIMUM_SPREADSHEET_ROWS], name="", truncated=len(rows))
 
     def _workbook(self, data: bytes) -> ParsedDocument:
+        from zipfile import BadZipFile
+
         from openpyxl import load_workbook
         from openpyxl.utils.exceptions import InvalidFileException
 
@@ -190,7 +192,10 @@ class SpreadsheetParser:
             # streams rather than materialising every cell object, which is what keeps a
             # large workbook inside the worker's memory.
             workbook = load_workbook(io.BytesIO(data), data_only=True, read_only=True)
-        except (InvalidFileException, KeyError, OSError, ValueError) as error:
+        except (InvalidFileException, KeyError, OSError, ValueError, BadZipFile) as error:
+            # `BadZipFile` is neither an `OSError` nor a `ValueError`: a truncated or corrupt
+            # archive raised straight past this translation and out of the parser's contract,
+            # so an ingestion job's typed handlers never saw it as the parse failure it is.
             raise DocumentParseError(SPREADSHEET_ENGINE, type(error).__name__) from error
 
         blocks: list[ParsedBlock] = []
