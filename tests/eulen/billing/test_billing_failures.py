@@ -96,7 +96,7 @@ async def test_an_unanswering_processor_is_billing_unavailable_at_every_route(
 async def test_a_portal_with_nowhere_to_return_to_is_not_opened(
     api_app: FastAPI, api: httpx2.AsyncClient, gateway: RecordingGateway, student: uuid.UUID
 ) -> None:
-    gateway._portal_return_url = None  # type: ignore[attr-defined]
+    gateway._portal_return_url = None
 
     response = await api.post("/v1/billing/portal", headers=bearer(TOKEN))
 
