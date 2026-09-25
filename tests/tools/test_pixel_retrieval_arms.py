@@ -407,20 +407,54 @@ def _one_hot(text: str) -> list[float]:
     return vector
 
 
+def _embeddings_route(request: httpx.Request) -> httpx.Response:
+    """The OpenAI-compatible embeddings route, answering each input with its one-hot, in the
+    provider's own response shape including the `usage` block the arm's hook reads."""
+    body = json.loads(request.content)
+    inputs = list(body["input"])
+    tokens = 7 * len(inputs)
+    return httpx.Response(
+        200,
+        json={
+            "object": "list",
+            "data": [
+                {"object": "embedding", "index": index, "embedding": _one_hot(text)}
+                for index, text in enumerate(inputs)
+            ],
+            "model": body.get("model", "recorded-embedder"),
+            "usage": {"prompt_tokens": tokens, "total_tokens": tokens},
+        },
+    )
+
+
+def _install_embeddings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Answer the inference client's own `http_client` — the seam §29.3's recorded fixtures
+    reach it through — with an in-process route, keeping the caller's event hooks."""
+    original = httpx.AsyncClient
+
+    def factory(**kwargs: Any) -> httpx.AsyncClient:
+        return original(transport=httpx.MockTransport(_embeddings_route), **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", factory)
+
+
 async def test_the_text_arm_indexes_the_corpus_through_the_batch_write_and_ranks_it(
     database_settings: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The harness the whole experiment rests on: the production pipeline's own write into a
     scratch database, then the rung a turn consults — as `tests/tools/product_path.py` drives
-    the turn path. Real Postgres, as §29.3 requires; the only thing replaced is the embedding
-    provider, whose route answers in-process."""
-    from eulen.inference import client as inference_client
-
+    the turn path. Real Postgres and the real inference client, as §29.3 requires; only its
+    route answers in-process, so the arm's own token hook fires on a real response."""
     settings = database_settings.model_copy(
-        update={"embedding_model": "recorded-embedder", "retrieval_reranker_model": None}
+        update={
+            "inference_base_url": "https://inference.recorded/v1",
+            "inference_model": "recorded-chat",
+            "inference_api_key": "recorded-embedding-key",
+            "embedding_model": "recorded-embedder",
+            "retrieval_reranker_model": None,
+        }
     )
-    inference = _Inference()
-    monkeypatch.setattr(inference_client, "InferenceClient", lambda **kwargs: inference)
+    _install_embeddings(monkeypatch)
     document = _document(tmp_path, pages=1)
     query = Query(
         id="q1",
@@ -430,6 +464,7 @@ async def test_the_text_arm_indexes_the_corpus_through_the_batch_write_and_ranks
         relevant={("book", 1): 1},
         source="vidore/vidore_v3_industrial",
     )
+    tally = Tally()
 
     full, product = await text_rankings(
         [document],
@@ -437,16 +472,34 @@ async def test_the_text_arm_indexes_the_corpus_through_the_batch_write_and_ranks
         {document.id: _extraction(TEXT)},
         tmp_path,
         settings,
-        Tally(),
+        tally,
         _Spend(),
         object(),
     )
 
     assert full["q1"] == [("book", 1)]
     assert product["q1"] == [("book", 1)]
-    # The chunks and the query were embedded: the arm is the shipped one, not lexical-only.
-    assert inference.requests
-    assert inference.closed
+    # Provider-reported tokens, read from `usage` by the response hook — not estimated.
+    assert tally.calls >= 1
+    assert tally.tokens >= 7
+
+
+async def test_a_text_arm_with_no_configured_embedder_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§32.44's posture applied to the arm itself: no embedding model, no text arm — and the
+    run stops rather than measuring a lexical-only stand-in that is not the shipped pipeline."""
+    from config import Environment, load_settings
+    from eulen.inference import client as inference_client
+
+    class _Absent:
+        is_configured = False
+
+    monkeypatch.setattr(inference_client, "InferenceClient", lambda **kwargs: _Absent())
+    settings = load_settings(Environment.TEST).model_copy(update={"embedding_model": "x"})
+
+    with pytest.raises(RuntimeError, match="EMBEDDING_MODEL is not configured"):
+        await text_rankings([], [], {}, tmp_path, settings, Tally(), _Spend(), object())
 
 
 # ------------------------------------------------------------------------------- the report ---

@@ -58,6 +58,7 @@ from tools.pixel_corpus import (
     _print,
     _read,
     _revision,
+    _run_wikipedia,
     _selection,
     _stage,
     _vidore_part,
@@ -588,6 +589,26 @@ def test_a_question_asked_twice_is_kept_once(monkeypatch: pytest.MonkeyPatch) ->
     assert dropped == {"duplicate_question": 1}
 
 
+def test_selection_stops_once_it_has_enough(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`count` is a ceiling rather than a filter: the loop stops instead of ranking the
+    shard's every remaining article."""
+    _tydi_hub(
+        monkeypatch,
+        train=[
+            _tydi_row(plaintext=_long_plaintext(), question="First?"),
+            _tydi_row(
+                url="https://en.wikipedia.org/wiki/Second",
+                plaintext=_long_plaintext(),
+                question="Second?",
+            ),
+        ],
+    )
+
+    chosen, _, _ = tydi_articles("en", count=1)
+
+    assert len(chosen) == 1
+
+
 # -------------------------------------------------------------------- the Wikipedia side ---
 
 
@@ -985,6 +1006,26 @@ async def test_a_finished_article_is_reused_rather_than_reprinted(
     assert result["documents"] == [{"id": "wiki-en-42"}]
     assert result["queries"] == [{"id": "q1"}]
     assert browser.tabs == []
+
+
+def test_a_language_half_is_run_in_one_event_loop(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`_run_wikipedia` is the stage `build` registers per language: one event loop, closed
+    before the next language's."""
+    pdfs = tmp_path / PDF_DIRECTORY
+    pdfs.mkdir()
+    _write_selection(pdfs.parent, "en", _article_record(_question()))
+    _install_printer(monkeypatch, _PrintingBrowser(born_digital_pdf([PASSAGE])))
+    _install_wikipedia(
+        monkeypatch,
+        {"2019-01-01": _revision_payload(42)},
+        {42: _parse_payload(f"<p>{PASSAGE}.</p>")},
+    )
+
+    result = _run_wikipedia("en", pdfs, count=1, channel="chrome")
+
+    assert [document["id"] for document in result["documents"]] == ["wiki-en-42"]
 
 
 # -------------------------------------------------------------------- caching a stage ---
