@@ -101,7 +101,9 @@ def _ctx(collaborators: tasks.TaskCollaborators) -> dict[str, object]:
 
 
 @pytest.fixture
-def agent(api_app: FastAPI, provider: Provider, queue: RecordingQueue) -> AgentRuntime:
+def agent(
+    api_app: FastAPI, provider: Provider, queue: RecordingQueue, fresh_pacing: None
+) -> AgentRuntime:
     return install(api_app, provider, queue=queue)
 
 

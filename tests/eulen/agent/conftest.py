@@ -27,9 +27,10 @@ from fastapi import FastAPI, status
 
 from config.base import AppSettings
 from eulen.agent.runtime import STATE_ATTRIBUTE, AgentRuntime
+from eulen.data.redis import KeyRole, RedisConnection, namespaced_key
 from eulen.inference.client import PURPOSE_HEADER, CredentialReference, InferenceClient
 from eulen.inference.structured import StructuredOutput
-from eulen.knowledge.external.pacing import KNOWN_VENDORS
+from eulen.knowledge.external.pacing import KNOWN_VENDORS, SEGMENT
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.inference.conftest import API_KEY, MODEL, completion_payload
 
@@ -203,7 +204,30 @@ def queue() -> RecordingQueue:
 
 
 @pytest.fixture
-def agent(api_app: FastAPI, provider: Provider, queue: RecordingQueue) -> Iterator[AgentRuntime]:
+async def fresh_pacing(api_settings: AppSettings) -> None:
+    """Every vendor's §32.73 pacing state dropped, so no test inherits another's tokens.
+
+    The runtime's pacer is the real one on the real broker, and its state is one key per
+    vendor for the whole fleet — which, in a test run, is the whole suite. A monitoring check
+    is background work and may only spend a Firecrawl token while two remain (the burst of
+    five less the interactive reserve, refilled at one a second), so a test that checks twice
+    passed or failed according to how many tokens the tests before it had spent and how long
+    the broker's round trips took to give them back: green against a remote broker, red on a
+    fast CI runner. Each test now starts from the state a quiet fleet would be in, which is
+    `test_pacing.py`'s own `fresh()` applied to every vendor.
+    """
+    connection = RedisConnection(api_settings)
+    try:
+        for vendor in sorted(KNOWN_VENDORS):
+            await connection.client.delete(namespaced_key(KeyRole.CACHE, SEGMENT, vendor))
+    finally:
+        await connection.close()
+
+
+@pytest.fixture
+def agent(
+    api_app: FastAPI, provider: Provider, queue: RecordingQueue, fresh_pacing: None
+) -> Iterator[AgentRuntime]:
     """The application's agent runtime, answered by `provider`, dispatching onto `queue`."""
     yield install(api_app, provider, queue=queue)
 
