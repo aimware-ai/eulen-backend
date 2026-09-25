@@ -74,10 +74,19 @@ def _field_names() -> tuple[str, ...]:
     return tuple(AppSettings.model_fields)
 
 
-@pytest.mark.parametrize("field_name", _field_names())
+def _swappable_field_names() -> tuple[str, ...]:
+    """Every field the rule applies to: all of them, less the named exemptions."""
+    return tuple(name for name in _field_names() if name not in VENDOR_NAME_IS_THE_CAPABILITY)
+
+
+def test_every_exemption_names_a_field_that_exists() -> None:
+    """An exemption for a field that has been renamed or removed would wave through whatever
+    later takes its name, so the list is held to the fields it actually covers."""
+    assert set(VENDOR_NAME_IS_THE_CAPABILITY) <= set(_field_names())
+
+
+@pytest.mark.parametrize("field_name", _swappable_field_names())
 def test_no_variable_is_named_after_a_swappable_vendor(field_name: str) -> None:
-    if field_name in VENDOR_NAME_IS_THE_CAPABILITY:
-        pytest.skip("vendor identity is the capability under test, not a swappable implementation")
     offenders = [vendor for vendor in SWAPPABLE_VENDOR_NAMES if vendor in field_name]
     assert not offenders, (
         f"{field_name.upper()} names {offenders}, which sits behind an interface or a "

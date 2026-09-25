@@ -324,3 +324,37 @@ async def test_threads_paginate_by_cursor_newest_first(
     assert len(first_page) == 2
     assert len(second_page) == 2
     assert {thread.id for thread in first_page}.isdisjoint({thread.id for thread in second_page})
+
+
+# ------------------------------------------------------------- titles and counting ---
+
+
+async def test_a_reply_beside_an_existing_one_starts_its_own_branch(
+    database: Database, student: uuid.UUID
+) -> None:
+    """Appending under a parent that already has a child is a new branch, not a continuation."""
+    thread = await _thread(database, student)
+    question, answer = await _exchange(database, thread, ("q", "a"))
+    async with database.session() as session:
+        second = await service.append(
+            session, thread, role=MessageRole.ASSISTANT, content="another answer", parent=question
+        )
+        assert second.branch_root_id == second.id != answer.branch_root_id
+
+
+async def test_a_generated_title_never_replaces_one_already_generated(
+    database: Database, student: uuid.UUID
+) -> None:
+    thread = await _thread(database, student)
+    await _exchange(database, thread, ("q1", "a1"), ("q2", "a2"))
+    async with database.session() as session:
+        stored = await session.get(Thread, thread.id)
+        assert stored is not None
+        await service.record_generated_title(session, stored, "Mitosis")
+        await service.record_generated_title(session, stored, "Something else")
+        assert (stored.title, stored.title_generated) == ("Mitosis", True)
+        assert await service.count_turns(session, thread.id) == 2
+
+
+def test_the_latest_message_of_a_role_is_none_on_a_path_without_one() -> None:
+    assert service.latest_of((), MessageRole.USER) is None

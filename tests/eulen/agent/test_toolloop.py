@@ -6,6 +6,8 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+import pytest
+
 from eulen.accounts.ledger import Purpose
 from eulen.agent.toolloop import (
     REPEAT_TOOL_REMINDER,
@@ -181,3 +183,56 @@ async def test_no_tool_calls_at_all_returns_the_first_answer() -> None:
     assert result.final.message.content == "a plain answer"
     assert result.tool_calls_made == 0
     assert turn.calls_made == 1
+
+
+# ------------------------------------------------------------- one call's guards ---
+
+
+async def test_one_call_is_guarded_whatever_the_model_sends() -> None:
+    """§14.4: every failure of one call becomes text the model reads back, never an error."""
+    from eulen.agent.toolloop import (
+        REPEAT_TOOL_REMINDER,
+        UNKNOWN_TOOL_NOTICE,
+        _execute,
+    )
+
+    async def echo(arguments: dict[str, Any]) -> str:
+        return f"ran with {sorted(arguments)}"
+
+    async def broken(arguments: dict[str, Any]) -> str:
+        raise RuntimeError("the executor failed")
+
+    bookkeeping = ToolDefinition(
+        name="note",
+        description="Note something down.",
+        parameters={"type": "object", "properties": {}},
+    )
+    tools = ToolRunSet(
+        (
+            ToolExecution(definition=TOOL_DEFINITION, run=echo),
+            ToolExecution(definition=bookkeeping, run=broken, counts_toward_repeat_guard=False),
+        )
+    )
+    seen: set[tuple[str, str]] = set()
+
+    assert await _execute("nowhere", "{}", tools, seen, 1.0) == UNKNOWN_TOOL_NOTICE
+    assert await _execute(TOOL_DEFINITION.name, "", tools, seen, 1.0) == "ran with []"
+    assert await _execute(TOOL_DEFINITION.name, "", tools, seen, 1.0) == REPEAT_TOOL_REMINDER
+    assert "could not be read" in await _execute(TOOL_DEFINITION.name, "[1]", tools, seen, 1.0)
+    assert "could not be read" in await _execute(TOOL_DEFINITION.name, "{not", tools, seen, 1.0)
+    # A bookkeeping tool may be called identically again; its own failure is text too.
+    for _ in range(2):
+        assert await _execute("note", "{}", tools, seen, 1.0) == (
+            "This tool call failed and returned nothing."
+        )
+
+
+def test_two_executions_under_one_name_are_refused_at_registration() -> None:
+    from eulen.agent.toolloop import DuplicateToolExecutionError
+
+    async def run(arguments: dict[str, Any]) -> str:
+        return ""
+
+    execution = ToolExecution(definition=TOOL_DEFINITION, run=run)
+    with pytest.raises(DuplicateToolExecutionError, match=TOOL_DEFINITION.name):
+        ToolRunSet((execution, execution))
