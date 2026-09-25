@@ -178,6 +178,16 @@ def _user_id(payload: dict[str, Any]) -> uuid.UUID | None:
     raw = metadata.get(METADATA_USER_ID) if isinstance(metadata, dict) else None
     if raw is None:
         raw = obj.get("client_reference_id")
+    if raw is None:
+        # An invoice carries none of the above: the subscription's metadata reaches it only
+        # as a snapshot under `parent.subscription_details` (the API's shape since the
+        # 2025-03-31 release; the pinned SDK's `Invoice.Parent.SubscriptionDetails`). Read
+        # from there, `invoice.paid` and `invoice.payment_failed` find their student;
+        # without it every renewal and every failed charge was acknowledged and ignored.
+        parent = obj.get("parent")
+        details = parent.get("subscription_details") if isinstance(parent, dict) else None
+        snapshot = details.get("metadata") if isinstance(details, dict) else None
+        raw = snapshot.get(METADATA_USER_ID) if isinstance(snapshot, dict) else None
     if not isinstance(raw, str):
         return None
     try:

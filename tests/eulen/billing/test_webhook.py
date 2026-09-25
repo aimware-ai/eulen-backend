@@ -371,7 +371,17 @@ async def test_a_failed_invoice_moves_to_past_due_not_paused(
 
     failed = envelope(
         "invoice.payment_failed",
-        {"id": "in_1", "customer": "cus_test_1", "metadata": {"eulen_user_id": str(student)}},
+        # Stripe's own invoice shape: the subscription's metadata arrives as a snapshot under
+        # `parent.subscription_details`, never on the invoice's own `metadata`.
+        {
+            "id": "in_1",
+            "customer": "cus_test_1",
+            "metadata": {},
+            "parent": {
+                "type": "subscription_details",
+                "subscription_details": {"metadata": {"eulen_user_id": str(student)}},
+            },
+        },
     )
     await post(api, failed, stripe_signature(failed))
     await _run(billing_app, database, json.loads(failed)["id"])
