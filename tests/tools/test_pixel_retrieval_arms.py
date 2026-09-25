@@ -26,6 +26,7 @@ import hashlib
 import io
 import json
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -427,15 +428,30 @@ def _embeddings_route(request: httpx.Request) -> httpx.Response:
     )
 
 
+def _recorded_client(
+    handler: Callable[[httpx.Request], httpx.Response],
+) -> type[httpx.AsyncClient]:
+    """An `httpx.AsyncClient` subclass whose default transport is `handler`.
+
+    **A subclass rather than a factory function, and the distinction is load-bearing.** The
+    provider's SDK asserts `isinstance(http_client, httpx.AsyncClient)` before it sends
+    anything, so replacing the class with a function makes `AsyncOpenAI` raise `TypeError`
+    — and replacing it with a subclass keeps the caller's own `event_hooks`, which is the
+    hook under test.
+    """
+
+    class Recorded(httpx.AsyncClient):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            kwargs.setdefault("transport", httpx.MockTransport(handler))
+            super().__init__(*args, **kwargs)
+
+    return Recorded
+
+
 def _install_embeddings(monkeypatch: pytest.MonkeyPatch) -> None:
     """Answer the inference client's own `http_client` — the seam §29.3's recorded fixtures
     reach it through — with an in-process route, keeping the caller's event hooks."""
-    original = httpx.AsyncClient
-
-    def factory(**kwargs: Any) -> httpx.AsyncClient:
-        return original(transport=httpx.MockTransport(_embeddings_route), **kwargs)
-
-    monkeypatch.setattr(httpx, "AsyncClient", factory)
+    monkeypatch.setattr(httpx, "AsyncClient", _recorded_client(_embeddings_route))
 
 
 async def test_the_text_arm_indexes_the_corpus_through_the_batch_write_and_ranks_it(
@@ -611,13 +627,7 @@ def _install_run(monkeypatch: pytest.MonkeyPatch, settings: Any, inference: _Inf
     )
     monkeypatch.setattr(tinybird, "build_cost_ledger_stream", lambda settings, client: _Stream())
     monkeypatch.setattr(inference_client, "InferenceClient", lambda **kwargs: inference)
-
-    original = httpx.AsyncClient
-
-    def factory(**kwargs: Any) -> httpx.AsyncClient:
-        return original(transport=httpx.MockTransport(_visual_answer), **kwargs)
-
-    monkeypatch.setattr(httpx, "AsyncClient", factory)
+    monkeypatch.setattr(httpx, "AsyncClient", _recorded_client(_visual_answer))
 
 
 async def test_a_run_reports_what_it_measured(
