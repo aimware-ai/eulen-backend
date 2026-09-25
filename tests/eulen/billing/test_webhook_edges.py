@@ -51,6 +51,24 @@ async def _plan(database: Database, user_id: uuid.UUID) -> tuple[Tier, Subscript
         return subscription.tier, subscription.status
 
 
+async def _balance(database: Database, user_id: uuid.UUID) -> Any:
+    """The student's overage balance, or `None` where nothing was ever granted.
+
+    Selected by owner: the balance's primary key is its own id, so `session.get` with a
+    user id finds nothing whatever was granted — and an assertion of "nothing" built on it
+    could never fail.
+    """
+    from sqlalchemy import select
+
+    async with database.session() as session:
+        row = (
+            (await session.execute(select(OverageBalance).where(OverageBalance.user_id == user_id)))
+            .scalars()
+            .one_or_none()
+        )
+    return None if row is None else row.balance
+
+
 def _invoice(user_id: uuid.UUID | None) -> dict[str, Any]:
     parent: dict[str, Any] = {
         "type": "subscription_details",
@@ -183,7 +201,150 @@ async def test_an_overage_purchase_that_cannot_be_priced_grants_nothing(
 ) -> None:
     free = checkout_object(student, purpose="overage", amount_total=0, session_id="cs_zero")
     await _deliver(billing_app, api, database, "checkout.session.completed", free)
+    assert await _balance(database, student) is None
 
+    # The same lookup does see a grant, so the assertion above can fail.
+    paid = checkout_object(student, purpose="overage", amount_total=500, session_id="cs_paid")
+    await _deliver(billing_app, api, database, "checkout.session.completed", paid)
+    assert await _balance(database, student) is not None
+
+
+ESCAPE_MONTHLY = "price_escape_month_test"
+
+
+@pytest.fixture
+def two_plan_app(billing_app: FastAPI) -> FastAPI:
+    """The billing application with Escape priced as well, so a move between two paid
+    plans has a direction."""
+    from dataclasses import replace
+    from decimal import Decimal
+
+    from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
+    from eulen.billing.factories import build_stripe_gateway
+    from eulen.billing.runtime import STATE_ATTRIBUTE as BILLING_STATE
+    from eulen.billing.service import EventProcessor, OverageRate
+    from tests.eulen.billing.test_webhook import MACH_MONTHLY
+
+    accounts = getattr(billing_app.state, STATE_ATTRIBUTE)
+    assert isinstance(accounts, AccountsRuntime)
+    settings = accounts.settings.model_copy(
+        update={
+            "stripe_price_mach_month": MACH_MONTHLY,
+            "stripe_price_escape_month": ESCAPE_MONTHLY,
+        }
+    )
+    runtime = getattr(billing_app.state, BILLING_STATE)
+    gateway = build_stripe_gateway(settings, billing_app.state.redis)
+    setattr(
+        billing_app.state,
+        BILLING_STATE,
+        replace(
+            runtime,
+            gateway=gateway,
+            processor=EventProcessor(
+                gateway,
+                OverageRate(credit_cost_usd=Decimal("0.000257"), multiplier=Decimal("1.4")),
+            ),
+        ),
+    )
+    return billing_app
+
+
+async def test_moving_between_paid_plans_records_the_direction(
+    two_plan_app: FastAPI, api: httpx2.AsyncClient, database: Database, student: uuid.UUID
+) -> None:
+    """§19.5's audit trail says *why* a plan changed: an upgrade and a downgrade are
+    different events for a student, even when both leave the account active."""
+    from sqlalchemy import select
+
+    from eulen.accounts.subscriptions import EntitlementSnapshot, TransitionReason
+
+    escape = subscription_object(student, price_id=ESCAPE_MONTHLY)
+    await _deliver(two_plan_app, api, database, "customer.subscription.created", escape)
+    mach = subscription_object(student)
+    await _deliver(two_plan_app, api, database, "customer.subscription.updated", mach)
+    await _deliver(two_plan_app, api, database, "customer.subscription.updated", escape)
+
+    assert await _plan(database, student) == (Tier.ESCAPE, SubscriptionStatus.ACTIVE)
     async with database.session() as session:
-        balance = await session.get(OverageBalance, student)
-    assert balance is None
+        reasons = (
+            (
+                await session.execute(
+                    select(EntitlementSnapshot.reason)
+                    .where(EntitlementSnapshot.user_id == student)
+                    .order_by(EntitlementSnapshot.at, EntitlementSnapshot.created_at)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert reasons[-2:] == [TransitionReason.DOWNGRADE, TransitionReason.UPGRADE]
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda obj: obj.update(metadata="not an object"),
+        lambda obj: obj.update(items={"data": [{"price": {"id": 42}}]}),
+        lambda obj: obj.update(items={"data": ["not an object"]}),
+    ],
+    ids=["metadata-not-an-object", "price-id-not-a-string", "item-not-an-object"],
+)
+async def test_a_subscription_of_the_wrong_shape_changes_nothing(
+    billing_app: FastAPI,
+    api: httpx2.AsyncClient,
+    database: Database,
+    student: uuid.UUID,
+    mutate: Any,
+) -> None:
+    obj = subscription_object(student)
+    mutate(obj)
+
+    await _deliver(billing_app, api, database, "customer.subscription.created", obj)
+
+    assert await _plan(database, student) == (Tier.IDLE, SubscriptionStatus.ACTIVE)
+
+
+async def test_a_subscription_without_a_readable_period_end_still_moves_the_plan(
+    billing_app: FastAPI, api: httpx2.AsyncClient, database: Database, student: uuid.UUID
+) -> None:
+    """The period end is informational; a malformed one is absent, never a reason to drop
+    the plan the student paid for."""
+    obj = subscription_object(student)
+    obj["current_period_end"] = "tomorrow"
+
+    await _deliver(billing_app, api, database, "customer.subscription.created", obj)
+
+    assert await _plan(database, student) == (Tier.MACH, SubscriptionStatus.ACTIVE)
+
+
+async def test_an_event_whose_data_is_not_an_object_changes_nothing(
+    billing_app: FastAPI, api: httpx2.AsyncClient, database: Database, student: uuid.UUID
+) -> None:
+    payload = json.dumps(
+        {
+            "id": f"evt_{uuid.uuid4().hex}",
+            "object": "event",
+            "type": "customer.subscription.created",
+            "created": int(time.time()),
+            "data": "not an object",
+        }
+    ).encode("utf-8")
+    await post(api, payload, stripe_signature(payload))
+
+    assert await _run(billing_app, database, json.loads(payload)["id"])
+    assert await _plan(database, student) == (Tier.IDLE, SubscriptionStatus.ACTIVE)
+
+
+async def test_a_second_overage_purchase_adds_to_the_balance(
+    billing_app: FastAPI, api: httpx2.AsyncClient, database: Database, student: uuid.UUID
+) -> None:
+    first = checkout_object(student, purpose="overage", amount_total=500, session_id="cs_one")
+    await _deliver(billing_app, api, database, "checkout.session.completed", first)
+    single = await _balance(database, student)
+    assert single is not None
+
+    second = checkout_object(student, purpose="overage", amount_total=500, session_id="cs_two")
+    await _deliver(billing_app, api, database, "checkout.session.completed", second)
+
+    assert await _balance(database, student) == single * 2
