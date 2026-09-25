@@ -1,0 +1,380 @@
+"""§16.1's Library over the wire, and its upload's ingestion on the worker.
+
+An upload is an attachment's shape and discipline (§7.6, §18.5): a presigned write, a
+reservation held until the job knows how it ended, and a visible terminal state for every
+way it can end — ready, or failed with a reason and the credits returned. Against the real
+application on real Postgres and Redis, with the real private bucket where bytes matter
+(§29.3); the broker is recorded, or a real pool pointed at nothing.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from dataclasses import replace
+from datetime import UTC, datetime
+from typing import Any
+
+import httpx2
+import pytest
+from fastapi import FastAPI, status
+from sqlalchemy import select
+
+from eulen.accounts.metering import CreditLedgerEntry, LedgerStatus
+from eulen.chat.models import Message, MessageCitation, MessageRole, Thread
+from eulen.data.objects import StoragePrefix, sha256_digest
+from eulen.knowledge import corpus
+from eulen.knowledge.models import CorpusChunk, DocumentKind
+from eulen.workspace import jobs as workspace_jobs
+from eulen.workspace.ingestion import ObjectNotUploadedError
+from eulen.workspace.library_router import INGEST_LIBRARY_ITEM_JOB
+from eulen.workspace.models import LibraryItem
+from eulen.workspace.runtime import STATE_ATTRIBUTE, WorkspaceRuntime
+from tests.conftest import StubIdentityProvider, bearer, unreachable_broker
+from tests.eulen.agent.conftest import RecordingQueue, signed_in
+from tests.eulen.workspace.conftest import ctx, jobs_for
+
+TOKEN = "library-student"
+OTHER = "library-other"
+MARKDOWN = "text/markdown"
+NOTES = (
+    b"# Cell division\n\nMitosis separates the chromosomes in a nucleus into two identical "
+    b"sets. Each daughter cell receives one set, so both carry the parent's genome.\n"
+)
+
+
+def _upload(data: bytes = NOTES, **overrides: Any) -> dict[str, object]:
+    body: dict[str, object] = {
+        "filename": "mitosis-notes.md",
+        "mime": MARKDOWN,
+        "bytes": len(data),
+        "sha256": sha256_digest(data),
+        "tags": ["biology"],
+    }
+    body.update(overrides)
+    return body
+
+
+async def _ledger(runtime: WorkspaceRuntime) -> list[CreditLedgerEntry]:
+    async with runtime.database.session() as session:
+        return list((await session.execute(select(CreditLedgerEntry))).scalars())
+
+
+async def _charged(runtime: WorkspaceRuntime) -> list[str]:
+    """How each reservation closed: `full` at its weight, `refunded` with nothing charged.
+
+    Processing is not token-priced, so a Library upload's reservation is closed through
+    `release` either way (`CreditService.close`); what differs is `settled_credits`.
+    """
+    closed = []
+    for entry in await _ledger(runtime):
+        assert entry.status is LedgerStatus.RELEASED, entry.status
+        closed.append("full" if entry.settled_credits == entry.estimated_credits else "refunded")
+    return closed
+
+
+@pytest.fixture
+async def student(api: httpx2.AsyncClient, identity: StubIdentityProvider) -> uuid.UUID:
+    return await signed_in(api, identity, TOKEN)
+
+
+class TestAnUpload:
+    async def test_is_presigned_ingested_and_charged_once(
+        self,
+        api_app: FastAPI,
+        api: httpx2.AsyncClient,
+        student: uuid.UUID,
+        stored: WorkspaceRuntime,
+        queue: RecordingQueue,
+    ) -> None:
+        # Unique per run: the bucket is real and content-addressed, so bytes a previous run
+        # stored would (correctly) need no upload at all.
+        data = NOTES + f"\n<!-- {uuid.uuid4()} -->\n".encode()
+        created = await api.post(
+            "/v1/library/items/upload", json=_upload(data), headers=bearer(TOKEN)
+        )
+
+        assert created.status_code == status.HTTP_201_CREATED, created.text
+        body = created.json()
+        assert body["ingest_status"] == "pending"
+        assert body["upload"]["method"] == "PUT"
+        assert body["tags"] == ["biology"]
+        [(name, (item_id, reservation_id))] = queue.jobs
+        assert (name, item_id) == (INGEST_LIBRARY_ITEM_JOB, body["id"])
+
+        # The job before the bytes land: retried while attempts remain.
+        jobs = jobs_for(api_app, stored)
+        with pytest.raises(ObjectNotUploadedError):
+            await workspace_jobs.ingest_library_item(ctx(jobs), item_id, reservation_id)
+
+        await stored.storage.put(StoragePrefix.ATTACHMENT, data, content_type=MARKDOWN)
+        assert await workspace_jobs.ingest_library_item(ctx(jobs), item_id, reservation_id) == (
+            "ready"
+        )
+
+        read = (await api.get(f"/v1/library/items/{item_id}", headers=bearer(TOKEN))).json()
+        assert read["ingest_status"] == "ready"
+        async with stored.database.session() as session:
+            chunks = (
+                await session.execute(
+                    select(CorpusChunk).where(CorpusChunk.document_id == uuid.UUID(item_id))
+                )
+            ).scalars()
+            assert any("Mitosis" in chunk.text for chunk in chunks)
+        assert await _charged(stored) == ["full"]
+
+        # The same bytes again: the existing item, already stored, nothing to upload.
+        again = await api.post(
+            "/v1/library/items/upload", json=_upload(data), headers=bearer(TOKEN)
+        )
+        assert again.json()["id"] == item_id
+        assert again.json()["upload"] is None
+        assert len(queue.jobs) == 1
+
+        # A re-run of a finished job changes nothing.
+        assert await workspace_jobs.ingest_library_item(ctx(jobs), item_id) == "ready"
+
+    async def test_bytes_that_are_not_what_was_declared_fail_and_refund(
+        self,
+        api_app: FastAPI,
+        api: httpx2.AsyncClient,
+        student: uuid.UUID,
+        stored: WorkspaceRuntime,
+        queue: RecordingQueue,
+    ) -> None:
+        declared = f"# Declared {uuid.uuid4()}\n\nThe file the student said it was.\n".encode()
+        await api.post("/v1/library/items/upload", json=_upload(declared), headers=bearer(TOKEN))
+        [(_, (item_id, reservation_id))] = queue.jobs
+        # Something else lands under the declared key.
+        key = (await _item(stored, item_id)).storage_key
+        assert key is not None
+        await asyncio.to_thread(
+            stored.storage.client.put_object,
+            Bucket=stored.storage.bucket,
+            Key=key,
+            Body=b"different bytes entirely",
+            ContentType=MARKDOWN,
+        )
+
+        status_ = await workspace_jobs.ingest_library_item(
+            ctx(jobs_for(api_app, stored)), item_id, reservation_id
+        )
+
+        assert status_ == "failed"
+        assert (await _item(stored, item_id)).error_reason == "digest_mismatch"
+        assert await _charged(stored) == ["refunded"]
+
+    async def test_an_upload_that_never_arrives_is_failed_on_the_last_attempt(
+        self,
+        api_app: FastAPI,
+        api: httpx2.AsyncClient,
+        student: uuid.UUID,
+        stored: WorkspaceRuntime,
+        queue: RecordingQueue,
+    ) -> None:
+        unique = NOTES + uuid.uuid4().hex.encode()
+        await api.post("/v1/library/items/upload", json=_upload(unique), headers=bearer(TOKEN))
+        [(_, (item_id, reservation_id))] = queue.jobs
+        jobs = jobs_for(api_app, stored)
+
+        status_ = await workspace_jobs.ingest_library_item(
+            ctx(jobs, attempt=jobs.max_tries), item_id, reservation_id
+        )
+
+        assert status_ == "failed"
+        assert (await _item(stored, item_id)).error_reason == "upload_not_received"
+        assert await _charged(stored) == ["refunded"]
+
+    async def test_an_upload_no_worker_receives_is_failed_and_refunded(
+        self,
+        api_app: FastAPI,
+        api: httpx2.AsyncClient,
+        student: uuid.UUID,
+        workspace: WorkspaceRuntime,
+    ) -> None:
+        setattr(api_app.state, STATE_ATTRIBUTE, replace(workspace, queue=unreachable_broker()))
+
+        response = await api.post("/v1/library/items/upload", json=_upload(), headers=bearer(TOKEN))
+
+        body = response.json()
+        assert response.status_code == status.HTTP_201_CREATED
+        assert (body["ingest_status"], body["error_reason"]) == ("failed", "not_dispatched")
+        assert body["upload"] is None
+        assert await _charged(workspace) == ["refunded"]
+
+    async def test_with_no_queue_at_all_is_failed_too(
+        self,
+        api_app: FastAPI,
+        api: httpx2.AsyncClient,
+        student: uuid.UUID,
+        workspace: WorkspaceRuntime,
+    ) -> None:
+        setattr(api_app.state, STATE_ATTRIBUTE, replace(workspace, queue=None))
+
+        response = await api.post("/v1/library/items/upload", json=_upload(), headers=bearer(TOKEN))
+
+        assert response.json()["error_reason"] == "not_dispatched"
+
+    @pytest.mark.parametrize(
+        "override",
+        [{"mime": "application/x-msdownload"}, {"bytes": 10**12}],
+        ids=["unaccepted-type", "over-the-cap"],
+    )
+    async def test_a_declaration_that_cannot_be_processed_is_refused(
+        self,
+        api: httpx2.AsyncClient,
+        student: uuid.UUID,
+        workspace: WorkspaceRuntime,
+        queue: RecordingQueue,
+        override: dict[str, Any],
+    ) -> None:
+        response = await api.post(
+            "/v1/library/items/upload", json=_upload(NOTES, **override), headers=bearer(TOKEN)
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["error"]["code"] == "attachment_rejected"
+        assert queue.jobs == []
+        assert await _ledger(workspace) == []
+
+
+async def _item(runtime: WorkspaceRuntime, item_id: str) -> LibraryItem:
+    async with runtime.database.session() as session:
+        item = await session.get(LibraryItem, uuid.UUID(item_id))
+        assert item is not None
+        session.expunge(item)
+        return item
+
+
+class TestTheLibrary:
+    async def test_items_are_listed_searched_edited_and_removed(
+        self,
+        api: httpx2.AsyncClient,
+        student: uuid.UUID,
+        workspace: WorkspaceRuntime,
+        identity: StubIdentityProvider,
+    ) -> None:
+        first = (
+            await api.post("/v1/library/items/upload", json=_upload(), headers=bearer(TOKEN))
+        ).json()
+        other_bytes = b"# Photosynthesis\n\nChloroplasts.\n"
+        second = (
+            await api.post(
+                "/v1/library/items/upload",
+                json=_upload(other_bytes, filename="photosynthesis.md", tags=["plants"]),
+                headers=bearer(TOKEN),
+            )
+        ).json()
+
+        everything = await api.get("/v1/library/items", headers=bearer(TOKEN))
+        assert {item["id"] for item in everything.json()} == {first["id"], second["id"]}
+        tagged = await api.get("/v1/library/items", params={"tag": "plants"}, headers=bearer(TOKEN))
+        assert [item["id"] for item in tagged.json()] == [second["id"]]
+        searched = await api.get(
+            "/v1/library/items", params={"query": "mitosis"}, headers=bearer(TOKEN)
+        )
+        assert [item["id"] for item in searched.json()] == [first["id"]]
+
+        edited = await api.patch(
+            f"/v1/library/items/{first['id']}",
+            json={"tags": ["exam"], "note": "Revise this."},
+            headers=bearer(TOKEN),
+        )
+        assert (edited.json()["tags"], edited.json()["note"]) == (["exam"], "Revise this.")
+
+        # Someone else's item is not theirs to read, edit or remove.
+        await signed_in(api, identity, OTHER)
+        for method, extra in (("get", {}), ("patch", {"json": {"note": "x"}}), ("delete", {})):
+            response = await getattr(api, method)(
+                f"/v1/library/items/{first['id']}", headers=bearer(OTHER), **extra
+            )
+            assert response.status_code == status.HTTP_404_NOT_FOUND
+
+        removed = await api.delete(f"/v1/library/items/{first['id']}", headers=bearer(TOKEN))
+        assert removed.status_code == status.HTTP_204_NO_CONTENT
+        gone = await api.get(f"/v1/library/items/{first['id']}", headers=bearer(TOKEN))
+        assert gone.status_code == status.HTTP_404_NOT_FOUND
+
+    async def test_a_source_is_bookmarked_and_a_passage_pinned(
+        self,
+        api: httpx2.AsyncClient,
+        student: uuid.UUID,
+        workspace: WorkspaceRuntime,
+        identity: StubIdentityProvider,
+    ) -> None:
+        async with workspace.database.session() as session:
+            document = await corpus.add_document(
+                session,
+                kind=DocumentKind.BOOK,
+                title="Molecular Biology of the Cell",
+                language="en",
+                licence_cleared_at=datetime.now(UTC),
+            )
+            chunk = await corpus.add_chunk(
+                session,
+                document,
+                body="Mitosis separates the chromosomes into two identical sets.",
+                order_index=0,
+                page=12,
+                bbox={"x0": 72.0, "y0": 108.0, "x1": 523.0, "y1": 141.0},
+                english_configuration="english",
+                arabic_configuration="arabic",
+            )
+            thread = Thread(id=uuid.uuid4(), user_id=student, title=None)
+            session.add(thread)
+            await session.flush()
+            message_id = uuid.uuid4()
+            message = Message(
+                id=message_id,
+                thread_id=thread.id,
+                role=MessageRole.ASSISTANT,
+                content='"two identical sets" [1, p. 12]',
+                parent_message_id=None,
+                branch_root_id=message_id,
+                sequence=0,
+            )
+            session.add(message)
+            await session.flush()
+            citation = MessageCitation(
+                id=uuid.uuid4(),
+                message_id=message.id,
+                chunk_id=chunk.id,
+                quote="two identical sets",
+                char_start=38,
+                char_end=56,
+                page=12,
+                verified=True,
+            )
+            session.add(citation)
+            await session.flush()
+            document_id, citation_id = document.id, citation.id
+
+        bookmarked = await api.post(
+            "/v1/library/items/bookmark",
+            json={"document_id": str(document_id), "tags": ["reading"]},
+            headers=bearer(TOKEN),
+        )
+        assert bookmarked.status_code == status.HTTP_201_CREATED, bookmarked.text
+        assert bookmarked.json()["bookmarked_document_id"] == str(document_id)
+        missing = await api.post(
+            "/v1/library/items/bookmark",
+            json={"document_id": str(uuid.uuid4())},
+            headers=bearer(TOKEN),
+        )
+        assert missing.status_code == status.HTTP_404_NOT_FOUND
+
+        pinned = await api.post(
+            "/v1/library/items/pin",
+            json={"message_citation_id": str(citation_id), "note": "Key definition"},
+            headers=bearer(TOKEN),
+        )
+        assert pinned.status_code == status.HTTP_201_CREATED, pinned.text
+        assert pinned.json()["note"] == "Key definition"
+
+        await signed_in(api, identity, OTHER)
+        stolen = await api.post(
+            "/v1/library/items/pin",
+            json={"message_citation_id": str(citation_id)},
+            headers=bearer(OTHER),
+        )
+        assert stolen.status_code == status.HTTP_404_NOT_FOUND
