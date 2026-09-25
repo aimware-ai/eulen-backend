@@ -841,6 +841,13 @@ class CostLedgerStream:
         if not self.is_configured:
             return ()
 
+        from eulen.accounts.models import Language
+
+        # The value is interpolated into the SQL the Query API runs, so it is held to the
+        # product's two languages first: a caller passing a string through could otherwise
+        # write the rest of the query.
+        if language is not None and language not in {member.value for member in Language}:
+            raise ValueError(f"{language!r} is not a product language.")
         clause = f"AND language = '{language}' " if language is not None else ""
         query = (
             "SELECT thread_depth AS depth, countDistinct(reservation_id) AS turns, "
