@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import io
 import json
 import uuid
@@ -33,9 +34,11 @@ import numpy as np
 import pytest
 from PIL import Image
 
+from eulen.knowledge.models import EMBEDDING_DIMENSIONS
 from tests.eulen.knowledge.ingestion.conftest import born_digital_pdf, png
 from tools import pixel_retrieval
 from tools.pixel_retrieval import (
+    EXIT_OK,
     EXIT_UNRUNNABLE,
     IMAGE_LONG_SIDE,
     PAGE_TEXT_CHARACTERS,
@@ -55,6 +58,7 @@ from tools.pixel_retrieval import (
     run,
     score,
     summarise,
+    text_rankings,
 )
 
 # ------------------------------------------------------------------- corpus and queries ---
@@ -367,6 +371,84 @@ async def test_the_text_arm_sends_the_pages_own_text_beside_the_image(tmp_path: 
     assert message["content"][1] == {"type": "text", "text": "the page's own OCR text"}
 
 
+# --------------------------------------------------------------------------- the text arm ---
+
+TEXT = "photosynthesis converts light into chemical energy"
+
+
+class _Inference:
+    """The text embedder's provider, answered in-process with deterministic vectors.
+
+    `is_configured` is what `ingest.build_embedder` reads to decide the arm exists at all, and
+    `embed` is the one call both the ingestor's chunk vectors and the query vector go through.
+    """
+
+    is_configured = True
+
+    def __init__(self, **kwargs: Any) -> None:
+        self.requests: list[tuple[str, ...]] = []
+        self.closed = False
+
+    async def embed(self, texts: Any, *, model: str | None = None) -> list[list[float]]:
+        self.requests.append(tuple(texts))
+        return [_one_hot(text) for text in texts]
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+def _one_hot(text: str) -> list[float]:
+    """A one-hot of the text's digest at `EMBEDDING_DIMENSIONS`, the dimension
+    `corpus_chunk_embeddings.embedding` stores. Identical text gives an identical vector, so
+    a query that repeats a chunk ranks that chunk first."""
+    vector = [0.0] * EMBEDDING_DIMENSIONS
+    index = int(hashlib.sha256(text.encode("utf-8")).hexdigest(), 16) % EMBEDDING_DIMENSIONS
+    vector[index] = 1.0
+    return vector
+
+
+async def test_the_text_arm_indexes_the_corpus_through_the_batch_write_and_ranks_it(
+    database_settings: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The harness the whole experiment rests on: the production pipeline's own write into a
+    scratch database, then the rung a turn consults — as `tests/tools/product_path.py` drives
+    the turn path. Real Postgres, as §29.3 requires; the only thing replaced is the embedding
+    provider, whose route answers in-process."""
+    from eulen.inference import client as inference_client
+
+    settings = database_settings.model_copy(
+        update={"embedding_model": "recorded-embedder", "retrieval_reranker_model": None}
+    )
+    inference = _Inference()
+    monkeypatch.setattr(inference_client, "InferenceClient", lambda **kwargs: inference)
+    document = _document(tmp_path, pages=1)
+    query = Query(
+        id="q1",
+        language="en",
+        text=TEXT,
+        evidence=("text",),
+        relevant={("book", 1): 1},
+        source="vidore/vidore_v3_industrial",
+    )
+
+    full, product = await text_rankings(
+        [document],
+        [query],
+        {document.id: _extraction(TEXT)},
+        tmp_path,
+        settings,
+        Tally(),
+        _Spend(),
+        object(),
+    )
+
+    assert full["q1"] == [("book", 1)]
+    assert product["q1"] == [("book", 1)]
+    # The chunks and the query were embedded: the arm is the shipped one, not lexical-only.
+    assert inference.requests
+    assert inference.closed
+
+
 # ------------------------------------------------------------------------------- the report ---
 
 
@@ -398,6 +480,132 @@ def test_the_summary_carries_each_arms_interval_and_its_difference_from_text() -
 
 
 # ------------------------------------------------------------------------------- the entry ---
+
+
+class _Stream:
+    """§25.2's cost-ledger stream, unconfigured: a run against an unconfigured sink is the
+    ordinary case, and `DevelopmentSpend` still reports what it would have recorded."""
+
+    is_configured = False
+
+    def __init__(self) -> None:
+        self.events: list[Any] = []
+
+    async def record(self, event: Any) -> bool:
+        self.events.append(event)
+        return False
+
+
+def _corpus(directory_root: Path) -> Path:
+    """A one-document, one-query corpus on disk, in the manifest's own shape."""
+    directory = directory_root / "books-v1"
+    pdfs = directory / "pdfs"
+    pdfs.mkdir(parents=True)
+    (pdfs / "book.pdf").write_bytes(born_digital_pdf([TEXT], pages=2))
+    (directory / "manifest.json").write_text(
+        json.dumps(
+            {
+                "name": "books-v1",
+                "fingerprint": "0" * 16,
+                "documents": [
+                    {
+                        "id": "book",
+                        "language": "en",
+                        "title": "Book",
+                        "kind": "book",
+                        "pages": 2,
+                        "pdf": "pdfs/book.pdf",
+                        "sha256": "a" * 64,
+                        "licence": "CC BY 4.0",
+                    }
+                ],
+                "queries": [
+                    {
+                        "id": "q1",
+                        "language": "en",
+                        "text": TEXT,
+                        "evidence": ["text"],
+                        "relevant": [{"document": "book", "page": 1, "grade": 1}],
+                        "source": {"dataset": "vidore/vidore_v3_industrial"},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return directory
+
+
+def _visual_answer(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(200, json={"embeddings": [[0.1, 0.2, 0.3, 0.4]], "input_tokens": 3})
+
+
+def _install_run(monkeypatch: pytest.MonkeyPatch, settings: Any, inference: _Inference) -> None:
+    """Answer every external seam `run` reaches: the settings, the ingestion runtime, the
+    spend stream, the embedding provider and the visual route."""
+    from types import SimpleNamespace
+
+    import config
+    from eulen.analytics import tinybird
+    from eulen.inference import client as inference_client
+    from eulen.knowledge.ingestion import runtime as ingestion_runtime
+
+    monkeypatch.setattr(config, "load_settings", lambda environment: settings)
+    monkeypatch.setattr(
+        ingestion_runtime,
+        "build_ingestion_runtime",
+        lambda settings, client: SimpleNamespace(pipeline=_Pipeline()),
+    )
+    monkeypatch.setattr(tinybird, "build_cost_ledger_stream", lambda settings, client: _Stream())
+    monkeypatch.setattr(inference_client, "InferenceClient", lambda **kwargs: inference)
+
+    original = httpx.AsyncClient
+
+    def factory(**kwargs: Any) -> httpx.AsyncClient:
+        return original(transport=httpx.MockTransport(_visual_answer), **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", factory)
+
+
+async def test_a_run_reports_what_it_measured(
+    database_settings: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The whole experiment, with only the provider and the browser absent: a real corpus on
+    disk, the production write into a scratch database, a real PDF rendered and embedded, the
+    arms fused and scored, and the pre-registered decision applied to what came out."""
+    from pydantic import SecretStr
+
+    settings = database_settings.model_copy(
+        update={
+            "inference_api_key": SecretStr("recorded-key"),
+            "embedding_model": "recorded-embedder",
+            "retrieval_reranker_model": None,
+        }
+    )
+    inference = _Inference()
+    _install_run(monkeypatch, settings, inference)
+
+    status, report = await run(_corpus(tmp_path))
+
+    assert status == EXIT_OK
+    assert report["corpus"]["name"] == "books-v1"
+    assert report["corpus"]["documents"] == 1
+    assert report["corpus"]["pages"] == 2
+    assert report["corpus"]["queries"] == {"en-books": 1}
+    assert report["text_arm"]["chunks"] >= 1
+    assert set(report["summary"]["pooled"]) >= {
+        "text",
+        "visual",
+        "visual+text",
+        "fusion",
+        "fusion+text",
+    }
+    assert report["summary"]["pooled"]["queries"] == 1
+    assert report["decision"]["outcome"] in {"adopt", "do_not_adopt"}
+    # Unconfigured sink, recorded rather than dropped: §32.72's obligation.
+    assert report["spend"]["ledger"]["recorded_to_stream"] is False
+    assert report["spend"]["visual_embedding_calls"] >= 1
+    assert inference.requests
 
 
 def _without_settings(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -492,6 +700,7 @@ def _query(
 def _extraction(*texts: str) -> Any:
     """A real `Extraction`, so the cache round-trip and the page-text read see production
     types rather than a shape invented for a test."""
+    from eulen.knowledge.geometry import Rect
     from eulen.knowledge.ingestion import registry
     from eulen.knowledge.ingestion.chunking import Chunk
     from eulen.knowledge.ingestion.parsers import ParsedBlock, ParsedDocument, ParsedPage
@@ -508,7 +717,13 @@ def _extraction(*texts: str) -> Any:
         for index, text in enumerate(texts, start=1)
     )
     chunks = tuple(
-        Chunk(text=text, order_index=index, page=index + 1, bbox=None, quality_flags=())
+        Chunk(
+            text=text,
+            order_index=index,
+            page=index + 1,
+            bbox=Rect(top=0.1, left=0.2, width=0.3, height=0.4),
+            quality_flags=(),
+        )
         for index, text in enumerate(texts)
         if text
     )

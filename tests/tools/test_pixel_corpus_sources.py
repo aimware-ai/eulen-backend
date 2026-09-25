@@ -792,7 +792,7 @@ async def test_an_article_labels_the_pages_its_questions_are_answered_on(
     assert document["pages"] == 1
     [query] = part["queries"]
     assert query["language"] == "en"
-    assert query["relevant"] == [{"document": "wiki-en-42", "page": 1, "grade": 1}]
+    assert query["relevant"] == ({"document": "wiki-en-42", "page": 1, "grade": 1},)
     assert query["source"]["located"]["head"] == 1.0
     # The PDF is named for the revision, so a re-run reuses it rather than reprinting.
     assert (pdfs / "wiki-en-42.pdf").exists()
@@ -1042,7 +1042,7 @@ def test_a_vidore_part_is_a_manifest_shaped_record(
     part = _vidore_part("industrial", ["D"], tmp_path)
 
     assert part["documents"][0]["id"] == "D"
-    assert part["queries"][0]["relevant"] == [{"document": "D", "page": 1, "grade": 1}]
+    assert part["queries"][0]["relevant"] == ({"document": "D", "page": 1, "grade": 1},)
     assert part["provenance"] == {"dataset": "v"}
 
 
