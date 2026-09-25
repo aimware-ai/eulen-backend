@@ -397,6 +397,164 @@ def test_the_ledger_cli_prints_json(capsys: pytest.CaptureFixture[str]) -> None:
     assert printed["report"] == "register"
 
 
+def stream_answering(route: Any) -> Any:
+    """A `CostLedgerStream` whose aggregates are answered per query by `route(query)`."""
+    from eulen.analytics.tinybird import CostLedgerStream
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json={"data": route(request.url.params["q"])})
+
+    return CostLedgerStream(
+        httpx2.AsyncClient(transport=httpx2.MockTransport(respond)),
+        api_url="https://api.tinybird.example",
+        token="p.test",
+        datasource="eulen_cost_ledger",
+    )
+
+
+async def test_the_register_says_which_vendor_left_spend_unpriced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A vendor-billed activity whose units carried no price makes both totals understated,
+    and the register says so and names whose units they were rather than reading as whole."""
+
+    def route(query: str) -> list[dict[str, Any]]:
+        if "GROUP BY activity, vendor" in query:
+            return [
+                {
+                    "activity": "retrieval_eval_tier2",
+                    "vendor": "firecrawl",
+                    "vendor_unit": "request",
+                    "calls": 3,
+                    "units": 3,
+                    "unpriced_units": 3,
+                    "real_cost_usd": "0",
+                }
+            ]
+        return [
+            {
+                "activity": "retrieval_eval_tier2",
+                "vendor_calls": 3,
+                "vendor_units": 3,
+                "unpriced_vendor_units": 3,
+                "real_cost_usd": "0",
+            }
+        ]
+
+    monkeypatch.setattr(
+        ledger, "load_settings", lambda _environment: load_settings(Environment.TEST)
+    )
+    monkeypatch.setattr(
+        ledger, "build_cost_ledger_stream", lambda _settings, _http: stream_answering(route)
+    )
+
+    status, payload = await ledger.register(days=30)
+
+    assert status == ledger.EXIT_OK
+    assert payload["fully_priced"] is False
+    assert payload["unpriced_vendors"] == ["firecrawl"]
+    [row] = [line for line in payload["activities"] if line["activity"] == "retrieval_eval_tier2"]
+    assert row["vendors"] == [
+        {
+            "vendor": "firecrawl",
+            "unit": "request",
+            "calls": 3,
+            "units": 3,
+            "unpriced_units": 3,
+            "real_cost_usd": "0",
+        }
+    ]
+    assert payload["product_cost_usd"] == "0"
+
+
+async def test_the_depth_report_reads_the_bands_as_a_survival_curve(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ten conversations, four of which reached a second turn: P(reaching depth 2) is 0.4,
+    and each band's cost per turn is its own arithmetic."""
+    settings = load_settings(Environment.TEST)
+    monkeypatch.setattr(ledger, "load_settings", lambda _environment: settings)
+    bands = [
+        {
+            "depth": 1,
+            "turns": 10,
+            "calls": 20,
+            "input_tokens": 3000,
+            "cached_input_tokens": 1000,
+            "output_tokens": 500,
+            "cost_usd": "0.05",
+        },
+        {
+            "depth": 2,
+            "turns": 4,
+            "calls": 8,
+            "input_tokens": 1000,
+            "cached_input_tokens": 3000,
+            "output_tokens": 200,
+            "cost_usd": "0.04",
+        },
+    ]
+    monkeypatch.setattr(
+        ledger,
+        "build_cost_ledger_stream",
+        lambda _settings, _http: stream_answering(lambda _q: bands),
+    )
+
+    status, payload = await ledger.depth(days=7)
+
+    assert status == ledger.EXIT_OK
+    assert payload["conversations"] == 10
+    assert payload["turns"] == 14
+    assert payload["mean_depth"] == round(18 / 14, 3)
+    assert payload["reached_depth"] == {"1": 1.0, "2": 0.4}
+    first, second = payload["bands"]
+    assert first["cost_per_turn_usd"] == "0.0050000"
+    assert first["cached_share"] == 0.25
+    assert first["input_tokens_per_turn"] == 400
+    assert second["calls_per_turn"] == 2.0
+    assert second["output_tokens_per_turn"] == 50
+    assert payload["credit_cost_usd"] == str(Decimal(str(settings.credit_cost_usd)))
+
+
+async def test_bands_that_counted_no_turns_report_no_depth_rather_than_dividing_by_zero(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stream reads a missing count as zero. A window whose bands all carry zero turns
+    has no depth to average and no depth-1 baseline to read a curve against."""
+    monkeypatch.setattr(
+        ledger, "load_settings", lambda _environment: load_settings(Environment.TEST)
+    )
+    monkeypatch.setattr(
+        ledger,
+        "build_cost_ledger_stream",
+        lambda _settings, _http: stream_answering(lambda _q: [{"depth": 3, "cost_usd": "0.01"}]),
+    )
+
+    status, payload = await ledger.depth(days=7)
+
+    assert status == ledger.EXIT_OK
+    assert payload["mean_depth"] is None
+    assert payload["reached_depth"] == {}
+    [band] = payload["bands"]
+    assert band["calls_per_turn"] is None
+    assert band["input_tokens_per_turn"] is None
+    assert band["output_tokens_per_turn"] is None
+
+
+@pytest.mark.parametrize("report", ["depth", "w-aux"])
+def test_every_ledger_report_reports_no_measurement_without_a_stream(
+    report: str, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        ledger, "load_settings", lambda _environment: load_settings(Environment.TEST)
+    )
+
+    status = ledger.main(["--report", report, "--days", "1"])
+
+    assert status == ledger.EXIT_UNMEASURED
+    assert "error" in json.loads(capsys.readouterr().out)
+
+
 # ------------------------------------------- the orchestration, over a fake SDK client ---
 
 

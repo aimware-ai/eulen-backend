@@ -107,3 +107,118 @@ def test_an_assembly_without_passages_is_left_alone() -> None:
         dropped_passages=0,
     )
     assert layout_ab._reordered(assembled) is assembled
+
+
+def test_a_unit_that_fails_or_mis_records_is_listed_and_the_run_is_incomplete(
+    api_settings: AppSettings, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """One unit whose turns raise, one whose recorded assemblies do not pair with its rows:
+    both are named in the manifest, neither writes a row, and the run exits incomplete."""
+    from tools import thinking_effort
+
+    settings = harness_settings(api_settings)
+    monkeypatch.setattr(layout_ab, "load_settings", lambda environment: settings)
+    monkeypatch.setattr(layout_ab, "RUNS_DIRECTORY", tmp_path)
+    provider = Provider(needs_retrieval=True)
+    recorded_route(monkeypatch, provider.respond)
+    real_run_unit = thinking_effort.run_unit
+    calls: list[int] = []
+
+    async def faulty(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("the unit fell over")
+        rows = await real_run_unit(*args, **kwargs)
+        return rows[:-1]  # one row lost after its assembly was recorded
+
+    monkeypatch.setattr(thinking_effort, "run_unit", faulty)
+    out = tmp_path / "run.json"
+
+    status = layout_ab.main(
+        ["run", "--label", "faulty", "--scenario", GROUNDED, "--limit", "2", "--out", str(out)]
+    )
+
+    assert status == layout_ab.EXIT_INCOMPLETE
+    manifest = json.loads(out.read_text(encoding="utf-8"))
+    assert manifest["units_this_invocation"] == 2
+    assert manifest["rows_written_this_invocation"] == 0
+    errors = [failure["error"] for failure in manifest["failures"]]
+    assert errors[0] == "RuntimeError('the unit fell over')"
+    assert errors[1] == "recorded 3 assemblies for 2 rows"
+    assert (tmp_path / "faulty.jsonl").read_text(encoding="utf-8") == ""
+
+
+def test_only_a_unit_with_three_clean_turns_counts_as_complete(tmp_path: Path) -> None:
+    runs = tmp_path / "runs.jsonl"
+    rows = [
+        *({"unit": "a|en|current", "turn": turn, "error": None} for turn in (1, 2, 3)),
+        {"unit": "b|en|current", "turn": 1, "error": None},
+        {"unit": "b|en|current", "turn": 2, "error": "timeout"},
+        {"unit": "b|en|current", "turn": 3, "error": None},
+    ]
+    runs.write_text("\n\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
+
+    assert layout_ab._complete_units(runs) == {"a|en|current"}
+    assert layout_ab._complete_units(tmp_path / "absent.jsonl") == set()
+
+
+def test_a_label_without_generations_or_judgments_is_unrunnable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(layout_ab, "RUNS_DIRECTORY", tmp_path)
+    monkeypatch.setattr(layout_ab, "REPOSITORY_ROOT", tmp_path)
+
+    status, payload = layout_ab.analyse("unrun")
+    assert status == layout_ab.EXIT_UNRUNNABLE
+    assert "no generations" in payload["error"]
+
+    (tmp_path / "unrun.jsonl").write_text(
+        json.dumps({"unit": "a|en|current", "arm": "current", "turn": 1}) + "\n",
+        encoding="utf-8",
+    )
+    status, payload = layout_ab.analyse("unrun")
+    assert status == layout_ab.EXIT_UNRUNNABLE
+    assert "tools.thinking_judge" in payload["error"]
+
+
+def test_the_analysis_omits_what_nothing_measured(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The committed run, altered three ways: no turn grounded, one rubric dimension that no
+    judge scored, and a judgment from outside the deciding panel. The report carries no
+    grounded-turn metrics, no line for the unscored dimension, and ignores the outsider."""
+    committed = layout_ab.RUNS_DIRECTORY / "layout-ab.jsonl"
+    judged = layout_ab.REPOSITORY_ROOT / "eval" / "thinking" / "judgments" / "layout-ab.jsonl"
+    runs = [json.loads(line) for line in committed.read_text(encoding="utf-8").splitlines()]
+    judgments = [json.loads(line) for line in judged.read_text(encoding="utf-8").splitlines()]
+    for row in runs:
+        row["grounded"] = False
+    for row in judgments:
+        row["scores"]["usefulness"] = None
+    judgments.append({**judgments[0], "judge": "outside-the-panel"})
+
+    judgments_directory = tmp_path / "eval" / "thinking" / "judgments"
+    judgments_directory.mkdir(parents=True)
+    (tmp_path / "altered.jsonl").write_text(
+        "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in runs), encoding="utf-8"
+    )
+    (judgments_directory / "altered.jsonl").write_text(
+        "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in judgments),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(layout_ab, "RUNS_DIRECTORY", tmp_path)
+    monkeypatch.setattr(layout_ab, "REPOSITORY_ROOT", tmp_path)
+
+    assert layout_ab.main(["report", "--label", "altered"]) == layout_ab.EXIT_OK
+
+    payload = json.loads(capsys.readouterr().out)
+    assert "usefulness" not in payload["dimensions"]
+    assert payload["objective"]["grounded_turns"] == {"current": {}, "legacy": {}}
+    assert payload["judges"]["judgments"] == len(judgments)
+
+
+def test_a_dimension_no_pair_scored_reports_only_the_per_judge_split() -> None:
+    robustness = layout_ab._dimension_robustness([], "correctness")
+
+    assert set(robustness) == {"per_judge"}
+    assert all(entry["n_paired"] == 0 for entry in robustness["per_judge"].values())

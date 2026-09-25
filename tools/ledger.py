@@ -265,6 +265,7 @@ async def depth(*, days: int) -> tuple[int, dict[str, Any]]:
         }
 
     first = next((band.turns for band in bands if band.depth == 1), 0)
+    turns = sum(band.turns for band in bands)
     charged = Decimal(str(settings.credit_cost_usd))
     reached = {str(band.depth): round(band.turns / first, 4) for band in bands} if first else {}
     return EXIT_OK, {
@@ -272,14 +273,11 @@ async def depth(*, days: int) -> tuple[int, dict[str, Any]]:
         "since": since.isoformat(),
         "until": until.isoformat(),
         "conversations": first,
-        "turns": sum(band.turns for band in bands),
+        "turns": turns,
+        # Guarded on the turn count, not on `bands`: the stream reads a missing count as 0,
+        # and bands that all carry 0 would otherwise divide by it.
         "mean_depth": (
-            round(
-                sum(band.depth * band.turns for band in bands) / sum(band.turns for band in bands),
-                3,
-            )
-            if bands
-            else None
+            round(sum(band.depth * band.turns for band in bands) / turns, 3) if turns else None
         ),
         # P(reaching depth k), straight off the band counts -- no thread identifier needed.
         "reached_depth": reached,
