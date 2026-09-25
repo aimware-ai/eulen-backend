@@ -148,7 +148,20 @@ async def update_document(
             generation_id=generation_id,
         )
     await session.flush()
+    await _read_back_updated_at(session, document)
     return document
+
+
+async def _read_back_updated_at(session: AsyncSession, document: Document) -> None:
+    """Load the `updated_at` the database just wrote.
+
+    `updated_at` is `onupdate=func.now()`, so a flushed edit leaves it expired on the
+    instance, and SQLAlchemy's automatic eager defaults fetch server values on INSERT only.
+    Every caller hands the row to a response after its session has let it go, where reading
+    an expired attribute raises `DetachedInstanceError` — which is what every
+    `PATCH /v1/documents/{id}` and every revert answered, as a 500.
+    """
+    await session.refresh(document, attribute_names=["updated_at"])
 
 
 async def _write_revision(
@@ -226,6 +239,7 @@ async def revert_to(
         session, document, content=target.content, parsed=parsed, origin=RevisionOrigin.USER
     )
     await session.flush()
+    await _read_back_updated_at(session, document)
     return document
 
 
