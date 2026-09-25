@@ -391,6 +391,11 @@ DEFAULT_DIAL: Final = DEFAULT_REASONING_TEMPERATURE.value
 """The dial every window is sized against, taken from the product rather than assumed."""
 
 
+def now() -> datetime:
+    """The clock a derivation is dated by — one seam, so a reproduction can hold it still."""
+    return datetime.now(UTC)
+
+
 def _quantiles(values: Sequence[float]) -> dict[str, float]:
     ordered = sorted(values)
 
@@ -555,10 +560,18 @@ def _load(directory: Path) -> tuple[dict[str, Any], dict[str, Any]]:
         "auxiliary_by_position": auxiliary_by_position,
         "by_purpose": by_purpose,
     }
+    # The model the evidence was measured on, from the measurement's own record. Reading the
+    # configured model instead stamped whatever the deriving process had configured as the
+    # provenance of traffic another model may have produced; a calibration re-derived after
+    # a model change would then claim the new model's name for the old model's costs.
+    measured = directory / "measure.json"
+    measured_model = (
+        json.loads(measured.read_text(encoding="utf-8")).get("model") if measured.exists() else None
+    )
     provenance = {
         "thinking_sweep_turns": sweep_turns,
         "calibration_turns": len(per_turn),
-        "model": settings.inference_model,
+        "model": measured_model,
         "rates_per_million": {name: str(value) for name, value in rates.items()},
     }
     return evidence, provenance
@@ -661,7 +674,7 @@ def derive(directory: Path) -> tuple[int, dict[str, Any]]:
     }
 
     payload: dict[str, Any] = {
-        "derived_on": datetime.now(UTC).date().isoformat(),
+        "derived_on": now().date().isoformat(),
         "provenance": provenance,
         "chat_cost_by_dial": {dial: _summary(values) for dial, values in sorted(chat.items())},
         "chat_cost_by_dial_and_language": {

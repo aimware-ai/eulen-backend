@@ -1,0 +1,108 @@
+"""§18's credit-model calibration, re-derived from the committed evidence byte for byte.
+
+`derive` reads two kinds of input: the measured traffic (`eval/economics/`, and the thinking
+sweep's settled turns) and the configuration it is compared against — provider rates, the
+weights, the coefficient, the credit cost and §18.1's capacities. The record states every one
+of the second kind, so the test pins them from the record itself rather than from whatever
+profile this machine happens to load, and holds the clock at the record's date. Everything
+else must come out of the evidence exactly as committed.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from config.base import AppSettings
+from tools import economics_calibration as calibration
+
+COMMITTED = calibration.DIRECTORY / "calibration.json"
+
+
+def _as_derived(settings: AppSettings, record: dict[str, Any]) -> AppSettings:
+    """The configuration the committed derivation was made against, as the record states it."""
+    rates = record["provenance"]["rates_per_million"]
+    credit = record["credit_cost_usd_now"]
+    return settings.model_copy(
+        update={
+            "inference_input_price_per_million": float(rates["input"]),
+            "inference_cached_input_price_per_million": float(rates["cached_input"]),
+            "inference_output_price_per_million": float(rates["output"]),
+            "credit_weight_low": record["weights_now"]["low"],
+            "credit_weight_medium": record["weights_now"]["medium"],
+            "credit_weight_high": record["weights_now"]["high"],
+            "credit_weight_auxiliary": record["w_aux_now"],
+            "credit_cost_usd": credit,
+            **{
+                f"credits_{window}": row["credits_now"]
+                for window, row in record["capacities"].items()
+            },
+        }
+    )
+
+
+def test_the_committed_calibration_is_reproduced(
+    settings: AppSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Byte for byte, with a different model configured than the one the evidence ran on.
+
+    The provenance names the model the measurement recorded, never the deriving process's
+    own configuration — so configuring another one must change nothing in the output.
+    """
+    committed = COMMITTED.read_text(encoding="utf-8")
+    record = json.loads(committed)
+    configured = _as_derived(settings, record).model_copy(
+        update={"inference_model": "some-later-model"}
+    )
+    monkeypatch.setattr(calibration, "load_settings", lambda environment: configured)
+    dated = datetime.fromisoformat(record["derived_on"]).replace(tzinfo=UTC)
+    monkeypatch.setattr(calibration, "now", lambda: dated)
+    out = tmp_path / "calibration.json"
+
+    assert calibration.main(["derive", "--out", str(out)]) == 0
+
+    assert out.read_text(encoding="utf-8") == committed
+    measured = json.loads((calibration.DIRECTORY / "measure.json").read_text(encoding="utf-8"))
+    assert record["provenance"]["model"] == measured["model"]
+
+
+def test_a_directory_without_a_measurement_record_names_no_model(
+    settings: AppSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("turns.jsonl", "calls.jsonl"):
+        (tmp_path / name).write_bytes((calibration.DIRECTORY / name).read_bytes())
+    record = json.loads(COMMITTED.read_text(encoding="utf-8"))
+    configured = _as_derived(settings, record)
+    monkeypatch.setattr(calibration, "load_settings", lambda environment: configured)
+    # The interval arithmetic is the reproduction's subject; this case is about provenance.
+    monkeypatch.setattr(calibration, "BOOTSTRAP_DRAWS", 200)
+
+    code, payload = calibration.derive(tmp_path)
+
+    assert code == 0
+    assert payload["provenance"]["model"] is None
+
+
+def test_a_dial_with_no_measured_turns_is_unrunnable(
+    settings: AppSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "turns.jsonl").write_text("", encoding="utf-8")
+    (tmp_path / "calls.jsonl").write_text("", encoding="utf-8")
+    record = json.loads(COMMITTED.read_text(encoding="utf-8"))
+    configured = _as_derived(settings, record)
+    monkeypatch.setattr(calibration, "load_settings", lambda environment: configured)
+    monkeypatch.setattr(calibration, "REPOSITORY_ROOT", tmp_path)
+
+    code, payload = calibration.derive(tmp_path)
+
+    assert code == 2
+    assert "no measured turns" in payload["error"]
+
+
+def test_no_command_is_unrunnable() -> None:
+    with pytest.raises(SystemExit):
+        calibration.main([])
