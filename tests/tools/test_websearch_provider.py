@@ -184,6 +184,70 @@ def test_no_vendor_key_is_refused(
         harness.main([])
 
 
+def _tavily(requests: list[dict[str, Any]]) -> Any:
+    """`TavilySearch` as the harness builds it, its SDK client over a recorded transport.
+
+    Arabic queries find nothing; English ones find an English page and a URL naming a
+    private address, which the ladder's guard must refuse rather than read.
+    """
+    import httpx
+    from tavily import AsyncTavilyClient
+
+    from eulen.knowledge.external.websearch import TavilySearch
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(body)
+        if any("؀" <= character <= "ۿ" for character in body["query"]):
+            return httpx.Response(200, json={"results": []})
+        results = [
+            {"url": "https://english.example/tavily", "title": "t", "content": "c"},
+            {"url": "https://10.0.0.1/private", "title": "p", "content": "c"},
+        ]
+        return httpx.Response(200, json={"results": results})
+
+    def build(api_key: str, *, policy: Any) -> TavilySearch:
+        provider = TavilySearch(api_key, policy=policy)
+        provider._transport = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        provider._client = AsyncTavilyClient(api_key=api_key, client=provider._transport)
+        return provider
+
+    return build
+
+
+def test_two_providers_are_measured_head_to_head_including_what_failed(
+    isolated: tuple[AppSettings, ScriptedRung], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both vendors keyed: Brave's credential lapses part-way, Tavily finds nothing in
+    Arabic and hands back a private address in English. Each is a measurement — an error
+    cell, an empty discovery, a refused read — and the two providers are still contrasted."""
+    configured, rung = isolated
+    both = configured.model_copy(update={"eval_tavily_api_key": "tavily-recorded"})
+    monkeypatch.setattr(harness, "load_settings", lambda environment: both)
+    tavily_requests: list[dict[str, Any]] = []
+    monkeypatch.setattr(harness, "TavilySearch", _tavily(tavily_requests))
+    install(monkeypatch, _brave(RecordedWeb(), refuse_after=2))
+
+    assert harness.main(["--limit-queries", "1", "--attempts", "2"]) == 0
+
+    report = json.loads(harness.REPORT.read_text(encoding="utf-8"))
+    assert report["providers_measured"] == ["brave", "tavily"]
+    assert len(tavily_requests) == 4
+    cells = report["summary"]["cells"]
+    # Brave answered its first two calls (arm A) and refused the rest with a 401.
+    assert cells["brave|B_language_hinted|en"]["discovery_errors"] == 1
+    assert cells["brave|B_language_hinted|ar"]["rung_yield"] == 0.0
+    assert cells["tavily|A_as_integrated|ar"]["empty_discovery"] == 1
+    assert set(report["summary"]["provider_contrasts"]) == {
+        f"{language}|{arm}" for language in ("ar", "en") for arm in harness.ARMS
+    }
+    # The private address was refused by the ladder's guard, never fetched.
+    assert not any("10.0.0.1" in url for url in rung.seen)
+    rows = [json.loads(line) for line in harness.RAW.read_text(encoding="utf-8").splitlines()]
+    failures = {row["extraction"]["failure"] for row in rows if "extraction" in row}
+    assert "SSRFRejectedError" in failures
+
+
 class _Flaky:
     """A provider that fails in a scripted way, for `discover`'s retry discipline."""
 

@@ -152,3 +152,74 @@ def test_measure_refuses_without_a_route_a_database_or_a_scenario(
         unusable = settings.model_copy(update=broken)
         monkeypatch.setattr(calibration, "load_settings", lambda environment, s=unusable: s)
         assert calibration.main(["measure", "--scenario", "chem-diprotic-titration"]) == 2
+
+
+def test_blank_lines_in_the_evidence_change_nothing(
+    settings: AppSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The measurement files and the sweep's runs are appended line by line, and a blank
+    line — an interrupted append, an editor's trailing newline — is not a row."""
+    record = json.loads(COMMITTED.read_text(encoding="utf-8"))
+    monkeypatch.setattr(
+        calibration, "load_settings", lambda environment: _as_derived(settings, record)
+    )
+    monkeypatch.setattr(calibration, "BOOTSTRAP_DRAWS", 200)
+    dated = datetime.fromisoformat(record["derived_on"]).replace(tzinfo=UTC)
+    monkeypatch.setattr(calibration, "now", lambda: dated)
+    _code, clean = calibration.derive(calibration.DIRECTORY)
+
+    runs = tmp_path / "eval" / "thinking" / "runs"
+    runs.mkdir(parents=True)
+    for split in ("primary", "holdout"):
+        source = calibration.REPOSITORY_ROOT / "eval" / "thinking" / "runs" / f"{split}.jsonl"
+        (runs / f"{split}.jsonl").write_text(
+            "\n" + source.read_text(encoding="utf-8").replace("\n", "\n\n"), encoding="utf-8"
+        )
+    padded = tmp_path / "economics"
+    padded.mkdir()
+    for name in ("turns.jsonl", "calls.jsonl", "measure.json"):
+        text = (calibration.DIRECTORY / name).read_text(encoding="utf-8")
+        (padded / name).write_text(
+            text.replace("\n", "\n\n") if name.endswith(".jsonl") else text, encoding="utf-8"
+        )
+    monkeypatch.setattr(calibration, "REPOSITORY_ROOT", tmp_path)
+
+    code, padded_payload = calibration.derive(padded)
+
+    assert code == 0
+    assert padded_payload == clean
+
+
+def test_a_unit_that_raises_or_fails_a_turn_is_listed_and_the_run_is_incomplete(
+    api_settings: AppSettings, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Two units: one whose harness raises, one whose generation the provider refuses.
+    Both are named, and a run with failures exits incomplete rather than clean."""
+    from tests.tools.product_path import Provider, harness_settings, recorded_route
+
+    settings = harness_settings(api_settings)
+    monkeypatch.setattr(calibration, "load_settings", lambda environment: settings)
+    provider = Provider(needs_retrieval=False, failing=frozenset({"chat"}))
+    recorded_route(monkeypatch, provider.respond)
+    real_run_unit = calibration._run_unit
+    calls: list[int] = []
+
+    async def first_raises(*args: Any, **kwargs: Any) -> Any:
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("the unit fell over")
+        return await real_run_unit(*args, **kwargs)
+
+    monkeypatch.setattr(calibration, "_run_unit", first_raises)
+    out = tmp_path / "measure.json"
+
+    arguments = ["measure", "--scenario", "chem-diprotic-titration", "--dial", "low"]
+    arguments += ["--limit", "2", "--directory", str(tmp_path), "--out", str(out)]
+    assert calibration.main(arguments) == calibration.EXIT_INCOMPLETE
+
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["units"] == 2
+    assert payload["turns_indexed"] == 0
+    [raised, refused] = payload["failures"]
+    assert raised.endswith("RuntimeError('the unit fell over')")
+    assert " turn 1: " in refused

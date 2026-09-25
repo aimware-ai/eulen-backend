@@ -796,15 +796,14 @@ def main(argv: list[str] | None = None) -> int:
             arguments.out.write_text(text + "\n", encoding="utf-8")
         print(text)  # noqa: T201
         return code
-    if arguments.command == "derive":
-        code, payload = derive(arguments.directory)
-        text = json.dumps(payload, indent=2, ensure_ascii=False)
-        if arguments.out is not None:
-            arguments.out.parent.mkdir(parents=True, exist_ok=True)
-            arguments.out.write_text(text + "\n", encoding="utf-8")
-        print(text)  # noqa: T201
-        return code
-    return EXIT_UNRUNNABLE
+    # The subparsers are required, so argparse admits only `measure` and `derive`.
+    code, payload = derive(arguments.directory)
+    text = json.dumps(payload, indent=2, ensure_ascii=False)
+    if arguments.out is not None:
+        arguments.out.parent.mkdir(parents=True, exist_ok=True)
+        arguments.out.write_text(text + "\n", encoding="utf-8")
+    print(text)  # noqa: T201
+    return code
 
 
 if __name__ == "__main__":
