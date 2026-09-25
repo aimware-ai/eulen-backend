@@ -250,3 +250,65 @@ def _credential() -> Any:
     from eulen.inference.client import CredentialReference
 
     return CredentialReference(entry_point="INFERENCE_API_KEY", read=lambda: "k" * 32)
+
+
+# ------------------------------------------------------------ the page embedder ---
+
+
+def _visual(respond: Any, *, model: str | None = "vendor/visual-embedder") -> Any:
+    import httpx2
+
+    from eulen.inference.client import CredentialReference
+    from eulen.inference.visual_embedding import VisualEmbeddingClient
+
+    return VisualEmbeddingClient(
+        base_url="https://visual.recorded/v1/inference",
+        model=model,
+        credential=CredentialReference(entry_point="INFERENCE_API_KEY", read=lambda: "k" * 32),
+        timeout_seconds=5.0,
+        max_retries=0,
+        image_long_side=64,
+        jpeg_quality=80,
+        page_text_characters=10,
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(respond)),
+    )
+
+
+def test_no_visual_model_or_no_route_means_no_page_embedder() -> None:
+    import httpx2
+
+    def unused(_request: httpx2.Request) -> httpx2.Response:
+        raise AssertionError("nothing should be sent")
+
+    assert ingest.build_page_embedder(_visual(unused), None) is None
+    assert ingest.build_page_embedder(_visual(unused, model=None), "vendor/visual-embedder") is None
+
+
+async def test_a_page_is_embedded_or_left_unrankable_when_the_route_refuses() -> None:
+    """A refused page is a page the book library cannot rank visually — never a failed
+    document, which is `build_embedder`'s degradation one layer further out."""
+    import httpx2
+
+    from tests.eulen.knowledge.ingestion.conftest import png
+
+    answers = [httpx2.Response(200, json={"embeddings": [[0.5, 0.25]]}), httpx2.Response(400)]
+
+    def respond(_request: httpx2.Request) -> httpx2.Response:
+        return answers.pop(0)
+
+    embed_page = ingest.build_page_embedder(_visual(respond), "vendor/visual-embedder")
+    assert embed_page is not None
+
+    assert await embed_page(png(), "a page") == [0.5, 0.25]
+    assert await embed_page(png(), None) is None
+
+
+async def test_a_run_over_no_manifest_completes_with_nothing_ingested(
+    database_settings: AppSettings,
+) -> None:
+    """The whole process body against the real database, with no corpus staged: plan §0.5's
+    ordinary fallback, reached through every constructor the image runs."""
+    report = await ingest.run(database_settings)
+
+    assert report.ingested == 0
+    assert not report.failed

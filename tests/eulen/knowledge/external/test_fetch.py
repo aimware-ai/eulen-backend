@@ -14,7 +14,6 @@ defeated by a `302` to `http://169.254.169.254/`.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 
@@ -24,6 +23,7 @@ from eulen.knowledge.external.boundary import RawResponse
 from eulen.knowledge.external.fetch import (
     AuthenticationWallError,
     BrowserFetcher,
+    FetchError,
     FetchLadder,
     FetchPolicy,
     Rung,
@@ -133,8 +133,12 @@ class StubFirecrawl:
     def is_configured(self) -> bool:
         return self.configured
 
+    fails: bool = False
+
     async def scrape(self, url: str, *, track_changes: bool = False) -> ScrapedPage | None:
         self.calls.append(url)
+        if self.fails:
+            raise ConnectionError("the hosted API went away")
         return self.page
 
 
@@ -150,8 +154,12 @@ class StubBrowser:
     def is_configured(self) -> bool:
         return self.configured
 
+    fails: bool = False
+
     async def fetch(self, pinned: PinnedUrl) -> RawResponse:
         self.calls.append(pinned.url)
+        if self.fails:
+            raise TimeoutError("the hosted browser did not answer")
         return response(self.body, rung=Rung.BROWSER.value)
 
 
@@ -360,6 +368,53 @@ async def test_a_429_penalises_the_host_with_its_own_retry_after() -> None:
     assert throttle.penalised == [("https://example.org/p", "120")]
 
 
+async def test_a_429_without_retry_after_still_penalises_the_host() -> None:
+    """No header is no instruction about *how long*, not permission to ask again at once:
+    the throttle applies its own default."""
+    throttle = StubThrottle()
+    walk, _ = ladder(
+        answers=[response("", status=429, headers={"Content-Type": "text/html"})],
+        throttle=throttle,
+    )
+
+    await walk.fetch("https://example.org/p")
+
+    assert throttle.penalised == [("https://example.org/p", None)]
+
+
+@pytest.mark.parametrize(
+    "firecrawl",
+    [StubFirecrawl(fails=True), StubFirecrawl(page=None)],
+    ids=["raises", "answers-nothing"],
+)
+async def test_a_hosted_api_that_fails_or_answers_nothing_passes_to_the_browser(
+    firecrawl: StubFirecrawl,
+) -> None:
+    """Rung 2 failing is a rung that did not help, never a failed fetch: the ladder climbs
+    on the signal rung 1 already gave."""
+    browser = StubBrowser(configured=True)
+    walk, _ = ladder(answers=[response(CHALLENGE)], firecrawl=firecrawl, browser=browser)
+
+    result = await walk.fetch("https://example.org/p")
+
+    assert firecrawl.calls == ["https://example.org/p"]
+    assert result.rung == Rung.BROWSER.value
+
+
+async def test_a_failing_browser_leaves_the_best_response_the_ladder_got() -> None:
+    """§10.11: "the expensive rung was unavailable" must not become "the page had nothing" —
+    the hosted API's response still reaches the boundary to be judged on its merits."""
+    firecrawl = StubFirecrawl(page=ScrapedPage(url="https://example.org/p", html=SHELL))
+    browser = StubBrowser(configured=True, fails=True)
+    walk, _ = ladder(answers=[response(SHELL)], firecrawl=firecrawl, browser=browser)
+
+    result = await walk.fetch("https://example.org/p")
+
+    assert browser.calls == ["https://example.org/p"]
+    assert result.rung == Rung.FIRECRAWL.value
+    assert result.body == SHELL
+
+
 # ------------------------------------------------------------------- rung 3 wiring ---
 
 
@@ -368,6 +423,17 @@ def test_the_browser_rung_reports_unavailable_without_a_cdp_url() -> None:
     skipped rung rather than a broken one."""
     assert not BrowserFetcher(None, policy=POLICY).is_configured
     assert BrowserFetcher("wss://connect.example/v1", policy=POLICY).is_configured
+
+
+async def test_an_unconfigured_browser_refuses_to_fetch_rather_than_guessing() -> None:
+    from eulen.knowledge.external.guard import resolve_and_pin
+
+    pinned = resolve_and_pin(
+        "https://example.org/p", resolver=lambda host, port: ("93.184.216.34",)
+    )
+
+    with pytest.raises(FetchError, match="No browser is configured"):
+        await BrowserFetcher(None, policy=POLICY).fetch(pinned)
 
 
 def test_the_fetch_policy_carries_honest_identification() -> None:
@@ -386,7 +452,3 @@ def test_every_rung_shares_one_identity() -> None:
         POLICY.headers
         == FetchPolicy(user_agent=POLICY.user_agent, timeout_seconds=1.0, max_bytes=1).headers
     )
-
-
-def _unused(_: Sequence[str]) -> None:  # pragma: no cover - import-shape guard
-    """Keeps `Sequence` imported for the resolver annotations above."""
