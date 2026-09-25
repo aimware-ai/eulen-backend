@@ -20,10 +20,12 @@ answered in that language — not `absent`.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
+import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -474,3 +476,113 @@ async def test_a_firecrawl_doi_is_written_to_source_records(
         await session.execute(select(SourceRecord).where(SourceRecord.doi == doi))
     ).scalar_one()
     assert stored.doi == doi
+
+
+# ------------------------------------------------------------------------ edges ---
+
+
+class _SlowFirecrawl(StubFirecrawl):
+    async def search_papers(self, query: str, *, limit: int) -> tuple[PaperSearchHit, ...]:
+        await asyncio.sleep(1.0)
+        return self.hits
+
+
+async def test_discovery_that_outlasts_the_rung_is_an_error_not_an_empty() -> None:
+    outcome = await rung(_SlowFirecrawl(hits=(hit("p1"),))).search(request(deadline_seconds=0.05))
+
+    assert outcome.state is CapabilityState.ERROR
+
+
+async def test_ranking_that_outlasts_the_rung_is_an_error_not_an_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from eulen.knowledge.external import candidate_ranking
+
+    async def slow_rank(**_: object) -> tuple[object, ...]:
+        await asyncio.sleep(1.0)
+        return ()
+
+    monkeypatch.setattr(candidate_ranking, "rank", slow_rank)
+
+    outcome = await rung(StubFirecrawl(hits=(hit("p1"),))).search(request(deadline_seconds=0.2))
+
+    assert outcome.state is CapabilityState.ERROR
+
+
+class _SearchOnlyPacer:
+    """Admits the rung's discovery call and refuses every paper read after it."""
+
+    def __init__(self) -> None:
+        self.reservations = 0
+
+    def reserve(self, vendor: str, *, timeout_seconds: float, background: bool = False) -> object:
+        from collections.abc import AsyncIterator
+        from contextlib import asynccontextmanager
+
+        from eulen.knowledge.external.pacing import PacingDecision
+
+        self.reservations += 1
+        allowed = self.reservations == 1
+
+        @asynccontextmanager
+        async def _decided() -> AsyncIterator[PacingDecision]:
+            yield PacingDecision(allowed=allowed)
+
+        return _decided()
+
+
+async def test_a_refused_read_leaves_the_papers_abstract_standing(
+    session: AsyncSession, database: object
+) -> None:
+    firecrawl = StubFirecrawl(
+        hits=(hit("p1", doi="10.1000/p1"),), reads={"p1": read(passages=(passage("p1"),))}
+    )
+    source = PaperPassageSource(
+        firecrawl=firecrawl,  # type: ignore[arg-type]
+        pacer=_SearchOnlyPacer(),  # type: ignore[arg-type]
+        database=database,  # type: ignore[arg-type]
+        metering=RecordingCredits().as_service(),
+        reranker=NoReranker(),
+        verifier=LanguageVerifier(arabic_ratio=0.25),
+        english_configuration="english",
+        arabic_configuration="arabic",
+        candidate_limit=20,
+        relevance_floor=0.0,
+    )
+
+    outcome = await source.search(request())
+
+    assert firecrawl.read_calls == []
+    assert outcome.state is CapabilityState.OK
+    assert all(PASSAGE_TEXT not in p.text for p in outcome.passages)
+
+
+async def test_a_read_dates_a_paper_and_a_blank_passage_is_not_evidence(
+    session: AsyncSession, database: object
+) -> None:
+    ledger = RecordingCredits(fails=True)
+    firecrawl = StubFirecrawl(
+        hits=(hit("p1", doi="10.1000/p1"),),
+        reads={
+            "p1": read(
+                paper=PaperMetadata(title="A paper", abstract=ABSTRACT, year=2021),
+                passages=(passage("p1", "   "), passage("p1")),
+            )
+        },
+    )
+
+    outcome = await rung(firecrawl, database=database, ledger=ledger).search(request())
+
+    # A failed spend append never fails the turn (§32.44).
+    assert outcome.state is CapabilityState.OK
+    assert all(p.text.strip() for p in outcome.passages)
+
+
+def test_a_paper_is_located_by_the_strongest_identifier_it_has() -> None:
+    from eulen.knowledge.external.credibility import CredibilitySignals
+    from eulen.knowledge.external.papers import _locator
+
+    assert _locator(CredibilitySignals(external_ids={"pmid": "31"})).endswith("/31/")
+    assert "pmc/articles/PMC9" in _locator(CredibilitySignals(external_ids={"pmcid": "PMC9"}))
+    assert _locator(CredibilitySignals(external_ids={"arxiv": "2101.1"})).endswith("2101.1")
+    assert _locator(CredibilitySignals()) == ""

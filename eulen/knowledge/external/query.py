@@ -464,13 +464,17 @@ def render(members: tuple[str, ...], operator: str, *, quote_with: str = '"') ->
     # members from the front until the next one would not fit, so the result is never a
     # half-word or a dangling operator.
     kept: list[str] = []
+    separator = f" {operator} "
     for candidate in rendered:
-        if len(" ".join([*kept, candidate])) > MAX_QUERY_CHARACTERS:
+        # Measured with the separator the result is joined with. Measuring with a single space
+        # undercounted every join by the operator's length, so an over-long query came back
+        # past the ceiling it was being cut to fit (524 characters against 400, measured).
+        if len(separator.join([*kept, candidate])) > MAX_QUERY_CHARACTERS:
             break
         kept.append(candidate)
     if not kept:
         return rendered[0][:MAX_QUERY_CHARACTERS]
-    return f" {operator} ".join(kept)
+    return separator.join(kept)
 
 
 __all__ = [

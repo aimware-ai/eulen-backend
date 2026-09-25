@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -588,3 +589,102 @@ def test_the_report_summarises_a_run_in_countable_terms() -> None:
         "ingest_ocr_pages": 2,
         "ingest_visual_pages": 3,
     }
+
+
+# ------------------------------------------------------------------- embeddings ---
+
+
+async def test_chunks_and_pages_are_embedded_and_a_failed_page_is_left_out(
+    database: Database,
+) -> None:
+    """§10.4's text vectors and §33.1 item 5's page vectors, from one run. A page whose
+    embedding fails is simply not rankable visually; the document is not failed for it."""
+    from dataclasses import replace
+
+    from eulen.knowledge.models import CorpusChunkEmbedding, CorpusPageEmbedding
+
+    storage = FakeStorage(
+        {
+            MANIFEST_KEY: _manifest(_record()),
+            "src/uoj-bio-101.pdf": born_digital_pdf(LINES, pages=3),
+        }
+    )
+    embedded_pages: list[str | None] = []
+
+    async def embed(texts: Sequence[str]) -> tuple[list[float], ...] | None:
+        return tuple([0.1] * 1024 for _ in texts)
+
+    async def embed_page(image: bytes, text: str | None) -> list[float] | None:
+        embedded_pages.append(text)
+        return None if len(embedded_pages) == 2 else [0.2] * 2048
+
+    ingestor = replace(
+        _ingestor(database, storage),
+        embedding_model="text-embedder",
+        embed=embed,
+        visual_model="visual-embedder",
+        embed_page=embed_page,
+        visual_concurrency=2,
+    )
+
+    report = await ingestor.run()
+
+    assert report.ingested == 1
+    assert len(embedded_pages) == 3
+    async with database.session() as session:
+        chunk_vectors = (await session.execute(select(CorpusChunkEmbedding))).scalars().all()
+        page_vectors = (await session.execute(select(CorpusPageEmbedding))).scalars().all()
+    assert len(chunk_vectors) == report.chunks
+    assert len(page_vectors) == 2
+
+
+async def test_an_embedder_that_answers_nothing_leaves_the_chunks_lexical(
+    database: Database,
+) -> None:
+    from dataclasses import replace
+
+    from eulen.knowledge.models import CorpusChunkEmbedding
+
+    storage = FakeStorage(
+        {MANIFEST_KEY: _manifest(_record()), "src/uoj-bio-101.pdf": born_digital_pdf(LINES)}
+    )
+
+    async def unavailable(texts: Any) -> None:
+        return None
+
+    ingestor = replace(
+        _ingestor(database, storage), embedding_model="text-embedder", embed=unavailable
+    )
+
+    report = await ingestor.run()
+
+    assert report.ingested == 1
+    async with database.session() as session:
+        assert (await session.execute(select(CorpusChunkEmbedding))).scalars().all() == []
+
+
+class _BrokenStorage(FakeStorage):
+    async def get(self, key: str) -> bytes:
+        if key == "src/broken.pdf":
+            raise RuntimeError("the object store answered something unexpected")
+        return await super().get(key)
+
+
+async def test_an_unexpected_failure_fails_its_own_entry_only(database: Database) -> None:
+    other = uuid.uuid4()
+    storage = _BrokenStorage(
+        {
+            MANIFEST_KEY: _manifest(
+                _record(document_id=str(other), storage_key="src/broken.pdf"), _record()
+            ),
+            "src/broken.pdf": b"%PDF-1.7",
+            "src/uoj-bio-101.pdf": born_digital_pdf(LINES),
+        }
+    )
+
+    report = await _ingestor(database, storage).run()
+
+    assert report.ingested == 1
+    assert [outcome.reason for outcome in report.outcomes if outcome.status == "failed"] == [
+        "unhandled"
+    ]
