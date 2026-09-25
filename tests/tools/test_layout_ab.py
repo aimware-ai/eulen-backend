@@ -171,6 +171,10 @@ def test_a_label_without_generations_or_judgments_is_unrunnable(
     status, payload = layout_ab.analyse("unrun")
     assert status == layout_ab.EXIT_UNRUNNABLE
     assert "no generations" in payload["error"]
+    # The report's `--out` defaults to the committed verdict; an unrunnable label writes nothing.
+    verdict = tmp_path / "verdict" / "statistics.json"
+    assert layout_ab.main(["report", "--label", "unrun", "--out", str(verdict)]) == 2
+    assert not verdict.exists()
 
     (tmp_path / "unrun.jsonl").write_text(
         json.dumps({"unit": "a|en|current", "arm": "current", "turn": 1}) + "\n",
@@ -209,9 +213,11 @@ def test_the_analysis_omits_what_nothing_measured(
     monkeypatch.setattr(layout_ab, "RUNS_DIRECTORY", tmp_path)
     monkeypatch.setattr(layout_ab, "REPOSITORY_ROOT", tmp_path)
 
-    assert layout_ab.main(["report", "--label", "altered"]) == layout_ab.EXIT_OK
+    out = tmp_path / "statistics.json"
+    assert layout_ab.main(["report", "--label", "altered", "--out", str(out)]) == 0
 
     payload = json.loads(capsys.readouterr().out)
+    assert json.loads(out.read_text(encoding="utf-8")) == payload
     assert "usefulness" not in payload["dimensions"]
     assert payload["objective"]["grounded_turns"] == {"current": {}, "legacy": {}}
     assert payload["judges"]["judgments"] == len(judgments)

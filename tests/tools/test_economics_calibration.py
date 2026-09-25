@@ -101,6 +101,11 @@ def test_a_dial_with_no_measured_turns_is_unrunnable(
 
     assert code == 2
     assert "no measured turns" in payload["error"]
+    # `--out` defaults to the committed record; an unrunnable derivation writes nothing.
+    record_path = tmp_path / "record" / "calibration.json"
+    arguments = ["derive", "--directory", str(tmp_path), "--out", str(record_path)]
+    assert calibration.main(arguments) == 2
+    assert not record_path.exists()
 
 
 def test_no_command_is_unrunnable() -> None:

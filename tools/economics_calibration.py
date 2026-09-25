@@ -799,7 +799,9 @@ def main(argv: list[str] | None = None) -> int:
     # The subparsers are required, so argparse admits only `measure` and `derive`.
     code, payload = derive(arguments.directory)
     text = json.dumps(payload, indent=2, ensure_ascii=False)
-    if arguments.out is not None:
+    # Written only when the derivation ran: `--out` defaults to the committed record, and
+    # an unrunnable invocation must not overwrite that evidence with its error.
+    if code == EXIT_OK:
         arguments.out.parent.mkdir(parents=True, exist_ok=True)
         arguments.out.write_text(text + "\n", encoding="utf-8")
     print(text)  # noqa: T201
