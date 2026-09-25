@@ -362,14 +362,24 @@ def single_image(data: bytes) -> PageImage:
     """
     from PIL import Image, UnidentifiedImageError
 
+    unreadable = (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError)
     try:
-        image = Image.open(io.BytesIO(data)).convert("RGB")
-    except (UnidentifiedImageError, OSError, ValueError) as error:
+        opened = Image.open(io.BytesIO(data))
+    except unreadable as error:
         raise PageRenderError(f"the image could not be decoded ({type(error).__name__})") from (
             error
         )
-    if image.width * image.height > MAXIMUM_RENDER_PIXELS:
+    # Checked on the header, before a pixel is decoded: `open` reads only the declared size,
+    # and a few kilobytes of compressed PNG can declare a bitmap of hundreds of megabytes —
+    # the same "a declared size is not an allocation instruction" rule `render_pages` holds.
+    if opened.width * opened.height > MAXIMUM_RENDER_PIXELS:
         raise PageRenderError("the image is larger than any page")
+    try:
+        image = opened.convert("RGB")
+    except unreadable as error:
+        raise PageRenderError(f"the image could not be decoded ({type(error).__name__})") from (
+            error
+        )
     buffer = io.BytesIO()
     image.save(buffer, format="PNG")
     return PageImage(number=1, content=buffer.getvalue(), width=image.width, height=image.height)

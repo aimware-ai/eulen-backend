@@ -245,3 +245,107 @@ def test_the_parser_adapter_routes_a_pdf_and_an_image_alike(engine: RapidOcrEngi
 
     assert "Cell Structure" in parser.parse(born_digital_pdf(LINES), language="en").text
     assert parser.parse(png(width=200, height=80), language="en").engine == engine.name
+
+
+# ------------------------------------------------- hostile images and engine output ---
+
+
+def _declared_png(width: int, height: int) -> bytes:
+    """A real, valid PNG of `width` x `height` one-bit pixels: kilobytes on the wire."""
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("1", (width, height), 0).save(buffer, format="PNG", optimize=True)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("side", "reason"),
+    [(7_000, "larger than any page"), (20_000, "DecompressionBombError")],
+    ids=["past-the-ceiling", "past-pillows-own-limit"],
+)
+def test_an_upload_declaring_a_huge_bitmap_is_refused_before_it_is_decoded(
+    side: int, reason: str
+) -> None:
+    """A few kilobytes of compressed PNG can declare hundreds of megabytes of bitmap. The
+    ceiling is read off the header, before a pixel is decoded — and past Pillow's own limit
+    the refusal is still this module's typed one rather than Pillow's exception escaping."""
+    data = _declared_png(side, side)
+    assert len(data) < 100_000
+
+    with pytest.raises(PageRenderError, match=reason):
+        single_image(data)
+
+
+def test_a_polygon_that_cannot_address_a_rectangle_is_none() -> None:
+    from eulen.knowledge.ingestion.ocr import rect_from_polygon
+    from eulen.knowledge.ingestion.parsers import PageImage
+
+    image = PageImage(number=1, content=b"", width=100, height=200)
+
+    assert rect_from_polygon([["x", 1], [2, 3]], image) is None
+    assert rect_from_polygon([], image) is None
+    assert rect_from_polygon([[10, 10], [10, 10], [10, 10], [10, 10]], image) is None
+    assert rect_from_polygon([[10, 20], [60, 20], [60, 40], [10, 40]], image) is not None
+
+
+def test_engine_output_keeps_every_line_and_only_the_rectangles_it_can_address() -> None:
+    """A blank line is no block; a line with no polygon keeps its text unpaginated; a line
+    the engine gave no score has no confidence rather than an invented one."""
+    from types import SimpleNamespace
+
+    from eulen.knowledge.ingestion.parsers import PageImage
+
+    image = PageImage(number=3, content=b"", width=100, height=200)
+    result = SimpleNamespace(
+        txts=["  ", "Boxed line", "Unboxed line"],
+        scores=[0.5, 0.9],
+        boxes=[[[0, 0], [1, 0], [1, 1], [0, 1]], [[10, 20], [60, 20], [60, 40], [10, 40]]],
+    )
+
+    page = RapidOcrEngine()._page(result, image)
+
+    assert [block.text for block in page.blocks] == ["Boxed line", "Unboxed line"]
+    boxed, unboxed = page.blocks
+    assert boxed.page == 3 and boxed.bbox is not None and boxed.confidence == 0.9
+    assert unboxed.page is None and unboxed.bbox is None and unboxed.confidence is None
+    assert page.confidence == pytest.approx(0.7)
+
+
+def test_the_ocr_adapter_names_its_engine_and_refuses_a_pdf_with_no_renderable_page() -> None:
+    from eulen.knowledge.ingestion.parsers import DocumentParseError
+    from tests.eulen.knowledge.ingestion.conftest import _assemble
+
+    enormous = _assemble(
+        [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200000 200000] >>",
+        ]
+    )
+    parser = OcrParser(RapidOcrEngine())
+
+    assert parser.name == RapidOcrEngine().name
+    with pytest.raises(DocumentParseError, match="rendered no pages"):
+        parser.parse(enormous)
+
+
+@real_engine
+def test_a_page_the_engine_cannot_open_is_a_typed_refusal(engine: RapidOcrEngine) -> None:
+    from eulen.knowledge.ingestion.parsers import DocumentParseError, PageImage
+
+    with pytest.raises(DocumentParseError):
+        engine.recognise((PageImage(number=1, content=b"not pixels", width=1, height=1),))
+
+
+def test_an_image_whose_header_reads_but_whose_pixels_do_not_is_refused() -> None:
+    """A truncated upload opens — the header is intact — and fails only on decoding."""
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.effect_noise((64, 64), 64).save(buffer, format="PNG")
+    truncated = buffer.getvalue()[: len(buffer.getvalue()) // 2]
+
+    with pytest.raises(PageRenderError, match="could not be decoded"):
+        single_image(truncated)
+    assert OcrParser(RapidOcrEngine()).available() is RapidOcrEngine().available()
