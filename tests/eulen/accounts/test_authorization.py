@@ -262,3 +262,22 @@ async def test_an_authenticated_request_is_admitted(
     response = await api.get("/v1/me", headers=bearer("valid-token"))
 
     assert response.status_code == 200
+
+
+async def test_what_the_provider_later_asserts_about_the_address_is_carried_forward(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """Verification is set and never cleared; the address itself is kept current."""
+    identity.issue("reconcile", email="first@example.edu.jo", email_verified=False)
+    first = (await api.get("/v1/me", headers=bearer("reconcile"))).json()
+    assert (first["email"], first["email_verified"]) == ("first@example.edu.jo", False)
+
+    identity.issue("reconcile", email="moved@example.edu.jo", email_verified=True)
+    moved = (await api.get("/v1/me", headers=bearer("reconcile"))).json()
+    assert (moved["email"], moved["email_verified"]) == ("moved@example.edu.jo", True)
+    assert moved["id"] == first["id"]
+
+    # A token that later omits the claim does not close a gate already passed.
+    identity.issue("reconcile", email="moved@example.edu.jo", email_verified=False)
+    kept = (await api.get("/v1/me", headers=bearer("reconcile"))).json()
+    assert kept["email_verified"] is True

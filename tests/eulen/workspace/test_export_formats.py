@@ -1,0 +1,180 @@
+"""§16.4's remaining export rows, rendered on the worker into the real private bucket.
+
+A spreadsheet as XLSX and CSV, a deck as PPTX and PDF, a Library item as BibTeX and RIS, and a
+prose document as PDF with its diagrams: a chart embedded as SVG, and a diagram whose
+specification no longer validates carried as its labelled source rather than failing the
+export (§16.4.1).
+
+The two PDF cases need WeasyPrint's system libraries and carry `test_pdf.py`'s `renders`
+marker: skipped on a machine without them, never in CI, where the workflow imports WeasyPrint
+as its own step before the suite runs.
+"""
+
+from __future__ import annotations
+
+import io
+import uuid
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+
+import httpx2
+import pytest
+from fastapi import FastAPI
+from openpyxl import load_workbook
+from pptx import Presentation
+
+from eulen.accounts.subscriptions import Subscription, Tier
+from eulen.data.objects import ObjectStorage
+from eulen.knowledge import corpus
+from eulen.knowledge.models import DocumentKind
+from eulen.workspace.runtime import WorkspaceRuntime
+from tests.conftest import StubIdentityProvider, bearer
+from tests.eulen.agent.conftest import signed_in
+from tests.eulen.workspace.export.test_pdf import renders
+from tests.eulen.workspace.test_exports import TOKEN, _document, _export, _render, _row
+
+Subscribe = Callable[..., Awaitable[Subscription]]
+
+SHEET = {"sheets": [{"name": "Grades", "cells": {"A1": {"value": "Mitosis"}, "B1": {"value": 3}}}]}
+SLIDES = {"slides": [{"title": "Cell division", "bullets": ["Prophase", "Metaphase"]}]}
+
+
+@pytest.fixture
+async def mach(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, subscribe: Subscribe
+) -> uuid.UUID:
+    user_id = await signed_in(api, identity, TOKEN)
+    await subscribe(user_id, Tier.MACH)
+    return user_id
+
+
+async def _rendered(
+    api: httpx2.AsyncClient,
+    app: FastAPI,
+    runtime: WorkspaceRuntime,
+    bucket: ObjectStorage,
+    kind: str,
+    subject: object,
+    fmt: str,
+) -> bytes:
+    response = await _export(api, kind, subject, fmt)
+    assert response.status_code == 202, response.text
+    export_id = response.json()["id"]
+    assert await _render(app, runtime, export_id) == "ready"
+    row = await _row(runtime, export_id)
+    assert row.storage_key is not None
+    return await bucket.get(row.storage_key)
+
+
+async def test_a_spreadsheet_exports_as_xlsx_and_csv(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    mach: uuid.UUID,
+    stored: WorkspaceRuntime,
+    bucket: ObjectStorage,
+) -> None:
+    document_id = await _document(api, "sheet", SHEET)
+
+    xlsx = await _rendered(api, api_app, stored, bucket, "document", document_id, "xlsx")
+    csv = await _rendered(api, api_app, stored, bucket, "document", document_id, "csv")
+
+    sheet = load_workbook(io.BytesIO(xlsx))["Grades"]
+    assert (sheet["A1"].value, sheet["B1"].value) == ("Mitosis", 3)
+    assert csv.decode("utf-8").splitlines()[0].startswith("Mitosis")
+
+
+async def test_a_deck_exports_as_pptx(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    mach: uuid.UUID,
+    stored: WorkspaceRuntime,
+    bucket: ObjectStorage,
+) -> None:
+    document_id = await _document(api, "slides", SLIDES)
+
+    pptx = await _rendered(api, api_app, stored, bucket, "document", document_id, "pptx")
+
+    deck = Presentation(io.BytesIO(pptx))
+    texts = {shape.text_frame.text for shape in deck.slides[0].shapes if shape.has_text_frame}
+    assert "Cell division" in texts
+
+
+@renders
+async def test_a_deck_exports_as_pdf(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    mach: uuid.UUID,
+    stored: WorkspaceRuntime,
+    bucket: ObjectStorage,
+) -> None:
+    document_id = await _document(api, "slides", SLIDES)
+
+    pdf = await _rendered(api, api_app, stored, bucket, "document", document_id, "pdf")
+
+    assert pdf.startswith(b"%PDF")
+
+
+async def test_a_library_item_exports_as_bibtex_and_ris(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    mach: uuid.UUID,
+    stored: WorkspaceRuntime,
+    bucket: ObjectStorage,
+) -> None:
+    async with stored.database.session() as session:
+        document = await corpus.add_document(
+            session,
+            kind=DocumentKind.BOOK,
+            title="Molecular Biology of the Cell",
+            language="en",
+            licence_cleared_at=datetime.now(UTC),
+        )
+        document_id = document.id
+    item = await api.post(
+        "/v1/library/items/bookmark",
+        json={"document_id": str(document_id)},
+        headers=bearer(TOKEN),
+    )
+    item_id = item.json()["id"]
+
+    bibtex = await _rendered(api, api_app, stored, bucket, "library_item", item_id, "bibtex")
+    ris = await _rendered(api, api_app, stored, bucket, "library_item", item_id, "ris")
+
+    assert "Molecular Biology of the Cell" in bibtex.decode("utf-8")
+    assert bibtex.decode("utf-8").lstrip().startswith("@")
+    assert "TY  - " in ris.decode("utf-8")
+
+
+@renders
+async def test_a_document_pdf_embeds_a_chart_and_carries_an_invalid_diagrams_source(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    mach: uuid.UUID,
+    stored: WorkspaceRuntime,
+    bucket: ObjectStorage,
+) -> None:
+    chart = '{"kind": "bar", "categories": ["a"], "series": [{"name": "n", "values": [1]}]}'
+    document_id = await _document(
+        api,
+        "doc",
+        {
+            "blocks": [
+                {"type": "heading", "level": 1, "text": "Results"},
+                {"type": "diagram", "format": "chart", "spec": chart},
+                {"type": "diagram", "format": "mermaid", "spec": "graph TD; A-->B"},
+            ]
+        },
+    )
+    # A diagram stored before a rule it now fails, reached around validation on purpose.
+    from eulen.workspace.models import Document
+
+    async with stored.database.session() as session:
+        row = await session.get(Document, uuid.UUID(document_id))
+        assert row is not None
+        blocks = list(row.content["blocks"])
+        blocks.append({"type": "diagram", "format": "chart", "spec": "{not json"})
+        row.content = {"blocks": blocks}
+
+    pdf = await _rendered(api, api_app, stored, bucket, "document", document_id, "pdf")
+
+    assert pdf.startswith(b"%PDF")

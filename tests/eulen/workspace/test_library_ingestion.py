@@ -199,3 +199,23 @@ async def test_a_re_run_after_a_failure_replaces_rather_than_appends(
         ).all()
     assert sum(1 for (superseded,) in chunks if superseded is None) == first.chunks
     assert sum(1 for (superseded,) in chunks if superseded is not None) == first.chunks
+
+
+@pytest.mark.parametrize(
+    ("data", "mime", "reason"),
+    [
+        (b"%PDF-1.7\n" + b"\x00garbage" * 50, PDF, LibraryIngestErrorReason.NOT_SANITISABLE),
+        (png(), "image/png", LibraryIngestErrorReason.ROUTE_UNAVAILABLE),
+        (b"hello there, no records", "application/x-bibtex", LibraryIngestErrorReason.PARSE_FAILED),
+    ],
+    ids=["not-sanitisable", "no-route-configured", "unparseable"],
+)
+async def test_each_way_the_pipeline_refuses_is_its_own_reason(
+    database: Database, owner: uuid.UUID, data: bytes, mime: str, reason: str
+) -> None:
+    identifier, key = await _item(database, owner, data, mime=mime)
+
+    result = await _ingestor(database, FakeStorage({key: data})).run(identifier)
+
+    assert result.error_reason == reason
+    assert await _status(database, identifier) == ("failed", reason)
