@@ -29,6 +29,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from eulen.workspace import diagrams
 from eulen.workspace.models import EditorKind
 
 
@@ -165,18 +166,37 @@ class ContentValidationError(ValueError):
     """`documents.content` does not match the shape its `kind` requires."""
 
 
-def validate(kind: EditorKind, content: dict[str, Any]) -> BaseModel:
+def validate(
+    kind: EditorKind, content: dict[str, Any], *, diagram_max_characters: int
+) -> BaseModel:
     """Parse and validate one document's content against its editor kind's schema.
 
     Raised rather than returning `None` on failure, because every caller — the Writer
     router accepting a student's edit, and `writer.py` accepting an assistant-authored
     one — has nothing sensible to do with invalid content except refuse the write.
+
+    **Every diagram is validated here too** (§16.4.1, §32.70): "a malformed diagram
+    specification fails validation server-side and never reaches a client". `DiagramBlock`
+    deliberately leaves that to `eulen/workspace/diagrams.py`, and until now nothing called
+    it — so a specification carrying Mermaid's `click`/`href` interactivity, which
+    `diagrams.py` refuses as untrusted content, was stored and served as written. Validating
+    where every write already passes means no write can skip it. `diagram_max_characters`
+    is required so each caller passes the configured bound rather than a default.
     """
     model = CONTENT_MODEL[kind]
     try:
-        return model.model_validate(content)
+        parsed = model.model_validate(content)
     except Exception as error:
         raise ContentValidationError(str(error)) from error
+    if isinstance(parsed, DocContent):
+        for position, block in enumerate(parsed.blocks, start=1):
+            if not isinstance(block, DiagramBlock):
+                continue
+            try:
+                diagrams.validate(block.format, block.spec, max_characters=diagram_max_characters)
+            except diagrams.DiagramValidationError as error:
+                raise ContentValidationError(f"block {position}: {error}") from error
+    return parsed
 
 
 def citations_in(content: DocContent) -> tuple[Citation, ...]:

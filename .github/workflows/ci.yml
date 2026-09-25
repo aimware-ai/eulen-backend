@@ -11,10 +11,22 @@
 # Postgres" is what CI actually does on every run, rather than a claim tested nowhere
 # (§32.67).
 #
-# The object-storage credentials are repository secrets. When they are absent -- a fork's
-# pull request, most obviously -- those tests skip, and the coverage floor is what stops
-# that passing silently: `eulen/data/objects.py` uncovered takes the run below
-# `fail_under` and the build fails with a readable reason.
+# The object-storage credentials are repository secrets, and **a run without them fails**,
+# by name, before the suite starts. An earlier version of this file let the storage tests
+# skip and trusted the coverage floor to notice; it cannot. The floor is one aggregate
+# percentage over the whole codebase, and `eulen/data/objects.py` is a few dozen statements
+# of it — a silently untested bucket moves the total by a fraction of a point and passes.
+# The repository has had no such secrets for most of its history, and every storage test
+# skipped in every run while this comment said otherwise.
+#
+# The same principle covers every other dependency a test could otherwise skip on: a step
+# that proves the dependency is present, before pytest, so "skipped" can only ever mean a
+# developer's machine that lacks it.
+#
+# **Runners are pinned to `ubuntu-24.04`, not `ubuntu-latest`.** The label moves to a new
+# release on its own schedule (GitHub announced Ubuntu 26 for October 2026), and the system
+# packages installed below are named for this release. A gate that changes under a
+# relabelled image is not deterministic.
 #
 # `--all-groups` includes the `ingest` group from Phase 9 onward, which is deliberate and
 # is not free: it installs the document-processing stack (§27) and the test run downloads
@@ -43,7 +55,7 @@ env:
 jobs:
   lint:
     name: Lint
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
 
@@ -67,7 +79,7 @@ jobs:
   type-check:
     name: Type check
     needs: lint
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
 
@@ -85,7 +97,7 @@ jobs:
   test:
     name: Test
     needs: type-check
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     services:
       postgres:
@@ -136,46 +148,66 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen --all-groups
 
-      # Object storage is exported **only when the secrets actually exist**, and that is a
-      # correctness fix rather than a convenience. A job-level `env:` mapping an unset
-      # repository secret expands it to the empty string, and §32.66 refuses a blank value
-      # by design -- "a blank value is never treated as an unset one" -- so an unconfigured
-      # repository did not skip the storage tests, it crashed *collection* with
-      # `BlankConfigurationValueError` before any test ran. Exporting conditionally restores
-      # the intended failure: the storage tests skip, and the coverage floor is what reports
-      # it, which is exactly what `tests/conftest.py` says should happen.
+      # Object storage is exported from the repository's secrets, and **a run without them
+      # stops here**. Two things are true at once, and both shaped this step:
       #
-      # **CI is still not green without them.** `eulen/data/objects.py` unexercised takes the
-      # run below `fail_under`, deliberately: §29.3 wants a real bucket, and a suite that
-      # silently stopped testing storage would otherwise pass. The four secrets are an
-      # operational prerequisite for a green build, not an optional extra.
-      - name: Object storage, where the repository has it
+      # - A job-level `env:` mapping an unset secret expands it to the empty string, and
+      #   §32.66 refuses a blank value by design ("a blank value is never treated as an
+      #   unset one"), so the values are exported only once they are known to exist —
+      #   otherwise collection itself crashes with `BlankConfigurationValueError`.
+      # - Missing secrets are an error, not a warning. §29.3 exercises storage against a
+      #   real bucket, and the storage tests skip without one; the aggregate coverage floor
+      #   cannot notice a few dozen skipped statements, so this step is what does. The four
+      #   secrets are an operational prerequisite for a green build.
+      - name: Object storage
         env:
           ENDPOINT: ${{ secrets.OBJECT_STORAGE_ENDPOINT }}
           ACCESS_KEY_ID: ${{ secrets.OBJECT_STORAGE_ACCESS_KEY_ID }}
           SECRET_ACCESS_KEY: ${{ secrets.OBJECT_STORAGE_SECRET_ACCESS_KEY }}
           BUCKET: ${{ secrets.OBJECT_STORAGE_BUCKET }}
         run: |
-          if [ -n "$ENDPOINT" ] && [ -n "$ACCESS_KEY_ID" ]              && [ -n "$SECRET_ACCESS_KEY" ] && [ -n "$BUCKET" ]; then
-            {
-              echo "OBJECT_STORAGE_ENDPOINT=$ENDPOINT"
-              echo "OBJECT_STORAGE_REGION=auto"
-              echo "OBJECT_STORAGE_ACCESS_KEY_ID=$ACCESS_KEY_ID"
-              echo "OBJECT_STORAGE_SECRET_ACCESS_KEY=$SECRET_ACCESS_KEY"
-              echo "OBJECT_STORAGE_BUCKET=$BUCKET"
-            } >> "$GITHUB_ENV"
-            echo "Object storage is configured; its tests will run."
-          else
-            echo "::warning::No object-storage secrets are set. Those tests will skip and the"
-            echo "::warning::coverage floor will report it. Set OBJECT_STORAGE_ENDPOINT,"
-            echo "::warning::_ACCESS_KEY_ID, _SECRET_ACCESS_KEY and _BUCKET to make CI green."
+          if [ -z "$ENDPOINT" ] || [ -z "$ACCESS_KEY_ID" ] \
+              || [ -z "$SECRET_ACCESS_KEY" ] || [ -z "$BUCKET" ]; then
+            echo "::error::Object-storage secrets are missing. Set OBJECT_STORAGE_ENDPOINT,"
+            echo "::error::_ACCESS_KEY_ID, _SECRET_ACCESS_KEY and _BUCKET: the storage tests"
+            echo "::error::would otherwise skip, and nothing else in the gate would notice."
+            exit 1
           fi
+          {
+            echo "OBJECT_STORAGE_ENDPOINT=$ENDPOINT"
+            echo "OBJECT_STORAGE_REGION=auto"
+            echo "OBJECT_STORAGE_ACCESS_KEY_ID=$ACCESS_KEY_ID"
+            echo "OBJECT_STORAGE_SECRET_ACCESS_KEY=$SECRET_ACCESS_KEY"
+            echo "OBJECT_STORAGE_BUCKET=$BUCKET"
+          } >> "$GITHUB_ENV"
 
-      - name: pytest with coverage
+      # WeasyPrint shapes PDF text through Pango and HarfBuzz, which are system libraries, and
+      # Arabic needs a font that carries it (§32.18) — `fonts-noto-core` supplies Noto Sans and
+      # Noto Naskh Arabic, the faces `pdf_export.py` names. Installed, then *imported* as a
+      # step of its own, so a missing library fails the build by name here instead of letting
+      # §29.2's Arabic PDF test skip. The deployed image declares the same packages in
+      # `nixpacks.toml`.
+      - name: PDF export's system libraries
         run: |
-          uv run --frozen coverage run -m pytest
-          uv run --frozen coverage report
-          uv run --frozen coverage xml
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-noto-core
+          uv run --frozen python -c "import weasyprint; print('WeasyPrint', weasyprint.__version__)"
+
+      - name: pytest
+        id: pytest
+        run: uv run --frozen coverage run -m pytest -r s
+
+      # The report is written before the floor is enforced, and written even when the suite
+      # failed, so the one run where somebody needs to see what was and was not covered is
+      # never the one run where the artifact is missing. `--fail-under=0` applies to this
+      # step alone: the floor itself is enforced, unchanged, by the next step.
+      - name: Coverage report
+        if: ${{ !cancelled() && steps.pytest.outcome != 'skipped' }}
+        run: uv run --frozen coverage xml --fail-under=0
+
+      - name: Coverage floor
+        run: uv run --frozen coverage report
 
       # §10.13's Tier 1, wired as a merge gate. Deterministic, zero inference, and it runs
       # here rather than in its own job because it needs the Postgres this job already has
@@ -187,8 +219,8 @@ jobs:
       - name: Retrieval evaluation (Tier 1)
         run: uv run --frozen python -m tools.retrieval_eval --tier 1
 
-      - uses: actions/upload-artifact@v4
-        if: always()
+      - uses: actions/upload-artifact@v6
+        if: ${{ !cancelled() && hashFiles('coverage.xml') != '' }}
         with:
           name: coverage
           path: coverage.xml
@@ -197,7 +229,7 @@ jobs:
   build:
     name: Build
     needs: test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
 
@@ -234,7 +266,7 @@ jobs:
           print(paths)
           "
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: distribution
           path: dist/

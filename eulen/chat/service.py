@@ -100,8 +100,10 @@ _ROLE_RANK: dict[str, int] = {"reader": 0, "contributor": 1, "owner": 2}
 Plain strings rather than `eulen.agent`'s own enum: §1 makes the functional-area
 dependency graph one-way, and agent (Phase 10) depends on chat (Phase 6), never the
 reverse. `study_group_members.role` is a native Postgres enum storing exactly these
-three values (`eulen/agent/models.py`), so a string comparison here compares like with
-like without an import that would invert the graph.
+three values (`eulen/agent/models.py`), so the query casts it to text and compares strings
+with strings — without an import that would invert the graph. The cast is not optional:
+Postgres has no `=` between an enum and the `VARCHAR` a bound string arrives as, so the
+uncast comparison failed on every call.
 """
 
 
@@ -157,7 +159,7 @@ async def thread_for_participant(
             Thread.id == thread_id,
             sa.or_(
                 Thread.user_id == user_id,
-                members.c.role.in_(admitted_roles),
+                sa.cast(members.c.role, sa.Text()).in_(admitted_roles),
             ),
         )
     )

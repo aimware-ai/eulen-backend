@@ -115,13 +115,29 @@ async def delete_set(
     await session.flush()
 
 
+_FORMULA_LEADS: tuple[str, ...] = ("=", "+", "-", "@", "\t", "\r")
+"""What makes a spreadsheet read a cell as a formula rather than as text (OWASP's list)."""
+
+
+def _cell(text: str) -> str:
+    """`text` as a CSV cell no spreadsheet will evaluate.
+
+    A card's prompt and answer are text, and can be written by a model reading retrieved
+    pages (an agent task's practice questions), so a card opening with `=` is untrusted
+    content — opened in a spreadsheet, `=HYPERLINK(...)` would be a live link the student
+    never wrote. A leading apostrophe is the standard neutraliser: spreadsheets show the text
+    as written and evaluate nothing.
+    """
+    return f"'{text}" if text.startswith(_FORMULA_LEADS) else text
+
+
 def to_csv(cards: tuple[Card, ...]) -> str:
     """Question/answer pairs, per §16.3's export row and §16.4's table."""
     buffer = io.StringIO()
     writer = csv.writer(buffer)
     writer.writerow(["question", "answer"])
     for card in cards:
-        writer.writerow([card.prompt, card.answer])
+        writer.writerow([_cell(card.prompt), _cell(card.answer)])
     return buffer.getvalue()
 
 

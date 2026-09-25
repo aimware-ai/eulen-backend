@@ -87,7 +87,12 @@ async def create_document(
     try:
         async with runtime.database.session() as session:
             document = await writer.create_document(
-                session, principal.user_id, kind=body.kind, title=body.title, content=body.content
+                session,
+                principal.user_id,
+                kind=body.kind,
+                title=body.title,
+                content=body.content,
+                diagram_max_characters=runtime.diagram_mermaid_max_characters,
             )
             session.expunge_all()
     except (ContentValidationError, writer.CitationVerificationError) as error:
@@ -117,9 +122,17 @@ class UpdateDocumentRequest(BaseModel):
 async def update_document(
     request: Request, principal: PrincipalDep, document_id: uuid.UUID, body: UpdateDocumentRequest
 ) -> DocumentResponse:
+    """The same gates `POST` applies, applied to an edit too: the size bound, which a
+    `PATCH` could otherwise walk straight past, and the editor's tier — a spreadsheet or deck
+    on an account that has since dropped to Idle is dormant (§10.8), readable and exportable
+    but not editable until the student is back on a tier that includes it."""
     runtime = runtime_of(request)
+    if body.content is not None and len(str(body.content)) > runtime.document_content_max_bytes:
+        raise errors.context_too_large()
     try:
         async with runtime.database.session() as session:
+            existing = await writer.get_document(session, principal.user_id, document_id)
+            _require_editor_entitlement(principal.entitlements.capabilities.writer, existing.kind)
             document = await writer.update_document(
                 session,
                 principal.user_id,
@@ -127,6 +140,7 @@ async def update_document(
                 title=body.title,
                 content=body.content,
                 origin=RevisionOrigin.USER,
+                diagram_max_characters=runtime.diagram_mermaid_max_characters,
             )
             session.expunge_all()
     except (ContentValidationError, writer.CitationVerificationError) as error:
@@ -180,9 +194,22 @@ async def revert_document(
     revision_id: uuid.UUID,
 ) -> DocumentResponse:
     runtime = runtime_of(request)
-    async with runtime.database.session() as session:
-        document = await writer.revert_to(session, principal.user_id, document_id, revision_id)
-        session.expunge_all()
+    try:
+        async with runtime.database.session() as session:
+            existing = await writer.get_document(session, principal.user_id, document_id)
+            _require_editor_entitlement(principal.entitlements.capabilities.writer, existing.kind)
+            document = await writer.revert_to(
+                session,
+                principal.user_id,
+                document_id,
+                revision_id,
+                diagram_max_characters=runtime.diagram_mermaid_max_characters,
+            )
+            session.expunge_all()
+    except ContentValidationError as error:
+        # A revision stored before a rule it now fails — a diagram written before diagrams
+        # were validated — is refused as the edit it would be, never served back unchecked.
+        raise errors.invalid_scope(str(error)) from error
     return _response(document)
 
 

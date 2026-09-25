@@ -15,6 +15,7 @@ from eulen.knowledge import corpus as corpus_service
 from eulen.knowledge.models import DocumentKind
 from eulen.workspace import writer, writer_content
 from eulen.workspace.models import EditorKind, RevisionOrigin
+from tests.eulen.workspace.test_writer_content import DIAGRAM_BOUND
 
 pytestmark = pytest.mark.usefixtures("database")
 
@@ -32,7 +33,12 @@ async def test_creating_a_document_writes_its_first_revision(session: AsyncSessi
     user = await _user(session)
 
     document = await writer.create_document(
-        session, user.id, kind=EditorKind.DOC, title="Essay draft", content=DOC_CONTENT
+        session,
+        user.id,
+        kind=EditorKind.DOC,
+        title="Essay draft",
+        content=DOC_CONTENT,
+        diagram_max_characters=DIAGRAM_BOUND,
     )
 
     revisions = await writer.list_revisions(session, user.id, document.id)
@@ -44,7 +50,12 @@ async def test_invalid_content_is_refused(session: AsyncSession) -> None:
     user = await _user(session)
     with pytest.raises(writer_content.ContentValidationError):
         await writer.create_document(
-            session, user.id, kind=EditorKind.DOC, title="Bad", content={"sheets": []}
+            session,
+            user.id,
+            kind=EditorKind.DOC,
+            title="Bad",
+            content={"sheets": []},
+            diagram_max_characters=DIAGRAM_BOUND,
         )
 
 
@@ -83,7 +94,12 @@ async def test_a_true_citation_is_accepted_and_recorded(session: AsyncSession) -
     }
 
     document = await writer.create_document(
-        session, user.id, kind=EditorKind.DOC, title="Biology notes", content=content
+        session,
+        user.id,
+        kind=EditorKind.DOC,
+        title="Biology notes",
+        content=content,
+        diagram_max_characters=DIAGRAM_BOUND,
     )
 
     assert document.id is not None
@@ -125,7 +141,12 @@ async def test_a_fabricated_citation_is_refused(session: AsyncSession) -> None:
 
     with pytest.raises(writer.CitationVerificationError):
         await writer.create_document(
-            session, user.id, kind=EditorKind.DOC, title="Biology notes", content=content
+            session,
+            user.id,
+            kind=EditorKind.DOC,
+            title="Biology notes",
+            content=content,
+            diagram_max_characters=DIAGRAM_BOUND,
         )
 
 
@@ -134,14 +155,27 @@ async def test_revert_adds_a_new_revision_rather_than_deleting_history(
 ) -> None:
     user = await _user(session)
     document = await writer.create_document(
-        session, user.id, kind=EditorKind.DOC, title="Essay", content=DOC_CONTENT
+        session,
+        user.id,
+        kind=EditorKind.DOC,
+        title="Essay",
+        content=DOC_CONTENT,
+        diagram_max_characters=DIAGRAM_BOUND,
     )
     first_revision_id = (await writer.list_revisions(session, user.id, document.id))[0].id
 
     updated_content = {"blocks": [{"type": "paragraph", "runs": [{"text": "Edited text."}]}]}
-    await writer.update_document(session, user.id, document.id, content=updated_content)
+    await writer.update_document(
+        session,
+        user.id,
+        document.id,
+        content=updated_content,
+        diagram_max_characters=DIAGRAM_BOUND,
+    )
 
-    reverted = await writer.revert_to(session, user.id, document.id, first_revision_id)
+    reverted = await writer.revert_to(
+        session, user.id, document.id, first_revision_id, diagram_max_characters=DIAGRAM_BOUND
+    )
 
     assert reverted.content == DOC_CONTENT
     revisions = await writer.list_revisions(session, user.id, document.id)
@@ -151,7 +185,12 @@ async def test_revert_adds_a_new_revision_rather_than_deleting_history(
 async def test_deleting_a_document_hides_it_from_listing(session: AsyncSession) -> None:
     user = await _user(session)
     document = await writer.create_document(
-        session, user.id, kind=EditorKind.DOC, title="Essay", content=DOC_CONTENT
+        session,
+        user.id,
+        kind=EditorKind.DOC,
+        title="Essay",
+        content=DOC_CONTENT,
+        diagram_max_characters=DIAGRAM_BOUND,
     )
 
     await writer.delete_document(session, user.id, document.id)

@@ -162,6 +162,14 @@ dependencies = [
     "openpyxl>=3.1",
     "python-pptx>=1.0",
     "weasyprint>=63.0",
+    # Reading a model-written report back into structure for export (§16.4): a Deep
+    # Research report, an agent task's result and a Council synthesis are stored as the
+    # Markdown the model wrote, and `eulen/workspace/export/message_content.py` turns them
+    # into Writer's document model. CommonMark's reference-conformant parser rather than a
+    # hand-written splitter, for the reason every other parser here is adopted (§8.3).
+    # Already in the runtime tree through `instructor` -> `rich`; declared because this
+    # code imports it directly. Licence: MIT (§28's standing check).
+    "markdown-it-py>=4.0",
     # Reference-manager import (§16.1, §32.53, Phase 11). `rispy` reads a `.ris` export
     # (EndNote, and any vendor's RIS interchange); BibTeX import for `.bib` uses
     # `bibtexparser`. Both are read-only here — export back to BibTeX/RIS is hand-written

@@ -9,13 +9,21 @@ from __future__ import annotations
 import uuid
 
 import pytest
+from pydantic import BaseModel
 
 from eulen.workspace import writer_content as content
 from eulen.workspace.models import EditorKind
 
+DIAGRAM_BOUND = 20_000
+"""`diagram_mermaid_max_characters`'s default, which every write path passes."""
+
+
+def _validate(kind: EditorKind, value: dict[str, object]) -> BaseModel:
+    return content.validate(kind, value, diagram_max_characters=DIAGRAM_BOUND)
+
 
 def test_a_doc_with_a_heading_and_a_paragraph_validates() -> None:
-    parsed = content.validate(
+    parsed = _validate(
         EditorKind.DOC,
         {
             "blocks": [
@@ -30,7 +38,7 @@ def test_a_doc_with_a_heading_and_a_paragraph_validates() -> None:
 
 def test_a_paragraph_run_may_carry_a_citation() -> None:
     chunk_id = uuid.uuid4()
-    parsed = content.validate(
+    parsed = _validate(
         EditorKind.DOC,
         {
             "blocks": [
@@ -54,7 +62,7 @@ def test_a_paragraph_run_may_carry_a_citation() -> None:
 
 
 def test_a_sheet_holds_a_sparse_cell_map() -> None:
-    parsed = content.validate(
+    parsed = _validate(
         EditorKind.SHEET,
         {"sheets": [{"name": "Sheet1", "cells": {"A1": {"value": "Total"}, "B1": {"value": 42}}}]},
     )
@@ -63,7 +71,7 @@ def test_a_sheet_holds_a_sparse_cell_map() -> None:
 
 
 def test_slides_hold_titles_bullets_and_notes() -> None:
-    parsed = content.validate(
+    parsed = _validate(
         EditorKind.SLIDES,
         {"slides": [{"title": "Overview", "bullets": ["Point one", "Point two"]}]},
     )
@@ -75,7 +83,7 @@ def test_a_diagram_block_carries_its_raw_specification_not_a_render() -> None:
     """§16.4.1: "a diagram-as-code artifact can be corrected by the student, diffed in
     `document_revisions`, and re-rendered — an image cannot." The block therefore stores
     text, and its validity is a separate concern (`diagrams.py`)."""
-    parsed = content.validate(
+    parsed = _validate(
         EditorKind.DOC,
         {
             "blocks": [
@@ -91,22 +99,22 @@ def test_a_diagram_block_carries_its_raw_specification_not_a_render() -> None:
 def test_wrong_content_for_the_kind_is_refused() -> None:
     """A sheet's content handed to a `doc` document must not silently coerce."""
     with pytest.raises(content.ContentValidationError):
-        content.validate(EditorKind.DOC, {"sheets": []})
+        _validate(EditorKind.DOC, {"sheets": []})
 
 
 def test_an_unknown_block_type_is_refused() -> None:
     with pytest.raises(content.ContentValidationError):
-        content.validate(EditorKind.DOC, {"blocks": [{"type": "video", "url": "x"}]})
+        _validate(EditorKind.DOC, {"blocks": [{"type": "video", "url": "x"}]})
 
 
 def test_plain_text_flattens_blocks_and_skips_diagrams() -> None:
-    parsed = content.validate(
+    parsed = _validate(
         EditorKind.DOC,
         {
             "blocks": [
                 {"type": "heading", "level": 1, "text": "Title"},
                 {"type": "paragraph", "runs": [{"text": "Body text."}]},
-                {"type": "diagram", "format": "chart", "spec": "{}"},
+                {"type": "diagram", "format": "chart", "spec": CHART},
             ]
         },
     )
@@ -115,6 +123,53 @@ def test_plain_text_flattens_blocks_and_skips_diagrams() -> None:
     assert flattened == "Title\n\nBody text."
 
 
+CHART = '{"kind": "bar", "categories": ["a", "b"], "series": [{"name": "n", "values": [1, 2]}]}'
+
+
+@pytest.mark.parametrize(
+    ("diagram", "reason"),
+    [
+        (
+            {"format": "mermaid", "spec": 'flowchart TD\nA-->B\nclick A "https://evil.test"'},
+            "disallowed construct",
+        ),
+        ({"format": "mermaid", "spec": "pie title Not a supported family"}, "directive"),
+        ({"format": "chart", "spec": "{not json"}, "not valid JSON"),
+        (
+            {"format": "chart", "spec": '{"kind": "pie", "categories": ["a"], "series": []}'},
+            "series",
+        ),
+    ],
+)
+def test_a_diagram_that_fails_validation_is_refused_with_its_position(
+    diagram: dict[str, str], reason: str
+) -> None:
+    """§16.4.1: a malformed or unsafe specification never reaches a client — refused at the
+    one boundary every write passes, naming which block failed and why."""
+    with pytest.raises(content.ContentValidationError) as refused:
+        _validate(
+            EditorKind.DOC,
+            {
+                "blocks": [
+                    {"type": "paragraph", "runs": [{"text": "before"}]},
+                    {"type": "diagram", **diagram},
+                ]
+            },
+        )
+    assert str(refused.value).startswith("block 2:")
+    assert reason in str(refused.value)
+
+
+def test_the_configured_bound_is_the_one_applied() -> None:
+    spec = "flowchart TD\n" + "A-->B\n" * 50
+    with pytest.raises(content.ContentValidationError, match="bound"):
+        content.validate(
+            EditorKind.DOC,
+            {"blocks": [{"type": "diagram", "format": "mermaid", "spec": spec}]},
+            diagram_max_characters=100,
+        )
+
+
 def test_a_bullet_list_requires_at_least_one_item() -> None:
     with pytest.raises(content.ContentValidationError):
-        content.validate(EditorKind.DOC, {"blocks": [{"type": "bullet_list", "items": []}]})
+        _validate(EditorKind.DOC, {"blocks": [{"type": "bullet_list", "items": []}]})

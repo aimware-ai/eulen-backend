@@ -5,18 +5,23 @@ direction, asserted against the produced file's own markup rather than assumed.
 from __future__ import annotations
 
 import io
+import uuid
 
 from docx import Document as DocxDocument
 from openpyxl import load_workbook
 from pptx import Presentation
 
-from eulen.workspace.export.docx_export import render_doc_docx
+from eulen.accounts.models import Language
+from eulen.workspace.export.docx_export import MONOSPACE, render_doc_docx
 from eulen.workspace.export.pptx_export import render_slides_pptx
+from eulen.workspace.export.references import Source
 from eulen.workspace.export.xlsx_export import render_sheet_csv, render_sheet_xlsx
 from eulen.workspace.writer_content import (
     Citation,
+    DiagramBlock,
     DocContent,
     HeadingBlock,
+    ListBlock,
     ParagraphBlock,
     Run,
     SheetCell,
@@ -42,7 +47,7 @@ def test_docx_export_produces_a_reopenable_document() -> None:
             ParagraphBlock(runs=(Run(text=ENGLISH_PARAGRAPH),)),
         )
     )
-    data = render_doc_docx(content, title="My Essay")
+    data = render_doc_docx(content, title="My Essay", language=Language.EN, sources={})
     reopened = DocxDocument(io.BytesIO(data))
     paragraphs = [paragraph.text for paragraph in reopened.paragraphs]
     assert "Introduction" in paragraphs
@@ -57,7 +62,7 @@ def test_docx_export_sets_bidi_on_arabic_paragraphs_and_not_on_english_ones() ->
             ParagraphBlock(runs=(Run(text=ENGLISH_PARAGRAPH),)),
         )
     )
-    data = render_doc_docx(content, title="Mixed")
+    data = render_doc_docx(content, title="Mixed", language=Language.EN, sources={})
     reopened = DocxDocument(io.BytesIO(data))
 
     by_text = {paragraph.text: paragraph for paragraph in reopened.paragraphs}
@@ -70,28 +75,138 @@ def test_docx_export_sets_bidi_on_arabic_paragraphs_and_not_on_english_ones() ->
     assert not _bidi_present(english_paragraph_xml)
 
 
-def test_docx_export_appends_a_reference_list_for_cited_runs() -> None:
-    import uuid
+def _text(data: bytes) -> list[str]:
+    return [paragraph.text for paragraph in DocxDocument(io.BytesIO(data)).paragraphs]
 
-    chunk_id = uuid.uuid4()
+
+def test_docx_export_lists_each_cited_passage_by_its_source_and_page() -> None:
+    """The regression: the reference list printed `chunk <uuid>` — a row id where the
+    module promised "a bibliography of every cited chunk's source". A reference names the
+    document and the page, numbered by first citation and reused for a repeat."""
+    first, second = uuid.uuid4(), uuid.uuid4()
     content = DocContent(
         blocks=(
             ParagraphBlock(
                 runs=(
-                    Run(
-                        text="a cited claim",
-                        citation=Citation(chunk_id=chunk_id, quote="a cited claim"),
-                    ),
+                    Run(text="a cited claim", citation=Citation(chunk_id=first, quote="claim")),
+                    Run(text=" and another", citation=Citation(chunk_id=second, quote="another")),
+                )
+            ),
+            ParagraphBlock(
+                runs=(
+                    Run(text="the first again", citation=Citation(chunk_id=first, quote="again")),
                 )
             ),
         )
     )
-    data = render_doc_docx(content, title="Cited")
+
+    data = render_doc_docx(
+        content,
+        title="Cited",
+        language=Language.EN,
+        sources={first: Source(title="Cell Biology", page=41), second: Source(title="Genetics")},
+    )
+
+    text = _text(data)
+    assert "a cited claim [1] and another [2]" in text
+    assert "the first again [1]" in text
+    assert text[-3:] == ["References", "[1] Cell Biology, p. 41", "[2] Genetics"]
+    assert not any(str(first) in line or str(second) in line for line in text)
+
+
+def test_a_citation_page_overrides_the_passages_own_and_a_lost_source_shows_its_words() -> None:
+    """A passage whose document is gone — a deleted Library item — is described by the words
+    quoted from it, the most a reader can still check."""
+    kept, lost = uuid.uuid4(), uuid.uuid4()
+    content = DocContent(
+        blocks=(
+            ParagraphBlock(
+                runs=(
+                    Run(text="one", citation=Citation(chunk_id=kept, quote="one", page=7)),
+                    Run(text=" two", citation=Citation(chunk_id=lost, quote="the quoted words")),
+                )
+            ),
+        )
+    )
+
+    data = render_doc_docx(
+        content,
+        title="t",
+        language=Language.EN,
+        sources={kept: Source(title="Anatomy", page=3)},
+    )
+
+    assert _text(data)[-2:] == ["[1] Anatomy, p. 7", "[2] “the quoted words”"]
+
+
+def test_an_arabic_students_export_heads_its_sources_in_arabic() -> None:
+    """§22.1: every string the student reads exists in both languages — including the
+    heading over the sources in the one artifact they hand in."""
+    chunk = uuid.uuid4()
+    content = DocContent(
+        blocks=(
+            ParagraphBlock(
+                runs=(Run(text=ARABIC_PARAGRAPH, citation=Citation(chunk_id=chunk, quote="مثال")),)
+            ),
+        )
+    )
+
+    data = render_doc_docx(
+        content,
+        title=ARABIC_HEADING,
+        language=Language.AR,
+        sources={chunk: Source(title="علم الأحياء", page=12)},
+    )
+
     reopened = DocxDocument(io.BytesIO(data))
-    full_text = "\n".join(paragraph.text for paragraph in reopened.paragraphs)
-    assert "[1]" in full_text
-    assert "References" in full_text
-    assert str(chunk_id) in full_text
+    by_text = {paragraph.text: paragraph for paragraph in reopened.paragraphs}
+    assert "المراجع" in by_text
+    assert _bidi_present(by_text["المراجع"]._p.xml)
+    assert "[1] علم الأحياء, ص. 12" in by_text
+    assert _bidi_present(by_text[ARABIC_HEADING]._p.xml)
+
+
+def test_citations_in_a_list_are_numbered_like_any_other() -> None:
+    chunk = uuid.uuid4()
+    content = DocContent(
+        blocks=(
+            ListBlock(
+                type="bullet_list",
+                items=(
+                    (Run(text="a listed claim", citation=Citation(chunk_id=chunk, quote="claim")),),
+                    (Run(text="plain item"),),
+                ),
+            ),
+        )
+    )
+
+    text = _text(
+        render_doc_docx(
+            content, title="t", language=Language.EN, sources={chunk: Source(title="Source")}
+        )
+    )
+
+    assert "a listed claim [1]" in text
+    assert "plain item" in text
+    assert text[-1] == "[1] Source"
+
+
+def test_a_diagram_is_carried_as_its_source_rather_than_a_placeholder() -> None:
+    """§16.4.1: until diagrams are rendered to images for export (an open item), the
+    specification the student wrote is what the export carries — never `[Diagram: …]`."""
+    spec = "graph TD\n  A[Question] --> B[Answer]"
+    content = DocContent(blocks=(DiagramBlock(format="mermaid", spec=spec),))
+
+    reopened = DocxDocument(
+        io.BytesIO(render_doc_docx(content, title="t", language=Language.EN, sources={}))
+    )
+
+    paragraphs = reopened.paragraphs
+    texts = [paragraph.text for paragraph in paragraphs]
+    assert "Diagram, as its source text:" in texts
+    source = paragraphs[texts.index(spec)]
+    assert source.runs[0].font.name == MONOSPACE
+    assert not any("[Diagram" in text for text in texts)
 
 
 def test_xlsx_export_sets_right_to_left_only_on_arabic_sheets() -> None:

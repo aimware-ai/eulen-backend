@@ -1,0 +1,13 @@
+# System packages the deployed image needs beyond Python's own (Railway, Nixpacks builder).
+#
+# PDF export (§16.4, §32.18) renders through WeasyPrint, which shapes text with Pango and
+# HarfBuzz — system libraries, not Python packages — and Arabic needs a font that carries it:
+# `fonts-noto-core` supplies Noto Sans and Noto Naskh Arabic, the faces
+# `eulen/workspace/export/pdf_export.py` names. Without these the worker cannot import
+# WeasyPrint at all, and every PDF export fails.
+#
+# The same packages, by the same names, are installed and import-checked by the Test job in
+# `.github/workflows/ci.yml`, which is where the list is verified. `"..."` keeps the Python
+# provider's own defaults rather than replacing them.
+[phases.setup]
+aptPkgs = ["...", "libpango-1.0-0", "libpangoft2-1.0-0", "libharfbuzz-subset0", "fonts-noto-core"]

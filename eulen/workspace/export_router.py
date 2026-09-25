@@ -12,7 +12,9 @@ from pydantic import BaseModel, ConfigDict
 
 from eulen.accounts import errors
 from eulen.accounts.dependencies import PrincipalDep
+from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.worker import queue_for
+from eulen.workspace import exports
 from eulen.workspace.models import Export, ExportFormat, ExportStatus, ExportSubjectKind
 from eulen.workspace.runtime import runtime_of
 
@@ -56,8 +58,28 @@ async def _response(request: Request, export: Export) -> ExportResponse:
 async def create_export(
     request: Request, principal: PrincipalDep, body: ExportRequest
 ) -> ExportResponse:
+    """Accept an export §16.4 offers, of a subject that is the student's own.
+
+    Checked here, before a row exists, rather than only in the render job: a request that
+    can never be rendered — a format §16.4 does not offer for that subject, a chat answer,
+    another student's document — is refused with its reason now, not accepted and then
+    failed on a worker a minute later. The job checks again when it renders, because the
+    subject can be deleted in between.
+    """
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
+        try:
+            await exports.check(
+                session,
+                owner_id=principal.user_id,
+                subject_kind=body.subject_kind,
+                subject_id=body.subject_id,
+                export_format=body.format,
+            )
+        except exports.SubjectNotFoundError as error:
+            raise errors.not_found() from error
+        except exports.NotExportableError as error:
+            raise errors.invalid_scope(error.reason) from error
         export = Export(
             id=uuid.uuid4(),
             user_id=principal.user_id,
@@ -78,7 +100,7 @@ async def create_export(
             await runtime.queue.enqueue_job(
                 RENDER_EXPORT_JOB, str(export_id), _queue_name=queue_for(RENDER_EXPORT_JOB).value
             )
-        except OSError:
+        except BROKER_UNAVAILABLE:
             logger.warning("Export render could not be enqueued", exc_info=True)
 
     return await _response(request, export)

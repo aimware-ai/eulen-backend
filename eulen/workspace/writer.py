@@ -104,8 +104,9 @@ async def create_document(
     kind: EditorKind,
     title: str,
     content: dict[str, Any],
+    diagram_max_characters: int,
 ) -> Document:
-    parsed = writer_content.validate(kind, content)
+    parsed = writer_content.validate(kind, content, diagram_max_characters=diagram_max_characters)
     document = Document(
         id=uuid.uuid4(), user_id=owner_user_id, kind=kind, title=title, content=content
     )
@@ -126,6 +127,7 @@ async def update_document(
     content: dict[str, Any] | None = None,
     origin: RevisionOrigin = RevisionOrigin.USER,
     generation_id: uuid.UUID | None = None,
+    diagram_max_characters: int,
 ) -> Document:
     """Apply one edit — a student's own, or an assistant-authored suggestion — as a new
     revision (§16.2, §32.54)."""
@@ -133,7 +135,9 @@ async def update_document(
     if title is not None:
         document.title = title
     if content is not None:
-        parsed = writer_content.validate(document.kind, content)
+        parsed = writer_content.validate(
+            document.kind, content, diagram_max_characters=diagram_max_characters
+        )
         document.content = content
         await _write_revision(
             session,
@@ -202,6 +206,8 @@ async def revert_to(
     owner_user_id: uuid.UUID,
     document_id: uuid.UUID,
     revision_id: uuid.UUID,
+    *,
+    diagram_max_characters: int,
 ) -> Document:
     """Restore an earlier revision's content, as a new revision (§32.54).
 
@@ -212,7 +218,9 @@ async def revert_to(
     target = await session.get(DocumentRevision, revision_id)
     if target is None or target.document_id != document.id:
         raise errors.not_found()
-    parsed = writer_content.validate(document.kind, target.content)
+    parsed = writer_content.validate(
+        document.kind, target.content, diagram_max_characters=diagram_max_characters
+    )
     document.content = target.content
     await _write_revision(
         session, document, content=target.content, parsed=parsed, origin=RevisionOrigin.USER

@@ -1,0 +1,465 @@
+"""§16.4's exports over the wire and on the worker: offered formats, ownership, rendering,
+and an honest terminal state for every way a render can end.
+
+**The route refuses what can never be rendered** — a format §16.4 does not offer, a chat
+answer, another student's subject — before a row exists, and **the job records `failed`
+with a reason for anything that goes wrong after**, so no export sits in `processing` with
+nothing ever coming to finish it. Rendering runs against the real private bucket (§29.3).
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import uuid
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+from typing import Any
+
+import httpx2
+import pytest
+from docx import Document as DocxDocument
+from fastapi import FastAPI, status
+
+from eulen.accounts.models import Language, User
+from eulen.accounts.subscriptions import Subscription, Tier
+from eulen.agent.models import (
+    CouncilSession,
+    CouncilStage,
+    CouncilStatus,
+    CouncilTake,
+    DeepResearchRun,
+    DeepResearchStatus,
+)
+from eulen.chat.models import MessageCitation, MessageRole, Thread
+from eulen.data.objects import ObjectStorage
+from eulen.knowledge import corpus
+from eulen.knowledge.models import DocumentKind
+from eulen.worker import JobQueue
+from eulen.workspace import jobs as workspace_jobs
+from eulen.workspace.export_router import RENDER_EXPORT_JOB
+from eulen.workspace.models import Export, ExportStatus
+from eulen.workspace.runtime import WorkspaceRuntime
+from tests.conftest import StubIdentityProvider, bearer
+from tests.eulen.agent.conftest import RecordingQueue, signed_in
+from tests.eulen.workspace.conftest import ctx, jobs_for
+
+Subscribe = Callable[..., Awaitable[Subscription]]
+
+TOKEN = "writer"
+OTHER = "someone-else"
+PASSAGE = "Mitosis separates the chromosomes in its nucleus into two identical sets."
+
+
+async def _export(api: httpx2.AsyncClient, kind: str, subject: object, fmt: str) -> httpx2.Response:
+    return await api.post(
+        "/v1/exports",
+        json={"subject_kind": kind, "subject_id": str(subject), "format": fmt},
+        headers=bearer(TOKEN),
+    )
+
+
+async def _document(api: httpx2.AsyncClient, kind: str, content: dict[str, Any]) -> str:
+    created = await api.post(
+        "/v1/documents",
+        json={"kind": kind, "title": "My essay", "content": content},
+        headers=bearer(TOKEN),
+    )
+    assert created.status_code == status.HTTP_201_CREATED, created.text
+    return str(created.json()["id"])
+
+
+DOC = {
+    "blocks": [
+        {"type": "heading", "level": 1, "text": "Introduction"},
+        {"type": "paragraph", "runs": [{"text": "An essay paragraph."}]},
+        {
+            "type": "diagram",
+            "format": "chart",
+            "spec": (
+                '{"kind": "bar", "categories": ["a"], "series": [{"name": "n", "values": [1]}]}'
+            ),
+        },
+    ]
+}
+
+
+async def _render(app: FastAPI, runtime: WorkspaceRuntime, export_id: str) -> str:
+    return await workspace_jobs.render_export(ctx(jobs_for(app, runtime)), export_id)
+
+
+async def _row(runtime: WorkspaceRuntime, export_id: str) -> Export:
+    async with runtime.database.session() as session:
+        export = await session.get(Export, uuid.UUID(export_id))
+        assert export is not None
+        session.expunge(export)
+        return export
+
+
+# --------------------------------------------------------------------------- routing ---
+
+
+async def test_an_offered_export_is_accepted_and_dispatched(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    workspace: WorkspaceRuntime,
+    queue: RecordingQueue,
+) -> None:
+    await signed_in(api, identity, TOKEN)
+    document_id = await _document(api, "doc", DOC)
+
+    response = await _export(api, "document", document_id, "docx")
+
+    assert response.status_code == status.HTTP_202_ACCEPTED, response.text
+    body = response.json()
+    assert body["status"] == ExportStatus.PENDING.value
+    assert body["url"] is None
+    assert queue.jobs == [(RENDER_EXPORT_JOB, (body["id"],))]
+    assert queue.queues == [JobQueue.LONG_RUNNING.value]
+    read = await api.get(f"/v1/exports/{body['id']}", headers=bearer(TOKEN))
+    assert read.json()["status"] == ExportStatus.PENDING.value
+
+
+@pytest.mark.parametrize(
+    ("kind", "fmt", "reason"),
+    [
+        ("doc", "xlsx", "docx or pdf"),
+        ("sheet", "pdf", "csv or xlsx"),
+        ("slides", "docx", "pdf or pptx"),
+    ],
+)
+async def test_a_format_not_offered_for_the_document_is_refused_up_front(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    workspace: WorkspaceRuntime,
+    queue: RecordingQueue,
+    kind: str,
+    fmt: str,
+    reason: str,
+) -> None:
+    user_id = await signed_in(api, identity, TOKEN)
+    await subscribe(user_id, Tier.MACH)
+    contents: dict[str, dict[str, Any]] = {
+        "doc": DOC,
+        "sheet": {"sheets": [{"name": "Sheet1", "cells": {"A1": {"value": 1}}}]},
+        "slides": {"slides": [{"title": "One"}]},
+    }
+    document_id = await _document(api, kind, contents[kind])
+
+    response = await _export(api, "document", document_id, fmt)
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert reason in response.json()["error"]["details"]["reason"]
+    assert queue.jobs == []
+
+
+async def test_another_students_subject_is_not_found_and_their_export_unreadable(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    workspace: WorkspaceRuntime,
+    queue: RecordingQueue,
+) -> None:
+    await signed_in(api, identity, OTHER)
+    created = await api.post(
+        "/v1/documents",
+        json={"kind": "doc", "title": "Theirs", "content": DOC},
+        headers=bearer(OTHER),
+    )
+    theirs = created.json()["id"]
+    export = await api.post(
+        "/v1/exports",
+        json={"subject_kind": "document", "subject_id": theirs, "format": "pdf"},
+        headers=bearer(OTHER),
+    )
+    await signed_in(api, identity, TOKEN)
+
+    for kind in ("document", "library_item", "card_set", "message", "council_session"):
+        response = await _export(api, kind, theirs if kind == "document" else uuid.uuid4(), "pdf")
+        assert response.status_code in (
+            status.HTTP_404_NOT_FOUND,
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+        ), kind
+    assert (await _export(api, "document", theirs, "pdf")).status_code == 404
+    read = await api.get(f"/v1/exports/{export.json()['id']}", headers=bearer(TOKEN))
+    assert read.status_code == status.HTTP_404_NOT_FOUND
+    assert len(queue.jobs) == 1  # theirs, and nothing of ours
+
+
+async def test_an_ordinary_chat_answer_stays_in_the_conversation(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    workspace: WorkspaceRuntime,
+) -> None:
+    """§16.4's table: a grounded chat answer is "— (in-conversation)"."""
+    user_id = await signed_in(api, identity, TOKEN)
+    message_id, _ = await _message(workspace, user_id, report=False)
+
+    response = await _export(api, "message", message_id, "docx")
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert "stays in the conversation" in response.json()["error"]["details"]["reason"]
+
+
+# ------------------------------------------------------------------------- rendering ---
+
+
+async def test_a_document_renders_to_a_downloadable_docx(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    stored: WorkspaceRuntime,
+    bucket: ObjectStorage,
+) -> None:
+    await signed_in(api, identity, TOKEN)
+    document_id = await _document(api, "doc", DOC)
+    export_id = (await _export(api, "document", document_id, "docx")).json()["id"]
+
+    assert await _render(api_app, stored, export_id) == "ready"
+
+    read = (await api.get(f"/v1/exports/{export_id}", headers=bearer(TOKEN))).json()
+    assert read["status"] == ExportStatus.READY.value
+    assert read["url"] is not None
+    row = await _row(stored, export_id)
+    assert row.storage_key is not None and row.storage_key.startswith("exp/")
+    rendered = DocxDocument(io.BytesIO(await bucket.get(row.storage_key)))
+    texts = [paragraph.text for paragraph in rendered.paragraphs]
+    assert "Introduction" in texts
+    assert "An essay paragraph." in texts
+    # A chart is carried as its source in DOCX (§16.4.1; embedding it is an open item).
+    assert any('"kind": "bar"' in text for text in texts)
+    # Rendering the same export again is a no-op, as §24.3's at-least-once delivery needs.
+    assert await _render(api_app, stored, export_id) == "ready"
+
+
+async def _message(
+    runtime: WorkspaceRuntime, user_id: uuid.UUID, *, report: bool
+) -> tuple[uuid.UUID, uuid.UUID]:
+    """An assistant message, optionally a Deep Research report with one verified citation."""
+    async with runtime.database.session() as session:
+        document = await corpus.add_document(
+            session,
+            kind=DocumentKind.BOOK,
+            title="Cell Biology",
+            language="en",
+            licence_cleared_at=datetime.now(UTC),
+        )
+        chunk = await corpus.add_chunk(
+            session,
+            document,
+            body=PASSAGE,
+            order_index=0,
+            page=41,
+            bbox={"top": 0.1, "left": 0.1, "width": 0.5, "height": 0.05},
+            english_configuration="english",
+            arabic_configuration="arabic",
+        )
+        thread = Thread(user_id=user_id)
+        session.add(thread)
+        await session.flush()
+        from eulen.chat import service as chat_service
+
+        message = await chat_service.append(
+            session,
+            thread,
+            role=MessageRole.ASSISTANT,
+            content='# Findings\n\nMitosis "separates the chromosomes" [1, p. 41].\n\n- one point',
+            parent=None,
+        )
+        session.add(
+            MessageCitation(
+                message_id=message.id,
+                chunk_id=chunk.id,
+                quote="separates the chromosomes",
+                char_start=8,
+                char_end=33,
+                page=41,
+                verified=True,
+            )
+        )
+        if report:
+            session.add(
+                DeepResearchRun(
+                    user_id=user_id,
+                    thread_id=thread.id,
+                    status=DeepResearchStatus.COMPLETED,
+                    query="How does mitosis work?",
+                    message_id=message.id,
+                )
+            )
+        await session.flush()
+        return message.id, chunk.id
+
+
+async def test_a_deep_research_report_renders_with_its_sources_named(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    stored: WorkspaceRuntime,
+    bucket: ObjectStorage,
+) -> None:
+    """§16.4's report row, implemented: the run's question as the title, the report's
+    structure kept, its verified citation numbered, and its source named in the reader's
+    language — never a row id."""
+    user_id = await signed_in(api, identity, TOKEN)
+    async with stored.database.session() as session:
+        user = await session.get(User, user_id)
+        assert user is not None
+        user.preferred_language = Language.AR
+    message_id, chunk_id = await _message(stored, user_id, report=True)
+    export_id = (await _export(api, "message", message_id, "docx")).json()["id"]
+
+    assert await _render(api_app, stored, export_id) == "ready"
+
+    row = await _row(stored, export_id)
+    assert row.storage_key is not None
+    texts = [
+        paragraph.text
+        for paragraph in DocxDocument(io.BytesIO(await bucket.get(row.storage_key))).paragraphs
+    ]
+    assert texts[0] == "How does mitosis work?"
+    assert "Findings" in texts
+    assert 'Mitosis "separates the chromosomes" [1].' in texts
+    assert "one point" in texts
+    assert texts[-2:] == ["المراجع", "[1] Cell Biology, ص. 41"]
+    assert not any(str(chunk_id) in text for text in texts)
+
+
+async def test_a_council_deliberation_exports_its_synthesis_only(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    stored: WorkspaceRuntime,
+    bucket: ObjectStorage,
+) -> None:
+    user_id = await signed_in(api, identity, TOKEN)
+    async with stored.database.session() as session:
+        council = CouncilSession(
+            user_id=user_id,
+            question="Is dark matter a particle?",
+            status=CouncilStatus.COMPLETED,
+            reasoning_effort="high",
+        )
+        session.add(council)
+        await session.flush()
+        session.add_all(
+            [
+                CouncilTake(session_id=council.id, stage=CouncilStage.TAKE, content="a take"),
+                CouncilTake(session_id=council.id, stage=CouncilStage.REVIEW, content="a review"),
+                CouncilTake(
+                    session_id=council.id, stage=CouncilStage.SYNTHESIS, content="The answer."
+                ),
+            ]
+        )
+        council_id = council.id
+    export_id = (await _export(api, "council_session", council_id, "docx")).json()["id"]
+
+    assert await _render(api_app, stored, export_id) == "ready"
+
+    row = await _row(stored, export_id)
+    assert row.storage_key is not None
+    texts = [
+        paragraph.text
+        for paragraph in DocxDocument(io.BytesIO(await bucket.get(row.storage_key))).paragraphs
+    ]
+    assert texts == ["Is dark matter a particle?", "The answer."]
+
+
+async def test_a_deliberation_with_no_synthesis_yet_is_refused(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, workspace: WorkspaceRuntime
+) -> None:
+    user_id = await signed_in(api, identity, TOKEN)
+    async with workspace.database.session() as session:
+        council = CouncilSession(
+            user_id=user_id, question="Why?", status=CouncilStatus.RUNNING, reasoning_effort="high"
+        )
+        session.add(council)
+        await session.flush()
+        council_id = council.id
+
+    response = await _export(api, "council_session", council_id, "pdf")
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert "no synthesis yet" in response.json()["error"]["details"]["reason"]
+
+
+async def test_a_card_set_exports_as_question_answer_pairs_and_neutralises_formulas(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    stored: WorkspaceRuntime,
+    bucket: ObjectStorage,
+) -> None:
+    """A card's text can come from a model reading retrieved pages, so a card opening with
+    `=` must not become a live formula in the spreadsheet a student opens (CSV injection)."""
+    await signed_in(api, identity, TOKEN)
+    created = await api.post(
+        "/v1/card-sets",
+        json={
+            "title": "Cells",
+            "kind": "flashcards",
+            "cards": [
+                {"kind": "flashcard", "prompt": "What divides?", "answer": "The cell"},
+                {"kind": "flashcard", "prompt": '=HYPERLINK("https://evil.test")', "answer": "+1"},
+            ],
+        },
+        headers=bearer(TOKEN),
+    )
+    assert created.status_code == status.HTTP_201_CREATED, created.text
+    export_id = (await _export(api, "card_set", created.json()["id"], "csv")).json()["id"]
+
+    assert await _render(api_app, stored, export_id) == "ready"
+
+    row = await _row(stored, export_id)
+    assert row.storage_key is not None
+    rows = list(csv.reader(io.StringIO((await bucket.get(row.storage_key)).decode("utf-8"))))
+    assert rows == [
+        ["question", "answer"],
+        ["What divides?", "The cell"],
+        ['\'=HYPERLINK("https://evil.test")', "'+1"],
+    ]
+
+
+# ---------------------------------------------------------------------- failure paths ---
+
+
+async def test_a_subject_deleted_after_the_request_fails_the_export_with_a_reason(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    stored: WorkspaceRuntime,
+) -> None:
+    await signed_in(api, identity, TOKEN)
+    document_id = await _document(api, "doc", DOC)
+    export_id = (await _export(api, "document", document_id, "pdf")).json()["id"]
+    await api.delete(f"/v1/documents/{document_id}", headers=bearer(TOKEN))
+
+    assert await _render(api_app, stored, export_id) == "failed"
+
+    row = await _row(stored, export_id)
+    assert row.status is ExportStatus.FAILED
+    assert row.error_reason == "The item this export was of no longer exists."
+
+
+async def test_a_render_that_breaks_fails_the_export_instead_of_leaving_it_processing(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    workspace: WorkspaceRuntime,
+) -> None:
+    """The regression: only the job's own refusal was caught. Here storage refuses the
+    write — the `test` profile has no bucket — which used to escape and leave the row
+    `processing` for good."""
+    await signed_in(api, identity, TOKEN)
+    document_id = await _document(api, "doc", DOC)
+    export_id = (await _export(api, "document", document_id, "docx")).json()["id"]
+
+    assert await _render(api_app, workspace, export_id) == "failed"
+
+    row = await _row(workspace, export_id)
+    assert row.status is ExportStatus.FAILED
+    assert row.error_reason == workspace_jobs.RENDER_FAILED
+    assert (
+        await workspace_jobs.render_export(ctx(jobs_for(api_app, workspace)), str(uuid.uuid4()))
+        == "missing"
+    )

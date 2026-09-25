@@ -19,11 +19,16 @@ import httpx2
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts.credits import CreditService
+from eulen.accounts.models import DEFAULT_LANGUAGE, Language, User
+from eulen.chat.models import MessageCitation
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage, StoragePrefix
 from eulen.knowledge.corpus import EmbedManyFn
-from eulen.workspace import bibliography, cards
+from eulen.knowledge.models import CorpusChunk, CorpusDocument
+from eulen.workspace import bibliography, cards, diagrams, exports
 from eulen.workspace.export import (
+    references,
     render_doc_docx,
     render_doc_pdf,
     render_sheet_csv,
@@ -31,7 +36,13 @@ from eulen.workspace.export import (
     render_slides_pdf,
     render_slides_pptx,
 )
-from eulen.workspace.ingestion import LibraryIngestor
+from eulen.workspace.export.message_content import StoredCitation, document_from
+from eulen.workspace.ingestion import (
+    LibraryIngestErrorReason,
+    LibraryIngestor,
+    ObjectNotUploadedError,
+    close_upload_reservation,
+)
 from eulen.workspace.models import (
     Document,
     EditorKind,
@@ -39,6 +50,7 @@ from eulen.workspace.models import (
     ExportFormat,
     ExportStatus,
     ExportSubjectKind,
+    LibraryIngestStatus,
     LibraryItem,
     ReferenceImportRecord,
     ReferenceManagerConnection,
@@ -47,7 +59,14 @@ from eulen.workspace.models import (
 from eulen.workspace.reference_manager import file_import, mendeley, zotero
 from eulen.workspace.reference_manager import service as reference_service
 from eulen.workspace.reference_manager.entries import ImportedEntry
-from eulen.workspace.writer_content import DocContent, SheetContent, SlidesContent
+from eulen.workspace.writer_content import (
+    DiagramBlock,
+    DocContent,
+    ListBlock,
+    SheetContent,
+    SlidesContent,
+    citations_in,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +88,24 @@ class WorkspaceJobs:
     mendeley_client_secret: str | None = None
     embedding_model: str | None = None
     embed: EmbedManyFn | None = None
+    credits: CreditService | None = None
+    """Closes a Library upload's reservation. Optional only so the reference-manager and
+    export jobs, which reserve nothing, can be exercised without a metering engine."""
+
+    diagrams: diagrams.MermaidRenderer | None = None
+    """The deployment's Mermaid renderer, for a PDF export to embed a diagram's SVG (§16.4.1)."""
+
+    diagram_max_characters: int = 20_000
+    """`diagram_mermaid_max_characters`, the bound a diagram is validated against."""
+
+    max_tries: int = 5
+    """The worker's retry ceiling, so a job's last attempt can recognise itself — passed in
+    rather than imported from `eulen/worker.py`, which imports this module
+    (`IngestionJobs.max_tries`'s own reason)."""
+
+
+def _last_attempt(ctx: dict[str, Any], jobs: WorkspaceJobs) -> bool:
+    return int(ctx.get("job_try", 1)) >= jobs.max_tries
 
 
 def _jobs(ctx: dict[str, Any]) -> WorkspaceJobs:
@@ -81,11 +118,56 @@ def _jobs(ctx: dict[str, Any]) -> WorkspaceJobs:
 # ------------------------------------------------------------------- Library upload ---
 
 
-async def ingest_library_item(ctx: dict[str, Any], library_item_id: str) -> str:
-    """§16.1's Library upload path — the same shape §7.7 gives an attachment."""
+async def ingest_library_item(
+    ctx: dict[str, Any], library_item_id: str, reservation_id: str | None = None
+) -> str:
+    """§16.1's Library upload path — the same shape §7.7 gives an attachment, reservation and
+    all: closed at full weight when the item is ready and returned in full otherwise.
+
+    **An upload still in flight raises, so the worker retries it** (`eulen/worker.py`'s
+    `retrying`); **the last attempt does not**, because raising there would abandon the row in
+    `processing` and the reservation open. It writes `upload_not_received` and returns the
+    credits instead — the durable failure record §24.3 requires.
+
+    `reservation_id` is `None` only for a job enqueued before uploads carried one.
+    """
     jobs = _jobs(ctx)
-    result = await jobs.ingestor.run(uuid.UUID(library_item_id))
+    identifier = uuid.UUID(library_item_id)
+    try:
+        result = await jobs.ingestor.run(identifier)
+    except ObjectNotUploadedError:
+        if not _last_attempt(ctx, jobs):
+            raise
+        result = await jobs.ingestor.abandon(
+            identifier, LibraryIngestErrorReason.UPLOAD_NOT_RECEIVED
+        )
+    await _close_upload(
+        jobs, identifier, reservation_id, succeeded=result.status is LibraryIngestStatus.READY
+    )
     return result.status.value
+
+
+async def _close_upload(
+    jobs: WorkspaceJobs, item_id: uuid.UUID, reservation_id: str | None, *, succeeded: bool
+) -> None:
+    if reservation_id is None or jobs.credits is None:
+        logger.info(
+            "No reservation to close for this Library upload",
+            extra={"library_item_id": str(item_id)},
+        )
+        return
+    async with jobs.database.session() as session:
+        item = await session.get(LibraryItem, item_id)
+        owner_id = item.user_id if item is not None else None
+    if owner_id is None:
+        return
+    await close_upload_reservation(
+        jobs.database,
+        jobs.credits,
+        user_id=owner_id,
+        reservation_id=uuid.UUID(reservation_id),
+        succeeded=succeeded,
+    )
 
 
 # ------------------------------------------------------------ reference-manager import ---
@@ -140,8 +222,9 @@ async def import_mendeley(ctx: dict[str, Any], user_id: str) -> str:
 
 
 class ReferenceFileNotUploadedError(RuntimeError):
-    """The presigned upload has not landed yet — ARQ retries this exactly as it retries
-    an attachment upload that has not arrived (`eulen/chat/ingestion.py`)."""
+    """The presigned upload has not landed yet — raised so the worker retries it, exactly as
+    an attachment upload that has not arrived is retried (`eulen/worker.py`'s `retrying`),
+    until the last attempt, which reports `upload_not_received` instead."""
 
 
 async def import_reference_file(
@@ -156,7 +239,11 @@ async def import_reference_file(
     owner_id = uuid.UUID(user_id)
 
     if not await jobs.storage.exists(storage_key):
-        raise ReferenceFileNotUploadedError(storage_key)
+        if not _last_attempt(ctx, jobs):
+            raise ReferenceFileNotUploadedError(storage_key)
+        # Nothing to import and nothing reserved: the upload never arrived, and saying so is
+        # the whole of the terminal state (§24.3) — raising here would record nothing more.
+        return "upload_not_received"
     data = await jobs.storage.get(storage_key)
 
     try:
@@ -208,12 +295,23 @@ async def _import(
 # ---------------------------------------------------------------------------- export ---
 
 
+RENDER_FAILED: Final = "The export could not be rendered."
+"""The reason a render that failed for any reason other than §16.4's own refusals records.
+
+Deliberately general: what reaches a student is that this export did not work and can be
+asked for again, never the library or the storage layer that failed (§26.3)."""
+
+
 async def render_export(ctx: dict[str, Any], export_id: str) -> str:
     """Render one export artifact, whatever its subject and format (§16.4).
 
     Every render is synchronous CPU work handed to the worker rather than the request
     path — the same reasoning attachment ingestion follows — and a render that fails
-    writes `failed` with a reason rather than leaving the row `processing` forever.
+    writes `failed` with a reason rather than leaving the row `processing` forever. **Any**
+    failure: not only the subject having been deleted meanwhile, but content that no longer
+    validates, a PDF engine whose system libraries are missing, or storage refusing the
+    write — each of which used to escape and leave the row `processing` with nothing ever
+    coming back to finish it.
     """
     jobs = _jobs(ctx)
     identifier = uuid.UUID(export_id)
@@ -222,6 +320,8 @@ async def render_export(ctx: dict[str, Any], export_id: str) -> str:
         export = await session.get(Export, identifier)
         if export is None:
             return "missing"
+        if export.status is ExportStatus.READY:
+            return "ready"
         export.status = ExportStatus.PROCESSING
         subject_kind = export.subject_kind
         subject_id = export.subject_id
@@ -230,28 +330,32 @@ async def render_export(ctx: dict[str, Any], export_id: str) -> str:
 
     try:
         data, content_type = await _render(jobs, subject_kind, subject_id, export_format, owner_id)
-    except _ExportError as error:
-        async with jobs.database.session() as session:
-            export = await session.get(Export, identifier)
-            if export is not None:
-                export.status = ExportStatus.FAILED
-                export.error_reason = error.reason
-        return "failed"
+        key = await jobs.storage.put(StoragePrefix.EXPORT, data, content_type=content_type)
+    except exports.SubjectNotFoundError:
+        return await _fail(jobs, identifier, "The item this export was of no longer exists.")
+    except exports.NotExportableError as error:
+        return await _fail(jobs, identifier, error.reason)
+    except Exception:
+        logger.exception("Export render failed", extra={"export_id": export_id})
+        return await _fail(jobs, identifier, RENDER_FAILED)
 
-    key = await jobs.storage.put(StoragePrefix.EXPORT, data, content_type=content_type)
     async with jobs.database.session() as session:
         export = await session.get(Export, identifier)
         if export is not None:
             export.status = ExportStatus.READY
             export.storage_key = key
+            export.error_reason = None
             export.completed_at = datetime.now(UTC)
     return "ready"
 
 
-class _ExportError(RuntimeError):
-    def __init__(self, reason: str) -> None:
-        self.reason = reason
-        super().__init__(reason)
+async def _fail(jobs: WorkspaceJobs, identifier: uuid.UUID, reason: str) -> str:
+    async with jobs.database.session() as session:
+        export = await session.get(Export, identifier)
+        if export is not None:
+            export.status = ExportStatus.FAILED
+            export.error_reason = reason
+    return "failed"
 
 
 _CONTENT_TYPES: Final[dict[ExportFormat, str]] = {
@@ -272,14 +376,107 @@ async def _render(
     export_format: ExportFormat,
     owner_id: uuid.UUID,
 ) -> tuple[bytes, str]:
+    async with jobs.database.session() as session:
+        await exports.check(
+            session,
+            owner_id=owner_id,
+            subject_kind=subject_kind,
+            subject_id=subject_id,
+            export_format=export_format,
+        )
     content_type = _CONTENT_TYPES[export_format]
     if subject_kind is ExportSubjectKind.DOCUMENT:
         return await _render_document(jobs, subject_id, owner_id, export_format), content_type
     if subject_kind is ExportSubjectKind.LIBRARY_ITEM:
-        return await _render_library_item(jobs, subject_id, owner_id, export_format), content_type
+        return await _render_library_item(jobs, subject_id, export_format), content_type
     if subject_kind is ExportSubjectKind.CARD_SET:
         return await _render_card_set(jobs, subject_id, owner_id), content_type
-    raise _ExportError(f"export of {subject_kind.value} is not yet supported")
+    report = await _render_report(jobs, subject_kind, subject_id, owner_id, export_format)
+    return report, content_type
+
+
+async def _language(session: AsyncSession, owner_id: uuid.UUID) -> Language:
+    """The language an export's own labels are written in: the student's (§22.1)."""
+    user = await session.get(User, owner_id)
+    return user.preferred_language if user is not None else DEFAULT_LANGUAGE
+
+
+def _cited_chunks(content: DocContent) -> set[uuid.UUID]:
+    in_lists = {
+        run.citation.chunk_id
+        for block in content.blocks
+        if isinstance(block, ListBlock)
+        for item in block.items
+        for run in item
+        if run.citation is not None
+    }
+    return {citation.chunk_id for citation in citations_in(content)} | in_lists
+
+
+async def _sources(
+    session: AsyncSession, content: DocContent
+) -> dict[uuid.UUID, references.Source]:
+    """The document and page each cited passage came from, for its reference line."""
+    chunk_ids = _cited_chunks(content)
+    if not chunk_ids:
+        return {}
+    found = await session.execute(
+        select(CorpusChunk.id, CorpusChunk.page, CorpusDocument.title)
+        .join(CorpusDocument, CorpusDocument.id == CorpusChunk.document_id)
+        .where(CorpusChunk.id.in_(chunk_ids))
+    )
+    return {
+        chunk_id: references.Source(title=title, page=page) for chunk_id, page, title in found.all()
+    }
+
+
+async def _render_doc(
+    jobs: WorkspaceJobs,
+    content: DocContent,
+    *,
+    title: str,
+    owner_id: uuid.UUID,
+    export_format: ExportFormat,
+) -> bytes:
+    async with jobs.database.session() as session:
+        language = await _language(session, owner_id)
+        sources = await _sources(session, content)
+    if export_format is ExportFormat.DOCX:
+        return render_doc_docx(content, title=title, language=language, sources=sources)
+    return render_doc_pdf(
+        content,
+        title=title,
+        language=language,
+        sources=sources,
+        diagrams=await _rendered_diagrams(jobs, content),
+    )
+
+
+async def _rendered_diagrams(jobs: WorkspaceJobs, content: DocContent) -> dict[int, bytes]:
+    """Each diagram block's SVG, by its position, for the PDF to embed (§16.4.1).
+
+    Rendered through `eulen/workspace/diagrams.py`, the decided renderers: a chart in pure
+    Python, always; a Mermaid diagram over the deployment's hosted Chromium, where one is
+    configured. A block with no SVG — Mermaid with no renderer, or a specification that no
+    longer validates — is simply absent here, and the PDF carries its labelled source instead.
+    """
+    rendered: dict[int, bytes] = {}
+    for index, block in enumerate(content.blocks):
+        if not isinstance(block, DiagramBlock):
+            continue
+        try:
+            spec = diagrams.validate(
+                block.format, block.spec, max_characters=jobs.diagram_max_characters
+            )
+        except diagrams.DiagramValidationError:
+            continue
+        if isinstance(spec, diagrams.ChartSpec):
+            rendered[index] = diagrams.render_chart_svg(spec)
+        elif jobs.diagrams is not None:
+            svg = await jobs.diagrams.render(spec)
+            if svg is not None:
+                rendered[index] = svg
+    return rendered
 
 
 async def _render_document(
@@ -290,40 +487,71 @@ async def _render_document(
 ) -> bytes:
     async with jobs.database.session() as session:
         document = await session.get(Document, document_id)
-        if document is None or document.user_id != owner_id:
-            raise _ExportError("document not found")
+        if document is None:  # pragma: no cover — `exports.check` has just found it
+            raise exports.SubjectNotFoundError
         kind = document.kind
         title = document.title
         content = document.content
 
     if kind is EditorKind.DOC:
-        parsed = DocContent.model_validate(content)
-        if export_format is ExportFormat.DOCX:
-            return render_doc_docx(parsed, title=title)
-        if export_format is ExportFormat.PDF:
-            return render_doc_pdf(parsed, title=title)
-    elif kind is EditorKind.SHEET:
+        return await _render_doc(
+            jobs,
+            DocContent.model_validate(content),
+            title=title,
+            owner_id=owner_id,
+            export_format=export_format,
+        )
+    if kind is EditorKind.SHEET:
         sheet = SheetContent.model_validate(content)
         if export_format is ExportFormat.XLSX:
             return render_sheet_xlsx(sheet)
-        if export_format is ExportFormat.CSV:
-            return render_sheet_csv(sheet)
-    elif kind is EditorKind.SLIDES:
-        slides = SlidesContent.model_validate(content)
-        if export_format is ExportFormat.PPTX:
-            return render_slides_pptx(slides)
-        if export_format is ExportFormat.PDF:
-            return render_slides_pdf(slides)
-    raise _ExportError(f"{export_format.value} is not offered for a {kind.value} document")
+        return render_sheet_csv(sheet)
+    slides = SlidesContent.model_validate(content)
+    if export_format is ExportFormat.PPTX:
+        return render_slides_pptx(slides)
+    return render_slides_pdf(slides)
+
+
+async def _render_report(
+    jobs: WorkspaceJobs,
+    subject_kind: ExportSubjectKind,
+    subject_id: uuid.UUID,
+    owner_id: uuid.UUID,
+    export_format: ExportFormat,
+) -> bytes:
+    """A Deep Research report, a task's result, or a Council synthesis (§16.4)."""
+    async with jobs.database.session() as session:
+        found = await exports.report(
+            session, owner_id=owner_id, subject_kind=subject_kind, subject_id=subject_id
+        )
+        stored: list[StoredCitation] = []
+        if found.message_id is not None:
+            rows = await session.execute(
+                select(MessageCitation).where(
+                    MessageCitation.message_id == found.message_id,
+                    MessageCitation.verified.is_(True),
+                )
+            )
+            stored = [
+                StoredCitation(quote=row.quote, chunk_id=row.chunk_id, page=row.page)
+                for row in rows.scalars().all()
+            ]
+    return await _render_doc(
+        jobs,
+        document_from(found.text, stored),
+        title=found.title,
+        owner_id=owner_id,
+        export_format=export_format,
+    )
 
 
 async def _render_library_item(
-    jobs: WorkspaceJobs, item_id: uuid.UUID, owner_id: uuid.UUID, export_format: ExportFormat
+    jobs: WorkspaceJobs, item_id: uuid.UUID, export_format: ExportFormat
 ) -> bytes:
     async with jobs.database.session() as session:
         item = await session.get(LibraryItem, item_id)
-        if item is None or item.user_id != owner_id:
-            raise _ExportError("Library item not found")
+        if item is None:  # pragma: no cover — `exports.check` has just found it
+            raise exports.SubjectNotFoundError
         record = (
             await session.get(ReferenceImportRecord, item.source_record_id)
             if item.source_record_id is not None
@@ -333,9 +561,7 @@ async def _render_library_item(
 
     if export_format is ExportFormat.BIBTEX:
         return bibliography.to_bibtex(citable).encode("utf-8")
-    if export_format is ExportFormat.RIS:
-        return bibliography.to_ris(citable).encode("utf-8")
-    raise _ExportError(f"{export_format.value} is not offered for a Library item")
+    return bibliography.to_ris(citable).encode("utf-8")
 
 
 async def _render_card_set(
