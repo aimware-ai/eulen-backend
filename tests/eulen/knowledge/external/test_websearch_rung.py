@@ -583,3 +583,66 @@ async def test_the_turns_language_reaches_the_provider(
     await source.search(request(enabled_student, language="ar"))
 
     assert provider.languages == ["ar"]
+
+
+# ---------------------------------------------------------- time and settlement ---
+
+
+async def test_a_search_that_outlasts_the_rung_is_an_error_and_returns_its_reservation(
+    session: AsyncSession,
+    database: Database,
+    metering: CreditService,
+    enabled_student: uuid.UUID,
+) -> None:
+    """A provider that never answers inside the deadline performed nothing a student should
+    pay for, and nothing was learned about the web — so an error, never an empty."""
+    import asyncio
+
+    from eulen.accounts import subscriptions
+
+    @dataclass
+    class HangingSearch(StubSearch):
+        async def search(
+            self, query: str, *, limit: int, timeout: float, language: str | None
+        ) -> tuple[SearchResult, ...]:
+            await asyncio.sleep(30.0)
+            return ()
+
+    async with database.session() as db:
+        subscription = await subscriptions.resolve(db, enabled_student)
+        before = (await metering.usage(db, subscription, datetime.now(UTC))).web_search.remaining_5h
+
+    outcome = await rung(
+        database=database, metering=metering, provider=HangingSearch(), ladder=StubLadder()
+    ).search(request(enabled_student, deadline_seconds=0.5))
+
+    async with database.session() as db:
+        subscription = await subscriptions.resolve(db, enabled_student)
+        after = (await metering.usage(db, subscription, datetime.now(UTC))).web_search.remaining_5h
+
+    assert outcome.state is CapabilityState.ERROR
+    assert after == pytest.approx(Decimal(before), rel=1e-6)
+
+
+async def test_a_settlement_that_fails_never_fails_a_search_that_ran(
+    session: AsyncSession,
+    database: Database,
+    metering: CreditService,
+    enabled_student: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§25.2's posture: measuring work is not allowed to gate it, and the passages the
+    student's turn already has stay theirs."""
+
+    async def unreachable(*_args: object, **_kwargs: object) -> None:
+        raise ConnectionError("the bucket store went away")
+
+    monkeypatch.setattr(metering, "release", unreachable)
+    provider = StubSearch(results=(SearchResult(url="https://a.test/1", title="A page"),))
+
+    outcome = await rung(
+        database=database, metering=metering, provider=provider, ladder=StubLadder()
+    ).search(request(enabled_student))
+
+    assert outcome.state is CapabilityState.OK
+    assert outcome.passages

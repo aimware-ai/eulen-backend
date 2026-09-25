@@ -522,3 +522,66 @@ def test_a_search_result_url_is_normalised_on_the_way_in() -> None:
     )
 
     assert results[0].url == "https://example.com/a"
+
+
+# ------------------------------------------------------ what a provider hands back ---
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [[], {"web": []}, {"web": {"results": {}}}],
+    ids=["not-an-object", "web-not-an-object", "results-not-a-list"],
+)
+async def test_a_brave_answer_of_the_wrong_shape_is_no_results(payload: object) -> None:
+    provider = BraveSearch(
+        "k", client=client(lambda r: httpx2.Response(200, json=payload)), policy=POLICY
+    )
+
+    assert await provider.search("q", language="en", limit=5, timeout=1.0) == ()
+
+
+async def test_a_result_that_is_not_an_object_or_has_a_blank_url_is_skipped() -> None:
+    payload = {
+        "web": {
+            "results": [
+                "a bare string",
+                {"url": "   ", "title": "blank"},
+                {"url": "https://example.org/kept", "title": "Kept"},
+            ]
+        }
+    }
+    provider = BraveSearch(
+        "k", client=client(lambda r: httpx2.Response(200, json=payload)), policy=POLICY
+    )
+
+    results = await provider.search("q", language="en", limit=5, timeout=1.0)
+
+    assert [result.url for result in results] == ["https://example.org/kept"]
+
+
+@pytest.mark.parametrize("payload", [["a list"], {"results": "not a list"}])
+async def test_a_tavily_answer_of_the_wrong_shape_is_no_results(payload: object) -> None:
+    class RecordingClient:
+        async def search(self, **_kwargs: object) -> object:
+            return payload
+
+    provider = TavilySearch("k", policy=POLICY)
+    provider._client = RecordingClient()
+
+    assert await provider.search("q", language="en", limit=5, timeout=1.0) == ()
+
+
+async def test_a_built_tavily_client_releases_its_pool_on_close() -> None:
+    """The SDK client is built lazily on first use, over a pool this provider owns — so
+    closing the provider closes that pool and forgets the client."""
+    provider = TavilySearch("k", policy=POLICY)
+    built = provider._resolve()
+    transport = provider._transport
+
+    assert built is provider._resolve()
+    assert transport is not None
+
+    await provider.aclose()
+
+    assert transport.is_closed
+    assert provider._client is None
