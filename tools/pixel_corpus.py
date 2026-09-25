@@ -594,7 +594,10 @@ def tydi_articles(
 
     ranked = [url for url, _ in per_article.most_common() if url not in exclude_urls]
     # Four times the articles needed, because the length floor is only checkable on full rows.
-    shortlist = pa.array(sorted(set(ranked[: count * 4])))
+    # Typed `string` rather than inferred: an empty `ranked` — every article excluded, or a
+    # language whose questions all lacked agreement — would otherwise make a null-typed
+    # array, and `is_in` refuses a value set whose type does not match the column.
+    shortlist = pa.array(sorted(set(ranked[: count * 4])), type=pa.string())
 
     rows_by_article: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
     for path in paths:

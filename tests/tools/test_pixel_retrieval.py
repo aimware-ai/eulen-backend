@@ -397,6 +397,19 @@ def test_a_warning_on_every_page_is_reported_once(tmp_path: Any) -> None:
     assert document.page_count == 3
 
 
+def test_the_cache_reports_the_engines_own_identity_and_capabilities(tmp_path: Any) -> None:
+    """§32.44 makes availability a probe and §7.6 makes handwriting a declared capability, so
+    the cache in front of the engine has to answer both on the engine's behalf rather than
+    claiming either for itself."""
+    from tools.pixel_retrieval import CachedOcr
+
+    cached = CachedOcr(_Engine(), tmp_path)
+
+    assert cached.name == "azure-document-intelligence"
+    assert cached.available() is True
+    assert cached.handles_handwriting() is False
+
+
 def test_the_cache_sits_in_front_of_the_engine_exactly_once(tmp_path: Any) -> None:
     from types import SimpleNamespace
 

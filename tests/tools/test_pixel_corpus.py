@@ -116,6 +116,20 @@ def test_a_passage_that_could_be_on_either_of_two_pages_is_refused() -> None:
     assert locate(" ".join(SPREAD), [twice, twice]) is None
 
 
+def test_a_passage_whose_end_edits_have_moved_labels_only_its_first_page() -> None:
+    """The tail floor is lower than the head's because a revision's small edits accumulate
+    towards the end of a long passage. Where they miss it, only the opening page is
+    labelled — the closing page is not guessed at from a weak match."""
+    words = [f"lexeme{index:03d}" for index in range(60)]
+    first_thirty = page(" ".join(words[:30]))
+
+    placed = locate(" ".join(words), [first_thirty])
+
+    assert placed is not None
+    assert (placed.first, placed.last) == (0, 0)
+    assert placed.tail is None
+
+
 def test_a_passage_too_short_to_place_is_refused() -> None:
     assert locate("سنة", [page("سنة")]) is None
 
