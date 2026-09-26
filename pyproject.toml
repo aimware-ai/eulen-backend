@@ -325,6 +325,10 @@ dev = [
     "mypy>=1.13",
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
+    # A test that hangs fails, named, rather than holding the runner until it is lost: a
+    # turn is followed over a stream that ends only when the turn does (§7.9), so a defect
+    # that loses a turn's last event would otherwise wait forever.
+    "pytest-timeout>=2.3",
     "factory-boy>=3.3",
     "coverage>=7.6",
     "pre-commit>=4.0",
@@ -631,6 +635,10 @@ ignore_missing_imports = true
 testpaths = ["tests"]
 asyncio_mode = "auto"
 addopts = "--strict-markers --strict-config"
+# Every test's ceiling, in seconds: far above what one test here is meant to take, far
+# below a runner's own limit, so a hang is one named failure with its stack rather than a
+# job that runs until its runner is lost.
+timeout = 300
 
 [tool.coverage.run]
 source = ["config", "eulen", "tools"]

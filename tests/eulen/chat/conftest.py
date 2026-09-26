@@ -20,6 +20,7 @@ are exercised directly, the way the worker drives them, in `test_jobs.py`.
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 from collections.abc import AsyncIterator, Callable, Coroutine, Sequence
 from dataclasses import replace
@@ -161,6 +162,13 @@ class InlineQueue:
     running: ClassVar[set[asyncio.Task[Any]]] = set()
     """Every turn any test in this process started, so none outlives its test."""
 
+    failures: ClassVar[list[BaseException]] = []
+    """What a turn raised on the worker. `execute` closes every failure it can foresee
+    itself, so anything reaching here is a defect — and the route following that turn would
+    otherwise wait for an end it will never be sent."""
+
+    SETTLE_SECONDS: ClassVar[float] = 60.0
+
     def __init__(self, app: FastAPI) -> None:
         self._app = app
         self.jobs: list[tuple[str, tuple[str, ...], str]] = []
@@ -173,13 +181,41 @@ class InlineQueue:
             runtime = getattr(self._app.state, STATE_ATTRIBUTE)
             task = asyncio.create_task(jobs.run_turn({jobs.STATE_KEY: runtime}, arguments[0]))
             InlineQueue.running.add(task)
-            task.add_done_callback(InlineQueue.running.discard)
+            task.add_done_callback(InlineQueue._finished)
+
+    @staticmethod
+    def _finished(task: asyncio.Task[Any]) -> None:
+        InlineQueue.running.discard(task)
+        if not task.cancelled() and (raised := task.exception()) is not None:
+            InlineQueue.failures.append(raised)
 
     @classmethod
     async def settle(cls) -> None:
-        """Wait for every started turn to reach its end — including what it starts next."""
-        while cls.running:
-            await asyncio.gather(*tuple(cls.running), return_exceptions=True)
+        """Wait for every turn this event loop started to reach its end — including what it
+        starts next — then fail with anything one of them raised.
+
+        Bounded: a turn still running `SETTLE_SECONDS` after its test is itself the defect,
+        and the failure names where each one is stuck rather than holding the suite.
+        """
+        loop = asyncio.get_running_loop()
+        # A turn from an earlier test's loop can never finish on this one.
+        cls.running.difference_update({task for task in cls.running if task.get_loop() is not loop})
+        try:
+            async with asyncio.timeout(cls.SETTLE_SECONDS):
+                while cls.running:
+                    await asyncio.gather(*tuple(cls.running), return_exceptions=True)
+        except TimeoutError:
+            where = io.StringIO()
+            for task in cls.running:
+                task.print_stack(file=where)
+                task.cancel()
+            cls.running.clear()
+            raise AssertionError(
+                f"Turns outlived their test by {cls.SETTLE_SECONDS}s:\n{where.getvalue()}"
+            ) from None
+        failures, cls.failures[:] = list(cls.failures), []
+        if failures:
+            raise AssertionError(f"A turn raised on the worker: {failures[0]!r}") from failures[0]
 
 
 def install(app: FastAPI, handler: Transport) -> ChatRuntime:

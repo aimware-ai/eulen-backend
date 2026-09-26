@@ -67,7 +67,7 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Final
+from typing import Any, Final, cast
 
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -1277,6 +1277,11 @@ async def _racing[T](work: Awaitable[T], interrupt: Interrupt | None) -> T:
     stop = asyncio.ensure_future(interrupt.wait())
     try:
         await asyncio.wait({task, stop}, return_when=asyncio.FIRST_COMPLETED)
+    except BaseException:
+        # The turn itself is being cancelled — its worker shutting down. The work must not
+        # outlive it, still holding an admission lease and a provider connection.
+        task.cancel()
+        raise
     finally:
         stop.cancel()
     if task.done():
@@ -1287,27 +1292,71 @@ async def _racing[T](work: Awaitable[T], interrupt: Interrupt | None) -> T:
     raise _StoppedError
 
 
+_END: Final = object()
+"""What `_racing_stream`'s pump hands over once the provider stream has ended."""
+
+
 async def _racing_stream[T](
     events: AsyncIterator[T], interrupt: Interrupt | None
 ) -> AsyncIterator[T]:
     """A provider stream, abandoned the moment `interrupt` fires (§7.9).
 
-    Abandoning it closes it: the provider connection is dropped, which is what stops the
-    model generating tokens nobody will read, and §20.2's admission lease is returned by
-    the stream's own unwinding.
+    **One task drives the stream from its first event to its last** (`pump`), and the turn
+    races the interrupt against that task's next event. Driving each `anext` in a task of
+    its own would not do: the client holds its whole-stream deadline in `asyncio.timeout`,
+    which belongs to the task that entered it, so a stream stepped from task to task would
+    lose the one bound §20.5's honest failure has.
+
+    Abandoning it closes it, in the task that opened it: the provider connection is
+    dropped, which is what stops the model generating tokens nobody will read, and §20.2's
+    admission lease is returned by the stream's own unwinding.
     """
-    iterator = aiter(events)
+    if interrupt is None:
+        async for event in events:
+            yield event
+        return
+
+    received: asyncio.Queue[object] = asyncio.Queue(maxsize=1)
+
+    async def pump() -> None:
+        try:
+            async for event in events:
+                await received.put(event)
+            await received.put(_END)
+        finally:
+            closer = getattr(events, "aclose", None)
+            if closer is not None:
+                await closer()
+
+    pumping = asyncio.ensure_future(pump())
     try:
         while True:
-            try:
-                event = await _racing(anext(iterator), interrupt)
-            except StopAsyncIteration:
+            _check(interrupt)
+            item = await _racing(_next_pumped(received, pumping), interrupt)
+            if item is _END:
                 return
-            yield event
+            yield cast(T, item)
     finally:
-        closer = getattr(iterator, "aclose", None)
-        if closer is not None:
-            await closer()
+        pumping.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await pumping
+
+
+async def _next_pumped(received: asyncio.Queue[object], pumping: asyncio.Future[None]) -> object:
+    """The pump's next event — or, where the stream failed, the stream's own error."""
+    getting = asyncio.ensure_future(received.get())
+    either: set[asyncio.Future[Any]] = {getting, pumping}
+    try:
+        await asyncio.wait(either, return_when=asyncio.FIRST_COMPLETED)
+    except BaseException:
+        getting.cancel()
+        raise
+    if getting.done():
+        return getting.result()
+    getting.cancel()
+    pumping.result()
+    # The pump finished cleanly before this read began: its end marker is waiting.
+    return await received.get()
 
 
 def now() -> datetime:
