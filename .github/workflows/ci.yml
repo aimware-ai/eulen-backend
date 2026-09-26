@@ -34,6 +34,13 @@
 # per image (see the `Procfile`); CI does not, because a pipeline whose parser was absent
 # would skip exactly the tests that prove the parser works -- and the coverage floor would
 # then fail the build for a reason that reads as unrelated.
+#
+# **A dispatched run may name the tests it runs** (`tests`, below). Every push and pull
+# request still runs the whole gate. A named selection runs lint, types and the build in
+# full, and pytest over only those paths — and skips the coverage floor, because one
+# aggregate percentage over a subset of the suite measures the subset, not the codebase.
+# It is how a change is verified against the tests it materially affects without paying
+# for the other thirty minutes; it is never a substitute for the full gate on a merge.
 
 name: CI
 
@@ -42,6 +49,15 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      tests:
+        description: >-
+          Space-separated pytest paths or node ids to run instead of the whole suite.
+          Empty runs the full gate, coverage floor included.
+        required: false
+        default: ""
+        type: string
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -194,9 +210,14 @@ jobs:
             libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-noto-core
           uv run --frozen python -c "import weasyprint; print('WeasyPrint', weasyprint.__version__)"
 
+      # The selection reaches the shell as an environment variable rather than as an
+      # interpolated expression, so a dispatch input is data to pytest and never script to
+      # bash. Unquoted on purpose: several paths are several arguments.
       - name: pytest
         id: pytest
-        run: uv run --frozen coverage run -m pytest -r s
+        env:
+          SELECTED_TESTS: ${{ inputs.tests }}
+        run: uv run --frozen coverage run -m pytest -r s $SELECTED_TESTS
 
       # The report is written before the floor is enforced, and written even when the suite
       # failed, so the one run where somebody needs to see what was and was not covered is
@@ -207,6 +228,7 @@ jobs:
         run: uv run --frozen coverage xml --fail-under=0
 
       - name: Coverage floor
+        if: ${{ !inputs.tests }}
         run: uv run --frozen coverage report
 
       # §10.13's Tier 1, wired as a merge gate. Deterministic, zero inference, and it runs

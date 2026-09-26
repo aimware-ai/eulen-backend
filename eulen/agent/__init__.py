@@ -12,5 +12,5 @@ silently when a watched page changes shape (§32.48).
 
 Owns `scheduled_tasks`, `task_runs`, `deep_research_runs`, `council_sessions`,
 `council_takes`, `skills`, `skill_publications`, `study_groups`,
-`study_group_members`, `study_group_invites` (§4.2).
+`study_group_members`, `study_group_invites`, `study_group_reports` (§4.2).
 """

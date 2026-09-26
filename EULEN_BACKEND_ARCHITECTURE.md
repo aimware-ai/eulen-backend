@@ -231,7 +231,7 @@ Tables are grouped by the functional area that owns them. One package owns each 
 | Table | Purpose | Notable columns |
 |---|---|---|
 | `threads` | One conversation | `id`, `user_id`, `title null`, `title_generated bool`, `archived_at null`, `shared_thread_id null` (§16.5) |
-| `messages` | Append-only message DAG (§7.1) | `id`, `thread_id`, `parent_message_id null`, `role enum('user','assistant','tool','system_note')`, `content text not null` (never null — §9.3), `reasoning_content text null`, `deleted_at null`, `branch_root_id`, `sequence` |
+| `messages` | Append-only message DAG (§7.1) | `id`, `thread_id`, `parent_message_id null`, `role enum('user','assistant','tool','system_note')`, `author_user_id null` (§16.5.1; null means the thread's creator), `content text not null` (never null — §9.3), `reasoning_content text null`, `deleted_at null`, `branch_root_id`, `sequence` |
 | `generations` | One model invocation, reattachable (§7.5) | `id`, `message_id`, `status enum('queued','streaming','complete','failed','cancelled')`, `reasoning_effort`, `purpose`, `usage_input_tokens`, `usage_cached_input_tokens`, `usage_output_tokens`, `provider_request_id null`, `error_code null` |
 | `message_citations` | Grounding, per quoted span (§10.12) | `message_id`, `chunk_id`, `quote text`, `char_start`, `char_end`, `verified bool` |
 | `attachments` | Uploaded file, immutable, content-addressed (§7.6) | `id`, `owner_user_id`, `storage_key`, `mime`, `bytes`, `sha256`, `ingest_status`, `ingest_engine`, `page_count null` |
@@ -1440,6 +1440,27 @@ This document is that implementation phase, so it answers them, marked as decide
 
 **[ARCHITECTURE — §32.55]**
 
+#### 16.5.1 The shared thread, as built
+
+A shared thread is an **ordinary thread with more than one participant** — `threads.shared_thread_id` names the group, `messages.author_user_id` names who wrote each message, and nothing models a second kind of conversation. The mechanics below close the gap `EULEN_BACKEND_IMPLEMENTATION_PLAN.md` §14 recorded on 2026-09-24. **[ARCHITECTURE — §32.55; founder decisions 2026-09-26 where marked]**
+
+| Question | Answer | Rationale |
+|---|---|---|
+| How a thread is shared | Its **creator** shares one of their own threads through a group they are a `contributor` or `owner` of; one group at a time; idempotent. Everything already in it becomes readable to every member | Sharing is posting to the group, so it takes the posting role. Moving a thread between groups silently would end one group's access without anyone in it deciding that |
+| Unsharing | The thread's creator, or the group's owner ("manage"). The messages stay in the thread, readable by its creator | The creator decides what they publish; the owner decides what is in their group |
+| Who reads, who posts | Every member reads. The creator and any `contributor` or `owner` post — a turn, an edit, an alternative answer, or a Deep Research run. A `reader` who tries is told their role (`read_only`), not their plan | §16.5's permission table. A reader's limit is the role they were invited at, so plan copy would be untrue |
+| Whose words | **Only a message's author edits or regenerates it**; both re-send the author's words as a new turn, and anyone else doing so would put words in their mouth. A message may be hidden (§7.4) by its author, the thread's creator, or the group's owner | Authorship is what a shared thread adds; moderation reaches content as well as membership |
+| The live gate | Every group action that *adds* — reading, posting, sharing, reporting, inviting — requires the actor's **current** `study_group_membership`, computed per request (§32.58). A suspended participant is refused with `not_entitled` and restored on re-upgrade with nothing stored. Actions that only *take away* — leaving, removing, unsharing, hiding, deleting, resolving a report — are never gated. A creator always **reads** their own thread; posting to a shared one is group participation and is gated like anyone's | §16.5's suspension rule under §19.5's pause-not-delete. A suspended owner must still be able to moderate, and a suspended member to leave |
+| Private context in a shared answer | **None.** A turn in a shared thread injects no memory, and the personal-material rung reads the student's own uploads only where an explicit scope names one (recorded as `not_checked_reason = shared_thread` otherwise). A Deep Research run reporting into a shared thread searches the same way. The profile's university and major still steer retrieval **[DECIDED — founder, 2026-09-26]** | The answer is read by the whole group; automatic retrieval would publish a student's private upload, and memory would publish what Eulen knows about them. An explicit scope is the student bringing their own material to the group |
+| Memory and titles | §11.3's judge files a fact in the **author's** memory, replaying that message's own lineage rather than the thread's active path; the title call is attributed to the participant whose turn's reservation paid for it | Filing one student's words in another's memory would be a poisoning path between students; `w_aux` was charged to the payer, not the creator |
+| Concurrency | Every append to a thread takes the thread's row lock and reads the tip of the active path under it, so two participants sending at once extend the conversation instead of forking it. Every write that changes a group's membership or what is shared into it takes the group's row lock | Without the first, simultaneous turns fork silently (§7.3); without the second, a share could land after the removal that should have undone it |
+| Leaving and removal | Any member but the owner leaves by removing themselves; the owner removes anyone else. **The departing member's shared threads become private** — a creator can always post in their own thread, so a removed member would otherwise keep speaking to the group. Their messages in other threads stay, as theirs | The owner cannot leave: ownership has no succession, and deleting the group is the owner's way out |
+| Deletion | The owner deletes the group: a flag (`study_groups.deleted_at`), not a row deletion; every thread shared through it becomes private; memberships, invites and reports are retained; an outstanding invite no longer redeems. Idempotent | Nothing a student does destroys a row (§4.6), and a report must outlive the group it was filed in for an abuse investigation to find it |
+| Reports | A member reports someone else's visible message in one of the group's shared threads, with an optional note; one report per member per message. **The owner alone** reads them and resolves each by removing the member (which closes every open report against them as `member_removed`) or dismissing it. **No notification is raised** — §17.4's six categories are decided; the owner's own group listing carries the count of open reports. Building reports is a founder decision of 2026-09-26; raising no notification is **[DERIVED — §17.4]** | §16.5's report → owner removal, without reopening a decided enum |
+| Member names | The member list carries each member's own `display_name` (null where they set none); soft-deleted accounts are omitted **[DECIDED — founder, 2026-09-26]** | Authorship is unreadable as bare ids; §4.6 hides a deleted account from every response |
+
+Routes: `GET /v1/study-groups` (the caller's groups, their role, and — for the owner — open reports), `DELETE /v1/study-groups/{id}`, `GET /v1/study-groups/{id}/threads` (cursor-paginated), `PUT`/`DELETE /v1/study-groups/{id}/threads/{thread_id}`, `POST`/`GET /v1/study-groups/{id}/reports`, `POST /v1/study-groups/{id}/reports/{report_id}/dismiss`, and `DELETE /v1/study-groups/{id}/members/{user_id}` for both removal and leaving. The thread and message routes of §26.2 serve every participant, not only a thread's creator.
+
 ---
 
 ## 17. Dashboard, Streak, Recap & Notifications
@@ -2120,6 +2141,7 @@ A versioned REST + SSE API under `/v1`, OpenAPI-documented by FastAPI's own sche
 | Export | `POST /v1/exports`, `GET /v1/exports/{id}` |
 | Skills | `GET/POST /v1/skills`, `PATCH/DELETE /v1/skills/{id}`, `POST /v1/skills/{id}/publish`, `GET /v1/skills/community` |
 | Agent tasks | `GET/POST /v1/tasks`, `PATCH/DELETE /v1/tasks/{id}`, `GET /v1/tasks/{id}/runs` |
+| Study groups | `GET/POST /v1/study-groups`, `DELETE /v1/study-groups/{id}`, `POST /v1/study-groups/{id}/invites`, `POST /v1/study-groups/join`, `GET /v1/study-groups/{id}/members`, `DELETE /v1/study-groups/{id}/members/{user_id}` (remove, or leave), `GET /v1/study-groups/{id}/threads`, `PUT/DELETE /v1/study-groups/{id}/threads/{thread_id}`, `GET/POST /v1/study-groups/{id}/reports`, `POST /v1/study-groups/{id}/reports/{report_id}/dismiss` (§16.5.1) |
 | Dashboard | `GET /v1/dashboard` (404-equivalent for Idle, §17.1) |
 | Usage & billing | `GET /v1/usage`, `POST /v1/billing/checkout`, `POST /v1/billing/portal`, `POST /v1/billing/overage`, `POST /v1/billing/redeem-key` |
 | Notifications | `GET /v1/notifications`, `PATCH /v1/notifications/{id}`, `GET /v1/events` (SSE) |
@@ -2714,8 +2736,8 @@ Each record states the decision, the constraint that determines it, the alternat
 **Decision.** Escape creates; **Mach and Escape join by single-use expiring invite, Idle excluded** (founder, 2026-08-21); **invite-only, no discovery** (founder, 2026-08-21); owner/contributor/reader permissions; **each participant's turns draw against their own windows and entitlements** (architecture); report-and-remove moderation.
 **Constraint.** The blueprint fixes scope and tier and explicitly defers permission model, invite mechanism and usage attribution to the implementation phase, which this document is. Pooling usage would let one student's window be drained by others and would deliver a hard block for reasons the blocked student can neither see nor control — which the disclosed-limits principle forbids.
 **Ruled out.** All-Escape membership (would make the feature unreachable in practice); Idle participation (founder decision — a shared thread is a paid-tier capability); an open share link (one leak makes a private thread world-readable); pooled usage (above).
-**Status.** Creation tier, membership tier and invite model are founder decisions. **Usage attribution and the permission model remain this document's own decisions and are overturnable.**
-**Governs.** §16.5.
+**Status.** Creation tier, membership tier and invite model are founder decisions. **Usage attribution and the permission model remain this document's own decisions and are overturnable.** The shared thread's own mechanics (§16.5.1) were built on 2026-09-26; within them, excluding private context from a shared answer, building reports, deletion and leaving, and showing members' display names to each other are founder decisions of that date; that a report raises no notification is derived from §17.4's decided categories.
+**Governs.** §16.5, §16.5.1.
 
 ### 32.56 Notification delivery
 **Decision.** In-app via the SSE events stream plus email at MVP, with durable `notifications` rows and a transport-agnostic model.

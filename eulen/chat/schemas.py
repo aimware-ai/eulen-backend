@@ -27,7 +27,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from eulen.chat.models import GenerationStatus, MessageRole
+from eulen.chat.models import GenerationStatus, MessageRole, Thread
 from eulen.knowledge.scope import ScopeKind
 
 TurnText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -85,6 +85,12 @@ class MessageResponse(BaseModel):
     id: uuid.UUID
     parent_message_id: uuid.UUID | None
     role: MessageRole
+    author_user_id: uuid.UUID
+    """Who wrote it — on an assistant message, the participant whose turn produced it.
+
+    In a private thread always the student reading it; in a shared one, what a client
+    renders "who said this" from, against the group's member list (§16.5)."""
+
     content: str
     reasoning_content: str | None
     """The model's thinking on an assistant turn, or null (§4.2).
@@ -118,8 +124,27 @@ class ThreadResponse(BaseModel):
     """Null until the first turn names it — rendered as untitled rather than as a
     fabricated stand-in."""
 
+    creator_user_id: uuid.UUID
+    """Who opened the thread — the one participant who may rename, archive or unshare it."""
+
+    study_group_id: uuid.UUID | None
+    """The study group this thread is shared through, or null for a private thread (§16.5)."""
+
     archived_at: datetime | None
     created_at: datetime
+
+    @classmethod
+    def of(cls, thread: Thread) -> ThreadResponse:
+        """The response for one thread row — one builder for every route that returns one,
+        so a private and a shared thread can never be described differently."""
+        return cls(
+            id=thread.id,
+            title=thread.title,
+            creator_user_id=thread.user_id,
+            study_group_id=thread.shared_thread_id,
+            archived_at=thread.archived_at,
+            created_at=thread.created_at,
+        )
 
 
 class ThreadPage(BaseModel):

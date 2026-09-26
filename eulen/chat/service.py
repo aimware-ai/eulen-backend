@@ -11,14 +11,24 @@ there says so:
 
 | Action | What happens here |
 |---|---|
-| Edit a past message | `fork` — a new message with the *same* `parent_message_id` |
-| Resend the latest | `fork` on the same parent; the new subtree becomes active |
-| Resend an earlier one | `fork` — identical to an edit whose content did not change |
-| Alternative response | `fork` on the assistant side, with sampling varied (§7.3) |
+| Edit a past message | `append` under the edited message's *own* parent |
+| Resend the latest | `append` under the same parent; the new subtree becomes active |
+| Resend an earlier one | `append` — identical to an edit whose content did not change |
+| Alternative response | `append` under the same parent, with sampling varied (§7.3) |
 
-So there is one `fork`, not four functions that would drift apart. What differs between
-the rows is which message the caller passes, which is the client's decision rather than
-the backend's.
+So a fork is not a function of its own: it is `append` given a parent that already has a
+child, which is exactly what `chat/turn.py::prepare` does for all four rows. What differs
+between them is which parent the caller passes, which is the client's decision rather
+than the backend's.
+
+**A shared thread is an ordinary thread with more than one participant** (§16.5, §32.55).
+Nothing here models a second kind of conversation: `threads.shared_thread_id` names the
+study group a thread is shared through, `messages.author_user_id` names who wrote each
+message, and the participant lookups below decide who may reach a thread at which of
+§16.5's three roles. **Appends to one thread are serialised** (`hold`), because two
+participants sending at once would otherwise both read the same tip of the active path
+and fork the conversation silently — a hazard a thread with one author could only hit by
+racing themselves.
 
 **The active path resolves by most-recent sibling** (§7.1, §7.3). Where a parent has
 several children, the newest is the live branch — that is what makes an edit's subtree
@@ -38,12 +48,14 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any, Final
 
 import sqlalchemy as sa
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts import errors
 from eulen.chat.models import (
     Generation,
     GenerationStatus,
@@ -82,11 +94,15 @@ async def create_thread(session: AsyncSession, user_id: uuid.UUID) -> Thread:
 async def thread_for(
     session: AsyncSession, thread_id: uuid.UUID, user_id: uuid.UUID
 ) -> Thread | None:
-    """One thread, scoped to its owner.
+    """One thread, scoped to its creator.
 
     The tenant filter is in the query rather than in a check after it, because §32.21 puts
     the security boundary in application code and a filter that runs is stronger than a
     comparison somebody has to remember to write.
+
+    What only a thread's creator may do goes through this — renaming, archiving, sharing,
+    and pointing a scheduled task at it. What any participant may do goes through
+    `thread_for_participant` below.
     """
     found = await session.execute(
         select(Thread).where(Thread.id == thread_id, Thread.user_id == user_id)
@@ -94,7 +110,11 @@ async def thread_for(
     return found.scalars().first()
 
 
-_ROLE_RANK: dict[str, int] = {"reader": 0, "contributor": 1, "owner": 2}
+READER: Final = "reader"
+CONTRIBUTOR: Final = "contributor"
+OWNER: Final = "owner"
+
+_ROLE_RANK: Final[dict[str, int]] = {READER: 0, CONTRIBUTOR: 1, OWNER: 2}
 """§16.5's three study-group permissions, ordered by what each may do.
 
 Plain strings rather than `eulen.agent`'s own enum: §1 makes the functional-area
@@ -106,64 +126,251 @@ Postgres has no `=` between an enum and the `VARCHAR` a bound string arrives as,
 uncast comparison failed on every call.
 """
 
+_MEMBERS = sa.table(
+    "study_group_members",
+    sa.column("group_id", postgresql.UUID(as_uuid=True)),
+    sa.column("user_id", postgresql.UUID(as_uuid=True)),
+    sa.column("role", sa.Text()),
+)
+"""`study_group_members`, read **by table name**.
+
+The same reason `message_citations.chunk_id` references `corpus_chunks` by name rather
+than by import (§1): the row the participant lookups read belongs to `eulen.agent`, which
+chat must not import without inverting the one-way dependency the functional areas are
+grouped by. "No package writes another's tables directly" (§4.2) is a rule about writes;
+these are reads, through a name rather than a foreign model.
+"""
+
+
+def _participant(statement: Select[Any], user_id: uuid.UUID, min_role: str) -> Select[Any]:
+    """Narrow `statement` (which selects from `threads`) to threads `user_id` may reach at
+    `min_role` or above.
+
+    The thread's own creator always satisfies every role — §16.5's owner already has every
+    permission a lesser role does — so an absent membership row never locks a creator out
+    of their own thread. Anyone else reaches it only through a membership row in the group
+    the thread is shared into, so a private thread (`shared_thread_id` null) joins nothing
+    and admits its creator alone.
+    """
+    admitted = tuple(role for role, rank in _ROLE_RANK.items() if rank >= _ROLE_RANK[min_role])
+    return statement.outerjoin(
+        _MEMBERS,
+        sa.and_(
+            _MEMBERS.c.group_id == Thread.shared_thread_id,
+            _MEMBERS.c.user_id == user_id,
+        ),
+    ).where(
+        sa.or_(
+            Thread.user_id == user_id,
+            sa.cast(_MEMBERS.c.role, sa.Text()).in_(admitted),
+        )
+    )
+
 
 async def thread_for_participant(
-    session: AsyncSession, thread_id: uuid.UUID, user_id: uuid.UUID, *, min_role: str = "reader"
+    session: AsyncSession, thread_id: uuid.UUID, user_id: uuid.UUID, *, min_role: str = READER
 ) -> Thread | None:
-    """A thread its owner may always reach, or a shared one an active group member may
-    reach at `min_role` or above (§16.5, §32.55).
+    """A thread its creator may always reach, or a shared one a group member may reach at
+    `min_role` or above (§16.5, §32.55).
 
-    **Additive, and the only caller is `eulen/agent/router.py`.** `chat/router.py`'s own
-    thread and message endpoints keep calling the owner-only `thread_for` above
-    unchanged — this is Phase 10's own resolver for its own study-group-scoped
-    endpoints, not a replacement for Phase 6's.
-
-    Reads `study_group_members` **by table name**, the same reason
-    `message_citations.chunk_id` references `corpus_chunks` by name rather than by
-    import (§1): the row this function needs to read belongs to `eulen.agent`, which
-    chat must not import without inverting the one-way dependency the functional areas
-    are grouped by. "No package writes another's tables directly" (§4.2) is a rule
-    about writes; this is a read, through a name rather than a foreign model.
-
-    The thread's own creator always satisfies every role — §16.5's owner already has
-    every permission a lesser role does — so an absent membership row never locks a
-    creator out of their own thread.
+    Every thread-scoped route a participant may use resolves its thread here: reading at
+    `reader`, sending a turn or starting Deep Research at `contributor`, and moderating at
+    `owner`. A private thread answers exactly as `thread_for` does.
 
     **This checks group membership only, not the acting participant's current
-    entitlement.** §32.58 makes dormancy computed rather than materialised — a member
-    who has since dropped to Idle keeps their `study_group_members` row exactly as it
-    was — so a suspended participant is never represented as a stored status here. The
-    caller (`eulen/agent/router.py`) additionally checks `principal.entitlements` before
-    admitting the action, the same live check every other dormant capability in this
-    backend is gated by.
+    entitlement.** §32.58 makes dormancy computed rather than materialised — a member who
+    has since dropped to Idle keeps their `study_group_members` row exactly as it was — so
+    a suspended participant is never represented as a stored status here. The routes
+    additionally check `principal.entitlements` before admitting the action, the same live
+    check every other dormant capability in this backend is gated by.
     """
-    members = sa.table(
-        "study_group_members",
-        sa.column("group_id", postgresql.UUID(as_uuid=True)),
-        sa.column("user_id", postgresql.UUID(as_uuid=True)),
-        sa.column("role", sa.Text()),
-    )
-    threshold = _ROLE_RANK.get(min_role, _ROLE_RANK["reader"])
-    admitted_roles = tuple(role for role, rank in _ROLE_RANK.items() if rank >= threshold)
-
     found = await session.execute(
-        select(Thread)
-        .outerjoin(
-            members,
-            sa.and_(
-                members.c.group_id == Thread.shared_thread_id,
-                members.c.user_id == user_id,
-            ),
-        )
-        .where(
-            Thread.id == thread_id,
-            sa.or_(
-                Thread.user_id == user_id,
-                sa.cast(members.c.role, sa.Text()).in_(admitted_roles),
-            ),
-        )
+        _participant(select(Thread).where(Thread.id == thread_id), user_id, min_role)
     )
     return found.scalars().first()
+
+
+async def message_for_participant(
+    session: AsyncSession, message_id: uuid.UUID, user_id: uuid.UUID, *, min_role: str = READER
+) -> tuple[Message, Thread] | None:
+    """One message and its thread, where `user_id` may reach the thread at `min_role`.
+
+    Returns both because every caller needs both: the message to act on and the thread to
+    prove the caller may. One query rather than two reads, so there is no window in which
+    the access answered is not the access acted on. Whether the caller may act on *this
+    message* — only its author edits it, for one — is the route's question, answered from
+    `author_of`.
+    """
+    found = await session.execute(
+        _participant(
+            select(Message, Thread)
+            .join(Thread, Thread.id == Message.thread_id)
+            .where(Message.id == message_id),
+            user_id,
+            min_role,
+        )
+    )
+    row = found.first()
+    if row is None:
+        return None
+    return row[0], row[1]
+
+
+def _admits(thread: Thread, user_id: uuid.UUID, *, entitled: bool, acting: bool) -> bool:
+    """Whether a participant's **current** plan lets them into this thread (§16.5, §19.5).
+
+    `entitled` is the caller's live `study_group_membership`. A private thread needs none
+    of it. A shared thread does, from everyone — including its creator, whenever they
+    `act` in it, because posting where a whole group reads is group participation, and a
+    participant who has dropped to Idle is suspended from the group until they return
+    (§16.5, computed rather than stored per §32.58). The one thing that never needs it is
+    a creator *reading* their own thread: nothing they wrote becomes unreadable to them.
+    """
+    if thread.shared_thread_id is None:
+        return True
+    if thread.user_id == user_id and not acting:
+        return True
+    return entitled
+
+
+async def readable(
+    session: AsyncSession, thread_id: uuid.UUID, user_id: uuid.UUID, *, entitled: bool
+) -> Thread:
+    """The thread, if this participant may read it right now; otherwise the typed refusal.
+
+    `not_found` where they are no participant at all (§21.2 — the thread does not exist to
+    them), and `not_entitled` where they are one whose plan no longer admits them, because
+    that thread visibly exists to them and the remedy is theirs to take (§16.5).
+    """
+    thread = await thread_for_participant(session, thread_id, user_id)
+    if thread is None:
+        raise errors.not_found()
+    if not _admits(thread, user_id, entitled=entitled, acting=False):
+        raise errors.not_entitled()
+    return thread
+
+
+async def postable(
+    session: AsyncSession, thread_id: uuid.UUID, user_id: uuid.UUID, *, entitled: bool
+) -> Thread:
+    """The thread, if this participant may post in it right now; otherwise the typed refusal.
+
+    Posting is a turn, an edit, an alternative answer, or a Deep Research run. The creator
+    and any `contributor` or `owner` of the thread's group may (§16.5). Three refusals, each
+    telling the participant the truth they need: `not_found` for someone who cannot read
+    the thread at all, `read_only` for a `reader`, and `not_entitled` for anyone whose plan
+    no longer admits them.
+    """
+    thread = await thread_for_participant(session, thread_id, user_id, min_role=CONTRIBUTOR)
+    if thread is None:
+        if await thread_for_participant(session, thread_id, user_id) is None:
+            raise errors.not_found()
+        raise errors.read_only()
+    if not _admits(thread, user_id, entitled=entitled, acting=True):
+        raise errors.not_entitled()
+    return thread
+
+
+def author_of(message: Message, thread: Thread) -> uuid.UUID:
+    """Who wrote `message` (§16.5).
+
+    The one place `messages.author_user_id`'s null is read: a row written before a thread
+    could be shared was necessarily written by, or for, the thread's creator.
+    """
+    return message.author_user_id if message.author_user_id is not None else thread.user_id
+
+
+async def hold(session: AsyncSession, thread_id: uuid.UUID) -> None:
+    """Lock the thread's row until this transaction ends, serialising appends to it.
+
+    Every writer that extends a thread takes this before reading where to append, so the
+    read and the write are one decision. Without it, two participants of a shared thread
+    sending at once both read the same tip and each appends beneath it — a silent fork
+    that hides one of the two turns on a branch (§7.3) nobody asked for.
+    """
+    await session.execute(select(Thread.id).where(Thread.id == thread_id).with_for_update())
+
+
+def tip(path: Sequence[Message]) -> Message | None:
+    """Where a new turn attaches: the last message on the active path, or `None`."""
+    return path[-1] if path else None
+
+
+async def extend(
+    session: AsyncSession,
+    thread: Thread,
+    *,
+    role: MessageRole,
+    content: str,
+    author: uuid.UUID,
+) -> Message:
+    """Append at the tip of the active path, under the thread's lock.
+
+    For a message that continues the conversation rather than answering a particular
+    message — a Deep Research report or a task's result arriving in the thread it was
+    started from. Appending at the tip is what "the thread's next message" means; a
+    message with no parent would instead be a second root, and because the newest root
+    wins the active path (§7.3), it would hide the whole conversation behind a branch.
+    """
+    await hold(session, thread.id)
+    parent = tip(await active_path(session, thread.id))
+    return await append(session, thread, role=role, content=content, parent=parent, author=author)
+
+
+async def share(session: AsyncSession, thread: Thread, group_id: uuid.UUID) -> Thread:
+    """Share `thread` through a study group (§16.5).
+
+    The caller has already decided the thread may be shared — `eulen/agent` owns what a
+    group is and who may share into one. This package owns the column, so this is where it
+    is written (§4.2).
+    """
+    thread.shared_thread_id = group_id
+    await session.flush()
+    return thread
+
+
+async def unshare(session: AsyncSession, thread: Thread) -> Thread:
+    """Make a shared thread private again. Idempotent."""
+    thread.shared_thread_id = None
+    await session.flush()
+    return thread
+
+
+async def unshare_group(
+    session: AsyncSession, group_id: uuid.UUID, *, created_by: uuid.UUID | None = None
+) -> None:
+    """Unshare every thread shared through `group_id`, or only those `created_by` made.
+
+    The whole group when it is deleted; one participant's threads when they leave or are
+    removed, because a thread its creator can still post in would otherwise keep a removed
+    member speaking to the group.
+    """
+    statement = (
+        sa.update(Thread).where(Thread.shared_thread_id == group_id).values(shared_thread_id=None)
+    )
+    if created_by is not None:
+        statement = statement.where(Thread.user_id == created_by)
+    await session.execute(statement)
+    await session.flush()
+
+
+async def shared_threads(
+    session: AsyncSession,
+    group_id: uuid.UUID,
+    *,
+    limit: int,
+    before: datetime | None = None,
+) -> list[Thread]:
+    """A page of the threads shared through a group, newest first (§16.5, §26.3).
+
+    Cursor-based for the reason `threads_for` is: a list that grows at the head skips rows
+    under offset pagination whenever something is shared between two page loads.
+    """
+    query = select(Thread).where(Thread.shared_thread_id == group_id)
+    if before is not None:
+        query = query.where(Thread.created_at < before)
+    found = await session.execute(query.order_by(Thread.created_at.desc()).limit(limit))
+    return list(found.scalars().all())
 
 
 async def append(
@@ -173,12 +380,16 @@ async def append(
     role: MessageRole,
     content: str,
     parent: Message | None,
+    author: uuid.UUID,
     reasoning_content: str | None = None,
 ) -> Message:
     """Add a message as a child of `parent`, extending the active path (§7.1).
 
     `sequence` is depth from the root, so two siblings share a number — which is what
     makes them alternatives rather than an ordering (see `Message.sequence`).
+
+    `author` is required rather than defaulted to the thread's creator, so that no writer
+    can record a shared thread's message as somebody else's by omission (§16.5).
     """
     identifier = uuid.uuid4()
     message = Message(
@@ -186,6 +397,7 @@ async def append(
         thread_id=thread.id,
         parent_message_id=parent.id if parent is not None else None,
         role=role,
+        author_user_id=author,
         content=content,
         reasoning_content=reasoning_content,
         sequence=(parent.sequence + 1) if parent is not None else 0,
@@ -218,38 +430,6 @@ async def _branch_root(
     if siblings.scalars().first() is not None:
         return identifier
     return parent.branch_root_id
-
-
-async def fork(
-    session: AsyncSession, thread: Thread, original: Message, *, content: str
-) -> Message:
-    """Insert a sibling beside `original` — §7.3's edit, resend and alternative.
-
-    **Nothing is overwritten and nothing is truncated** (§7.3). The new message takes the
-    *same* `parent_message_id` as the one it stands beside, so both subtrees survive and
-    the newest becomes the active path. That single property is what makes an edit
-    non-destructive and what the branch indicator counts.
-    """
-    parent = await _parent_of(session, original)
-    forked = await append(
-        session,
-        thread,
-        role=original.role,
-        content=content,
-        parent=parent,
-    )
-    logger.info(
-        "Thread forked",
-        extra={"thread_id": str(thread.id), "forked_from_sequence": original.sequence},
-    )
-    return forked
-
-
-async def _parent_of(session: AsyncSession, message: Message) -> Message | None:
-    if message.parent_message_id is None:
-        return None
-    found = await session.execute(select(Message).where(Message.id == message.parent_message_id))
-    return found.scalars().first()
 
 
 async def active_path(session: AsyncSession, thread_id: uuid.UUID) -> list[Message]:
@@ -285,6 +465,29 @@ async def active_path(session: AsyncSession, thread_id: uuid.UUID) -> list[Messa
     return path
 
 
+async def lineage(session: AsyncSession, message: Message) -> list[Message]:
+    """The root-to-`message` chain `message` was written at the end of, deleted rows
+    excluded — the conversation exactly as its author saw it (§7.1, §7.4).
+
+    Not the active path: the active path is the thread's *present*, and once anyone forks
+    the thread above a message, that message is no longer on it. §11.3's judge asks about
+    "the student's most recent message", and in a shared thread the present's most recent
+    message can be another participant's — so a job asking about one message reads that
+    message's own ancestry. One query, and the walk in memory, for `active_path`'s reason.
+    """
+    found = await session.execute(select(Message).where(Message.thread_id == message.thread_id))
+    by_id = {row.id: row for row in found.scalars().all()}
+    chain: list[Message] = []
+    cursor: Message | None = by_id.get(message.id, message)
+    while cursor is not None:
+        if cursor.deleted_at is None:
+            chain.append(cursor)
+        parent_id = cursor.parent_message_id
+        cursor = by_id.get(parent_id) if parent_id is not None else None
+    chain.reverse()
+    return chain
+
+
 async def branch_of(session: AsyncSession, message: Message) -> Branch:
     """Where this message sits among its siblings (§7.3)."""
     found = await session.execute(
@@ -303,26 +506,6 @@ async def branch_of(session: AsyncSession, message: Message) -> Branch:
         1,
     )
     return Branch(position=position, total=len(siblings))
-
-
-async def message_for(
-    session: AsyncSession, message_id: uuid.UUID, user_id: uuid.UUID
-) -> tuple[Message, Thread] | None:
-    """One message and its thread, scoped to the owner.
-
-    Returns both because every caller needs both: the message to act on and the thread to
-    prove the caller may. A join rather than two reads, so there is no window in which the
-    ownership answered is not the ownership acted on.
-    """
-    found = await session.execute(
-        select(Message, Thread)
-        .join(Thread, Thread.id == Message.thread_id)
-        .where(Message.id == message_id, Thread.user_id == user_id)
-    )
-    row = found.first()
-    if row is None:
-        return None
-    return row[0], row[1]
 
 
 async def soft_delete(session: AsyncSession, message: Message, at: datetime) -> Message:

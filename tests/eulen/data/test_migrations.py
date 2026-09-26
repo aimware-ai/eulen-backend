@@ -226,6 +226,8 @@ async def test_migrations_apply_to_an_empty_database_and_roll_back(
         "account_export_status",
         # §33.1 item 5's confirmed `visual+text` page-ranking signal.
         "page_embedding_role",
+        # §16.5's shared threads: how an owner closed a report.
+        "study_group_report_resolution",
     }
     assert after_types == set()
 
@@ -330,6 +332,8 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         # confirmatory run on an independent corpus settled the retrieval question
         # (`eval/pixel/confirmatory-v1/PREREGISTRATION.md`).
         "corpus_page_embeddings",
+        # §16.5's shared threads: a member's report of a message to the group's owner.
+        "study_group_reports",
     }
 
 

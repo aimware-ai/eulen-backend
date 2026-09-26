@@ -86,6 +86,12 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
     **Only the student's own authored turn is a candidate** (§11.8). `candidate_from`
     refuses every other role, which is what keeps externally fetched content — a document,
     a tool result — out of the write path memory poisoning targets.
+
+    **The fact is the message's author's, never the thread creator's** (§16.5). In a shared
+    thread the two differ, and filing one student's words in another's memory would be a
+    poisoning path between students. The judge is replayed the message's own lineage
+    rather than the thread's active path, so "the student's most recent message" is this
+    one even after somebody has forked the thread above it.
     """
     runtime = _runtime(ctx)
     turn_id = uuid.UUID(message_id)
@@ -99,15 +105,13 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
         thread = await session.get(Thread, message.thread_id)
         if thread is None:  # pragma: no cover — a message always has its thread
             return "missing"
-        user_id = thread.user_id
-        thread_id = thread.id
-        written_at = message.created_at
+        user_id = service.author_of(message, thread)
         if not await lifecycle.claim(session, turn_id, lifecycle.now()):
             return "already_extracted"
 
     async with runtime.database.session() as session:
         existing = lifecycle.comparison_set(await memory_service.active(session, user_id))
-        path = await service.active_path(session, thread_id)
+        path = await service.lineage(session, message)
         subscription = await resolve_subscription(session, user_id)
         reservation_id = await _reservation_for(session, turn_id)
         student = await session.get(User, user_id)
@@ -124,7 +128,7 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
 
     request = InferenceRequest(
         messages=(
-            *wire_history([row for row in path if row.created_at <= written_at]),
+            *wire_history(path),
             WireMessage.user(lifecycle.instruction_message(existing)),
         ),
         purpose=Purpose.MEMORY_LIFECYCLE,
@@ -189,7 +193,13 @@ async def _reservation_for(session: AsyncSession, message_id: uuid.UUID) -> uuid
 
 
 async def generate_title(ctx: dict[str, Any], thread_id: str) -> str:
-    """§18.3's title call: once per thread, never over a name the student chose."""
+    """§18.3's title call: once per thread, never over a name the student chose.
+
+    **Attributed to the participant whose turn paid for it**, not to the thread's creator:
+    `w_aux` was folded into that turn's own reservation, and in a shared thread the first
+    turn may be another member's (§16.5's no pooling). The reservation and its payer are
+    read from the same generation row, so the two cannot disagree.
+    """
     runtime = _runtime(ctx)
     identifier = uuid.UUID(thread_id)
 
@@ -197,16 +207,15 @@ async def generate_title(ctx: dict[str, Any], thread_id: str) -> str:
         thread = await session.get(Thread, identifier)
         if thread is None or thread.title_generated:
             return "skipped"
-        user_id = thread.user_id
         path = await service.active_path(session, identifier)
+        latest = await _latest_turn(session, identifier)
+        if not path or latest is None:
+            return "skipped"
+        user_id, reservation_id = latest
         subscription = await resolve_subscription(session, user_id)
-        reservation_id = await _latest_reservation(session, identifier)
         student = await session.get(User, user_id)
         language = student.preferred_language.value if student is not None else None
         session.expunge_all()
-
-    if not path or reservation_id is None:
-        return "skipped"
 
     request = InferenceRequest(
         messages=titles.request_messages(wire_history(path)),
@@ -237,17 +246,25 @@ async def generate_title(ctx: dict[str, Any], thread_id: str) -> str:
     return "titled"
 
 
-async def _latest_reservation(session: AsyncSession, thread_id: uuid.UUID) -> uuid.UUID | None:
-    """The most recent reservation in this thread, for a call the thread caused."""
+async def _latest_turn(
+    session: AsyncSession, thread_id: uuid.UUID
+) -> tuple[uuid.UUID, uuid.UUID] | None:
+    """The most recent admitted turn in this thread, as `(payer, reservation_id)`.
+
+    `None` where no turn in the thread holds a reservation — nothing paid for the call the
+    thread would cause, so there is nothing to attribute it to.
+    """
     found = await session.execute(
-        select(Generation.reservation_id)
+        select(Generation.user_id, Generation.reservation_id)
         .join(MessageRow, MessageRow.id == Generation.message_id)
         .where(MessageRow.thread_id == thread_id)
         .order_by(Generation.created_at.desc())
         .limit(1)
     )
-    reservation_id: uuid.UUID | None = found.scalars().first()
-    return reservation_id
+    row = found.first()
+    if row is None or row.reservation_id is None:
+        return None
+    return row.user_id, row.reservation_id
 
 
 async def embed_memory(ctx: dict[str, Any], memory_id: str) -> str:

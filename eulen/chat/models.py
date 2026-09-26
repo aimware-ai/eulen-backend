@@ -22,7 +22,9 @@ this column rather than trusting the caller to.
 **Which §4.2 columns are here, and which wait.** `threads.shared_thread_id` arrives with
 Phase 10, which owns study groups (§16.5) and is the phase that can populate it —
 following the practice `users` already set. `messages.detected_language` arrived on
-exactly those terms with §10.2's router, which is the thing that detects it (§7.8).
+exactly those terms with §10.2's router, which is the thing that detects it (§7.8), and
+`messages.author_user_id` with the shared thread, which is the first place a message's
+author and its thread's creator can differ (§16.5).
 
 **`message_citations` is here rather than in `knowledge`, and that is §4.2's grouping
 rather than a convenience.** A citation hangs off a message and is read with one, so the
@@ -111,6 +113,16 @@ class Thread(Base, UserScopedMixin):
         # The thread list is "mine, newest first" and nothing else (§26.2), and cursor
         # pagination walks it in exactly that order (§26.3).
         Index("ix_threads_user_id_created_at", "user_id", "created_at"),
+        # A study group's shared threads, newest first — the same walk for a group's list
+        # (§16.5), and what unsharing a group's threads in bulk scans. Partial, because
+        # nearly every thread is private and indexing the null side would cost a write on
+        # every thread opened to serve a predicate nothing asks.
+        Index(
+            "ix_threads_shared_thread_id_created_at",
+            "shared_thread_id",
+            "created_at",
+            postgresql_where=text("shared_thread_id IS NOT NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -150,6 +162,10 @@ class Thread(Base, UserScopedMixin):
     — each participant's own turns draw against their own windows and entitlements — is
     enforced at the *turn*, by whichever participant is acting, never by reassigning
     ownership of the thread itself.
+
+    Written only through `eulen/chat/service.py`'s `share` and `unshare`: the column is
+    this package's, so `eulen/agent` decides *whether* a thread may be shared and this
+    package performs the write (§4.2: no package writes another's tables directly).
     """
 
 
@@ -166,6 +182,9 @@ class Message(Base):
         ForeignKeyConstraint(["thread_id"], ["threads.id"], name="fk_messages_thread_id_threads"),
         ForeignKeyConstraint(
             ["parent_message_id"], ["messages.id"], name="fk_messages_parent_message_id_messages"
+        ),
+        ForeignKeyConstraint(
+            ["author_user_id"], ["users.id"], name="fk_messages_author_user_id_users"
         ),
         # The active-path read walks a thread in order; the sibling count that renders
         # "2 / 3" groups by parent. Both run on every turn.
@@ -186,6 +205,22 @@ class Message(Base):
     """
 
     role: Mapped[MessageRole] = mapped_column(_enum(MessageRole, "message_role"), nullable=False)
+
+    author_user_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The participant whose action wrote this message (§16.5).
+
+    On a student turn, the student who sent it; on an assistant message, the student whose
+    turn, Deep Research run or task produced it — the one who was charged for it. In a
+    private thread that is always the thread's creator; in a shared one it is what makes
+    "who said this" answerable, what lets only a message's own author edit or regenerate
+    it, and what sends §11.3's memory extraction to the right student's store rather than
+    to the thread creator's.
+
+    **Null on every row written before study groups could share a thread**, and null means
+    the thread's creator — which is not an approximation: until then no thread could hold
+    anyone else's words. `author_of` in `eulen/chat/service.py` is the one place that
+    reading is made, so no caller interprets the null on its own.
+    """
 
     content: Mapped[str] = mapped_column(nullable=False)
     """The message text. **Never null** (§9.3, §4.2) — see this module's docstring."""

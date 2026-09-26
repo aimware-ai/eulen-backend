@@ -293,6 +293,16 @@ class SourceRequest:
     """Whose material the personal rung may read (§32.21). Never a hint: the rung filters
     on it, and a rung that ignored it would return another student's uploads."""
 
+    shared: bool = False
+    """Whether the answer this consultation grounds is read by a whole study group (§16.5).
+
+    A turn in a shared thread, or a Deep Research run reporting into one. The personal
+    rung then reads the student's own material **only where an explicit scope names it**
+    (§10.6) — a student who scopes a turn to their own Library item has chosen to bring it
+    to the group, while automatic retrieval choosing it for them would publish a private
+    upload's passages and title to everyone in the thread. Recorded as
+    `NotCheckedReason.SHARED_THREAD`, never as `empty`."""
+
     hint: str | None = None
     """§10.2's `scope_hint` — the topic worth searching for, in the student's own words.
 

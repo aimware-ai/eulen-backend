@@ -402,6 +402,7 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
                 url=monitoring_url or "",
                 known_fingerprint=known_fingerprint,
                 thread_id=thread_id,
+                author=user.id,
                 language=language,
                 subscription=subscription,
                 skill_body=skill_body,
@@ -410,6 +411,7 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
             outcome = await _run_deadline_prep(
                 collaborators,
                 thread_id=thread_id,
+                author=user.id,
                 instruction=instruction,
                 language=language,
                 subscription=subscription,
@@ -524,6 +526,7 @@ async def _run_monitoring(
     url: str,
     known_fingerprint: str | None,
     thread_id: uuid.UUID | None,
+    author: uuid.UUID,
     language: Language,
     subscription: Subscription,
     skill_body: str | None,
@@ -575,8 +578,8 @@ async def _run_monitoring(
         async with collaborators.database.session() as session:
             thread = await session.get(Thread, thread_id)
             if thread is not None:
-                message = await chat_service.append(
-                    session, thread, role=MessageRole.ASSISTANT, content=digest, parent=None
+                message = await chat_service.extend(
+                    session, thread, role=MessageRole.ASSISTANT, content=digest, author=author
                 )
                 result_ref = str(message.id)
     return _RunOutcome(surfaced=True, result_ref=result_ref or digest or result.excerpt)
@@ -640,6 +643,7 @@ async def _run_deadline_prep(
     collaborators: TaskCollaborators,
     *,
     thread_id: uuid.UUID | None,
+    author: uuid.UUID,
     instruction: str,
     language: Language,
     subscription: Subscription,
@@ -707,8 +711,8 @@ async def _run_deadline_prep(
         async with collaborators.database.session() as session:
             thread = await session.get(Thread, thread_id)
             if thread is not None:
-                message = await chat_service.append(
-                    session, thread, role=MessageRole.ASSISTANT, content=text, parent=None
+                message = await chat_service.extend(
+                    session, thread, role=MessageRole.ASSISTANT, content=text, author=author
                 )
                 result_ref = str(message.id)
 

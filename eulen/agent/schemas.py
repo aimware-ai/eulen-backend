@@ -5,14 +5,16 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 from decimal import Decimal
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from eulen.agent.models import (
     CouncilStatus,
     DeepResearchStatus,
     DeepResearchStopReason,
     GroupRole,
+    ReportResolution,
     ScheduleKind,
     SkillProvenance,
     TaskKind,
@@ -175,6 +177,13 @@ class StudyGroupResponse(BaseModel):
     id: uuid.UUID
     name: str
     owner_user_id: uuid.UUID
+    role: GroupRole
+    """The caller's own role in this group (§16.5)."""
+
+    open_reports: int | None
+    """Reports awaiting the owner's decision — for the owner only, `null` for everyone
+    else. How an owner learns a report is waiting (§16.5), since §17.4's six notification
+    categories are decided and none of them is this."""
 
 
 class InviteRequest(BaseModel):
@@ -202,8 +211,39 @@ class RedeemInviteRequest(BaseModel):
 class MemberResponse(BaseModel):
     model_config = ConfigDict(frozen=True)
 
+    group_id: uuid.UUID
     user_id: uuid.UUID
     role: GroupRole
+    display_name: str | None
+    """The name the member chose for themselves, or null where they set none (§5.4's
+    optional profile). What a client renders a shared thread's authors by."""
+
+
+class ReportRequest(BaseModel):
+    """`POST /v1/study-groups/{id}/reports` (§16.5)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    message_id: uuid.UUID
+    note: Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)] | None = None
+    """What the reporter wants the owner to know. Read by the owner and nobody else."""
+
+
+class ReportResponse(BaseModel):
+    """One report, as the owner reads it — and as the reporter is told it was filed."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: uuid.UUID
+    group_id: uuid.UUID
+    thread_id: uuid.UUID
+    message_id: uuid.UUID
+    reporter_user_id: uuid.UUID
+    reported_user_id: uuid.UUID
+    note: str | None
+    resolution: ReportResolution | None
+    resolved_at: datetime | None
+    created_at: datetime
 
 
 __all__ = [
@@ -217,6 +257,8 @@ __all__ = [
     "MemberResponse",
     "PublicationDecisionRequest",
     "RedeemInviteRequest",
+    "ReportRequest",
+    "ReportResponse",
     "SkillPatch",
     "SkillRequest",
     "SkillResponse",

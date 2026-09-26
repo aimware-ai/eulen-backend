@@ -169,6 +169,50 @@ async def test_soft_deleted_messages_and_superseded_memories_are_included(
     assert any(row["status"] == "superseded" for row in rows(files["user_memories.jsonl"]))
 
 
+async def test_messages_written_in_another_students_shared_thread_are_the_subjects(
+    session: AsyncSession,
+) -> None:
+    """§16.5: a student's turns in a thread someone else shared with them are part of their
+    record — their `generations` point at those messages — while the other participants'
+    words in that thread are not."""
+    subject_id = await seed(session)
+    creator = User(email="creator@example.edu.jo", email_verified_at=datetime.now(UTC))
+    session.add(creator)
+    await session.flush()
+    theirs = Thread(user_id=creator.id, shared_thread_id=uuid.uuid4())
+    session.add(theirs)
+    await session.flush()
+    opener = Message(
+        thread_id=theirs.id,
+        role=MessageRole.USER,
+        author_user_id=creator.id,
+        content="The creator's own question",
+        branch_root_id=uuid.uuid4(),
+        sequence=0,
+    )
+    session.add(opener)
+    await session.flush()
+    session.add(
+        Message(
+            thread_id=theirs.id,
+            parent_message_id=opener.id,
+            role=MessageRole.USER,
+            author_user_id=subject_id,
+            content="The subject's turn in a shared thread",
+            branch_root_id=opener.branch_root_id,
+            sequence=1,
+        )
+    )
+    await session.commit()
+
+    files = entries((await account_export.assemble(session, subject_id)).as_zip())
+    exported = {row["content"] for row in rows(files["messages.jsonl"])}
+
+    assert "The subject's turn in a shared thread" in exported
+    assert "The creator's own question" not in exported
+    assert "What is enthalpy?" in exported, "their own threads are still whole"
+
+
 async def test_the_manifest_references_object_keys_rather_than_inlining_objects(
     session: AsyncSession,
 ) -> None:

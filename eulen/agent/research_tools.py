@@ -160,6 +160,9 @@ class SearchContext:
     rung_ceiling: int
     descent_seconds: float
     embed: EmbedFn | None = None
+    shared: bool = False
+    """Whether the run reports into a thread shared through a study group (§16.5), so its
+    searches leave the student's own uploads unread (`SourceRequest.shared`)."""
 
 
 async def _run_search(
@@ -193,6 +196,7 @@ async def _run_search(
         university_id=context.university_id,
         major_id=context.major_id,
         user_id=context.user_id,
+        shared=context.shared,
         background=True,
     )
     grounding = await retrieval.descend(

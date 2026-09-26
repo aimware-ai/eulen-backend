@@ -368,6 +368,78 @@ async def test_one_students_upload_is_absent_to_another(database: Database) -> N
     assert other.state is CapabilityState.ABSENT
 
 
+# --------------------------------------------------- a shared answer (§16.5) ---
+
+
+async def _own_upload(database: Database) -> tuple[uuid.UUID, uuid.UUID]:
+    """One student and one of their own uploads that matches the turn: `(owner, document)`."""
+    async with database.session() as session:
+        owner = User(email=f"shared-{uuid.uuid4().hex}@example.edu.jo")
+        session.add(owner)
+        await session.flush()
+        document = await corpus.add_document(
+            session,
+            kind=DocumentKind.USER_UPLOAD,
+            title="Private revision notes",
+            language="en",
+            licence_cleared_at=datetime.now(UTC),
+            owner_user_id=owner.id,
+        )
+        await corpus.add_chunk(
+            session,
+            document,
+            body=PASSAGE,
+            order_index=0,
+            english_configuration="english",
+            arabic_configuration="arabic",
+        )
+        return owner.id, document.id
+
+
+@pytest.mark.parametrize("scope", [None, Scope(kind=ScopeKind.COURSE_CONTEXT)])
+async def test_a_shared_answer_leaves_the_students_own_uploads_unread(
+    database: Database, scope: Scope | None
+) -> None:
+    """A turn in a shared thread is answered for a whole study group, so automatic retrieval
+    must not publish a student's private upload to it — recorded as its own reason, never as
+    `empty`, because the rung was not asked."""
+    owner_id, _ = await _own_upload(database)
+
+    outcome = await _rung(database, owned=True).search(
+        _request(user_id=owner_id, shared=True, scope=scope)
+    )
+
+    assert outcome.state is CapabilityState.NOT_CHECKED
+    assert outcome.not_checked_reason is NotCheckedReason.SHARED_THREAD
+    assert outcome.passages == ()
+
+
+@pytest.mark.parametrize("kind", [ScopeKind.ATTACHMENT, ScopeKind.LIBRARY_ITEM])
+async def test_a_shared_answer_reads_the_material_the_student_named(
+    database: Database, kind: ScopeKind
+) -> None:
+    """Explicitly scoping a group turn to their own item is the student bringing it to the
+    group, which is theirs to decide."""
+    owner_id, document_id = await _own_upload(database)
+
+    outcome = await _rung(database, owned=True).search(
+        _request(user_id=owner_id, shared=True, scope=Scope(kind=kind, ids=(document_id,)))
+    )
+
+    assert outcome.state is CapabilityState.OK
+
+
+async def test_a_shared_answer_still_reads_course_material(database: Database) -> None:
+    """Only the student's own material is private; the book library answers a group turn
+    exactly as it answers a private one."""
+    async with database.session() as session:
+        await _write(session, PASSAGE)
+
+    outcome = await _rung(database).search(_request(shared=True))
+
+    assert outcome.state is CapabilityState.OK
+
+
 @pytest.mark.parametrize("owned", [False, True])
 async def test_both_internal_rungs_are_always_available(database: Database, owned: bool) -> None:
     """They need nothing beyond the Postgres this backend already requires — no key, no

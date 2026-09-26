@@ -57,7 +57,7 @@ from decimal import Decimal
 from enum import Enum
 from typing import Any, Final
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.inspection import inspect
 
@@ -196,7 +196,8 @@ async def assemble(session: AsyncSession, subject_user_id: uuid.UUID) -> Archive
     **Every query is scoped to this one account, and the two that cannot be are scoped
     through it.** `messages` and `message_citations` carry no `user_id` — a message
     belongs to a thread and a citation to a message — so both are reached through the
-    subject's own threads rather than by a filter on a column they do not have. That is
+    subject's own threads, and through the messages the subject authored in threads shared
+    with them (§16.5), rather than by a filter on a column they do not have. That is
     the same tenant boundary §32.21 puts in application code everywhere else, applied to
     the one surface that reads a person's entire record.
 
@@ -210,8 +211,16 @@ async def assemble(session: AsyncSession, subject_user_id: uuid.UUID) -> Archive
 
     threads = select(Thread).where(Thread.user_id == subject_user_id)
     thread_ids = select(Thread.id).where(Thread.user_id == subject_user_id).scalar_subquery()
-    messages = select(Message).where(Message.thread_id.in_(thread_ids))
-    message_ids = select(Message.id).where(Message.thread_id.in_(thread_ids)).scalar_subquery()
+    # The subject's messages are those in their own threads **and** those they wrote in
+    # threads other students shared with them through a study group (§16.5) — the second
+    # half is where their turns there live, and without it the `generations` below would
+    # reference messages the archive does not contain. Other participants' words in those
+    # threads are theirs, and stay out.
+    subjects_messages = or_(
+        Message.thread_id.in_(thread_ids), Message.author_user_id == subject_user_id
+    )
+    messages = select(Message).where(subjects_messages)
+    message_ids = select(Message.id).where(subjects_messages).scalar_subquery()
     documents = select(Document).where(Document.user_id == subject_user_id)
     document_ids = select(Document.id).where(Document.user_id == subject_user_id).scalar_subquery()
     tasks = select(ScheduledTask).where(ScheduledTask.user_id == subject_user_id)

@@ -283,6 +283,10 @@ async def execute(run_id: uuid.UUID, collaborators: RunCollaborators) -> None:
         await session.flush()
         user_id = run.user_id
         thread_id = run.thread_id
+        # Read as the run starts rather than when it was requested: a report lands where the
+        # thread is *now*, so a thread shared since the request is a group's report (§16.5).
+        thread = await session.get(Thread, thread_id)
+        shared = thread is not None and thread.shared_thread_id is not None
         query = run.query
         language = user.preferred_language
         university_id = user.university_id
@@ -328,6 +332,7 @@ async def execute(run_id: uuid.UUID, collaborators: RunCollaborators) -> None:
 
         search_context = SearchContext(
             user_id=user_id,
+            shared=shared,
             language=language.value,
             university_id=university_id,
             major_id=major_id,
@@ -405,6 +410,7 @@ async def execute(run_id: uuid.UUID, collaborators: RunCollaborators) -> None:
                 passages_gathered=tuple(budget.gathered.values()),
                 dial=dial,
                 thread_id=thread_id,
+                author=user_id,
             )
             await _finish(
                 collaborators.database,
@@ -475,9 +481,11 @@ async def _synthesise_and_publish(
     passages_gathered: tuple[Passage, ...],
     dial: ReasoningTemperature,
     thread_id: uuid.UUID,
+    author: uuid.UUID,
 ) -> uuid.UUID:
     """§12.3's final pass, §10.12's citation guarantee applied to the whole run's
-    report, and the report published as the thread's next assistant message."""
+    report, and the report published as the thread's next assistant message — at the tip
+    of its active path, under the thread's lock, authored by the student who ran it."""
     rendered = passages.block(list(passages_gathered))
     body = rendered if rendered is not None else "No passages were retrieved."
     base = (*transcript, WireMessage.user(f"{body}\n\n{SYNTHESIS_INSTRUCTION}"))
@@ -521,8 +529,8 @@ async def _synthesise_and_publish(
         thread = await session.get(Thread, thread_id)
         if thread is None:  # pragma: no cover — invariant: the run's own thread
             raise RuntimeError("Deep Research run's thread no longer exists.")
-        message = await chat_service.append(
-            session, thread, role=MessageRole.ASSISTANT, content=current, parent=None
+        message = await chat_service.extend(
+            session, thread, role=MessageRole.ASSISTANT, content=current, author=author
         )
         for citation in checked:
             if citation.chunk_id is None:

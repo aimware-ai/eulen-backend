@@ -300,7 +300,7 @@ Phase 10 added the Escape-tier agentic layer — Deep Research with its
 statistical stop condition, Council with panelists that differ by a trailing
 role message rather than by a system prompt (§32.32), agent tasks over §14.2's
 five scheduling semantics, skills with structurally capped privilege (§32.50),
-and study groups. Phase 11 added the workspace — Library, Writer's three
+and study groups with shared threads (§16.5.1). Phase 11 added the workspace — Library, Writer's three
 sub-editors over structured JSON with attributable assistant edits (§32.54),
 flashcards and quizzes, diagrams as validated specifications (§32.70), and
 export with correct Arabic shaping in DOCX, XLSX, PPTX and PDF.

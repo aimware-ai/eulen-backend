@@ -364,6 +364,25 @@ conversation, and the product has no such operation — asking for another answe
 (§7.3's alternative response), which is a different route.
 """
 
+READ_ONLY: Final = LocalisedText(
+    en="Your role in this group is to read, so you can see this conversation but not post in it.",
+    ar="دورك في هذه المجموعة هو القراءة، لذا يمكنك الاطلاع على هذه المحادثة دون المشاركة فيها.",
+)
+"""§16.5's `reader` role, met at a thread they can see and tried to post in.
+
+**Not the plan's fault, and deliberately not worded like `NOT_ENTITLED`.** A reader's plan
+may include everything; what limits them is the role they were invited at, and copy that
+suggested an upgrade would be selling something that cannot help. It states the role and
+promises no remedy, because no route changes a member's role.
+"""
+
+NOT_GROUP_OWNER: Final = LocalisedText(
+    en="Only this group's owner can do that.",
+    ar="لا يمكن القيام بذلك إلا لمالك هذه المجموعة.",
+)
+"""§16.5's owner permission — invite, remove, delete, read reports — asked for by another
+member. States who can, and nothing about plans: no upgrade makes a member an owner."""
+
 CONTEXT_TOO_LARGE: Final = LocalisedText(
     en=(
         "That message is too long for me to work with, even on its own. "

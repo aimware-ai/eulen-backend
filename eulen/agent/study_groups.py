@@ -1,5 +1,5 @@
-"""Study groups: creation, single-use invites, membership, and moderation (§16.5,
-§32.55).
+"""Study groups: creation, single-use invites, membership, shared threads, and moderation
+(§16.5, §32.55).
 
 **Escape creates; Mach and Escape join by invite; Idle is excluded** (§32.55,
 founder decision). **No stored membership status** (§32.58) — whether a member may
@@ -11,12 +11,23 @@ re-upgrade never requires a write here.
 against their own windows and their own entitlements, because `chat/turn.py` meters
 every request against the *acting* principal's own subscription regardless of whose
 thread it is — this module adds no metering of its own, it only decides who may reach
-the thread at all (`eulen/chat/service.py::thread_for_participant`).
+a thread at all (`eulen/chat/service.py::thread_for_participant`).
 
 **Invites are single-use, expiring, and signed by hash — never an open link** (§16.5).
 The same `hashlib.sha256`-of-token pattern §19.6's activation keys use: a leaked
 database row must not be a leaked invite, and a token is bound to the group and the
 role it admits at the moment it is redeemed, not before.
+
+**A shared thread is one of a participant's own threads, shared through a group.** Its
+creator — a `contributor` or the `owner` — decides to share it, and may unshare it again;
+the owner may unshare any of them. The column is `chat`'s (`threads.shared_thread_id`), so
+this module decides and `eulen/chat/service.py` writes (§4.2).
+
+**Every write that changes who is in a group, or what is shared into it, holds the group's
+row lock** (`_locked`). Sharing checks membership and then writes; removal deletes the
+membership and then unshares the member's threads. Interleaved without a lock, a share
+could land just after the removal that should have undone it, and a removed member would
+keep posting to the group through their own thread.
 """
 
 from __future__ import annotations
@@ -24,16 +35,27 @@ from __future__ import annotations
 import hashlib
 import secrets
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
 from eulen.accounts.entitlements import entitlements_for
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Subscription
-from eulen.agent.models import GroupRole, StudyGroup, StudyGroupInvite, StudyGroupMember
+from eulen.agent.models import (
+    GroupRole,
+    ReportResolution,
+    StudyGroup,
+    StudyGroupInvite,
+    StudyGroupMember,
+    StudyGroupReport,
+)
+from eulen.chat import service as chat_service
+from eulen.chat.models import Message, Thread
 
 TOKEN_BYTES: int = 32
 """Entropy of a raw invite token, before hashing — matching §19.6's activation-key
@@ -50,8 +72,23 @@ class InviteInvalidError(ValueError):
     learns nothing from which one they got (§21.2)."""
 
 
+class GroupConflictError(ValueError):
+    """A well-formed request this group's state cannot honour — the owner leaving a group
+    that has no succession, a thread already shared through another group, a member
+    reporting their own words. The message says which, for the client rather than for the
+    student (`errors.invalid_scope`'s split)."""
+
+
+class ReadOnlyMemberError(ValueError):
+    """A `reader` asked to do what only a `contributor` or the owner may (§16.5)."""
+
+
 def _hash(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _now(now: datetime | None) -> datetime:
+    return now if now is not None else datetime.now(UTC)
 
 
 async def create_group(
@@ -71,11 +108,75 @@ async def create_group(
     return group
 
 
+async def live_group(session: AsyncSession, group_id: uuid.UUID) -> StudyGroup | None:
+    """The group, unless it does not exist or its owner deleted it."""
+    group = await session.get(StudyGroup, group_id)
+    if group is None or group.deleted_at is not None:
+        return None
+    return group
+
+
+async def membership(
+    session: AsyncSession, group_id: uuid.UUID, user_id: uuid.UUID
+) -> StudyGroupMember | None:
+    found = await session.execute(
+        select(StudyGroupMember).where(
+            StudyGroupMember.group_id == group_id, StudyGroupMember.user_id == user_id
+        )
+    )
+    return found.scalars().first()
+
+
+@dataclass(frozen=True, slots=True)
+class GroupListing:
+    """One of a student's groups, as their own group list shows it."""
+
+    group: StudyGroup
+    role: GroupRole
+    open_reports: int | None
+    """Unresolved reports awaiting the owner, or `None` for anyone but the owner — how an
+    owner learns a report is waiting without §17.4 gaining a seventh category."""
+
+
+async def groups_of(session: AsyncSession, user_id: uuid.UUID) -> list[GroupListing]:
+    """Every live group this student belongs to, newest first.
+
+    Listed whatever the student's plan is now: a suspended member's groups are paused, not
+    gone (§19.5), and seeing them is how they know what re-upgrading restores — and how
+    they leave one.
+    """
+    found = await session.execute(
+        select(StudyGroup, StudyGroupMember.role)
+        .join(StudyGroupMember, StudyGroupMember.group_id == StudyGroup.id)
+        .where(StudyGroupMember.user_id == user_id, StudyGroup.deleted_at.is_(None))
+        .order_by(StudyGroup.created_at.desc(), StudyGroup.id)
+    )
+    rows = found.all()
+    owned = [group.id for group, role in rows if role is GroupRole.OWNER]
+    open_counts: dict[uuid.UUID, int] = {}
+    if owned:
+        counted = await session.execute(
+            select(StudyGroupReport.group_id, func.count())
+            .where(StudyGroupReport.group_id.in_(owned), StudyGroupReport.resolved_at.is_(None))
+            .group_by(StudyGroupReport.group_id)
+        )
+        open_counts = {group_id: int(count) for group_id, count in counted.all()}
+    return [
+        GroupListing(
+            group=group,
+            role=role,
+            open_reports=open_counts.get(group.id, 0) if role is GroupRole.OWNER else None,
+        )
+        for group, role in rows
+    ]
+
+
 async def create_invite(
     session: AsyncSession,
     group: StudyGroup,
     *,
     requesting_user_id: uuid.UUID,
+    subscription: Subscription,
     role: GroupRole,
     ttl_hours: int,
     now: datetime | None = None,
@@ -85,14 +186,19 @@ async def create_invite(
 
     Never `owner`: ownership has no succession mechanism (`StudyGroup`'s own
     docstring), so an invite can only ever admit a contributor or a reader.
+
+    Admitting someone new is taking part in the group, so an owner who has dropped to
+    Idle — suspended, like any other participant (§16.5) — may moderate the group they
+    have but not grow it until they return.
     """
     if group.owner_user_id != requesting_user_id:
         raise NotGroupOwnerError
+    if not entitlements_for(subscription).study_group_membership:
+        raise errors.not_entitled()
     if role is GroupRole.OWNER:
         raise InviteInvalidError("An invite cannot grant ownership.")
 
-    moment = now if now is not None else datetime.now(UTC)
-    expires_at = moment + timedelta(hours=ttl_hours)
+    expires_at = _now(now) + timedelta(hours=ttl_hours)
     token = secrets.token_urlsafe(TOKEN_BYTES)
     session.add(
         StudyGroupInvite(
@@ -121,8 +227,11 @@ async def redeem_invite(
 
     Gated on `study_group_membership`, not on `study_groups`: the latter is the *create*
     gate, Escape only, and reading it here refused every Mach student the founder
-    decision admits (§32.55)."""
-    moment = now if now is not None else datetime.now(UTC)
+    decision admits (§32.55).
+
+    An invite into a group its owner has since deleted is as invalid as an expired one.
+    """
+    moment = _now(now)
     if not entitlements_for(subscription).study_group_membership:
         raise errors.not_entitled()
 
@@ -132,13 +241,10 @@ async def redeem_invite(
     invite = found.scalars().first()
     if invite is None or invite.redeemed_at is not None or invite.expires_at <= moment:
         raise InviteInvalidError("This invite is not valid.")
+    if await live_group(session, invite.group_id) is None:
+        raise InviteInvalidError("This invite is not valid.")
 
-    existing = await session.execute(
-        select(StudyGroupMember).where(
-            StudyGroupMember.group_id == invite.group_id, StudyGroupMember.user_id == user.id
-        )
-    )
-    if existing.scalars().first() is not None:
+    if await membership(session, invite.group_id, user.id) is not None:
         raise InviteInvalidError("Already a member of this group.")
 
     invite.redeemed_at = moment
@@ -155,34 +261,264 @@ async def remove_member(
     *,
     requesting_user_id: uuid.UUID,
     target_user_id: uuid.UUID,
+    now: datetime | None = None,
 ) -> None:
-    """Report-and-remove moderation (§16.5): only the owner may remove a member."""
+    """Report-and-remove moderation, and leaving (§16.5).
+
+    The owner removes anyone but themselves; any other member removes only themselves,
+    which is leaving. The owner cannot leave: ownership has no succession, so a group
+    without its owner would be a group nobody can moderate — deleting it is the owner's
+    way out.
+
+    **Whoever goes, their shared threads leave with them.** A thread's creator can always
+    post in it, so a removed member whose thread stayed shared would keep speaking to the
+    group they were removed from. The threads themselves stay theirs, and private.
+
+    An owner's removal also closes every open report against the member, as
+    `member_removed` — the remedy §16.5 names, taken. Leaving closes nothing: the reports
+    were about conduct in the group, and whether that is resolved is still the owner's call.
+
+    Removing somebody who is not a member is a no-op, not an error.
+    """
+    leaving = requesting_user_id == target_user_id
+    if not leaving and group.owner_user_id != requesting_user_id:
+        raise NotGroupOwnerError
+    if target_user_id == group.owner_user_id:
+        raise GroupConflictError("The owner cannot leave the group; delete it instead.")
+
+    await _locked(session, group)
+    member = await membership(session, group.id, target_user_id)
+    if member is None:
+        return
+    await session.delete(member)
+    await chat_service.unshare_group(session, group.id, created_by=target_user_id)
+    if not leaving:
+        await session.execute(
+            update(StudyGroupReport)
+            .where(
+                StudyGroupReport.group_id == group.id,
+                StudyGroupReport.reported_user_id == target_user_id,
+                StudyGroupReport.resolved_at.is_(None),
+            )
+            .values(resolution=ReportResolution.MEMBER_REMOVED, resolved_at=_now(now))
+        )
+    await session.flush()
+
+
+async def delete_group(
+    session: AsyncSession,
+    group: StudyGroup,
+    *,
+    requesting_user_id: uuid.UUID,
+    now: datetime | None = None,
+) -> None:
+    """The owner's "delete" (§16.5): the group disappears and every thread shared through
+    it becomes private to its creator again.
+
+    A flag rather than a row deletion (`StudyGroup.deleted_at`). Idempotent — a retried
+    delete is the same request, not a second decision — which is why it accepts a group
+    that is already deleted rather than going through `live_group`.
+    """
+    if group.owner_user_id != requesting_user_id:
+        raise NotGroupOwnerError
+    await session.refresh(group, with_for_update=True)
+    if group.deleted_at is not None:
+        return
+    group.deleted_at = _now(now)
+    await chat_service.unshare_group(session, group.id)
+    await session.flush()
+
+
+async def _locked(session: AsyncSession, group: StudyGroup) -> None:
+    """Take the group's row lock, and refuse a group deleted while we waited for it."""
+    await session.refresh(group, with_for_update=True)
+    if group.deleted_at is not None:
+        raise errors.not_found()
+
+
+async def members_of(
+    session: AsyncSession, group_id: uuid.UUID
+) -> list[tuple[StudyGroupMember, str | None]]:
+    """A group's members with the display name each chose, oldest membership first.
+
+    Names are what make a shared thread's authorship readable — `messages.author_user_id`
+    is an id, and a group's members are the people its participants already know. A
+    soft-deleted account is omitted, because §4.6 hides it from every response Eulen makes;
+    its messages remain, attributed to an id no longer on the list.
+    """
+    found = await session.execute(
+        select(StudyGroupMember, User.display_name)
+        .join(User, User.id == StudyGroupMember.user_id)
+        .where(StudyGroupMember.group_id == group_id, User.deleted_at.is_(None))
+        .order_by(StudyGroupMember.created_at, StudyGroupMember.id)
+    )
+    return [(member, name) for member, name in found.all()]
+
+
+# --------------------------------------------------------------------- shared threads ---
+
+
+async def share_thread(
+    session: AsyncSession, group: StudyGroup, thread: Thread, *, user_id: uuid.UUID
+) -> Thread:
+    """Share one of `user_id`'s own threads through `group` (§16.5).
+
+    The caller has already established that `thread` is `user_id`'s own. Sharing is
+    posting to the group, so it takes a `contributor` or the owner; everything already in
+    the thread becomes readable to every member, which is the point of sharing it.
+    Idempotent into the same group; a thread already shared through another group is
+    refused rather than silently moved, because moving it would end one group's access
+    without anyone in it deciding that.
+    """
+    await _locked(session, group)
+    member = await membership(session, group.id, user_id)
+    if member is None:
+        raise errors.not_found()
+    if member.role is GroupRole.READER:
+        raise ReadOnlyMemberError
+    if thread.shared_thread_id == group.id:
+        return thread
+    if thread.shared_thread_id is not None:
+        raise GroupConflictError("This thread is already shared through another group.")
+    return await chat_service.share(session, thread, group.id)
+
+
+async def unshare_thread(
+    session: AsyncSession, group: StudyGroup, thread: Thread, *, user_id: uuid.UUID
+) -> Thread:
+    """Make a thread shared through `group` private again (§16.5).
+
+    Its creator may, and so may the owner — "manage" is the owner's permission, and a
+    thread they judge should not be in their group is theirs to take out of it. Nobody
+    else may, and a thread that is not shared through this group is not found here.
+    """
+    if thread.shared_thread_id != group.id:
+        raise errors.not_found()
+    if user_id not in (thread.user_id, group.owner_user_id):
+        raise NotGroupOwnerError
+    return await chat_service.unshare(session, thread)
+
+
+# ------------------------------------------------------------------------- reports ---
+
+
+@dataclass(frozen=True, slots=True)
+class ReportListing:
+    report: StudyGroupReport
+    thread_id: uuid.UUID
+    """Where the reported message is, so the owner can read it in context."""
+
+
+async def report(
+    session: AsyncSession,
+    group: StudyGroup,
+    *,
+    reporter_user_id: uuid.UUID,
+    message_id: uuid.UUID,
+    note: str | None,
+) -> ReportListing:
+    """§16.5's report: a member flags a message in one of the group's shared threads to
+    its owner.
+
+    The message must be one the reporter can see — in a thread shared through this group,
+    not deleted — and somebody else's. A repeated report of the same message by the same
+    member is the same report, returned rather than duplicated, so one member cannot flood
+    the owner's list.
+    """
+    found = await chat_service.message_for_participant(session, message_id, reporter_user_id)
+    if found is None:
+        raise errors.not_found()
+    message, thread = found
+    if thread.shared_thread_id != group.id or message.deleted_at is not None:
+        raise errors.not_found()
+    author = chat_service.author_of(message, thread)
+    if author == reporter_user_id:
+        raise GroupConflictError("A member cannot report their own message.")
+
+    await session.execute(
+        insert(StudyGroupReport)
+        .values(
+            id=uuid.uuid4(),
+            group_id=group.id,
+            message_id=message.id,
+            reporter_user_id=reporter_user_id,
+            reported_user_id=author,
+            note=note,
+        )
+        .on_conflict_do_nothing(constraint="uq_study_group_reports_message_id_reporter_user_id")
+    )
+    stored = await session.execute(
+        select(StudyGroupReport).where(
+            StudyGroupReport.message_id == message.id,
+            StudyGroupReport.reporter_user_id == reporter_user_id,
+        )
+    )
+    return ReportListing(report=stored.scalars().one(), thread_id=thread.id)
+
+
+async def reports_of(
+    session: AsyncSession, group: StudyGroup, *, requesting_user_id: uuid.UUID
+) -> list[ReportListing]:
+    """The group's reports, newest first — the owner's alone to read (§16.5)."""
     if group.owner_user_id != requesting_user_id:
         raise NotGroupOwnerError
     found = await session.execute(
-        select(StudyGroupMember).where(
-            StudyGroupMember.group_id == group.id, StudyGroupMember.user_id == target_user_id
-        )
+        select(StudyGroupReport, Message.thread_id)
+        .join(Message, Message.id == StudyGroupReport.message_id)
+        .where(StudyGroupReport.group_id == group.id)
+        .order_by(StudyGroupReport.created_at.desc(), StudyGroupReport.id)
     )
-    member = found.scalars().first()
-    if member is not None:
-        await session.delete(member)
-        await session.flush()
+    return [ReportListing(report=row, thread_id=thread_id) for row, thread_id in found.all()]
 
 
-async def members_of(session: AsyncSession, group_id: uuid.UUID) -> list[StudyGroupMember]:
+async def dismiss_report(
+    session: AsyncSession,
+    group: StudyGroup,
+    report_id: uuid.UUID,
+    *,
+    requesting_user_id: uuid.UUID,
+    now: datetime | None = None,
+) -> ReportListing:
+    """The owner keeps the member and closes the report. Idempotent: a report already
+    closed — dismissed, or resolved by a removal — is returned as it stands."""
+    if group.owner_user_id != requesting_user_id:
+        raise NotGroupOwnerError
     found = await session.execute(
-        select(StudyGroupMember).where(StudyGroupMember.group_id == group_id)
+        select(StudyGroupReport, Message.thread_id)
+        .join(Message, Message.id == StudyGroupReport.message_id)
+        .where(StudyGroupReport.id == report_id, StudyGroupReport.group_id == group.id)
+        .with_for_update(of=StudyGroupReport)
     )
-    return list(found.scalars().all())
+    row = found.first()
+    if row is None:
+        raise errors.not_found()
+    stored, thread_id = row
+    if stored.resolved_at is None:
+        stored.resolution = ReportResolution.DISMISSED
+        stored.resolved_at = _now(now)
+        await session.flush()
+    return ReportListing(report=stored, thread_id=thread_id)
 
 
 __all__ = [
+    "GroupConflictError",
+    "GroupListing",
     "InviteInvalidError",
     "NotGroupOwnerError",
+    "ReadOnlyMemberError",
+    "ReportListing",
     "create_group",
     "create_invite",
+    "delete_group",
+    "dismiss_report",
+    "groups_of",
+    "live_group",
     "members_of",
+    "membership",
     "redeem_invite",
     "remove_member",
+    "report",
+    "reports_of",
+    "share_thread",
+    "unshare_thread",
 ]

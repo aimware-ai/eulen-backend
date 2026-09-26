@@ -5,11 +5,9 @@ single-use expiring invite; Idle is excluded**; ownership never transfers; the o
 moderates. An invite is a secret returned once and stored only as its hash, and every way a
 token can be wrong is refused identically so a prober learns nothing (§21.2).
 
-**What this module deliberately does not test is a shared thread** — `Thread.shared_thread_id`
-and `chat.service.thread_for_participant` exist, but no route yet shares a thread into a
-group. That is recorded as an open item (`EULEN_BACKEND_IMPLEMENTATION_PLAN.md` §14) rather
-than exercised here; the resolver's own rules are tested directly in
-`test_study_groups.py`.
+This module is the group's own lifecycle — creating, joining, listing, leaving, removing,
+deleting. What a group *shares* — threads, and the turns, reports and moderation inside
+them — is `test_shared_threads.py`.
 """
 
 from __future__ import annotations
@@ -24,8 +22,9 @@ import pytest
 from fastapi import status
 from sqlalchemy import select
 
-from eulen.accounts.subscriptions import Subscription, Tier
-from eulen.agent.models import GroupRole, StudyGroupInvite
+from eulen.accounts.models import User
+from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
+from eulen.agent.models import GroupRole, StudyGroup, StudyGroupInvite
 from eulen.agent.runtime import AgentRuntime
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.agent.conftest import signed_in
@@ -84,7 +83,14 @@ async def test_an_escape_student_creates_a_group_and_owns_it(
     members = await api.get(f"/v1/study-groups/{group_id}/members", headers=bearer(OWNER))
 
     assert members.status_code == status.HTTP_200_OK
-    assert members.json() == [{"user_id": str(owner_id), "role": GroupRole.OWNER.value}]
+    assert members.json() == [
+        {
+            "group_id": group_id,
+            "user_id": str(owner_id),
+            "role": GroupRole.OWNER.value,
+            "display_name": None,
+        }
+    ]
 
 
 @pytest.mark.parametrize("tier", [Tier.IDLE, Tier.MACH])
@@ -123,7 +129,12 @@ async def test_mach_and_escape_join_by_invite(
     joined = await _join(api, token)
 
     assert joined.status_code == status.HTTP_200_OK, joined.text
-    assert joined.json() == {"user_id": str(joiner_id), "role": GroupRole.READER.value}
+    assert joined.json() == {
+        "group_id": group_id,
+        "user_id": str(joiner_id),
+        "role": GroupRole.READER.value,
+        "display_name": None,
+    }
     members = await api.get(f"/v1/study-groups/{group_id}/members", headers=bearer(JOINER))
     assert {member["user_id"] for member in members.json()} >= {str(joiner_id)}
 
@@ -251,6 +262,9 @@ async def test_only_the_owner_invites_and_removes(
 
     assert invite.status_code == status.HTTP_403_FORBIDDEN
     assert remove_owner.status_code == status.HTTP_403_FORBIDDEN
+    # Not a plan refusal: no upgrade makes a member the owner, so the copy must not say so.
+    assert invite.json()["error"]["code"] == "not_group_owner"
+    assert remove_owner.json()["error"]["code"] == "not_group_owner"
 
     removed = await api.delete(
         f"/v1/study-groups/{group_id}/members/{joiner_id}", headers=bearer(OWNER)
@@ -289,3 +303,217 @@ async def test_a_group_is_invisible_to_anyone_outside_it(
     assert nowhere.status_code == status.HTTP_404_NOT_FOUND
     assert invite.status_code == status.HTTP_404_NOT_FOUND
     assert remove.status_code == status.HTTP_404_NOT_FOUND
+
+
+async def test_an_outsider_learns_nothing_even_about_a_group_that_exists(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """§21.2: owner-only routes answer a non-member exactly as they answer a missing group —
+    a `403` would confirm to someone probing ids that the group is real."""
+    await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
+    group_id = await _group(api)
+    await _on(api, identity, subscribe, JOINER, Tier.ESCAPE)
+
+    invite = await api.post(f"/v1/study-groups/{group_id}/invites", json={}, headers=bearer(JOINER))
+    delete = await api.delete(f"/v1/study-groups/{group_id}", headers=bearer(JOINER))
+
+    assert invite.status_code == delete.status_code == status.HTTP_404_NOT_FOUND
+
+
+# ----------------------------------------------------------------- the group list ---
+
+
+async def test_a_student_lists_their_groups_with_their_role_in_each(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """How a member who joined by invite finds the group again — and only the owner is shown
+    how many reports await them."""
+    owner_id = await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
+    group_id = await _group(api)
+    await _on(api, identity, subscribe, JOINER, Tier.MACH)
+    assert (await _join(api, await _invite(api, group_id))).status_code == status.HTTP_200_OK
+
+    owners = (await api.get("/v1/study-groups", headers=bearer(OWNER))).json()
+    joiners = (await api.get("/v1/study-groups", headers=bearer(JOINER))).json()
+
+    assert owners == [
+        {
+            "id": group_id,
+            "name": "Organic chemistry",
+            "owner_user_id": str(owner_id),
+            "role": GroupRole.OWNER.value,
+            "open_reports": 0,
+        }
+    ]
+    assert joiners == [
+        {
+            "id": group_id,
+            "name": "Organic chemistry",
+            "owner_user_id": str(owner_id),
+            "role": GroupRole.CONTRIBUTOR.value,
+            "open_reports": None,
+        }
+    ]
+
+
+async def test_a_suspended_member_still_sees_their_groups_but_not_inside_them(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """§16.5: a participant who drops to Idle is suspended, and restored on re-upgrade with
+    nothing lost — the membership row is never touched (§32.58)."""
+    await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
+    group_id = await _group(api)
+    joiner_id = await _on(api, identity, subscribe, JOINER, Tier.MACH)
+    assert (await _join(api, await _invite(api, group_id))).status_code == status.HTTP_200_OK
+
+    await subscribe(joiner_id, Tier.MACH, SubscriptionStatus.PAUSED)
+    listed = await api.get("/v1/study-groups", headers=bearer(JOINER))
+    inside = await api.get(f"/v1/study-groups/{group_id}/members", headers=bearer(JOINER))
+
+    assert [group["id"] for group in listed.json()] == [group_id]
+    assert inside.status_code == status.HTTP_403_FORBIDDEN
+    assert inside.json()["error"]["code"] == "not_entitled"
+
+    await subscribe(joiner_id, Tier.MACH)
+    restored = await api.get(f"/v1/study-groups/{group_id}/members", headers=bearer(JOINER))
+    assert restored.status_code == status.HTTP_200_OK
+
+
+async def test_a_suspended_owner_moderates_but_does_not_grow_the_group(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    owner_id = await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
+    group_id = await _group(api)
+    joiner_id = await _on(api, identity, subscribe, JOINER, Tier.MACH)
+    assert (await _join(api, await _invite(api, group_id))).status_code == status.HTTP_200_OK
+
+    await subscribe(owner_id, Tier.ESCAPE, SubscriptionStatus.PAUSED)
+    invite = await api.post(f"/v1/study-groups/{group_id}/invites", json={}, headers=bearer(OWNER))
+    removed = await api.delete(
+        f"/v1/study-groups/{group_id}/members/{joiner_id}", headers=bearer(OWNER)
+    )
+
+    assert invite.status_code == status.HTTP_403_FORBIDDEN
+    assert invite.json()["error"]["code"] == "not_entitled"
+    assert removed.status_code == status.HTTP_204_NO_CONTENT
+
+
+async def test_members_are_listed_under_the_names_they_chose(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """§16.5's visible permissions are only readable with names; a member who set none is
+    listed as having none, never as a fabricated one."""
+    await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
+    group_id = await _group(api)
+    joiner_id = await _on(api, identity, subscribe, JOINER, Tier.MACH)
+    assert (await _join(api, await _invite(api, group_id))).status_code == status.HTTP_200_OK
+    async with agent.database.session() as session:
+        joiner = await session.get(User, joiner_id)
+        assert joiner is not None
+        joiner.display_name = "Lina"
+
+    members = (await api.get(f"/v1/study-groups/{group_id}/members", headers=bearer(OWNER))).json()
+
+    assert [(member["role"], member["display_name"]) for member in members] == [
+        (GroupRole.OWNER.value, None),
+        (GroupRole.CONTRIBUTOR.value, "Lina"),
+    ]
+
+
+# ----------------------------------------------------------------- leaving, deleting ---
+
+
+async def test_a_member_leaves_by_removing_themselves(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
+    group_id = await _group(api)
+    joiner_id = await _on(api, identity, subscribe, JOINER, Tier.MACH)
+    assert (await _join(api, await _invite(api, group_id))).status_code == status.HTTP_200_OK
+
+    left = await api.delete(
+        f"/v1/study-groups/{group_id}/members/{joiner_id}", headers=bearer(JOINER)
+    )
+
+    assert left.status_code == status.HTTP_204_NO_CONTENT
+    assert (await api.get("/v1/study-groups", headers=bearer(JOINER))).json() == []
+    after = await api.get(f"/v1/study-groups/{group_id}/members", headers=bearer(JOINER))
+    assert after.status_code == status.HTTP_404_NOT_FOUND
+
+
+async def test_the_owner_cannot_leave_a_group_with_no_succession(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    owner_id = await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
+    group_id = await _group(api)
+
+    response = await api.delete(
+        f"/v1/study-groups/{group_id}/members/{owner_id}", headers=bearer(OWNER)
+    )
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert response.json()["error"]["code"] == "invalid_scope"
+
+
+async def test_the_owner_deletes_the_group_and_it_disappears_for_everyone(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """§16.5's "delete": a flag, not a row deletion — and an outstanding invite into the
+    deleted group is as dead as an expired one. Idempotent for the owner."""
+    await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
+    group_id = await _group(api)
+    outstanding = await _invite(api, group_id)
+    await _on(api, identity, subscribe, JOINER, Tier.MACH)
+
+    deleted = await api.delete(f"/v1/study-groups/{group_id}", headers=bearer(OWNER))
+    again = await api.delete(f"/v1/study-groups/{group_id}", headers=bearer(OWNER))
+
+    assert deleted.status_code == again.status_code == status.HTTP_204_NO_CONTENT
+    assert (await api.get("/v1/study-groups", headers=bearer(OWNER))).json() == []
+    members = await api.get(f"/v1/study-groups/{group_id}/members", headers=bearer(OWNER))
+    assert members.status_code == status.HTTP_404_NOT_FOUND
+    assert (await _join(api, outstanding)).status_code == status.HTTP_404_NOT_FOUND
+    async with agent.database.session() as session:
+        stored = await session.get(StudyGroup, uuid.UUID(group_id))
+        assert stored is not None and stored.deleted_at is not None
+
+
+async def test_only_the_owner_deletes_the_group(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
+    group_id = await _group(api)
+    await _on(api, identity, subscribe, JOINER, Tier.ESCAPE)
+    assert (await _join(api, await _invite(api, group_id))).status_code == status.HTTP_200_OK
+
+    response = await api.delete(f"/v1/study-groups/{group_id}", headers=bearer(JOINER))
+
+    assert response.status_code == status.HTTP_403_FORBIDDEN
+    assert response.json()["error"]["code"] == "not_group_owner"

@@ -265,6 +265,7 @@ async def _message(
             role=MessageRole.ASSISTANT,
             content='# Findings\n\nMitosis "separates the chromosomes" [1, p. 41].\n\n- one point',
             parent=None,
+            author=user_id,
         )
         session.add(
             MessageCitation(

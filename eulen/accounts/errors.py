@@ -46,7 +46,9 @@ from eulen.accounts.copy import (
     NOT_EDITABLE,
     NOT_ENTITLED,
     NOT_FOUND,
+    NOT_GROUP_OWNER,
     PROVIDER_UNAVAILABLE,
+    READ_ONLY,
     UNAUTHENTICATED,
     WINDOW_EXHAUSTED_GENERAL,
     WINDOW_EXHAUSTED_GENERAL_WITH_OVERAGE,
@@ -138,6 +140,20 @@ class ErrorCode(StrEnum):
 
     NOT_EDITABLE = "not_editable"
     """§7.3's edit was aimed at something other than the student's own turn."""
+
+    READ_ONLY = "read_only"
+    """§16.5's `reader` tried to post in a shared thread they can read.
+
+    Distinct from `not_entitled`, whose remedy is a plan: what limits a reader is the role
+    they were invited at, and a client that could not tell the two apart would offer an
+    upgrade that changes nothing."""
+
+    NOT_GROUP_OWNER = "not_group_owner"
+    """§16.5's owner-only permissions — inviting, removing another member, deleting the
+    group, reading its reports — asked for by a member who is not the owner.
+
+    Distinct from `not_entitled` for `read_only`'s reason: ownership is not a plan feature,
+    so the plan copy would be untrue."""
 
     CONTEXT_TOO_LARGE = "context_too_large"
     """§8.4 priority 1: region A plus the current turn will not fit.
@@ -513,6 +529,24 @@ def not_found() -> ApiError:
 def not_editable() -> ApiError:
     """§7.3's edit aimed at something other than a student's own turn."""
     return ApiError(ErrorCode.NOT_EDITABLE, status.HTTP_409_CONFLICT, copy=NOT_EDITABLE)
+
+
+def read_only() -> ApiError:
+    """§16.5's reader, posting where they may only read.
+
+    `403`: the thread is visible to them, so a `404` would be a lie about something they
+    are looking at, and the request is refused on authorization grounds.
+    """
+    return ApiError(ErrorCode.READ_ONLY, status.HTTP_403_FORBIDDEN, copy=READ_ONLY)
+
+
+def not_group_owner() -> ApiError:
+    """§16.5's owner-only permission, asked for by another member of the group.
+
+    `403`, and only ever to a member: someone outside the group is told the group does not
+    exist (`not_found`), because confirming it does is what an outsider probing ids wants.
+    """
+    return ApiError(ErrorCode.NOT_GROUP_OWNER, status.HTTP_403_FORBIDDEN, copy=NOT_GROUP_OWNER)
 
 
 def invalid_scope(reason: str) -> ApiError:

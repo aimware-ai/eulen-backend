@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import User
 from eulen.chat import service
@@ -51,15 +52,45 @@ async def _exchange(database: Database, thread: Thread, *pairs: tuple[str, str])
         parent: Message | None = None
         for question, answer in pairs:
             parent = await service.append(
-                session, thread, role=MessageRole.USER, content=question, parent=parent
+                session,
+                thread,
+                role=MessageRole.USER,
+                content=question,
+                parent=parent,
+                author=thread.user_id,
             )
             created.append(parent)
             parent = await service.append(
-                session, thread, role=MessageRole.ASSISTANT, content=answer, parent=parent
+                session,
+                thread,
+                role=MessageRole.ASSISTANT,
+                content=answer,
+                parent=parent,
+                author=thread.user_id,
             )
             created.append(parent)
         session.expunge_all()
     return created
+
+
+async def _beside(
+    session: AsyncSession, thread: Thread, original: Message, *, content: str
+) -> Message:
+    """§7.3's edit, resend and alternative, as the routes perform it: a new message under
+    the *same* parent as `original` (`chat/turn.py::prepare`, given that parent)."""
+    parent = (
+        await session.get(Message, original.parent_message_id)
+        if original.parent_message_id is not None
+        else None
+    )
+    return await service.append(
+        session,
+        thread,
+        role=original.role,
+        content=content,
+        parent=parent,
+        author=thread.user_id,
+    )
 
 
 # ------------------------------------------------------------------- the active path ---
@@ -91,7 +122,7 @@ async def test_sequence_is_depth_so_siblings_share_it(
     messages = await _exchange(database, thread, ("first", "answer"))
 
     async with database.session() as session:
-        forked = await service.fork(session, thread, messages[0], content="first, reworded")
+        forked = await _beside(session, thread, messages[0], content="first, reworded")
         session.expunge_all()
 
     assert forked.sequence == messages[0].sequence
@@ -112,7 +143,7 @@ async def test_an_edit_forks_rather_than_overwriting(
     messages = await _exchange(database, thread, ("original question", "original answer"))
 
     async with database.session() as session:
-        await service.fork(session, thread, messages[0], content="edited question")
+        await _beside(session, thread, messages[0], content="edited question")
 
     async with database.session() as session:
         stored = (
@@ -135,7 +166,7 @@ async def test_the_newest_sibling_becomes_the_active_path(
     messages = await _exchange(database, thread, ("original question", "original answer"))
 
     async with database.session() as session:
-        await service.fork(session, thread, messages[0], content="edited question")
+        await _beside(session, thread, messages[0], content="edited question")
 
     async with database.session() as session:
         path = await service.active_path(session, thread.id)
@@ -160,7 +191,7 @@ async def test_a_fork_copies_nothing_from_the_message_it_stands_beside(
     original = messages[0]
 
     async with database.session() as session:
-        forked = await service.fork(session, thread, original, content="edited")
+        forked = await _beside(session, thread, original, content="edited")
         session.expunge_all()
 
     assert forked.id != original.id
@@ -182,8 +213,8 @@ async def test_the_branch_indicator_counts_siblings(database: Database, student:
     messages = await _exchange(database, thread, ("original", "answer"))
 
     async with database.session() as session:
-        second = await service.fork(session, thread, messages[0], content="second try")
-        third = await service.fork(session, thread, messages[0], content="third try")
+        second = await _beside(session, thread, messages[0], content="second try")
+        third = await _beside(session, thread, messages[0], content="third try")
         first_branch = await service.branch_of(session, messages[0])
         third_branch = await service.branch_of(session, third)
         session.expunge_all()
@@ -297,15 +328,17 @@ async def test_a_thread_is_only_readable_by_its_owner(
         assert await service.thread_for(session, thread.id, uuid.uuid4()) is None
 
 
-async def test_a_message_is_only_reachable_through_its_owner(
+async def test_a_private_message_is_only_reachable_through_its_owner(
     database: Database, student: uuid.UUID
 ) -> None:
     thread = await _thread(database, student)
     messages = await _exchange(database, thread, ("first", "answer"))
 
     async with database.session() as session:
-        assert await service.message_for(session, messages[0].id, student) is not None
-        assert await service.message_for(session, messages[0].id, uuid.uuid4()) is None
+        found = await service.message_for_participant(session, messages[0].id, student)
+        assert found is not None
+        assert found[1].id == thread.id
+        assert await service.message_for_participant(session, messages[0].id, uuid.uuid4()) is None
 
 
 async def test_threads_paginate_by_cursor_newest_first(
@@ -337,7 +370,12 @@ async def test_a_reply_beside_an_existing_one_starts_its_own_branch(
     question, answer = await _exchange(database, thread, ("q", "a"))
     async with database.session() as session:
         second = await service.append(
-            session, thread, role=MessageRole.ASSISTANT, content="another answer", parent=question
+            session,
+            thread,
+            role=MessageRole.ASSISTANT,
+            content="another answer",
+            parent=question,
+            author=student,
         )
         assert second.branch_root_id == second.id != answer.branch_root_id
 
@@ -358,3 +396,106 @@ async def test_a_generated_title_never_replaces_one_already_generated(
 
 def test_the_latest_message_of_a_role_is_none_on_a_path_without_one() -> None:
     assert service.latest_of((), MessageRole.USER) is None
+
+
+# ------------------------------------------------ authorship, lineage and the tip ---
+
+
+async def test_every_message_records_who_wrote_it(database: Database, student: uuid.UUID) -> None:
+    """§16.5: a shared thread holds more than one student's words, so each row says whose."""
+    thread = await _thread(database, student)
+    other = uuid.uuid4()
+    async with database.session() as session:
+        session.add(User(id=other, email=f"{other.hex}@example.edu.jo"))
+        await session.flush()
+        written = await service.append(
+            session, thread, role=MessageRole.USER, content="mine", parent=None, author=other
+        )
+        assert written.author_user_id == other
+        assert service.author_of(written, thread) == other
+
+
+async def test_a_row_from_before_authorship_is_the_creators(
+    database: Database, student: uuid.UUID
+) -> None:
+    """A null author predates shared threads, when only the creator could write — so null
+    reads as the creator, in the one function that reads it."""
+    thread = await _thread(database, student)
+    messages = await _exchange(database, thread, ("q", "a"))
+    async with database.session() as session:
+        stored = await session.get(Message, messages[0].id)
+        assert stored is not None
+        stored.author_user_id = None
+        await session.flush()
+        assert service.author_of(stored, thread) == student
+
+
+async def test_a_messages_lineage_survives_a_fork_above_it(
+    database: Database, student: uuid.UUID
+) -> None:
+    """§11.3 asks about one message's own conversation, and once a fork above it moves the
+    active path elsewhere, only its lineage still ends with it."""
+    thread = await _thread(database, student)
+    first, _answer, second, _second_answer = await _exchange(
+        database, thread, ("first", "answer one"), ("second", "answer two")
+    )
+    async with database.session() as session:
+        await _beside(session, thread, first, content="first, rewritten")
+
+    async with database.session() as session:
+        path = await service.active_path(session, thread.id)
+        chain = await service.lineage(session, second)
+
+    assert [message.content for message in path] == ["first, rewritten"]
+    assert [message.content for message in chain] == ["first", "answer one", "second"]
+
+
+async def test_a_lineage_leaves_out_what_was_deleted(
+    database: Database, student: uuid.UUID
+) -> None:
+    thread = await _thread(database, student)
+    first, _answer, second, _second_answer = await _exchange(
+        database, thread, ("first", "answer one"), ("second", "answer two")
+    )
+    async with database.session() as session:
+        stored = await session.get(Message, first.id)
+        assert stored is not None
+        await service.soft_delete(session, stored, datetime.now(UTC))
+
+    async with database.session() as session:
+        chain = await service.lineage(session, second)
+
+    assert [message.content for message in chain] == ["answer one", "second"]
+
+
+async def test_a_continuation_lands_at_the_tip_rather_than_as_a_new_root(
+    database: Database, student: uuid.UUID
+) -> None:
+    """A Deep Research report or a task result is the thread's *next* message. A second root
+    would win the active path and hide the whole conversation behind a branch."""
+    thread = await _thread(database, student)
+    messages = await _exchange(database, thread, ("question", "answer"))
+
+    async with database.session() as session:
+        report = await service.extend(
+            session, thread, role=MessageRole.ASSISTANT, content="report", author=student
+        )
+        session.expunge_all()
+
+    async with database.session() as session:
+        path = await service.active_path(session, thread.id)
+
+    assert report.parent_message_id == messages[-1].id
+    assert [message.content for message in path] == ["question", "answer", "report"]
+
+
+async def test_a_continuation_starts_an_empty_thread(
+    database: Database, student: uuid.UUID
+) -> None:
+    thread = await _thread(database, student)
+    async with database.session() as session:
+        first = await service.extend(
+            session, thread, role=MessageRole.ASSISTANT, content="report", author=student
+        )
+    assert first.parent_message_id is None
+    assert first.sequence == 0

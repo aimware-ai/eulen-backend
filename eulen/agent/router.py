@@ -15,13 +15,14 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import UTC, datetime
+from typing import Annotated
 
 from fastapi import APIRouter, Query, Request, status
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
-from eulen.accounts.dependencies import ConsumingPrincipalDep, PrincipalDep
+from eulen.accounts.dependencies import ConsumingPrincipalDep, Principal, PrincipalDep
 from eulen.accounts.entitlements import entitlements_for
 from eulen.accounts.subscriptions import Subscription
 from eulen.agent import council, deep_research, skills, study_groups, tasks
@@ -33,12 +34,14 @@ from eulen.agent.models import (
     DeepResearchRun,
     DeepResearchStatus,
     DeepResearchStopReason,
+    GroupRole,
     ScheduledTask,
     Skill,
     SkillProvenance,
     SkillPublication,
     SkillPublicationStatus,
     StudyGroup,
+    StudyGroupMember,
     TaskRun,
 )
 from eulen.agent.runtime import AgentRuntime, runtime_of
@@ -53,6 +56,8 @@ from eulen.agent.schemas import (
     MemberResponse,
     PublicationDecisionRequest,
     RedeemInviteRequest,
+    ReportRequest,
+    ReportResponse,
     SkillPatch,
     SkillRequest,
     SkillResponse,
@@ -64,6 +69,8 @@ from eulen.agent.schemas import (
 )
 from eulen.billing.admin import SignedRequest
 from eulen.chat import service as chat_service
+from eulen.chat.router import MAX_PAGE_SIZE, THREAD_PAGE_SIZE
+from eulen.chat.schemas import ThreadPage, ThreadResponse
 from eulen.data.engine import Database
 from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.worker import queue_for
@@ -85,14 +92,21 @@ async def start_deep_research(
     body: DeepResearchRequest,
 ) -> DeepResearchResponse:
     """§32.21: every tenant filter is application code, and this is the one for a
-    thread — `chat_service.thread_for` is the same ownership-checked lookup
-    `chat/router.py` uses for every thread-scoped route, reused here so a Deep
-    Research run cannot be pointed at a thread that is not the caller's own."""
+    thread — `chat_service.postable`, the same participant check `chat/router.py` sends a
+    turn through, so a run can be pointed only at a thread the caller may post in.
+
+    In a shared thread that is the creator and any `contributor` or owner of its group,
+    and the run is entirely theirs (§16.5): it is gated and reserved against *their*
+    entitlements and windows — a Mach participant cannot start an Escape-sized run in
+    someone else's thread — and its report is authored by them."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        thread = await chat_service.thread_for(session, thread_id, principal.user_id)
-        if thread is None:
-            raise errors.not_found()
+        thread = await chat_service.postable(
+            session,
+            thread_id,
+            principal.user_id,
+            entitled=principal.entitlements.capabilities.study_group_membership,
+        )
         run = await deep_research.start(
             session,
             user=principal.user,
@@ -681,6 +695,66 @@ async def decide_publication(
 # ---------------------------------------------------------------------- study groups ---
 
 
+def _participating(principal: Principal) -> None:
+    """§16.5's live gate for taking part in a group: a member who has dropped to Idle is
+    suspended — refused with the entitlement error naming the requirement — and restored
+    by re-upgrading, with nothing about their membership stored or changed (§32.58).
+
+    Only what takes part in a group is gated: reading it, sharing into it, reporting in
+    it — and inviting into it, which `study_groups.create_invite` gates itself. What only
+    ever takes something away — leaving, removing, unsharing, deleting, resolving a report
+    — never is, because a suspended owner must still be able to moderate and a suspended
+    member must still be able to leave.
+    """
+    if not principal.entitlements.capabilities.study_group_membership:
+        raise errors.not_entitled()
+
+
+async def _group_of(session: AsyncSession, group_id: uuid.UUID, principal: Principal) -> StudyGroup:
+    """The live group, if the caller is in it — or `not_found`, identically for a group that
+    does not exist, one its owner deleted, and one the caller is not in (invite-only, no
+    discovery: founder, 2026-08-21)."""
+    group = await study_groups.live_group(session, group_id)
+    if group is None or await study_groups.membership(session, group.id, principal.user_id) is None:
+        raise errors.not_found()
+    return group
+
+
+def _group_response(listing: study_groups.GroupListing) -> StudyGroupResponse:
+    return StudyGroupResponse(
+        id=listing.group.id,
+        name=listing.group.name,
+        owner_user_id=listing.group.owner_user_id,
+        role=listing.role,
+        open_reports=listing.open_reports,
+    )
+
+
+def _member_response(member: StudyGroupMember, display_name: str | None) -> MemberResponse:
+    return MemberResponse(
+        group_id=member.group_id,
+        user_id=member.user_id,
+        role=member.role,
+        display_name=display_name,
+    )
+
+
+def _report_response(listing: study_groups.ReportListing) -> ReportResponse:
+    report = listing.report
+    return ReportResponse(
+        id=report.id,
+        group_id=report.group_id,
+        thread_id=listing.thread_id,
+        message_id=report.message_id,
+        reporter_user_id=report.reporter_user_id,
+        reported_user_id=report.reported_user_id,
+        note=report.note,
+        resolution=report.resolution,
+        resolved_at=report.resolved_at,
+        created_at=report.created_at,
+    )
+
+
 @router.post("/study-groups", summary="Create a study group")
 async def create_group(
     request: Request, principal: ConsumingPrincipalDep, body: StudyGroupRequest
@@ -693,7 +767,51 @@ async def create_group(
             subscription=principal.entitlements.subscription,
             name=body.name,
         )
-        return StudyGroupResponse(id=group.id, name=group.name, owner_user_id=group.owner_user_id)
+        return _group_response(
+            study_groups.GroupListing(group=group, role=GroupRole.OWNER, open_reports=0)
+        )
+
+
+@router.get("/study-groups", summary="The groups this student belongs to")
+async def list_groups(request: Request, principal: PrincipalDep) -> list[StudyGroupResponse]:
+    """Every live group the caller is a member of, with their role in each (§16.5).
+
+    Not gated on the plan: a suspended member's groups are paused, not gone (§19.5), and
+    this list is where they see what re-upgrading restores and where they leave one.
+    """
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        listings = await study_groups.groups_of(session, principal.user_id)
+        return [_group_response(listing) for listing in listings]
+
+
+@router.delete(
+    "/study-groups/{group_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete a study group",
+)
+async def delete_group(
+    request: Request, principal: ConsumingPrincipalDep, group_id: uuid.UUID
+) -> None:
+    """The owner's "delete" (§16.5). Every thread shared through the group becomes private
+    to its creator again; memberships, invites and reports are retained, not destroyed.
+
+    Idempotent for the owner — a retried delete answers as the first did — so this reads
+    the group whether or not it is already deleted, where every other route reads only a
+    live one.
+    """
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        group = await session.get(StudyGroup, group_id)
+        if (
+            group is None
+            or await study_groups.membership(session, group.id, principal.user_id) is None
+        ):
+            raise errors.not_found()
+        try:
+            await study_groups.delete_group(session, group, requesting_user_id=principal.user_id)
+        except study_groups.NotGroupOwnerError as error:
+            raise errors.not_group_owner() from error
 
 
 @router.post("/study-groups/{group_id}/invites", summary="Create an invite")
@@ -702,19 +820,18 @@ async def create_invite(
 ) -> InviteResponse:
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        group = await session.get(StudyGroup, group_id)
-        if group is None:
-            raise errors.not_found()
+        group = await _group_of(session, group_id, principal)
         try:
             token, expires_at = await study_groups.create_invite(
                 session,
                 group,
                 requesting_user_id=principal.user_id,
+                subscription=principal.entitlements.subscription,
                 role=body.role,
                 ttl_hours=runtime.settings.study_group_invite_ttl_hours,
             )
         except study_groups.NotGroupOwnerError as error:
-            raise errors.not_entitled() from error
+            raise errors.not_group_owner() from error
         except study_groups.InviteInvalidError as error:
             # An invite for the `owner` role: ownership has no succession (§16.5), so the
             # request is well-typed and cannot be honoured — a validation refusal, not a 500.
@@ -737,40 +854,174 @@ async def join_group(
             )
         except study_groups.InviteInvalidError as error:
             raise errors.not_found() from error
-        return MemberResponse(user_id=member.user_id, role=member.role)
+        return _member_response(member, principal.user.display_name)
 
 
 @router.get("/study-groups/{group_id}/members", summary="List a group's members")
 async def list_members(
     request: Request, principal: PrincipalDep, group_id: uuid.UUID
 ) -> list[MemberResponse]:
+    """Who is in the group, at which role, under which name — §16.5's "visible
+    permissions", and what a shared thread's authors are rendered by."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        found = await study_groups.members_of(session, group_id)
-        if not any(member.user_id == principal.user_id for member in found):
-            raise errors.not_found()
-        return [MemberResponse(user_id=member.user_id, role=member.role) for member in found]
+        group = await _group_of(session, group_id, principal)
+        _participating(principal)
+        found = await study_groups.members_of(session, group.id)
+        return [_member_response(member, name) for member, name in found]
 
 
 @router.delete(
     "/study-groups/{group_id}/members/{user_id}",
     status_code=status.HTTP_204_NO_CONTENT,
-    summary="Remove a member",
+    summary="Remove a member, or leave",
 )
 async def remove_member(
     request: Request, principal: ConsumingPrincipalDep, group_id: uuid.UUID, user_id: uuid.UUID
 ) -> None:
+    """The owner removes a member (§16.5's report → removal); any other member names
+    themselves to leave. Either way their shared threads become private again."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        group = await session.get(StudyGroup, group_id)
-        if group is None:
-            raise errors.not_found()
+        group = await _group_of(session, group_id, principal)
         try:
             await study_groups.remove_member(
                 session, group, requesting_user_id=principal.user_id, target_user_id=user_id
             )
         except study_groups.NotGroupOwnerError as error:
-            raise errors.not_entitled() from error
+            raise errors.not_group_owner() from error
+        except study_groups.GroupConflictError as error:
+            raise errors.invalid_scope(str(error)) from error
+
+
+@router.get("/study-groups/{group_id}/threads", summary="A group's shared threads")
+async def list_group_threads(
+    request: Request,
+    principal: PrincipalDep,
+    group_id: uuid.UUID,
+    limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = THREAD_PAGE_SIZE,
+    cursor: datetime | None = None,
+) -> ThreadPage:
+    """The threads shared through this group, newest first, cursor-paginated (§26.3)."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        group = await _group_of(session, group_id, principal)
+        _participating(principal)
+        threads = await chat_service.shared_threads(session, group.id, limit=limit, before=cursor)
+        return ThreadPage(
+            threads=tuple(ThreadResponse.of(thread) for thread in threads),
+            next_cursor=threads[-1].created_at if len(threads) == limit else None,
+        )
+
+
+@router.put("/study-groups/{group_id}/threads/{thread_id}", summary="Share a thread")
+async def share_thread(
+    request: Request, principal: ConsumingPrincipalDep, group_id: uuid.UUID, thread_id: uuid.UUID
+) -> ThreadResponse:
+    """Share one of the caller's own threads through the group (§16.5). Idempotent.
+
+    Everything already in the thread becomes readable to every member, and from here any
+    `contributor` or the owner may post in it. Only its creator may share it, and only as
+    a `contributor` or the owner.
+    """
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        group = await _group_of(session, group_id, principal)
+        _participating(principal)
+        thread = await chat_service.thread_for(session, thread_id, principal.user_id)
+        if thread is None:
+            raise errors.not_found()
+        try:
+            shared = await study_groups.share_thread(
+                session, group, thread, user_id=principal.user_id
+            )
+        except study_groups.ReadOnlyMemberError as error:
+            raise errors.read_only() from error
+        except study_groups.GroupConflictError as error:
+            raise errors.invalid_scope(str(error)) from error
+        return ThreadResponse.of(shared)
+
+
+@router.delete(
+    "/study-groups/{group_id}/threads/{thread_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Unshare a thread",
+)
+async def unshare_thread(
+    request: Request, principal: ConsumingPrincipalDep, group_id: uuid.UUID, thread_id: uuid.UUID
+) -> None:
+    """Make a thread shared through this group private again — its creator's call, or the
+    owner's (§16.5). Its messages stay where they are, readable by its creator alone."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        group = await _group_of(session, group_id, principal)
+        thread = await chat_service.thread_for_participant(session, thread_id, principal.user_id)
+        if thread is None:
+            raise errors.not_found()
+        try:
+            await study_groups.unshare_thread(session, group, thread, user_id=principal.user_id)
+        except study_groups.NotGroupOwnerError as error:
+            raise errors.not_group_owner() from error
+
+
+@router.post("/study-groups/{group_id}/reports", summary="Report a message to the group's owner")
+async def report_message(
+    request: Request, principal: ConsumingPrincipalDep, group_id: uuid.UUID, body: ReportRequest
+) -> ReportResponse:
+    """§16.5's report: a member flags someone else's message in one of the group's shared
+    threads, and the owner decides. Reporting the same message twice files one report."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        group = await _group_of(session, group_id, principal)
+        _participating(principal)
+        try:
+            filed = await study_groups.report(
+                session,
+                group,
+                reporter_user_id=principal.user_id,
+                message_id=body.message_id,
+                note=body.note or None,
+            )
+        except study_groups.GroupConflictError as error:
+            raise errors.invalid_scope(str(error)) from error
+        return _report_response(filed)
+
+
+@router.get("/study-groups/{group_id}/reports", summary="A group's reports (owner)")
+async def list_reports(
+    request: Request, principal: PrincipalDep, group_id: uuid.UUID
+) -> list[ReportResponse]:
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        group = await _group_of(session, group_id, principal)
+        try:
+            listings = await study_groups.reports_of(
+                session, group, requesting_user_id=principal.user_id
+            )
+        except study_groups.NotGroupOwnerError as error:
+            raise errors.not_group_owner() from error
+        return [_report_response(listing) for listing in listings]
+
+
+@router.post(
+    "/study-groups/{group_id}/reports/{report_id}/dismiss",
+    summary="Dismiss a report (owner)",
+)
+async def dismiss_report(
+    request: Request, principal: ConsumingPrincipalDep, group_id: uuid.UUID, report_id: uuid.UUID
+) -> ReportResponse:
+    """The owner keeps the reported member. Removing them instead is
+    `DELETE /v1/study-groups/{id}/members/{user_id}`, which closes the report itself."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        group = await _group_of(session, group_id, principal)
+        try:
+            listing = await study_groups.dismiss_report(
+                session, group, report_id, requesting_user_id=principal.user_id
+            )
+        except study_groups.NotGroupOwnerError as error:
+            raise errors.not_group_owner() from error
+        return _report_response(listing)
 
 
 __all__ = ["internal_router", "router"]

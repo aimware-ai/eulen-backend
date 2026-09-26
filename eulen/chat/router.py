@@ -9,6 +9,11 @@ paid for is not consumption.
 closes a `yield` dependency *after* the response has been produced, so a commit that
 failed there would fail after the client had already been told it succeeded.
 
+**A thread's participants are not only its creator** (§16.5). Reading and posting resolve
+the thread through `service.readable` and `service.postable`, which admit the members of a
+study group the thread is shared through at the role and plan §16.5 requires; what only a
+creator may do — rename, archive — still resolves through the creator-scoped `thread_for`.
+
 **Streaming responses do not hold a transaction.** `TurnRunner` opens short sessions
 around each persistence step and none across the provider call, so a long generation
 occupies a connection for microseconds rather than for its duration.
@@ -28,9 +33,10 @@ from typing import Annotated, Final
 
 from fastapi import APIRouter, Header, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
-from eulen.accounts.dependencies import ConsumingPrincipalDep, PrincipalDep
+from eulen.accounts.dependencies import ConsumingPrincipalDep, Principal, PrincipalDep
 from eulen.accounts.service import load_reference_names
 from eulen.agent import skills
 from eulen.chat import service
@@ -74,17 +80,9 @@ THREAD_PAGE_SIZE: Final = 30
 MAX_PAGE_SIZE: Final = 100
 
 
-def _thread(thread: Thread) -> ThreadResponse:
-    return ThreadResponse(
-        id=thread.id,
-        title=thread.title,
-        archived_at=thread.archived_at,
-        created_at=thread.created_at,
-    )
-
-
 def _message(
     message: Message,
+    thread: Thread,
     *,
     position: int,
     total: int,
@@ -94,6 +92,7 @@ def _message(
         id=message.id,
         parent_message_id=message.parent_message_id,
         role=message.role,
+        author_user_id=service.author_of(message, thread),
         content=message.content,
         reasoning_content=message.reasoning_content,
         branch_position=position,
@@ -119,6 +118,12 @@ def _citation(cited: service.CitedPassage) -> CitationResponse:
         char_start=cited.char_start,
         char_end=cited.char_end,
     )
+
+
+def _entitled(principal: Principal) -> bool:
+    """The caller's live study-group membership entitlement (§16.5, §32.58) — what every
+    shared-thread access rule in `service` is decided against."""
+    return principal.entitlements.capabilities.study_group_membership
 
 
 def _scope_of(requested: ScopeRequest | None) -> Scope | None:
@@ -147,7 +152,7 @@ async def create_thread(request: Request, principal: PrincipalDep) -> ThreadResp
     async with runtime_of(request).database.session() as session:
         thread = await service.create_thread(session, principal.user_id)
         session.expunge_all()
-    return _thread(thread)
+    return ThreadResponse.of(thread)
 
 
 @router.get("/threads", summary="The student's threads, newest first")
@@ -167,7 +172,7 @@ async def list_threads(
         threads = await service.threads_for(session, principal.user_id, limit=limit, before=cursor)
         session.expunge_all()
     return ThreadPage(
-        threads=tuple(_thread(thread) for thread in threads),
+        threads=tuple(ThreadResponse.of(thread) for thread in threads),
         next_cursor=threads[-1].created_at if len(threads) == limit else None,
     )
 
@@ -176,20 +181,25 @@ async def list_threads(
 async def read_thread(
     request: Request, principal: PrincipalDep, thread_id: uuid.UUID
 ) -> ThreadDetail:
-    """One root-to-leaf path, with deleted messages already excluded (§7.1, §7.4)."""
+    """One root-to-leaf path, with deleted messages already excluded (§7.1, §7.4).
+
+    Any participant may read: the creator, and — in a shared thread — every member of its
+    study group at any of §16.5's three roles, while their plan still admits them.
+    """
     async with runtime_of(request).database.session() as session:
-        thread = await service.thread_for(session, thread_id, principal.user_id)
-        if thread is None:
-            raise errors.not_found()
+        thread = await service.readable(
+            session, thread_id, principal.user_id, entitled=_entitled(principal)
+        )
         path = await service.active_path(session, thread.id)
         branches = [await service.branch_of(session, message) for message in path]
         cited = await service.citations_for(session, [message.id for message in path])
         session.expunge_all()
     return ThreadDetail(
-        thread=_thread(thread),
+        thread=ThreadResponse.of(thread),
         messages=tuple(
             _message(
                 message,
+                thread,
                 position=branch.position,
                 total=branch.total,
                 citations=cited.get(message.id, ()),
@@ -214,7 +224,7 @@ async def rename_thread(
             raise errors.not_found()
         await service.rename(session, thread, patch.title)
         session.expunge_all()
-    return _thread(thread)
+    return ThreadResponse.of(thread)
 
 
 @router.delete(
@@ -315,6 +325,7 @@ async def _prepare(
     parent: Message | None,
     idempotency_key: str | None,
     *,
+    at_tip: bool = False,
     alternative: bool = False,
     scope: Scope | None = None,
     skill_id: uuid.UUID | None = None,
@@ -332,6 +343,7 @@ async def _prepare(
             major=major,
             parent=parent,
             idempotency_key=idempotency_key,
+            at_tip=at_tip,
             alternative=alternative,
             scope=scope,
             catalog=catalog_message,
@@ -404,12 +416,18 @@ async def send_message(
     `scope` narrows this one turn to a Library item, an attachment, or the student's
     declared course context (§10.6). Absent means automatic scoping, which stays the
     default — an explicit scope does not replace it.
+
+    In a shared thread any `contributor` or the group's `owner` may send (§16.5), and the
+    turn is theirs: metered against their own windows and entitlements, with no pooling.
+    The parent is resolved inside the turn's own write, under the thread's lock
+    (`at_tip`), so two participants sending at once extend the conversation one after the
+    other instead of forking it.
     """
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        thread = await service.thread_for(session, thread_id, principal.user_id)
-        if thread is None:
-            raise errors.not_found()
+        thread = await service.postable(
+            session, thread_id, principal.user_id, entitled=_entitled(principal)
+        )
         if idempotency_key is not None:
             existing = await service.existing_generation(
                 session, principal.user_id, idempotency_key
@@ -417,8 +435,6 @@ async def send_message(
             if existing is not None:
                 session.expunge_all()
                 return _reattach(request, existing.id, None)
-        path = await service.active_path(session, thread.id)
-        parent = path[-1] if path else None
         session.expunge_all()
 
     prepared = await _prepare(
@@ -426,12 +442,34 @@ async def send_message(
         principal,
         thread,
         body.content,
-        parent,
+        None,
         idempotency_key,
+        at_tip=True,
         scope=_scope_of(body.scope),
         skill_id=body.skill_id,
     )
     return _stream(request, prepared, principal)
+
+
+async def _own_message(
+    session: AsyncSession, message_id: uuid.UUID, principal: Principal
+) -> tuple[Message, Thread]:
+    """A student message this participant wrote, in a thread they may post in (§7.3).
+
+    Edit and regenerate both re-send a student's words as a new turn, so both are the
+    author's alone: in a shared thread, another participant editing or re-asking someone
+    else's question would put words in their mouth under their own name.
+    """
+    found = await service.message_for_participant(session, message_id, principal.user_id)
+    if found is None:
+        raise errors.not_found()
+    message, thread = found
+    if message.role is not MessageRole.USER:
+        raise errors.not_editable()
+    if service.author_of(message, thread) != principal.user_id:
+        raise errors.not_editable()
+    await service.postable(session, thread.id, principal.user_id, entitled=_entitled(principal))
+    return message, thread
 
 
 @router.patch("/messages/{message_id}", summary="Edit a message (forks the thread)")
@@ -449,12 +487,7 @@ async def edit_message(
     """
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        found = await service.message_for(session, message_id, principal.user_id)
-        if found is None:
-            raise errors.not_found()
-        message, thread = found
-        if message.role is not MessageRole.USER:
-            raise errors.not_editable()
+        message, thread = await _own_message(session, message_id, principal)
         # §7.3's edit *is* an append under the same parent — so the fork happens inside
         # `prepare`, which persists the turn before any work (§7.2). Forking here as well
         # would put two user messages under one parent for one edit.
@@ -480,12 +513,7 @@ async def regenerate(
     """
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        found = await service.message_for(session, message_id, principal.user_id)
-        if found is None:
-            raise errors.not_found()
-        message, thread = found
-        if message.role is not MessageRole.USER:
-            raise errors.not_editable()
+        message, thread = await _own_message(session, message_id, principal)
         content = message.content
         parent_id = message.parent_message_id
         parent = await session.get(Message, parent_id) if parent_id is not None else None
@@ -505,12 +533,29 @@ async def regenerate(
 async def delete_message(
     request: Request, principal: PrincipalDep, message_id: uuid.UUID
 ) -> Response:
-    """§7.4's soft delete: hidden from the view **and** from context assembly (§4.6)."""
+    """§7.4's soft delete: hidden from the view **and** from context assembly (§4.6).
+
+    In a shared thread, three participants may hide a message (§16.5): its author, taking
+    back their own words; the thread's creator, whose conversation it is; and the group's
+    owner, whose moderation duty §16.5 names. None of the three needs a current plan —
+    withdrawing content only ever reduces what the group can see, and a suspended student
+    must still be able to take back what they said. Anyone else who can read the message is
+    told it is not theirs to edit, which is the truth.
+    """
     async with runtime_of(request).database.session() as session:
-        found = await service.message_for(session, message_id, principal.user_id)
+        found = await service.message_for_participant(session, message_id, principal.user_id)
         if found is None:
             raise errors.not_found()
-        await service.soft_delete(session, found[0], datetime.now(UTC))
+        message, thread = found
+        moderates = (
+            await service.thread_for_participant(
+                session, thread.id, principal.user_id, min_role=service.OWNER
+            )
+            is not None
+        )
+        if not moderates and service.author_of(message, thread) != principal.user_id:
+            raise errors.not_editable()
+        await service.soft_delete(session, message, datetime.now(UTC))
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

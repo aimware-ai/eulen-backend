@@ -127,7 +127,7 @@ class CorpusSource:
         something, and reporting `empty` would assert it did not.
         """
         started = time.monotonic()
-        excluded = self._scope_exclusion(request.scope)
+        excluded = _scope_exclusion(request.scope, owned=self._owned, shared=request.shared)
         if excluded is not None:
             return SourceOutcome(
                 source=self._kind,
@@ -168,10 +168,6 @@ class CorpusSource:
             passages=passages,
             latency_ms=max(0, int((time.monotonic() - started) * 1000)),
         )
-
-    def _scope_exclusion(self, scope: object) -> NotCheckedReason | None:
-        """Whether §10.6's explicit scope rules this rung out entirely."""
-        return _scope_exclusion(scope, owned=self._owned)
 
     async def _consult(self, request: SourceRequest) -> tuple[tuple[Passage, ...], bool]:
         """The two arms, the pipeline, and the `absent`-versus-`empty` question.
@@ -253,8 +249,10 @@ class CorpusSource:
         return ranking.merge(lexical, vector)
 
 
-def _scope_exclusion(scope: object, *, owned: bool) -> NotCheckedReason | None:
-    """Whether §10.6's explicit scope rules a rung out entirely.
+def _scope_exclusion(
+    scope: object, *, owned: bool, shared: bool = False
+) -> NotCheckedReason | None:
+    """Whether §10.6's explicit scope, or a shared thread (§16.5), rules a rung out entirely.
 
     A module-level function rather than only a method, so `VisualPageSource` can apply
     the identical rule before spending a visual embed call on a query §10.6 has already
@@ -270,10 +268,19 @@ def _scope_exclusion(scope: object, *, owned: bool) -> NotCheckedReason | None:
     `course_context` excludes no rung: it narrows *which* material is preferred rather
     than which source holds it, and §10.5's silo boost is already how that preference
     is expressed.
+
+    **A shared answer excludes the owned rung unless the student named their own
+    material** (`SourceRequest.shared`). Explicitly scoping a group turn to a Library item
+    or an attachment is the student bringing it to the group; anything less — automatic
+    scoping, or `course_context` — would let retrieval publish their private uploads for
+    them.
     """
-    if not isinstance(scope, Scope) or scope.is_course_context:
-        return None
-    wants_owned = scope.kind in (ScopeKind.ATTACHMENT, ScopeKind.LIBRARY_ITEM)
+    wants_owned = isinstance(scope, Scope) and scope.kind in (
+        ScopeKind.ATTACHMENT,
+        ScopeKind.LIBRARY_ITEM,
+    )
+    if owned and shared and not wants_owned:
+        return NotCheckedReason.SHARED_THREAD
     if wants_owned and not owned:
         return NotCheckedReason.SCOPE_EXCLUDED
     return None

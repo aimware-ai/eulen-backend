@@ -222,6 +222,13 @@ class NotCheckedReason(StrEnum):
     """§10.6's explicit per-turn scope narrowed the turn to something this rung does not
     hold."""
 
+    SHARED_THREAD = "shared_thread"
+    """The answer is read by a whole study group, and this rung holds only the student's own
+    material, which no explicit scope named (§16.5, `SourceRequest.shared`).
+
+    Distinct from `scope_excluded`: the student narrowed nothing, and recording it as their
+    choice would misdescribe the turn."""
+
     NOT_ENTITLED = "not_entitled"
     """The account's tier does not include this source, or the student has not enabled it.
 

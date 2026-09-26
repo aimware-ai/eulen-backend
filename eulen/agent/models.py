@@ -543,6 +543,18 @@ class StudyGroup(Base):
 
     name: Mapped[str] = mapped_column(nullable=False)
 
+    deleted_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the owner deleted the group (§16.5's "delete"), or null while it exists.
+
+    **A flag, not a row deletion**, for the reason `threads.archived_at` is one: retention
+    is indefinite and nothing in this schema is destroyed by a student's action (§4.6).
+    Deleting a group unshares every thread shared into it and leaves every membership,
+    invite and report exactly as it was — the reports especially, because a record that a
+    member reported content is what an abuse investigation needs, and it must not vanish
+    because the group it was filed in did. A deleted group is invisible to every route and
+    no invite into it redeems.
+    """
+
 
 class StudyGroupMember(Base):
     """§16.5's `study_group_members`. **Carries no status column** (§32.58) — whether a
@@ -609,6 +621,72 @@ class StudyGroupInvite(Base):
     redeemed_by: Mapped[uuid.UUID | None] = mapped_column(default=None)
 
 
+class ReportResolution(StrEnum):
+    """How the owner closed a report (§16.5's report → owner removal)."""
+
+    MEMBER_REMOVED = "member_removed"
+    """The owner removed the reported member — the remedy §16.5 names."""
+
+    DISMISSED = "dismissed"
+    """The owner read the report and kept the member."""
+
+
+class StudyGroupReport(Base):
+    """§16.5's "report": a member flags a message in a shared thread to the group's owner.
+
+    The owner is the group's only moderator, so a report is a durable row the owner reads
+    from `GET /v1/study-groups/{id}/reports` and resolves by removing the member or
+    dismissing it. **It raises no notification**: §17.4's six categories are decided, and
+    none of them is this — the owner learns of an open report from the count their own
+    group listing carries.
+
+    `reported_user_id` is the message's author *as it was when reported*. It is stored
+    rather than joined because it is the fact the owner's decision is about, and because
+    removing that member resolves every open report against them in one predicate.
+    """
+
+    __tablename__ = "study_group_reports"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["group_id"], ["study_groups.id"], name="fk_study_group_reports_group_id_study_groups"
+        ),
+        ForeignKeyConstraint(
+            ["message_id"], ["messages.id"], name="fk_study_group_reports_message_id_messages"
+        ),
+        ForeignKeyConstraint(
+            ["reporter_user_id"], ["users.id"], name="fk_study_group_reports_reporter_user_id_users"
+        ),
+        ForeignKeyConstraint(
+            ["reported_user_id"], ["users.id"], name="fk_study_group_reports_reported_user_id_users"
+        ),
+        # One report per member per message: a repeated report is the same report, so a
+        # member cannot flood the owner by pressing the button twice.
+        UniqueConstraint(
+            "message_id",
+            "reporter_user_id",
+            name="uq_study_group_reports_message_id_reporter_user_id",
+        ),
+        # The owner's list is "this group's reports, newest first".
+        Index("ix_study_group_reports_group_id_created_at", "group_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    group_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    message_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    reporter_user_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    reported_user_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+
+    note: Mapped[str | None] = mapped_column(default=None)
+    """What the reporter chose to add, or null. Shown to the owner and to nobody else."""
+
+    resolution: Mapped[ReportResolution | None] = mapped_column(
+        _enum(ReportResolution, "study_group_report_resolution"), default=None
+    )
+    resolved_at: Mapped[datetime | None] = mapped_column(default=None)
+    """Both null while the report is open; both set, together, when the owner closes it."""
+
+
 __all__ = [
     "CouncilSession",
     "CouncilStage",
@@ -618,6 +696,7 @@ __all__ = [
     "DeepResearchStatus",
     "DeepResearchStopReason",
     "GroupRole",
+    "ReportResolution",
     "ScheduleKind",
     "ScheduledTask",
     "Skill",
@@ -628,6 +707,7 @@ __all__ = [
     "StudyGroup",
     "StudyGroupInvite",
     "StudyGroupMember",
+    "StudyGroupReport",
     "TaskKind",
     "TaskRun",
     "TaskRunStatus",

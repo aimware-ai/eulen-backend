@@ -198,6 +198,15 @@ class Prepared:
     something this function already knows.
     """
 
+    shared: bool = False
+    """Whether this turn is in a thread shared through a study group (§16.5).
+
+    Its answer is read by every participant, so it draws on nothing private to the student
+    asking: no memory is injected (`prepare`), and the personal-material rung reads the
+    student's own uploads only where an explicit scope names one (`SourceRequest.shared`).
+    The profile's university and major still steer retrieval, because they narrow *which*
+    shared material ranks first rather than disclosing any of the student's own."""
+
     catalog: WireMessage | None = None
     """§15.3's stable skill catalog for this student, or `None` (Phase 10). Reserved
     in region A's own row rather than region B's, alongside the profile."""
@@ -394,6 +403,7 @@ class TurnRunner:
         major: str | None,
         parent: MessageRow | None,
         idempotency_key: str | None,
+        at_tip: bool = False,
         alternative: bool = False,
         scope: Scope | None = None,
         catalog: WireMessage | None = None,
@@ -406,6 +416,18 @@ class TurnRunner:
         message exists with `""` content, which is a turn that has not answered yet — a
         state the schema can hold honestly because §9.3 makes the column non-null rather
         than absent.
+
+        **The append and the read of the history happen under the thread's lock**
+        (`service.hold`). `at_tip` asks for a new turn — the parent is the active path's
+        last message *as it stands once the lock is held*, and `parent` is ignored — while
+        an edit or an alternative passes the `parent` it stands beneath. Either way the
+        history is read before the lock is released, so in a shared thread another
+        participant's turn can neither land beneath the same parent nor slip into this
+        turn's history ahead of it.
+
+        `user` is the **acting** participant, never assumed to be the thread's creator: it
+        is who authored both messages, who is metered (§16.5's no pooling), and whose
+        memory — in a private thread only — is read.
 
         **Assembly itself has moved into `run`**, because it now depends on retrieval and
         retrieval is expensive work that §18.5 puts behind the reservation. What stays here
@@ -426,13 +448,27 @@ class TurnRunner:
         """
         dial = user.reasoning_default
         effort = self.effort(dial)
+        shared = thread.shared_thread_id is not None
 
         async with self._database.session() as session:
+            await service.hold(session, thread.id)
+            if at_tip:
+                parent = service.tip(await service.active_path(session, thread.id))
             user_message = await service.append(
-                session, thread, role=MessageRole.USER, content=content, parent=parent
+                session,
+                thread,
+                role=MessageRole.USER,
+                content=content,
+                parent=parent,
+                author=user.id,
             )
             assistant_message = await service.append(
-                session, thread, role=MessageRole.ASSISTANT, content="", parent=user_message
+                session,
+                thread,
+                role=MessageRole.ASSISTANT,
+                content="",
+                parent=user_message,
+                author=user.id,
             )
             generation = await service.open_generation(
                 session,
@@ -445,15 +481,17 @@ class TurnRunner:
             generation_id = generation.id
             user_message_id = user_message.id
             assistant_message_id = assistant_message.id
+            path = await service.active_path(session, thread.id)
+            history = [row for row in path if row.id not in (assistant_message_id, user_message_id)]
+            depth = sum(1 for row in history if row.role is MessageRole.USER) + 1
 
         embedding = await self.embedding_for(content)
         effective_content = f"{content_prefix}\n\n{content}" if content_prefix else content
 
-        async with self._database.session() as session:
-            path = await service.active_path(session, thread.id)
-            history = [row for row in path if row.id not in (assistant_message_id, user_message_id)]
-            depth = sum(1 for row in history if row.role is MessageRole.USER) + 1
-            selected = await self.memories(session, user.id, content, embedding)
+        selected: tuple[str, ...] = ()
+        if not shared:
+            async with self._database.session() as session:
+                selected = await self.memories(session, user.id, content, embedding)
 
         language = language_of(user)
         try:
@@ -483,6 +521,7 @@ class TurnRunner:
             temperature=ALTERNATIVE_TEMPERATURE if alternative else None,
             dial=dial,
             depth=depth,
+            shared=shared,
             catalog=catalog,
         )
 
@@ -584,6 +623,7 @@ class TurnRunner:
             major_id=prepared.silo.major_id,
             user_id=prepared.user_id,
             scope=prepared.scope,
+            shared=prepared.shared,
         )
         return await retrieval.descend(
             self._knowledge.registry,
