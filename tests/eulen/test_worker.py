@@ -691,9 +691,9 @@ async def test_a_job_can_enqueue_follow_up_work_onto_its_own_queue(
     §11.3's memory judge enqueues `embed_memory` for a fact it just wrote, and it is the
     only thing that ever enqueues it — so a worker whose runtime carries no queue does not
     degrade, it drops that job class entirely. The queue is therefore asserted to be a
-    real pool pointed at *this* worker's queue: `embed_memory` is registered on the
-    post-turn queue (`QUEUE_FUNCTIONS`), which is the one the process running the judge
-    consumes, so the pool ARQ built for it dispatches there without naming it.
+    real pool, built for *this* worker. The judge names `embed_memory`'s queue through
+    `ChatRuntime.queue_of`; what this proves is the handle it names it on — a pool that
+    reaches the broker and that enqueued work actually runs from.
 
     Proved by running the follow-up rather than by inspecting the handle — the burst
     worker drains what the probe enqueued, so `enqueued` being filled is the second job
@@ -863,17 +863,16 @@ def test_every_dispatch_in_the_application_names_its_queue() -> None:
 
     A behavioural test proves the site it exercises and says nothing about the eleven it
     does not, and eleven of the twelve were wrong. So the claim is made about all of them
-    at once: `_queue_name` is present at every dispatch, and the one exemption is stated
-    below rather than assumed.
+    at once: `_queue_name` is present at every dispatch, with no exemption.
 
-    **The exemption is `eulen/chat/jobs.py`'s `embed_memory` dispatch.** That one runs
-    *inside* a worker and goes through the pool ARQ built for it, whose default queue is
-    the one that process consumes — so the correct queue is the default there, and naming
-    it would mean `eulen/chat/jobs.py` importing the worker that imports it.
+    There used to be one — `eulen/chat/jobs.py`'s `embed_memory` dispatch, left to the
+    worker pool's default queue because naming it would have meant importing the worker
+    that imports it. The conversation layer now names its dispatches through the resolver
+    the worker injects (`ChatRuntime.queue_of`, §7.9), so that one is named too.
     """
     unnamed = [(path, line) for path, line, named in _dispatch_sites() if not named]
 
-    assert [path for path, _ in unnamed] == ["eulen/chat/jobs.py"]
+    assert unnamed == []
 
 
 DISPATCHING_MODULES: frozenset[str] = frozenset(
