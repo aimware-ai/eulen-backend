@@ -847,7 +847,6 @@ async def _book(runtime: AgentRuntime) -> None:
             document,
             body=PASSAGE,
             order_index=0,
-            page=41,
             english_configuration="english",
             arabic_configuration="arabic",
         )
