@@ -55,7 +55,7 @@ from eulen.knowledge.sources import SourceKind
 from eulen.memory.lifecycle import MemoryAction
 from eulen.memory.models import MemoryCategory, MemoryStatus, UserMemory
 from tests.conftest import StubIdentityProvider, bearer
-from tests.eulen.agent.conftest import Provider, RecordingQueue, answer, signed_in, tool_call
+from tests.eulen.agent.conftest import Provider, RecordingQueue, answer, signed_in_fresh, tool_call
 from tests.eulen.agent.conftest import install as install_agent
 from tests.eulen.chat.conftest import install as install_chat
 from tests.eulen.inference.conftest import (
@@ -144,7 +144,7 @@ async def _on(
     token: str,
     tier: Tier,
 ) -> uuid.UUID:
-    user_id = await signed_in(api, identity, token)
+    user_id = await signed_in_fresh(api, identity, token)
     if tier is not Tier.IDLE:
         await subscribe(user_id, tier)
     return user_id

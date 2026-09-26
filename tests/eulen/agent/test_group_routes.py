@@ -27,7 +27,7 @@ from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 from eulen.agent.models import GroupRole, StudyGroup, StudyGroupInvite
 from eulen.agent.runtime import AgentRuntime
 from tests.conftest import StubIdentityProvider, bearer
-from tests.eulen.agent.conftest import signed_in
+from tests.eulen.agent.conftest import signed_in_fresh
 
 Subscribe = Callable[..., Awaitable[Subscription]]
 
@@ -42,7 +42,7 @@ async def _on(
     token: str,
     tier: Tier,
 ) -> uuid.UUID:
-    user_id = await signed_in(api, identity, token)
+    user_id = await signed_in_fresh(api, identity, token)
     if tier is not Tier.IDLE:
         await subscribe(user_id, tier)
     return user_id

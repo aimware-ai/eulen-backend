@@ -245,6 +245,24 @@ async def signed_in(
     return uuid.UUID(response.json()["id"])
 
 
+async def signed_in_fresh(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, token: str
+) -> uuid.UUID:
+    """Sign in a student who exists for this test alone, and return their id.
+
+    `signed_in` makes the token the identity's subject, so the same persona token names the
+    same principal in every test. The database forgets that principal between tests; §6.4's
+    per-principal limiter does not — it counts in a fixed one-minute window in Redis — so a
+    module whose tests each send dozens of requests as one persona pours them all into one
+    window and is refused `rate_limited` partway through the run. A subject of the test's
+    own keeps the readable token and makes each test's students the new accounts they are.
+    """
+    identity.issue(token, email=f"{token}@example.edu.jo", subject=f"{token}-{uuid.uuid4().hex}")
+    response = await api.get("/v1/me", headers=bearer(token))
+    assert response.status_code == status.HTTP_200_OK, response.text
+    return uuid.UUID(response.json()["id"])
+
+
 async def open_thread(api: httpx2.AsyncClient, token: str) -> uuid.UUID:
     created = await api.post("/v1/threads", headers=bearer(token))
     assert created.status_code == status.HTTP_201_CREATED, created.text
