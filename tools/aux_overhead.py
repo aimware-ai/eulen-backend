@@ -316,6 +316,7 @@ async def run(directory: Path, *, turns: int) -> tuple[int, dict[str, Any]]:
                     build_ingestion_runtime(settings, http),
                     ObjectStorage(settings),
                     None,
+                    None,
                 )
                 try:
                     async with database.session() as session:

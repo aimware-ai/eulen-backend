@@ -15,7 +15,7 @@
 # somebody is looking at.
 #
 # There is one worker entry per queue class, not one worker (§24.2). The classes are
-# separated so they can be scaled against each other, and a process draining all four
+# separated so they can be scaled against each other, and a process draining all of them
 # would put a batch of ingestion jobs ahead of a post-turn memory write. The queue is an
 # argument rather than an environment variable, on the same reasoning the scheduler
 # records for its role: it is a fact about which command ran.
@@ -30,7 +30,7 @@
 # that publishes what can be parsed:
 #
 #     uv sync --frozen --group ingest      # api, worker-long-running, worker-batch, ingest
-#     uv sync --frozen                     # scheduler, worker-post-turn
+#     uv sync --frozen                     # scheduler, worker-interactive, worker-post-turn
 #
 # **`api` is on the first line, and that is a correction rather than a preference.** §32.44
 # makes availability an *import probe* in the process that answers it, and the process that
@@ -43,8 +43,9 @@
 #
 # The alternative -- publishing from configuration and a declared role rather than from a
 # probe -- is exactly the claim §32.44 refuses, so the group follows the endpoint. One
-# lockfile still governs all of it (§32.2), and `scheduler` and `worker-post-turn` genuinely
-# never parse anything.
+# lockfile still governs all of it (§32.2), and `scheduler`, `worker-interactive` and
+# `worker-post-turn` genuinely never parse anything: a turn reads what ingestion already
+# extracted.
 #
 # `--factory` is deliberate: `eulen.main` exposes `create_app` and no module-level `app`,
 # so importing the module configures nothing (see `eulen/main.py`).
@@ -54,6 +55,12 @@ api: uvicorn eulen.main:create_app --factory --host 0.0.0.0 --port $PORT
 scheduler: python -m eulen.scheduler
 
 worker-scheduled: python -m eulen.worker scheduled
+
+# Chat turns (§7.9). A turn runs here rather than in the request that asked for it, so a
+# dropped connection or an API deploy no longer ends an answer, and a queued turn starts
+# with nobody connected. Always on: every answer the product gives is produced here, and
+# scaled against `api` on its own, because what it holds is open provider streams.
+worker-interactive: python -m eulen.worker interactive
 
 worker-post-turn: python -m eulen.worker post_turn
 

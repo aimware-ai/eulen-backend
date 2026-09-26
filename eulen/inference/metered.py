@@ -158,6 +158,32 @@ class Turn:
         """Calls this turn caused that the student is not charged for (§18.9 Group B)."""
         return tuple(self._platform)
 
+    @property
+    def performed(self) -> bool:
+        """Whether any work has been recorded against the student yet (§18.5)."""
+        return bool(self._calls)
+
+    def record_interrupted(
+        self, purpose: Purpose, *, input_tokens: int, output_tokens: int
+    ) -> None:
+        """File the work a stream performed before a student stopped or steered it (§18.5).
+
+        **A stream cut short never reports its own usage** — the provider's `usage` block
+        is the last chunk, and closing the connection early is what an interruption is. The
+        work was nonetheless performed: the prompt was read and every token the student saw
+        was generated. §18.5 releases a cancelled reservation *minus work actually
+        performed*, so the caller supplies that work as measured locally — the assembler's
+        own estimate of the prompt (§8.7, which rounds up) and the tokens actually
+        received — and settlement then treats it exactly as a reported call, including
+        §18.6's cap at the action's weight, so an estimate can never charge beyond it.
+
+        Filed as uncached input: which part of the prompt the provider read from its cache
+        is only ever known from the usage block this stream never sent.
+        """
+        self._calls.append(
+            ModelCall(purpose=purpose, input_tokens=input_tokens, output_tokens=output_tokens)
+        )
+
     async def complete(
         self,
         request: InferenceRequest,
@@ -363,23 +389,46 @@ class MeteredInference:
             )
         if admission.reservation is None:
             raise refusal_error(admission)
+        async with self.adopt(subscription, admission.reservation) as turn:
+            yield turn
 
+    @asynccontextmanager
+    async def adopt(
+        self, subscription: Subscription, reservation: Reservation
+    ) -> AsyncIterator[Turn]:
+        """Run and settle work against a reservation taken earlier (§18.5, §7.9).
+
+        The reservation and the work are not always in one place. A chat turn is reserved
+        in the request that starts it — so a student whose window cannot hold it is told
+        so, typed, before anything is written — and run on the interactive worker, which
+        reads the reservation back and adopts it here. `turn` is this plus the reservation,
+        so both paths settle and release through the one block.
+
+        On any exception, including cancellation, the reservation is released and the
+        student is charged for nothing. On a clean exit it settles against every call made
+        inside — which, for a turn the student stopped or steered, includes the
+        interrupted stream's performed work (`Turn.record_interrupted`); a turn stopped
+        before any work was done has no call to settle and is released instead.
+        """
         turn = Turn(
             client=self._client,
             structured=self._structured,
             admission=self._admission,
             subscription=subscription,
-            reservation=admission.reservation,
+            reservation=reservation,
         )
         try:
             yield turn
         except BaseException:
             # `BaseException` rather than `Exception`, deliberately: a cancelled turn — a
-            # student who closed the tab, a worker shutting down — is exactly the case
-            # §18.5 means by "a cancelled or failed generation releases its reservation".
+            # worker shutting down mid-generation — is exactly the case §18.5 means by "a
+            # cancelled or failed generation releases its reservation".
             await self._release(subscription, turn)
             raise
-        await self._settle(subscription, turn)
+        if turn.performed:
+            await self._settle(subscription, turn)
+        else:
+            await self._release(subscription, turn)
 
     @asynccontextmanager
     async def attributed(

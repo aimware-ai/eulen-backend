@@ -61,6 +61,7 @@ from eulen.agent.schemas import (
     SkillPatch,
     SkillRequest,
     SkillResponse,
+    StudyGroupPatch,
     StudyGroupRequest,
     StudyGroupResponse,
     TaskRequest,
@@ -68,7 +69,9 @@ from eulen.agent.schemas import (
     TaskRunResponse,
 )
 from eulen.billing.admin import SignedRequest
+from eulen.chat import conductor
 from eulen.chat import service as chat_service
+from eulen.chat.models import Message
 from eulen.chat.router import MAX_PAGE_SIZE, THREAD_PAGE_SIZE
 from eulen.chat.schemas import ThreadPage, ThreadResponse
 from eulen.data.engine import Database
@@ -139,9 +142,12 @@ async def _deep_research_response(
         run = await session.get(DeepResearchRun, run_id)
         if run is None or run.user_id != user_id:
             raise errors.not_found()
+        # Where the report is, which is where the run was asked for unless its student has
+        # since lost access to that thread — then it is their own copy (§16.5.1).
+        delivered = await session.get(Message, run.message_id) if run.message_id else None
         return DeepResearchResponse(
             id=run.id,
-            thread_id=run.thread_id,
+            thread_id=delivered.thread_id if delivered is not None else run.thread_id,
             status=run.status,
             query=run.query,
             batches_completed=run.batches_completed,
@@ -727,6 +733,7 @@ def _group_response(listing: study_groups.GroupListing) -> StudyGroupResponse:
         owner_user_id=listing.group.owner_user_id,
         role=listing.role,
         open_reports=listing.open_reports,
+        members_may_steer_others=listing.group.members_may_steer_others,
     )
 
 
@@ -772,6 +779,40 @@ async def create_group(
         )
 
 
+async def _publish_turns(runtime: AgentRuntime, thread_ids: list[uuid.UUID]) -> None:
+    """Tell everyone watching the threads a departure touched that their queues changed —
+    what the departing participants had waiting is gone (§7.9). After the commit, so no
+    watcher is told of a change that then rolled back."""
+    for thread_id in thread_ids:
+        await conductor.publish_turns(runtime.database, runtime.activity, thread_id)
+
+
+@router.patch("/study-groups/{group_id}", summary="Change a group's settings (owner)")
+async def update_group(
+    request: Request, principal: ConsumingPrincipalDep, group_id: uuid.UUID, body: StudyGroupPatch
+) -> StudyGroupResponse:
+    """The owner's settings (§7.9): whether participants may stop or steer each other's
+    running turns. Off by default, and it binds the owner too."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        group = await _group_of(session, group_id, principal)
+        try:
+            await study_groups.set_steering(
+                session,
+                group,
+                requesting_user_id=principal.user_id,
+                members_may_steer_others=body.members_may_steer_others,
+            )
+        except study_groups.NotGroupOwnerError as error:
+            raise errors.not_group_owner() from error
+        [listing] = [
+            listing
+            for listing in await study_groups.groups_of(session, principal.user_id)
+            if listing.group.id == group.id
+        ]
+        return _group_response(listing)
+
+
 @router.get("/study-groups", summary="The groups this student belongs to")
 async def list_groups(request: Request, principal: PrincipalDep) -> list[StudyGroupResponse]:
     """Every live group the caller is a member of, with their role in each (§16.5).
@@ -809,9 +850,12 @@ async def delete_group(
         ):
             raise errors.not_found()
         try:
-            await study_groups.delete_group(session, group, requesting_user_id=principal.user_id)
+            affected = await study_groups.delete_group(
+                session, group, requesting_user_id=principal.user_id
+            )
         except study_groups.NotGroupOwnerError as error:
             raise errors.not_group_owner() from error
+    await _publish_turns(runtime, affected)
 
 
 @router.post("/study-groups/{group_id}/invites", summary="Create an invite")
@@ -885,13 +929,14 @@ async def remove_member(
     async with runtime.database.session() as session:
         group = await _group_of(session, group_id, principal)
         try:
-            await study_groups.remove_member(
+            affected = await study_groups.remove_member(
                 session, group, requesting_user_id=principal.user_id, target_user_id=user_id
             )
         except study_groups.NotGroupOwnerError as error:
             raise errors.not_group_owner() from error
         except study_groups.GroupConflictError as error:
             raise errors.invalid_scope(str(error)) from error
+    await _publish_turns(runtime, affected)
 
 
 @router.get("/study-groups/{group_id}/threads", summary="A group's shared threads")
@@ -962,6 +1007,7 @@ async def unshare_thread(
             await study_groups.unshare_thread(session, group, thread, user_id=principal.user_id)
         except study_groups.NotGroupOwnerError as error:
             raise errors.not_group_owner() from error
+    await _publish_turns(runtime, [thread_id])
 
 
 @router.post("/study-groups/{group_id}/reports", summary="Report a message to the group's owner")

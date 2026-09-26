@@ -228,6 +228,11 @@ async def test_migrations_apply_to_an_empty_database_and_roll_back(
         "page_embedding_role",
         # §16.5's shared threads: how an owner closed a report.
         "study_group_report_resolution",
+        # §7.9's turn queue: what a submission asks for, how it meets a running turn,
+        # and where it is.
+        "turn_request_kind",
+        "turn_request_mode",
+        "turn_request_status",
     }
     assert after_types == set()
 
@@ -334,6 +339,8 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "corpus_page_embeddings",
         # §16.5's shared threads: a member's report of a message to the group's owner.
         "study_group_reports",
+        # §7.9's turn queue: every submission to a thread, waiting, running or closed.
+        "turn_requests",
     }
 
 

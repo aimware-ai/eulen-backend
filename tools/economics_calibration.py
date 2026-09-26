@@ -264,6 +264,7 @@ async def measure(
                     build_ingestion_runtime(settings, http),
                     ObjectStorage(settings),
                     None,
+                    None,
                 )
                 try:
                     gold = gold_set.load(REPOSITORY_ROOT / "eval" / "gold" / "v1")

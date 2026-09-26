@@ -568,15 +568,18 @@ Railway, with the Nixpacks builder (`railway.json`). `.python-version` pins
 exist to be scaled against each other (§24.2). **All of them are now live**:
 Phase 9 filled the last two queues with §7.7's interactive attachment path and
 §10.3's book-library batch, so `worker-long-running`, `worker-batch` and
-`ingest` are uncommented. `scheduler` is verified to start by an actual
+`ingest` are uncommented, and §7.9 added `worker-interactive`, where every chat
+turn now runs so that a dropped connection or a deploy no longer ends an answer.
+`scheduler` is verified to start by an actual
 subprocess test, and ARQ's refusal to start on an empty registry is asserted in
 `tests/eulen/test_worker.py` rather than described in a comment — the test
 derives the live entries from the job registry, so a phase that adds a job to an
 idle queue and forgets its `Procfile` line fails the build.
 
-**Three of the five processes install more than the runtime dependencies.**
+**Four of the processes install more than the runtime dependencies.**
 §27's document-processing set — `docling`, `pdfplumber`, `pypdf` and the adopted
-OCR engine's SDK — is what `scheduler` and `worker-post-turn` never import, and
+OCR engine's SDK — is what `scheduler`, `worker-interactive` and `worker-post-turn`
+never import, and
 §32.1 puts ingestion in its own image for exactly that reason. The weight left
 in it is `torch`, behind Docling's layout models; the OCR half is an endpoint and
 a key, because §10.3.4's acceptance gate selected a hosted service and the four
@@ -584,7 +587,7 @@ local engines it beat moved to the `bakeoff` group:
 
 ```
 uv sync --frozen --group ingest      # api, worker-long-running, worker-batch, ingest
-uv sync --frozen                     # scheduler, worker-post-turn
+uv sync --frozen                     # scheduler, worker-interactive, worker-post-turn
 ```
 
 One lockfile still governs all of it (§32.2). **`api` is on the first line
@@ -592,8 +595,9 @@ because §32.44 makes availability an import probe in the process that answers
 it** — and the process that answers `GET /v1/capabilities/attachments`, and
 validates `POST /v1/attachments` against the same answer, is `api`. Without the
 group it publishes only the text and citation routes, whatever the workers can
-do; a test measures that rather than leaving it to be discovered. `scheduler`
-and `worker-post-turn` genuinely never parse anything.
+do; a test measures that rather than leaving it to be discovered. `scheduler`,
+`worker-interactive` and `worker-post-turn` genuinely never parse anything: a turn
+reads what ingestion already extracted.
 
 Migrations run as a **release step, never at boot** (§30.4): `railway.json`
 sets `preDeployCommand` to `alembic upgrade head`. Every migration is

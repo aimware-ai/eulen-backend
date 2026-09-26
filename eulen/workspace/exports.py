@@ -19,6 +19,9 @@ from typing import Final
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts import errors
+from eulen.accounts.entitlements import entitlements_for
+from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.agent.models import (
     CouncilSession,
     CouncilStage,
@@ -27,7 +30,8 @@ from eulen.agent.models import (
     ScheduledTask,
     TaskRun,
 )
-from eulen.chat.models import Message, MessageRole, Thread
+from eulen.chat import service as chat_service
+from eulen.chat.models import Message, MessageRole
 from eulen.retention import recap
 from eulen.workspace.models import (
     CardSet,
@@ -126,6 +130,14 @@ async def report(
     an agent task's result posted to a thread. An ordinary chat answer is §16.4's "— (in
     conversation)" row, and is refused. **A deliberation is exported as its synthesis only**
     (§16.4: "synthesis only, by default"), and only once one exists.
+
+    **Anyone who can read a report may export it** (§16.5.1). Exporting renders what the
+    student can already read, so it follows reading exactly: a thread's creator, and in a
+    shared thread every member the group still admits — including the student who paid for
+    it, whoever created the thread. A participant who has lost access keeps the report in
+    their own copy of the thread, which is theirs to export; a copy is recognised as the
+    report it copies (`chat.service.origin`). Access is read from the student's live plan
+    here, because the render job re-checks it with no request to read it from.
     """
     if subject_kind is ExportSubjectKind.COUNCIL_SESSION:
         council = await session.get(CouncilSession, subject_id)
@@ -146,15 +158,23 @@ async def report(
     message = await session.get(Message, subject_id)
     if message is None or message.deleted_at is not None:
         raise SubjectNotFoundError
-    thread = await session.get(Thread, message.thread_id)
-    if thread is None or thread.user_id != owner_id:
-        raise SubjectNotFoundError
+    subscription = await resolve_subscription(session, owner_id)
+    try:
+        await chat_service.readable(
+            session,
+            message.thread_id,
+            owner_id,
+            entitled=entitlements_for(subscription).study_group_membership,
+        )
+    except errors.ApiError as refused:
+        raise SubjectNotFoundError from refused
     if message.role is not MessageRole.ASSISTANT:
         raise NotExportableError("only a report is exported, not a message a student sent")
 
+    origin = chat_service.origin(message)
     research = (
         await session.execute(
-            select(DeepResearchRun.query).where(DeepResearchRun.message_id == message.id).limit(1)
+            select(DeepResearchRun.query).where(DeepResearchRun.message_id == origin).limit(1)
         )
     ).scalar_one_or_none()
     if research is not None:
@@ -163,7 +183,7 @@ async def report(
         await session.execute(
             select(ScheduledTask.instruction)
             .join(TaskRun, TaskRun.task_id == ScheduledTask.id)
-            .where(TaskRun.result_ref == str(message.id))
+            .where(TaskRun.result_ref == str(origin))
             .limit(1)
         )
     ).scalar_one_or_none()

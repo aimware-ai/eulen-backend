@@ -349,6 +349,7 @@ async def test_a_student_lists_their_groups_with_their_role_in_each(
             "owner_user_id": str(owner_id),
             "role": GroupRole.OWNER.value,
             "open_reports": 0,
+            "members_may_steer_others": False,
         }
     ]
     assert joiners == [
@@ -358,6 +359,7 @@ async def test_a_student_lists_their_groups_with_their_role_in_each(
             "owner_user_id": str(owner_id),
             "role": GroupRole.CONTRIBUTOR.value,
             "open_reports": None,
+            "members_may_steer_others": False,
         }
     ]
 
@@ -517,3 +519,47 @@ async def test_only_the_owner_deletes_the_group(
 
     assert response.status_code == status.HTTP_403_FORBIDDEN
     assert response.json()["error"]["code"] == "not_group_owner"
+
+
+# ---------------------------------------------------------------------- settings ---
+
+
+async def test_only_the_owner_decides_whether_members_may_steer_each_other(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """§7.9's one group setting: off by default, the owner's alone to change, and — to
+    anyone outside the group — a group that does not exist (§21.2)."""
+    await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
+    group_id = await _group(api)
+    await _on(api, identity, subscribe, JOINER, Tier.MACH)
+    assert (await _join(api, await _invite(api, group_id))).status_code == status.HTTP_200_OK
+    await _on(api, identity, subscribe, "group-outsider", Tier.ESCAPE)
+    allow = {"members_may_steer_others": True}
+
+    by_member = await api.patch(f"/v1/study-groups/{group_id}", json=allow, headers=bearer(JOINER))
+    by_outsider = await api.patch(
+        f"/v1/study-groups/{group_id}", json=allow, headers=bearer("group-outsider")
+    )
+    unknown = await api.patch(
+        f"/v1/study-groups/{group_id}", json={"anything": True}, headers=bearer(OWNER)
+    )
+    by_owner = await api.patch(f"/v1/study-groups/{group_id}", json=allow, headers=bearer(OWNER))
+
+    assert by_member.status_code == status.HTTP_403_FORBIDDEN
+    assert by_member.json()["error"]["code"] == "not_group_owner"
+    assert by_outsider.status_code == status.HTTP_404_NOT_FOUND
+    assert unknown.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert by_owner.status_code == status.HTTP_200_OK
+    assert by_owner.json()["members_may_steer_others"] is True
+    [seen_by_member] = (await api.get("/v1/study-groups", headers=bearer(JOINER))).json()
+    assert seen_by_member["members_may_steer_others"] is True
+
+    off = await api.patch(
+        f"/v1/study-groups/{group_id}",
+        json={"members_may_steer_others": False},
+        headers=bearer(OWNER),
+    )
+    assert off.json()["members_may_steer_others"] is False

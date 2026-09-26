@@ -11,12 +11,21 @@ that reimplemented it would be testing the fake.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
+from collections.abc import AsyncGenerator
 
 import pytest
 
 from eulen.chat import streaming
-from eulen.chat.streaming import EventKind, GenerationStream, NotificationStream
+from eulen.chat.streaming import (
+    Event,
+    EventKind,
+    GenerationStream,
+    NotificationStream,
+    StreamHub,
+    ThreadActivity,
+)
 from eulen.data.redis import RedisConnection
 
 pytestmark = pytest.mark.usefixtures("redis")
@@ -220,3 +229,140 @@ async def test_a_notification_client_resumes_from_where_it_dropped(
     resumed = await stream.since(student, after=first.id)
 
     assert [event.data["message_id"] for event in resumed] == ["two"]
+
+
+# ------------------------------------------------------------ following (§7.9) ---
+
+
+async def _take(events: AsyncGenerator[Event | None], count: int) -> list[Event]:
+    """The next `count` events a follower receives, keep-alives skipped, bounded in time."""
+    taken: list[Event] = []
+    async with asyncio.timeout(10):
+        while len(taken) < count:
+            event = await anext(events)
+            if event is not None:
+                taken.append(event)
+    return taken
+
+
+async def test_a_follower_receives_what_was_already_there_and_what_arrives(
+    redis: RedisConnection, generation_id: str
+) -> None:
+    """One reader, live: a client following an answer from the start gets every event,
+    those written before it joined and those written after, in order."""
+    stream = GenerationStream(redis)
+    hub = StreamHub(redis, block_ms=50)
+    await stream.publish(generation_id, streaming.delta("an"))
+    events = hub.follow(GenerationStream.key(generation_id), after=None)
+    try:
+        first = await _take(events, 1)
+        await stream.publish(generation_id, streaming.delta("swer"))
+        await stream.publish(generation_id, streaming.done(message_id="m"))
+        rest = await _take(events, 2)
+    finally:
+        await events.aclose()
+        await hub.close()
+
+    assert [event.kind for event in first + rest] == [
+        EventKind.DELTA,
+        EventKind.DELTA,
+        EventKind.DONE,
+    ]
+    assert [event.data.get("text") for event in first + rest][:2] == ["an", "swer"]
+
+
+async def test_two_followers_of_one_stream_each_keep_their_own_place(
+    redis: RedisConnection, generation_id: str
+) -> None:
+    """One follows from the start, one reattaches after the first event: each receives
+    exactly what it has not seen — no duplicate, no gap — over the one shared read."""
+    stream = GenerationStream(redis)
+    hub = StreamHub(redis, block_ms=50)
+    seen = await stream.publish(generation_id, streaming.delta("one"))
+    await stream.publish(generation_id, streaming.delta("two"))
+    fresh = hub.follow(GenerationStream.key(generation_id), after=None)
+    resumed = hub.follow(GenerationStream.key(generation_id), after=seen.id)
+    try:
+        from_start = await _take(fresh, 2)
+        from_cursor = await _take(resumed, 1)
+        await stream.publish(generation_id, streaming.delta("three"))
+        from_start += await _take(fresh, 1)
+        from_cursor += await _take(resumed, 1)
+    finally:
+        await fresh.aclose()
+        await resumed.aclose()
+        await hub.close()
+
+    assert [event.data["text"] for event in from_start] == ["one", "two", "three"]
+    assert [event.data["text"] for event in from_cursor] == ["two", "three"]
+
+
+async def test_a_follower_on_another_stream_is_unaffected(redis: RedisConnection) -> None:
+    stream = GenerationStream(redis)
+    hub = StreamHub(redis, block_ms=50)
+    mine, theirs = f"test-{uuid.uuid4().hex}", f"test-{uuid.uuid4().hex}"
+    events = hub.follow(GenerationStream.key(mine), after=None)
+    try:
+        await stream.publish(theirs, streaming.delta("not mine"))
+        await stream.publish(mine, streaming.delta("mine"))
+        [received] = await _take(events, 1)
+    finally:
+        await events.aclose()
+        await hub.close()
+
+    assert received.data["text"] == "mine"
+
+
+async def test_a_quiet_stream_is_kept_alive_rather_than_left_silent(
+    redis: RedisConnection, generation_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A queued submission may wait minutes; a proxy that sees nothing for that long
+    closes the connection. The follower is handed `None` so its caller can say so."""
+    monkeypatch.setattr(streaming, "KEEP_ALIVE_SECONDS", 0.05)
+    hub = StreamHub(redis, block_ms=50)
+    events = hub.follow(GenerationStream.key(generation_id), after=None)
+    try:
+        async with asyncio.timeout(10):
+            quiet = await anext(events)
+    finally:
+        await events.aclose()
+        await hub.close()
+
+    assert quiet is None
+    assert streaming.KEEP_ALIVE.startswith(":") and streaming.KEEP_ALIVE.endswith("\n\n")
+
+
+async def test_a_threads_activity_is_followed_from_its_latest_entry(
+    redis: RedisConnection,
+) -> None:
+    """What a queued submission waits on: only what happens next, read from the id that
+    was latest before it looked — so a change landing in between is never missed."""
+    activity = ThreadActivity(redis)
+    hub = StreamHub(redis, block_ms=50)
+    thread_id = f"test-{uuid.uuid4().hex}"
+    assert await activity.latest(thread_id) is None
+    await activity.publish(thread_id, streaming.turns({"running": None, "queue": []}))
+    latest = await activity.latest(thread_id)
+    events = hub.follow(ThreadActivity.key(thread_id), after=latest)
+    try:
+        await activity.publish(thread_id, streaming.turns({"running": "next", "queue": []}))
+        [received] = await _take(events, 1)
+    finally:
+        await events.aclose()
+        await hub.close()
+
+    assert received.kind is EventKind.TURNS
+    assert received.data["running"] == "next"
+
+
+def test_the_turn_events_carry_what_a_client_needs_and_nothing_numeric_about_capacity() -> None:
+    """`waiting` is a place in the thread's own queue, which the student can see is a
+    queue of their group's messages — never §20.3's capacity queue, whose position is
+    never exposed."""
+    assert streaming.waiting(position=2).data == {"position": 2}
+    assert streaming.stopped(message_id="m", by="u").data == {"message_id": "m", "by": "u"}
+    assert streaming.withdrawn(code="access_ended").data == {"code": "access_ended"}
+    assert streaming.queued().data == {}
+    assert {EventKind.DONE, EventKind.ERROR, EventKind.STOPPED, EventKind.WITHDRAWN} == set(
+        streaming.TERMINAL
+    )

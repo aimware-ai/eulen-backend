@@ -7,7 +7,7 @@ process per concurrent Deep Research run. Jobs are ordinary `async def` function
 the same services the API calls, so there is no sync bridge anywhere.
 
 **One worker process consumes one queue** (§24.2). The classes are separated precisely so
-they can be scaled against each other, and a process that drained all four would undo
+they can be scaled against each other, and a process that drained all of them would undo
 that: a batch of ingestion jobs would sit ahead of a post-turn memory write that has to
 complete in seconds. Which queue a process serves is therefore an argument to its entry
 point — `python -m eulen.worker scheduled` — and not an environment variable, on the same
@@ -72,9 +72,15 @@ from eulen.billing.runtime import BillingRuntime
 from eulen.billing.service import EventProcessor
 from eulen.chat.ingestion import AttachmentIngestor
 from eulen.chat.jobs import STATE_KEY as CONTEXT_CHAT
-from eulen.chat.jobs import embed_memory, extract_memory, generate_title
-from eulen.chat.runtime import build_chat_runtime
-from eulen.chat.streaming import GenerationStream, NotificationStream
+from eulen.chat.jobs import (
+    embed_memory,
+    extract_memory,
+    generate_title,
+    run_turn,
+    sweep_stalled_turns,
+)
+from eulen.chat.runtime import ChatRuntime, build_chat_runtime
+from eulen.chat.streaming import GenerationStream, NotificationStream, ThreadActivity
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
 from eulen.data.redis import KeyRole, RedisConnection, RedisNotConfiguredError, namespaced_key
@@ -130,18 +136,25 @@ logger = logging.getLogger(__name__)
 
 
 class JobQueue(StrEnum):
-    """§24.1's four classes of work, one queue each.
+    """§24.1's classes of work, one queue each — §24.1's four, and the turns themselves.
 
     Separated so a batch of ingestion jobs cannot starve post-turn memory writes
-    (§24.2). The four are not arbitrary groupings — they have different latency
+    (§24.2). The classes are not arbitrary groupings — they have different latency
     requirements, and mixing them puts a memory write that must complete in seconds
     behind a Deep Research run that legitimately takes minutes.
 
-    Values are namespaced keys, so all four sit under §4.4's job-queue prefix. ARQ keeps
+    Values are namespaced keys, so every one sits under §4.4's job-queue prefix. ARQ keeps
     its own bookkeeping — job payloads, results, retries — under its own `arq:` prefix,
     which it does not let a caller relocate; the queue names are the part that is Eulen's
     to place.
     """
+
+    INTERACTIVE = namespaced_key(KeyRole.JOB_QUEUE, "interactive")
+    """Chat turns (§7.9). A student is watching every one: picked up within
+    `interactive_worker_poll_delay_seconds`, run many at a time, and never behind anything
+    else. Its own class because nothing else in the system has that latency floor — a
+    turn queued behind a memory write would be a turn that starts late for a reason no
+    student chose."""
 
     POST_TURN = namespaced_key(KeyRole.JOB_QUEUE, "post_turn")
     """Memory lifecycle, streak and recap counters, analytics, ledger writes. Seconds,
@@ -360,6 +373,7 @@ def redis_settings(settings: AppSettings) -> RedisSettings:
 
 
 QUEUE_FUNCTIONS: Final[dict[JobQueue, tuple[Any, ...]]] = {
+    JobQueue.INTERACTIVE: (run_turn,),
     JobQueue.POST_TURN: (
         process_stripe_event,
         extract_memory,
@@ -388,6 +402,7 @@ QUEUE_FUNCTIONS: Final[dict[JobQueue, tuple[Any, ...]]] = {
         snapshot_health,
         roll_usage_windows,
         sweep_superseded_chunks,
+        sweep_stalled_turns,
     ),
     JobQueue.BATCH: (ingest_book_library,),
 }
@@ -430,8 +445,14 @@ class UnregisteredJobError(KeyError):
         )
 
 
+def queue_of(job: str) -> str:
+    """`queue_for`'s answer as the name ARQ takes — what `ChatRuntime.queue_of` is given, so
+    the conversation layer names its dispatches from this registry without importing it."""
+    return queue_for(job).value
+
+
 def queue_for(job: str) -> JobQueue:
-    """Which of §24.1's four classes a job belongs to.
+    """Which class of work a job belongs to.
 
     Every dispatch names its queue, because ARQ's default is its own `arq:queue` and no
     Eulen worker consumes that — an unnamed dispatch is a job written to a list nothing
@@ -548,6 +569,7 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         ingestion,
         storage,
         queue,
+        queue_of,
     )
 
     batch_embedder = build_batch_embedder(inference.metered.client, settings.embedding_model)
@@ -603,6 +625,7 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         agent_stream,
         agent_notifications,
         notifier,
+        ThreadActivity(redis),
         None,
     )
     ctx[CONTEXT_TASKS] = TaskCollaborators(
@@ -698,6 +721,9 @@ async def on_shutdown(ctx: dict[str, Any]) -> None:
     database = ctx.get(CONTEXT_DATABASE)
     if isinstance(database, Database):
         await database.dispose()
+    chat = ctx.get(CONTEXT_CHAT)
+    if isinstance(chat, ChatRuntime):
+        await chat.hub.close()
     client = ctx.get(CONTEXT_HTTP)
     if isinstance(client, httpx2.AsyncClient):
         await client.aclose()
@@ -710,7 +736,7 @@ async def on_shutdown(ctx: dict[str, Any]) -> None:
 
 
 class UnknownQueueError(ValueError):
-    """The entry point was given a queue name that is not one of §24.1's four."""
+    """The entry point was given a queue name that is not one of the work classes."""
 
     def __init__(self, name: str) -> None:
         self.name = name
@@ -736,7 +762,7 @@ class EmptyQueueRegistryError(RuntimeError):
 
 
 def resolve_queue(name: str) -> JobQueue:
-    """Turn an entry-point argument into one of §24.1's four classes."""
+    """Turn an entry-point argument into one of the work classes."""
     try:
         return JobQueue[name.strip().upper()]
     except KeyError as error:
@@ -775,8 +801,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         functions=worker_functions(queue),
         on_startup=on_startup,
         on_shutdown=on_shutdown,
+        **queue_discipline(queue, settings),
     )
     return 0
+
+
+def queue_discipline(queue: JobQueue, settings: AppSettings) -> dict[str, Any]:
+    """What one class of work overrides of `WorkerSettings` (§24.2, §7.9).
+
+    Only the interactive class does. A turn is I/O the whole way and a student is watching
+    it, so its worker runs `interactive_worker_max_jobs` at once — the provider bound is
+    §20.2's admission in Redis, not this — and looks for work every
+    `interactive_worker_poll_delay_seconds` rather than ARQ's half-second default. Every
+    other class keeps ARQ's defaults, which suit work nobody is waiting on.
+    """
+    if queue is not JobQueue.INTERACTIVE:
+        return {}
+    return {
+        "max_jobs": settings.interactive_worker_max_jobs,
+        "poll_delay": settings.interactive_worker_poll_delay_seconds,
+    }
 
 
 if __name__ == "__main__":

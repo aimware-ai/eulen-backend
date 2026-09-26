@@ -23,6 +23,14 @@ creator — a `contributor` or the `owner` — decides to share it, and may unsh
 the owner may unshare any of them. The column is `chat`'s (`threads.shared_thread_id`), so
 this module decides and `eulen/chat/service.py` writes (§4.2).
 
+**Whoever loses access to a shared thread keeps what they put into it** (§16.5.1). Every
+departure — a member removed or leaving, a thread unshared, a group deleted — goes through
+`_depart`, which gives each departing participant who took part in a thread an exact
+private copy of it as of that instant, and withdraws whatever they still had queued there.
+Paid work in flight follows its payer (`chat.service.deliver`). Removal is never delayed
+for any of it: nothing either side does can hold a moderation decision hostage, and
+nothing a departure does can hand one student's paid work to another.
+
 **Every write that changes who is in a group, or what is shared into it, holds the group's
 row lock** (`_locked`). Sharing checks membership and then writes; removal deletes the
 membership and then unshares the member's threads. Interleaved without a lock, a share
@@ -47,6 +55,8 @@ from eulen.accounts.entitlements import entitlements_for
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Subscription
 from eulen.agent.models import (
+    DeepResearchRun,
+    DeepResearchStatus,
     GroupRole,
     ReportResolution,
     StudyGroup,
@@ -54,6 +64,7 @@ from eulen.agent.models import (
     StudyGroupMember,
     StudyGroupReport,
 )
+from eulen.chat import conductor
 from eulen.chat import service as chat_service
 from eulen.chat.models import Message, Thread
 
@@ -262,8 +273,8 @@ async def remove_member(
     requesting_user_id: uuid.UUID,
     target_user_id: uuid.UUID,
     now: datetime | None = None,
-) -> None:
-    """Report-and-remove moderation, and leaving (§16.5).
+) -> list[uuid.UUID]:
+    """Report-and-remove moderation, and leaving (§16.5). Returns the threads it touched.
 
     The owner removes anyone but themselves; any other member removes only themselves,
     which is leaving. The owner cannot leave: ownership has no succession, so a group
@@ -272,7 +283,9 @@ async def remove_member(
 
     **Whoever goes, their shared threads leave with them.** A thread's creator can always
     post in it, so a removed member whose thread stayed shared would keep speaking to the
-    group they were removed from. The threads themselves stay theirs, and private.
+    group they were removed from. The threads themselves stay theirs, and private — and
+    everyone else who took part in one keeps their copy of it (`_depart`). The departing
+    member keeps a copy of every other shared thread they took part in, the same way.
 
     An owner's removal also closes every open report against the member, as
     `member_removed` — the remedy §16.5 names, taken. Leaving closes nothing: the reports
@@ -289,7 +302,17 @@ async def remove_member(
     await _locked(session, group)
     member = await membership(session, group.id, target_user_id)
     if member is None:
-        return
+        return []
+    moment = _now(now)
+    everyone = await _member_ids(session, group.id)
+    affected: list[uuid.UUID] = []
+    for thread in await _shared_into(session, group.id):
+        if thread.user_id == target_user_id:
+            # Their own thread leaves the group with them: everyone else departs it.
+            await _depart(session, thread, everyone - {target_user_id}, moment)
+        else:
+            await _depart(session, thread, {target_user_id}, moment)
+        affected.append(thread.id)
     await session.delete(member)
     await chat_service.unshare_group(session, group.id, created_by=target_user_id)
     if not leaving:
@@ -300,9 +323,10 @@ async def remove_member(
                 StudyGroupReport.reported_user_id == target_user_id,
                 StudyGroupReport.resolved_at.is_(None),
             )
-            .values(resolution=ReportResolution.MEMBER_REMOVED, resolved_at=_now(now))
+            .values(resolution=ReportResolution.MEMBER_REMOVED, resolved_at=moment)
         )
     await session.flush()
+    return affected
 
 
 async def delete_group(
@@ -311,9 +335,10 @@ async def delete_group(
     *,
     requesting_user_id: uuid.UUID,
     now: datetime | None = None,
-) -> None:
+) -> list[uuid.UUID]:
     """The owner's "delete" (§16.5): the group disappears and every thread shared through
-    it becomes private to its creator again.
+    it becomes private to its creator again — and every other participant keeps their copy
+    of each thread they took part in (`_depart`). Returns the threads it touched.
 
     A flag rather than a row deletion (`StudyGroup.deleted_at`). Idempotent — a retried
     delete is the same request, not a second decision — which is why it accepts a group
@@ -323,10 +348,17 @@ async def delete_group(
         raise NotGroupOwnerError
     await session.refresh(group, with_for_update=True)
     if group.deleted_at is not None:
-        return
-    group.deleted_at = _now(now)
+        return []
+    moment = _now(now)
+    everyone = await _member_ids(session, group.id)
+    affected: list[uuid.UUID] = []
+    for thread in await _shared_into(session, group.id):
+        await _depart(session, thread, everyone - {thread.user_id}, moment)
+        affected.append(thread.id)
+    group.deleted_at = moment
     await chat_service.unshare_group(session, group.id)
     await session.flush()
+    return affected
 
 
 async def _locked(session: AsyncSession, group: StudyGroup) -> None:
@@ -334,6 +366,42 @@ async def _locked(session: AsyncSession, group: StudyGroup) -> None:
     await session.refresh(group, with_for_update=True)
     if group.deleted_at is not None:
         raise errors.not_found()
+
+
+async def _member_ids(session: AsyncSession, group_id: uuid.UUID) -> set[uuid.UUID]:
+    found = await session.execute(
+        select(StudyGroupMember.user_id).where(StudyGroupMember.group_id == group_id)
+    )
+    return set(found.scalars().all())
+
+
+async def _shared_into(session: AsyncSession, group_id: uuid.UUID) -> list[Thread]:
+    found = await session.execute(
+        select(Thread).where(Thread.shared_thread_id == group_id).order_by(Thread.created_at)
+    )
+    return list(found.scalars().all())
+
+
+async def _depart(
+    session: AsyncSession, thread: Thread, departing: set[uuid.UUID], at: datetime
+) -> None:
+    """End `departing`'s access to `thread` without taking anything they are owed (§16.5.1).
+
+    A Deep Research run still in flight in the thread is taking part in it for whoever is
+    paying for it, so its payer keeps a copy even if they never wrote a word there — and
+    the report lands in that copy (`chat.service.deliver`).
+    """
+    if not departing:
+        return
+    paying = await session.execute(
+        select(DeepResearchRun.user_id).where(
+            DeepResearchRun.thread_id == thread.id,
+            DeepResearchRun.status.in_((DeepResearchStatus.QUEUED, DeepResearchStatus.RUNNING)),
+        )
+    )
+    await conductor.depart(
+        session, thread, departing=departing, paying=set(paying.scalars().all()), at=at
+    )
 
 
 async def members_of(
@@ -353,6 +421,25 @@ async def members_of(
         .order_by(StudyGroupMember.created_at, StudyGroupMember.id)
     )
     return [(member, name) for member, name in found.all()]
+
+
+async def set_steering(
+    session: AsyncSession,
+    group: StudyGroup,
+    *,
+    requesting_user_id: uuid.UUID,
+    members_may_steer_others: bool,
+) -> StudyGroup:
+    """The owner's §7.9 setting: whether participants may stop or steer each other's turns.
+
+    It binds the owner too — see `StudyGroup.members_may_steer_others`. Turning it off
+    takes effect for the next Stop or Steer; one already asked for has already happened.
+    """
+    if group.owner_user_id != requesting_user_id:
+        raise NotGroupOwnerError
+    group.members_may_steer_others = members_may_steer_others
+    await session.flush()
+    return group
 
 
 # --------------------------------------------------------------------- shared threads ---
@@ -384,18 +471,28 @@ async def share_thread(
 
 
 async def unshare_thread(
-    session: AsyncSession, group: StudyGroup, thread: Thread, *, user_id: uuid.UUID
+    session: AsyncSession,
+    group: StudyGroup,
+    thread: Thread,
+    *,
+    user_id: uuid.UUID,
+    now: datetime | None = None,
 ) -> Thread:
     """Make a thread shared through `group` private again (§16.5).
 
     Its creator may, and so may the owner — "manage" is the owner's permission, and a
     thread they judge should not be in their group is theirs to take out of it. Nobody
-    else may, and a thread that is not shared through this group is not found here.
+    else may, and a thread that is not shared through this group is not found here. Every
+    other participant who took part in it keeps their copy (`_depart`).
     """
     if thread.shared_thread_id != group.id:
         raise errors.not_found()
     if user_id not in (thread.user_id, group.owner_user_id):
         raise NotGroupOwnerError
+    await _locked(session, group)
+    await _depart(
+        session, thread, await _member_ids(session, group.id) - {thread.user_id}, _now(now)
+    )
     return await chat_service.unshare(session, thread)
 
 
@@ -519,6 +616,7 @@ __all__ = [
     "remove_member",
     "report",
     "reports_of",
+    "set_steering",
     "share_thread",
     "unshare_thread",
 ]

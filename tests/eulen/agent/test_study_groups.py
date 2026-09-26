@@ -19,16 +19,32 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.errors import ApiError, ErrorCode
+from eulen.accounts.ledger import Purpose
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 from eulen.agent import study_groups
 from eulen.agent.models import GroupRole, StudyGroup, StudyGroupMember
+from eulen.chat import conductor
 from eulen.chat import service as chat_service
-from eulen.chat.models import Message, MessageRole, Thread
+from eulen.chat.models import (
+    Generation,
+    GenerationStatus,
+    Message,
+    MessageCitation,
+    MessageRole,
+    Thread,
+    TurnRequest,
+    TurnRequestKind,
+    TurnRequestMode,
+    TurnRequestStatus,
+)
 from eulen.data.engine import Database
+from eulen.knowledge import corpus
+from eulen.knowledge.models import DocumentKind
 from tests.conftest import until_waiting_on_a_lock
 
 
@@ -296,3 +312,318 @@ async def test_a_share_that_waited_on_a_removal_is_refused_rather_than_landing_a
     async with database.session() as session:
         stored = await session.get(Thread, thread_id)
         assert stored is not None and stored.shared_thread_id is None
+
+
+# --------------------------------------------------------------------- departures ---
+
+
+class _Conversation:
+    """A shared thread written one message at a time, each a second after the last.
+
+    Explicit instants rather than the database's: every row here is written in one
+    transaction, where `now()` is one value, and §7.3's active path is "the newest child"
+    — two siblings with one timestamp would make it a coin toss.
+    """
+
+    def __init__(self, session: AsyncSession, thread: Thread) -> None:
+        self._session = session
+        self._thread = thread
+        self._clock = datetime(2026, 9, 1, 9, 0, tzinfo=UTC)
+
+    async def say(
+        self,
+        author: User,
+        content: str,
+        *,
+        parent: Message | None,
+        role: MessageRole = MessageRole.USER,
+        reasoning: str | None = None,
+    ) -> Message:
+        message = await chat_service.append(
+            self._session,
+            self._thread,
+            role=role,
+            content=content,
+            parent=parent,
+            author=author.id,
+            reasoning_content=reasoning,
+        )
+        self._clock += timedelta(seconds=1)
+        message.created_at = self._clock
+        await self._session.flush()
+        return message
+
+    async def answer(
+        self, author: User, content: str, *, to: Message, reasoning: str | None = None
+    ) -> Message:
+        return await self.say(
+            author, content, parent=to, role=MessageRole.ASSISTANT, reasoning=reasoning
+        )
+
+
+async def _in_flight(session: AsyncSession, message: Message, user: User) -> Generation:
+    generation = await chat_service.open_generation(
+        session,
+        user_id=user.id,
+        message=message,
+        purpose=Purpose.CHAT.value,
+        reasoning_effort="medium",
+        idempotency_key=None,
+    )
+    generation.status = GenerationStatus.STREAMING
+    await session.flush()
+    return generation
+
+
+async def _cite(session: AsyncSession, message: Message) -> MessageCitation:
+    document = await corpus.add_document(
+        session,
+        kind=DocumentKind.BOOK,
+        title="Cell Biology",
+        language="en",
+        licence_cleared_at=datetime.now(UTC),
+    )
+    chunk = await corpus.add_chunk(
+        session,
+        document,
+        body="Mitosis separates chromosomes into two nuclei.",
+        order_index=0,
+        english_configuration="english",
+        arabic_configuration="arabic",
+    )
+    citation = MessageCitation(
+        message_id=message.id,
+        chunk_id=chunk.id,
+        quote="Mitosis separates chromosomes",
+        char_start=0,
+        char_end=29,
+        verified=True,
+    )
+    session.add(citation)
+    await session.flush()
+    return citation
+
+
+async def _rows(session: AsyncSession, thread_id: uuid.UUID) -> list[Message]:
+    found = await session.execute(select(Message).where(Message.thread_id == thread_id))
+    return list(found.scalars().all())
+
+
+def _as_seen_by(
+    member: User, rows: list[Message]
+) -> list[tuple[MessageRole, uuid.UUID | None, str, str | None]]:
+    """A path as `member` reads it: a trace only on their own answers (§16.5.1)."""
+    return [
+        (
+            row.role,
+            row.author_user_id,
+            row.content,
+            row.reasoning_content if row.author_user_id == member.id else None,
+        )
+        for row in rows
+    ]
+
+
+async def test_a_departing_member_keeps_an_exact_copy_of_what_they_could_see(
+    session: AsyncSession,
+) -> None:
+    """§16.5.1's snapshot: the conversation as it stood — same path, same branches, same
+    authors, same sources — and nothing they could not see. A hidden message keeps its place
+    and loses its words; another participant's answer still being written is hidden as of
+    the departure; a reasoning trace survives only on the member's own answers."""
+    owner, thread, group_id = await _shared(session)
+    member = await _member(session, group_id, GroupRole.CONTRIBUTOR)
+    talk = _Conversation(session, thread)
+    asked = await talk.say(owner, "What is mitosis?", parent=None)
+    first = await talk.answer(owner, "Cell division.", to=asked, reasoning="the owner's trace")
+    await _cite(session, first)
+    edited_away = await talk.say(member, "And meiosis?", parent=first)
+    await talk.answer(member, "Gametes.", to=edited_away)
+    rewritten = await talk.say(member, "And meiosis, briefly?", parent=first)
+    theirs = await talk.answer(member, "Four cells.", to=rewritten, reasoning="the member's trace")
+    hidden = await talk.say(owner, "Something the owner took back", parent=theirs)
+    await chat_service.soft_delete(session, hidden, datetime.now(UTC))
+    kept = await talk.answer(owner, "An answer under it.", to=hidden)
+    pending = await talk.say(owner, "Still being answered?", parent=kept)
+    unfinished = await talk.answer(owner, "", to=pending)
+    await _in_flight(session, unfinished, owner)
+    at = datetime.now(UTC)
+
+    copy = await chat_service.snapshot(session, thread, member.id, at)
+
+    assert (copy.user_id, copy.snapshot_of_thread_id, copy.snapshot_at) == (
+        member.id,
+        thread.id,
+        at,
+    )
+    assert copy.shared_thread_id is None
+    original = [
+        row for row in await chat_service.active_path(session, thread.id) if row.id != unfinished.id
+    ]
+    copied = await chat_service.active_path(session, copy.id)
+    assert [
+        (row.role, row.author_user_id, row.content, row.reasoning_content) for row in copied
+    ] == _as_seen_by(member, original)
+    assert [row.copied_from_message_id for row in copied] == [row.id for row in original]
+    for mine, source in zip(copied, original, strict=True):
+        assert await chat_service.branch_of(session, mine) == await chat_service.branch_of(
+            session, source
+        )
+        assert mine.created_at == source.created_at
+    placeholders = {
+        row.copied_from_message_id: row
+        for row in await _rows(session, copy.id)
+        if row.deleted_at is not None
+    }
+    assert set(placeholders) == {hidden.id, unfinished.id}
+    assert all(row.content == "" and row.reasoning_content is None for row in placeholders.values())
+    assert placeholders[unfinished.id].deleted_at == at
+    cited = await chat_service.citations_for(session, [row.id for row in copied])
+    [(message_id, [passage])] = cited.items()
+    assert message_id == copied[1].id
+    assert passage.quote == "Mitosis separates chromosomes"
+
+
+async def test_the_members_own_answer_in_flight_completes_into_their_copy(
+    session: AsyncSession,
+) -> None:
+    """Their turn is their paid work: copied empty, then filled — words, trace and sources —
+    as the original finishes. Another participant's copy of it never is."""
+    owner, thread, group_id = await _shared(session)
+    member = await _member(session, group_id, GroupRole.CONTRIBUTOR)
+    talk = _Conversation(session, thread)
+    asked = await talk.say(member, "Explain anaphase", parent=None)
+    answer = await talk.answer(member, "", to=asked)
+    await _in_flight(session, answer, member)
+    copy = await chat_service.snapshot(session, thread, member.id, datetime.now(UTC))
+    owners_copy = await chat_service.snapshot(session, thread, owner.id, datetime.now(UTC))
+
+    answer.content = "Sister chromatids separate."
+    answer.reasoning_content = "the member's trace"
+    await session.flush()
+    await _cite(session, answer)
+    await chat_service.complete_copies(session, answer)
+
+    [_, completed] = await chat_service.active_path(session, copy.id)
+    assert (completed.content, completed.reasoning_content) == (
+        "Sister chromatids separate.",
+        "the member's trace",
+    )
+    assert list(await chat_service.citations_for(session, [completed.id])) == [completed.id]
+    owners_view = await chat_service.active_path(session, owners_copy.id)
+    assert [row.content for row in owners_view] == ["Explain anaphase"]
+
+
+async def test_an_answer_that_never_came_is_hidden_in_the_copy_as_in_the_original(
+    session: AsyncSession,
+) -> None:
+    _, thread, group_id = await _shared(session)
+    member = await _member(session, group_id, GroupRole.CONTRIBUTOR)
+    talk = _Conversation(session, thread)
+    answer = await talk.answer(
+        member, "", to=await talk.say(member, "Explain anaphase", parent=None)
+    )
+    await _in_flight(session, answer, member)
+    copy = await chat_service.snapshot(session, thread, member.id, datetime.now(UTC))
+
+    await chat_service.soft_delete(session, answer, datetime.now(UTC))
+    await chat_service.complete_copies(session, answer)
+
+    assert [row.content for row in await chat_service.active_path(session, copy.id)] == [
+        "Explain anaphase"
+    ]
+
+
+async def test_a_departure_copies_for_those_who_took_part_and_withdraws_what_they_queued(
+    session: AsyncSession,
+) -> None:
+    """Reading a thread is not taking part in it: a reader who wrote nothing is handed no
+    copy. Someone paying for work still to land in it is taking part. Whatever a departing
+    participant had waiting is withdrawn, never charged; everyone else's stays queued."""
+    owner, thread, group_id = await _shared(session)
+    member = await _member(session, group_id, GroupRole.CONTRIBUTOR)
+    reader = await _member(session, group_id, GroupRole.READER)
+    payer = await _member(session, group_id, GroupRole.CONTRIBUTOR)
+    talk = _Conversation(session, thread)
+    await talk.answer(member, "Yes.", to=await talk.say(member, "Is this mitosis?", parent=None))
+    for author in (member, owner):
+        session.add(
+            TurnRequest(
+                thread_id=thread.id,
+                author_user_id=author.id,
+                kind=TurnRequestKind.SEND,
+                mode=TurnRequestMode.QUEUE,
+                status=TurnRequestStatus.PENDING,
+                content=f"waiting from {author.id}",
+            )
+        )
+    await session.flush()
+
+    await conductor.depart(
+        session,
+        thread,
+        departing={member.id, reader.id, payer.id},
+        paying={payer.id},
+        at=datetime.now(UTC),
+    )
+
+    copies = (
+        (
+            await session.execute(
+                select(Thread.user_id).where(Thread.snapshot_of_thread_id == thread.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert sorted(copies) == sorted([member.id, payer.id])
+    requests = {
+        request.author_user_id: request
+        for request in (await session.execute(select(TurnRequest))).scalars().all()
+    }
+    for request in requests.values():
+        await session.refresh(request)
+    assert requests[member.id].status is TurnRequestStatus.WITHDRAWN
+    assert requests[member.id].refusal == {"code": conductor.ACCESS_ENDED, "details": None}
+    assert requests[owner.id].status is TurnRequestStatus.PENDING
+
+
+async def test_paid_work_is_delivered_where_its_payer_can_still_read_it(
+    session: AsyncSession,
+) -> None:
+    """A report finished after its payer lost access lands in their copy of the thread —
+    or, where their departure raced the run and left no copy, a thread of their own — and
+    never in front of a group they are no longer part of."""
+    _, thread, group_id = await _shared(session)
+    member = await _member(session, group_id, GroupRole.CONTRIBUTOR)
+    departed = await _member(session, group_id, GroupRole.CONTRIBUTOR)
+    raced = await _member(session, group_id, GroupRole.CONTRIBUTOR)
+    copy = await chat_service.snapshot(session, thread, departed.id, datetime.now(UTC))
+    for gone in (departed, raced):
+        membership = await study_groups.membership(session, group_id, gone.id)
+        assert membership is not None
+        await session.delete(membership)
+    await session.flush()
+
+    in_thread = await chat_service.deliver(
+        session, thread.id, author=member.id, content="Report A", title="Mitosis"
+    )
+    in_copy = await chat_service.deliver(
+        session, thread.id, author=departed.id, content="Report B", title="Mitosis"
+    )
+    in_own = await chat_service.deliver(
+        session, thread.id, author=raced.id, content="Report C", title="Mitosis"
+    )
+
+    assert in_thread.thread_id == thread.id
+    assert in_copy.thread_id == copy.id
+    fresh = await session.get(Thread, in_own.thread_id)
+    assert fresh is not None
+    assert (fresh.user_id, fresh.title, fresh.snapshot_of_thread_id) == (
+        raced.id,
+        "Mitosis",
+        thread.id,
+    )
+    assert [row.content for row in await chat_service.active_path(session, fresh.id)] == [
+        "Report C"
+    ]

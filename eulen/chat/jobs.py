@@ -1,5 +1,9 @@
-"""What happens after the answer: memory extraction, titling, and embedding (§11.3,
-§11.4, §18.3, §24.3).
+"""Running a turn, and what happens after the answer: memory extraction, titling, and
+embedding (§7.9, §11.3, §11.4, §18.3, §24.3).
+
+`run_turn` is the interactive worker's one job: it runs a started turn to its end
+(`chat/conductor.py::execute`). `sweep_stalled_turns` is the scheduled repair for a turn
+whose worker died. Everything below them follows an answer.
 
 **Never blocking the response** (§11.3). Every job here runs after the turn has streamed,
 and a failure costs a fact or a thread's name rather than a student their answer. That is
@@ -23,6 +27,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select
@@ -32,7 +37,7 @@ from eulen.accounts.ledger import Purpose, TurnDimensions
 from eulen.accounts.metering import MESSAGE_ACTION
 from eulen.accounts.models import ReasoningTemperature, User
 from eulen.accounts.subscriptions import resolve as resolve_subscription
-from eulen.chat import service, titles
+from eulen.chat import conductor, service, titles
 from eulen.chat.models import Generation, MessageRole, Thread
 from eulen.chat.models import Message as MessageRow
 from eulen.chat.runtime import ChatRuntime
@@ -55,6 +60,17 @@ def _runtime(ctx: dict[str, Any]) -> ChatRuntime:
     if not isinstance(runtime, ChatRuntime):  # pragma: no cover — wiring defect
         raise RuntimeError("The worker context carries no chat runtime.")
     return runtime
+
+
+async def run_turn(ctx: dict[str, Any], generation_id: str) -> str:
+    """Run one started turn to its end (§7.9). Idempotent: a redelivered job for a turn
+    already running, or already closed, finds nothing to claim."""
+    return await conductor.execute(_runtime(ctx), uuid.UUID(generation_id))
+
+
+async def sweep_stalled_turns(ctx: dict[str, Any]) -> int:
+    """Repair what dead workers left stuck, and schedule the next repair (§7.9, §24.4)."""
+    return await conductor.sweep_and_reschedule(_runtime(ctx), datetime.now(UTC))
 
 
 def _dimensions(path: Sequence[MessageRow], language: str | None) -> TurnDimensions:

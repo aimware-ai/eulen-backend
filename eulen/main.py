@@ -97,7 +97,7 @@ from eulen.retention.runtime import STATE_ATTRIBUTE as RETENTION_STATE_ATTRIBUTE
 from eulen.retention.runtime import build_notifier, build_retention_runtime
 from eulen.security import CorrelationThresholds, RateLimiter, TurnstileVerifier
 from eulen.security.headers import SecurityHeadersMiddleware, cors_middleware
-from eulen.worker import redis_settings
+from eulen.worker import queue_of, redis_settings
 from eulen.workspace.cards_router import router as cards_router
 from eulen.workspace.export_router import router as export_router
 from eulen.workspace.library_router import router as library_router
@@ -183,14 +183,14 @@ def _build_lifespan(
         ingestion = build_ingestion_runtime(settings, http)
 
         # §7, §8 and §11, built after inference because every turn goes through the
-        # metered path and nothing may reach the provider around it (§0.3).
-        setattr(
-            app.state,
-            CHAT_STATE_ATTRIBUTE,
-            build_chat_runtime(
-                settings, database, redis, inference, knowledge, ingestion, storage, queue
-            ),
+        # metered path and nothing may reach the provider around it (§0.3). It is handed
+        # the worker registry's own queue resolver, because a turn is dispatched to the
+        # interactive worker from here (§7.9) and the registry is the one source of which
+        # queue that is.
+        chat = build_chat_runtime(
+            settings, database, redis, inference, knowledge, ingestion, storage, queue, queue_of
         )
+        setattr(app.state, CHAT_STATE_ATTRIBUTE, chat)
         setattr(
             app.state,
             BILLING_STATE_ATTRIBUTE,
@@ -219,6 +219,7 @@ def _build_lifespan(
                 GenerationStream(redis),
                 NotificationStream(redis),
                 notifier,
+                chat.activity,
                 queue,
             ),
         )
@@ -277,6 +278,7 @@ def _build_lifespan(
             # Unregistered before the HTTP client it holds is closed, so nothing can
             # append to a stream over a client that is going away.
             register_streams(None)
+            await chat.hub.close()
             if queue is not None:
                 await queue.aclose()
             await inference.metered.client.aclose()

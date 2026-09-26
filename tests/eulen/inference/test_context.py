@@ -14,20 +14,33 @@ in every case is the same: region A is intact, or nothing was assembled at all.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from eulen.accounts.models import Language
 from eulen.inference.context import (
     CONTEXT_CLOSE,
     CONTEXT_OPEN,
+    MAX_LISTED_PARTICIPANTS,
     MEMORY_TOP_K,
+    PRIVACY_INSTRUCTION,
+    PRIVATE_CLOSE,
+    PRIVATE_OPEN,
+    REDIRECTED,
+    REMEMBERED,
+    SHARED_CLOSE,
+    SHARED_OPEN,
     VERBATIM_TAIL,
     Assembly,
     ContextTooLargeError,
     GroundingFn,
+    Participant,
     Profile,
+    Situation,
     Turn,
     assemble,
+    attributed,
     history,
     region_b,
 )
@@ -546,3 +559,88 @@ def test_region_a_survives_a_grounded_turn_that_will_not_fit() -> None:
 
     assert _region_a_intact(assembled)
     assert assembled.estimated_tokens <= 3_000
+
+
+# ------------------------------------------------------ shared threads (§16.5.1) ---
+
+_GROUP = Situation(
+    group="Cell biology",
+    participants=(
+        Participant(label="Omar", role="owner", started_thread=True, asking=False),
+        Participant(label="Lina", role="contributor", started_thread=False, asking=True),
+        Participant(
+            label="member 1 (no name set)", role="reader", started_thread=False, asking=False
+        ),
+    ),
+    asker="Lina",
+)
+
+
+def _text(message: Message | None) -> str:
+    assert message is not None
+    return str(message.content)
+
+
+def test_a_shared_region_b_names_the_group_its_people_and_who_is_asking() -> None:
+    shown = _text(region_b(Profile(), (), _GROUP))
+
+    assert shown.startswith(SHARED_OPEN)
+    assert 'shared with the study group "Cell biology"' in shown
+    assert "- Omar (owner; started this conversation)" in shown
+    assert "- Lina (contributor; asking now)" in shown
+    assert "- member 1 (no name set) (reader)" in shown
+    assert shown.rstrip().endswith(SHARED_CLOSE)
+
+
+def test_the_askers_profile_is_kept_private_to_them_in_a_shared_thread() -> None:
+    """Used, not dropped — a better answer for knowing it — and fenced off from the
+    conversation block with the instruction to keep it so."""
+    shown = _text(region_b(Profile(major="Pharmacy", residence="Irbid"), (), _GROUP))
+
+    private = shown.index(PRIVATE_OPEN.format(name="Lina"))
+    assert shown.index(SHARED_CLOSE) < private
+    assert private < shown.index("Studying Pharmacy.") < shown.index(PRIVACY_INSTRUCTION)
+    assert shown.index(PRIVACY_INSTRUCTION) < shown.index(PRIVATE_CLOSE.format(name="Lina"))
+
+
+def test_memory_never_reaches_a_shared_region_b() -> None:
+    """What Eulen concluded about a student over time is not the group's, whatever a
+    caller passes."""
+    shown = _text(region_b(Profile(major="Pharmacy"), ("Resitting organic chemistry",), _GROUP))
+
+    assert "Resitting organic chemistry" not in shown
+    assert REMEMBERED not in shown
+
+
+def test_a_large_group_is_summarised_rather_than_listed_without_bound() -> None:
+    crowd = tuple(
+        Participant(label=f"student {index}", role="reader", started_thread=False, asking=False)
+        for index in range(MAX_LISTED_PARTICIPANTS + 3)
+    )
+    shown = _text(region_b(Profile(), (), Situation(group="Big", participants=crowd, asker="x")))
+
+    assert f"- student {MAX_LISTED_PARTICIPANTS - 1} (reader)" in shown
+    assert f"- student {MAX_LISTED_PARTICIPANTS} (reader)" not in shown
+    assert "- and 3 more" in shown
+
+
+def test_a_redirected_answer_is_said_once_in_either_kind_of_thread() -> None:
+    """§7.9: without it, an answer cut off mid-sentence reads to the model as one it chose
+    to end there."""
+    private = _text(region_b(Profile(), (), Situation(redirected_by="The student")))
+    shared = _text(region_b(Profile(), (), replace(_GROUP, redirected_by="Omar")))
+
+    assert REDIRECTED.format(by="The student") in private
+    assert private.count("stopped your previous answer") == 1
+    assert REDIRECTED.format(by="Omar") in shared
+    assert region_b(Profile(), (), Situation()) is None
+
+
+def test_a_shared_region_b_is_byte_identical_when_its_inputs_are() -> None:
+    assert region_b(Profile(major="Pharmacy"), (), _GROUP) == region_b(
+        Profile(major="Pharmacy"), (), _GROUP
+    )
+
+
+def test_a_student_message_is_marked_with_its_author() -> None:
+    assert attributed("And meiosis?", "Lina") == "[from Lina]\nAnd meiosis?"

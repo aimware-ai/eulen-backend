@@ -11,15 +11,18 @@ procedure is this document's, and it is written against the code as it exists.
 
 ## 1. What runs, and where
 
-Five processes from one codebase (§30.1, §32.1), declared in `Procfile`:
+§30.1's four process roles from one codebase (§32.1), with the worker split into one
+entry per queue class — eight entries, declared in `Procfile`:
 
 | Process | Command | What it is | Replicas |
 |---|---|---|---|
 | `api` | `uvicorn eulen.main:create_app --factory` | §26's HTTP + SSE surface | Scaled horizontally |
 | `scheduler` | `python -m eulen.scheduler` | §24.4's due-work dispatcher | 1–2, safe under both |
+| `worker-interactive` | `python -m eulen.worker interactive` | Every chat turn (§7.9) — a student is watching | Scaled with concurrent answers; always on |
 | `worker-post-turn` | `python -m eulen.worker post_turn` | Seconds, must not block a response | Scaled with turn volume |
 | `worker-long-running` | `python -m eulen.worker long_running` | Minutes, a student is waiting | Scaled with agentic volume |
 | `worker-scheduled` | `python -m eulen.worker scheduled` | Everything the dispatcher hands over | 1–2 |
+| `worker-batch` | `python -m eulen.worker batch` | Book-library ingestion, hours | On demand |
 | `ingest` | `python -m eulen.knowledge.ingest` | The batch book-library image, run-and-release | On demand |
 
 **One worker process consumes one queue** (§24.2). The queue is an argument to the entry
@@ -35,7 +38,7 @@ key, and running exactly one replica is not a requirement.
 
 ```
 uv sync --frozen --group ingest      # api, worker-long-running, worker-batch, ingest
-uv sync --frozen                     # scheduler, worker-post-turn
+uv sync --frozen                     # scheduler, worker-interactive, worker-post-turn
 ```
 
 `api` installs the ingest group because §32.44 makes availability an **import probe** in
@@ -88,6 +91,7 @@ to a job that exhausted its retries comes back on the next restart.
 | `snapshot_health` | 15m | Immediately | §25.3's metrics + §23.2's health event |
 | `roll_usage_windows` | 1h | Immediately | §4.5's usage rollups + §23.2's window summary |
 | `generate_weekly_recaps` | Weekly | Next Monday 00:00 UTC | §17.3's recap sweep |
+| `sweep_stalled_turns` | 1m | Immediately | §7.9's repair: closes, free, a turn whose worker went silent or never came, and starts what waited behind it |
 | `sweep_superseded_chunks` | 24h (configurable) | In 24h | §10.3.6's retention: deletes superseded chunks past the horizon that **nothing cites** |
 
 **Every one schedules its own successor before it does any work.** The dispatcher deletes
@@ -202,8 +206,12 @@ position, deliberately, so there is nothing for a client to render incorrectly.
 - **Credit buckets** degrade to a Postgres re-read rather than granting unlimited usage
   (§4.4). Balances are mirrored on every settle, so the worst case is a slightly stale
   balance, never an unmetered turn.
-- **Generation streams** stop reattaching; assembled content is still written to `messages`
-  on completion, so a reader loses live streaming and not the answer.
+- **New turns are refused** with §20.5's honest, retryable `provider_unavailable` and their
+  reservation released: a turn runs on the interactive worker (§7.9), and a broker nothing
+  can reach cannot hand it one. A turn already running keeps running — its Stop and
+  heartbeat checks retry — and its answer is written to `messages` on completion, so a
+  reader loses live streaming and not the answer. A turn whose worker went silent is closed
+  free by `sweep_stalled_turns` once the broker is back.
 - **Rate limiting** fails open. That is the correct direction for an infrastructure
   control (§6.4) and is not a credit-metering bypass — metering is Postgres-backed.
 - **The dispatcher** cannot enqueue; rows are released with backoff and `last_error` set,

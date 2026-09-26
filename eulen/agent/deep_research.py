@@ -66,7 +66,7 @@ from eulen.agent.research_tools import EmbedFn, ResearchBudget, SearchContext, b
 from eulen.agent.stopcondition import StopWeights, new_statistics
 from eulen.agent.toolloop import ToolLoopResult, ToolRunSet, run_tool_loop
 from eulen.chat import service as chat_service
-from eulen.chat.models import MessageCitation, MessageRole, Thread
+from eulen.chat.models import MessageCitation, Thread
 from eulen.chat.streaming import (
     GenerationStream,
     NotificationStream,
@@ -411,6 +411,7 @@ async def execute(run_id: uuid.UUID, collaborators: RunCollaborators) -> None:
                 dial=dial,
                 thread_id=thread_id,
                 author=user_id,
+                title=query,
             )
             await _finish(
                 collaborators.database,
@@ -482,10 +483,16 @@ async def _synthesise_and_publish(
     dial: ReasoningTemperature,
     thread_id: uuid.UUID,
     author: uuid.UUID,
+    title: str,
 ) -> uuid.UUID:
     """§12.3's final pass, §10.12's citation guarantee applied to the whole run's
     report, and the report published as the thread's next assistant message — at the tip
-    of its active path, under the thread's lock, authored by the student who ran it."""
+    of its active path, under the thread's lock, authored by the student who ran it.
+
+    **Delivered to its payer** (`chat.service.deliver`, §16.5.1): where the student has
+    lost access to the thread since starting the run, the report lands in their own copy
+    of it rather than where they can no longer read it. `title` names a thread made for it
+    only when there is no copy to land in."""
     rendered = passages.block(list(passages_gathered))
     body = rendered if rendered is not None else "No passages were retrieved."
     base = (*transcript, WireMessage.user(f"{body}\n\n{SYNTHESIS_INSTRUCTION}"))
@@ -526,11 +533,8 @@ async def _synthesise_and_publish(
             break
 
     async with database.session() as session:
-        thread = await session.get(Thread, thread_id)
-        if thread is None:  # pragma: no cover — invariant: the run's own thread
-            raise RuntimeError("Deep Research run's thread no longer exists.")
-        message = await chat_service.extend(
-            session, thread, role=MessageRole.ASSISTANT, content=current, author=author
+        message = await chat_service.deliver(
+            session, thread_id, author=author, content=current, title=title
         )
         for citation in checked:
             if citation.chunk_id is None:

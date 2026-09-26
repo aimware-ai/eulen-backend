@@ -1586,6 +1586,42 @@ class AppSettings(BaseSettings):
     single-use, expiring signed token is the decided mechanism (§32.55); this is the
     expiry window, which no upstream document fixes a number for."""
 
+    # ------------------------------------------------ the turn queue, Steer, Stop (§7.9) ---
+
+    turn_queue_max_pending_per_author: int = Field(default=5, gt=0)
+    """How many messages one participant may have waiting in one thread's queue (§7.9).
+
+    A queue is shared by everyone in a thread, so one participant filling it would make
+    everyone else wait behind them. Five is more than anyone types ahead of an answer
+    they have not read yet, and few enough that nobody can monopolise a group's thread."""
+
+    turn_queue_max_pending_per_thread: int = Field(default=20, gt=0)
+    """How many messages a thread's queue holds in all (§7.9) — a bound on how far behind
+    a new message can start, whoever sent it."""
+
+    turn_heartbeat_seconds: float = Field(default=10.0, gt=0)
+    """How often the worker running a turn says it is still alive (§7.9)."""
+
+    turn_stall_seconds: float = Field(default=45.0, gt=0)
+    """How long a running turn may go unheard before the sweeper closes it as failed.
+
+    Several heartbeats long, so a slow event loop is never mistaken for a dead worker; a
+    turn closed this way is free (§20.5) and the thread's queue moves on."""
+
+    turn_pickup_grace_seconds: float = Field(default=180.0, gt=0)
+    """How long a started turn may wait for a worker to pick it up before it is closed as
+    failed — the case of a dispatch the broker lost, which no heartbeat can report."""
+
+    interactive_worker_max_jobs: int = Field(default=200, gt=0)
+    """How many turns one interactive worker runs at once (§24.2).
+
+    A turn is I/O the whole way through, and the provider bound is §20.2's admission
+    control in Redis, not this; the number bounds one process's memory, not throughput."""
+
+    interactive_worker_poll_delay_seconds: float = Field(default=0.05, gt=0)
+    """How often an idle interactive worker looks for a started turn — the most a student
+    waits between pressing send and the turn beginning, beyond admission."""
+
     # ---------------------------------------------------------- workspace (§16) — P11 ---
 
     zotero_client_id: str | None = None

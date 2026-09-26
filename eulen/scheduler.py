@@ -44,6 +44,7 @@ from config import get_settings
 from config.base import AppSettings, ServiceRole
 from eulen.analytics.jobs import ensure_analytics_schedules
 from eulen.billing.jobs import ensure_billing_schedules
+from eulen.chat.conductor import ensure_chat_schedules
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWork, DueWorkRepository
 from eulen.knowledge.external.jobs import ensure_knowledge_schedules
@@ -236,6 +237,9 @@ async def serve(settings: AppSettings) -> None:
     # §17.3's weekly recap sweep, due at the coming Monday rather than immediately: a
     # fresh deployment has no week of history to summarise.
     await ensure_retention_schedules(database, seeded_at)
+    # §7.9's stalled-turn sweep, due immediately: a restart after an incident repairs the
+    # threads the incident left stuck before anyone has to notice them.
+    await ensure_chat_schedules(database, seeded_at)
     queue = await create_pool(redis_settings(settings))
     dispatcher = Dispatcher(database, queue, dispatcher_identity())
 

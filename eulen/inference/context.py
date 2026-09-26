@@ -5,17 +5,23 @@
 
 **Model-visible text:** region B's framing. This module authors `CONTEXT_OPEN`,
 `CONTEXT_CLOSE`, the `ABOUT_THE_STUDENT` and `REMEMBERED` headings, and
-`COMPACTED_HISTORY` — the label a compaction summary is carried under. Everything else it
-places was authored elsewhere: region A by `prompt.py`, the student's own words by the
-student, memory content by the memory layer, and the retrieved-passage block by
-`knowledge/passages.py`, which this module positions but does not write.
+`COMPACTED_HISTORY` — the label a compaction summary is carried under. In a thread shared
+through a study group (§16.5.1) it also authors the conversation block — `SHARED_OPEN`,
+the group and participant lines, `SHARED_CLOSE` — the asker's private block and its
+`PRIVACY_INSTRUCTION`, and `attributed`'s `[from …]` label on each student message. Where
+a turn redirected an interrupted answer (§7.9) it authors one `REDIRECTED` line.
+Everything else it places was authored elsewhere: region A by `prompt.py`, the student's
+own words by the student, memory content by the memory layer, and the retrieved-passage
+block by `knowledge/passages.py`, which this module positions but does not write.
 
 **Token effect:** about 30 tokens of framing per turn, plus whatever region B's contents
 cost — a bounded profile line and up to `MEMORY_TOP_K` remembered facts, so on the order
 of 150 tokens in total for a student Eulen knows well, and near zero for a new one. A
 grounded turn adds the passage block on top of that, which is the largest single item in
 an assembled context and is bounded by `retrieval_top_k` and by priority-4 truncation
-below.
+below. A shared thread adds about 90 tokens of framing and privacy instruction, one line
+per participant (at most `MAX_LISTED_PARTICIPANTS`), and about five tokens of label per
+student message in the history; its region B carries no memory at all.
 
 **KV cache effect:** everything byte-stable between turns is emitted before anything that
 changes, and that single rule decides the whole message order. §32.29 states the
@@ -42,6 +48,12 @@ they sat in front of everything stable.
 `generations.context_hash` still digests the snapshot alone, so it still answers the
 question it was added for — whether region B's stable half was byte-identical to last
 turn's — which a digest including per-turn passages could not.
+
+**A shared thread keeps both properties.** The conversation block is a pure function of
+the group's membership and who is asking, so consecutive turns by one participant emit
+the same bytes; a different participant asking changes region B, as a different student
+always did. Each history label is a function of the message's own author, fixed when it
+was written, so the history stays append-only in bytes as well as in rows.
 
 ---
 
@@ -111,6 +123,94 @@ COMPACTED_HISTORY: Final = "[earlier in this conversation]"
 Marked as a summary rather than passed off as verbatim history, so the model does not
 quote it back as though the student had said those exact words.
 """
+
+SHARED_OPEN: Final = "[about this conversation]"
+SHARED_CLOSE: Final = "[end of about this conversation]"
+"""Delimiters around a shared thread's conversation block (§16.5.1).
+
+What the whole group can know: which group this is, who is in it, and who is asking. The
+asker's own profile is a separate block with its own delimiters, because the two have
+different audiences and the model has to be able to tell them apart.
+"""
+
+PRIVATE_OPEN: Final = "[about {name}, who is asking — private to them]"
+PRIVATE_CLOSE: Final = "[end of what is private to {name}]"
+
+PRIVACY_INSTRUCTION: Final = (
+    "Use this only to shape your answer for them. Everyone in the group reads what you "
+    "write, and none of them can see this: do not state, repeat or hint at any of it — "
+    "their university, major, role, where they are based — unless they have said it "
+    "themselves in this conversation."
+)
+"""§16.5.1's privacy boundary, stated to the model where the private facts are.
+
+**Kept, not dropped.** A shared answer is better for knowing the asker studies pharmacy in
+Irbid — the right course material ranks first and the explanation meets them where they
+are — so the profile stays. What changes is that the model is told, beside the facts, that
+the audience is wider than the person they describe. The instruction is the second line of
+defence: the reasoning trace, where a model is most likely to restate its context, is
+shown to the asker alone (`chat/router.py`), so it is only the answer itself this has to
+govern.
+"""
+
+REDIRECTED: Final = (
+    "{by} stopped your previous answer before it finished; what it had written so far is "
+    "above, and the message below is what they want now."
+)
+"""§7.9's steer, stated once. Without it, an answer cut off mid-sentence reads to the
+model as an answer it chose to end there."""
+
+MAX_LISTED_PARTICIPANTS: Final = 50
+"""How many participants the conversation block names before summarising the rest.
+
+A study group is a handful of people; the cap exists so an unusually large one cannot
+grow priority-3 content — which is never dropped — without bound."""
+
+
+@dataclass(frozen=True, slots=True)
+class Participant:
+    """One person in a shared thread's group, as the model is told about them."""
+
+    label: str
+    """Their display name, or a stable stand-in for a member who set none."""
+
+    role: str
+    """§16.5's role: `owner`, `contributor` or `reader`."""
+
+    started_thread: bool = False
+    asking: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class Situation:
+    """Where this turn is happening, beyond who the student is (§16.5.1, §7.9).
+
+    `group` and `participants` are set for a thread shared through a study group and
+    empty for a private one. `asker` names the student asking, as the group knows them.
+    `redirected_by` is set when this turn redirected an interrupted answer — the asker
+    themselves, or another participant the group's owner allows to steer.
+    """
+
+    group: str | None = None
+    participants: tuple[Participant, ...] = ()
+    asker: str | None = None
+    redirected_by: str | None = None
+
+    @property
+    def shared(self) -> bool:
+        return self.group is not None
+
+
+def attributed(content: str, author: str) -> str:
+    """A student message as a shared thread's history carries it: marked with who sent it.
+
+    Several people write the `user` messages of a shared thread, and without a mark the
+    model reads them all as the asker's — answering one member with another's words, by
+    name. The mark is a pure function of the message's own author, so it is byte-stable
+    turn after turn.
+    """
+    return f"[from {author}]\n{content}"
+
 
 MEMORY_TOP_K: Final = 8
 """How many remembered facts may enter region B on one turn (§11.5, §8.4 priority 5).
@@ -248,7 +348,9 @@ class Assembly:
         return serialise(self.messages, attachment_byte_budget=attachment_byte_budget)
 
 
-def region_b(profile: Profile, memories: Sequence[str]) -> Message | None:
+def region_b(
+    profile: Profile, memories: Sequence[str], situation: Situation | None = None
+) -> Message | None:
     """The dynamic context snapshot, as a user-role message (§8.2, §8.3).
 
     **A user-role message placed after region A, never part of the system prompt.** That
@@ -263,9 +365,19 @@ def region_b(profile: Profile, memories: Sequence[str]) -> Message | None:
 
     Returns `None` when there is nothing to say. An empty region B would be framing around
     no content, paid for on every turn of a new student's first conversation.
+
+    **In a shared thread it has two audiences, and says so** (§16.5.1). The conversation
+    block is what the whole group could know; the asker's profile follows in a block
+    marked private to them, with `PRIVACY_INSTRUCTION`. The caller passes no memories for
+    a shared thread — what Eulen has concluded about a student over time is not the
+    group's — so that block holds the profile alone.
     """
+    if situation is not None and situation.shared:
+        return Message.user("\n".join(_shared(profile, situation)))
+
     lines = profile.lines()
-    if not lines and not memories:
+    redirected = _redirected(situation)
+    if not lines and not memories and redirected is None:
         return None
 
     parts: list[str] = [CONTEXT_OPEN]
@@ -275,8 +387,51 @@ def region_b(profile: Profile, memories: Sequence[str]) -> Message | None:
     if memories:
         parts.append(REMEMBERED)
         parts.extend(f"- {memory}" for memory in memories)
+    if redirected is not None:
+        parts.append(redirected)
     parts.append(CONTEXT_CLOSE)
     return Message.user("\n".join(parts))
+
+
+def _redirected(situation: Situation | None) -> str | None:
+    if situation is None or situation.redirected_by is None:
+        return None
+    return REDIRECTED.format(by=situation.redirected_by)
+
+
+def _shared(profile: Profile, situation: Situation) -> list[str]:
+    """A shared thread's region B: the conversation, then what is private to the asker."""
+    asker = situation.asker or "the person asking"
+    parts = [
+        SHARED_OPEN,
+        f'This conversation is shared with the study group "{situation.group}". '
+        "Everyone in the group can read your answers.",
+        "People in it:",
+    ]
+    listed = situation.participants[:MAX_LISTED_PARTICIPANTS]
+    for participant in listed:
+        notes = [participant.role]
+        if participant.started_thread:
+            notes.append("started this conversation")
+        if participant.asking:
+            notes.append("asking now")
+        parts.append(f"- {participant.label} ({'; '.join(notes)})")
+    unlisted = len(situation.participants) - len(listed)
+    if unlisted > 0:
+        parts.append(f"- and {unlisted} more")
+    parts.append("Each student message below is marked with who sent it.")
+    redirected = _redirected(situation)
+    if redirected is not None:
+        parts.append(redirected)
+    parts.append(SHARED_CLOSE)
+
+    lines = profile.lines()
+    if lines:
+        parts.append(PRIVATE_OPEN.format(name=asker))
+        parts.extend(lines)
+        parts.append(PRIVACY_INSTRUCTION)
+        parts.append(PRIVATE_CLOSE.format(name=asker))
+    return parts
 
 
 def history(messages: Sequence[Message], summary: str | None = None) -> tuple[Message, ...]:
@@ -318,6 +473,7 @@ def assemble(
     grounding: GroundingFn | None = None,
     passage_count: int = 0,
     catalog: Message | None = None,
+    situation: Situation | None = None,
 ) -> Assembly:
     """Build one turn's context under §8.4's strict priority order.
 
@@ -375,7 +531,7 @@ def assemble(
     # Priority 3, reserved before anything evictable competes for it. The profile is
     # never dropped; region B gives way entirely only where even the profile alone will
     # not fit, which is the one case where a half-stated profile would be worse than none.
-    profile_only = region_b(profile, ())
+    profile_only = region_b(profile, (), situation)
     profile_cost = count_message(_wire(profile_only)) if profile_only is not None else 0
     if profile_cost > state.remaining:
         profile_cost = 0
@@ -392,7 +548,7 @@ def assemble(
     # the reserved profile back into a full snapshot with whatever room is left, which is
     # why the profile's own reservation is handed back to the budget it came from.
     state.spent -= profile_cost
-    snapshot, dropped_memories = _fit_region_b(profile, memories, state.remaining)
+    snapshot, dropped_memories = _fit_region_b(profile, memories, state.remaining, situation)
     state.dropped_memories = dropped_memories
     if snapshot is not None:
         state.spent += count_message(_wire(snapshot))
@@ -490,7 +646,7 @@ def _fit_grounding(
 
 
 def _fit_region_b(
-    profile: Profile, memories: Sequence[str], remaining: int
+    profile: Profile, memories: Sequence[str], remaining: int, situation: Situation | None
 ) -> tuple[Message | None, int]:
     """Region B, trimmed from the memory end until it fits.
 
@@ -500,7 +656,7 @@ def _fit_region_b(
     """
     selected = list(memories)
     while True:
-        snapshot = region_b(profile, selected)
+        snapshot = region_b(profile, selected, situation)
         if snapshot is None:
             return None, len(memories) - len(selected)
         if count_message(_wire(snapshot)) <= remaining:
@@ -573,15 +729,23 @@ __all__ = [
     "COMPACTED_HISTORY",
     "CONTEXT_CLOSE",
     "CONTEXT_OPEN",
+    "MAX_LISTED_PARTICIPANTS",
     "MEMORY_TOP_K",
+    "PRIVACY_INSTRUCTION",
+    "REDIRECTED",
     "REMEMBERED",
+    "SHARED_CLOSE",
+    "SHARED_OPEN",
     "VERBATIM_TAIL",
     "Assembly",
     "ContextTooLargeError",
     "GroundingFn",
+    "Participant",
     "Profile",
+    "Situation",
     "Turn",
     "assemble",
+    "attributed",
     "ensure_floor_fits",
     "history",
     "region_b",

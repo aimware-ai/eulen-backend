@@ -2,12 +2,14 @@
 
 Three groups, and each is a rule the product would break quietly rather than loudly:
 
-- **Cancellation** (§26.2) — idempotent, and it never resurrects a generation that already
-  finished. A cancel arriving after the answer did has nothing to do; it is not an error.
+- **Stop** (§7.9, §26.2) — it actually stops a running answer, keeps what was produced,
+  charges only the work performed, is idempotent, and never resurrects a generation that
+  already finished. A Stop arriving after the answer did has nothing to do; it is not an
+  error.
 - **The context refusal** (§8.4 priority 1) — when region A plus the current turn will not
-  fit, the turn is *refused*. §8.4 makes region A non-evictable, so the alternative to a
-  refusal is a silently truncated safety layer, which is the one outcome the priority
-  order exists to prevent. Nothing is charged: assembly runs before admission.
+  fit, the turn is *refused*, before anything is written or reserved, while the student
+  still has their words in front of them. §8.4 makes region A non-evictable, so the
+  alternative to a refusal is a silently truncated safety layer.
 - **Not-found and not-editable** (§21.2, §7.3) — `404` for both "not yours" and "does not
   exist", because a `403` confirms the resource exists, which is exactly what a caller
   enumerating ids is trying to learn.
@@ -15,23 +17,33 @@ Three groups, and each is a rule the product would break quietly rather than lou
 
 from __future__ import annotations
 
+import asyncio
+import json
 import uuid
 from dataclasses import replace
-from typing import Any, cast
+from decimal import Decimal
+from typing import Any
 
 import httpx2
 import pytest
-from arq import ArqRedis
 from fastapi import FastAPI, status
 from sqlalchemy import func, select
 
-from eulen.accounts.metering import CreditLedgerEntry
-from eulen.chat.models import Generation, GenerationStatus, MessageRole
+from eulen.accounts.metering import CreditLedgerEntry, LedgerStatus
+from eulen.chat.models import (
+    Generation,
+    GenerationStatus,
+    Message,
+    MessageRole,
+    TurnRequest,
+    TurnRequestStatus,
+)
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
+from eulen.chat.streaming import EventKind
 from eulen.chat.turn import TurnRunner
 from eulen.worker import JobQueue
 from tests.conftest import StubIdentityProvider, bearer, unreachable_broker
-from tests.eulen.chat.conftest import answering, install
+from tests.eulen.chat.conftest import InlineQueue, answering, install, paused
 
 TOKEN = "edges-student"
 
@@ -56,6 +68,21 @@ async def _turn(api: httpx2.AsyncClient, thread_id: str, content: str = "what is
     assert sent.status_code == status.HTTP_200_OK, sent.text
 
 
+def _events(body: str) -> list[tuple[str, dict[str, Any]]]:
+    """An SSE body as `(event, data)` pairs, keep-alive comments skipped."""
+    parsed: list[tuple[str, dict[str, Any]]] = []
+    for frame in body.split("\n\n"):
+        kind, payload = "", ""
+        for line in frame.splitlines():
+            if line.startswith("event: "):
+                kind = line.removeprefix("event: ")
+            elif line.startswith("data: "):
+                payload = line.removeprefix("data: ")
+        if kind:
+            parsed.append((kind, json.loads(payload)))
+    return parsed
+
+
 @pytest.fixture
 async def student(
     api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
@@ -65,69 +92,155 @@ async def student(
     return runtime
 
 
-# -------------------------------------------------------------------- cancellation ---
+# ------------------------------------------------------------------------ Stop ---
 
 
-async def test_a_generation_can_be_cancelled(api: httpx2.AsyncClient, student: ChatRuntime) -> None:
-    """§26.2's cancel, over a generation that has already completed here.
+async def _generation_id(runtime: ChatRuntime) -> uuid.UUID:
+    """The one generation in the database, once it exists."""
+    for _ in range(500):
+        async with runtime.database.session() as session:
+            found = (await session.execute(select(Generation.id))).scalars().first()
+        if found is not None:
+            return found
+        await asyncio.sleep(0.02)
+    raise AssertionError("no generation was ever opened")
 
-    The status is left alone rather than moved to `cancelled`: the answer exists and the
-    student has read it, so recording it as cancelled would make the record disagree with
-    what happened.
+
+async def _until_published(runtime: ChatRuntime, generation_id: uuid.UUID, deltas: int) -> None:
+    """Return once `deltas` answer fragments have reached the generation's stream."""
+    for _ in range(500):
+        events = await runtime.stream.replay(str(generation_id), after=None)
+        if sum(1 for event in events if event.kind is EventKind.DELTA) >= deltas:
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError("the answer never started")
+
+
+async def _until_streaming(runtime: ChatRuntime, generation_id: uuid.UUID) -> None:
+    for _ in range(500):
+        async with runtime.database.session() as session:
+            generation = await session.get(Generation, generation_id)
+        if generation is not None and generation.status is GenerationStatus.STREAMING:
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError("the turn never started running")
+
+
+def _dispatched(runtime: ChatRuntime) -> list[tuple[str, str]]:
+    """Every job the turn dispatched, with the queue it named."""
+    queue: object = runtime.queue
+    assert isinstance(queue, InlineQueue)
+    return [(name, named) for name, _, named in queue.jobs]
+
+
+async def _ledger(runtime: ChatRuntime, generation_id: uuid.UUID) -> CreditLedgerEntry:
+    async with runtime.database.session() as session:
+        generation = await session.get(Generation, generation_id)
+        assert generation is not None and generation.reservation_id is not None
+        entry = (
+            await session.execute(
+                select(CreditLedgerEntry).where(
+                    CreditLedgerEntry.reservation_id == generation.reservation_id
+                )
+            )
+        ).scalar_one()
+        session.expunge(entry)
+        return entry
+
+
+async def test_stop_ends_an_answer_mid_way_and_keeps_what_it_produced(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: ChatRuntime
+) -> None:
+    """§7.9's Stop, the defect it replaces: the old cancel only changed a status and let the
+    answer run on — and then wrote `complete` over it and charged it in full.
+
+    Now the answer ends where it is, what the student already read is kept, and the charge
+    is the work performed (§18.5): settled, not released, and less than the reservation.
     """
+    gate = asyncio.Event()
+    runtime = install(api_app, paused(gate, ["Mitosis is ", "how one cell"]))
+    thread_id = await _thread(api)
+
+    sending = asyncio.create_task(
+        api.post(
+            f"/v1/threads/{thread_id}/messages",
+            json={"content": "what is mitosis?"},
+            headers=bearer(TOKEN),
+        )
+    )
+    generation_id = await _generation_id(runtime)
+    await _until_published(runtime, generation_id, deltas=2)
+
+    stop = await api.post(f"/v1/generations/{generation_id}/cancel", headers=bearer(TOKEN))
+    sent = await sending
+
+    assert stop.status_code == status.HTTP_200_OK
+    events = _events(sent.text)
+    assert events[-1][0] == EventKind.STOPPED.value
+    assert "".join(data["text"] for kind, data in events if kind == EventKind.DELTA.value) == (
+        "Mitosis is how one cell"
+    )
+    detail = (await api.get(f"/v1/threads/{thread_id}", headers=bearer(TOKEN))).json()
+    [_, answer] = detail["messages"]
+    assert answer["content"] == "Mitosis is how one cell"
+    assert answer["stopped_by_user_id"] == events[-1][1]["by"]
+    async with runtime.database.session() as session:
+        generation = await session.get(Generation, generation_id)
+        assert generation is not None
+        assert generation.status is GenerationStatus.CANCELLED
+        assert generation.interrupted_by_user_id is not None
+    entry = await _ledger(runtime, generation_id)
+    assert entry.status is LedgerStatus.SETTLED
+    assert entry.settled_credits is not None
+    assert Decimal(0) < entry.settled_credits <= entry.estimated_credits
+
+
+async def test_stop_before_the_first_word_charges_nothing(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: ChatRuntime
+) -> None:
+    """A turn stopped before it produced anything performed no work the student could be
+    charged for, so its reservation is released whole (§18.5) and nothing follows it."""
+    gate = asyncio.Event()
+    runtime = install(api_app, paused(gate))
+    thread_id = await _thread(api)
+
+    sending = asyncio.create_task(
+        api.post(
+            f"/v1/threads/{thread_id}/messages",
+            json={"content": "what is mitosis?"},
+            headers=bearer(TOKEN),
+        )
+    )
+    generation_id = await _generation_id(runtime)
+    await _until_streaming(runtime, generation_id)
+    await api.post(f"/v1/generations/{generation_id}/cancel", headers=bearer(TOKEN))
+    sent = await sending
+    await InlineQueue.settle()
+
+    assert _events(sent.text)[-1][0] == EventKind.STOPPED.value
+    assert (await _ledger(runtime, generation_id)).status is LedgerStatus.RELEASED
+    assert [name for name, _ in _dispatched(runtime)] == ["run_turn"]
+
+
+async def test_stopping_a_finished_answer_leaves_it_finished(
+    api: httpx2.AsyncClient, student: ChatRuntime
+) -> None:
+    """Idempotent, and never a resurrection: the answer exists and the student has read
+    it, so recording it as stopped would make the record disagree with what happened."""
     thread_id = await _thread(api)
     await _turn(api, thread_id)
-
     async with student.database.session() as session:
         generation_id = (await session.execute(select(Generation.id))).scalars().one()
-
-    response = await api.post(f"/v1/generations/{generation_id}/cancel", headers=bearer(TOKEN))
-
-    assert response.status_code == status.HTTP_200_OK
-    assert response.json()["status"] == GenerationStatus.COMPLETE.value
-
-
-async def test_cancelling_a_generation_in_flight_records_it(
-    api: httpx2.AsyncClient, student: ChatRuntime
-) -> None:
-    """A generation still queued moves to `cancelled` — the case the route exists for."""
-    thread_id = await _thread(api)
-    await _turn(api, thread_id)
-
-    async with student.database.session() as session:
-        generation = (await session.execute(select(Generation))).scalars().one()
-        generation.status = GenerationStatus.QUEUED
-        await session.flush()
-        generation_id = generation.id
-
-    response = await api.post(f"/v1/generations/{generation_id}/cancel", headers=bearer(TOKEN))
-
-    assert response.status_code == status.HTTP_200_OK
-    assert response.json()["status"] == GenerationStatus.CANCELLED.value
-
-
-async def test_cancelling_twice_is_the_same_request_not_a_second_decision(
-    api: httpx2.AsyncClient, student: ChatRuntime
-) -> None:
-    """Idempotent, on the same reasoning archiving a thread is: a retry over a dropped
-    connection is the same request, and a second `409` would make a client guess."""
-    thread_id = await _thread(api)
-    await _turn(api, thread_id)
-
-    async with student.database.session() as session:
-        generation = (await session.execute(select(Generation))).scalars().one()
-        generation.status = GenerationStatus.QUEUED
-        await session.flush()
-        generation_id = generation.id
 
     first = await api.post(f"/v1/generations/{generation_id}/cancel", headers=bearer(TOKEN))
     second = await api.post(f"/v1/generations/{generation_id}/cancel", headers=bearer(TOKEN))
 
-    assert (first.status_code, second.status_code) == (status.HTTP_200_OK, status.HTTP_200_OK)
-    assert second.json()["status"] == GenerationStatus.CANCELLED.value
+    assert first.status_code == second.status_code == status.HTTP_200_OK
+    assert first.json()["status"] == second.json()["status"] == GenerationStatus.COMPLETE.value
+    assert second.json()["stopped_by_user_id"] is None
 
 
-async def test_another_students_generation_is_not_cancellable(
+async def test_another_students_generation_is_not_stoppable(
     api: httpx2.AsyncClient, student: ChatRuntime, identity: StubIdentityProvider
 ) -> None:
     """§21.2: `404`, not `403`. Confirming it exists is the disclosure."""
@@ -140,6 +253,14 @@ async def test_another_students_generation_is_not_cancellable(
     response = await api.post(
         f"/v1/generations/{generation_id}/cancel", headers=bearer("cancel-intruder")
     )
+
+    assert response.status_code == status.HTTP_404_NOT_FOUND
+
+
+async def test_stopping_a_generation_that_does_not_exist_is_not_found(
+    api: httpx2.AsyncClient, student: ChatRuntime
+) -> None:
+    response = await api.post(f"/v1/generations/{uuid.uuid4()}/cancel", headers=bearer(TOKEN))
 
     assert response.status_code == status.HTTP_404_NOT_FOUND
 
@@ -157,7 +278,6 @@ def _cramped(runtime: ChatRuntime) -> ChatRuntime:
             stream=runtime.stream,
             knowledge=runtime.knowledge,
             context_budget=32,
-            attachment_byte_budget=65_536,
             embed=None,
         ),
     )
@@ -184,15 +304,12 @@ async def test_a_turn_that_cannot_fit_is_refused_rather_than_truncated(
     assert response.json()["error"]["code"] == "context_too_large"
 
 
-async def test_a_refused_turn_reserves_nothing(
+async def test_a_refused_turn_writes_and_reserves_nothing(
     api: httpx2.AsyncClient, api_app: FastAPI, student: ChatRuntime
 ) -> None:
-    """Assembly runs before admission (§20.2), so the refusal costs the student nothing.
-
-    The `generations` row *does* exist — §7.2 persists the turn before any expensive work,
-    and assembly is not the expensive work. What must be absent is the reservation: no
-    credit was taken, so there is none to release and nothing to refund.
-    """
+    """The refusal comes before anything is stored (§7.9): no message, no generation, no
+    reservation, no submission — the student's words are still in their own hands, and the
+    thread is exactly as it was."""
     thread_id = await _thread(api)
     setattr(api_app.state, STATE_ATTRIBUTE, _cramped(student))
 
@@ -201,117 +318,96 @@ async def test_a_refused_turn_reserves_nothing(
     )
 
     async with student.database.session() as session:
-        generation = (await session.execute(select(Generation))).scalars().one()
-        assert generation.reservation_id is None
-        assert await session.scalar(select(func.count()).select_from(CreditLedgerEntry)) == 0
+        for table in (Message, Generation, CreditLedgerEntry, TurnRequest):
+            assert await session.scalar(select(func.count()).select_from(table)) == 0
 
 
-async def test_a_refused_turn_ends_in_a_terminal_state(
+async def test_after_a_refusal_sending_again_is_the_retry(
     api: httpx2.AsyncClient, api_app: FastAPI, student: ChatRuntime
 ) -> None:
-    """A refusal is recorded as a failure, never left `queued`.
-
-    A generation stuck in `queued` is one a client can reattach to and wait on forever —
-    a spinner with no end, which `EULEN_COMPETITIVE_LANDSCAPE.md` records as the sharpest
-    complaint in this category and §6 of `CLAUDE.md` makes a standing rule against.
-    """
+    """Nothing was written, so there is nothing to clean up or edit around: a student whose
+    paste was refused trims it and sends it, and the thread holds only what was answered."""
     thread_id = await _thread(api)
     setattr(api_app.state, STATE_ATTRIBUTE, _cramped(student))
-
-    await api.post(
-        f"/v1/threads/{thread_id}/messages", json={"content": "hello"}, headers=bearer(TOKEN)
-    )
-
-    async with student.database.session() as session:
-        generation = (await session.execute(select(Generation))).scalars().one()
-        assert generation.status is GenerationStatus.FAILED
-        assert generation.error_code == "context_too_large"
-
-
-async def test_a_refused_turn_leaves_no_empty_answer_in_the_thread(
-    api: httpx2.AsyncClient, api_app: FastAPI, student: ChatRuntime
-) -> None:
-    """§7.2's ordering creates the assistant message before assembly can refuse, so the
-    refusal has to withdraw it — an answer that rendered blank would be a turn that looks
-    answered and is not."""
-    thread_id = await _thread(api)
-    setattr(api_app.state, STATE_ATTRIBUTE, _cramped(student))
-
-    await api.post(
-        f"/v1/threads/{thread_id}/messages", json={"content": "hello"}, headers=bearer(TOKEN)
-    )
-
-    detail = (await api.get(f"/v1/threads/{thread_id}", headers=bearer(TOKEN))).json()
-
-    assert [message["role"] for message in detail["messages"]] == [MessageRole.USER.value]
-
-
-async def test_a_refused_turn_keeps_the_students_own_words(
-    api: httpx2.AsyncClient, api_app: FastAPI, student: ChatRuntime
-) -> None:
-    """The retry, and the reason the student's message is the one row kept.
-
-    §7.3's edit forks the thread and answers again, so a student whose paste was refused
-    trims that message in place rather than pasting it a second time. The recovery is a
-    mechanic the product already has — no new surface, and nothing of theirs discarded.
-    """
-    thread_id = await _thread(api)
-    setattr(api_app.state, STATE_ATTRIBUTE, _cramped(student))
-    await api.post(
+    refused = await api.post(
         f"/v1/threads/{thread_id}/messages",
         json={"content": "an oversized paste"},
         headers=bearer(TOKEN),
     )
+    assert refused.status_code == status.HTTP_413_CONTENT_TOO_LARGE
 
-    detail = (await api.get(f"/v1/threads/{thread_id}", headers=bearer(TOKEN))).json()
-    assert detail["messages"][0]["content"] == "an oversized paste"
-
-    # Restored to a workable budget, the edit answers — which is the retry.
     setattr(api_app.state, STATE_ATTRIBUTE, student)
-    edited = await api.patch(
-        f"/v1/messages/{detail['messages'][0]['id']}",
-        json={"content": "trimmed"},
-        headers=bearer(TOKEN),
+    retried = await api.post(
+        f"/v1/threads/{thread_id}/messages", json={"content": "trimmed"}, headers=bearer(TOKEN)
     )
 
-    assert edited.status_code == status.HTTP_200_OK
-    assert "Mitosis" in edited.text
+    assert retried.status_code == status.HTTP_200_OK
+    assert "Mitosis" in retried.text
+    detail = (await api.get(f"/v1/threads/{thread_id}", headers=bearer(TOKEN))).json()
+    assert detail["messages"][0]["content"] == "trimmed"
 
 
 # ---------------------------------------------------------------- the post-turn hop ---
 
 
-async def test_a_completed_turn_enqueues_its_memory_its_title_and_its_activity_roll(
-    api: httpx2.AsyncClient, api_app: FastAPI, student: ChatRuntime
+async def test_a_turn_runs_on_the_interactive_queue_and_enqueues_what_follows(
+    api: httpx2.AsyncClient, student: ChatRuntime
 ) -> None:
-    """§11.3, §18.3 and §17.2's work, dispatched after the stream closes rather than inside
-    it.
+    """§7.9: the turn itself is dispatched to the interactive worker, never run in the
+    request. §11.3, §18.3 and §17.2's work follows it on the post-turn queue.
 
-    §17.2's activity roll joins the two Phase 6 jobs and is keyed on the **generation**
-    rather than the message, because the streak counts "a message sent and answered" and
-    the generation is the only row that knows whether the second half happened.
+    §17.2's activity roll is keyed on the **generation** rather than the message, because
+    the streak counts "a message sent and answered" and the generation is the only row that
+    knows whether the second half happened.
     """
-    enqueued: list[tuple[str, str]] = []
-
-    class _Queue:
-        async def enqueue_job(self, name: str, *args: str, _queue_name: str) -> None:
-            enqueued.append((name, _queue_name))
-
-    setattr(api_app.state, STATE_ATTRIBUTE, replace(student, queue=cast("ArqRedis", _Queue())))
     thread_id = await _thread(api)
     await _turn(api, thread_id)
+    await InlineQueue.settle()
 
-    assert [name for name, _ in enqueued] == ["extract_memory", "generate_title", "record_activity"]
-    # Named rather than left to ARQ's own default, which is `arq:queue` — a list no Eulen
-    # worker consumes, so an unnamed dispatch is work nothing will ever run (§24.2).
-    assert {queue for _, queue in enqueued} == {JobQueue.POST_TURN.value}
+    assert _dispatched(student) == [
+        ("run_turn", JobQueue.INTERACTIVE.value),
+        ("extract_memory", JobQueue.POST_TURN.value),
+        ("generate_title", JobQueue.POST_TURN.value),
+        ("record_activity", JobQueue.POST_TURN.value),
+    ]
 
 
-async def test_an_unreachable_broker_never_fails_a_turn(
+class _LosingPostTurnWork(InlineQueue):
+    """A broker that runs turns and is unreachable for everything else."""
+
+    async def enqueue_job(
+        self, name: str, *arguments: str, _queue_name: str, _job_id: str | None = None
+    ) -> None:
+        if name != "run_turn":
+            raise ConnectionRefusedError("the post-turn queue is down")
+        await super().enqueue_job(name, *arguments, _queue_name=_queue_name, _job_id=_job_id)
+
+
+async def test_losing_post_turn_work_never_fails_a_turn(
     api: httpx2.AsyncClient, api_app: FastAPI, student: ChatRuntime
 ) -> None:
-    """§11.6's posture: the answer already streamed, so a broker that is down costs a
-    fact and a thread's name — never the student's answer.
+    """§11.6's posture: the answer already arrived, so a broker that drops post-turn work
+    costs a fact and a thread's name — never the student's answer."""
+    losing = replace(student, queue=_LosingPostTurnWork(api_app))  # type: ignore[arg-type]
+    setattr(api_app.state, STATE_ATTRIBUTE, losing)
+    thread_id = await _thread(api)
+
+    sent = await api.post(
+        f"/v1/threads/{thread_id}/messages",
+        json={"content": "what is mitosis?"},
+        headers=bearer(TOKEN),
+    )
+
+    assert sent.status_code == status.HTTP_200_OK
+    assert "Mitosis" in sent.text
+
+
+async def test_an_unreachable_broker_refuses_a_turn_honestly_and_charges_nothing(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: ChatRuntime
+) -> None:
+    """A turn runs on the interactive worker (§7.9), so a broker nothing can reach means no
+    turn can run. That is §20.5's honest, retryable `provider_unavailable` — never a turn
+    left holding a reservation no worker will ever settle.
 
     A real pool against a port nothing listens on, so what the guard meets is what an
     outage actually raises rather than what a double was told to."""
@@ -324,8 +420,14 @@ async def test_an_unreachable_broker_never_fails_a_turn(
         headers=bearer(TOKEN),
     )
 
-    assert sent.status_code == status.HTTP_200_OK
-    assert "Mitosis" in sent.text
+    assert sent.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+    assert sent.json()["error"]["code"] == "provider_unavailable"
+    async with student.database.session() as session:
+        generation = (await session.execute(select(Generation))).scalars().one()
+        assert generation.status is GenerationStatus.FAILED
+        request = (await session.execute(select(TurnRequest))).scalars().one()
+        assert request.status is TurnRequestStatus.DONE
+    assert (await _ledger(student, generation.id)).status is LedgerStatus.RELEASED
 
 
 # ------------------------------------------------------- not found and not editable ---
@@ -439,7 +541,6 @@ def _embedding(runtime: ChatRuntime, embed: object) -> ChatRuntime:
             stream=runtime.stream,
             knowledge=runtime.knowledge,
             context_budget=262_144,
-            attachment_byte_budget=65_536,
             embed=embed,  # type: ignore[arg-type]
         ),
     )
@@ -513,12 +614,3 @@ async def test_a_memory_store_that_fails_answers_without_memory(
     await _turn(api, thread_id)
 
     assert await _answered(student)
-
-
-async def test_cancelling_a_generation_that_does_not_exist_is_a_no_op(
-    student: ChatRuntime,
-) -> None:
-    await student.runner.cancel(uuid.uuid4())
-
-    async with student.database.session() as session:
-        assert await session.scalar(select(func.count()).select_from(Generation)) == 0

@@ -368,7 +368,6 @@ async def sweep(
                         stream=GenerationStream(redis),
                         knowledge=knowledge,
                         context_budget=scratch.context_budget_tokens,
-                        attachment_byte_budget=scratch.inference_attachment_byte_budget,
                         embed=build_embedder(scratch, inference),
                     )
 

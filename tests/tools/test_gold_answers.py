@@ -53,7 +53,6 @@ def _runner() -> gold_answers.RecordingRunner:
         stream=None,
         knowledge=None,
         context_budget=0,
-        attachment_byte_budget=0,
     )
 
 

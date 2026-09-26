@@ -543,6 +543,17 @@ class StudyGroup(Base):
 
     name: Mapped[str] = mapped_column(nullable=False)
 
+    members_may_steer_others: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false"), nullable=False
+    )
+    """Whether a participant may stop or steer *another* participant's running turn (§7.9).
+
+    Off by default, and it binds the owner exactly as it binds everyone else: a running
+    turn is work its author asked for and is paying for, and cutting it short is not a
+    moderation act — the owner moderates by hiding what was said and removing who said it.
+    Anyone may always stop or steer their own turn, whatever this says.
+    """
+
     deleted_at: Mapped[datetime | None] = mapped_column(default=None)
     """When the owner deleted the group (§16.5's "delete"), or null while it exists.
 

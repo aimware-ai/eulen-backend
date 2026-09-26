@@ -23,7 +23,10 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
-from eulen.chat.models import Message, MessageCitation, Thread
+from eulen.accounts.entitlements import entitlements_for
+from eulen.accounts.subscriptions import resolve as resolve_subscription
+from eulen.chat import service as chat_service
+from eulen.chat.models import Message, MessageCitation
 from eulen.knowledge import corpus, lifecycle
 from eulen.knowledge.corpus import EmbedManyFn
 from eulen.knowledge.models import (
@@ -150,27 +153,48 @@ async def create_bookmark(
 
 
 class CitationNotOwnedError(ValueError):
-    """A citation that does not belong to this student's own conversation."""
+    """A citation this student may not pin: one in a conversation they cannot read, or one
+    quoting another student's own material."""
 
 
 async def _owned_citation(
     session: AsyncSession, owner_user_id: uuid.UUID, message_citation_id: uuid.UUID
 ) -> tuple[CorpusChunk, CorpusDocument]:
+    """A cited passage this student may keep (§16.1, §16.5.1).
+
+    **Any citation in a conversation they can read**, not only in threads they created: a
+    member reading an answer in a shared thread has the same use for its sources as the
+    student who asked. Read from their live plan, as reading is.
+
+    **Never another student's own material.** A shared answer may quote a participant's
+    private upload they explicitly brought to the group; the group saw the quoted span, but
+    pinning copies the whole passage into a new document of the pinner's own, which would
+    hand them text its owner never showed them.
+    """
     citation = await session.get(MessageCitation, message_citation_id)
     if citation is None:
         raise errors.not_found()
     message = await session.get(Message, citation.message_id)
     if message is None:  # pragma: no cover — a citation always has its message
         raise errors.not_found()
-    thread = await session.get(Thread, message.thread_id)
-    if thread is None or thread.user_id != owner_user_id:  # pragma: no cover — same
-        raise CitationNotOwnedError(str(message_citation_id))
+    subscription = await resolve_subscription(session, owner_user_id)
+    try:
+        await chat_service.readable(
+            session,
+            message.thread_id,
+            owner_user_id,
+            entitled=entitlements_for(subscription).study_group_membership,
+        )
+    except errors.ApiError as refused:
+        raise CitationNotOwnedError(str(message_citation_id)) from refused
     chunk = await session.get(CorpusChunk, citation.chunk_id)
     if chunk is None:
         raise errors.not_found()
     source_document = await session.get(CorpusDocument, chunk.document_id)
     if source_document is None:  # pragma: no cover — a chunk always has its document
         raise errors.not_found()
+    if source_document.owner_user_id not in (None, owner_user_id):
+        raise CitationNotOwnedError(str(message_citation_id))
     return chunk, source_document
 
 

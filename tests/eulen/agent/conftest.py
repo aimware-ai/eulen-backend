@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -32,6 +32,7 @@ from eulen.inference.client import PURPOSE_HEADER, CredentialReference, Inferenc
 from eulen.inference.structured import StructuredOutput
 from eulen.knowledge.external.pacing import KNOWN_VENDORS, SEGMENT
 from tests.conftest import StubIdentityProvider, bearer
+from tests.eulen.chat.conftest import InlineQueue
 from tests.eulen.inference.conftest import API_KEY, MODEL, completion_payload
 
 
@@ -222,6 +223,16 @@ async def fresh_pacing(api_settings: AppSettings) -> None:
             await connection.client.delete(namespaced_key(KeyRole.CACHE, SEGMENT, vendor))
     finally:
         await connection.close()
+
+
+@pytest.fixture(autouse=True)
+async def turns_settle(request: pytest.FixtureRequest) -> AsyncIterator[None]:
+    """No chat turn a test here started outlives it — `tests/eulen/chat/conftest.py`'s
+    fixture of the same name, for the shared-thread tests that drive turns."""
+    if "api_app" in request.fixturenames:
+        request.getfixturevalue("api_app")
+    yield
+    await InlineQueue.settle()
 
 
 @pytest.fixture

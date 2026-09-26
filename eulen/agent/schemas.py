@@ -185,6 +185,18 @@ class StudyGroupResponse(BaseModel):
     else. How an owner learns a report is waiting (§16.5), since §17.4's six notification
     categories are decided and none of them is this."""
 
+    members_may_steer_others: bool
+    """Whether participants may stop or steer each other's running turns (§7.9). Binds the
+    owner too; anyone may always stop or steer their own."""
+
+
+class StudyGroupPatch(BaseModel):
+    """`PATCH /v1/study-groups/{id}` — the owner's settings (§7.9)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    members_may_steer_others: bool
+
 
 class InviteRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -262,6 +274,7 @@ __all__ = [
     "SkillPatch",
     "SkillRequest",
     "SkillResponse",
+    "StudyGroupPatch",
     "StudyGroupRequest",
     "StudyGroupResponse",
     "TaskRequest",

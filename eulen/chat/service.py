@@ -47,7 +47,7 @@ import logging
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Final
 
 import sqlalchemy as sa
@@ -63,6 +63,8 @@ from eulen.chat.models import (
     MessageCitation,
     MessageRole,
     Thread,
+    TurnRequest,
+    TurnRequestStatus,
 )
 from eulen.knowledge.models import CorpusChunk, CorpusDocument
 
@@ -317,6 +319,226 @@ async def extend(
     return await append(session, thread, role=role, content=content, parent=parent, author=author)
 
 
+async def deliver(
+    session: AsyncSession,
+    thread_id: uuid.UUID,
+    *,
+    author: uuid.UUID,
+    content: str,
+    title: str | None,
+) -> Message:
+    """Deliver work a student paid for into the thread they asked for it in — or, where
+    they can no longer reach that thread, into their own copy of it (§16.5.1).
+
+    **Paid work belongs to the payer.** A Deep Research run takes minutes, and in that
+    time its student may have left the group, been removed from it, or seen the thread
+    unshared. Their access ending is not a reason for the report to land where they can no
+    longer read it, and not a reason for it to land in front of a group they are no longer
+    part of either. It goes to the snapshot their departure left them; where none exists —
+    a departure that raced the run's start — to a new private thread of their own, empty
+    but for the report, because a copy made now would include what the group said after
+    they left.
+    """
+    thread = await thread_for_participant(session, thread_id, author)
+    if thread is None:
+        thread = await _latest_snapshot(session, thread_id, author)
+    if thread is None:
+        thread = Thread(
+            user_id=author,
+            title=title,
+            snapshot_of_thread_id=thread_id,
+            snapshot_at=datetime.now(UTC),
+        )
+        session.add(thread)
+        await session.flush()
+    return await extend(session, thread, role=MessageRole.ASSISTANT, content=content, author=author)
+
+
+async def _latest_snapshot(
+    session: AsyncSession, thread_id: uuid.UUID, user_id: uuid.UUID
+) -> Thread | None:
+    found = await session.execute(
+        select(Thread)
+        .where(Thread.snapshot_of_thread_id == thread_id, Thread.user_id == user_id)
+        .order_by(Thread.snapshot_at.desc())
+        .limit(1)
+    )
+    return found.scalars().first()
+
+
+async def participants(session: AsyncSession, thread: Thread) -> set[uuid.UUID]:
+    """Who has taken part in a thread: written in it, or has a turn running in it now.
+
+    What decides who a departure snapshot is made for (§16.5.1). Reading a thread is not
+    taking part in it — a group's readers are not handed a copy of every conversation
+    they could once see — while anything a student wrote, or is paying for right now, is
+    theirs to keep.
+    """
+    authors = await session.execute(
+        select(func.coalesce(Message.author_user_id, thread.user_id))
+        .where(Message.thread_id == thread.id, Message.deleted_at.is_(None))
+        .distinct()
+    )
+    running = await session.execute(
+        select(TurnRequest.author_user_id).where(
+            TurnRequest.thread_id == thread.id, TurnRequest.status == TurnRequestStatus.RUNNING
+        )
+    )
+    return set(authors.scalars().all()) | set(running.scalars().all())
+
+
+async def snapshot(
+    session: AsyncSession, thread: Thread, member: uuid.UUID, at: datetime
+) -> Thread:
+    """`member`'s private copy of a shared thread, exact to the instant `at` (§16.5.1).
+
+    **Exactly what they could see, and nothing they could not.** Every message visible at
+    that instant is copied with its author, its words and its verified sources. A message
+    hidden by then keeps its place and nothing else — copied without its words, and hidden
+    in the copy too — so the conversation has the same shape, the same branches and the
+    same active path as the original, without a hidden word leaving it. Another
+    participant's answer still being written is kept the same way, hidden as of `at`: its
+    words postdate the departure. `member`'s own is copied empty and completed when it
+    finishes (`complete_copies`), because it is their paid work. A reasoning trace is
+    copied only on `member`'s own messages: it is shown to its author alone (§16.5.1), and
+    a copy must not show more than the original did.
+
+    Timestamps are the originals', which is what keeps branch order — the newest sibling
+    is the active one (§7.3) — the same in the copy as it was in the thread. Rows are
+    written shallowest first, so every parent exists before its children.
+
+    The caller holds the thread's lock, so the copy is of one consistent state.
+    """
+    rows = list(
+        (
+            await session.execute(
+                select(Message)
+                .where(Message.thread_id == thread.id)
+                .order_by(Message.sequence, Message.created_at, Message.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    in_flight = set(
+        (
+            await session.execute(
+                select(Generation.message_id).where(
+                    Generation.message_id.in_([row.id for row in rows]),
+                    Generation.status.in_((GenerationStatus.QUEUED, GenerationStatus.STREAMING)),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    copy = Thread(
+        user_id=member,
+        title=thread.title,
+        title_generated=thread.title_generated,
+        snapshot_of_thread_id=thread.id,
+        snapshot_at=at,
+    )
+    session.add(copy)
+    await session.flush()
+
+    new_ids = {row.id: uuid.uuid4() for row in rows}
+    shown: list[uuid.UUID] = []
+    for row in rows:
+        author = author_of(row, thread)
+        hidden_at = row.deleted_at or (at if row.id in in_flight and author != member else None)
+        if hidden_at is None:
+            shown.append(row.id)
+        session.add(
+            Message(
+                id=new_ids[row.id],
+                thread_id=copy.id,
+                parent_message_id=new_ids[row.parent_message_id]
+                if row.parent_message_id is not None
+                else None,
+                role=row.role,
+                author_user_id=author,
+                content="" if hidden_at is not None or row.id in in_flight else row.content,
+                reasoning_content=row.reasoning_content
+                if hidden_at is None and author == member
+                else None,
+                sequence=row.sequence,
+                branch_root_id=new_ids.get(row.branch_root_id, new_ids[row.id]),
+                detected_language=row.detected_language,
+                copied_from_message_id=row.id,
+                created_at=row.created_at,
+                deleted_at=hidden_at,
+            )
+        )
+    await session.flush()
+
+    cited = await session.execute(
+        select(MessageCitation).where(MessageCitation.message_id.in_(shown))
+    )
+    for citation in cited.scalars().all():
+        session.add(_copied_citation(citation, new_ids[citation.message_id]))
+    await session.flush()
+    return copy
+
+
+def _copied_citation(citation: MessageCitation, message_id: uuid.UUID) -> MessageCitation:
+    return MessageCitation(
+        message_id=message_id,
+        chunk_id=citation.chunk_id,
+        quote=citation.quote,
+        char_start=citation.char_start,
+        char_end=citation.char_end,
+        page=citation.page,
+        verified=citation.verified,
+    )
+
+
+async def complete_copies(session: AsyncSession, message: Message) -> None:
+    """Finish a departed participant's copy of their own answer as the original finishes
+    (§16.5.1): its words, its reasoning and its sources — or, for an answer that never
+    came and was hidden for it, hidden the same way.
+
+    Only a copy still shown is touched. The placeholder a snapshot keeps for another
+    participant's answer in flight is hidden for good: those words postdate its owner's
+    departure and never reach their copy."""
+    copies = list(
+        (
+            await session.execute(
+                select(Message).where(
+                    Message.copied_from_message_id == message.id, Message.deleted_at.is_(None)
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not copies:
+        return
+    cited = list(
+        (
+            await session.execute(
+                select(MessageCitation).where(MessageCitation.message_id == message.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for copy in copies:
+        copy.content = message.content
+        copy.reasoning_content = message.reasoning_content
+        copy.deleted_at = message.deleted_at
+        for citation in cited:
+            session.add(_copied_citation(citation, copy.id))
+    await session.flush()
+
+
+def origin(message: Message) -> uuid.UUID:
+    """The message a copy was made from, or the message itself — what identifies a copied
+    Deep Research report as the report it is (§16.4)."""
+    return message.copied_from_message_id or message.id
+
+
 async def share(session: AsyncSession, thread: Thread, group_id: uuid.UUID) -> Thread:
     """Share `thread` through a study group (§16.5).
 
@@ -568,21 +790,23 @@ async def generation_for(
     return found.scalars().first()
 
 
-async def existing_generation(
-    session: AsyncSession, user_id: uuid.UUID, idempotency_key: str
-) -> Generation | None:
-    """The generation a previous request with this key already opened (§26.3).
+async def stopped_by(
+    session: AsyncSession, message_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, uuid.UUID]:
+    """Who stopped each of these answers, for the ones somebody stopped (§7.9).
 
-    A retried `POST` finds it and reattaches rather than opening a second turn — so a
-    flaky connection costs a reattachment, never a second reservation against the
-    student's window (§18.5).
+    One query for a whole thread's read, for `citations_for`'s reason.
     """
+    if not message_ids:
+        return {}
     found = await session.execute(
-        select(Generation).where(
-            Generation.user_id == user_id, Generation.idempotency_key == idempotency_key
+        select(Generation.message_id, Generation.interrupted_by_user_id).where(
+            Generation.message_id.in_(tuple(message_ids)),
+            Generation.status == GenerationStatus.CANCELLED,
+            Generation.interrupted_by_user_id.is_not(None),
         )
     )
-    return found.scalars().first()
+    return {message_id: by for message_id, by in found.all() if by is not None}
 
 
 async def threads_for(

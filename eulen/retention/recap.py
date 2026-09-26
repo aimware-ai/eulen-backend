@@ -61,7 +61,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Final
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.ledger import Purpose
@@ -218,6 +218,11 @@ async def _topics(
 ) -> tuple[str, ...]:
     """Titles of the threads this week's activity touched (§17.3).
 
+    **The student's own activity, wherever it happened**: every thread they wrote in this
+    week, including a group's shared thread someone else started (§16.5.1) — a week spent
+    studying with a group is a week of study. What others wrote in a thread of theirs is
+    not the student's activity, so it does not put a thread in their recap on its own.
+
     Soft-deleted messages are excluded, for the reason §4.6 excludes them from context
     assembly: a message a student deleted is one Eulen does not bring back, and a recap
     naming a thread only through a deleted turn would do exactly that.
@@ -226,7 +231,7 @@ async def _topics(
     rows = await session.execute(
         select(Thread.title)
         .join(Message, Message.thread_id == Thread.id)
-        .where(Thread.user_id == user_id)
+        .where(func.coalesce(Message.author_user_id, Thread.user_id) == user_id)
         .where(Thread.title.is_not(None))
         .where(Message.deleted_at.is_(None))
         .where(Message.created_at >= since)

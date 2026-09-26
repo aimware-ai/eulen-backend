@@ -46,6 +46,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 from enum import StrEnum
+from typing import Any
 
 from sqlalchemy import (
     Boolean,
@@ -54,8 +55,10 @@ from sqlalchemy import (
     Index,
     Integer,
     UniqueConstraint,
+    func,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from eulen.accounts.ledger import Purpose
@@ -168,6 +171,20 @@ class Thread(Base, UserScopedMixin):
     package performs the write (§4.2: no package writes another's tables directly).
     """
 
+    snapshot_of_thread_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The shared thread this one is a snapshot of, or null (§16.5.1).
+
+    A participant who loses access to a shared thread they took part in — removed, left,
+    unshared, or the group deleted — keeps an exact private copy of it as it stood at that
+    moment, and their own work still in flight is delivered into it. Not a foreign key,
+    for `shared_thread_id`'s reason: the original stays its creator's, and a snapshot
+    must not become undeletable because of a row it no longer depends on.
+    """
+
+    snapshot_at: Mapped[datetime | None] = mapped_column(default=None)
+    """The instant access ended — the moment the snapshot is exact to. Null with
+    `snapshot_of_thread_id`, set with it."""
+
 
 class Message(Base):
     """§4.2's `messages`: an append-only node in the thread's DAG (§7.1).
@@ -260,6 +277,15 @@ class Message(Base):
     Recording it here rather than in a table of its own keeps the provenance on the turn
     that has it, and means a NOOP outcome is remembered as decisively as an ADD: without
     it, the cheapest possible extraction result would be the one that re-ran forever.
+    """
+
+    copied_from_message_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The shared thread's message this row copies, on a departure snapshot; else null.
+
+    What lets a departed participant's own turn — still being answered when their access
+    ended — complete into their copy too, and lets a copied Deep Research report still be
+    recognised as the report it is (§16.4's export). Not a foreign key: the original may
+    be hidden or its thread's retention may change without invalidating the copy.
     """
 
     detected_language: Mapped[str | None] = mapped_column(default=None)
@@ -399,6 +425,11 @@ class Generation(Base, UserScopedMixin):
         # has no external deduper, so the uniqueness is Eulen's to hold. Scoped by user
         # because a key is a client's own string and two clients may pick the same one.
         UniqueConstraint("user_id", "idempotency_key", name="uq_generations_user_id_idempotency"),
+        ForeignKeyConstraint(
+            ["interrupted_by_user_id"],
+            ["users.id"],
+            name="fk_generations_interrupted_by_user_id_users",
+        ),
         Index("ix_generations_message_id", "message_id"),
     )
 
@@ -518,3 +549,157 @@ class Generation(Base, UserScopedMixin):
     rather than opening a second one — so a flaky connection costs a reattachment, never
     a second reservation against the student's window (§18.5).
     """
+
+    interrupted_by_user_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """Who stopped or steered this generation, or null where nobody did (§7.9).
+
+    Set with `status = cancelled`. The author themselves, or — in a shared thread whose
+    owner allows it — another participant; recorded so the group can see who redirected
+    whose answer, and so the stop is attributable rather than anonymous.
+    """
+
+
+class TurnRequestKind(StrEnum):
+    """What a submission asks a thread to do (§7.3, §7.9)."""
+
+    SEND = "send"
+    """A new turn, attached at the tip of the active path as it stands when it starts."""
+
+    EDIT = "edit"
+    """§7.3's edit: new words beneath the edited message's own parent."""
+
+    REGENERATE = "regenerate"
+    """§7.3's alternative response: the same words again, sampling varied."""
+
+
+class TurnRequestMode(StrEnum):
+    """How a submission meets a turn already running (§7.9)."""
+
+    QUEUE = "queue"
+    """"Do this next, after you finish." The default. The running turn is untouched."""
+
+    STEER = "steer"
+    """"Stop and handle this now." The running turn is interrupted, keeps what it already
+    produced, and this runs next, ahead of everything queued."""
+
+
+class TurnRequestStatus(StrEnum):
+    """Where a submission is in its life (§7.9). Three terminal states, one live one each
+    side of the start."""
+
+    PENDING = "pending"
+    """Waiting its turn. Not yet a message — the model cannot see it — and its author may
+    still edit or withdraw it."""
+
+    RUNNING = "running"
+    """Started: its messages and its generation exist. At most one per thread."""
+
+    DONE = "done"
+    """Its generation reached a terminal state — complete, failed or stopped."""
+
+    WITHDRAWN = "withdrawn"
+    """Pulled back before it started — by its author, by moderation, or because its author
+    lost access to the thread. Never charged."""
+
+    REFUSED = "refused"
+    """Could not be started when its turn came — the author's plan, role or window did
+    not admit it then. Carries the typed reason. Never charged."""
+
+
+class TurnRequest(Base):
+    """One submission to a thread — the queue of §7.9, and the record of every turn.
+
+    **A queued message is not a message.** It lives here until it starts, so nothing that
+    reads the conversation — the model, a title, a memory judge — can see it early, and so
+    its author can still change their mind. Starting it is what writes the `messages` rows
+    and opens the generation, in one transaction under the thread's lock.
+
+    **At most one running per thread, and the database says so** (`uq_turn_requests_running`).
+    Every start takes the thread's lock and checks, and the partial unique index is what
+    makes a race between two starts impossible rather than merely unlikely.
+
+    **Everything a turn needs that a student chose is stored here, and nothing derived.**
+    Their words, the scope, the skill, the kind. Their profile, memory, the thread's
+    history and the dial are read when the turn starts or runs, because a queued turn
+    should answer the conversation as it is when its turn comes, not as it was when it was
+    typed.
+    """
+
+    __tablename__ = "turn_requests"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["thread_id"], ["threads.id"], name="fk_turn_requests_thread_id_threads"
+        ),
+        ForeignKeyConstraint(
+            ["author_user_id"], ["users.id"], name="fk_turn_requests_author_user_id_users"
+        ),
+        ForeignKeyConstraint(
+            ["generation_id"],
+            ["generations.id"],
+            name="fk_turn_requests_generation_id_generations",
+        ),
+        UniqueConstraint("generation_id", name="uq_turn_requests_generation_id"),
+        # §26.3: a retried submission is the same submission.
+        UniqueConstraint(
+            "author_user_id",
+            "idempotency_key",
+            name="uq_turn_requests_author_user_id_idempotency_key",
+        ),
+        # The queue's own read: this thread's live requests, in order.
+        Index("ix_turn_requests_thread_id_status_created_at", "thread_id", "status", "created_at"),
+        Index(
+            "uq_turn_requests_running",
+            "thread_id",
+            unique=True,
+            postgresql_where=text("status = 'running'"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    thread_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    author_user_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    """Who submitted it — who the turn is authored by, metered against, and whose plan
+    admits it when it starts (§16.5's no pooling)."""
+
+    kind: Mapped[TurnRequestKind] = mapped_column(
+        _enum(TurnRequestKind, "turn_request_kind"), nullable=False
+    )
+    mode: Mapped[TurnRequestMode] = mapped_column(
+        _enum(TurnRequestMode, "turn_request_mode"), nullable=False
+    )
+    status: Mapped[TurnRequestStatus] = mapped_column(
+        _enum(TurnRequestStatus, "turn_request_status"), nullable=False
+    )
+
+    content: Mapped[str] = mapped_column(nullable=False)
+    """The student's words. For a regeneration, the words of the message re-asked."""
+
+    source_message_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The message an edit or a regeneration stands beside; null for a send."""
+
+    parent_message_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """Where an edit or a regeneration attaches: the source message's own parent, null at
+    a thread's root. Unused for a send, which attaches at the tip when it starts."""
+
+    scope: Mapped[dict[str, Any] | None] = mapped_column(JSONB, default=None)
+    """§10.6's explicit scope as the request carried it — `{"kind", "ids"}` — or null."""
+
+    skill_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+
+    idempotency_key: Mapped[str | None] = mapped_column(default=None)
+
+    generation_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The generation this request started, once it has."""
+
+    refusal: Mapped[dict[str, Any] | None] = mapped_column(JSONB, default=None)
+    """Why a request was refused or withdrawn: `{"code", "details"}` in §26.3's typed
+    vocabulary, never prose — the client words it in the student's language."""
+
+    started_at: Mapped[datetime | None] = mapped_column(default=None)
+    closed_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When it left `pending` for a terminal state other than running's own end."""
+
+    updated_at: Mapped[datetime] = mapped_column(
+        server_default=func.now(), onupdate=func.now(), nullable=False
+    )

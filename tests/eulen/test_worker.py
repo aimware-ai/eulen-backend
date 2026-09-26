@@ -41,7 +41,13 @@ from eulen.analytics.jobs import (
 )
 from eulen.billing.jobs import process_stripe_event, sweep_stripe_events
 from eulen.chat.jobs import STATE_KEY as CONTEXT_CHAT
-from eulen.chat.jobs import embed_memory, extract_memory, generate_title
+from eulen.chat.jobs import (
+    embed_memory,
+    extract_memory,
+    generate_title,
+    run_turn,
+    sweep_stalled_turns,
+)
 from eulen.data.engine import Database
 from eulen.data.redis import NAMESPACE, KeyRole, RedisConnection, RedisNotConfiguredError
 from eulen.knowledge.external.jobs import refresh_retractions
@@ -71,7 +77,9 @@ from eulen.worker import (
     main,
     on_shutdown,
     on_startup,
+    queue_discipline,
     queue_for,
+    queue_of,
     redis_settings,
     resolve_queue,
     retry_delay,
@@ -90,15 +98,46 @@ from eulen.workspace.jobs import (
 from tests.conftest import REPOSITORY_ROOT
 
 
-def test_the_four_classes_of_section_24_1_are_four() -> None:
+def test_the_classes_of_work_are_section_24_1s_four_and_the_turns() -> None:
     """§24.1 names four classes of work that cannot run on a request, and they differ in
-    kind rather than in degree — seconds, minutes, recurring, hours."""
+    kind rather than in degree — seconds, minutes, recurring, hours. §7.9 adds the turns
+    themselves: a student is watching every one, which is a latency floor none of the
+    four has."""
     assert {queue.name for queue in JobQueue} == {
+        "INTERACTIVE",
         "POST_TURN",
         "LONG_RUNNING",
         "SCHEDULED",
         "BATCH",
     }
+
+
+def test_the_interactive_queue_carries_the_turns_alone() -> None:
+    """§7.9: nothing may sit ahead of a turn a student is waiting on."""
+    assert QUEUE_FUNCTIONS[JobQueue.INTERACTIVE] == (run_turn,)
+
+
+def test_only_the_interactive_queue_overrides_arqs_discipline(
+    database_settings: AppSettings,
+) -> None:
+    """A turn is I/O the whole way with a student watching, so its worker runs many at once
+    and polls often; every other class keeps ARQ's defaults."""
+    discipline = queue_discipline(JobQueue.INTERACTIVE, database_settings)
+
+    assert discipline == {
+        "max_jobs": database_settings.interactive_worker_max_jobs,
+        "poll_delay": database_settings.interactive_worker_poll_delay_seconds,
+    }
+    for queue in JobQueue:
+        if queue is not JobQueue.INTERACTIVE:
+            assert queue_discipline(queue, database_settings) == {}
+
+
+def test_the_conversation_layer_is_given_the_registrys_own_answer() -> None:
+    """`ChatRuntime.queue_of` is this, so a dispatch from `eulen/chat` names exactly the
+    queue that registers the job."""
+    assert queue_of("run_turn") == JobQueue.INTERACTIVE.value
+    assert queue_of("extract_memory") == JobQueue.POST_TURN.value
 
 
 @pytest.mark.parametrize("queue", list(JobQueue), ids=lambda queue: queue.name)
@@ -153,6 +192,7 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
         snapshot_health,
         roll_usage_windows,
         sweep_superseded_chunks,
+        sweep_stalled_turns,
     )
 
 
@@ -218,7 +258,7 @@ def test_the_batch_queue_carries_the_book_library_alone() -> None:
 
 
 def test_every_queue_class_now_has_work() -> None:
-    """§24.1 names four classes and Phase 9 is the one that fills the last two.
+    """Every class has work — §24.1's four since Phase 9, and §7.9's turns since it.
 
     An empty tuple was an honest statement while it was true; asserting that none remains
     is what stops a later phase reintroducing one by accident and disabling a process.
@@ -842,8 +882,8 @@ DISPATCHING_MODULES: frozenset[str] = frozenset(
         "eulen/analytics/router.py",
         "eulen/billing/router.py",
         "eulen/chat/attachment_router.py",
+        "eulen/chat/conductor.py",
         "eulen/chat/jobs.py",
-        "eulen/chat/router.py",
         "eulen/scheduler.py",
         "eulen/workspace/export_router.py",
         "eulen/workspace/library_router.py",

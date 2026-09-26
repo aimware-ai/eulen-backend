@@ -15,6 +15,7 @@ and zeroed — a "0 tasks found" card for a student with no tasks is a card abou
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -34,6 +35,7 @@ from eulen.accounts.subscriptions import (
 )
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.agent.models import (
+    GroupRole,
     ScheduledTask,
     ScheduleKind,
     Skill,
@@ -41,13 +43,15 @@ from eulen.agent.models import (
     SkillPublication,
     SkillPublicationStatus,
     SkillStatus,
+    StudyGroup,
+    StudyGroupMember,
     TaskKind,
     TaskRun,
     TaskRunStatus,
     TaskStatus,
 )
 from eulen.analytics.tinybird import CostLedgerStream
-from eulen.chat.models import Thread
+from eulen.chat.models import Message, MessageRole, Thread
 from eulen.data.redis import RedisConnection
 from eulen.retention import dashboard as dashboards
 from eulen.retention.models import DailyActivity, Recap
@@ -301,6 +305,51 @@ async def test_an_archived_thread_stays_off_the_dashboard(
 
     assert built is not None
     assert [card.title for card in built.recent_threads] == ["Live"]
+
+
+async def test_a_shared_conversation_the_student_takes_part_in_is_theirs_to_come_back_to(
+    session: AsyncSession, api_settings: AppSettings
+) -> None:
+    """§16.5.1: a thread someone else started, in a group the student is in, is on their
+    dashboard once they have written in it — and not before, and not once they have left
+    the group (their copy of it is one of their own threads)."""
+    user = await account(session, Tier.MACH, status=SubscriptionStatus.ACTIVE)
+    classmate = User(email="classmate@example.edu.jo", email_verified_at=NOW)
+    session.add(classmate)
+    await session.flush()
+    joined = StudyGroup(owner_user_id=classmate.id, name="Revision")
+    left = StudyGroup(owner_user_id=classmate.id, name="Old group")
+    session.add_all([joined, left])
+    await session.flush()
+    session.add(StudyGroupMember(group_id=joined.id, user_id=user.id, role=GroupRole.CONTRIBUTOR))
+    taken_part = Thread(user_id=classmate.id, title="Taken part", shared_thread_id=joined.id)
+    only_read = Thread(user_id=classmate.id, title="Only read", shared_thread_id=joined.id)
+    departed = Thread(user_id=classmate.id, title="Departed", shared_thread_id=left.id)
+    session.add_all([taken_part, only_read, departed])
+    await session.flush()
+    for thread in (taken_part, departed):
+        session.add(
+            Message(
+                thread_id=thread.id,
+                role=MessageRole.USER,
+                author_user_id=user.id,
+                content="A question",
+                branch_root_id=uuid.uuid4(),
+                sequence=0,
+            )
+        )
+    await session.flush()
+
+    built = await dashboards.build(
+        session,
+        metering(api_settings),
+        user=user,
+        subscription=await subscription_of(session, user),
+        now=NOW,
+    )
+
+    assert built is not None
+    assert [card.title for card in built.recent_threads] == ["Taken part"]
 
 
 async def test_the_suggested_skill_is_a_real_published_row_the_student_lacks(

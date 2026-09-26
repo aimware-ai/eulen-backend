@@ -5,16 +5,19 @@ accounts and inference runtimes are: the turn runner holds a database and a Redi
 stream, and rebuilding either per request would open a connection on the busiest path in
 the product.
 
-**The queue is optional and its absence degrades rather than fails** (§24.2, §11.3).
-Post-turn work — memory extraction, titling — is enqueued after the answer has streamed,
-so an unreachable broker costs a thread its name or a fact its extraction, never a student
-their turn. That is §11.3's "never blocking the response" taken at its word: if the
-response cannot be blocked by this work, it cannot be failed by it either.
+**Every turn is dispatched through the queue** (§7.9). A turn runs on the interactive
+worker, not in the request that asked for it, so a dropped connection or an API deploy no
+longer ends an answer mid-sentence and a queued turn can start with nobody connected. A
+process with no reachable broker therefore cannot start a turn, and says so as §20.5's
+honest `provider_unavailable` before anything is charged. Post-turn work — memory
+extraction, titling — still degrades rather than fails: an unreachable broker costs a
+thread its name or a fact its extraction, never a student their turn (§11.3).
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final
 
@@ -23,7 +26,12 @@ from fastapi import Request
 
 from config.base import AppSettings
 from eulen.chat.compaction import SummaryCache
-from eulen.chat.streaming import GenerationStream, NotificationStream
+from eulen.chat.streaming import (
+    GenerationStream,
+    NotificationStream,
+    StreamHub,
+    ThreadActivity,
+)
 from eulen.chat.turn import EmbedFn, TurnRunner
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
@@ -51,6 +59,17 @@ class ChatRuntime:
 
     stream: GenerationStream
     notifications: NotificationStream
+    activity: ThreadActivity
+    """Each thread's running turn and queue, for every participant watching it (§7.9)."""
+
+    hub: StreamHub
+    """The one reader this process follows every stream through (§7.5, §7.9)."""
+
+    redis: RedisConnection
+    """For a running turn's Stop flag and heartbeat (§7.9) — small keys with a TTL, not a
+    stream, so they are read directly rather than through the hub."""
+
+    settings: AppSettings
     summaries: SummaryCache
     storage: ObjectStorage
     """§4.3's private bucket, for the attachment routes (§7.6, §26.2).
@@ -84,16 +103,16 @@ class ChatRuntime:
     """
 
     queue: ArqRedis | None = None
-    """Where post-turn jobs are dispatched, or `None` where no broker is reachable."""
+    """Where turns and post-turn jobs are dispatched, or `None` where no broker is
+    reachable — in which case no turn can start (see this module's docstring)."""
 
-    settings: AppSettings | None = None
-    """The configuration this application was built from, or `None`.
+    queue_of: Callable[[str], str] | None = None
+    """Which queue a job is registered on — `eulen.worker.queue_for`, injected.
 
-    Added for Phase 10's route-layer skill resolution (`eulen/chat/router.py`), which
-    needs `skill_catalog_max_entries`/`skill_description_max_characters` without
-    reaching for a process-global settings object. `None` only in a test double that
-    builds a bare `ChatRuntime` without it — production wiring always supplies one.
-    """
+    This package's jobs run inside the worker that registers them, so importing the
+    registry here would be a cycle. The process that builds this runtime already has it,
+    and hands over the resolver itself rather than a copy of any answer, so a dispatch
+    from here can never name a queue the registry does not."""
 
 
 def runtime_of(request: Request) -> ChatRuntime:
@@ -116,6 +135,7 @@ def build_chat_runtime(
     ingestion: IngestionRuntime,
     storage: ObjectStorage,
     queue: ArqRedis | None,
+    queue_of: Callable[[str], str] | None,
 ) -> ChatRuntime:
     """Assemble §7's conversation layer, §8's assembler and §11's memory reads.
 
@@ -144,19 +164,22 @@ def build_chat_runtime(
             stream=stream,
             knowledge=knowledge,
             context_budget=settings.context_budget_tokens,
-            attachment_byte_budget=settings.inference_attachment_byte_budget,
             embed=embed,
         ),
         metered=inference.metered,
         stream=stream,
         notifications=NotificationStream(redis),
+        activity=ThreadActivity(redis),
+        hub=StreamHub(redis),
+        redis=redis,
+        settings=settings,
         summaries=SummaryCache(Cache(redis)),
         storage=storage,
         ingestion=ingestion,
         knowledge=knowledge,
         embed=embed,
         queue=queue,
-        settings=settings,
+        queue_of=queue_of,
     )
 
 

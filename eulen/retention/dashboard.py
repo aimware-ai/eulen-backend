@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Final
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.credits import CreditService, Usage
@@ -45,11 +45,12 @@ from eulen.agent.models import (
     Skill,
     SkillPublication,
     SkillPublicationStatus,
+    StudyGroupMember,
     TaskRun,
     TaskRunStatus,
     TaskStatus,
 )
-from eulen.chat.models import Thread
+from eulen.chat.models import Message, Thread
 from eulen.retention import recap as recaps
 from eulen.retention import streak as streaks
 from eulen.retention.models import Recap
@@ -194,12 +195,26 @@ async def build(
 async def _recent_threads(session: AsyncSession, user_id: uuid.UUID) -> tuple[ThreadCard, ...]:
     """The student's most recent conversations (§17.1).
 
+    Their own threads, and the shared threads of groups they are still in that they have
+    written in (§16.5.1) — a conversation they take part in is theirs to come back to,
+    whoever started it. A thread they could once read but no longer can is not listed; the
+    copy their departure left them is one of their own.
+
     Archived threads are excluded: a student who archived a conversation has said they do
     not want it in front of them, and a dashboard is exactly in front of them.
     """
+    groups = select(StudyGroupMember.group_id).where(StudyGroupMember.user_id == user_id)
+    written = select(Message.thread_id).where(
+        Message.author_user_id == user_id, Message.deleted_at.is_(None)
+    )
     rows = await session.execute(
         select(Thread)
-        .where(Thread.user_id == user_id)
+        .where(
+            or_(
+                Thread.user_id == user_id,
+                and_(Thread.shared_thread_id.in_(groups), Thread.id.in_(written)),
+            )
+        )
         .where(Thread.archived_at.is_(None))
         .order_by(Thread.created_at.desc())
         .limit(RECENT_THREADS)

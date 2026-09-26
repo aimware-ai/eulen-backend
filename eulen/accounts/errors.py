@@ -48,7 +48,10 @@ from eulen.accounts.copy import (
     NOT_FOUND,
     NOT_GROUP_OWNER,
     PROVIDER_UNAVAILABLE,
+    QUEUE_FULL,
     READ_ONLY,
+    STEER_NOT_PERMITTED,
+    TURN_ALREADY_STARTED,
     UNAUTHENTICATED,
     WINDOW_EXHAUSTED_GENERAL,
     WINDOW_EXHAUSTED_GENERAL_WITH_OVERAGE,
@@ -147,6 +150,19 @@ class ErrorCode(StrEnum):
     Distinct from `not_entitled`, whose remedy is a plan: what limits a reader is the role
     they were invited at, and a client that could not tell the two apart would offer an
     upgrade that changes nothing."""
+
+    QUEUE_FULL = "queue_full"
+    """§7.9: a thread's queue holds all the waiting messages it may, overall or from this
+    participant. Distinct from `window_exhausted`: nothing is spent, and the remedy is the
+    queue moving, not a window refilling."""
+
+    STEER_NOT_PERMITTED = "steer_not_permitted"
+    """§7.9: Stop or Steer aimed at another participant's running turn in a group whose
+    owner has not allowed it. Distinct from `not_entitled`: no plan changes it."""
+
+    TURN_ALREADY_STARTED = "turn_already_started"
+    """§7.9: an edit or a withdrawal of a queued message that is no longer waiting — it
+    has begun, or it was already withdrawn or refused. Named for the common case."""
 
     NOT_GROUP_OWNER = "not_group_owner"
     """§16.5's owner-only permissions — inviting, removing another member, deleting the
@@ -547,6 +563,26 @@ def not_group_owner() -> ApiError:
     exist (`not_found`), because confirming it does is what an outsider probing ids wants.
     """
     return ApiError(ErrorCode.NOT_GROUP_OWNER, status.HTTP_403_FORBIDDEN, copy=NOT_GROUP_OWNER)
+
+
+def queue_full() -> ApiError:
+    """§7.9's queue caps. `409`: the thread's state refuses it, not the student's plan."""
+    return ApiError(ErrorCode.QUEUE_FULL, status.HTTP_409_CONFLICT, copy=QUEUE_FULL)
+
+
+def steer_not_permitted() -> ApiError:
+    """§7.9: another participant's turn, which this group does not let others interrupt."""
+    return ApiError(
+        ErrorCode.STEER_NOT_PERMITTED, status.HTTP_403_FORBIDDEN, copy=STEER_NOT_PERMITTED
+    )
+
+
+def turn_already_started() -> ApiError:
+    """§7.9: the queued message is no longer waiting, so it is no longer the author's to
+    change."""
+    return ApiError(
+        ErrorCode.TURN_ALREADY_STARTED, status.HTTP_409_CONFLICT, copy=TURN_ALREADY_STARTED
+    )
 
 
 def invalid_scope(reason: str) -> ApiError:

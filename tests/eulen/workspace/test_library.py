@@ -12,6 +12,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.errors import ApiError
 from eulen.accounts.models import User
+from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
+from eulen.agent import study_groups
+from eulen.agent.models import GroupRole, StudyGroupMember
 from eulen.chat.models import Message, MessageCitation, MessageRole, Thread
 from eulen.knowledge import corpus as corpus_service
 from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind
@@ -193,3 +196,100 @@ async def test_deleting_a_bookmark_leaves_the_shared_document_untouched(
     assert await session.get(CorpusDocument, chunk.document_id) is not None
     with pytest.raises(ApiError):
         await library.get_item(session, user.id, item.id)
+
+
+# ---------------------------------------------------------------- shared threads ---
+
+
+async def _group_reading(session: AsyncSession, owner: User, member: User) -> uuid.UUID:
+    """A group `owner` created and `member` joined on a plan that admits them (§16.5)."""
+    session.add(Subscription(user_id=member.id, tier=Tier.MACH, status=SubscriptionStatus.ACTIVE))
+    group = await study_groups.create_group(
+        session,
+        owner=owner,
+        subscription=Subscription(
+            user_id=owner.id, tier=Tier.ESCAPE, status=SubscriptionStatus.ACTIVE
+        ),
+        name="Algorithms",
+    )
+    session.add(StudyGroupMember(group_id=group.id, user_id=member.id, role=GroupRole.READER))
+    await session.flush()
+    return group.id
+
+
+async def _share(session: AsyncSession, citation: MessageCitation, group_id: uuid.UUID) -> None:
+    """Share the thread `citation` was made in through the group."""
+    message = await session.get(Message, citation.message_id)
+    assert message is not None
+    thread = await session.get(Thread, message.thread_id)
+    assert thread is not None
+    thread.shared_thread_id = group_id
+    await session.flush()
+
+
+async def test_a_member_pins_a_source_cited_in_a_thread_shared_with_them(
+    session: AsyncSession,
+) -> None:
+    """§16.5.1: whoever can read an answer has the same use for its sources as the student
+    who asked."""
+    owner = await _user(session)
+    member = await _user(session)
+    group_id = await _group_reading(session, owner, member)
+    chunk = await _book_document_with_chunk(session)
+    citation = await _thread_message_and_citation(session, owner.id, chunk)
+    await _share(session, citation, group_id)
+
+    item = await library.pin_passage(
+        session,
+        member.id,
+        message_citation_id=citation.id,
+        english_configuration="english",
+        arabic_configuration="arabic",
+    )
+
+    assert item.user_id == member.id
+
+
+async def test_a_member_cannot_pin_a_passage_from_another_students_own_upload(
+    session: AsyncSession,
+) -> None:
+    """The group saw the quoted span; pinning would copy the whole passage out of a document
+    its owner never showed them."""
+    owner = await _user(session)
+    member = await _user(session)
+    group_id = await _group_reading(session, owner, member)
+    document = await corpus_service.add_document(
+        session,
+        kind=DocumentKind.USER_UPLOAD,
+        title="The owner's private notes",
+        language="en",
+        licence_cleared_at=datetime.now(UTC),
+        owner_user_id=owner.id,
+    )
+    chunk = await corpus_service.add_chunk(
+        session,
+        document,
+        body="Sorting algorithms compare and exchange elements.",
+        order_index=0,
+        english_configuration="english",
+        arabic_configuration="arabic",
+    )
+    citation = await _thread_message_and_citation(session, owner.id, chunk)
+    await _share(session, citation, group_id)
+
+    with pytest.raises(library.CitationNotOwnedError):
+        await library.pin_passage(
+            session,
+            member.id,
+            message_citation_id=citation.id,
+            english_configuration="english",
+            arabic_configuration="arabic",
+        )
+    pinned_by_owner = await library.pin_passage(
+        session,
+        owner.id,
+        message_citation_id=citation.id,
+        english_configuration="english",
+        arabic_configuration="arabic",
+    )
+    assert pinned_by_owner.user_id == owner.id

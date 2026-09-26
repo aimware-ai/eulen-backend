@@ -23,11 +23,18 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from eulen.chat.models import GenerationStatus, MessageRole, Thread
+from eulen.chat.models import (
+    GenerationStatus,
+    MessageRole,
+    Thread,
+    TurnRequestKind,
+    TurnRequestMode,
+    TurnRequestStatus,
+)
 from eulen.knowledge.scope import ScopeKind
 
 TurnText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -97,7 +104,17 @@ class MessageResponse(BaseModel):
 
     Returned by founder decision (2026-08-26). Null on every user turn, and on assistant
     turns generated without a reasoning trace.
+
+    **In a shared thread, returned to the turn's own author only** (§16.5.1). A trace is
+    where a model restates its context, and the asker's context includes their private
+    profile; everyone else in the group reads the answer, not the thinking behind it.
     """
+
+    stopped_by_user_id: uuid.UUID | None = None
+    """Who stopped or steered this answer before it finished, or null (§7.9).
+
+    Set on an assistant message whose generation was interrupted. Its `content` is what
+    had been produced by then — kept, because what was stopped was the rest of it."""
 
     branch_position: int
     branch_total: int
@@ -130,6 +147,13 @@ class ThreadResponse(BaseModel):
     study_group_id: uuid.UUID | None
     """The study group this thread is shared through, or null for a private thread (§16.5)."""
 
+    snapshot_of_thread_id: uuid.UUID | None = None
+    """The shared thread this is the caller's own copy of, or null (§16.5.1). A copy is
+    taken when a participant's access to a thread they took part in ends."""
+
+    snapshot_at: datetime | None = None
+    """The instant that access ended — what the copy is exact to."""
+
     archived_at: datetime | None
     created_at: datetime
 
@@ -142,6 +166,8 @@ class ThreadResponse(BaseModel):
             title=thread.title,
             creator_user_id=thread.user_id,
             study_group_id=thread.shared_thread_id,
+            snapshot_of_thread_id=thread.snapshot_of_thread_id,
+            snapshot_at=thread.snapshot_at,
             archived_at=thread.archived_at,
             created_at=thread.created_at,
         )
@@ -157,6 +183,55 @@ class ThreadPage(BaseModel):
     """Where the next page starts, or null at the end. The oldest row's `created_at`."""
 
 
+class Refusal(BaseModel):
+    """Why a submission did not run: §26.3's typed code and its facts, never prose."""
+
+    model_config = ConfigDict(frozen=True)
+
+    code: str
+    details: dict[str, Any] | None = None
+
+
+class TurnRequestResponse(BaseModel):
+    """One submission to a thread, as every participant sees it (§7.9).
+
+    **A queued message's words are visible to everyone who can read the thread.** A queue
+    is shared: each participant waits behind what is ahead of them, and seeing it is how
+    they know whether to wait, add to it, or ask the same thing differently. A queued
+    message is not yet part of the conversation — the model has not seen it, and its
+    author may still edit or withdraw it; the thread creator and the group's owner may
+    withdraw it too.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    id: uuid.UUID
+    thread_id: uuid.UUID
+    author_user_id: uuid.UUID
+    kind: TurnRequestKind
+    mode: TurnRequestMode
+    status: TurnRequestStatus
+    content: str
+    position: int | None
+    """1-based place among the thread's waiting submissions, or null once it has left the
+    queue. This thread's own order — never how busy the service is (§20.3)."""
+
+    generation_id: uuid.UUID | None
+    """The generation this submission started, once it has — what to follow."""
+
+    refusal: Refusal | None
+    created_at: datetime
+
+
+class TurnsSnapshot(BaseModel):
+    """A thread's running turn and its queue, in the order they will run (§7.9)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    running: TurnRequestResponse | None
+    queue: tuple[TurnRequestResponse, ...]
+
+
 class ThreadDetail(BaseModel):
     """A thread and its active path (§7.1).
 
@@ -168,6 +243,9 @@ class ThreadDetail(BaseModel):
 
     thread: ThreadResponse
     messages: tuple[MessageResponse, ...]
+
+    turns: TurnsSnapshot
+    """What is being answered now and what is waiting (§7.9)."""
 
 
 class ThreadPatch(BaseModel):
@@ -185,6 +263,25 @@ class MessagePatch(BaseModel):
     message is inserted beside the old one with the same parent, both subtrees survive,
     and the new one becomes the active path.
     """
+
+    model_config = ConfigDict(extra="forbid")
+
+    content: TurnText
+
+    mode: TurnRequestMode = TurnRequestMode.QUEUE
+    """§7.9's Queue (after the running turn finishes) or Steer (instead of it, now)."""
+
+
+class RegenerateRequest(BaseModel):
+    """`POST /v1/messages/{id}/regenerate` — optional: how it meets a running turn."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: TurnRequestMode = TurnRequestMode.QUEUE
+
+
+class TurnRequestPatch(BaseModel):
+    """`PATCH /v1/turn-requests/{id}` — rewording a message still waiting in the queue."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -239,6 +336,11 @@ class TurnRequest(BaseModel):
     one-shot invocation is what that means — it does not change what a later turn in
     the same thread does."""
 
+    mode: TurnRequestMode = TurnRequestMode.QUEUE
+    """§7.9: Queue — "do this next, after you finish", the default — or Steer — "stop and
+    handle this now". Steering another participant's turn in a shared thread needs the
+    group owner's permission (`members_may_steer_others`), which binds the owner too."""
+
 
 class GenerationResponse(BaseModel):
     """A generation's own state, for a client deciding whether to reattach (§7.5)."""
@@ -249,6 +351,9 @@ class GenerationResponse(BaseModel):
     message_id: uuid.UUID
     status: GenerationStatus
     """`queued` is §20.3's genuine queued state, and carries no estimate anywhere."""
+
+    stopped_by_user_id: uuid.UUID | None = None
+    """Who stopped it, once it has stopped (§7.9)."""
 
     created_at: datetime
 

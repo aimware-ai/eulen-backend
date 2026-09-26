@@ -25,13 +25,17 @@ reconnect that raced a write.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import logging
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, Mapping
 from dataclasses import dataclass
 from datetime import timedelta
 from enum import StrEnum
 from typing import Any, Final
+
+from redis.exceptions import RedisError
 
 from eulen.data.redis import KeyRole, RedisConnection, namespaced_key
 
@@ -152,6 +156,36 @@ class EventKind(StrEnum):
     watching that turn.
     """
 
+    ACCEPTED = "accepted"
+    """A submission was recorded (§7.9). Carries the request as `GET` would describe it.
+
+    Always the first event of a submission's stream, whether the turn starts at once or
+    waits: a client learns the request's id — which is what withdrawing or editing a queued
+    message needs — before anything else happens."""
+
+    WAITING = "waiting"
+    """The submission is queued behind the thread's running turn (§7.9), at `position`.
+
+    **A thread's own queue, never §20.3's capacity queue.** The position is this thread's
+    order of pending messages, which every participant can see; nothing here says how busy
+    the service is, and no ETA is computed, exactly as `QUEUED` promises."""
+
+    STOPPED = "stopped"
+    """The generation was interrupted — stopped, or steered (§7.9). Terminal, like `DONE`.
+
+    Carries the assistant message id, which holds what was already produced, and who
+    interrupted it. What the student is charged is the work actually performed (§18.5)."""
+
+    WITHDRAWN = "withdrawn"
+    """The submission was pulled back before it started, and was never charged. Terminal.
+    Carries the typed reason: by its author, by moderation, or access ended."""
+
+    TURNS = "turns"
+    """The thread's activity changed (§7.9): a snapshot of its running turn and its queue.
+
+    Published on the thread's own activity stream, never on a generation's. A snapshot
+    rather than a delta, so a client that missed one needs only the next."""
+
     DONE = "done"
     """The generation finished. Carries the assistant message id."""
 
@@ -185,8 +219,35 @@ class Event:
         return "\n".join(lines) + "\n\n"
 
 
+TERMINAL: Final[frozenset[EventKind]] = frozenset(
+    {EventKind.DONE, EventKind.ERROR, EventKind.STOPPED, EventKind.WITHDRAWN}
+)
+"""The events after which a generation's or a submission's stream says nothing more."""
+
+KEEP_ALIVE: Final = ": keep-alive\n\n"
+"""An SSE comment, sent while nothing has happened for `KEEP_ALIVE_SECONDS`.
+
+A queued submission can wait minutes for the turn ahead of it, and a proxy that sees no
+bytes for that long closes the connection. A comment is ignored by every SSE client and
+resets every idle timer between them."""
+
+KEEP_ALIVE_SECONDS: Final = 15.0
+
+
 def _key(generation_id: str) -> str:
     return namespaced_key(KeyRole.GENERATION_STREAM, generation_id)
+
+
+def _activity_key(thread_id: str) -> str:
+    return namespaced_key(KeyRole.GENERATION_STREAM, "thread", thread_id)
+
+
+def _parse(entry_id: str, fields: Mapping[str, str]) -> Event | None:
+    raw = fields.get(FIELD)
+    if raw is None:  # pragma: no cover — every entry is written with the field
+        return None
+    parsed = json.loads(raw)
+    return Event(kind=EventKind(parsed["kind"]), data=parsed["data"], id=str(entry_id))
 
 
 class GenerationStream:
@@ -199,6 +260,11 @@ class GenerationStream:
 
     def __init__(self, connection: RedisConnection) -> None:
         self._connection = connection
+
+    @staticmethod
+    def key(generation_id: str) -> str:
+        """The Redis key a generation's events live under — what `StreamHub` follows."""
+        return _key(generation_id)
 
     async def publish(self, generation_id: str, event: Event) -> Event:
         """Append one event and return it carrying the id it was stored under.
@@ -224,20 +290,11 @@ class GenerationStream:
         """
         start = f"({after}" if after else "-"
         entries = await self._connection.client.xrange(_key(generation_id), min=start)
-        events: list[Event] = []
-        for entry_id, fields in entries:
-            raw = fields.get(FIELD)
-            if raw is None:  # pragma: no cover — every entry is written with the field
-                continue
-            parsed = json.loads(raw)
-            events.append(
-                Event(
-                    kind=EventKind(parsed["kind"]),
-                    data=parsed["data"],
-                    id=str(entry_id),
-                )
-            )
-        return events
+        return [
+            event
+            for entry_id, fields in entries
+            if (event := _parse(str(entry_id), fields)) is not None
+        ]
 
     async def exists(self, generation_id: str) -> bool:
         """Whether the buffer is still there.
@@ -299,10 +356,141 @@ class NotificationStream:
         ]
 
 
-async def render(events: AsyncIterator[Event]) -> AsyncIterator[str]:
-    """Turn a stream of events into SSE frames."""
-    async for event in events:
-        yield event.sse()
+class ThreadActivity:
+    """One thread's activity — its running turn and its queue — for every reader (§7.9).
+
+    The same Redis Stream mechanism as a generation's buffer, keyed by thread. What it
+    carries is a `TURNS` snapshot after every change, so a participant watching a shared
+    thread sees who is being answered and what is waiting without asking again, and a
+    queued submission learns the moment its turn comes.
+    """
+
+    def __init__(self, connection: RedisConnection) -> None:
+        self._connection = connection
+
+    @staticmethod
+    def key(thread_id: str) -> str:
+        """The Redis key a thread's activity lives under — what `StreamHub` follows."""
+        return _activity_key(thread_id)
+
+    async def publish(self, thread_id: str, event: Event) -> Event:
+        payload = json.dumps(
+            {"kind": event.kind.value, "data": dict(event.data)}, ensure_ascii=False
+        )
+        client = self._connection.client
+        stored = await client.xadd(_activity_key(thread_id), {FIELD: payload})
+        await client.pexpire(_activity_key(thread_id), int(STREAM_TTL.total_seconds() * 1000))
+        return Event(kind=event.kind, data=event.data, id=str(stored))
+
+    async def latest(self, thread_id: str) -> str | None:
+        """The id of the most recent entry, or `None` for a thread with no recent activity.
+
+        What a follower interested only in what happens *next* starts after — read before
+        the state it is about to wait on, so a change landing in between is never missed.
+        """
+        entries = await self._connection.client.xrevrange(_activity_key(thread_id), count=1)
+        return str(entries[0][0]) if entries else None
+
+
+def _position(stream_id: str) -> tuple[int, int]:
+    milliseconds, _, sequence = stream_id.partition("-")
+    return int(milliseconds), int(sequence or 0)
+
+
+@dataclass(slots=True, eq=False)
+class _Follower:
+    cursor: str
+    inbox: asyncio.Queue[Event]
+
+
+class StreamHub:
+    """Every stream this process is following, read over one connection (§7.5, §7.9).
+
+    **One reader per process, not one per watching client.** A client following an answer
+    or a thread's activity holds an SSE connection for as long as it watches — for a
+    queued submission, possibly minutes. A blocking read per client would hold a Redis
+    connection per client for as long; this issues a single `XREAD` across every key any
+    follower in this process is watching, and hands each entry to the followers that have
+    not seen it. Redis load is a function of the process, not of how many people watch.
+
+    **Each follower keeps its own cursor.** Two clients may follow one stream from
+    different points — one fresh, one reattaching with a `Last-Event-ID` — so each key is
+    read from its earliest cursor and a follower drops what it already has.
+
+    A new follower joins the read within `block_ms`. The loop exits when nobody follows
+    anything and restarts on the next `follow`, so an idle process holds nothing open.
+    """
+
+    def __init__(self, connection: RedisConnection, *, block_ms: int = 250) -> None:
+        self._connection = connection
+        self._block_ms = block_ms
+        self._followers: dict[str, set[_Follower]] = {}
+        self._task: asyncio.Task[None] | None = None
+
+    async def follow(self, key: str, *, after: str | None) -> AsyncGenerator[Event | None]:
+        """Every event on `key` after `after` (all of them where it is `None`) as it
+        arrives — and `None` after each `KEEP_ALIVE_SECONDS` of silence, so the caller can
+        keep its connection alive. Runs until the caller stops iterating."""
+        follower = _Follower(cursor=after or "0-0", inbox=asyncio.Queue())
+        self._followers.setdefault(key, set()).add(follower)
+        if self._task is None or self._task.done():
+            self._task = asyncio.create_task(self._read())
+        try:
+            while True:
+                try:
+                    event = await asyncio.wait_for(follower.inbox.get(), timeout=KEEP_ALIVE_SECONDS)
+                except TimeoutError:
+                    yield None
+                    continue
+                yield event
+        finally:
+            watching = self._followers.get(key)
+            if watching is not None:
+                watching.discard(follower)
+                if not watching:
+                    del self._followers[key]
+
+    async def close(self) -> None:
+        """Stop reading. For the process's own shutdown."""
+        task, self._task = self._task, None
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    async def _read(self) -> None:
+        failures = 0
+        while self._followers:
+            streams = {
+                key: min((follower.cursor for follower in followers), key=_position)
+                for key, followers in self._followers.items()
+                if followers
+            }
+            try:
+                result = await self._connection.client.xread(
+                    streams,  # type: ignore[arg-type]
+                    block=self._block_ms,
+                    count=500,
+                )
+            except RedisError:
+                failures += 1
+                logger.warning(
+                    "Stream read failed; retrying",
+                    exc_info=True,
+                    extra={"stream_read_attempt": failures},
+                )
+                await asyncio.sleep(min(0.1 * 2**failures, 5.0))
+                continue
+            failures = 0
+            for key, entries in result or ():
+                for entry_id, fields in entries:
+                    event = _parse(str(entry_id), fields)
+                    if event is None or event.id is None:  # pragma: no cover — see `_parse`
+                        continue
+                    for follower in tuple(self._followers.get(str(key), ())):
+                        if _position(event.id) > _position(follower.cursor):
+                            follower.cursor = event.id
+                            follower.inbox.put_nowait(event)
 
 
 def queued() -> Event:
@@ -367,11 +555,35 @@ def done(*, message_id: str) -> Event:
     return Event(kind=EventKind.DONE, data={"message_id": message_id})
 
 
-def error(code: str) -> Event:
-    """A typed failure (§26.3).
+def error(code: str, details: Mapping[str, Any] | None = None) -> Event:
+    """A typed failure (§26.3), with its machine-readable facts where it has any.
 
-    The code only. The authored, bilingual copy a student reads is resolved by the error
-    layer from `users.preferred_language` (§22.1), and a provider's own message is exactly
-    what §21.1 keeps out of anything durable.
+    The code, never copy. The authored, bilingual copy a student reads is resolved by the
+    error layer from `users.preferred_language` (§22.1), and a provider's own message is
+    exactly what §21.1 keeps out of anything durable. `details` is §26.3's `details`: for
+    a window refusal, the window that bound and when it resets (§18.8).
     """
-    return Event(kind=EventKind.ERROR, data={"code": code})
+    data: dict[str, Any] = {"code": code}
+    if details is not None:
+        data["details"] = dict(details)
+    return Event(kind=EventKind.ERROR, data=data)
+
+
+def accepted(request: Mapping[str, Any]) -> Event:
+    return Event(kind=EventKind.ACCEPTED, data={"request": dict(request)})
+
+
+def waiting(*, position: int) -> Event:
+    return Event(kind=EventKind.WAITING, data={"position": position})
+
+
+def stopped(*, message_id: str, by: str) -> Event:
+    return Event(kind=EventKind.STOPPED, data={"message_id": message_id, "by": by})
+
+
+def withdrawn(*, code: str) -> Event:
+    return Event(kind=EventKind.WITHDRAWN, data={"code": code})
+
+
+def turns(snapshot: Mapping[str, Any]) -> Event:
+    return Event(kind=EventKind.TURNS, data=dict(snapshot))

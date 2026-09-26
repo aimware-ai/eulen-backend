@@ -66,6 +66,9 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/messages/{message_id}/regenerate",
         "/v1/generations/{generation_id}/stream",
         "/v1/generations/{generation_id}/cancel",
+        # §7.9's turn queue: a submission, and a thread's live activity.
+        "/v1/turn-requests/{request_id}",
+        "/v1/threads/{thread_id}/activity",
         "/v1/events",
         "/v1/memories",
         "/v1/memories/{memory_id}",

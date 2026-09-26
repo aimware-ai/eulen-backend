@@ -60,6 +60,8 @@ a value the client neither sends nor sees.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
@@ -67,11 +69,12 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Final
 
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.entitlements import entitlements_for
 from eulen.accounts.errors import ErrorCode
-from eulen.accounts.ledger import Purpose, TurnDimensions
+from eulen.accounts.ledger import Purpose, Reservation, TurnDimensions
 from eulen.accounts.metering import MESSAGE_ACTION
 from eulen.accounts.models import Language, ReasoningTemperature, Role, User
 from eulen.accounts.subscriptions import Subscription
@@ -94,7 +97,7 @@ from eulen.inference.metered import Attribution, MeteredInference
 from eulen.inference.metered import Turn as MeteredTurn
 from eulen.inference.prompt import region_a
 from eulen.inference.reasoning import ReasoningEffort, effort_for
-from eulen.inference.tokens import reconcile
+from eulen.inference.tokens import count_text, reconcile
 from eulen.inference.wire import Message as WireMessage
 from eulen.knowledge import citations as citation_rules
 from eulen.knowledge import corpus, events, passages, retrieval, routing
@@ -211,6 +214,55 @@ class Prepared:
     """§15.3's stable skill catalog for this student, or `None` (Phase 10). Reserved
     in region A's own row rather than region B's, alongside the profile."""
 
+    situation: assembly.Situation | None = None
+    """Where the turn is happening beyond who is asking (§16.5.1, §7.9): the group and its
+    participants in a shared thread, and who redirected the answer this turn replaces."""
+
+
+@dataclass(frozen=True, slots=True)
+class Opened:
+    """The rows a turn's start wrote (§7.2): what `compose` reads the rest from."""
+
+    user_message_id: uuid.UUID
+    assistant_message_id: uuid.UUID
+    generation_id: uuid.UUID
+
+
+class Interrupt:
+    """A request, from outside a running turn, that it stop (§7.9).
+
+    Set by whoever watches for a student's Stop or Steer — `chat/conductor.py`, on the
+    worker running the turn — and raced against every wait inside `run`, so a turn stops
+    within moments of being asked however long the provider takes to answer.
+    """
+
+    def __init__(self) -> None:
+        self._event = asyncio.Event()
+        self.by: uuid.UUID | None = None
+
+    @property
+    def requested(self) -> bool:
+        return self._event.is_set()
+
+    def request(self, by: uuid.UUID) -> None:
+        if not self._event.is_set():
+            self.by = by
+            self._event.set()
+
+    async def wait(self) -> None:
+        await self._event.wait()
+
+
+class TurnSupersededError(RuntimeError):
+    """Another finaliser closed this generation first — the stalled-turn sweeper, having
+    given up on a worker it could not hear from. The reservation is already released and
+    the client already told; this attempt's result is discarded rather than written over
+    the record the student was shown."""
+
+
+class _StoppedError(Exception):
+    """Internal: the turn's `Interrupt` fired. Never escapes `run`."""
+
 
 def language_of(user: User) -> Language:
     """The interface language region A's clause is chosen by (§22.2)."""
@@ -251,19 +303,29 @@ def nudge_applies(decision: routing.RoutingDecision, profile: assembly.Profile) 
     return profile.university is None or profile.major is None
 
 
-def wire_history(path: Sequence[MessageRow]) -> tuple[WireMessage, ...]:
+def wire_history(
+    path: Sequence[MessageRow], *, label: Callable[[MessageRow], str] | None = None
+) -> tuple[WireMessage, ...]:
     """The active path as wire messages — §8.2's region C.
 
     `system_note` rows are dropped rather than translated: they are Eulen's own
     interjections to the student (§5.6), not turns the model produced or was given, and
     §9.3's wire vocabulary has no role for one. Assistant rows carry their
     `reasoning_content` back, which is §9.3's round-trip rule met from storage.
+
+    **An assistant row with no content is dropped too.** It is an answer that never came —
+    a provider failure, or a turn stopped before its first word (§7.9) — and handing the
+    model an empty turn of its own would tell it that it once said nothing.
+
+    `label`, given for a shared thread, marks each student message with who sent it
+    (`assembly.attributed`, §16.5.1).
     """
     wire: list[WireMessage] = []
     for row in path:
         if row.role is MessageRole.USER:
-            wire.append(WireMessage.user(row.content))
-        elif row.role is MessageRole.ASSISTANT:
+            content = row.content if label is None else assembly.attributed(row.content, label(row))
+            wire.append(WireMessage.user(content))
+        elif row.role is MessageRole.ASSISTANT and row.content:
             wire.append(
                 WireMessage.assistant_from_provider(
                     row.content, reasoning_content=row.reasoning_content
@@ -322,7 +384,6 @@ class TurnRunner:
         stream: GenerationStream,
         knowledge: KnowledgeRuntime,
         context_budget: int,
-        attachment_byte_budget: int,
         embed: EmbedFn | None = None,
     ) -> None:
         self._database = database
@@ -330,7 +391,6 @@ class TurnRunner:
         self._stream = stream
         self._knowledge = knowledge
         self._budget = context_budget
-        self._attachment_budget = attachment_byte_budget
         self._embed = embed
 
     def effort(self, dial: ReasoningTemperature) -> ReasoningEffort:
@@ -349,6 +409,20 @@ class TurnRunner:
         return effort_for(Purpose.CHAT, dial)
 
     # ------------------------------------------------------------------ preparation ---
+
+    def ensure_fits(self, user: User, content: str) -> None:
+        """§8.4's floor, against this runner's own budget: region A and `content` together.
+
+        Asked before a submission is stored (`chat/conductor.py`), so a message too long to
+        ever be answered is refused while the student still has it in front of them —
+        nothing written, nothing reserved — and asked again when the turn is composed,
+        because a skill's instruction folded in then can be what tips it over.
+        """
+        assembly.ensure_floor_fits(
+            language=language_of(user),
+            turn=assembly.Turn(content=content),
+            budget=self._budget,
+        )
 
     async def embedding_for(self, query: str) -> tuple[float, ...] | None:
         """The turn's one query vector, or `None` (§11.5, §11.6, §10.5).
@@ -393,6 +467,162 @@ class TurnRunner:
             return ()
         return tuple(entry.content for entry in ranked)
 
+    async def open_turn(
+        self,
+        session: AsyncSession,
+        *,
+        user: User,
+        thread: Thread,
+        content: str,
+        parent: MessageRow | None,
+        idempotency_key: str | None,
+        at_tip: bool = False,
+        reservation_id: uuid.UUID | None = None,
+    ) -> Opened:
+        """§7.2's durability ordering: the student's message, the empty assistant message
+        and the `generations` row, written **before** anything expensive happens.
+
+        In the caller's transaction, under the thread's lock (`service.hold`), so the start
+        of a turn is one decision with whatever else the caller records beside it — the
+        conductor marks the submission running in the same commit. `at_tip` asks for a new
+        turn — the parent is the active path's last message *as it stands once the lock is
+        held*, and `parent` is ignored — while an edit or an alternative passes the
+        `parent` it stands beneath. Two participants starting turns at once therefore
+        extend the conversation one after the other instead of forking it.
+
+        The assistant message exists with `""`, which is a turn that has not answered yet —
+        a state the schema can hold honestly because §9.3 makes the column non-null.
+        `reservation_id`, where the caller has already reserved (§18.5), is recorded on the
+        generation at once, so a worker that dies before its first chunk still leaves the
+        reservation findable by the sweeper that closes it.
+
+        `user` is the **acting** participant, never assumed to be the thread's creator: it
+        is who authored both messages and who is metered (§16.5's no pooling).
+        """
+        effort = self.effort(user.reasoning_default)
+        await service.hold(session, thread.id)
+        if at_tip:
+            parent = service.tip(await service.active_path(session, thread.id))
+        user_message = await service.append(
+            session,
+            thread,
+            role=MessageRole.USER,
+            content=content,
+            parent=parent,
+            author=user.id,
+        )
+        assistant_message = await service.append(
+            session,
+            thread,
+            role=MessageRole.ASSISTANT,
+            content="",
+            parent=user_message,
+            author=user.id,
+        )
+        generation = await service.open_generation(
+            session,
+            user_id=user.id,
+            message=assistant_message,
+            purpose=Purpose.CHAT.value,
+            reasoning_effort=effort.value,
+            idempotency_key=idempotency_key,
+        )
+        if reservation_id is not None:
+            generation.reservation_id = reservation_id
+            await session.flush()
+        return Opened(
+            user_message_id=user_message.id,
+            assistant_message_id=assistant_message.id,
+            generation_id=generation.id,
+        )
+
+    async def compose(
+        self,
+        *,
+        user: User,
+        thread: Thread,
+        opened: Opened,
+        content: str,
+        university: str | None,
+        major: str | None,
+        alternative: bool = False,
+        scope: Scope | None = None,
+        catalog: WireMessage | None = None,
+        content_prefix: str | None = None,
+        situation: assembly.Situation | None = None,
+        label: Callable[[MessageRow], str] | None = None,
+    ) -> Prepared:
+        """Everything the turn reads, gathered once its rows exist — then §8.4's floor check.
+
+        **The history is the new message's own lineage**, not the thread's present path:
+        it is exactly the conversation the turn was written at the end of, whatever has
+        happened in the thread since it started (`service.lineage`).
+
+        **A shared thread's turn draws on nothing private to the asker but their profile**
+        (§16.5.1): no memory is selected, the personal-material rung reads only material
+        the student explicitly scoped (`SourceRequest.shared`), and `situation` tells the
+        model whose conversation this is. `label` marks each earlier student message with
+        its author, and the current one with the asker's name.
+
+        **What is left of §8.4 here is region A plus the current turn**, the one part that
+        depends on neither retrieval nor memory: nothing later can make those fit, so
+        `ContextTooLargeError` here is a refusal at the first moment the answer is knowable,
+        before a student has been charged for anything.
+
+        **`catalog` and `content_prefix` are already-resolved, generic inputs** (Phase 10).
+        This module knows nothing about skills as a concept; what is guaranteed here is
+        only where each lands. `catalog` sits in region A's own row, stable and never
+        evictable (§8.2, §15.3). `content_prefix` is folded into the turn's model-facing
+        content — never into what is stored — so a skill invocation reads as the student's
+        own words prefaced by an instruction (§15.2, §32.50).
+        """
+        dial = user.reasoning_default
+        shared = thread.shared_thread_id is not None
+
+        async with self._database.session() as session:
+            written = await session.get(MessageRow, opened.user_message_id)
+            if written is None:  # pragma: no cover — the row `open_turn` wrote
+                raise RuntimeError("A started turn's message no longer exists.")
+            history = [
+                row for row in await service.lineage(session, written) if row.id != written.id
+            ]
+        depth = sum(1 for row in history if row.role is MessageRole.USER) + 1
+
+        embedding = await self.embedding_for(content)
+        effective_content = f"{content_prefix}\n\n{content}" if content_prefix else content
+        if label is not None and situation is not None and situation.asker is not None:
+            effective_content = assembly.attributed(effective_content, situation.asker)
+
+        selected: tuple[str, ...] = ()
+        if not shared:
+            async with self._database.session() as session:
+                selected = await self.memories(session, user.id, content, embedding)
+
+        language = language_of(user)
+        self.ensure_fits(user, effective_content)
+
+        return Prepared(
+            thread=thread,
+            user_message_id=opened.user_message_id,
+            assistant_message_id=opened.assistant_message_id,
+            generation_id=opened.generation_id,
+            language=language,
+            profile=profile_of(user, university, major),
+            history=wire_history(history, label=label),
+            content=effective_content,
+            memories=selected,
+            embedding=embedding,
+            silo=Silo(university_id=user.university_id, major_id=user.major_id),
+            scope=scope,
+            user_id=user.id,
+            temperature=ALTERNATIVE_TEMPERATURE if alternative else None,
+            dial=dial,
+            depth=depth,
+            shared=shared,
+            catalog=catalog,
+            situation=situation,
+        )
+
     async def prepare(
         self,
         *,
@@ -409,123 +639,44 @@ class TurnRunner:
         catalog: WireMessage | None = None,
         content_prefix: str | None = None,
     ) -> Prepared:
-        """§7.2's durability ordering, then §8.4's floor check.
+        """`open_turn` and `compose` in one, for a caller running a turn in its own process.
 
-        The student's message and the empty assistant message are committed, and the
-        `generations` row is opened, **before** anything expensive happens. The assistant
-        message exists with `""` content, which is a turn that has not answered yet — a
-        state the schema can hold honestly because §9.3 makes the column non-null rather
-        than absent.
+        The evaluation harnesses run turns this way (`tools/`), without a queue: they own
+        the thread and run one turn at a time. The product runs every turn through
+        `chat/conductor.py`, which opens a turn in the transaction that starts it and
+        composes it on the worker that runs it.
 
-        **The append and the read of the history happen under the thread's lock**
-        (`service.hold`). `at_tip` asks for a new turn — the parent is the active path's
-        last message *as it stands once the lock is held*, and `parent` is ignored — while
-        an edit or an alternative passes the `parent` it stands beneath. Either way the
-        history is read before the lock is released, so in a shared thread another
-        participant's turn can neither land beneath the same parent nor slip into this
-        turn's history ahead of it.
-
-        `user` is the **acting** participant, never assumed to be the thread's creator: it
-        is who authored both messages, who is metered (§16.5's no pooling), and whose
-        memory — in a private thread only — is read.
-
-        **Assembly itself has moved into `run`**, because it now depends on retrieval and
-        retrieval is expensive work that §18.5 puts behind the reservation. What stays here
-        is the one part of §8.4 that depends on neither: region A plus the current turn.
-        Nothing that happens later can make those fit, so refusing here is refusing at the
-        first moment the answer is knowable — and it is refusing before a student has been
-        charged for anything.
-
-        **`catalog` and `content_prefix` are already-resolved, generic inputs** (Phase 10).
-        This module knows nothing about skills as a concept — the caller (`chat/router.py`)
-        resolves whatever produced them; what is guaranteed here is only where each lands.
-        `catalog` sits in region A's own row, stable and never evictable, exactly beside the
-        profile (§8.2, §15.3). `content_prefix`, where given, is folded into the turn's own
-        model-facing content — never into what is stored — so a skill invocation reads as
-        the student's own words prefaced by an instruction, which is what "architecturally
-        identical to the student typing it directly" (§15.2, §32.50) means taken literally:
-        no new message, no new region, nothing the tool-selection function could ever see.
+        A turn whose floor does not fit is closed out as refused before the error is
+        raised, so no row is left claiming to be in flight.
         """
-        dial = user.reasoning_default
-        effort = self.effort(dial)
-        shared = thread.shared_thread_id is not None
-
         async with self._database.session() as session:
-            await service.hold(session, thread.id)
-            if at_tip:
-                parent = service.tip(await service.active_path(session, thread.id))
-            user_message = await service.append(
+            opened = await self.open_turn(
                 session,
-                thread,
-                role=MessageRole.USER,
+                user=user,
+                thread=thread,
                 content=content,
                 parent=parent,
-                author=user.id,
-            )
-            assistant_message = await service.append(
-                session,
-                thread,
-                role=MessageRole.ASSISTANT,
-                content="",
-                parent=user_message,
-                author=user.id,
-            )
-            generation = await service.open_generation(
-                session,
-                user_id=user.id,
-                message=assistant_message,
-                purpose=Purpose.CHAT.value,
-                reasoning_effort=effort.value,
                 idempotency_key=idempotency_key,
+                at_tip=at_tip,
             )
-            generation_id = generation.id
-            user_message_id = user_message.id
-            assistant_message_id = assistant_message.id
-            path = await service.active_path(session, thread.id)
-            history = [row for row in path if row.id not in (assistant_message_id, user_message_id)]
-            depth = sum(1 for row in history if row.role is MessageRole.USER) + 1
-
-        embedding = await self.embedding_for(content)
-        effective_content = f"{content_prefix}\n\n{content}" if content_prefix else content
-
-        selected: tuple[str, ...] = ()
-        if not shared:
-            async with self._database.session() as session:
-                selected = await self.memories(session, user.id, content, embedding)
-
-        language = language_of(user)
         try:
-            assembly.ensure_floor_fits(
-                language=language,
-                turn=assembly.Turn(content=effective_content),
-                budget=self._budget,
+            return await self.compose(
+                user=user,
+                thread=thread,
+                opened=opened,
+                content=content,
+                university=university,
+                major=major,
+                alternative=alternative,
+                scope=scope,
+                catalog=catalog,
+                content_prefix=content_prefix,
             )
         except assembly.ContextTooLargeError:
-            await self._refuse(generation_id, assistant_message_id)
+            await self.refuse(opened.generation_id, opened.assistant_message_id)
             raise
 
-        return Prepared(
-            thread=thread,
-            user_message_id=user_message_id,
-            assistant_message_id=assistant_message_id,
-            generation_id=generation_id,
-            language=language,
-            profile=profile_of(user, university, major),
-            history=wire_history(history),
-            content=effective_content,
-            memories=selected,
-            embedding=embedding,
-            silo=Silo(university_id=user.university_id, major_id=user.major_id),
-            scope=scope,
-            user_id=user.id,
-            temperature=ALTERNATIVE_TEMPERATURE if alternative else None,
-            dial=dial,
-            depth=depth,
-            shared=shared,
-            catalog=catalog,
-        )
-
-    async def _refuse(self, generation_id: uuid.UUID, assistant_message_id: uuid.UUID) -> None:
+    async def refuse(self, generation_id: uuid.UUID, assistant_message_id: uuid.UUID) -> None:
         """Close out a turn §8.4 refused, leaving a record that says what happened.
 
         §7.2 persists the turn before any expensive work, so by the time assembly can
@@ -542,10 +693,11 @@ class TurnRunner:
         it means §7.3's edit-forks-the-thread is already the retry — they trim the message
         in place and it answers. No new surface, no re-paste.
 
-        Nothing is released, because nothing was ever taken: the floor check runs before
-        admission (§20.2), so no reservation and no debit exist at this point. That is why
-        this is not `_fail`, whose log line reports a released reservation truthfully only
-        for a turn that got as far as admission.
+        It releases nothing itself. On `prepare`'s path nothing was reserved yet; on the
+        conductor's, the reservation was taken when the turn started and the conductor
+        releases it beside this call, since only it holds the reservation. That is why this
+        is not `_fail`, whose log line reports a released reservation truthfully only for a
+        turn that got as far as settlement.
         """
         async with self._database.session() as session:
             generation = await session.get(Generation, generation_id)
@@ -656,12 +808,20 @@ class TurnRunner:
             grounding=render if grounding.needed else None,
             passage_count=len(grounding.passages),
             catalog=prepared.catalog,
+            situation=prepared.situation,
         )
 
     # ------------------------------------------------------------------- the answer ---
 
-    async def run(self, prepared: Prepared, subscription: Subscription) -> AsyncIterator[Event]:
-        """Run the generation, mirroring every event (§7.5, §10.12, §20.3).
+    async def run(
+        self,
+        prepared: Prepared,
+        subscription: Subscription,
+        *,
+        reservation: Reservation | None = None,
+        interrupt: Interrupt | None = None,
+    ) -> AsyncIterator[Event]:
+        """Run the generation, mirroring every event (§7.5, §10.12, §20.3, §7.9).
 
         Each released event is written to the Redis stream **before** it is yielded, so an
         event a client saw is always an event a reattachment can replay — the other order
@@ -672,82 +832,138 @@ class TurnRunner:
         to regenerate, and a chunk already written to the reattachment buffer is a chunk a
         second client can still read. See this module's docstring for the trade.
 
+        `reservation`, where given, is one the caller took when the turn started (§18.5);
+        it is adopted rather than a second one taken. `prepare`'s callers pass none and the
+        turn reserves for itself.
+
+        **`interrupt` stops the turn wherever it is** (§7.9) — classifying, retrieving,
+        waiting for admission, or mid-answer. What was already produced is kept: an
+        ungrounded answer as far as it streamed, a grounded one with its unverifiable
+        citations stripped (§10.12's own terminal state), because what a student asked to
+        be stopped is the rest of the answer, not what they have already read. The student
+        is charged for the work performed and nothing else (§18.5): completed calls at
+        their reported usage, and the interrupted generation by the prompt's estimate and
+        the tokens actually received (`MeteredTurn.record_interrupted`). A turn stopped
+        before any work is released whole.
+
         A provider failure is emitted as a typed error event and the generation is marked
         `failed`. The reservation has already been released by `MeteredInference` at that
         point (§20.5), so a student is charged for nothing.
         """
         record = TurnRecord()
         generation_id = str(prepared.generation_id)
+        stopped_by: uuid.UUID | None = None
 
         async def on_queued() -> None:
             await self._publish(generation_id, streaming.queued())
 
+        block = (
+            self._metered.adopt(subscription, reservation)
+            if reservation is not None
+            else self._metered.turn(subscription, action=MESSAGE_ACTION[prepared.dial])
+        )
         try:
-            async with self._metered.turn(
-                subscription, action=MESSAGE_ACTION[prepared.dial]
-            ) as metered:
+            async with block as metered:
                 # Recorded before the first chunk, so the post-turn jobs can attribute
                 # their auxiliary calls to this turn even if the process dies mid-stream
                 # (§18.6, §9.4 rule 2).
                 await self._begin(prepared.generation_id, metered.reservation.id)
+                assembled: assembly.Assembly | None = None
+                held = False
+                received = False
+                try:
+                    _check(interrupt)
+                    decision = await _racing(
+                        self.classify(metered, prepared, subscription, on_queued), interrupt
+                    )
+                    grounding = await _racing(self.ground(prepared, decision), interrupt)
+                    assembled = self.assemble(prepared, grounding)
+                    await self._record_preflight(prepared, assembled, grounding, decision)
 
-                decision = await self.classify(metered, prepared, subscription, on_queued)
-                grounding = await self.ground(prepared, decision)
-                assembled = self.assemble(prepared, grounding)
-                await self._record_preflight(prepared, assembled, grounding, decision)
-
-                # Set once retrieval has run, because the passage count is not knowable
-                # before it and every call this turn makes -- the router above included --
-                # is labelled from here when the turn settles (§25.3).
-                metered.dimensions = TurnDimensions(
-                    thread_depth=prepared.depth,
-                    language=prepared.language.value,
-                    passage_count=len(grounding.passages),
-                )
-
-                if nudge_applies(decision, prepared.profile):
-                    yield await self._publish(generation_id, streaming.course_context_missing())
-                if grounding.is_grounded:
-                    yield await self._publish(
-                        generation_id,
-                        streaming.grounding(passage_count=len(grounding.passages)),
+                    # Set once retrieval has run, because the passage count is not knowable
+                    # before it and every call this turn makes -- the router above
+                    # included -- is labelled from here when the turn settles (§25.3).
+                    metered.dimensions = TurnDimensions(
+                        thread_depth=prepared.depth,
+                        language=prepared.language.value,
+                        passage_count=len(grounding.passages),
                     )
 
-                request = InferenceRequest(
-                    messages=assembled.messages,
-                    purpose=Purpose.CHAT,
-                    effort=self.effort(prepared.dial),
-                    temperature=prepared.temperature,
-                )
-                held = grounding.is_grounded
-                async for event in metered.stream(request, on_queued=on_queued):
-                    for produced in translate(event, record):
-                        if held and produced.kind is streaming.EventKind.DELTA:
-                            continue
-                        yield await self._publish(generation_id, produced)
+                    if nudge_applies(decision, prepared.profile):
+                        yield await self._publish(generation_id, streaming.course_context_missing())
+                    if grounding.is_grounded:
+                        yield await self._publish(
+                            generation_id,
+                            streaming.grounding(passage_count=len(grounding.passages)),
+                        )
 
-                if held:
-                    answer, verified = await self._enforce(
-                        metered, prepared, assembled, grounding, record.answer
+                    request = InferenceRequest(
+                        messages=assembled.messages,
+                        purpose=Purpose.CHAT,
+                        effort=self.effort(prepared.dial),
+                        temperature=prepared.temperature,
                     )
-                    record.content = [answer]
-                    await self._record_citations(prepared, verified)
-                    yield await self._publish(generation_id, streaming.delta(answer))
+                    held = grounding.is_grounded
+                    async for event in _racing_stream(
+                        metered.stream(request, on_queued=on_queued), interrupt
+                    ):
+                        received = True
+                        for produced in translate(event, record):
+                            if held and produced.kind is streaming.EventKind.DELTA:
+                                continue
+                            yield await self._publish(generation_id, produced)
+
+                    if held:
+                        _check(interrupt)
+                        answer, verified = await self._enforce(
+                            metered, prepared, assembled, grounding, record.answer
+                        )
+                        record.content = [answer]
+                        await self._record_citations(prepared, verified)
+                        yield await self._publish(generation_id, streaming.delta(answer))
+                except _StoppedError:
+                    stopped_by = interrupt.by if interrupt is not None else None
+                    if received and assembled is not None:
+                        metered.record_interrupted(
+                            Purpose.CHAT,
+                            input_tokens=assembled.estimated_tokens,
+                            output_tokens=count_text(record.answer + (record.trace or "")),
+                        )
+                    if held and record.answer:
+                        # Never verified, so never released with its citation markers.
+                        partial = citation_rules.strip_all(record.answer)
+                        record.content = [partial]
+                        yield await self._publish(generation_id, streaming.delta(partial))
 
                 # Inside the block, so a persistence failure releases the reservation
-                # rather than charging for an answer no thread can read — and so
-                # `assembled` is read where it is provably bound.
-                await self._finish(prepared, record, assembled)
+                # rather than charging for an answer no thread can read.
+                await self._finish(prepared, record, assembled, interrupted_by=stopped_by)
         except InferenceError as failure:
             # One symbol reaches both the durable column and the client, so the record and
             # what the student was told cannot drift apart. The exception's own type is
             # operational detail and travels in the log instead (§21.2, §26.3).
-            await self._fail(prepared, ErrorCode.PROVIDER_UNAVAILABLE, cause=type(failure).__name__)
-            yield await self._publish(
-                generation_id, streaming.error(ErrorCode.PROVIDER_UNAVAILABLE.value)
+            if await self._fail(
+                prepared, ErrorCode.PROVIDER_UNAVAILABLE, cause=type(failure).__name__
+            ):
+                yield await self._publish(
+                    generation_id, streaming.error(ErrorCode.PROVIDER_UNAVAILABLE.value)
+                )
+            return
+        except TurnSupersededError:
+            logger.warning(
+                "A turn finished after the sweeper had closed it; its result was discarded",
+                extra={"generation_id": generation_id},
             )
             return
 
+        if stopped_by is not None:
+            yield await self._publish(
+                generation_id,
+                streaming.stopped(
+                    message_id=str(prepared.assistant_message_id), by=str(stopped_by)
+                ),
+            )
+            return
         yield await self._publish(
             generation_id, streaming.done(message_id=str(prepared.assistant_message_id))
         )
@@ -859,13 +1075,23 @@ class TurnRunner:
         return await self._stream.publish(generation_id, event)
 
     async def _begin(self, generation_id: uuid.UUID, reservation_id: uuid.UUID) -> None:
-        """Mark the generation streaming and record what it was admitted against."""
+        """Mark the generation streaming and record what it was admitted against.
+
+        Only a generation still `queued` or `streaming` — one the sweeper has not already
+        closed — so a late start can never resurrect a turn its student was told failed.
+        """
         async with self._database.session() as session:
-            generation = await session.get(Generation, generation_id)
-            if generation is not None:
-                generation.status = GenerationStatus.STREAMING
-                generation.reservation_id = reservation_id
-                await session.flush()
+            claimed = await session.execute(
+                update(Generation)
+                .where(
+                    Generation.id == generation_id,
+                    Generation.status.in_((GenerationStatus.QUEUED, GenerationStatus.STREAMING)),
+                )
+                .values(status=GenerationStatus.STREAMING, reservation_id=reservation_id)
+                .returning(Generation.id)
+            )
+            if claimed.scalars().first() is None:
+                raise TurnSupersededError(str(generation_id))
 
     async def _record_preflight(
         self,
@@ -933,38 +1159,70 @@ class TurnRunner:
             await session.flush()
 
     async def _finish(
-        self, prepared: Prepared, record: TurnRecord, assembled: assembly.Assembly
+        self,
+        prepared: Prepared,
+        record: TurnRecord,
+        assembled: assembly.Assembly | None,
+        *,
+        interrupted_by: uuid.UUID | None = None,
     ) -> None:
-        """Persist the assembled answer and reconcile the estimate (§7.5, §8.7).
+        """Persist the answer — whole, or as far as it got — and reconcile the estimate
+        (§7.5, §8.7, §7.9).
 
         §7.5: "On completion, assembled content is written to `messages`." That write is
         what makes the Redis stream a buffer rather than the record — a client that
         reattaches after the stream has expired reads the message instead.
+
+        **Claimed, not assumed.** The generation moves out of `streaming` only if it is
+        still there. The stalled-turn sweeper may have closed it already — having heard
+        nothing from this worker for longer than a live one ever goes quiet — and then its
+        record stands and this one is discarded (`TurnSupersededError`), so a student is
+        never told one outcome and charged for another.
+
+        A departed participant's snapshot copy of this answer (§16.5.1) is completed in the
+        same transaction: it was their turn, and the work is theirs.
         """
         async with self._database.session() as session:
+            claimed = await session.execute(
+                update(Generation)
+                .where(
+                    Generation.id == prepared.generation_id,
+                    Generation.status == GenerationStatus.STREAMING,
+                )
+                .values(
+                    status=GenerationStatus.CANCELLED
+                    if interrupted_by is not None
+                    else GenerationStatus.COMPLETE,
+                    interrupted_by_user_id=interrupted_by,
+                    usage_input_tokens=record.usage_input if interrupted_by is None else None,
+                    usage_cached_input_tokens=record.usage_cached
+                    if interrupted_by is None
+                    else None,
+                    usage_output_tokens=record.usage_output if interrupted_by is None else None,
+                    usage_reasoning_tokens=record.usage_reasoning,
+                    provider_request_id=record.provider_request_id,
+                )
+                .returning(Generation.id)
+            )
+            if claimed.scalars().first() is None:
+                raise TurnSupersededError(str(prepared.generation_id))
             message = await session.get(MessageRow, prepared.assistant_message_id)
             if message is not None:
                 message.content = record.answer
                 message.reasoning_content = record.trace
-            generation = await session.get(Generation, prepared.generation_id)
-            if generation is not None:
-                generation.status = GenerationStatus.COMPLETE
-                generation.usage_input_tokens = record.usage_input
-                generation.usage_cached_input_tokens = record.usage_cached
-                generation.usage_output_tokens = record.usage_output
-                generation.usage_reasoning_tokens = record.usage_reasoning
-                generation.provider_request_id = record.provider_request_id
-            await session.flush()
+                await session.flush()
+                await service.complete_copies(session, message)
 
-        # §8.7, on every generation: a drifting estimator silently corrupts both the
-        # context budget and the credit model, so the comparison is not sampled.
-        if record.usage_input or record.usage_cached:
+        # §8.7, on every generation that reported usage: a drifting estimator silently
+        # corrupts both the context budget and the credit model, so the comparison is not
+        # sampled. An interrupted stream reported none, so there is nothing to compare.
+        if assembled is not None and (record.usage_input or record.usage_cached):
             reconcile(
                 estimated=assembled.estimated_tokens,
                 actual=record.usage_input + record.usage_cached,
             )
 
-    async def _fail(self, prepared: Prepared, code: ErrorCode, *, cause: str) -> None:
+    async def _fail(self, prepared: Prepared, code: ErrorCode, *, cause: str) -> bool:
         """Record a generation that ended on a failure, after admission (§20.5, §26.3).
 
         **`code` is §26.3's typed vocabulary — the same code the client is told.** This
@@ -979,27 +1237,77 @@ class TurnRunner:
         `InferenceError` it actually was. It belongs in the structured log, where a
         timeout and a credential failure need telling apart, and not in a column a student
         could one day read.
+
+        Claimed like `_finish`, and returns whether it won: a generation the sweeper
+        already closed has already told its client why.
         """
         async with self._database.session() as session:
-            generation = await session.get(Generation, prepared.generation_id)
-            if generation is not None:
-                generation.status = GenerationStatus.FAILED
-                generation.error_code = code.value
-                await session.flush()
+            claimed = await session.execute(
+                update(Generation)
+                .where(
+                    Generation.id == prepared.generation_id,
+                    Generation.status == GenerationStatus.STREAMING,
+                )
+                .values(status=GenerationStatus.FAILED, error_code=code.value)
+                .returning(Generation.id)
+            )
+            won = claimed.scalars().first() is not None
         logger.info(
             "Generation failed; the reservation was released",
             extra={"generation_id": str(prepared.generation_id), "cause": cause},
         )
+        return won
 
-    async def cancel(self, generation_id: uuid.UUID) -> None:
-        """§26.2's cancel. Idempotent, and never resurrects a finished generation."""
-        async with self._database.session() as session:
-            generation = await session.get(Generation, generation_id)
-            if generation is None:
+
+def _check(interrupt: Interrupt | None) -> None:
+    if interrupt is not None and interrupt.requested:
+        raise _StoppedError
+
+
+async def _racing[T](work: Awaitable[T], interrupt: Interrupt | None) -> T:
+    """`work`, abandoned the moment `interrupt` fires (§7.9).
+
+    Raced rather than checked afterwards, because the waits inside a turn are the long
+    part — a classification queued behind §20.2's admission, a retrieval descent against a
+    slow source — and a Stop that took effect only once they finished would not be one.
+    """
+    if interrupt is None:
+        return await work
+    task = asyncio.ensure_future(work)
+    stop = asyncio.ensure_future(interrupt.wait())
+    try:
+        await asyncio.wait({task, stop}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        stop.cancel()
+    if task.done():
+        return task.result()
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+    raise _StoppedError
+
+
+async def _racing_stream[T](
+    events: AsyncIterator[T], interrupt: Interrupt | None
+) -> AsyncIterator[T]:
+    """A provider stream, abandoned the moment `interrupt` fires (§7.9).
+
+    Abandoning it closes it: the provider connection is dropped, which is what stops the
+    model generating tokens nobody will read, and §20.2's admission lease is returned by
+    the stream's own unwinding.
+    """
+    iterator = aiter(events)
+    try:
+        while True:
+            try:
+                event = await _racing(anext(iterator), interrupt)
+            except StopAsyncIteration:
                 return
-            if generation.status in (GenerationStatus.QUEUED, GenerationStatus.STREAMING):
-                generation.status = GenerationStatus.CANCELLED
-                await session.flush()
+            yield event
+    finally:
+        closer = getattr(iterator, "aclose", None)
+        if closer is not None:
+            await closer()
 
 
 def now() -> datetime:

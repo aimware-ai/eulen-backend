@@ -383,6 +383,36 @@ NOT_GROUP_OWNER: Final = LocalisedText(
 """§16.5's owner permission — invite, remove, delete, read reports — asked for by another
 member. States who can, and nothing about plans: no upgrade makes a member an owner."""
 
+QUEUE_FULL: Final = LocalisedText(
+    en=(
+        "This conversation already has as many messages waiting as it can hold. "
+        "Send yours once one of them has been answered."
+    ),
+    ar="لدى هذه المحادثة أقصى عدد من الرسائل المنتظرة. أرسل رسالتك بعد الإجابة عن إحداها.",
+)
+"""§7.9's queue caps, reached. Says what to do and when, and nothing about who filled it."""
+
+STEER_NOT_PERMITTED: Final = LocalisedText(
+    en=(
+        "Stopping or redirecting someone else's answer isn't turned on in this group. "
+        "You can add your message to the queue instead."
+    ),
+    ar=(
+        "إيقاف إجابة شخص آخر أو إعادة توجيهها غير مفعّل في هذه المجموعة. "
+        "يمكنك إضافة رسالتك إلى قائمة الانتظار بدلًا من ذلك."
+    ),
+)
+"""§7.9's Stop and Steer on another participant's turn, where the owner has not allowed it.
+
+Offers the thing that does work — the queue — because the student's message is not the
+problem, only its urgency."""
+
+TURN_ALREADY_STARTED: Final = LocalisedText(
+    en="That message is no longer waiting, so it can't be changed or withdrawn now.",
+    ar="لم تعد هذه الرسالة في الانتظار، لذا لا يمكن تعديلها أو سحبها الآن.",
+)
+"""§7.9: a queued message stops being editable the moment its turn begins."""
+
 CONTEXT_TOO_LARGE: Final = LocalisedText(
     en=(
         "That message is too long for me to work with, even on its own. "

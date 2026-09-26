@@ -197,6 +197,52 @@ async def test_a_soft_deleted_turn_does_not_put_its_thread_in_the_recap(
     assert facts.topics == ()
 
 
+async def _written(session: AsyncSession, thread: Thread, author: User, *, at: datetime) -> None:
+    session.add(
+        Message(
+            thread_id=thread.id,
+            role=MessageRole.USER,
+            author_user_id=author.id,
+            content="A question",
+            branch_root_id=uuid.uuid4(),
+            sequence=1,
+            created_at=at,
+        )
+    )
+    await session.flush()
+
+
+async def test_the_topics_are_the_students_own_activity_wherever_it_happened(
+    session: AsyncSession,
+) -> None:
+    """A week spent studying in a group's shared thread is a week of study (§16.5.1), and
+    what someone else wrote in a thread of the student's is not the student's activity."""
+    user = await account(session)
+    classmate = User(email="classmate@example.edu.jo", email_verified_at=datetime.now(UTC))
+    session.add(classmate)
+    await session.flush()
+    await studied(session, user, days=2)
+    theirs = Thread(user_id=classmate.id, title="Group revision", title_generated=True)
+    mine = Thread(user_id=user.id, title="Only the group wrote here", title_generated=True)
+    session.add_all([theirs, mine])
+    await session.flush()
+    during = datetime(2026, 9, 2, 10, tzinfo=UTC)
+    await _written(session, theirs, user, at=during)
+    await _written(session, mine, classmate, at=during)
+
+    facts = await recaps.collect(
+        session,
+        user.id,
+        week_start=WEEK_START,
+        week_end=WEEK_END,
+        streak=a_streak(),
+        include_tasks=False,
+    )
+
+    assert facts is not None
+    assert facts.topics == ("Group revision",)
+
+
 async def test_monitoring_results_are_escape_only(session: AsyncSession) -> None:
     """§17.3: Escape only, "since Mach has no agent tasks to report on".
 

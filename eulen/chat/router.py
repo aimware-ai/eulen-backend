@@ -14,11 +14,18 @@ the thread through `service.readable` and `service.postable`, which admit the me
 study group the thread is shared through at the role and plan §16.5 requires; what only a
 creator may do — rename, archive — still resolves through the creator-scoped `thread_for`.
 
-**Streaming responses do not hold a transaction.** `TurnRunner` opens short sessions
-around each persistence step and none across the provider call, so a long generation
-occupies a connection for microseconds rather than for its duration.
+**A turn is submitted here and run elsewhere** (§7.9). Sending, editing and
+regenerating record a submission with `chat/conductor.py`, which starts it at once or
+queues it behind the thread's running turn; the interactive worker runs it. The response
+is still the turn's own SSE stream — `accepted`, then `waiting` while queued, then the
+answer — because the route *follows* the turn rather than executing it, so a dropped
+connection or an API deploy no longer ends an answer mid-sentence.
 
-**`Last-Event-ID` is honoured on both SSE routes** (§7.5, §32.27). A browser returns the
+**Streaming responses do not hold a transaction.** Following reads short sessions and a
+per-process stream reader (`StreamHub`), so a long answer holds no database connection and
+no Redis connection of its own.
+
+**`Last-Event-ID` is honoured on every SSE route** (§7.5, §32.27). A browser returns the
 last id it saw automatically, so reattachment is a reconnect rather than an API call a
 client has to know to make.
 """
@@ -33,35 +40,40 @@ from typing import Annotated, Final
 
 from fastapi import APIRouter, Header, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
 
 from eulen.accounts import errors
 from eulen.accounts.dependencies import ConsumingPrincipalDep, Principal, PrincipalDep
-from eulen.accounts.service import load_reference_names
 from eulen.agent import skills
-from eulen.chat import service
-from eulen.chat.models import Message, MessageRole, Thread
+from eulen.chat import conductor, service, streaming
+from eulen.chat.models import (
+    Generation,
+    Message,
+    MessageRole,
+    Thread,
+    TurnRequestKind,
+    TurnRequestMode,
+)
+from eulen.chat.models import TurnRequest as TurnRequestRow
 from eulen.chat.runtime import ChatRuntime, runtime_of
 from eulen.chat.schemas import (
     CitationResponse,
     GenerationResponse,
     MessagePatch,
     MessageResponse,
+    RegenerateRequest,
     ScopeRequest,
     ThreadDetail,
     ThreadPage,
     ThreadPatch,
     ThreadResponse,
     TurnRequest,
+    TurnRequestPatch,
+    TurnRequestResponse,
 )
-from eulen.chat.turn import Prepared
-from eulen.data.engine import Database
-from eulen.data.redis import BROKER_UNAVAILABLE
-from eulen.inference.context import ContextTooLargeError
-from eulen.inference.wire import Message as WireMessage
+from eulen.chat.streaming import KEEP_ALIVE, ThreadActivity
 from eulen.knowledge import scope as scoping
 from eulen.knowledge.scope import Scope
-from eulen.worker import queue_for
 
 logger = logging.getLogger(__name__)
 
@@ -84,22 +96,38 @@ def _message(
     message: Message,
     thread: Thread,
     *,
+    viewer: uuid.UUID,
     position: int,
     total: int,
     citations: Sequence[service.CitedPassage] = (),
+    stopped_by: uuid.UUID | None = None,
 ) -> MessageResponse:
+    author = service.author_of(message, thread)
     return MessageResponse(
         id=message.id,
         parent_message_id=message.parent_message_id,
         role=message.role,
-        author_user_id=service.author_of(message, thread),
+        author_user_id=author,
         content=message.content,
-        reasoning_content=message.reasoning_content,
+        reasoning_content=message.reasoning_content
+        if _sees_reasoning(thread, author, viewer)
+        else None,
         branch_position=position,
         branch_total=total,
         citations=tuple(_citation(cited) for cited in citations),
+        stopped_by_user_id=stopped_by,
         created_at=message.created_at,
     )
+
+
+def _sees_reasoning(thread: Thread, author: uuid.UUID, viewer: uuid.UUID) -> bool:
+    """A reasoning trace is its turn's author's, in a shared thread (§16.5.1).
+
+    A trace is where a model restates its context, and the asker's context includes a
+    profile marked private to them; so everyone else in a group reads the answer and not
+    the thinking behind it. In a private thread there is no one else to keep it from.
+    """
+    return thread.shared_thread_id is None or author == viewer
 
 
 def _citation(cited: service.CitedPassage) -> CitationResponse:
@@ -193,6 +221,8 @@ async def read_thread(
         path = await service.active_path(session, thread.id)
         branches = [await service.branch_of(session, message) for message in path]
         cited = await service.citations_for(session, [message.id for message in path])
+        stopped = await service.stopped_by(session, [message.id for message in path])
+        turns = await conductor.turns_of(session, thread.id)
         session.expunge_all()
     return ThreadDetail(
         thread=ThreadResponse.of(thread),
@@ -200,12 +230,15 @@ async def read_thread(
             _message(
                 message,
                 thread,
+                viewer=principal.user_id,
                 position=branch.position,
                 total=branch.total,
                 citations=cited.get(message.id, ()),
+                stopped_by=stopped.get(message.id),
             )
             for message, branch in zip(path, branches, strict=True)
         ),
+        turns=turns,
     )
 
 
@@ -254,59 +287,30 @@ async def archive_thread(
 # ------------------------------------------------------------------------ messages ---
 
 
-async def _profile_names(
-    database: Database, principal: PrincipalDep
-) -> tuple[str | None, str | None]:
-    """The student's university and major, in their own language (§8.3, §22.1)."""
-    async with database.session() as session:
-        university, major = await load_reference_names(
-            session, principal.user, arabic=principal.user.preferred_language.value == "ar"
-        )
-    return (
-        university[1] if university is not None else None,
-        major[1] if major is not None else None,
-    )
+def _stream(frames: AsyncIterator[str]) -> StreamingResponse:
+    return StreamingResponse(frames, media_type=SSE_MEDIA_TYPE, headers=SSE_HEADERS)
 
 
-async def _skill_inputs(
-    runtime: ChatRuntime, principal: ConsumingPrincipalDep, *, skill_id: uuid.UUID | None
-) -> tuple[WireMessage | None, str | None]:
-    """§15.3's catalog and, where invoked, one skill's body (Phase 10).
-
-    Composed here rather than inside `TurnRunner`, which knows nothing about skills as
-    a concept (`eulen/chat/turn.py::prepare`'s own docstring) — this is the one place
-    Phase 6's route layer legitimately reaches into Phase 10's, the same way
-    `eulen/main.py` composes every functional area at the process's own root.
-
-    The catalog lookup degrades rather than fails: an unreachable database costs a
-    student their catalog for one turn, never the turn itself. An explicit,
-    unresolvable `skill_id` does not degrade — it is the one input here a student
-    supplied directly, and a silently-dropped invocation would leave them believing a
-    skill ran when it did not.
-    """
-    if runtime.settings is None:  # pragma: no cover — production always supplies one
-        return None, None
-    settings = runtime.settings
-    catalog_message: WireMessage | None = None
-    try:
-        async with runtime.database.session() as session:
-            entries = await skills.catalog_for(
-                session,
-                principal.user_id,
-                subscription=principal.entitlements.subscription,
-                max_entries=settings.skill_catalog_max_entries,
-            )
-            catalog_message = skills.catalog_message(
-                entries, description_limit=settings.skill_description_max_characters
-            )
-    except Exception:
-        logger.warning("Skill catalog unavailable for this turn", exc_info=True)
-
-    content_prefix: str | None = None
+async def _submitted(
+    request: Request,
+    principal: Principal,
+    *,
+    thread_id: uuid.UUID,
+    kind: TurnRequestKind,
+    mode: TurnRequestMode,
+    content: str,
+    source: Message | None = None,
+    scope: Scope | None = None,
+    skill_id: uuid.UUID | None = None,
+    idempotency_key: str | None,
+) -> StreamingResponse:
+    """Submit, then follow the submission (§7.9). A refusal the submitter can act on —
+    their window, their role, a full queue — is the typed HTTP error, before any stream."""
+    runtime = runtime_of(request)
     if skill_id is not None:
         async with runtime.database.session() as session:
             try:
-                content_prefix = await skills.resolve_invocation(
+                await skills.resolve_invocation(
                     session,
                     user_id=principal.user_id,
                     skill_id=skill_id,
@@ -314,89 +318,22 @@ async def _skill_inputs(
                 )
             except skills.SkillNotInvocableError as error:
                 raise errors.not_found() from error
-    return catalog_message, content_prefix
-
-
-async def _prepare(
-    request: Request,
-    principal: ConsumingPrincipalDep,
-    thread: Thread,
-    content: str,
-    parent: Message | None,
-    idempotency_key: str | None,
-    *,
-    at_tip: bool = False,
-    alternative: bool = False,
-    scope: Scope | None = None,
-    skill_id: uuid.UUID | None = None,
-) -> Prepared:
-    """Persist the turn and check §8.4's floor (§7.2, §8, §10.6)."""
-    runtime = runtime_of(request)
-    university, major = await _profile_names(runtime.database, principal)
-    catalog_message, content_prefix = await _skill_inputs(runtime, principal, skill_id=skill_id)
-    try:
-        return await runtime.runner.prepare(
-            user=principal.user,
-            thread=thread,
-            content=content,
-            university=university,
-            major=major,
-            parent=parent,
-            idempotency_key=idempotency_key,
-            at_tip=at_tip,
-            alternative=alternative,
-            scope=scope,
-            catalog=catalog_message,
-            content_prefix=content_prefix,
-        )
-    except ContextTooLargeError as too_large:
-        # §8.4 priority 1: the explicit failure, never a truncated safety layer.
-        logger.warning(
-            "Turn refused: region A and the current turn exceed the budget",
-            extra={"required_tokens": too_large.required, "context_budget": too_large.budget},
-        )
-        raise errors.context_too_large() from too_large
-
-
-def _stream(
-    runtime_request: Request, prepared: Prepared, principal: ConsumingPrincipalDep
-) -> StreamingResponse:
-    runtime = runtime_of(runtime_request)
-
-    async def frames() -> AsyncIterator[str]:
-        async for event in runtime.runner.run(prepared, principal.entitlements.subscription):
-            yield event.sse()
-        await _dispatch_post_turn(runtime_request, prepared)
-
-    return StreamingResponse(frames(), media_type=SSE_MEDIA_TYPE, headers=SSE_HEADERS)
-
-
-async def _dispatch_post_turn(request: Request, prepared: Prepared) -> None:
-    """Enqueue what happens after the answer (§11.3, §17.2, §18.3).
-
-    Never inside the turn, and never able to fail it: an unreachable broker costs a fact,
-    a thread's name or a day on a streak, which is the degradation §11.6 already takes as
-    its posture.
-
-    §17.2's activity roll is keyed on the **generation**, not the message, because the
-    streak counts "a message sent and answered" — and the generation is the only row that
-    knows whether the second half happened. The job re-reads its status and declines for a
-    turn that failed, was cancelled, or is somehow still streaming, so dispatching here
-    unconditionally cannot inflate a streak.
-    """
-    runtime = runtime_of(request)
-    if runtime.queue is None:
-        logger.info("Post-turn queue unavailable; memory and titling skipped for this turn")
-        return
-    try:
-        for job, argument in (
-            ("extract_memory", str(prepared.user_message_id)),
-            ("generate_title", str(prepared.thread.id)),
-            ("record_activity", str(prepared.generation_id)),
-        ):
-            await runtime.queue.enqueue_job(job, argument, _queue_name=queue_for(job).value)
-    except BROKER_UNAVAILABLE:
-        logger.warning("Post-turn work could not be enqueued", exc_info=True)
+    submitted = await conductor.submit(
+        runtime,
+        user=principal.user,
+        entitled=_entitled(principal),
+        thread_id=thread_id,
+        kind=kind,
+        mode=mode,
+        content=content,
+        source=source,
+        scope=scope,
+        skill_id=skill_id,
+        idempotency_key=idempotency_key,
+    )
+    if submitted.refused is not None:
+        raise submitted.refused
+    return _stream(conductor.follow_submission(runtime, submitted.request_id))
 
 
 @router.post("/threads/{thread_id}/messages", summary="Send a turn (SSE)")
@@ -407,68 +344,52 @@ async def send_message(
     body: TurnRequest,
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> StreamingResponse:
-    """One student turn, streamed (§7.2, §7.5, §26.2).
+    """One student turn (§7.2, §7.5, §7.9, §26.2).
 
-    A repeated `Idempotency-Key` reattaches to the generation the first request opened
-    rather than opening a second (§26.3) — so a flaky connection costs a reattachment,
-    never a second reservation against the student's window (§18.5).
+    Starts at once on an idle thread; waits in the thread's queue behind a running turn
+    (`mode: queue`, the default); or interrupts the running turn and runs next
+    (`mode: steer`). Either way the response is this submission's stream. A repeated
+    `Idempotency-Key` is the same submission (§26.3) — a flaky connection costs a
+    reattachment, never a second reservation (§18.5).
 
     `scope` narrows this one turn to a Library item, an attachment, or the student's
-    declared course context (§10.6). Absent means automatic scoping, which stays the
-    default — an explicit scope does not replace it.
-
-    In a shared thread any `contributor` or the group's `owner` may send (§16.5), and the
-    turn is theirs: metered against their own windows and entitlements, with no pooling.
-    The parent is resolved inside the turn's own write, under the thread's lock
-    (`at_tip`), so two participants sending at once extend the conversation one after the
-    other instead of forking it.
+    declared course context (§10.6). In a shared thread any `contributor` or the group's
+    `owner` may send, and the turn is theirs: metered against their own windows, with no
+    pooling (§16.5).
     """
-    runtime = runtime_of(request)
-    async with runtime.database.session() as session:
-        thread = await service.postable(
-            session, thread_id, principal.user_id, entitled=_entitled(principal)
-        )
-        if idempotency_key is not None:
-            existing = await service.existing_generation(
-                session, principal.user_id, idempotency_key
-            )
-            if existing is not None:
-                session.expunge_all()
-                return _reattach(request, existing.id, None)
-        session.expunge_all()
-
-    prepared = await _prepare(
+    return await _submitted(
         request,
         principal,
-        thread,
-        body.content,
-        None,
-        idempotency_key,
-        at_tip=True,
+        thread_id=thread_id,
+        kind=TurnRequestKind.SEND,
+        mode=body.mode,
+        content=body.content,
         scope=_scope_of(body.scope),
         skill_id=body.skill_id,
+        idempotency_key=idempotency_key,
     )
-    return _stream(request, prepared, principal)
 
 
 async def _own_message(
-    session: AsyncSession, message_id: uuid.UUID, principal: Principal
+    request: Request, message_id: uuid.UUID, principal: Principal
 ) -> tuple[Message, Thread]:
-    """A student message this participant wrote, in a thread they may post in (§7.3).
+    """A student message this participant wrote, in a thread they can read (§7.3).
 
     Edit and regenerate both re-send a student's words as a new turn, so both are the
     author's alone: in a shared thread, another participant editing or re-asking someone
-    else's question would put words in their mouth under their own name.
+    else's question would put words in their mouth under their own name. Whether they may
+    still post is the conductor's to decide when the turn starts.
     """
-    found = await service.message_for_participant(session, message_id, principal.user_id)
-    if found is None:
-        raise errors.not_found()
-    message, thread = found
-    if message.role is not MessageRole.USER:
-        raise errors.not_editable()
-    if service.author_of(message, thread) != principal.user_id:
-        raise errors.not_editable()
-    await service.postable(session, thread.id, principal.user_id, entitled=_entitled(principal))
+    async with runtime_of(request).database.session() as session:
+        found = await service.message_for_participant(session, message_id, principal.user_id)
+        if found is None:
+            raise errors.not_found()
+        message, thread = found
+        if message.role is not MessageRole.USER:
+            raise errors.not_editable()
+        if service.author_of(message, thread) != principal.user_id:
+            raise errors.not_editable()
+        session.expunge_all()
     return message, thread
 
 
@@ -484,19 +405,19 @@ async def edit_message(
 
     **Nothing is overwritten and nothing is truncated.** Both subtrees survive and the new
     one becomes the active path, which is what makes the client's branch arrows possible.
+    Queued or steered like any submission (§7.9).
     """
-    runtime = runtime_of(request)
-    async with runtime.database.session() as session:
-        message, thread = await _own_message(session, message_id, principal)
-        # §7.3's edit *is* an append under the same parent — so the fork happens inside
-        # `prepare`, which persists the turn before any work (§7.2). Forking here as well
-        # would put two user messages under one parent for one edit.
-        parent_id = message.parent_message_id
-        parent = await session.get(Message, parent_id) if parent_id is not None else None
-        session.expunge_all()
-
-    prepared = await _prepare(request, principal, thread, patch.content, parent, idempotency_key)
-    return _stream(request, prepared, principal)
+    message, thread = await _own_message(request, message_id, principal)
+    return await _submitted(
+        request,
+        principal,
+        thread_id=thread.id,
+        kind=TurnRequestKind.EDIT,
+        mode=patch.mode,
+        content=patch.content,
+        source=message,
+        idempotency_key=idempotency_key,
+    )
 
 
 @router.post("/messages/{message_id}/regenerate", summary="Another answer (SSE)")
@@ -504,25 +425,25 @@ async def regenerate(
     request: Request,
     principal: ConsumingPrincipalDep,
     message_id: uuid.UUID,
+    body: RegenerateRequest | None = None,
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> StreamingResponse:
     """§7.3's alternative response: a new sibling, generated with sampling varied.
 
-    The variation is the backend's own and no setting is involved (§7.3) — nothing in the
-    request body or the response mentions it.
+    The variation is the backend's own and no setting is involved (§7.3). The optional
+    body says only how it meets a running turn (§7.9).
     """
-    runtime = runtime_of(request)
-    async with runtime.database.session() as session:
-        message, thread = await _own_message(session, message_id, principal)
-        content = message.content
-        parent_id = message.parent_message_id
-        parent = await session.get(Message, parent_id) if parent_id is not None else None
-        session.expunge_all()
-
-    prepared = await _prepare(
-        request, principal, thread, content, parent, idempotency_key, alternative=True
+    message, thread = await _own_message(request, message_id, principal)
+    return await _submitted(
+        request,
+        principal,
+        thread_id=thread.id,
+        kind=TurnRequestKind.REGENERATE,
+        mode=body.mode if body is not None else TurnRequestMode.QUEUE,
+        content=message.content,
+        source=message,
+        idempotency_key=idempotency_key,
     )
-    return _stream(request, prepared, principal)
 
 
 @router.delete(
@@ -559,65 +480,169 @@ async def delete_message(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+# ------------------------------------------------------------------ the thread's queue ---
+
+
+@router.get("/turn-requests/{request_id}", summary="One submission")
+async def read_turn_request(
+    request: Request, principal: PrincipalDep, request_id: uuid.UUID
+) -> TurnRequestResponse:
+    """A submission, as every participant who can read its thread sees it (§7.9) — how a
+    student learns why their queued message did not run, if it did not."""
+    async with runtime_of(request).database.session() as session:
+        found = await session.get(TurnRequestRow, request_id)
+        if found is None:
+            raise errors.not_found()
+        await service.readable(
+            session, found.thread_id, principal.user_id, entitled=_entitled(principal)
+        )
+        return conductor.describe(found, await conductor.position_of(session, found))
+
+
+@router.patch("/turn-requests/{request_id}", summary="Reword a queued message")
+async def edit_turn_request(
+    request: Request,
+    principal: ConsumingPrincipalDep,
+    request_id: uuid.UUID,
+    patch: TurnRequestPatch,
+) -> TurnRequestResponse:
+    """Pull a queued message back and reword it, keeping its place (§7.9). Its author's
+    alone, and only until its turn begins."""
+    runtime = runtime_of(request)
+    edited = await conductor.edit(
+        runtime, request_id=request_id, user=principal.user, content=patch.content
+    )
+    async with runtime.database.session() as session:
+        return conductor.describe(edited, await conductor.position_of(session, edited))
+
+
+@router.delete(
+    "/turn-requests/{request_id}",
+    summary="Withdraw a queued message",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def withdraw_turn_request(
+    request: Request, principal: PrincipalDep, request_id: uuid.UUID
+) -> Response:
+    """Withdraw a queued message before it starts, never charged (§7.9) — its author, the
+    thread's creator, or the group's owner."""
+    await conductor.withdraw(
+        runtime_of(request),
+        request_id=request_id,
+        user=principal.user,
+        entitled=_entitled(principal),
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/threads/{thread_id}/activity", summary="A thread's turns, live (SSE)")
+async def thread_activity(
+    request: Request,
+    principal: PrincipalDep,
+    thread_id: uuid.UUID,
+    last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
+) -> StreamingResponse:
+    """What a thread is answering and what waits behind it, as it changes (§7.9).
+
+    For every participant: in a shared thread this is how the group sees whose turn is
+    running and what is queued, without asking again. The first event is the current
+    snapshot, so a client connecting needs nothing else to start from.
+    """
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        await service.readable(session, thread_id, principal.user_id, entitled=_entitled(principal))
+        current = await conductor.turns_of(session, thread_id)
+    latest = last_event_id or await runtime.activity.latest(str(thread_id))
+
+    async def frames() -> AsyncIterator[str]:
+        yield streaming.turns(current.model_dump(mode="json")).sse()
+        events = runtime.hub.follow(ThreadActivity.key(str(thread_id)), after=latest)
+        try:
+            async for event in events:
+                yield KEEP_ALIVE if event is None else event.sse()
+        finally:
+            await events.aclose()
+
+    return _stream(frames())
+
+
 # --------------------------------------------------------------------- generations ---
 
 
-def _reattach(
-    request: Request, generation_id: uuid.UUID, last_event_id: str | None
-) -> StreamingResponse:
-    runtime = runtime_of(request)
+async def _generation_in_view(
+    runtime: ChatRuntime, generation_id: uuid.UUID, principal: Principal
+) -> tuple[Generation, Thread]:
+    """A generation and its thread, where the caller may read that thread."""
+    async with runtime.database.session() as session:
+        found = (
+            await session.execute(
+                select(Generation, Thread)
+                .join(Message, Message.id == Generation.message_id)
+                .join(Thread, Thread.id == Message.thread_id)
+                .where(Generation.id == generation_id)
+            )
+        ).first()
+        if found is None:
+            raise errors.not_found()
+        generation: Generation = found[0]
+        thread: Thread = found[1]
+        if generation.user_id != principal.user_id:
+            await service.readable(
+                session, thread.id, principal.user_id, entitled=_entitled(principal)
+            )
+        session.expunge_all()
+    return generation, thread
 
-    async def frames() -> AsyncIterator[str]:
-        for event in await runtime.stream.replay(str(generation_id), after=last_event_id):
-            yield event.sse()
 
-    return StreamingResponse(frames(), media_type=SSE_MEDIA_TYPE, headers=SSE_HEADERS)
-
-
-@router.get("/generations/{generation_id}/stream", summary="Reattach to a generation")
+@router.get("/generations/{generation_id}/stream", summary="Follow a generation")
 async def reattach(
     request: Request,
     principal: PrincipalDep,
     generation_id: uuid.UUID,
     last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
 ) -> StreamingResponse:
-    """§7.5's reattachment: resume exactly where the connection dropped.
+    """§7.5's reattachment, live: resume exactly where the connection dropped, and keep
+    following to the end.
 
     Exclusive of `Last-Event-ID`, so a client receives what it missed and nothing it
-    already has — the property that makes a reconnect invisible in the rendered answer.
+    already has. Anyone who can read the thread may follow — in a shared thread, that is
+    how the group watches a member's answer arrive (§7.9) — and only the turn's author sees
+    its reasoning there (§16.5.1).
     """
-    async with runtime_of(request).database.session() as session:
-        generation = await service.generation_for(session, generation_id, principal.user_id)
-        if generation is None:
-            raise errors.not_found()
-    return _reattach(request, generation_id, last_event_id)
+    runtime = runtime_of(request)
+    generation, thread = await _generation_in_view(runtime, generation_id, principal)
+    return _stream(
+        conductor.follow_generation(
+            runtime,
+            generation_id,
+            after=last_event_id,
+            reasoning=_sees_reasoning(thread, generation.user_id, principal.user_id),
+        )
+    )
 
 
-@router.post("/generations/{generation_id}/cancel", summary="Cancel a generation")
+@router.post("/generations/{generation_id}/cancel", summary="Stop a generation")
 async def cancel(
     request: Request, principal: PrincipalDep, generation_id: uuid.UUID
 ) -> GenerationResponse:
-    """Stop a generation in flight (§26.2).
+    """§7.9's Stop: the answer ends where it is, keeps what it produced, and the student is
+    charged for the work performed and nothing more (§18.5).
 
-    Idempotent, and it never resurrects a finished one: a cancel that arrived after the
-    answer did is a cancel with nothing to do, not an error.
+    Its author may always stop it; another participant only where the group's owner allows
+    it. Idempotent, and it never resurrects a finished generation: a Stop that arrives after
+    the answer did has nothing to do. The response is the generation as it stands — still
+    `streaming` for the moment it takes the worker to stop; the stream then says `stopped`.
     """
     runtime = runtime_of(request)
-    async with runtime.database.session() as session:
-        generation = await service.generation_for(session, generation_id, principal.user_id)
-        if generation is None:
-            raise errors.not_found()
-    await runtime.runner.cancel(generation_id)
-    async with runtime.database.session() as session:
-        refreshed = await service.generation_for(session, generation_id, principal.user_id)
-        if refreshed is None:  # pragma: no cover — read moments earlier
-            raise errors.not_found()
-        session.expunge_all()
+    generation = await conductor.stop(
+        runtime, generation_id=generation_id, user=principal.user, entitled=_entitled(principal)
+    )
     return GenerationResponse(
-        id=refreshed.id,
-        message_id=refreshed.message_id,
-        status=refreshed.status,
-        created_at=refreshed.created_at,
+        id=generation.id,
+        message_id=generation.message_id,
+        status=generation.status,
+        stopped_by_user_id=generation.interrupted_by_user_id,
+        created_at=generation.created_at,
     )
 
 
@@ -647,4 +672,4 @@ async def events(
         for event in await runtime.notifications.since(str(principal.user_id), after=last_event_id):
             yield event.sse()
 
-    return StreamingResponse(frames(), media_type=SSE_MEDIA_TYPE, headers=SSE_HEADERS)
+    return _stream(frames())

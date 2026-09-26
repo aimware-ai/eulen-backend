@@ -22,6 +22,7 @@ The assertions are §16.5's table and the decisions around it:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from collections.abc import Awaitable, Callable
@@ -34,15 +35,26 @@ import httpx
 import httpx2
 import pytest
 from fastapi import FastAPI, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 
+from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 from eulen.agent import jobs as agent_jobs
 from eulen.agent.models import DeepResearchRun, DeepResearchStatus, GroupRole
 from eulen.agent.runtime import AgentRuntime
+from eulen.chat import conductor
 from eulen.chat import jobs as chat_jobs
-from eulen.chat.models import Generation, Message, MessageRole, Thread
+from eulen.chat.models import (
+    Generation,
+    Message,
+    MessageRole,
+    Thread,
+    TurnRequest,
+    TurnRequestStatus,
+)
 from eulen.chat.runtime import ChatRuntime
+from eulen.chat.streaming import EventKind
+from eulen.inference import context as assembly
 from eulen.knowledge import corpus
 from eulen.knowledge.models import (
     CapabilityState,
@@ -57,6 +69,7 @@ from eulen.memory.models import MemoryCategory, MemoryStatus, UserMemory
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.agent.conftest import Provider, RecordingQueue, answer, signed_in_fresh, tool_call
 from tests.eulen.agent.conftest import install as install_agent
+from tests.eulen.chat.conftest import ANSWER, answering, paused
 from tests.eulen.chat.conftest import install as install_chat
 from tests.eulen.inference.conftest import (
     chunk_payload,
@@ -921,3 +934,362 @@ async def test_a_members_deep_research_lands_in_the_shared_thread_as_theirs(
     assert PASSAGE in shown_to_group
     assert PRIVATE_NOTE not in shown_to_group
     assert PRIVATE_NOTE in shown_privately
+    for token in (MEMBER, OWNER, READER):
+        exported = await api.post(
+            "/v1/exports",
+            json={"subject_kind": "message", "subject_id": str(run.message_id), "format": "docx"},
+            headers=bearer(token),
+        )
+        assert exported.status_code == status.HTTP_202_ACCEPTED, (token, exported.text)
+
+
+# --------------------------------------------------------- whose conversation it is ---
+
+
+async def _name(runtime: ChatRuntime, user_id: uuid.UUID, name: str, **fields: Any) -> None:
+    async with runtime.database.session() as session:
+        user = await session.get(User, user_id)
+        assert user is not None
+        user.display_name = name
+        for field_name, value in fields.items():
+            setattr(user, field_name, value)
+
+
+def _shown(body: dict[str, Any]) -> str:
+    """Everything one request put in front of the model, as text."""
+    return "\n".join(str(message.get("content")) for message in body["messages"])
+
+
+async def test_the_model_knows_whose_conversation_it_is_and_keeps_the_asker_private(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """§16.5.1: the group, who is in it at which role, who started the conversation, who
+    is asking now, and who said each earlier thing — all of which the group itself can
+    see. The asker's own profile is still used, in a block marked private to them, with
+    the instruction to keep it so."""
+    bodies: list[dict[str, Any]] = []
+    runtime = install_chat(
+        api_app, provider_for(routing=RoutingDecision(needs_retrieval=False), bodies=bodies)
+    )
+    circle = await _circle(api, identity, subscribe)
+    await _name(runtime, circle.owner_id, "Omar")
+    await _name(runtime, circle.member_id, "Lina", residence="Irbid")
+    thread_id = await _shared_thread(api, circle)
+    assert (await _send(api, thread_id, OWNER, "How does mitosis work?")).status_code == 200
+    owners_turn = _shown([body for body in bodies if body.get("stream")][-1])
+
+    assert (await _send(api, thread_id, MEMBER, "And meiosis?")).status_code == 200
+    members_turn = _shown([body for body in bodies if body.get("stream")][-1])
+
+    assert assembly.SHARED_OPEN in members_turn
+    assert 'shared with the study group "Cell biology"' in members_turn
+    assert "- Omar (owner; started this conversation)" in members_turn
+    assert "- Lina (contributor; asking now)" in members_turn
+    assert "- member 1 (no name set) (reader)" in members_turn
+    assert "[from Omar]\nHow does mitosis work?" in members_turn
+    assert "[from Lina]\nAnd meiosis?" in members_turn
+    private = members_turn.index(assembly.PRIVATE_OPEN.format(name="Lina"))
+    assert members_turn.index("Based in Irbid.") > private
+    assert members_turn.index(assembly.PRIVACY_INSTRUCTION) > private
+    assert "- Omar (owner; started this conversation; asking now)" in owners_turn
+    assert "Irbid" not in owners_turn
+
+
+async def test_only_a_turns_author_sees_its_reasoning_in_a_shared_thread(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """A trace is where the model restates its context, and the asker's context includes
+    what is private to them (§16.5.1): the group reads the answer, not the thinking."""
+    runtime = install_chat(api_app, answering(reasoning=["weighing ", "the question"]))
+    circle = await _circle(api, identity, subscribe)
+    thread_id = await _shared_thread(api, circle)
+    sent = await _send(api, thread_id, MEMBER)
+    assert "event: reasoning" in sent.text
+    async with runtime.database.session() as session:
+        generation_id = (await session.execute(select(Generation.id))).scalar_one()
+
+    traces = {
+        token: [message["reasoning_content"] for message in await _messages(api, thread_id, token)]
+        for token in (MEMBER, OWNER, READER)
+    }
+    followed = {
+        token: (
+            await api.get(f"/v1/generations/{generation_id}/stream", headers=bearer(token))
+        ).text
+        for token in (MEMBER, OWNER)
+    }
+
+    assert traces[MEMBER] == [None, "weighing the question"]
+    assert traces[OWNER] == traces[READER] == [None, None]
+    assert "event: reasoning" in followed[MEMBER]
+    assert "event: reasoning" not in followed[OWNER]
+    assert "event: delta" in followed[OWNER]
+
+
+# ------------------------------------------------------------ Queue, Steer, Stop ---
+
+
+async def _answer_begun(runtime: ChatRuntime, author: uuid.UUID) -> uuid.UUID:
+    """`author`'s running turn, once its first words have streamed."""
+    for _ in range(500):
+        async with runtime.database.session() as session:
+            found = (
+                await session.execute(
+                    select(TurnRequest.generation_id).where(
+                        TurnRequest.author_user_id == author,
+                        TurnRequest.status == TurnRequestStatus.RUNNING,
+                    )
+                )
+            ).scalar_one_or_none()
+        if found is not None and any(
+            event.kind is EventKind.DELTA
+            for event in await runtime.stream.replay(str(found), after=None)
+        ):
+            return found
+        await asyncio.sleep(0.02)
+    raise AssertionError("the answer never began")
+
+
+async def _pending_of(runtime: ChatRuntime, author: uuid.UUID) -> uuid.UUID:
+    for _ in range(500):
+        async with runtime.database.session() as session:
+            found = (
+                await session.execute(
+                    select(TurnRequest.id).where(
+                        TurnRequest.author_user_id == author,
+                        TurnRequest.status == TurnRequestStatus.PENDING,
+                    )
+                )
+            ).scalar_one_or_none()
+        if found is not None:
+            return found
+        await asyncio.sleep(0.02)
+    raise AssertionError("nothing was ever queued")
+
+
+def _sending(
+    api: httpx2.AsyncClient, thread_id: str, token: str, content: str, mode: str = "queue"
+) -> asyncio.Task[httpx2.Response]:
+    return asyncio.create_task(
+        api.post(
+            f"/v1/threads/{thread_id}/messages",
+            json={"content": content, "mode": mode},
+            headers=bearer(token),
+        )
+    )
+
+
+def _last(response: httpx2.Response) -> tuple[str, dict[str, Any]]:
+    frames = [frame for frame in response.text.split("\n\n") if frame.startswith("event: ")]
+    kind, data = frames[-1].split("\n", 1)
+    return kind.removeprefix("event: "), json.loads(data.removeprefix("data: "))
+
+
+async def test_another_members_answer_is_theirs_unless_the_owner_allows_otherwise(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """§7.9: a running answer is work its author asked for and is paying for. Stopping or
+    steering it is refused to everyone else — the owner included — until the owner allows
+    it for the group; queueing behind it never is. A reader still cannot post at all."""
+    gate = asyncio.Event()
+    runtime = install_chat(api_app, paused(gate, ["Half "]))
+    circle = await _circle(api, identity, subscribe)
+    thread_id = await _shared_thread(api, circle)
+    members = _sending(api, thread_id, MEMBER, "Explain mitosis")
+    generation_id = await _answer_begun(runtime, circle.member_id)
+
+    stop = await api.post(f"/v1/generations/{generation_id}/cancel", headers=bearer(OWNER))
+    steer = await api.post(
+        f"/v1/threads/{thread_id}/messages",
+        json={"content": "Meiosis instead", "mode": "steer"},
+        headers=bearer(OWNER),
+    )
+    assert stop.status_code == steer.status_code == status.HTTP_403_FORBIDDEN
+    assert _code(stop) == _code(steer) == "steer_not_permitted"
+    async with runtime.database.session() as session:
+        assert await session.scalar(select(func.count()).select_from(TurnRequest)) == 1
+
+    allowed = await api.patch(
+        f"/v1/study-groups/{circle.group_id}",
+        json={"members_may_steer_others": True},
+        headers=bearer(OWNER),
+    )
+    assert allowed.status_code == status.HTTP_200_OK
+    by_reader = await api.post(f"/v1/generations/{generation_id}/cancel", headers=bearer(READER))
+    steered = await _sending(api, thread_id, OWNER, "Meiosis instead", mode="steer")
+    interrupted = await members
+
+    assert by_reader.status_code == status.HTTP_403_FORBIDDEN and _code(by_reader) == "read_only"
+    kind, stopped = _last(interrupted)
+    assert (kind, stopped["by"]) == ("stopped", str(circle.owner_id))
+    assert _last(steered)[0] == "done"
+    messages = await _messages(api, thread_id, READER)
+    assert [(message["content"], message["stopped_by_user_id"]) for message in messages] == [
+        ("Explain mitosis", None),
+        ("Half ", str(circle.owner_id)),
+        ("Meiosis instead", None),
+        (ANSWER, None),
+    ]
+
+
+async def test_what_waits_is_seen_by_the_group_and_withdrawn_by_its_moderators(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """A queued message is visible to everyone in the thread, so it is moderated like one
+    already sent: the thread's creator or the group's owner may withdraw it; a reader may
+    not."""
+    gate = asyncio.Event()
+    runtime = install_chat(api_app, paused(gate, ["Half "]))
+    circle = await _circle(api, identity, subscribe)
+    thread_id = await _shared_thread(api, circle)
+    owners = _sending(api, thread_id, OWNER, "Explain mitosis")
+    await _answer_begun(runtime, circle.owner_id)
+    members = _sending(api, thread_id, MEMBER, "Something off-topic")
+    request_id = await _pending_of(runtime, circle.member_id)
+
+    seen = (await _read(api, thread_id, READER)).json()["turns"]
+    by_reader = await api.delete(f"/v1/turn-requests/{request_id}", headers=bearer(READER))
+    by_owner = await api.delete(f"/v1/turn-requests/{request_id}", headers=bearer(OWNER))
+    withdrawn = await members
+    gate.set()
+    await owners
+
+    assert seen["running"]["author_user_id"] == str(circle.owner_id)
+    assert [(item["content"], item["author_user_id"]) for item in seen["queue"]] == [
+        ("Something off-topic", str(circle.member_id))
+    ]
+    assert by_reader.status_code == status.HTTP_409_CONFLICT and _code(by_reader) == "not_editable"
+    assert by_owner.status_code == status.HTTP_204_NO_CONTENT
+    assert _last(withdrawn) == ("withdrawn", {"code": conductor.WITHDRAWN_BY_MODERATOR})
+    assert [message["content"] for message in await _messages(api, thread_id, READER)] == [
+        "Explain mitosis",
+        "Half ",
+    ]
+
+
+# -------------------------------------------------------------------- departures ---
+
+
+async def _copies(runtime: ChatRuntime, of: str, user_id: uuid.UUID) -> list[Thread]:
+    async with runtime.database.session() as session:
+        found = await session.execute(
+            select(Thread).where(
+                Thread.snapshot_of_thread_id == uuid.UUID(of), Thread.user_id == user_id
+            )
+        )
+        rows = list(found.scalars().all())
+        session.expunge_all()
+    return rows
+
+
+async def test_a_removed_members_answer_still_arrives_in_their_copy(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """Removal is never held up by a member's running turn, and never takes their paid
+    work from them: the answer finishes into the copy their removal left them. What they
+    still had waiting is withdrawn — it can no longer be answered where they can read it."""
+    gate = asyncio.Event()
+    runtime = install_chat(api_app, paused(gate, ["Half an answer"]))
+    circle = await _circle(api, identity, subscribe)
+    thread_id = await _shared_thread(api, circle)
+    first = _sending(api, thread_id, MEMBER, "Explain mitosis")
+    await _answer_begun(runtime, circle.member_id)
+    second = _sending(api, thread_id, MEMBER, "And meiosis?")
+    await _pending_of(runtime, circle.member_id)
+
+    removed = await api.delete(
+        f"/v1/study-groups/{circle.group_id}/members/{circle.member_id}", headers=bearer(OWNER)
+    )
+    [copy] = await _copies(runtime, thread_id, circle.member_id)
+    during = await _messages(api, str(copy.id), MEMBER)
+    withdrawn = await second
+    gate.set()
+    finished = await first
+
+    assert removed.status_code == status.HTTP_204_NO_CONTENT
+    assert _last(withdrawn) == ("withdrawn", {"code": conductor.ACCESS_ENDED})
+    assert _last(finished)[0] == "done"
+    assert [message["content"] for message in during] == ["Explain mitosis", ""]
+    after = await _messages(api, str(copy.id), MEMBER)
+    assert [(message["content"], message["author_user_id"]) for message in after] == [
+        ("Explain mitosis", str(circle.member_id)),
+        ("Half an answer", str(circle.member_id)),
+    ]
+    read = (await _read(api, str(copy.id), MEMBER)).json()["thread"]
+    assert read["snapshot_of_thread_id"] == thread_id
+    assert read["snapshot_at"] is not None
+    assert (await _read(api, thread_id, MEMBER)).status_code == status.HTTP_404_NOT_FOUND
+    assert await _copies(runtime, thread_id, circle.reader_id) == []
+
+
+async def test_a_departed_members_deep_research_lands_in_their_copy(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    researching: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """Minutes of paid work, finished after its payer left: it lands where they can read
+    it — their copy of the thread — and not in front of the group they left. They can find
+    it from the run, and export it from there."""
+    runtime = install_chat(api_app, provider_for())
+    circle = await _circle(api, identity, subscribe, member_tier=Tier.ESCAPE)
+    await _book(researching)
+    thread_id = await _shared_thread(api, circle)
+    assert (await _send(api, thread_id, OWNER)).status_code == status.HTTP_200_OK
+    provider.say(
+        "deep_research_plan",
+        answer(json.dumps({"angles": ["mitosis"]})),
+        tool_call("mitosis chromosomes nucleus separation"),
+        answer("Enough gathered."),
+    )
+    provider.say("deep_research_synthesis", answer("A report for the member."))
+    started = await api.post(
+        f"/v1/threads/{thread_id}/deep-research",
+        json={"query": "How does mitosis separate chromosomes?", "confirmed": True},
+        headers=bearer(MEMBER),
+    )
+    run_id = started.json()["id"]
+
+    removed = await api.delete(
+        f"/v1/study-groups/{circle.group_id}/members/{circle.member_id}", headers=bearer(OWNER)
+    )
+    outcome = await agent_jobs.run_deep_research({agent_jobs.CONTEXT_AGENT: researching}, run_id)
+
+    assert removed.status_code == status.HTTP_204_NO_CONTENT
+    assert outcome == "done"
+    [copy] = await _copies(runtime, thread_id, circle.member_id)
+    found = (await api.get(f"/v1/deep-research/{run_id}", headers=bearer(MEMBER))).json()
+    assert found["thread_id"] == str(copy.id)
+    in_copy = await _messages(api, str(copy.id), MEMBER)
+    assert in_copy[-1]["content"] == "A report for the member."
+    assert in_copy[-1]["author_user_id"] == str(circle.member_id)
+    group_sees = await _messages(api, thread_id, READER)
+    assert "A report for the member." not in [message["content"] for message in group_sees]
+    exported = await api.post(
+        "/v1/exports",
+        json={"subject_kind": "message", "subject_id": in_copy[-1]["id"], "format": "docx"},
+        headers=bearer(MEMBER),
+    )
+    assert exported.status_code == status.HTTP_202_ACCEPTED, exported.text

@@ -15,7 +15,7 @@ from fastapi import Request
 
 from config.base import AppSettings
 from eulen.accounts.credits import CreditService
-from eulen.chat.streaming import GenerationStream, NotificationStream
+from eulen.chat.streaming import GenerationStream, NotificationStream, ThreadActivity
 from eulen.data.engine import Database
 from eulen.inference.admission import AdmissionController
 from eulen.inference.client import InferenceClient
@@ -59,6 +59,10 @@ class AgentRuntime:
     closed laptop deletes — §17.4 requires a student who was offline to see them on
     return."""
 
+    activity: ThreadActivity
+    """Each thread's running turn and queue (§7.9) — republished after a departure
+    withdraws what the departing participants had waiting, so every watcher sees it go."""
+
     settings: AppSettings
     queue: ArqRedis | None = None
 
@@ -82,6 +86,7 @@ def build_agent_runtime(
     stream: GenerationStream,
     notifications: NotificationStream,
     notifier: Notifier,
+    activity: ThreadActivity,
     queue: ArqRedis | None,
 ) -> AgentRuntime:
     """Assemble Phase 10's collaborators from the settings surface and the runtimes
@@ -99,6 +104,7 @@ def build_agent_runtime(
         stream=stream,
         notifications=notifications,
         notifier=notifier,
+        activity=activity,
         settings=settings,
         queue=queue,
     )

@@ -28,7 +28,7 @@ from eulen.accounts.buckets import BucketEngine, Capacities
 from eulen.accounts.credits import CreditService
 from eulen.accounts.entitlements import capacities_for
 from eulen.accounts.errors import ApiError, ErrorCode
-from eulen.accounts.ledger import Purpose
+from eulen.accounts.ledger import Purpose, Reservation
 from eulen.accounts.metering import (
     Action,
     CreditLedgerEntry,
@@ -562,3 +562,100 @@ async def test_a_failed_platform_call_records_nothing_and_raises(
     with pytest.raises(ProviderError):
         async with service.platform() as work:
             await work.complete(chat(Purpose.AGENT_TASK))
+
+
+# ------------------------------------------------- a reservation taken elsewhere (§7.9) ---
+
+
+async def _reserved(
+    database: Database, metering: CreditService, plan: Subscription, action: Action
+) -> Reservation:
+    """A reservation taken the way a turn's start takes it — in its own transaction,
+    before any work, and handed to wherever the work will run."""
+    async with database.session() as session:
+        admission = await metering.reserve(session, plan, action=action, now=datetime.now(UTC))
+    assert admission.reservation is not None
+    return admission.reservation
+
+
+async def test_an_adopted_reservation_settles_against_the_work_done_under_it(
+    database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
+) -> None:
+    """The worker adopts the reservation the request took, and it settles exactly as one
+    taken in place would — one ledger row, not two."""
+    service = metered(
+        database,
+        redis,
+        metering,
+        lambda _: httpx.Response(200, json=completion_payload(completion_tokens=40)),
+    )
+    plan = subscription(student)
+    reservation = await _reserved(database, metering, plan, Action.LOW_REASONING_MESSAGE)
+
+    async with service.adopt(plan, reservation) as turn:
+        await turn.complete(chat())
+
+    row = await ledger_row(database, reservation.id)
+    assert row.status is LedgerStatus.SETTLED
+    assert row.usage_output_tokens == 40
+    async with database.session() as session:
+        rows = (await session.execute(select(CreditLedgerEntry))).scalars().all()
+    assert len(rows) == 1
+
+
+async def test_a_turn_that_did_no_work_is_released_whole(
+    database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
+) -> None:
+    """A turn stopped before anything ran performed nothing (§18.5): released, not settled
+    at zero, so the window gets back exactly what was held."""
+    service = metered(database, redis, metering)
+    plan = subscription(student)
+    reservation = await _reserved(database, metering, plan, Action.LOW_REASONING_MESSAGE)
+
+    async with service.adopt(plan, reservation) as turn:
+        assert not turn.performed
+
+    assert (await ledger_row(database, reservation.id)).status is LedgerStatus.RELEASED
+
+
+async def test_an_interrupted_stream_is_charged_for_what_it_performed(
+    database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
+) -> None:
+    """A stream cut short never reports its usage, but the prompt was read and every
+    delivered token generated: it settles on the locally measured work (§18.5), filed as
+    uncached input — and never above the reservation, whatever the estimate says (§18.6)."""
+    service = metered(database, redis, metering)
+    plan = subscription(student)
+    async with database.session() as session:
+        before = await metering.usage(session, plan, datetime.now(UTC))
+    reservation = await _reserved(database, metering, plan, Action.LOW_REASONING_MESSAGE)
+
+    async with service.adopt(plan, reservation) as turn:
+        turn.record_interrupted(Purpose.CHAT, input_tokens=1_500, output_tokens=2_000_000)
+        assert turn.performed
+
+    row = await ledger_row(database, reservation.id)
+    assert row.status is LedgerStatus.SETTLED
+    assert row.usage_input_tokens == 1_500
+    assert row.usage_cached_input_tokens == 0
+    assert row.usage_output_tokens == 2_000_000
+    async with database.session() as session:
+        after = await metering.usage(session, plan, datetime.now(UTC))
+    spent = before.general.remaining_5h - after.general.remaining_5h
+    assert Decimal(0) < spent <= row.estimated_credits
+
+
+async def test_an_adopted_reservation_is_released_when_the_work_fails(
+    database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
+) -> None:
+    service = metered(
+        database, redis, metering, lambda _: httpx.Response(503, json={"error": "down"})
+    )
+    plan = subscription(student)
+    reservation = await _reserved(database, metering, plan, Action.LOW_REASONING_MESSAGE)
+
+    with pytest.raises(ProviderError):
+        async with service.adopt(plan, reservation) as turn:
+            await turn.complete(chat())
+
+    assert (await ledger_row(database, reservation.id)).status is LedgerStatus.RELEASED
