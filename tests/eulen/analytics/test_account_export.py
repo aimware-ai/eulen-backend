@@ -29,7 +29,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.accounts.models import User
 from eulen.analytics import account_export
 from eulen.analytics.models import AccountExportStatus
-from eulen.chat.models import Generation, GenerationStatus, Message, MessageRole, Thread
+from eulen.chat.models import (
+    Generation,
+    GenerationStatus,
+    Message,
+    MessageRole,
+    Thread,
+    TurnRequest,
+    TurnRequestKind,
+    TurnRequestMode,
+    TurnRequestStatus,
+)
 from eulen.data.objects import RETENTION, ObjectStorage, StoragePrefix
 from eulen.memory.models import (
     EMBEDDING_DIMENSIONS,
@@ -44,6 +54,7 @@ EXPECTED_TABLES = {
     "users",
     "threads",
     "messages",
+    "turn_requests",
     "generations",
     "message_citations",
     "user_memories",
@@ -58,7 +69,8 @@ EXPECTED_TABLES = {
 """§25.4's own list, restated as the assertion it is.
 
 "`users` minus credentials, `threads`, `messages` including soft-deleted rows,
-`generations`, `message_citations`, `user_memories` including superseded rows,
+`turn_requests` (every submission, including those withdrawn or refused), `generations`,
+`message_citations`, `user_memories` including superseded rows,
 `library_items`, `documents` with revisions, `scheduled_tasks` and runs, `credit_ledger`,
 `notifications`."
 """
@@ -211,6 +223,40 @@ async def test_messages_written_in_another_students_shared_thread_are_the_subjec
     assert "The subject's turn in a shared thread" in exported
     assert "The creator's own question" not in exported
     assert "What is enthalpy?" in exported, "their own threads are still whole"
+
+
+async def test_what_the_subject_queued_is_theirs_even_if_it_never_became_a_message(
+    session: AsyncSession,
+) -> None:
+    """§7.9: a queued message was readable by everyone in its thread while it waited, so a
+    withdrawn one is still part of what the student said. Another participant's is not the
+    subject's."""
+    subject_id = await seed(session)
+    other = User(email="other@example.edu.jo", email_verified_at=datetime.now(UTC))
+    session.add(other)
+    await session.flush()
+    thread = Thread(user_id=other.id, shared_thread_id=uuid.uuid4())
+    session.add(thread)
+    await session.flush()
+    for author, content in ((subject_id, "Withdrawn before its turn"), (other.id, "Not theirs")):
+        session.add(
+            TurnRequest(
+                thread_id=thread.id,
+                author_user_id=author,
+                kind=TurnRequestKind.SEND,
+                mode=TurnRequestMode.QUEUE,
+                status=TurnRequestStatus.WITHDRAWN,
+                content=content,
+                refusal={"code": "withdrawn_by_author", "details": None},
+            )
+        )
+    await session.commit()
+
+    files = entries((await account_export.assemble(session, subject_id)).as_zip())
+
+    assert [row["content"] for row in rows(files["turn_requests.jsonl"])] == [
+        "Withdrawn before its turn"
+    ]
 
 
 async def test_the_manifest_references_object_keys_rather_than_inlining_objects(

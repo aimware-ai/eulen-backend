@@ -225,13 +225,12 @@ async def fresh_pacing(api_settings: AppSettings) -> None:
         await connection.close()
 
 
-@pytest.fixture(autouse=True)
-async def turns_settle(request: pytest.FixtureRequest) -> AsyncIterator[None]:
-    """No chat turn a test here started outlives it — `tests/eulen/chat/conftest.py`'s
-    fixture of the same name, for the shared-thread tests that drive turns."""
-    if "api_app" in request.fixturenames:
-        request.getfixturevalue("api_app")
-    yield
+@pytest.fixture
+async def api_app(api_app: FastAPI) -> AsyncIterator[FastAPI]:
+    """The application, which no chat turn a test here started outlives —
+    `tests/eulen/chat/conftest.py`'s override of the same fixture, for the shared-thread
+    tests that drive turns."""
+    yield api_app
     await InlineQueue.settle()
 
 

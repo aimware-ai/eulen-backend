@@ -10,7 +10,9 @@ which is a different capability that already exists.
 
 **What the archive holds** (§25.4's own list): newline-delimited JSON per table —
 `users` minus credentials, `threads`, `messages` **including soft-deleted rows**,
-`generations`, `message_citations`, `user_memories` **including superseded rows**,
+`turn_requests` — every submission the account made, including those withdrawn or refused
+before they became messages (§7.9) — `generations`, `message_citations`, `user_memories`
+**including superseded rows**,
 `library_items`, `documents` with revisions, `scheduled_tasks` and runs, `credit_ledger`,
 `notifications` — plus a **manifest of object-storage keys rather than the objects
 themselves**. The archive references a 200 MB lecture recording; it does not contain one.
@@ -66,7 +68,7 @@ from eulen.accounts.models import User
 from eulen.agent.models import ScheduledTask, TaskRun
 from eulen.analytics.models import AccountExport, AccountExportStatus
 from eulen.chat.attachments import Attachment
-from eulen.chat.models import Generation, Message, MessageCitation, Thread
+from eulen.chat.models import Generation, Message, MessageCitation, Thread, TurnRequest
 from eulen.data.base import Base
 from eulen.data.objects import ObjectStorage, StoragePrefix
 from eulen.memory.models import UserMemory
@@ -232,6 +234,16 @@ async def assemble(session: AsyncSession, subject_user_id: uuid.UUID) -> Archive
         TableExtract(name="users", rows=(row_of(subject),)),
         await _extract(session, "threads", threads),
         await _extract(session, "messages", messages.order_by(Message.created_at)),
+        # What the account submitted, including what never became a message: a queued
+        # message was readable by the whole thread while it waited (§7.9), so an abuse
+        # investigation needs it even after its author withdrew it.
+        await _extract(
+            session,
+            "turn_requests",
+            select(TurnRequest)
+            .where(TurnRequest.author_user_id == subject_user_id)
+            .order_by(TurnRequest.created_at),
+        ),
         await _extract(
             session,
             "generations",

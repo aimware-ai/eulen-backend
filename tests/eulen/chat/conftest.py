@@ -235,17 +235,15 @@ async def answering_api(api_app: FastAPI) -> AsyncIterator[FastAPI]:
     yield api_app
 
 
-@pytest.fixture(autouse=True)
-async def turns_settle(request: pytest.FixtureRequest) -> AsyncIterator[None]:
-    """No turn outlives its test (§7.9).
+@pytest.fixture
+async def api_app(api_app: FastAPI) -> AsyncIterator[FastAPI]:
+    """The application, which no turn outlives (§7.9).
 
     A route returns once the answer's final event is published, and the turn's worker-side
     close — its submission marked done, the next queued turn started — can still be running.
-    The application is requested here rather than depended on, so that it is torn down
-    *after* this has waited: a turn still writing into a closed database would fail the
-    next test for this one's reason.
+    Overriding the application itself is what orders the wait correctly: this teardown runs
+    before the application's own, so every turn has finished before the database it writes
+    into is closed, rather than failing the next test for this one's reason.
     """
-    if "api_app" in request.fixturenames:
-        request.getfixturevalue("api_app")
-    yield
+    yield api_app
     await InlineQueue.settle()

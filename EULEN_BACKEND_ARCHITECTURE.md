@@ -2125,7 +2125,7 @@ Monitored with alerts, because each one is an early signal of a specific regress
 
 This is deliberately not the same thing as a data-portability feature. Its purpose is platform analysis — investigating a quality complaint end-to-end, reconstructing what a turn actually saw, building an evaluation set from real usage, or an abuse investigation — and its design follows from that purpose rather than from a compliance template.
 
-**Shape.** An internal job producing a single archive per account: newline-delimited JSON per table (`users` minus credentials, `threads`, `messages` including soft-deleted rows, `generations`, `message_citations`, `user_memories` including superseded rows, `library_items`, `documents` with revisions, `scheduled_tasks` and runs, `credit_ledger`, `notifications`), plus a **manifest of object-storage keys rather than the objects themselves** — the archive references attachments, it does not inline hundreds of megabytes of lecture recordings.
+**Shape.** An internal job producing a single archive per account: newline-delimited JSON per table (`users` minus credentials, `threads`, `messages` including soft-deleted rows, `turn_requests` — every submission, including those withdrawn or refused before they became messages (§7.9) — `generations`, `message_citations`, `user_memories` including superseded rows, `library_items`, `documents` with revisions, `scheduled_tasks` and runs, `credit_ledger`, `notifications`), plus a **manifest of object-storage keys rather than the objects themselves** — the archive references attachments, it does not inline hundreds of megabytes of lecture recordings.
 
 **Five controls, because this is a bulk-PII operation and treating it casually is how one becomes an incident.**
 
