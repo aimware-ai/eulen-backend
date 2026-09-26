@@ -24,12 +24,13 @@ import io
 import json
 from collections.abc import AsyncIterator, Callable, Coroutine, Sequence
 from dataclasses import replace
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Final
 
 import httpx
 import pytest
 from fastapi import FastAPI
 
+from config.base import AppSettings
 from eulen.chat import jobs
 from eulen.chat.conductor import RUN_TURN
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
@@ -37,6 +38,8 @@ from eulen.chat.turn import TurnRunner
 from eulen.inference.client import CredentialReference, InferenceClient
 from eulen.inference.metered import MeteredInference
 from eulen.inference.structured import StructuredOutput
+from eulen.knowledge.external.pacing import KNOWN_VENDORS
+from eulen.knowledge.routing import RoutingDecision
 from eulen.worker import queue_of
 from tests.eulen.inference.conftest import (
     API_KEY,
@@ -50,6 +53,22 @@ from tests.eulen.inference.conftest import (
 
 ANSWER = "Mitosis is how one cell becomes two."
 """What the stubbed provider says, split across chunks so streaming is real."""
+
+
+@pytest.fixture
+def api_settings(api_settings: AppSettings) -> AppSettings:
+    """The suite's settings, with every outbound retrieval vendor switched off.
+
+    A turn whose classification is unavailable retrieves (§10.2's fallback), and a descent
+    that reached OpenAlex or a web-search vendor would make a route test depend on the
+    network and take up to the descent's whole budget before its answer began. The
+    database-backed rungs are what these tests exercise; the external ones have recorded
+    fixtures of their own in `tests/eulen/knowledge/external` — the reasoning
+    `tests/eulen/agent/conftest.py` records for the same override.
+    """
+    return api_settings.model_copy(
+        update={"disabled_retrieval_providers": tuple(sorted(KNOWN_VENDORS))}
+    )
 
 
 def answering(
@@ -94,19 +113,29 @@ Transport = (
 """What `install` answers the provider with: a response, or a coroutine producing one."""
 
 
+NO_RETRIEVAL: Final = RoutingDecision(needs_retrieval=False)
+"""A classification that sends a turn straight to its answer (§10.2)."""
+
+
 def paused(
     gate: asyncio.Event,
     chunks: Sequence[str] = (),
     *,
     bodies: list[dict[str, Any]] | None = None,
+    routing: RoutingDecision | None = NO_RETRIEVAL,
 ) -> Callable[[httpx.Request], Coroutine[None, None, httpx.Response]]:
     """A provider whose **first** streamed answer stops mid-way until `gate` is set (§7.9).
 
     It sends `chunks`, then waits — so a test can act while a turn is provably mid-answer
     (or, with no chunks, provably before its first word) rather than sleeping and hoping.
     A Stop or a Steer abandons the wait, which is how the provider connection is dropped in
-    production too. Every later streamed answer, and every non-streamed call, answers at
-    once with `ANSWER`. Each request body is kept in `bodies`, where given.
+    production too. Every later streamed answer, and every other non-streamed call, answers
+    at once with `ANSWER`. Each request body is kept in `bodies`, where given.
+
+    The router is answered with `routing` — by default a turn that needs no retrieval, so
+    the answer begins at once rather than after a descent through every source. `None`
+    answers it with prose instead, which leaves the classification unavailable and the turn
+    having performed no work before its answer (§10.2's fallback).
     """
     streamed = 0
 
@@ -116,6 +145,10 @@ def paused(
         if bodies is not None:
             bodies.append(body)
         if not body.get("stream"):
+            if routing is not None and body.get("response_format") is not None:
+                return httpx.Response(
+                    200, json=completion_payload(content=routing.model_dump_json())
+                )
             return httpx.Response(200, json=completion_payload(content=ANSWER))
         streamed += 1
         first = streamed == 1

@@ -1088,9 +1088,18 @@ def _sending(
 
 
 def _last(response: httpx2.Response) -> tuple[str, dict[str, Any]]:
-    frames = [frame for frame in response.text.split("\n\n") if frame.startswith("event: ")]
-    kind, data = frames[-1].split("\n", 1)
-    return kind.removeprefix("event: "), json.loads(data.removeprefix("data: "))
+    """A stream's final event and its data, whatever other fields its frame carries."""
+    last: tuple[str, dict[str, Any]] = ("", {})
+    for frame in response.text.split("\n\n"):
+        kind, payload = "", None
+        for line in frame.splitlines():
+            if line.startswith("event: "):
+                kind = line.removeprefix("event: ")
+            elif line.startswith("data: "):
+                payload = line.removeprefix("data: ")
+        if kind and payload is not None:
+            last = (kind, json.loads(payload))
+    return last
 
 
 async def test_another_members_answer_is_theirs_unless_the_owner_allows_otherwise(

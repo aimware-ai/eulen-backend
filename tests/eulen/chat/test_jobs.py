@@ -35,6 +35,7 @@ from eulen.chat.models import MessageRole, Thread
 from eulen.chat.runtime import ChatRuntime
 from eulen.memory.lifecycle import MemoryAction
 from eulen.memory.models import EMBEDDING_DIMENSIONS, MemoryStatus, UserMemory
+from eulen.worker import JobQueue
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.chat.conftest import install
 from tests.eulen.inference.conftest import (
@@ -233,22 +234,23 @@ async def test_a_provider_failure_costs_a_fact_and_nothing_else(
 async def test_a_stored_fact_is_queued_for_its_embedding(
     api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
 ) -> None:
-    """§11.4's asynchronous embedding: the row lands first and is vectorised after."""
+    """§11.4's asynchronous embedding: the row lands first and is vectorised after, on the
+    post-turn queue `embed_memory` is registered on."""
     installed = install(
         api_app, _transport(_judgement(MemoryAction.ADD, content="Studies biology"))
     )
     enqueued: list[tuple[str, str]] = []
 
     class _Queue:
-        async def enqueue_job(self, name: str, *args: str) -> None:
-            enqueued.append((name, args[0]))
+        async def enqueue_job(self, name: str, *args: str, _queue_name: str) -> None:
+            enqueued.append((name, _queue_name))
 
     runtime = replace(installed, queue=cast("ArqRedis", _Queue()))
     _, message_id = await _turn(api, identity, "I'm studying biology")
 
     await jobs.extract_memory(_ctx(runtime), str(message_id))
 
-    assert [name for name, _ in enqueued] == ["embed_memory"]
+    assert enqueued == [("embed_memory", JobQueue.POST_TURN.value)]
 
 
 # -------------------------------------------------------------- generate_title (§18.3) ---

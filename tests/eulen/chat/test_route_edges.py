@@ -199,9 +199,13 @@ async def test_stop_before_the_first_word_charges_nothing(
     api: httpx2.AsyncClient, api_app: FastAPI, student: ChatRuntime
 ) -> None:
     """A turn stopped before it produced anything performed no work the student could be
-    charged for, so its reservation is released whole (§18.5) and nothing follows it."""
+    charged for, so its reservation is released whole (§18.5) and nothing follows it.
+
+    The router answers with prose here, so its classification is unavailable and records
+    no call: the one piece of work that could otherwise precede the first word, and which a
+    Stop after it would rightly charge."""
     gate = asyncio.Event()
-    runtime = install(api_app, paused(gate))
+    runtime = install(api_app, paused(gate, routing=None))
     thread_id = await _thread(api)
 
     sending = asyncio.create_task(
