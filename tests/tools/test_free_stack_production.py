@@ -153,6 +153,23 @@ def test_the_rule_keeps_when_the_interval_touches_zero() -> None:
     assert verdict["verdict"] == "keep in the plan"
 
 
+def _work_json(key: str, *, language: str = "en") -> dict[str, object]:
+    """One recorded work, in the raw file's own JSON shape."""
+    return {
+        "key": key,
+        "rank": 0,
+        "title": f"title of {key}",
+        "abstract": f"abstract of {key}",
+        "passage": "",
+        "url": "",
+        "doi": "",
+        "authors": [],
+        "year": None,
+        "venue": "",
+        "language": language,
+    }
+
+
 def _campaign(tmp_path: Path) -> tuple[Path, Path]:
     """A complete 200-record campaign, two providers per query, every work graded."""
     lines = [json.dumps({"_set": "test", "_limit": 10})]
@@ -162,40 +179,24 @@ def _campaign(tmp_path: Path) -> tuple[Path, Path]:
             query_id = f"{prefix}-{index:02d}"
             one = f"doi:10.1/{prefix}-{index:02d}-one"
             two = f"doi:10.1/{prefix}-{index:02d}-two"
-            per_provider = {
-                "openalex": [work(one, language=language)],
-                "crossref": [work(two, language=language)],
-            }
-            payload = {
-                "arm": "after",
-                "query_id": query_id,
-                "language": language,
-                "works": [work(one, language=language), work(two, language=language)],
-                "calls": 2,
-                "errors": 0,
-                "latency_ms": 1.0,
-                "per_provider": {
-                    name: [
-                        {
-                            "key": item.key,
-                            "rank": item.rank,
-                            "title": item.title,
-                            "abstract": item.abstract,
-                            "passage": item.passage,
-                            "url": item.url,
-                            "doi": item.doi,
-                            "authors": list(item.authors),
-                            "year": item.year,
-                            "venue": item.venue,
-                            "language": item.language,
-                        }
-                        for item in works
-                    ]
-                    for name, works in per_provider.items()
-                },
-                "failures": {},
-            }
-            lines.append(json.dumps(payload))
+            lines.append(
+                json.dumps(
+                    {
+                        "arm": "after",
+                        "query_id": query_id,
+                        "language": language,
+                        "works": [_work_json(one, language=language), _work_json(two)],
+                        "calls": 2,
+                        "errors": 0,
+                        "latency_ms": 1.0,
+                        "per_provider": {
+                            "openalex": [_work_json(one, language=language)],
+                            "crossref": [_work_json(two, language=language)],
+                        },
+                        "failures": {},
+                    }
+                )
+            )
             grades.append({"query_id": query_id, "key": one, "grade": 2})
             grades.append({"query_id": query_id, "key": two, "grade": 0})
 
