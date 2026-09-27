@@ -127,7 +127,6 @@ class PaperPassageSource:
         english_configuration: str,
         arabic_configuration: str,
         candidate_limit: int,
-        relevance_floor: float,
         disabled: frozenset[str] = frozenset(),
     ) -> None:
         self._firecrawl = firecrawl
@@ -142,7 +141,6 @@ class PaperPassageSource:
         self._english = english_configuration
         self._arabic = arabic_configuration
         self._candidate_limit = candidate_limit
-        self._floor = relevance_floor
         self._disabled = disabled
         self._store = CredibilityStore()
 
@@ -322,7 +320,7 @@ class PaperPassageSource:
                     by_paper[hit.paper_id] = rebuilt
 
             for passage in read.passages:
-                candidate = self._passage_candidate(passage, signals, request)
+                candidate = self._passage_candidate(passage, signals, request, score=hit.score)
                 if candidate is not None:
                     passage_candidates.append(candidate)
 
@@ -391,9 +389,23 @@ class PaperPassageSource:
             )
 
     def _passage_candidate(
-        self, passage: PaperPassage, signals: CredibilitySignals, request: SourceRequest
+        self,
+        passage: PaperPassage,
+        signals: CredibilitySignals,
+        request: SourceRequest,
+        *,
+        score: float,
     ) -> ExternalCandidate | None:
         """One passage `read_paper` found, as something citable in its own right.
+
+        **The paper's own relevance score travels with the passage.** `read_paper` answers one
+        question inside one paper, so the score `search_papers` gave that paper is the only
+        relevance figure the vendor offers for its passages; carrying it keeps them beside the
+        paper's abstract in the rung's pre-rerank order instead of dropping them into the
+        chunk-id order the old `0.0` default produced. It is one vendor's own number and is
+        never combined with another source's — `candidate_ranking.rank` orders candidates
+        within a rung's own spine — so it cannot lift Firecrawl's evidence over another
+        source's for a reason unrelated to relevance.
 
         **Each passage is its own document**, keyed on the paper identifier *and* the
         passage's own content hash. That is deliberate: `read_paper` returns different
@@ -423,6 +435,7 @@ class PaperPassageSource:
             kind=DocumentKind.PAPER,
             url=passage.url or _locator(signals),
             signals=signals,
+            score=score,
             external_ids={FIRECRAWL: passage.paper_id},
             disclosure=SourceKind.PAPER_PASSAGES.disclosure,
         )
@@ -491,6 +504,10 @@ def _abstract_candidate(
     surfaced is the same document, not two. The one case `signals.key` cannot resolve is a
     paper with no doi and no external scheme at all, which cannot happen here: `_signals`
     always adds Firecrawl's own paper id, so a key always exists.
+
+    `hit.score` is carried as the candidate's relevance score. It is the vendor's own ranking
+    for this hit, and before the shared ranking stage it is the only relevance signal this
+    rung's candidates have — discarding it left their pre-rerank order to a chunk id.
     """
     text = hit.abstract.strip()
     if not text:
@@ -506,6 +523,7 @@ def _abstract_candidate(
         kind=DocumentKind.PAPER,
         url=_locator(signals),
         signals=signals,
+        score=hit.score,
         external_ids=dict(signals.external_ids),
         disclosure=ABSTRACT_DISCLOSURE,
     )

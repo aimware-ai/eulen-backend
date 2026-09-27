@@ -48,9 +48,14 @@ never looked (§10.11).
    penalty and a retracted paper must not be able to rank at all.
 5. **Materialise** into `corpus_chunks`, so a passage can be cited and §10.12 can verify
    against the stored text.
-6. **Adjust for credibility** (§10.7) — DOAJ membership, citation count, recency.
-7. **Rerank** with the same cross-encoder the internal rungs use, then apply the floor and
-   the cut.
+6. **Refine by credibility** (§10.7) — DOAJ membership, citation count and recency order the
+   passages whose fused relevance scores are identical; they never reorder one the spine
+   separates. There is deliberately no relevance floor here: a floor needs a calibrated
+   relevance scale (`retrieval_relevance_floor` governs the corpus rungs, whose lexical and
+   vector arms are normalised onto `[0, 1]`), and this rung's spine is a reciprocal-rank sum
+   whose units are not a threshold anybody could set.
+7. **Rerank** with the same cross-encoder the internal rungs use, then cut to what was asked
+   for.
 
 Steps 1 and 2 are specific to this rung's multi-provider fan-out and stay here. Steps 3
 through 7 are shared with rung 4 since §33.1 item 6's redesign, extracted to
@@ -218,7 +223,6 @@ class AcademicSource:
         english_configuration: str,
         arabic_configuration: str,
         candidate_limit: int,
-        relevance_floor: float,
         disabled: frozenset[str] = frozenset(),
         authenticated: frozenset[str] = frozenset(),
         rerank_ceiling: int = 0,
@@ -235,7 +239,6 @@ class AcademicSource:
         self._english = english_configuration
         self._arabic = arabic_configuration
         self._candidate_limit = candidate_limit
-        self._floor = relevance_floor
         self._disabled = disabled
         self._authenticated = authenticated
         self._rerank_ceiling = rerank_ceiling

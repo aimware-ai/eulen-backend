@@ -166,7 +166,6 @@ class TestThePaperRung:
             english_configuration="english",
             arabic_configuration="arabic",
             candidate_limit=20,
-            relevance_floor=0.0,
         )
 
         outcome = await source.search(request())
@@ -207,7 +206,6 @@ class TestTheAcademicStack:
             english_configuration="english",
             arabic_configuration="arabic",
             candidate_limit=20,
-            relevance_floor=0.0,
         )
         # The production builders, so the shapes cannot drift from what the rung is handed.
         turn = request()

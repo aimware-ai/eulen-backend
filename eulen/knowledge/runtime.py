@@ -329,7 +329,6 @@ def build_knowledge_runtime(
             english_configuration=settings.retrieval_text_search_config_en,
             arabic_configuration=settings.retrieval_text_search_config_ar,
             candidate_limit=settings.retrieval_candidate_limit,
-            relevance_floor=settings.retrieval_relevance_floor,
             disabled=disabled,
             authenticated=authenticated_providers(settings),
             rerank_ceiling=settings.retrieval_rerank_candidates,
@@ -351,7 +350,6 @@ def build_knowledge_runtime(
             # from. One knob for "how wide a provider is searched" across every rung that
             # takes one, rather than a second number this rung alone would need tuning.
             candidate_limit=settings.retrieval_candidate_limit,
-            relevance_floor=settings.retrieval_relevance_floor,
             disabled=disabled,
         )
     )

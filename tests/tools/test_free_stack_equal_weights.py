@@ -1,17 +1,15 @@
 """The equal-weight topology finding, recomputed from the committed free-stack campaign.
 
 `eval/papers/free-stack-ndcg-contribution.md` records what each English provider is worth under
-the fusion weights `3ec6e3e` shipped — every weight `1.0`. That record is what
-`EULEN_BACKEND_IMPLEMENTATION_PLAN.md` §14 carries as an open routing question, and it says
-PubMed is **net-negative** (removing it raises English nDCG@10 by +0.0861 [+0.0562, +0.1183])
-while Crossref is **essential** (-0.1252 [-0.1734, -0.0811]).
+the fusion weights `3ec6e3e` shipped — every weight `1.0` — and that classification is the
+attribution behind a plan decision now made: PubMed's participation measured net-negative and
+`plans.py` no longer consults it, re-derived with the tie envelope in
+`eval/launch/free_stack_production.json`.
 
-This test is what keeps that a *measured* claim rather than a remembered one: it recomputes the
-leave-one-provider-out classification from the committed per-provider lists and the committed
-grades through the tool's own `analyse`, so the plan's weights, the campaign or the metric moving
-fails here rather than silently invalidating the record. The classification is a function of the
-weights, which is why the report reports it rather than acting on it — if the English plan's
-participation changes, this test is where that decision has to be acknowledged.
+This test is what keeps the attribution a *measured* claim rather than a remembered one: it
+recomputes the leave-one-provider-out classification from the committed per-provider lists and
+the committed grades through the tool's own `analyse`, so the campaign, the weights or the
+metric moving fails here rather than silently invalidating the record.
 """
 
 from __future__ import annotations

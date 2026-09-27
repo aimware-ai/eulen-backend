@@ -252,6 +252,40 @@ jobs:
           path: coverage.xml
           if-no-files-found: error
 
+  # Evidence, on dispatch only. The evaluation records a decision cites are produced by the
+  # tools that own them, in the environment the gate runs in — never hand-assembled — and
+  # uploaded so the commit that records one carries the tool's own bytes. Deterministic and
+  # network-free: they read the committed campaign.
+  evidence:
+    name: Evidence
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    needs: test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen --all-groups
+
+      - name: Production-order record
+        run: uv run --frozen python -m tools.free_stack_production report
+
+      - name: Provider-contribution record
+        run: uv run --frozen python -m tools.free_stack_contribution report
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: evidence
+          path: |
+            eval/launch/free_stack_production.json
+            eval/launch/free_stack_contribution.json
+          if-no-files-found: error
+
   build:
     name: Build
     needs: test
