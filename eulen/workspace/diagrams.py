@@ -225,6 +225,15 @@ _PALETTE: Final[tuple[str, ...]] = (
 )  # fmt: skip
 
 
+_FONT_FAMILY: Final = "Noto Sans,Noto Naskh Arabic,sans-serif"
+"""The faces `export/pdf_export.py`'s stylesheet sets a document's own text in, so a chart's
+labels match the prose around them — and its Arabic is set in Noto Naskh rather than in
+whatever face a bare `sans-serif` resolves to on the machine rendering it (DejaVu, on a CI
+runner). Comma-separated with no spaces or quotes: WeasyPrint's SVG text splits the
+attribute on commas and strips quotes but not whitespace, so `'Noto Naskh Arabic'` after
+a space would name no installed face."""
+
+
 def _escape(text: str) -> str:
     return (
         text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
@@ -245,7 +254,7 @@ def render_chart_svg(chart: ChartSpec) -> bytes:
         f'height="{_CHART_HEIGHT}" viewBox="0 0 {_CHART_WIDTH} {_CHART_HEIGHT}">'
         f'<rect width="100%" height="100%" fill="white"/>'
         f'<text x="{_CHART_WIDTH / 2}" y="24" text-anchor="middle" '
-        f'font-family="sans-serif" font-size="16" font-weight="bold">'
+        f'font-family="{_FONT_FAMILY}" font-size="16" font-weight="bold">'
         f"{_escape(chart.title)}</text>"
         f"{body}</svg>"
     )
@@ -292,7 +301,7 @@ def _render_cartesian(chart: ChartSpec) -> str:
         x = plot_left + slot_width * (index + 0.5)
         parts.append(
             f'<text x="{x:.1f}" y="{plot_bottom + 16}" text-anchor="middle" '
-            f'font-family="sans-serif" font-size="11">{_escape(label)}</text>'
+            f'font-family="{_FONT_FAMILY}" font-size="11">{_escape(label)}</text>'
         )
 
     if chart.kind == "bar":
@@ -333,7 +342,7 @@ def _render_cartesian(chart: ChartSpec) -> str:
             f'<rect x="{legend_x}" y="{legend_y - 10}" width="10" height="10" fill="{colour}"/>'
         )
         parts.append(
-            f'<text x="{legend_x + 14}" y="{legend_y - 1}" font-family="sans-serif" '
+            f'<text x="{legend_x + 14}" y="{legend_y - 1}" font-family="{_FONT_FAMILY}" '
             f'font-size="11">{_escape(series.name)}</text>'
         )
     return "".join(parts)
@@ -378,7 +387,7 @@ def _render_pie(chart: ChartSpec) -> str:
         )
         parts.append(
             f'<text x="{legend_x + 14}" y="{legend_y + row * 14 + 9}" '
-            f'font-family="sans-serif" font-size="11">{_escape(label)}</text>'
+            f'font-family="{_FONT_FAMILY}" font-size="11">{_escape(label)}</text>'
         )
     return "".join(parts)
 

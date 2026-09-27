@@ -274,12 +274,16 @@ def _mermaid(text: str) -> diagrams.MermaidSpec:
 
 
 def _assert_picture(rendered: diagrams.RenderedDiagram | None) -> Image.Image:
-    """A PNG `RASTER_SCALE` times the diagram's layout size, that is not blank."""
+    """A PNG `RASTER_SCALE` times the diagram's layout size, that is not blank.
+
+    Within one CSS pixel: Mermaid lays a diagram out at fractional sizes, and Chromium snaps
+    a screenshot's clip outward to whole device pixels (measured in CI: 164.0625 CSS pixels
+    captured as 330 device pixels)."""
     assert rendered is not None
     assert rendered.media_type == "image/png"
     image = Image.open(io.BytesIO(rendered.data)).convert("L")
-    assert abs(image.width - rendered.width * diagrams.RASTER_SCALE) <= 1
-    assert abs(image.height - rendered.height * diagrams.RASTER_SCALE) <= 1
+    assert abs(image.width - rendered.width * diagrams.RASTER_SCALE) <= diagrams.RASTER_SCALE
+    assert abs(image.height - rendered.height * diagrams.RASTER_SCALE) <= diagrams.RASTER_SCALE
     assert min(image.tobytes()) < 128, "the diagram drew no ink"
     return image
 

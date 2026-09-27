@@ -43,6 +43,7 @@ from eulen.workspace.runtime import WorkspaceRuntime
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.agent.conftest import RecordingQueue, signed_in
 from tests.eulen.workspace.conftest import ctx, jobs_for
+from tests.eulen.workspace.export.test_pdf import renders
 
 Subscribe = Callable[..., Awaitable[Subscription]]
 
@@ -204,6 +205,7 @@ async def test_an_ordinary_chat_answer_stays_in_the_conversation(
 # ------------------------------------------------------------------------- rendering ---
 
 
+@renders
 async def test_a_document_renders_to_a_downloadable_docx(
     api: httpx2.AsyncClient,
     api_app: FastAPI,
@@ -226,8 +228,9 @@ async def test_a_document_renders_to_a_downloadable_docx(
     texts = [paragraph.text for paragraph in rendered.paragraphs]
     assert "Introduction" in texts
     assert "An essay paragraph." in texts
-    # A chart is carried as its source in DOCX (§16.4.1; embedding it is an open item).
-    assert any('"kind": "bar"' in text for text in texts)
+    # A chart is embedded as its picture, not carried as its source (§16.4.1).
+    assert len(rendered.inline_shapes) == 1
+    assert not any('"kind": "bar"' in text for text in texts)
     # Rendering the same export again is a no-op, as §24.3's at-least-once delivery needs.
     assert await _render(api_app, stored, export_id) == "ready"
 
