@@ -179,24 +179,22 @@ def _campaign(tmp_path: Path) -> tuple[Path, Path]:
             query_id = f"{prefix}-{index:02d}"
             one = f"doi:10.1/{prefix}-{index:02d}-one"
             two = f"doi:10.1/{prefix}-{index:02d}-two"
-            lines.append(
-                json.dumps(
-                    {
-                        "arm": "after",
-                        "query_id": query_id,
-                        "language": language,
-                        "works": [_work_json(one, language=language), _work_json(two)],
-                        "calls": 2,
-                        "errors": 0,
-                        "latency_ms": 1.0,
-                        "per_provider": {
-                            "openalex": [_work_json(one, language=language)],
-                            "crossref": [_work_json(two, language=language)],
-                        },
-                        "failures": {},
-                    }
-                )
-            )
+            payload: dict[str, object] = {
+                "query_id": query_id,
+                "language": language,
+                "works": [_work_json(one, language=language), _work_json(two)],
+                "calls": 2,
+                "errors": 0,
+                "latency_ms": 1.0,
+                "per_provider": {
+                    "openalex": [_work_json(one, language=language)],
+                    "crossref": [_work_json(two, language=language)],
+                },
+                "failures": {},
+            }
+            # Both arms, as the campaign file carries them: the readiness guard is 201 lines.
+            lines.append(json.dumps({"arm": "after", **payload}))
+            lines.append(json.dumps({"arm": "before", **payload}))
             grades.append({"query_id": query_id, "key": one, "grade": 2})
             grades.append({"query_id": query_id, "key": two, "grade": 0})
 
@@ -223,7 +221,10 @@ def test_analyse_measures_the_shipping_plan_and_every_provider(tmp_path: Path) -
         assert block["leave_one_out"]["openalex"]["queries_whose_order_changed"] == 50
         assert block["leave_one_out"]["pubmed"]["queries_whose_order_changed"] == 0
         assert "verdict" in block["decisions"]["pubmed"]
-        assert block["pubmed_per_discipline"]
+
+    # PubMed was consulted in English only, so only English carries its discipline split.
+    assert document["orders"]["en"]["pubmed_per_discipline"]
+    assert "pubmed_per_discipline" not in document["orders"]["ar"]
 
     assert document["orders"]["en"]["campaign"]["queries"] == 50
     assert document["orders"]["ar"]["campaign"]["queries"] == 50
