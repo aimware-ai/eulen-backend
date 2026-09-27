@@ -171,7 +171,12 @@ def _work_json(key: str, *, language: str = "en") -> dict[str, object]:
 
 
 def _campaign(tmp_path: Path) -> tuple[Path, Path]:
-    """A complete 200-record campaign, two providers per query, every work graded."""
+    """A complete 200-record campaign, every work graded.
+
+    Two providers answer every query and PubMed answers the English ones — the shape the real
+    campaign has, and the shape that exercises the plan's participation gate: PubMed is not in
+    the shipping plan, so the shipping block must not see it while the campaign block does.
+    """
     lines = [json.dumps({"_set": "test", "_limit": 10})]
     grades: list[dict[str, object]] = []
     for index in range(1, 51):
@@ -179,24 +184,29 @@ def _campaign(tmp_path: Path) -> tuple[Path, Path]:
             query_id = f"{prefix}-{index:02d}"
             one = f"doi:10.1/{prefix}-{index:02d}-one"
             two = f"doi:10.1/{prefix}-{index:02d}-two"
+            per_provider = {
+                "openalex": [_work_json(one, language=language)],
+                "crossref": [_work_json(two, language=language)],
+            }
+            grades.append({"query_id": query_id, "key": one, "grade": 2})
+            grades.append({"query_id": query_id, "key": two, "grade": 0})
+            if language == "en":
+                three = f"doi:10.1/{prefix}-{index:02d}-three"
+                per_provider["pubmed"] = [_work_json(three, language=language)]
+                grades.append({"query_id": query_id, "key": three, "grade": 1})
             payload: dict[str, object] = {
                 "query_id": query_id,
                 "language": language,
-                "works": [_work_json(one, language=language), _work_json(two)],
-                "calls": 2,
+                "works": [item for works in per_provider.values() for item in works],
+                "calls": len(per_provider),
                 "errors": 0,
                 "latency_ms": 1.0,
-                "per_provider": {
-                    "openalex": [_work_json(one, language=language)],
-                    "crossref": [_work_json(two, language=language)],
-                },
+                "per_provider": per_provider,
                 "failures": {},
             }
             # Both arms, as the campaign file carries them: the readiness guard is 201 lines.
             lines.append(json.dumps({"arm": "after", **payload}))
             lines.append(json.dumps({"arm": "before", **payload}))
-            grades.append({"query_id": query_id, "key": one, "grade": 2})
-            grades.append({"query_id": query_id, "key": two, "grade": 0})
 
     raw = tmp_path / "raw.jsonl"
     raw.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -216,13 +226,14 @@ def test_analyse_measures_the_shipping_plan_and_every_provider(tmp_path: Path) -
         assert block["shipping"]["queries"] == 50
         assert block["shipping"]["identifier"]["mean_returned"] >= 1.0
         # A provider that was never consulted cannot change an order: every leave-one-out for
-        # the two consulted providers is measured, and so is every other plan provider's.
+        # the consulted providers is measured, and so is every other plan provider's.
         assert set(block["leave_one_out"]) == set(fsp.CAMPAIGN_PROVIDERS)
         assert block["leave_one_out"]["openalex"]["queries_whose_order_changed"] == 50
-        assert block["leave_one_out"]["pubmed"]["queries_whose_order_changed"] == 0
         assert "verdict" in block["decisions"]["pubmed"]
 
-    # PubMed was consulted in English only, so only English carries its discipline split.
+    # PubMed answered English only, so only English carries its contribution and its split.
+    assert document["orders"]["en"]["leave_one_out"]["pubmed"]["queries_whose_order_changed"] == 50
+    assert document["orders"]["ar"]["leave_one_out"]["pubmed"]["queries_whose_order_changed"] == 0
     assert document["orders"]["en"]["pubmed_per_discipline"]
     assert "pubmed_per_discipline" not in document["orders"]["ar"]
 
