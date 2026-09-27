@@ -4,7 +4,7 @@
 the fusion weights `3ec6e3e` shipped — every weight `1.0`. That record is what
 `EULEN_BACKEND_IMPLEMENTATION_PLAN.md` §14 carries as an open routing question, and it says
 PubMed is **net-negative** (removing it raises English nDCG@10 by +0.0861 [+0.0562, +0.1183])
-while Crossref is **essential** (−0.1252 [−0.1734, −0.0811]).
+while Crossref is **essential** (-0.1252 [-0.1734, -0.0811]).
 
 This test is what keeps that a *measured* claim rather than a remembered one: it recomputes the
 leave-one-provider-out classification from the committed per-provider lists and the committed
