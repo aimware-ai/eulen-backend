@@ -113,6 +113,9 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/documents/{document_id}",
         "/v1/documents/{document_id}/revisions",
         "/v1/documents/{document_id}/revisions/{revision_id}/revert",
+        # §16.4.1's diagram contract and preview — every client's Mermaid and every chart.
+        "/v1/capabilities/diagrams",
+        "/v1/diagrams/preview",
         "/v1/card-sets",
         "/v1/card-sets/{card_set_id}",
         "/v1/card-sets/{card_set_id}/cards",

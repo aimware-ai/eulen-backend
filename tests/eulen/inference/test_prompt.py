@@ -165,14 +165,16 @@ def test_the_prompt_names_no_vendor_and_no_model(language: Language) -> None:
 
 @pytest.mark.parametrize("language", list(Language))
 def test_the_prompt_stays_within_its_declared_token_cost(language: Language) -> None:
-    """The `Model Experience` block declares roughly 420 tokens, paid on every request.
+    """The `Model Experience` block declares roughly 590 tokens, paid on every request.
 
     This is the most-repeated cost in the product, so the declaration is checked rather
     than trusted: a clause added without noticing would be a permanent cost increase on
     every turn of every student, which is exactly what §9.8's convention exists to make
-    visible in review.
+    visible in review. Raised from 500 on 2026-09-27 for `DIAGRAMS` (170 tokens, measured:
+    582 English, 589 Arabic) — a deliberate, declared increase, which is how this ceiling
+    is meant to move.
     """
-    assert count_text(system_prompt(language)) < 500
+    assert count_text(system_prompt(language)) < 600
 
 
 def test_every_clause_appears_in_the_assembled_prompt() -> None:
