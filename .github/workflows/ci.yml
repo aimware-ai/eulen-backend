@@ -214,29 +214,28 @@ jobs:
             libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-noto-core
           uv run --frozen python -c "import weasyprint; print('WeasyPrint', weasyprint.__version__)"
 
-      # §16.4.1's Mermaid renders reach a hosted Chromium over CDP in a deployment; the tests
-      # stand one up locally from Playwright's own headless shell, which never enters the
-      # deployed image (`playwright` is a client only there — `pyproject.toml`). Installed,
-      # then *launched* as a step of its own, so a missing browser fails the build by name here
-      # instead of letting `tests/eulen/workspace/test_diagrams.py`'s renders skip.
-      - name: Mermaid rendering's browser
+      # §16.4.1's Mermaid renders run in Eulen's diagram browser, and the suite renders through
+      # the very image a deployment runs: built from `deploy/diagram-browser/`, started with a
+      # throwaway token, and named to the tests in EULEN_TEST_DIAGRAM_BROWSER_URL. A step of its
+      # own, so an image that does not build or a server that does not come up fails the build
+      # by name here, instead of letting `tests/eulen/workspace/test_diagrams.py`'s renders skip.
+      - name: Diagram browser
         run: |
-          uv run --frozen playwright install --with-deps --only-shell chromium
-          uv run --frozen python - <<'PY'
-          import asyncio
-
-          from playwright.async_api import async_playwright
-
-
-          async def launch() -> None:
-              async with async_playwright() as driver:
-                  browser = await driver.chromium.launch()
-                  print("Chromium", browser.version)
-                  await browser.close()
-
-
-          asyncio.run(launch())
-          PY
+          token="$(openssl rand -hex 24)"
+          docker build --file deploy/diagram-browser/Dockerfile --tag eulen-diagram-browser .
+          docker run --detach --name diagram-browser --publish 3000:3000 \
+            --env DIAGRAM_BROWSER_TOKEN="$token" eulen-diagram-browser
+          for attempt in $(seq 1 60); do
+            if docker logs diagram-browser 2>&1 | grep -q "Listening on"; then
+              break
+            fi
+            if [ "$attempt" = 60 ]; then
+              docker logs diagram-browser
+              exit 1
+            fi
+            sleep 1
+          done
+          echo "EULEN_TEST_DIAGRAM_BROWSER_URL=ws://127.0.0.1:3000/$token" >> "$GITHUB_ENV"
 
       # The selection reaches the shell as an environment variable rather than as an
       # interpolated expression, so a dispatch input is data to pytest and never script to

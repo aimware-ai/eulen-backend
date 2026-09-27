@@ -39,7 +39,7 @@ from typing import Any, Final
 from eulen.accounts.copy import EXPORT_DIAGRAM_SOURCE, EXPORT_REFERENCES
 from eulen.accounts.models import Language
 from eulen.knowledge.ingestion.ocr import render_pages
-from eulen.workspace.diagrams import RASTER_SCALE, RenderedDiagram
+from eulen.workspace.diagrams import RASTER_SCALE, RenderedDiagram, scale_to_fit
 from eulen.workspace.export.bidi import is_rtl
 from eulen.workspace.export.references import References, Source, collect
 from eulen.workspace.writer_content import (
@@ -85,8 +85,12 @@ _BASE_STYLE = """
 body { font-family: "Noto Sans", "Noto Naskh Arabic", sans-serif; font-size: 12pt; }
 [dir="rtl"] { direction: rtl; text-align: right; }
 h1, h2, h3 { margin-top: 1em; }
-.slide { page-break-after: always; padding: 1cm; }
-.slide:last-child { page-break-after: avoid; }
+@page slide { size: 10in 7.5in; margin: 0.5in; }
+.slide { page: slide; break-after: page; }
+.slide:last-child { break-after: auto; }
+.slide-body { display: flex; gap: 0.25in; align-items: flex-start; }
+.slide-body > * { flex: 1 1 0; min-width: 0; margin: 0; }
+.slide-body figure.diagram { text-align: center; }
 .citation { font-size: 0.8em; vertical-align: super; }
 .references { font-size: 0.9em; margin-top: 2em; border-top: 1px solid #ccc; }
 pre { font-family: "Noto Sans Mono", monospace; font-size: 0.85em; white-space: pre-wrap; }
@@ -143,16 +147,18 @@ def _doc_html(
     return f"<html><head><style>{_BASE_STYLE}</style></head><body>{''.join(parts)}</body></html>"
 
 
-def _image_html(rendered: RenderedDiagram) -> str:
-    """An `<img>` laid out at the diagram's own size, however many pixels its PNG holds.
+def _image_html(rendered: RenderedDiagram, *, width: float | None = None) -> str:
+    """An `<img>` laid out at `width` — the diagram's own size unless a box needs another —
+    however many pixels its PNG holds.
 
     Without the width a `RASTER_SCALE` PNG would be laid out at twice its size; with it,
     and `max-width: 100%` from `_BASE_STYLE`, a diagram wider than the page is scaled to
     fit, keeping its proportions.
     """
     encoded = base64.b64encode(rendered.data).decode("ascii")
+    laid_out = rendered.width if width is None else width
     return (
-        f'<img alt="" style="width: {rendered.width:g}px" '
+        f'<img alt="" style="width: {laid_out:g}px" '
         f'src="data:{rendered.media_type};base64,{encoded}">'
     )
 
@@ -185,27 +191,67 @@ def render_doc_pdf(
     return bytes(_weasyprint_html()(string=html).write_pdf())
 
 
-def _slides_html(content: SlidesContent) -> str:
+SLIDE_BODY: Final = (864.0, 480.0)
+"""The CSS-pixel box beneath a slide's title: a 10 × 7.5 in page — PPTX's own slide — less
+half-inch margins and the title's band. A diagram alone is fitted to it; beside bullets, to
+half of it less the gutter."""
+
+_SLIDE_GUTTER: Final = 24.0
+"""A quarter inch, as in PPTX."""
+
+
+def _slides_html(
+    content: SlidesContent, *, language: Language, diagrams: Mapping[int, RenderedDiagram]
+) -> str:
+    """`diagrams` maps a slide's index in `content.slides` to its diagram's rendered picture.
+
+    Laid out as the PPTX deck is (`pptx_export.py`): one slide per 10 × 7.5 in page, the
+    diagram beside the bullets — after them in the slide's reading direction, which a
+    right-to-left flex row reverses on its own — or in their place, fitted by
+    `diagrams.scale_to_fit`.
+    """
     parts: list[str] = []
-    for slide in content.slides:
-        parts.append(_slide_html(slide))
+    for index, slide in enumerate(content.slides):
+        parts.append(_slide_html(slide, language=language, picture=diagrams.get(index)))
     return f"<html><head><style>{_BASE_STYLE}</style></head><body>{''.join(parts)}</body></html>"
 
 
-def _slide_html(slide: Slide) -> str:
-    bullets = "".join(
-        f"<li{_direction_attr(bullet)}>{escape(bullet)}</li>" for bullet in slide.bullets
-    )
+def _slide_html(slide: Slide, *, language: Language, picture: RenderedDiagram | None) -> str:
+    body: list[str] = []
+    if slide.bullets:
+        bullets = "".join(
+            f"<li{_direction_attr(bullet)}>{escape(bullet)}</li>" for bullet in slide.bullets
+        )
+        body.append(f"<ul>{bullets}</ul>")
+    if slide.diagram is not None:
+        width, height = SLIDE_BODY
+        if slide.bullets:
+            width = (width - _SLIDE_GUTTER) / 2
+        if picture is not None:
+            scale = scale_to_fit(picture, width=width, height=height)
+            body.append(
+                '<figure class="diagram">'
+                f"{_image_html(picture, width=picture.width * scale)}</figure>"
+            )
+        else:
+            label = EXPORT_DIAGRAM_SOURCE.resolve(language)
+            body.append(
+                f'<div class="diagram-source"><p{_direction_attr(label)}><em>{escape(label)}'
+                f'</em></p><pre dir="ltr">{escape(slide.diagram.spec)}</pre></div>'
+            )
+    direction = _direction_attr(" ".join((slide.title, *slide.bullets)))
     return (
         f'<div class="slide">'
         f"<h1{_direction_attr(slide.title)}>{escape(slide.title)}</h1>"
-        f"<ul>{bullets}</ul>"
+        f'<div class="slide-body"{direction}>{"".join(body)}</div>'
         f"</div>"
     )
 
 
-def render_slides_pdf(content: SlidesContent) -> bytes:
-    html = _slides_html(content)
+def render_slides_pdf(
+    content: SlidesContent, *, language: Language, diagrams: Mapping[int, RenderedDiagram]
+) -> bytes:
+    html = _slides_html(content, language=language, diagrams=diagrams)
     return bytes(_weasyprint_html()(string=html).write_pdf())
 
 

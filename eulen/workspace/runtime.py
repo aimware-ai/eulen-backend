@@ -54,7 +54,7 @@ class WorkspaceRuntime:
     mendeley_redirect_uri: str | None = None
     reference_manager_import_max_entries: int = 2_000
     library_upload_max_bytes: int = 200_000_000
-    diagram_mermaid_max_characters: int = 20_000
+    diagram_max_characters: int = 20_000
     document_content_max_bytes: int = 2_000_000
 
 
@@ -111,7 +111,7 @@ def build_workspace_runtime(
         mendeley_redirect_uri=settings.mendeley_redirect_uri,
         reference_manager_import_max_entries=settings.reference_manager_import_max_entries,
         library_upload_max_bytes=settings.library_upload_document_max_bytes,
-        diagram_mermaid_max_characters=settings.diagram_mermaid_max_characters,
+        diagram_max_characters=settings.diagram_max_characters,
         document_content_max_bytes=settings.document_content_max_bytes,
     )
 

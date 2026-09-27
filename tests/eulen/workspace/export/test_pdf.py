@@ -167,11 +167,36 @@ def test_a_rendered_diagram_is_embedded_as_its_picture_and_its_source_is_not_pri
 
 def test_an_arabic_slide_is_marked_right_to_left() -> None:
     html = _slides_html(
-        SlidesContent(slides=(Slide(title=ARABIC_HEADING, bullets=(ARABIC_PARAGRAPH, "Point")),))
+        SlidesContent(slides=(Slide(title=ARABIC_HEADING, bullets=(ARABIC_PARAGRAPH, "Point")),)),
+        language=Language.AR,
+        diagrams={},
     )
 
     assert f'<h1 dir="rtl">{ARABIC_HEADING}</h1>' in html
     assert f'<li dir="rtl">{ARABIC_PARAGRAPH}</li><li>Point</li>' in html
+    # The body reads right to left too, so its diagram column falls on the left.
+    assert '<div class="slide-body" dir="rtl">' in html
+
+
+def test_a_slide_diagram_is_fitted_beside_its_bullets_or_alone() -> None:
+    """The PPTX deck's rule (`diagrams.scale_to_fit`): half the body beside bullets, the
+    whole body alone, never enlarged past the resolution it was drawn at."""
+    diagram = DiagramBlock(format="mermaid", spec="flowchart LR\n  A --> B")
+    wide = RenderedDiagram(data=b"png", media_type="image/png", width=2_000, height=100)
+    content = SlidesContent(
+        slides=(
+            Slide(title="Beside", bullets=("a",), diagram=diagram),
+            Slide(title="Alone", diagram=diagram),
+            Slide(title="No picture", diagram=diagram),
+        )
+    )
+
+    html = _slides_html(content, language=Language.EN, diagrams={0: wide, 1: wide})
+
+    assert '<img alt="" style="width: 420px"' in html  # (864 - 24) / 2, beside the bullets
+    assert '<img alt="" style="width: 864px"' in html  # the whole body, alone
+    assert html.count("<em>Diagram, as its source text:</em>") == 1
+    assert '<pre dir="ltr">flowchart LR\n  A --&gt; B</pre>' in html
 
 
 # ------------------------------------------------------------------- the rendered PDF ---
@@ -235,11 +260,15 @@ def test_a_slide_deck_renders_one_page_per_slide() -> None:
                 Slide(title="Overview", bullets=("Point one",)),
                 Slide(title=ARABIC_HEADING, bullets=(ARABIC_PARAGRAPH,)),
             )
-        )
+        ),
+        language=Language.EN,
+        diagrams={},
     )
 
     reader = PdfReader(io.BytesIO(data))
     assert len(reader.pages) == 2
+    # A slide's page is PPTX's own 10 x 7.5 inches, not a portrait sheet of paper.
+    assert [float(value) for value in reader.pages[0].mediabox[2:]] == [720.0, 540.0]
     assert "Overview" in reader.pages[0].extract_text()
     assert set(_arabic_letters(ARABIC_HEADING)) <= set(
         _arabic_letters(reader.pages[1].extract_text())

@@ -17,6 +17,13 @@ marker is matched to the message's stored, verified citations by the words it qu
 marker with no verified citation behind it is dropped rather than printed — the quoted
 words stay, the claim of a source goes — which is §10.12's own degradation (`citations.strip`)
 applied to the export.
+
+**A diagram becomes a diagram.** A block fenced `mermaid` or `chart` — the format every
+answer is taught (`eulen/inference/prompt.py`) — becomes a `DiagramBlock`, recognised by the
+same rule chat uses (`diagrams.fence_format`, `diagrams.fence_closed`), so the export draws
+what the student saw drawn and carries as source what they saw as source. A block the
+answer never closed stays text: it was cut short, and drawing what survived would show a
+different diagram than the one the answer meant.
 """
 
 from __future__ import annotations
@@ -30,9 +37,12 @@ from markdown_it import MarkdownIt
 from markdown_it.token import Token
 
 from eulen.knowledge.citations import CITATION_PATTERN
+from eulen.workspace import diagrams
 from eulen.workspace.writer_content import (
+    DIAGRAM_SPEC_CHARACTERS,
     Block,
     Citation,
+    DiagramBlock,
     DocContent,
     HeadingBlock,
     ListBlock,
@@ -59,6 +69,7 @@ def document_from(text: str, citations: Sequence[StoredCitation]) -> DocContent:
     """`text`'s structure as blocks, its verified citations as citation runs."""
     verified = {citation.quote: citation for citation in citations}
     blocks: list[Block] = []
+    lines = text.splitlines()
     tokens = _PARSER.parse(text)
     index = 0
     while index < len(tokens):
@@ -82,7 +93,14 @@ def document_from(text: str, citations: Sequence[StoredCitation]) -> DocContent:
                 blocks.append(ListBlock(type=kind, items=items))
         elif token.type in ("fence", "code_block", "html_block"):
             content = token.content.rstrip("\n")
-            if content:
+            diagram_format = diagrams.fence_format(token.info) if token.type == "fence" else None
+            if (
+                diagram_format is not None
+                and diagrams.fence_closed(token, lines)
+                and len(content) <= DIAGRAM_SPEC_CHARACTERS
+            ):
+                blocks.append(DiagramBlock(format=diagram_format, spec=content))
+            elif content:
                 blocks.append(ParagraphBlock(runs=_pieces(content)))
             index += 1
         else:

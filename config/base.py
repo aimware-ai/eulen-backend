@@ -1667,36 +1667,35 @@ class AppSettings(BaseSettings):
     pipeline at the same cost, so a second, different number here would be a distinction
     with no underlying difference to justify it."""
 
-    diagram_mermaid_max_characters: int = Field(default=20_000, gt=0)
-    """Bound on a Mermaid diagram specification's length before it is even parsed
-    (§16.4.1, §32.70).
+    diagram_max_characters: int = Field(default=20_000, gt=0)
+    """Bound on a diagram specification's length — Mermaid or chart, in a Writer document,
+    a chat answer or a report — before it is even parsed (§16.4.1, §32.70).
 
     A diagram is output tokens from a model already serving the turn, and a
     specification this large is not a diagram a client can usefully render regardless of
     whether it is syntactically valid — the bound exists to fail obviously oversized
     input before spending a parse on it."""
 
-    diagram_render_cdp_url: str | None = None
-    """CDP endpoint of the hosted browser §16.4.1's Mermaid render uses to draw a diagram
-    for DOCX and PDF export embedding.
+    diagram_render_browser_url: str | None = None
+    """Playwright-server endpoint of Eulen's diagram browser, which draws a Mermaid diagram
+    for DOCX, PDF and PPTX export embedding (§16.4.1).
 
-    **Deliberately its own variable, not `BROWSER_CDP_URL`.** §10.9's fetch ladder
-    reaches an *external* page chosen by a turn; this reaches a *local* page Eulen itself
-    constructs to run `mermaid.js` and read back what it drew. The two share no request
-    shape, no policy and no trust boundary, and collapsing them into one variable would
-    let a rendering outage look like a retrieval outage in an operator's dashboard, or the
-    reverse. Absent means Mermaid export-embedding is unavailable — the diagram
-    specification is still validated and still returned to the client for its own
-    renderer, exactly as a chart-schema diagram always is; only the picture a DOCX or PDF
-    export would embed is what a missing value withholds, and the export carries the
-    labelled specification instead (§32.44). A chart needs no browser and is always
-    embedded.
+    In production, the private `diagram-browser` service (`deploy/diagram-browser/`):
+    `ws://diagram-browser.railway.internal:3000/<DIAGRAM_BROWSER_TOKEN>`. The path is the
+    service's shared secret — it refuses any other — so the value is a credential and is
+    scrubbed from every log line (`eulen/observability/logging.py`). Set on
+    `worker-long-running`, the one process that renders exports.
 
-    **The browser needs outbound HTTPS to `cdn.jsdelivr.net`**, where it loads the pinned,
-    integrity-checked Mermaid (`eulen/workspace/diagrams.py`), and **an Arabic-capable
-    font**, because the browser, not Eulen, shapes a diagram's labels. The value carries
-    the provider's credential and is scrubbed from every log line
-    (`eulen/observability/logging.py`)."""
+    **Deliberately its own variable, and never `BROWSER_CDP_URL`'s browser.** §10.9's fetch
+    ladder sends a hosted browser to *external* pages a turn chose; this one runs only a
+    page Eulen itself constructs, from the private network. The two share no protocol, no
+    policy and no trust boundary — and a browser on the private network must never be
+    handed an arbitrary external page.
+
+    Absent — a development machine, or the service down — means Mermaid export-embedding is
+    unavailable, never an error (§32.44): the export carries the diagram's labelled
+    specification instead, and a client still draws it in chat and Writer. A chart needs no
+    browser and is always embedded."""
 
     diagram_render_timeout_seconds: float = Field(default=10.0, gt=0.0)
     """Ceiling on each step of a Mermaid render, in seconds — connecting and loading

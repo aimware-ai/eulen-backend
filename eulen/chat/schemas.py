@@ -36,6 +36,7 @@ from eulen.chat.models import (
     TurnRequestStatus,
 )
 from eulen.knowledge.scope import ScopeKind
+from eulen.workspace.diagrams import InlineDiagram
 
 TurnText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 """A message a student actually wrote.
@@ -126,6 +127,17 @@ class MessageResponse(BaseModel):
     Empty on every user turn, and on an assistant turn that grounded nothing — which is a
     real state and not a missing one: §10.12 has Eulen say plainly when nothing grounds an
     answer, and an empty list is the machine-readable half of that sentence.
+    """
+
+    diagrams: tuple[InlineDiagram, ...] = ()
+    """The answer's diagram blocks, in order, each judged (§16.4.1).
+
+    A client draws a block fenced `mermaid` or `chart` only where its entry is `valid` —
+    Mermaid with the version and configuration `GET /v1/capabilities/diagrams` publishes, a
+    chart as the `svg` given here — and shows every other block as code. Judged when the
+    message is read, by the validator every write and export uses, so a rule that tightens
+    later applies to answers written before it. Empty on user turns: a student's own message
+    is shown as they wrote it.
     """
 
     created_at: datetime

@@ -585,6 +585,47 @@ async def test_a_failed_review_fails_the_session_and_still_settles_and_notifies(
     assert stages == {CouncilStage.TAKE}
 
 
+async def test_a_council_synthesis_reads_back_with_its_diagrams_judged(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    bounded: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """§16.4.1 on Council's surface: a take's diagram blocks are judged as a chat answer's
+    are, so a client draws a valid one and shows an invalid one as code."""
+    await _student(api, identity, subscribe)
+    session_id = await _council(api)
+    count = bounded.settings.council_panelist_count
+    synthesis = (
+        "The evidence, side by side.\n\n"
+        '```chart\n{"kind": "pie", "categories": ["particle", "modified gravity"], '
+        '"series": [{"name": "support", "values": [3, 1]}]}\n```\n\n'
+        "```mermaid\npie title unsupported\n```\n"
+    )
+    provider.say(Purpose.COUNCIL_TAKE.value, *(answer(f"take {i}") for i in range(count)))
+    provider.say(Purpose.COUNCIL_REVIEW.value, answer("a review"))
+    provider.say(Purpose.COUNCIL_SYNTHESIS.value, answer(synthesis))
+
+    assert await jobs.run_council(_ctx(bounded), str(session_id)) == "done"
+
+    read = (await api.get(f"/v1/council/sessions/{session_id}", headers=bearer(TOKEN))).json()
+    (final,) = [take for take in read["takes"] if take["stage"] == CouncilStage.SYNTHESIS.value]
+    chart, mermaid = final["diagrams"]
+    assert (chart["format"], chart["status"]) == ("chart", "valid")
+    assert chart["svg"].startswith("<svg")
+    assert (mermaid["format"], mermaid["status"], mermaid["reason"]) == (
+        "mermaid",
+        "invalid",
+        "unsupported_kind",
+    )
+    assert all(
+        take["diagrams"] == []
+        for take in read["takes"]
+        if take["stage"] != CouncilStage.SYNTHESIS.value
+    )
+
+
 async def test_a_redelivered_council_job_does_nothing(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,

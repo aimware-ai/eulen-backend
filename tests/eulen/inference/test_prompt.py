@@ -19,6 +19,7 @@ import pytest
 from eulen.accounts.models import Language
 from eulen.inference import prompt
 from eulen.inference.prompt import (
+    DIAGRAMS,
     GROUNDING_HONESTY,
     LANGUAGE_CLAUSES,
     NO_INTERNAL_DISCLOSURE,
@@ -29,6 +30,7 @@ from eulen.inference.prompt import (
 )
 from eulen.inference.tokens import count_text
 from eulen.inference.wire import WireRole
+from eulen.workspace import diagrams
 
 
 @pytest.mark.parametrize("language", list(Language))
@@ -59,7 +61,13 @@ def test_the_two_languages_differ_only_in_their_clause() -> None:
     arabic = system_prompt(Language.AR)
 
     assert english != arabic
-    for clause in (GROUNDING_HONESTY, TRUST_SEPARATION, PRECEDENCE, NO_INTERNAL_DISCLOSURE):
+    for clause in (
+        GROUNDING_HONESTY,
+        TRUST_SEPARATION,
+        PRECEDENCE,
+        NO_INTERNAL_DISCLOSURE,
+        DIAGRAMS,
+    ):
         assert clause in english
         assert clause in arabic
     assert LANGUAGE_CLAUSES[Language.EN] in english
@@ -174,3 +182,36 @@ def test_every_clause_appears_in_the_assembled_prompt() -> None:
     for name, value in vars(prompt).items():
         if name.isupper() and isinstance(value, str) and name != "ENCODING":
             assert value in text, f"{name} is declared but never reaches the model"
+
+
+# ------------------------------------------------------------------- diagrams (§16.4.1) ---
+
+
+def test_the_diagram_clause_teaches_exactly_what_the_server_accepts() -> None:
+    """A diagram the model was taught to write must be one the server passes: every Mermaid
+    family `diagrams.validate` accepts and no other, the two fence languages, and the chart
+    schema's own fields."""
+    for directive in diagrams.MERMAID_DIRECTIVES:
+        assert directive in DIAGRAMS
+    for language in diagrams.FENCE_LANGUAGES:
+        assert f"block {language}" in DIAGRAMS
+    for field in ('"kind"', '"title"', '"categories"', '"series"', '"name"', '"values"'):
+        assert field in DIAGRAMS
+    for kind in ("bar", "line", "pie"):
+        assert kind in DIAGRAMS
+    assert "never use click, href, init directives" in DIAGRAMS
+
+
+def test_the_example_chart_in_the_clause_is_itself_valid() -> None:
+    """The one chart the model is shown, with its placeholders filled in, passes the
+    validator — the example cannot teach a shape the server refuses."""
+    start = DIAGRAMS.index("{")
+    end = DIAGRAMS.index("]}]}") + len("]}]}")
+    example = DIAGRAMS[start:end].replace("...", "x")
+
+    diagrams.validate("chart", example, max_characters=1_000)
+
+
+def test_the_diagram_clause_keeps_the_format_to_itself() -> None:
+    """`NO_INTERNAL_DISCLOSURE`'s line, for the one format Eulen's own answers carry."""
+    assert "Never name the diagram format" in DIAGRAMS

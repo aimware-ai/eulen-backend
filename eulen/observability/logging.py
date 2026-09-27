@@ -39,15 +39,16 @@ second call replaces the handler rather than adding a duplicate that would doubl
 line."""
 
 _ALWAYS_SENSITIVE_SETTINGS: Final[frozenset[str]] = frozenset(
-    {"database_url", "redis_url", "browser_cdp_url", "diagram_render_cdp_url"}
+    {"database_url", "redis_url", "browser_cdp_url", "diagram_render_browser_url"}
 )
 """Settings whose names carry no credential marker but whose values do.
 
 A Postgres or Redis connection string embeds its own password in userinfo, which
-`_TEXT_PATTERNS` also catches. `browser_cdp_url` and `diagram_render_cdp_url` are here for
-a reason that pattern does *not* catch: a hosted CDP endpoint carries its credential in the
-**query string** (`wss://host?apiKey=...`), which no userinfo rule sees — and a failed
-connection's exception, which both browser clients log, quotes the endpoint it tried. §21.1
+`_TEXT_PATTERNS` also catches. `browser_cdp_url` and `diagram_render_browser_url` are here
+for a reason that pattern does *not* catch: a browser endpoint carries its credential in the
+**query string** (`wss://host?apiKey=...`) or, for Eulen's diagram browser, as the **path**
+itself, which no userinfo rule sees — and a failed connection's exception, which both
+browser clients log, quotes the endpoint it tried. §21.1
 makes a credential written into an indefinitely retained log a permanent record, so the
 whole value is scrubbed by identity rather than by shape."""
 

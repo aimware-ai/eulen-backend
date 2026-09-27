@@ -32,15 +32,14 @@ the format can hold them (a chart in a PDF), PNG everywhere else. DOCX cannot ho
 `eulen/workspace/export/pdf_export.py`'s `rasterise` — through the same WeasyPrint the PDF
 draws it with, so a chart looks the same in both files, Arabic labels included.
 
-**Mermaid rendering is genuinely optional, and unavailable is not an error** (§32.44).
-It runs the same hosted-Chromium-over-CDP pattern §32.43's rung 3 already uses
-(`eulen/knowledge/external/fetch.py`), on Eulen's own `DIAGRAM_RENDER_CDP_URL` rather than
-the fetch ladder's `BROWSER_CDP_URL` — the two connect to browsers for unrelated reasons
-and sharing one variable would make an operator's dashboard unable to tell a rendering
-outage from a retrieval one. With nothing configured, the diagram specification is still
-validated and still returned to a client's own renderer; only the picture a DOCX or PDF
-export would embed is what a missing value withholds, and the export carries the diagram's
-labelled source in its place.
+**Mermaid is drawn by Eulen's own diagram browser** — Playwright's official server on the
+private network (`deploy/diagram-browser/`, `DIAGRAM_RENDER_BROWSER_URL`), handed the Mermaid
+build vendored in `assets/`. Chosen over a hosted-browser vendor (2026-09-27) because a
+diagram is a student's content and this keeps it inside Eulen's infrastructure, needs no
+route to the internet, costs a small service rather than a per-minute plan, and runs the
+exact Playwright release the client library is — see `EULEN_BACKEND_ARCHITECTURE.md`
+§16.4.1. **Unavailable is still not an error** (§32.44): with no browser reachable, the
+export carries the diagram's labelled source in place of its picture.
 
 **The browser returns a PNG of the diagram, not its SVG.** Mermaid draws flowchart and class
 diagram labels as HTML inside `<foreignObject>`, which only a browser lays out: WeasyPrint's
@@ -56,14 +55,22 @@ unchanged in either format.
 from __future__ import annotations
 
 import asyncio
+import base64
+import functools
+import hashlib
 import json
 import logging
 import re
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final, Literal
+from enum import StrEnum
+from importlib import resources
+from typing import TYPE_CHECKING, Annotated, Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from markdown_it import MarkdownIt
+from markdown_it.token import Token
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 
 if TYPE_CHECKING:
     from playwright.async_api import Page
@@ -98,8 +105,33 @@ so this pattern protects every other renderer the specification reaches, not tha
 """
 
 
+DiagramFormat = Literal["mermaid", "chart"]
+"""§16.4.1's two families: Mermaid for flow, sequence, class and ER diagrams; the chart
+schema for plots."""
+
+
+class DiagramInvalidReason(StrEnum):
+    """Why a specification failed validation — a closed set a client writes its own copy
+    for, rather than a sentence from this module (§26.3: typed, never prose)."""
+
+    EMPTY = "empty"
+    TOO_LONG = "too_long"
+    UNSUPPORTED_KIND = "unsupported_kind"
+    """A Mermaid diagram that is not one of §16.4.1's four families."""
+
+    DISALLOWED_CONSTRUCT = "disallowed_construct"
+    """Interactivity, an init directive or markup (`_DISALLOWED_PATTERN`)."""
+
+    MALFORMED = "malformed"
+    """A chart that is not JSON, or not the constrained schema."""
+
+
 class DiagramValidationError(ValueError):
     """A diagram specification failed §16.4.1's server-side validation."""
+
+    def __init__(self, reason: DiagramInvalidReason, message: str) -> None:
+        super().__init__(message)
+        self.reason = reason
 
 
 class MermaidSpec(BaseModel):
@@ -114,7 +146,9 @@ class ChartSeries(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     name: str = Field(min_length=1, max_length=100)
-    values: tuple[float, ...] = Field(min_length=1, max_length=200)
+    values: tuple[FiniteFloat, ...] = Field(min_length=1, max_length=200)
+    """Finite numbers only. `json.loads` accepts `NaN` and `Infinity`, and a plain `float`
+    passes them, which would put `nan` coordinates into the drawing."""
 
 
 class ChartSpec(BaseModel):
@@ -125,7 +159,9 @@ class ChartSpec(BaseModel):
 
     kind: Literal["bar", "line", "pie"]
     title: str = Field(default="", max_length=200)
-    categories: tuple[str, ...] = Field(min_length=1, max_length=200)
+    categories: tuple[Annotated[str, Field(max_length=100)], ...] = Field(
+        min_length=1, max_length=200
+    )
     series: tuple[ChartSeries, ...] = Field(min_length=1, max_length=20)
 
     def model_post_init(self, __context: object) -> None:
@@ -135,30 +171,29 @@ class ChartSpec(BaseModel):
                     f"series {series.name!r} has {len(series.values)} values for "
                     f"{len(self.categories)} categories"
                 )
-        if self.kind == "pie" and len(self.series) != 1:
-            raise ValueError("a pie chart takes exactly one series")
+        if self.kind == "pie":
+            if len(self.series) != 1:
+                raise ValueError("a pie chart takes exactly one series")
+            values = self.series[0].values
+            if any(value < 0 for value in values) or sum(values) <= 0:
+                raise ValueError("a pie chart's values are shares: none negative, not all zero")
 
 
 def validate_mermaid(spec: str, *, max_characters: int) -> MermaidSpec:
     """§16.4.1's Mermaid validation: a recognised directive, bounded, and free of the
     interactive constructs a generated diagram never needs.
     """
-    stripped = spec.strip()
-    if not stripped:
-        raise DiagramValidationError("a Mermaid specification must not be empty")
-    if len(stripped) > max_characters:
-        raise DiagramValidationError(
-            f"the specification is {len(stripped)} characters, over the "
-            f"{max_characters}-character bound"
-        )
+    stripped = _bounded(spec, max_characters=max_characters)
     first_line = stripped.splitlines()[0].strip()
     if not any(first_line.startswith(directive) for directive in MERMAID_DIRECTIVES):
         raise DiagramValidationError(
-            f"{first_line!r} does not open with a recognised Mermaid directive"
+            DiagramInvalidReason.UNSUPPORTED_KIND,
+            f"{first_line!r} does not open with a recognised Mermaid directive",
         )
     if _DISALLOWED_PATTERN.search(stripped):
         raise DiagramValidationError(
-            "the specification uses a disallowed construct (click/href/script/init)"
+            DiagramInvalidReason.DISALLOWED_CONSTRUCT,
+            "the specification uses a disallowed construct (click/href/script/init)",
         )
     return MermaidSpec(text=stripped)
 
@@ -168,25 +203,45 @@ def validate_chart(spec: dict[str, object]) -> ChartSpec:
     try:
         return ChartSpec.model_validate(spec)
     except Exception as error:
-        raise DiagramValidationError(str(error)) from error
+        raise DiagramValidationError(DiagramInvalidReason.MALFORMED, str(error)) from error
 
 
 def validate(
-    diagram_format: Literal["mermaid", "chart"],
-    spec: str,
-    *,
-    max_characters: int,
+    diagram_format: DiagramFormat, spec: str, *, max_characters: int
 ) -> MermaidSpec | ChartSpec:
-    """Validate one diagram specification, dispatching on its declared format."""
+    """Validate one diagram specification, dispatching on its declared format.
+
+    Both formats are held to `max_characters` — a chart's per-field bounds limit what it
+    may say, and this limits how much text is parsed to find out."""
     if diagram_format == "mermaid":
         return validate_mermaid(spec, max_characters=max_characters)
+    stripped = _bounded(spec, max_characters=max_characters)
     try:
-        parsed = json.loads(spec)
+        parsed = json.loads(stripped)
     except ValueError as error:
-        raise DiagramValidationError(f"chart specification is not valid JSON: {error}") from error
+        raise DiagramValidationError(
+            DiagramInvalidReason.MALFORMED, f"chart specification is not valid JSON: {error}"
+        ) from error
     if not isinstance(parsed, dict):
-        raise DiagramValidationError("chart specification must be a JSON object")
+        raise DiagramValidationError(
+            DiagramInvalidReason.MALFORMED, "chart specification must be a JSON object"
+        )
     return validate_chart(parsed)
+
+
+def _bounded(spec: str, *, max_characters: int) -> str:
+    stripped = spec.strip()
+    if not stripped:
+        raise DiagramValidationError(
+            DiagramInvalidReason.EMPTY, "a diagram specification must not be empty"
+        )
+    if len(stripped) > max_characters:
+        raise DiagramValidationError(
+            DiagramInvalidReason.TOO_LONG,
+            f"the specification is {len(stripped)} characters, over the "
+            f"{max_characters}-character bound",
+        )
+    return stripped
 
 
 # ------------------------------------------------------------------ rendered output ---
@@ -212,6 +267,16 @@ class RenderedDiagram:
     media_type: Literal["image/svg+xml", "image/png"]
     width: float
     height: float
+
+
+def scale_to_fit(picture: RenderedDiagram, *, width: float, height: float) -> float:
+    """How much to scale `picture` so it fits a `width` × `height` box (CSS pixels).
+
+    Down as far as the box requires; up only as far as `RASTER_SCALE`, the resolution a PNG
+    was drawn at, so a small diagram may fill more of a slide without blurring. One rule for
+    every export that places a diagram in a fixed box, so a deck's PPTX and PDF agree.
+    """
+    return min(width / picture.width, height / picture.height, RASTER_SCALE)
 
 
 # --------------------------------------------------------------- chart SVG rendering ---
@@ -392,53 +457,198 @@ def _render_pie(chart: ChartSpec) -> str:
     return "".join(parts)
 
 
+# -------------------------------------------------------- diagrams in written answers ---
+
+FENCE_LANGUAGES: Final[dict[str, DiagramFormat]] = {"mermaid": "mermaid", "chart": "chart"}
+"""A fenced code block's language, as an answer marks a diagram (`eulen/inference/prompt.py`
+tells the model so). Matched on the info string's first word, case-insensitively — the rule
+every client applies too, published by `GET /v1/capabilities/diagrams`."""
+
+_MARKDOWN: Final = MarkdownIt("commonmark")
+"""CommonMark, as `export/message_content.py` reads a report — one parser for what is shown
+and what is exported, so the two can never disagree about which blocks are diagrams."""
+
+
+def fence_format(info: str) -> DiagramFormat | None:
+    """The diagram format a fenced block's info string names, or `None` for ordinary code."""
+    words = info.split()
+    return FENCE_LANGUAGES.get(words[0].lower()) if words else None
+
+
+def fence_closed(token: Token, lines: Sequence[str]) -> bool:
+    """Whether a fenced block has its closing fence — or ran to the end of the text.
+
+    CommonMark closes an unclosed fence at the end of the document, so an answer stopped
+    mid-diagram parses as a diagram whose specification simply ends early. A truncated
+    flowchart can still draw — as the wrong diagram — so it is recognised here instead:
+    `markdown-it` ends a closed block's line range on its closing fence, and an unclosed
+    one's on its last line of content, which is never a fence of the same marker.
+    """
+    if token.map is None or not token.markup:
+        return False
+    start, end = token.map
+    if end - 1 <= start or end > len(lines):
+        return False
+    closing = re.compile(rf"[\s>]*{re.escape(token.markup[0])}{{{len(token.markup)},}}\s*")
+    return closing.fullmatch(lines[end - 1]) is not None
+
+
+@dataclass(frozen=True, slots=True)
+class FencedDiagram:
+    """One diagram block in an answer's text, in document order."""
+
+    format: DiagramFormat
+    spec: str
+    complete: bool
+
+
+def fenced_diagrams(markdown: str) -> tuple[FencedDiagram, ...]:
+    """Every block in `markdown` fenced as a diagram, in order, whether or not it validates."""
+    lines = markdown.splitlines()
+    found: list[FencedDiagram] = []
+    for token in _MARKDOWN.parse(markdown):
+        if token.type != "fence":
+            continue
+        diagram_format = fence_format(token.info)
+        if diagram_format is not None:
+            found.append(
+                FencedDiagram(
+                    format=diagram_format,
+                    spec=token.content,
+                    complete=fence_closed(token, lines),
+                )
+            )
+    return tuple(found)
+
+
+class InlineDiagram(BaseModel):
+    """One diagram inside an answer's text, as a client learns whether to draw it (§16.4.1).
+
+    **The text carries the specification; this says whether it may be drawn.** A client
+    draws the `ordinal`-th diagram block of the answer — counting only blocks fenced as
+    `mermaid` or `chart` — when its `status` is `valid`, and shows its source as ordinary
+    code otherwise. So a specification that failed validation reaches a student as text and
+    never as a drawing, which is §16.4.1's server-side guarantee for chat, where the text
+    has already streamed by the time the whole answer can be judged.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    ordinal: int
+    """Position among the answer's diagram blocks, from 0."""
+
+    format: DiagramFormat
+    status: Literal["valid", "invalid", "incomplete"]
+    """`incomplete`: the answer ended — stopped, or cut short — before the block closed."""
+
+    reason: DiagramInvalidReason | None = None
+    """Why an `invalid` block failed; `None` otherwise."""
+
+    svg: str | None = None
+    """A valid chart as the SVG `render_chart_svg` draws — the drawing every export embeds,
+    so a chart looks the same wherever it appears. Display it as an image (`<img>` with a
+    `data:` URL), never as inline markup. `None` for Mermaid, which the client draws with
+    `MERMAID_VERSION` and `MERMAID_CONFIG`."""
+
+
+def inline_diagrams(markdown: str, *, max_characters: int) -> tuple[InlineDiagram, ...]:
+    """Every diagram block in an answer, validated, with each valid chart drawn."""
+    described: list[InlineDiagram] = []
+    for ordinal, fenced in enumerate(fenced_diagrams(markdown)):
+        if not fenced.complete:
+            described.append(
+                InlineDiagram(ordinal=ordinal, format=fenced.format, status="incomplete")
+            )
+            continue
+        try:
+            spec = validate(fenced.format, fenced.spec, max_characters=max_characters)
+        except DiagramValidationError as error:
+            described.append(
+                InlineDiagram(
+                    ordinal=ordinal, format=fenced.format, status="invalid", reason=error.reason
+                )
+            )
+            continue
+        svg = render_chart_svg(spec).decode("utf-8") if isinstance(spec, ChartSpec) else None
+        described.append(
+            InlineDiagram(ordinal=ordinal, format=fenced.format, status="valid", svg=svg)
+        )
+    return tuple(described)
+
+
 # ---------------------------------------------------------------- Mermaid rendering ---
 
-_MERMAID_VERSION: Final = "11.17.2"
-"""The Mermaid release every server-side render runs, pinned exactly.
+MERMAID_VERSION: Final = "11.17.2"
+"""The one Mermaid release every renderer of a Eulen diagram runs — this module's, and every
+client's (`GET /v1/capabilities/diagrams`).
 
-A floating tag would change what a render draws with no change to this repository, and an
-integrity hash cannot be stated for a file that moves. 11 is the line Mermaid maintains
-beside 12.0.0 (2026-09-10), which re-lays out and recolours existing flowcharts, class and
-ER diagrams by default; a move to 12 is a deliberate change of how students' diagrams
-look, made here with a new hash, not something a CDN decides."""
+Pinned exactly, because what a diagram looks like is decided by this number: a student who
+sees a diagram in chat and then exports it must get the same drawing. 11 is the line Mermaid
+maintains beside 12.0.0 (2026-09-10), which re-lays out and recolours existing flowcharts,
+class and ER diagrams by default; moving to 12 is a deliberate change of how students'
+diagrams look, made here — with the vendored file, both hashes and the clients' pin — never
+something a dependency range or a CDN decides."""
 
-_MERMAID_SCRIPT_URL: Final = (
-    f"https://cdn.jsdelivr.net/npm/mermaid@{_MERMAID_VERSION}/dist/mermaid.min.js"
+MERMAID_NPM_INTEGRITY: Final = (
+    "sha512-V6K3C8EBdEsPFZXSKMJe6ppQOENxuHARr9GvHX4hh47lAbhMRD9qf4oEK7L"
+    "oaRQxULMa80/qt5gHO73aCleBBg=="
 )
-"""The one external fetch a render makes, from the hosted browser rather than from Eulen,
-and only when a Mermaid render is actually requested with `DIAGRAM_RENDER_CDP_URL`
-configured. `jsdelivr` is a public CDN rather than a paid vendor — no new provisioning, no
-new cost line, exactly what §32.70 requires of this feature."""
+"""npm's published integrity for the `mermaid@11.17.2` tarball — what a client's lockfile
+records for the same release, so a client's build can prove it bundles exactly this one."""
 
-_MERMAID_SCRIPT_INTEGRITY: Final = (
+MERMAID_SCRIPT_INTEGRITY: Final = (
     "sha384-EOXBFmc3gx5mb+vn0vPvvGqACToJD24hhacX5Yx+8NUUQrHIle/Qi5Bg9o3zKwW2"
 )
-"""Subresource Integrity for `_MERMAID_SCRIPT_URL`: the browser refuses to run a script
-whose bytes differ, so a compromised or altered CDN copy fails the render — and the export
-carries the diagram's source — rather than executing. Computed from the file, which is
-byte-identical to `dist/mermaid.min.js` in the npm tarball whose `sha512` npm publishes for
-11.17.2."""
+"""Subresource Integrity of `assets/mermaid.min.js`, byte-identical to `dist/mermaid.min.js`
+in that tarball (verified 2026-09-27). `mermaid_script` refuses a file that does not match."""
+
+MERMAID_CONFIG: Final[dict[str, object]] = {
+    "startOnLoad": False,
+    "securityLevel": "strict",
+    "suppressErrorRendering": True,
+    "theme": "default",
+    "fontFamily": '"Noto Sans", "Noto Naskh Arabic", sans-serif',
+}
+"""`mermaid.initialize`'s argument, for this module and every client alike.
+
+`strict` sanitises every label and disables interactivity — defence in depth behind
+`_DISALLOWED_PATTERN`. The theme and the typeface are stated rather than left to defaults,
+because Mermaid's default face is Trebuchet MS: present on a student's laptop, absent from
+the rendering browser, so the two drawings would differ. Noto is what the export stack
+already sets a document in (`export/pdf_export.py`), carries Arabic, and is installed on the
+rendering browser (`deploy/diagram-browser/Dockerfile`); a client loads the same two faces."""
+
+_MERMAID_SCRIPT: Final = resources.files("eulen.workspace").joinpath("assets", "mermaid.min.js")
+
+
+@functools.cache
+def mermaid_script() -> str:
+    """The vendored Mermaid build, checked against `MERMAID_SCRIPT_INTEGRITY`.
+
+    **Vendored rather than fetched.** The rendering browser is handed these bytes, so a
+    render needs no route to the internet, no CDN's availability and no trust in one — and
+    the bytes that draw a diagram are the bytes this repository reviewed. Checked on first
+    use, so a file altered on disk fails loudly rather than drawing with something else.
+    """
+    data = _MERMAID_SCRIPT.read_bytes()
+    digest = "sha384-" + base64.b64encode(hashlib.sha384(data).digest()).decode("ascii")
+    if digest != MERMAID_SCRIPT_INTEGRITY:
+        raise RuntimeError(
+            f"the vendored Mermaid build is not {MERMAID_VERSION}: its integrity is {digest}"
+        )
+    return data.decode("utf-8")
+
 
 _MERMAID_PAGE: Final = (
     '<!doctype html><html><head><meta charset="utf-8">'
     "<style>html, body { margin: 0; background: white; }</style></head>"
-    '<body><div id="diagram"></div>'
-    f'<script src="{_MERMAID_SCRIPT_URL}" integrity="{_MERMAID_SCRIPT_INTEGRITY}" '
-    'crossorigin="anonymous"></script></body></html>'
+    '<body><div id="diagram"></div></body></html>'
 )
 """The page every render draws in. It carries no specification: a diagram reaches Mermaid as
 an argument to `_DRAW`, serialised by the browser protocol as data, so nothing a student or
 a model wrote is ever parsed as this page's markup or script."""
 
-_INITIALISE: Final = (
-    "mermaid.initialize({startOnLoad: false, securityLevel: 'strict', "
-    "suppressErrorRendering: true})"
-)
-"""`strict` sanitises every label and disables interactivity — defence in depth behind
-`_DISALLOWED_PATTERN`. Evaluated rather than written into the page so that a script the
-integrity check refused fails here, once, as the whole session being unavailable, instead
-of once per diagram."""
+_INITIALISE: Final = "config => mermaid.initialize(config)"
 
 _DRAW: Final = """async ([id, text]) => {
   const { svg } = await mermaid.render(id, text);
@@ -460,22 +670,26 @@ keeps every label at the size Mermaid laid it out."""
 
 @dataclass(frozen=True, slots=True)
 class MermaidRenderer:
-    """Renders validated Mermaid specifications to PNG, over a hosted Chromium reached by
-    CDP — the same client `eulen/knowledge/external/fetch.py`'s rung 3 already uses, on
-    Eulen's own connection rather than the fetch ladder's (see this module's docstring for
-    why the two are not the same variable).
+    """Renders validated Mermaid specifications to PNG in Eulen's own diagram browser — a
+    Playwright server on the private network (`deploy/diagram-browser/`), reached with
+    Playwright's `connect` at `DIAGRAM_RENDER_BROWSER_URL`.
+
+    Never the fetch ladder's `BROWSER_CDP_URL`: that browser visits pages a turn chose on the
+    open internet, and this one sits beside the database on the private network. Pointing
+    the ladder here would hand arbitrary external pages a browser inside Eulen's network.
     """
 
-    cdp_url: str | None
+    browser_url: str | None
     timeout_seconds: float
 
     async def render(self, specs: Sequence[MermaidSpec]) -> list[RenderedDiagram | None]:
         """Each specification's picture, in order, or `None` where there is none.
 
-        **One browser session per call.** An export's diagrams share it, so the pinned
-        Mermaid is fetched once rather than once per diagram (measured 2026-09-27: about a
-        second and a half to connect and load, then about 0.15 s a diagram), and the session
-        belongs to one export — one student's content — as rung 3's per-fetch session does.
+        **One browser per call.** The Playwright server launches a fresh browser for each
+        connection, so an export's diagrams share one — Mermaid is loaded once rather than
+        once per diagram (measured 2026-09-27: about 0.45 s to connect and launch, 0.8 s to
+        load Mermaid, then about 0.2 s a diagram) — and no two exports, no two students'
+        content, ever share a browser.
 
         **Never raises.** An unrenderable diagram degrades the export that would have
         embedded it to carrying its source, and a caller that could not tell "not
@@ -485,33 +699,43 @@ class MermaidRenderer:
         outlasts `timeout_seconds` ends the session, because a browser that has stopped
         answering will not answer the next diagram either.
         """
-        if self.cdp_url is None or not specs:
+        if self.browser_url is None or not specs:
             return [None] * len(specs)
         drawn: list[RenderedDiagram | None] = []
+        started = time.perf_counter()
         try:
-            await self._render(self.cdp_url, specs, drawn)
+            await self._render(self.browser_url, specs, drawn)
         except Exception:
             logger.warning(
                 "Mermaid rendering was unavailable; the remaining diagrams embed as source",
                 exc_info=True,
                 extra={"diagram_count": len(specs), "diagram_rendered": len(drawn)},
             )
+        logger.info(
+            "Mermaid diagrams rendered",
+            extra={
+                "diagram_count": len(specs),
+                "diagram_rendered": sum(picture is not None for picture in drawn),
+                "diagram_render_seconds": round(time.perf_counter() - started, 3),
+            },
+        )
         return drawn + [None] * (len(specs) - len(drawn))
 
     async def _render(
-        self, cdp_url: str, specs: Sequence[MermaidSpec], drawn: list[RenderedDiagram | None]
+        self, browser_url: str, specs: Sequence[MermaidSpec], drawn: list[RenderedDiagram | None]
     ) -> None:
         from playwright.async_api import async_playwright
 
         timeout_ms = self.timeout_seconds * 1000
         async with async_playwright() as driver:
-            browser = await driver.chromium.connect_over_cdp(cdp_url, timeout=timeout_ms)
+            browser = await driver.chromium.connect(browser_url, timeout=timeout_ms)
             try:
                 context = await browser.new_context(device_scale_factor=RASTER_SCALE)
                 page = await context.new_page()
                 page.set_default_timeout(timeout_ms)
                 await page.set_content(_MERMAID_PAGE)
-                await page.evaluate(_INITIALISE)
+                await page.add_script_tag(content=mermaid_script())
+                await page.evaluate(_INITIALISE, MERMAID_CONFIG)
                 for index, spec in enumerate(specs):
                     drawn.append(
                         await asyncio.wait_for(
@@ -544,16 +768,31 @@ async def _draw(page: Page, index: int, spec: MermaidSpec) -> RenderedDiagram | 
 
 
 __all__ = [
+    "FENCE_LANGUAGES",
+    "MERMAID_CONFIG",
     "MERMAID_DIRECTIVES",
+    "MERMAID_NPM_INTEGRITY",
+    "MERMAID_SCRIPT_INTEGRITY",
+    "MERMAID_VERSION",
     "RASTER_SCALE",
     "ChartSeries",
     "ChartSpec",
+    "DiagramFormat",
+    "DiagramInvalidReason",
     "DiagramValidationError",
+    "FencedDiagram",
+    "InlineDiagram",
     "MermaidRenderer",
     "MermaidSpec",
     "RenderedDiagram",
+    "fence_closed",
+    "fence_format",
+    "fenced_diagrams",
+    "inline_diagrams",
+    "mermaid_script",
     "render_chart",
     "render_chart_svg",
+    "scale_to_fit",
     "validate",
     "validate_chart",
     "validate_mermaid",

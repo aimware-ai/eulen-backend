@@ -214,3 +214,44 @@ async def test_a_document_docx_embeds_a_chart_and_carries_what_has_no_picture_as
     assert "Diagram, as its source text:" in texts
     assert mermaid in texts
     assert chart not in texts
+
+
+@renders
+async def test_a_deck_pptx_embeds_a_chart_and_carries_what_has_no_picture_as_source(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    mach: uuid.UUID,
+    stored: WorkspaceRuntime,
+    bucket: ObjectStorage,
+) -> None:
+    """§16.4's slide-deck row with §16.4.1's diagrams: the chart as a picture beside its
+    bullets, and the Mermaid diagram — no renderer is configured here — as its labelled
+    source."""
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    chart = '{"kind": "bar", "categories": ["a"], "series": [{"name": "n", "values": [1]}]}'
+    mermaid = "graph TD; A-->B"
+    document_id = await _document(
+        api,
+        "slides",
+        {
+            "slides": [
+                {
+                    "title": "Chart",
+                    "bullets": ["one"],
+                    "diagram": {"format": "chart", "spec": chart},
+                },
+                {"title": "Flow", "diagram": {"format": "mermaid", "spec": mermaid}},
+            ]
+        },
+    )
+
+    pptx = await _rendered(api, api_app, stored, bucket, "document", document_id, "pptx")
+    pdf = await _rendered(api, api_app, stored, bucket, "document", document_id, "pdf")
+
+    first, second = Presentation(io.BytesIO(pptx)).slides
+    assert [shape.shape_type for shape in first.shapes].count(MSO_SHAPE_TYPE.PICTURE) == 1
+    texts = [shape.text_frame.text for shape in second.shapes if shape.has_text_frame]
+    assert "Diagram, as its source text:" in texts[-1]
+    assert mermaid in texts[-1]
+    assert pdf.startswith(b"%PDF")

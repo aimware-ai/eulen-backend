@@ -106,6 +106,7 @@ from eulen.knowledge.scope import Scope
 from eulen.knowledge.silos import Silo
 from eulen.knowledge.sources import SourceRequest
 from eulen.memory import service as memory_service
+from eulen.workspace.diagrams import inline_diagrams
 
 logger = logging.getLogger(__name__)
 
@@ -385,6 +386,7 @@ class TurnRunner:
         knowledge: KnowledgeRuntime,
         context_budget: int,
         embed: EmbedFn | None = None,
+        diagram_max_characters: int = 20_000,
     ) -> None:
         self._database = database
         self._metered = metered
@@ -392,6 +394,8 @@ class TurnRunner:
         self._knowledge = knowledge
         self._budget = context_budget
         self._embed = embed
+        self._diagram_max_characters = diagram_max_characters
+        """`diagram_max_characters`, the bound an answer's diagram blocks are judged by."""
 
     def effort(self, dial: ReasoningTemperature) -> ReasoningEffort:
         """The wire effort this runner sends for a chat turn (§9.5, §32.34).
@@ -955,6 +959,13 @@ class TurnRunner:
                 extra={"generation_id": generation_id},
             )
             return
+
+        # After persistence, so the entries match what `GET /v1/threads/{id}` returns for the
+        # message — and judged on the answer as released, which on a grounded turn is the
+        # verified text rather than what streamed from the provider.
+        judged = inline_diagrams(record.answer, max_characters=self._diagram_max_characters)
+        if judged:
+            yield await self._publish(generation_id, streaming.diagrams(judged))
 
         if stopped_by is not None:
             yield await self._publish(

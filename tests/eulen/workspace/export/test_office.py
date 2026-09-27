@@ -6,12 +6,14 @@ from __future__ import annotations
 
 import io
 import uuid
+from typing import Any
 
 from docx import Document as DocxDocument
 from docx.shared import Emu
 from openpyxl import load_workbook
 from PIL import Image
 from pptx import Presentation
+from pptx.enum.shapes import MSO_SHAPE_TYPE
 
 from eulen.accounts.models import Language
 from eulen.workspace.diagrams import RASTER_SCALE, RenderedDiagram
@@ -38,6 +40,9 @@ from eulen.workspace.writer_content import (
     Slide,
     SlidesContent,
 )
+
+SLIDE_WIDTH = 9_144_000
+"""python-pptx's default template: a 10-inch slide, in EMU."""
 
 ARABIC_HEADING = "مقدمة"
 ARABIC_PARAGRAPH = "هذا مثال على نص باللغة العربية لاختبار التصدير."
@@ -342,7 +347,7 @@ def test_pptx_export_produces_a_reopenable_presentation() -> None:
     content = SlidesContent(
         slides=(Slide(title="Overview", bullets=("Point one", "Point two"), notes="speaker notes"),)
     )
-    data = render_slides_pptx(content)
+    data = render_slides_pptx(content, language=Language.EN, diagrams={})
     reopened = Presentation(io.BytesIO(data))
     assert len(reopened.slides) == 1
     slide = reopened.slides[0]
@@ -350,8 +355,102 @@ def test_pptx_export_produces_a_reopenable_presentation() -> None:
 
 
 def test_pptx_export_sets_rtl_on_an_arabic_slide_title() -> None:
-    content = SlidesContent(slides=(Slide(title=ARABIC_HEADING, bullets=(ARABIC_PARAGRAPH,)),))
-    data = render_slides_pptx(content)
+    content = SlidesContent(
+        slides=(Slide(title=ARABIC_HEADING, bullets=(ARABIC_PARAGRAPH,), notes=ARABIC_PARAGRAPH),)
+    )
+    data = render_slides_pptx(content, language=Language.AR, diagrams={})
     reopened = Presentation(io.BytesIO(data))
     title_paragraph = reopened.slides[0].shapes.title.text_frame.paragraphs[0]
     assert title_paragraph._p.get_or_add_pPr().get("rtl") == "1"
+    notes = reopened.slides[0].notes_slide.notes_text_frame.paragraphs[0]
+    assert notes._p.get_or_add_pPr().get("rtl") == "1"
+
+
+# --------------------------------------------------------------- a slide's diagram ---
+
+SLIDE_DIAGRAM = DiagramBlock(format="mermaid", spec="flowchart TD\n  A --> B")
+
+
+def _picture(width: int, height: int) -> RenderedDiagram:
+    return RenderedDiagram(
+        data=_png(width * RASTER_SCALE, height * RASTER_SCALE),
+        media_type="image/png",
+        width=width,
+        height=height,
+    )
+
+
+def _deck(
+    *slides: Slide, diagrams: dict[int, RenderedDiagram], language: Language = Language.EN
+) -> Any:
+    return Presentation(
+        io.BytesIO(
+            render_slides_pptx(SlidesContent(slides=slides), language=language, diagrams=diagrams)
+        )
+    )
+
+
+def _body_shapes(slide: Any) -> list[Any]:
+    return [shape for shape in slide.shapes if shape.shape_id != slide.shapes.title.shape_id]
+
+
+def test_a_diagram_sits_beside_the_bullets_after_them_in_reading_order() -> None:
+    """Left to right: bullets, then the diagram. Right to left: mirrored, so an Arabic slide's
+    bullets are read first, from the right."""
+    english = _deck(
+        Slide(title="Cycle", bullets=("one",), diagram=SLIDE_DIAGRAM),
+        diagrams={0: _picture(400, 300)},
+    ).slides[0]
+    arabic = _deck(
+        Slide(title=ARABIC_HEADING, bullets=(ARABIC_PARAGRAPH,), diagram=SLIDE_DIAGRAM),
+        diagrams={0: _picture(400, 300)},
+        language=Language.AR,
+    ).slides[0]
+
+    for slide, bullets_first in ((english, True), (arabic, False)):
+        bullets, picture = sorted(
+            _body_shapes(slide), key=lambda shape: shape.shape_type == MSO_SHAPE_TYPE.PICTURE
+        )
+        assert picture.shape_type == MSO_SHAPE_TYPE.PICTURE
+        assert (bullets.left < picture.left) is bullets_first
+        assert bullets.width < SLIDE_WIDTH // 2
+
+
+def test_a_diagram_alone_takes_the_body_and_leaves_no_empty_placeholder() -> None:
+    deck = _deck(
+        Slide(title="Only a diagram", diagram=SLIDE_DIAGRAM), diagrams={0: _picture(900, 300)}
+    )
+
+    (picture,) = _body_shapes(deck.slides[0])
+
+    assert picture.shape_type == MSO_SHAPE_TYPE.PICTURE
+    # Wider than half the slide: it was given the whole body, fitted to its width.
+    assert picture.width > SLIDE_WIDTH // 2
+    assert abs(picture.width / picture.height - 3) < 0.01
+
+
+def test_a_small_diagram_is_enlarged_no_further_than_it_was_drawn() -> None:
+    deck = _deck(Slide(title="Tiny", diagram=SLIDE_DIAGRAM), diagrams={0: _picture(100, 50)})
+
+    (picture,) = _body_shapes(deck.slides[0])
+
+    assert picture.width == 100 * RASTER_SCALE * EMU_PER_CSS_PIXEL
+
+
+def test_a_slide_diagram_with_no_picture_carries_its_labelled_source() -> None:
+    deck = _deck(Slide(title="Source", bullets=("x",), diagram=SLIDE_DIAGRAM), diagrams={})
+
+    bullets, source = _body_shapes(deck.slides[0])
+
+    assert bullets.text_frame.text == "x"
+    label, spec = source.text_frame.paragraphs[:2]
+    assert label.text == "Diagram, as its source text:"
+    assert spec.text == "flowchart TD\v  A --> B"
+    assert all(run.font.name == MONOSPACE for run in spec.runs)
+
+
+def test_a_slide_with_nothing_in_its_body_leaves_no_empty_placeholder() -> None:
+    """PowerPoint shows an empty body placeholder as "Click to add text" to the student."""
+    deck = _deck(Slide(title="Section break"), diagrams={})
+
+    assert _body_shapes(deck.slides[0]) == []

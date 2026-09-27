@@ -179,6 +179,56 @@ async def test_the_thread_reads_back_with_its_branch_counts(
     assert body["messages"][0]["branch_position"] == 1
 
 
+# ------------------------------------------------------------------ diagrams (§16.4.1) ---
+
+DIAGRAM_ANSWER = (
+    "Here is how it flows.\n\n```mermaid\nflowchart TD\n  A[Prophase] --> B[Metaphase]\n```\n\n"
+    "```mermaid\nflowchart TD\n  A --> B\n  click A callback\n```\n\n"
+    '```chart\n{"kind": "bar", "categories": ["G1", "S"], '
+    '"series": [{"name": "hours", "values": [11, 8]}]}\n```\n'
+)
+
+
+async def test_an_answers_diagrams_are_judged_before_it_is_declared_finished(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID
+) -> None:
+    """§16.4.1 for chat: a specification that fails validation is never drawn. The text has
+    already streamed, so the judgment arrives on its own event — after the answer, before
+    `done` — and the thread returns the same entries to a client that reads it later."""
+    install(api_app, answering([DIAGRAM_ANSWER[:40], DIAGRAM_ANSWER[40:]]))
+    thread_id = await _thread(api)
+
+    events = _events(await _send(api, thread_id, "show me the cell cycle"))
+    kinds = [kind for kind, _ in events]
+
+    assert kinds[-2:] == [EventKind.DIAGRAMS.value, EventKind.DONE.value]
+    streamed = events[-2][1]["diagrams"]
+    assert [
+        (entry["ordinal"], entry["format"], entry["status"], entry["reason"]) for entry in streamed
+    ] == [
+        (0, "mermaid", "valid", None),
+        (1, "mermaid", "invalid", "disallowed_construct"),
+        (2, "chart", "valid", None),
+    ]
+    assert streamed[0]["svg"] is None
+    assert streamed[2]["svg"].startswith("<svg")
+
+    thread = (await api.get(f"/v1/threads/{thread_id}", headers=bearer(TOKEN))).json()
+    user, assistant = thread["messages"]
+    assert assistant["diagrams"] == streamed
+    assert user["diagrams"] == []
+
+
+async def test_an_answer_with_no_diagram_sends_no_diagram_event(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    thread_id = await _thread(api)
+
+    kinds = [kind for kind, _ in _events(await _send(api, thread_id, "what is mitosis?"))]
+
+    assert EventKind.DIAGRAMS.value not in kinds
+
+
 # ------------------------------------------------------------------- §7.3's actions ---
 
 

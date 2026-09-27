@@ -99,6 +99,7 @@ from eulen.security import CorrelationThresholds, RateLimiter, TurnstileVerifier
 from eulen.security.headers import SecurityHeadersMiddleware, cors_middleware
 from eulen.worker import queue_of, redis_settings
 from eulen.workspace.cards_router import router as cards_router
+from eulen.workspace.diagrams_router import router as diagrams_router
 from eulen.workspace.export_router import router as export_router
 from eulen.workspace.library_router import router as library_router
 from eulen.workspace.reference_manager_router import router as reference_manager_router
@@ -387,6 +388,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     app.include_router(writer_router)
     app.include_router(cards_router)
     app.include_router(export_router)
+    app.include_router(diagrams_router)
     app.include_router(reference_manager_router)
     app.include_router(retention_router)
     # Outside `/v1` and out of the published schema: machine-only administrative

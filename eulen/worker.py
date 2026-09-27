@@ -671,10 +671,10 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         credits=metering,
         max_tries=MAX_TRIES,
         diagrams=MermaidRenderer(
-            cdp_url=settings.diagram_render_cdp_url,
+            browser_url=settings.diagram_render_browser_url,
             timeout_seconds=settings.diagram_render_timeout_seconds,
         ),
-        diagram_max_characters=settings.diagram_mermaid_max_characters,
+        diagram_max_characters=settings.diagram_max_characters,
     )
 
     # §17's two jobs. The notifier is built from the same three collaborators the `api`

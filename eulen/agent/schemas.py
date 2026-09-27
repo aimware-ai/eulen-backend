@@ -20,6 +20,7 @@ from eulen.agent.models import (
     TaskKind,
     TaskStatus,
 )
+from eulen.workspace.diagrams import InlineDiagram
 
 # --------------------------------------------------------------------- Deep Research ---
 
@@ -67,6 +68,9 @@ class CouncilTakeResponse(BaseModel):
     stage: str
     agent_role: str | None
     content: str
+    diagrams: tuple[InlineDiagram, ...] = ()
+    """This take's diagram blocks, judged exactly as a chat answer's are (§16.4.1) — see
+    `MessageResponse.diagrams` for how a client draws them."""
 
 
 class CouncilResponse(BaseModel):

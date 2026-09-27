@@ -1,0 +1,5 @@
+# The vendored Mermaid build is verified byte-for-byte against the integrity hash
+# eulen/workspace/diagrams.py states and publishes (§16.4.1): never normalise its line
+# endings, and never diff or count it as this repository's own code.
+eulen/workspace/assets/mermaid.min.js -text -diff linguist-vendored
+deploy/diagram-browser/serve.sh text eol=lf

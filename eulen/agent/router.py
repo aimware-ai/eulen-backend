@@ -77,6 +77,7 @@ from eulen.chat.schemas import ThreadPage, ThreadResponse
 from eulen.data.engine import Database
 from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.worker import queue_for
+from eulen.workspace.diagrams import inline_diagrams
 
 logger = logging.getLogger(__name__)
 
@@ -295,7 +296,12 @@ async def start_council(
     if not await _dispatch(runtime, RUN_COUNCIL, session_id):
         await _abandon_council(runtime, session_id, principal.entitlements.subscription)
         raise errors.provider_unavailable()
-    return await _council_response(runtime.database, session_id, principal.user_id)
+    return await _council_response(
+        runtime.database,
+        session_id,
+        principal.user_id,
+        diagram_max_characters=runtime.settings.diagram_max_characters,
+    )
 
 
 async def _abandon_council(
@@ -316,11 +322,20 @@ async def get_council(
     request: Request, principal: PrincipalDep, session_id: uuid.UUID
 ) -> CouncilResponse:
     runtime = runtime_of(request)
-    return await _council_response(runtime.database, session_id, principal.user_id)
+    return await _council_response(
+        runtime.database,
+        session_id,
+        principal.user_id,
+        diagram_max_characters=runtime.settings.diagram_max_characters,
+    )
 
 
 async def _council_response(
-    database: Database, session_id: uuid.UUID, user_id: uuid.UUID
+    database: Database,
+    session_id: uuid.UUID,
+    user_id: uuid.UUID,
+    *,
+    diagram_max_characters: int,
 ) -> CouncilResponse:
     async with database.session() as session:
         found = await session.get(CouncilSession, session_id)
@@ -340,6 +355,7 @@ async def _council_response(
                     stage=take.stage.value,
                     agent_role=take.agent_role,
                     content=take.content,
+                    diagrams=inline_diagrams(take.content, max_characters=diagram_max_characters),
                 )
                 for take in takes.scalars().all()
             ],
