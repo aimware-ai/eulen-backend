@@ -6,10 +6,13 @@ every cited passage's source is appended (`references.py`), because a DOCX expor
 student submits and a stripped citation would silently discard the attribution the document
 earned.
 
-**A diagram is carried as its specification** (§16.4.1), labelled as such and set in a
-monospaced face, until rendering diagrams to images for export is decided (an open item in
-`EULEN_BACKEND_IMPLEMENTATION_PLAN.md`). Writing a placeholder in its place would drop what
-the student wrote from the one copy they hand in.
+**A diagram is embedded as the PNG the export job rendered** (§16.4.1): a chart always,
+rasterised by `pdf_export.rasterise` so it matches the PDF's; a Mermaid diagram wherever the
+deployment configured its renderer. It is laid out at its own size, scaled down only to fit
+the page's text width. **Where there is no picture** — Mermaid with no renderer, or a
+specification that fails validation — the diagram is carried as its specification, labelled
+as such and set in a monospaced face. Writing a placeholder in its place would drop what the
+student wrote from the one copy they hand in.
 """
 
 from __future__ import annotations
@@ -19,10 +22,13 @@ import uuid
 from collections.abc import Mapping
 
 from docx import Document as DocxDocument
+from docx.document import Document as DocxDocumentType
+from docx.shared import Emu
 from docx.text.paragraph import Paragraph as DocxParagraph
 
 from eulen.accounts.copy import EXPORT_DIAGRAM_SOURCE, EXPORT_REFERENCES
 from eulen.accounts.models import Language
+from eulen.workspace.diagrams import RenderedDiagram
 from eulen.workspace.export.bidi import (
     apply_docx_paragraph_direction,
     apply_docx_run_direction,
@@ -41,6 +47,9 @@ from eulen.workspace.writer_content import (
 MONOSPACE = "Courier New"
 """A face every Office install carries, so a diagram's source keeps its alignment."""
 
+EMU_PER_CSS_PIXEL = 9_525
+"""914,400 EMU to the inch over CSS's 96 pixels to the inch."""
+
 
 def render_doc_docx(
     content: DocContent,
@@ -48,13 +57,16 @@ def render_doc_docx(
     title: str,
     language: Language,
     sources: Mapping[uuid.UUID, Source],
+    diagrams: Mapping[int, RenderedDiagram],
 ) -> bytes:
+    """`diagrams` maps a diagram block's index in `content.blocks` to its rendered PNG."""
     document = DocxDocument()
+    text_width = _text_width(document)
     heading = document.add_heading(title, level=0)
     apply_docx_paragraph_direction(heading, rtl=is_rtl(title))
     references = collect(content, sources=sources, language=language)
 
-    for block in content.blocks:
+    for index, block in enumerate(content.blocks):
         if isinstance(block, HeadingBlock):
             heading = document.add_heading(block.text, level=block.level)
             apply_docx_paragraph_direction(heading, rtl=is_rtl(block.text))
@@ -65,11 +77,16 @@ def render_doc_docx(
             for item in block.items:
                 _add_runs(document.add_paragraph(style=style), item, references)
         elif isinstance(block, DiagramBlock):
-            label = EXPORT_DIAGRAM_SOURCE.resolve(language)
-            labelled = document.add_paragraph(label)
-            apply_docx_paragraph_direction(labelled, rtl=is_rtl(label))
-            source = document.add_paragraph()
-            source.add_run(block.spec).font.name = MONOSPACE
+            rendered = diagrams.get(index)
+            if rendered is not None:
+                width = round(rendered.width * EMU_PER_CSS_PIXEL)
+                document.add_picture(io.BytesIO(rendered.data), width=Emu(min(width, text_width)))
+            else:
+                label = EXPORT_DIAGRAM_SOURCE.resolve(language)
+                labelled = document.add_paragraph(label)
+                apply_docx_paragraph_direction(labelled, rtl=is_rtl(label))
+                source = document.add_paragraph()
+                source.add_run(block.spec).font.name = MONOSPACE
 
     if references.lines:
         heading_text = EXPORT_REFERENCES.resolve(language)
@@ -82,6 +99,16 @@ def render_doc_docx(
     buffer = io.BytesIO()
     document.save(buffer)
     return buffer.getvalue()
+
+
+def _text_width(document: DocxDocumentType) -> int:
+    """The width between the margins, which no picture is laid out wider than."""
+    section = document.sections[-1]
+    page, left, right = section.page_width, section.left_margin, section.right_margin
+    assert page is not None and left is not None and right is not None, (
+        "python-docx's default template sets the page size and both margins"
+    )
+    return page - left - right
 
 
 def _add_runs(paragraph: DocxParagraph, runs: tuple[Run, ...], references: References) -> None:

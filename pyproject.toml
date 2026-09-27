@@ -162,6 +162,18 @@ dependencies = [
     "openpyxl>=3.1",
     "python-pptx>=1.0",
     "weasyprint>=63.0",
+    # A chart in a DOCX export (§16.4.1): DOCX cannot hold SVG, so the chart WeasyPrint draws
+    # for PDF is drawn as a one-page PDF and rendered to PNG by `pypdfium2` — PDFium, the
+    # rasteriser `eulen/knowledge/ingestion/ocr.py`'s `render_pages` already uses for page
+    # images, which is the function the export calls. Declared here because both paths import
+    # it directly: it previously reached the tree only through `docling`, in the `ingest`
+    # group, which the worker that renders exports never installs. Rasterising through
+    # WeasyPrint rather than a standalone SVG renderer is deliberate — WeasyPrint's
+    # fontconfig matching picks a weight-correct Arabic face, where `resvg` (evaluated
+    # 2026-09-27) falls back to the first installed face with the glyph, Kufi Black
+    # included. Licence: Apache-2.0 or BSD-3-Clause; PDFium itself BSD-3 (§28's standing
+    # check).
+    "pypdfium2>=5.13",
     # Reading a model-written report back into structure for export (§16.4): a Deep
     # Research report, an agent task's result and a Council synthesis are stored as the
     # Markdown the model wrote, and `eulen/workspace/export/message_content.py` turns them

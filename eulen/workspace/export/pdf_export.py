@@ -15,11 +15,17 @@ matters as much as the shaper: without one carrying Arabic glyphs, Pango shapes 
 into boxes. `_BASE_STYLE` names Noto, which both environments install.
 
 References are rendered exactly as `docx_export.py` renders them — the same numbering and
-source lines (`references.py`). **A diagram is embedded as the SVG `eulen/workspace/diagrams.py`
-rendered** (§16.4.1), which WeasyPrint draws natively: a chart always, since it renders in pure
-Python, and a Mermaid diagram wherever the deployment configured the renderer. Where there is
-no SVG — Mermaid with no renderer, or a specification that fails validation — the diagram is
-carried as its labelled specification instead, exactly as DOCX carries every diagram.
+source lines (`references.py`). **A diagram is embedded as the picture `eulen/workspace/diagrams.py`
+rendered** (§16.4.1): a chart always, as SVG WeasyPrint draws natively, since it renders in pure
+Python; a Mermaid diagram as the PNG the deployment's renderer captured, wherever one is
+configured. Where there is no picture — Mermaid with no renderer, or a specification that fails
+validation — the diagram is carried as its labelled specification instead, exactly as DOCX
+carries it.
+
+**`rasterise` is how DOCX gets a chart.** DOCX cannot hold SVG, and the one renderer in this
+stack that shapes Arabic is WeasyPrint's (§32.18), so a chart bound for DOCX is drawn here as a
+one-page PDF and that page rendered to PNG — the chart a student sees in the DOCX is the chart
+this module draws in the PDF, down to the fonts its Arabic labels are shaped in.
 """
 
 from __future__ import annotations
@@ -28,10 +34,12 @@ import base64
 import uuid
 from collections.abc import Mapping
 from html import escape
-from typing import Any
+from typing import Any, Final
 
 from eulen.accounts.copy import EXPORT_DIAGRAM_SOURCE, EXPORT_REFERENCES
 from eulen.accounts.models import Language
+from eulen.knowledge.ingestion.ocr import render_pages
+from eulen.workspace.diagrams import RASTER_SCALE, RenderedDiagram
 from eulen.workspace.export.bidi import is_rtl
 from eulen.workspace.export.references import References, Source, collect
 from eulen.workspace.writer_content import (
@@ -97,9 +105,9 @@ def _doc_html(
     title: str,
     language: Language,
     sources: Mapping[uuid.UUID, Source],
-    diagrams: Mapping[int, bytes],
+    diagrams: Mapping[int, RenderedDiagram],
 ) -> str:
-    """`diagrams` maps a diagram block's index in `content.blocks` to its rendered SVG."""
+    """`diagrams` maps a diagram block's index in `content.blocks` to its rendered picture."""
     parts: list[str] = [f"<h1{_direction_attr(title)}>{escape(title)}</h1>"]
     references = collect(content, sources=sources, language=language)
 
@@ -116,11 +124,7 @@ def _doc_html(
         elif isinstance(block, DiagramBlock):
             rendered = diagrams.get(index)
             if rendered is not None:
-                encoded = base64.b64encode(rendered).decode("ascii")
-                parts.append(
-                    '<figure class="diagram">'
-                    f'<img alt="" src="data:image/svg+xml;base64,{encoded}"></figure>'
-                )
+                parts.append(f'<figure class="diagram">{_image_html(rendered)}</figure>')
             else:
                 label = EXPORT_DIAGRAM_SOURCE.resolve(language)
                 parts.append(f"<p{_direction_attr(label)}><em>{escape(label)}</em></p>")
@@ -137,6 +141,20 @@ def _doc_html(
         )
 
     return f"<html><head><style>{_BASE_STYLE}</style></head><body>{''.join(parts)}</body></html>"
+
+
+def _image_html(rendered: RenderedDiagram) -> str:
+    """An `<img>` laid out at the diagram's own size, however many pixels its PNG holds.
+
+    Without the width a `RASTER_SCALE` PNG would be laid out at twice its size; with it,
+    and `max-width: 100%` from `_BASE_STYLE`, a diagram wider than the page is scaled to
+    fit, keeping its proportions.
+    """
+    encoded = base64.b64encode(rendered.data).decode("ascii")
+    return (
+        f'<img alt="" style="width: {rendered.width:g}px" '
+        f'src="data:{rendered.media_type};base64,{encoded}">'
+    )
 
 
 def _runs_html(tag: str, runs: tuple[Run, ...], references: References) -> str:
@@ -161,7 +179,7 @@ def render_doc_pdf(
     title: str,
     language: Language,
     sources: Mapping[uuid.UUID, Source],
-    diagrams: Mapping[int, bytes],
+    diagrams: Mapping[int, RenderedDiagram],
 ) -> bytes:
     html = _doc_html(content, title=title, language=language, sources=sources, diagrams=diagrams)
     return bytes(_weasyprint_html()(string=html).write_pdf())
@@ -191,4 +209,31 @@ def render_slides_pdf(content: SlidesContent) -> bytes:
     return bytes(_weasyprint_html()(string=html).write_pdf())
 
 
-__all__ = ["render_doc_pdf", "render_slides_pdf"]
+_CSS_PIXELS_PER_INCH: Final = 96
+"""CSS fixes an inch at 96 pixels, so a page rendered at `RASTER_SCALE` × 96 dpi holds
+`RASTER_SCALE` device pixels per CSS pixel."""
+
+
+def rasterise(rendered: RenderedDiagram) -> RenderedDiagram:
+    """`rendered` as a PNG at `RASTER_SCALE`, drawn by WeasyPrint on a page its own size.
+
+    A PNG is returned unchanged. An SVG is laid out exactly as `_doc_html` lays it out, on a
+    page with no margin, and that page is rendered by `render_pages` — the rasteriser the
+    ingestion path already uses for PDF pages — at `RASTER_SCALE` pixels per CSS pixel.
+    """
+    if rendered.media_type == "image/png":
+        return rendered
+    html = (
+        "<html><head><style>"
+        f"@page {{ size: {rendered.width:g}px {rendered.height:g}px; margin: 0; }}"
+        "html, body { margin: 0; } img { display: block; }"
+        f"</style></head><body>{_image_html(rendered)}</body></html>"
+    )
+    pdf = bytes(_weasyprint_html()(string=html).write_pdf())
+    (page,) = render_pages(pdf, pages=(1,), dpi=RASTER_SCALE * _CSS_PIXELS_PER_INCH)
+    return RenderedDiagram(
+        data=page.content, media_type="image/png", width=rendered.width, height=rendered.height
+    )
+
+
+__all__ = ["rasterise", "render_doc_pdf", "render_slides_pdf"]

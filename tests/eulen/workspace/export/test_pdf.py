@@ -22,9 +22,12 @@ import uuid
 from typing import Any
 
 import pytest
+from PIL import Image
 from pypdf import PdfReader
 
 from eulen.accounts.models import Language
+from eulen.workspace import diagrams
+from eulen.workspace.diagrams import RASTER_SCALE, RenderedDiagram
 from eulen.workspace.export.pdf_export import _doc_html, _slides_html
 from eulen.workspace.export.references import Source
 from eulen.workspace.writer_content import (
@@ -129,22 +132,37 @@ def test_a_diagram_is_carried_as_its_labelled_source() -> None:
     assert "[Diagram" not in html
 
 
-def test_a_rendered_diagram_is_embedded_as_its_svg_and_its_source_is_not_printed() -> None:
-    """§16.4.1: where the job rendered one, the PDF carries the picture, not the text."""
+def test_a_rendered_diagram_is_embedded_as_its_picture_and_its_source_is_not_printed() -> None:
+    """§16.4.1: where the job rendered one, the PDF carries the picture, not the text — a
+    chart as its SVG, a Mermaid diagram as its PNG, each laid out at its own CSS size."""
     svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'
+    png = b"\x89PNG\r\n\x1a\n"
     content = DocContent(
         blocks=(
             DiagramBlock(format="chart", spec="{}"),
             DiagramBlock(format="mermaid", spec="graph TD\n  A --> B"),
+            DiagramBlock(format="mermaid", spec="graph LR\n  C --> D"),
         )
     )
+    rendered = {
+        0: RenderedDiagram(data=svg, media_type="image/svg+xml", width=10, height=10),
+        1: RenderedDiagram(data=png, media_type="image/png", width=240.5, height=80),
+    }
 
-    html = _doc_html(content, title="t", language=Language.EN, sources={}, diagrams={0: svg})
+    html = _doc_html(content, title="t", language=Language.EN, sources={}, diagrams=rendered)
 
-    assert f"data:image/svg+xml;base64,{base64.b64encode(svg).decode()}" in html
-    # The second had no rendering (no Mermaid renderer configured): its source instead.
+    assert (
+        '<img alt="" style="width: 10px" '
+        f'src="data:image/svg+xml;base64,{base64.b64encode(svg).decode()}">'
+    ) in html
+    assert (
+        '<img alt="" style="width: 240.5px" '
+        f'src="data:image/png;base64,{base64.b64encode(png).decode()}">'
+    ) in html
+    # The third had no rendering (no Mermaid renderer configured): its source instead.
     assert html.count('<pre dir="ltr">') == 1
-    assert "graph TD" in html
+    assert "graph LR" in html
+    assert "graph TD" not in html
 
 
 def test_an_arabic_slide_is_marked_right_to_left() -> None:
@@ -226,6 +244,65 @@ def test_a_slide_deck_renders_one_page_per_slide() -> None:
     assert set(_arabic_letters(ARABIC_HEADING)) <= set(
         _arabic_letters(reader.pages[1].extract_text())
     )
+
+
+ARABIC_CHART = diagrams.validate_chart(
+    {
+        "kind": "bar",
+        "title": "درجات الطلاب",
+        "categories": ["الفصل الأول", "الفصل الثاني"],
+        "series": [{"name": "٢٠٢٦", "values": [3.0, 5.0]}],
+    }
+)
+
+
+@renders
+def test_a_charts_arabic_labels_reach_the_pdf_through_an_arabic_font() -> None:
+    """§16.4.1's RTL obligation for a chart: its Arabic labels are shaped by WeasyPrint like
+    any other Arabic in the document — the same drawing `rasterise` turns into DOCX's PNG."""
+    from eulen.workspace.export.pdf_export import render_doc_pdf
+
+    data = render_doc_pdf(
+        DocContent(blocks=(DiagramBlock(format="chart", spec=ARABIC_CHART.model_dump_json()),)),
+        title="t",
+        language=Language.AR,
+        sources={},
+        diagrams={0: diagrams.render_chart(ARABIC_CHART)},
+    )
+
+    reader = PdfReader(io.BytesIO(data))
+    assert set(_arabic_letters("درجات الطلاب الفصل الأول الثاني")) <= set(
+        _arabic_letters(reader.pages[0].extract_text())
+    )
+    assert any("Arabic" in name or "Naskh" in name for name in _fonts(reader)), _fonts(reader)
+
+
+@renders
+def test_a_chart_rasterises_to_a_png_at_the_raster_scale_with_its_labels_drawn() -> None:
+    """DOCX's chart: a PNG `RASTER_SCALE` times the chart's layout size, with ink where the
+    title is — a missing font draws a chart with no words at all, and nothing else would
+    notice."""
+    from eulen.workspace.export.pdf_export import rasterise
+
+    chart = diagrams.render_chart(ARABIC_CHART)
+    rasterised = rasterise(chart)
+
+    assert rasterised.media_type == "image/png"
+    assert (rasterised.width, rasterised.height) == (chart.width, chart.height)
+    image = Image.open(io.BytesIO(rasterised.data)).convert("L")
+    # Within a pixel: PDFium rounds a page's point size up to whole pixels.
+    assert abs(image.width - chart.width * RASTER_SCALE) <= 1
+    assert abs(image.height - chart.height * RASTER_SCALE) <= 1
+    title_band = image.crop((0, 0, image.width, 36 * RASTER_SCALE))
+    assert min(title_band.tobytes()) < 128, "the title drew no ink"
+
+
+def test_rasterising_a_png_returns_it_unchanged() -> None:
+    from eulen.workspace.export.pdf_export import rasterise
+
+    png = RenderedDiagram(data=b"png", media_type="image/png", width=1, height=1)
+
+    assert rasterise(png) is png
 
 
 def test_loading_the_exporter_leaves_pillows_decoding_strict() -> None:

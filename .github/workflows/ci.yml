@@ -203,16 +203,40 @@ jobs:
 
       # WeasyPrint shapes PDF text through Pango and HarfBuzz, which are system libraries, and
       # Arabic needs a font that carries it (§32.18) — `fonts-noto-core` supplies Noto Sans and
-      # Noto Naskh Arabic, the faces `pdf_export.py` names. Installed, then *imported* as a
-      # step of its own, so a missing library fails the build by name here instead of letting
-      # §29.2's Arabic PDF test skip. The deployed image declares the same packages in
-      # `nixpacks.toml`.
+      # Noto Naskh Arabic, the faces `pdf_export.py` names. The same engine rasterises a
+      # DOCX export's charts (§16.4.1). Installed, then *imported* as a step of its own, so a
+      # missing library fails the build by name here instead of letting §29.2's Arabic PDF
+      # test skip. The deployed image declares the same packages in `nixpacks.toml`.
       - name: PDF export's system libraries
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
             libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-noto-core
           uv run --frozen python -c "import weasyprint; print('WeasyPrint', weasyprint.__version__)"
+
+      # §16.4.1's Mermaid renders reach a hosted Chromium over CDP in a deployment; the tests
+      # stand one up locally from Playwright's own headless shell, which never enters the
+      # deployed image (`playwright` is a client only there — `pyproject.toml`). Installed,
+      # then *launched* as a step of its own, so a missing browser fails the build by name here
+      # instead of letting `tests/eulen/workspace/test_diagrams.py`'s renders skip.
+      - name: Mermaid rendering's browser
+        run: |
+          uv run --frozen playwright install --with-deps --only-shell chromium
+          uv run --frozen python - <<'PY'
+          import asyncio
+
+          from playwright.async_api import async_playwright
+
+
+          async def launch() -> None:
+              async with async_playwright() as driver:
+                  browser = await driver.chromium.launch()
+                  print("Chromium", browser.version)
+                  await browser.close()
+
+
+          asyncio.run(launch())
+          PY
 
       # The selection reaches the shell as an environment variable rather than as an
       # interpolated expression, so a dispatch input is data to pytest and never script to

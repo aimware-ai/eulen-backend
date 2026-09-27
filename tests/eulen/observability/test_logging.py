@@ -220,6 +220,18 @@ def test_secret_collection_finds_credentials_and_connection_strings(
     assert "rediss://default:AXbQm9ZkQ0NkYw@cache.internal:6379" in values
 
 
+@pytest.mark.parametrize("variable", ["BROWSER_CDP_URL", "DIAGRAM_RENDER_CDP_URL"])
+def test_a_hosted_browser_endpoint_is_collected_as_a_secret(
+    monkeypatch: pytest.MonkeyPatch, production_settings: AppSettings, variable: str
+) -> None:
+    """Both hosted-browser endpoints carry their credential in the query string, where no
+    userinfo pattern looks, and a failed connection's exception quotes the endpoint."""
+    endpoint = "wss://browser.example/chromium?token=cdp-query-string-token"
+    monkeypatch.setenv(variable, endpoint)
+
+    assert endpoint in collect_secret_values(load_settings(Environment.PRODUCTION))
+
+
 def test_configure_logging_is_idempotent(production_settings: AppSettings) -> None:
     """Called twice, a line must appear once -- not twice."""
     redactor = build_redactor(production_settings)

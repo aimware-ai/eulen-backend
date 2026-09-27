@@ -28,6 +28,7 @@ from eulen.knowledge.corpus import EmbedManyFn
 from eulen.knowledge.models import CorpusChunk, CorpusDocument
 from eulen.workspace import bibliography, cards, diagrams, exports
 from eulen.workspace.export import (
+    rasterise,
     references,
     render_doc_docx,
     render_doc_pdf,
@@ -93,7 +94,8 @@ class WorkspaceJobs:
     export jobs, which reserve nothing, can be exercised without a metering engine."""
 
     diagrams: diagrams.MermaidRenderer | None = None
-    """The deployment's Mermaid renderer, for a PDF export to embed a diagram's SVG (§16.4.1)."""
+    """The deployment's Mermaid renderer, for a DOCX or PDF export to embed a diagram's
+    picture (§16.4.1)."""
 
     diagram_max_characters: int = 20_000
     """`diagram_mermaid_max_characters`, the bound a diagram is validated against."""
@@ -441,26 +443,34 @@ async def _render_doc(
     async with jobs.database.session() as session:
         language = await _language(session, owner_id)
         sources = await _sources(session, content)
+    rendered = await _rendered_diagrams(jobs, content)
     if export_format is ExportFormat.DOCX:
-        return render_doc_docx(content, title=title, language=language, sources=sources)
+        return render_doc_docx(
+            content,
+            title=title,
+            language=language,
+            sources=sources,
+            diagrams={index: rasterise(diagram) for index, diagram in rendered.items()},
+        )
     return render_doc_pdf(
-        content,
-        title=title,
-        language=language,
-        sources=sources,
-        diagrams=await _rendered_diagrams(jobs, content),
+        content, title=title, language=language, sources=sources, diagrams=rendered
     )
 
 
-async def _rendered_diagrams(jobs: WorkspaceJobs, content: DocContent) -> dict[int, bytes]:
-    """Each diagram block's SVG, by its position, for the PDF to embed (§16.4.1).
+async def _rendered_diagrams(
+    jobs: WorkspaceJobs, content: DocContent
+) -> dict[int, diagrams.RenderedDiagram]:
+    """Each diagram block's picture, by its position, for the export to embed (§16.4.1).
 
-    Rendered through `eulen/workspace/diagrams.py`, the decided renderers: a chart in pure
-    Python, always; a Mermaid diagram over the deployment's hosted Chromium, where one is
-    configured. A block with no SVG — Mermaid with no renderer, or a specification that no
-    longer validates — is simply absent here, and the PDF carries its labelled source instead.
+    Rendered through `eulen/workspace/diagrams.py`, the decided renderers: a chart as SVG in
+    pure Python, always; every Mermaid diagram as PNG in one session on the deployment's
+    hosted Chromium, where one is configured. A block with no picture — Mermaid with no
+    renderer, or a specification that no longer validates — is simply absent here, and the
+    export carries its labelled source instead. DOCX, which cannot hold SVG, rasterises the
+    charts; PDF embeds them as drawn.
     """
-    rendered: dict[int, bytes] = {}
+    rendered: dict[int, diagrams.RenderedDiagram] = {}
+    mermaid: dict[int, diagrams.MermaidSpec] = {}
     for index, block in enumerate(content.blocks):
         if not isinstance(block, DiagramBlock):
             continue
@@ -471,11 +481,14 @@ async def _rendered_diagrams(jobs: WorkspaceJobs, content: DocContent) -> dict[i
         except diagrams.DiagramValidationError:
             continue
         if isinstance(spec, diagrams.ChartSpec):
-            rendered[index] = diagrams.render_chart_svg(spec)
-        elif jobs.diagrams is not None:
-            svg = await jobs.diagrams.render(spec)
-            if svg is not None:
-                rendered[index] = svg
+            rendered[index] = diagrams.render_chart(spec)
+        else:
+            mermaid[index] = spec
+    if mermaid and jobs.diagrams is not None:
+        drawn = await jobs.diagrams.render(list(mermaid.values()))
+        for index, picture in zip(mermaid, drawn, strict=True):
+            if picture is not None:
+                rendered[index] = picture
     return rendered
 
 

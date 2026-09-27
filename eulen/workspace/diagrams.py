@@ -5,7 +5,7 @@
 diagrams and "a constrained chart schema" for plots. Both are validated server-side
 before either reaches a client — "a malformed diagram specification fails validation
 server-side and never reaches a client" is §11's own verification line for this phase —
-and both can be rendered server-side to SVG for export embedding.
+and both can be rendered server-side for export embedding.
 
 **Mermaid is validated structurally, not executed, to decide whether it is well-formed.**
 This module never runs Mermaid's own parser to check a specification; it checks the
@@ -26,14 +26,31 @@ or pie chart over labelled data — simple enough to draw as SVG directly, in bo
 Python, without a plotting library's fonts, backends and transitive weight for a shape
 this small.
 
+**What an export embeds is a `RenderedDiagram`** — SVG where the renderer drew vectors and
+the format can hold them (a chart in a PDF), PNG everywhere else. DOCX cannot hold SVG
+(`python-docx` embeds raster images only), so a chart bound for DOCX is rasterised by
+`eulen/workspace/export/pdf_export.py`'s `rasterise` — through the same WeasyPrint the PDF
+draws it with, so a chart looks the same in both files, Arabic labels included.
+
 **Mermaid rendering is genuinely optional, and unavailable is not an error** (§32.44).
 It runs the same hosted-Chromium-over-CDP pattern §32.43's rung 3 already uses
 (`eulen/knowledge/external/fetch.py`), on Eulen's own `DIAGRAM_RENDER_CDP_URL` rather than
 the fetch ladder's `BROWSER_CDP_URL` — the two connect to browsers for unrelated reasons
 and sharing one variable would make an operator's dashboard unable to tell a rendering
 outage from a retrieval one. With nothing configured, the diagram specification is still
-validated and still returned to a client's own renderer; only the pre-rendered SVG a
-DOCX/PDF/PPTX export would embed is what a missing value withholds.
+validated and still returned to a client's own renderer; only the picture a DOCX or PDF
+export would embed is what a missing value withholds, and the export carries the diagram's
+labelled source in its place.
+
+**The browser returns a PNG of the diagram, not its SVG.** Mermaid draws flowchart and class
+diagram labels as HTML inside `<foreignObject>`, which only a browser lays out: WeasyPrint's
+SVG renderer has no `foreignObject` at all, so an embedded Mermaid SVG would reach the PDF
+as empty boxes (measured 2026-09-27: every flowchart and class-diagram label is a
+`foreignObject`, none a `<text>`). Mermaid's SVG-text mode avoids that but breaks Arabic
+labels under a non-browser renderer (measured the same day: resvg dropped the first letter of
+each label to a line of its own). A screenshot of what Chromium drew is Mermaid rendered
+exactly as the student saw it, shaped by the browser's own text engine, and it embeds
+unchanged in either format.
 """
 
 from __future__ import annotations
@@ -42,10 +59,14 @@ import asyncio
 import json
 import logging
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Final, Literal
+from typing import TYPE_CHECKING, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+if TYPE_CHECKING:
+    from playwright.async_api import Page
 
 logger = logging.getLogger(__name__)
 
@@ -69,11 +90,11 @@ the renderer's own configuration, including the security level this module sets
 explicitly below. None of §16.4.1's four families needs any of this to be a correct
 diagram, so refusing it costs nothing a real diagram wants.
 
-`</?script` catches both directions of the tag, not only `<script`: `_mermaid_page`
-embeds this text inside an inline `<script>` block, and a `</script>` substring closes
-that block early regardless of the JS string context it sits inside — the failure
-`_script_safe_json`'s escaping is the load-bearing defence against, with this pattern
-as the second, independent layer rather than the only one.
+`</?script` catches both directions of the tag, not only `<script`. A specification is
+rendered by a client's own Mermaid as well as by `MermaidRenderer`, and markup that can
+open or close a script block has no place in any of §16.4.1's four families. The server's
+renderer never places the text in markup at all — it reaches Mermaid as a call argument —
+so this pattern protects every other renderer the specification reaches, not that one.
 """
 
 
@@ -168,6 +189,31 @@ def validate(
     return validate_chart(parsed)
 
 
+# ------------------------------------------------------------------ rendered output ---
+
+RASTER_SCALE: Final = 2
+"""Device pixels per CSS pixel in every PNG this module and its exporters produce.
+
+Two, as a high-density screen draws: a chart laid out six inches wide on a page prints at
+roughly 200 dpi, sharp on paper, while a large diagram's image stays a few hundred
+kilobytes rather than several megabytes."""
+
+
+@dataclass(frozen=True, slots=True)
+class RenderedDiagram:
+    """One diagram, drawn for an export to embed (§16.4.1).
+
+    `media_type` says what `data` holds: SVG where the renderer drew vectors and the export
+    can carry them, PNG otherwise. `width` and `height` are the diagram's layout size in CSS
+    pixels; a PNG holds `RASTER_SCALE` times as many in each dimension.
+    """
+
+    data: bytes
+    media_type: Literal["image/svg+xml", "image/png"]
+    width: float
+    height: float
+
+
 # --------------------------------------------------------------- chart SVG rendering ---
 
 _CHART_WIDTH: Final = 640
@@ -204,6 +250,16 @@ def render_chart_svg(chart: ChartSpec) -> bytes:
         f"{body}</svg>"
     )
     return svg.encode("utf-8")
+
+
+def render_chart(chart: ChartSpec) -> RenderedDiagram:
+    """A validated chart as the SVG `render_chart_svg` draws, with its layout size."""
+    return RenderedDiagram(
+        data=render_chart_svg(chart),
+        media_type="image/svg+xml",
+        width=_CHART_WIDTH,
+        height=_CHART_HEIGHT,
+    )
 
 
 def _render_cartesian(chart: ChartSpec) -> str:
@@ -327,110 +383,167 @@ def _render_pie(chart: ChartSpec) -> str:
     return "".join(parts)
 
 
-# ------------------------------------------------------------ Mermaid SVG rendering ---
+# ---------------------------------------------------------------- Mermaid rendering ---
 
-_MERMAID_SCRIPT_URL: Final = "https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"
-"""The one external fetch this module ever makes, and only when a Mermaid render is
-actually requested with `DIAGRAM_RENDER_CDP_URL` configured. `jsdelivr` is a public CDN
-rather than a paid vendor — no new provisioning, no new cost line, exactly what §32.70
-requires of this feature."""
+_MERMAID_VERSION: Final = "11.17.2"
+"""The Mermaid release every server-side render runs, pinned exactly.
+
+A floating tag would change what a render draws with no change to this repository, and an
+integrity hash cannot be stated for a file that moves. 11 is the line Mermaid maintains
+beside 12.0.0 (2026-09-10), which re-lays out and recolours existing flowcharts, class and
+ER diagrams by default; a move to 12 is a deliberate change of how students' diagrams
+look, made here with a new hash, not something a CDN decides."""
+
+_MERMAID_SCRIPT_URL: Final = (
+    f"https://cdn.jsdelivr.net/npm/mermaid@{_MERMAID_VERSION}/dist/mermaid.min.js"
+)
+"""The one external fetch a render makes, from the hosted browser rather than from Eulen,
+and only when a Mermaid render is actually requested with `DIAGRAM_RENDER_CDP_URL`
+configured. `jsdelivr` is a public CDN rather than a paid vendor — no new provisioning, no
+new cost line, exactly what §32.70 requires of this feature."""
+
+_MERMAID_SCRIPT_INTEGRITY: Final = (
+    "sha384-EOXBFmc3gx5mb+vn0vPvvGqACToJD24hhacX5Yx+8NUUQrHIle/Qi5Bg9o3zKwW2"
+)
+"""Subresource Integrity for `_MERMAID_SCRIPT_URL`: the browser refuses to run a script
+whose bytes differ, so a compromised or altered CDN copy fails the render — and the export
+carries the diagram's source — rather than executing. Computed from the file, which is
+byte-identical to `dist/mermaid.min.js` in the npm tarball whose `sha512` npm publishes for
+11.17.2."""
+
+_MERMAID_PAGE: Final = (
+    '<!doctype html><html><head><meta charset="utf-8">'
+    "<style>html, body { margin: 0; background: white; }</style></head>"
+    '<body><div id="diagram"></div>'
+    f'<script src="{_MERMAID_SCRIPT_URL}" integrity="{_MERMAID_SCRIPT_INTEGRITY}" '
+    'crossorigin="anonymous"></script></body></html>'
+)
+"""The page every render draws in. It carries no specification: a diagram reaches Mermaid as
+an argument to `_DRAW`, serialised by the browser protocol as data, so nothing a student or
+a model wrote is ever parsed as this page's markup or script."""
+
+_INITIALISE: Final = (
+    "mermaid.initialize({startOnLoad: false, securityLevel: 'strict', "
+    "suppressErrorRendering: true})"
+)
+"""`strict` sanitises every label and disables interactivity — defence in depth behind
+`_DISALLOWED_PATTERN`. Evaluated rather than written into the page so that a script the
+integrity check refused fails here, once, as the whole session being unavailable, instead
+of once per diagram."""
+
+_DRAW: Final = """async ([id, text]) => {
+  const { svg } = await mermaid.render(id, text);
+  const host = document.getElementById('diagram');
+  host.innerHTML = svg;
+  const drawn = host.querySelector('svg');
+  const box = drawn.viewBox.baseVal;
+  drawn.setAttribute('width', box.width);
+  drawn.setAttribute('height', box.height);
+  drawn.style.maxWidth = 'none';
+  return [box.width, box.height];
+}"""
+"""Draw one specification into `#diagram` at its natural size, returning that size.
+
+Mermaid sizes its SVG to its container (`width="100%"`), which would shrink a wide
+diagram to the browser's viewport before it is captured; pinning it to its own `viewBox`
+keeps every label at the size Mermaid laid it out."""
 
 
 @dataclass(frozen=True, slots=True)
 class MermaidRenderer:
-    """Renders a validated Mermaid specification to SVG, over a hosted Chromium reached
-    by CDP — the same client `eulen/knowledge/external/fetch.py`'s rung 3 already uses,
-    on Eulen's own connection rather than the fetch ladder's (see this module's
-    docstring for why the two are not the same variable).
+    """Renders validated Mermaid specifications to PNG, over a hosted Chromium reached by
+    CDP — the same client `eulen/knowledge/external/fetch.py`'s rung 3 already uses, on
+    Eulen's own connection rather than the fetch ladder's (see this module's docstring for
+    why the two are not the same variable).
     """
 
     cdp_url: str | None
     timeout_seconds: float
 
-    @property
-    def is_configured(self) -> bool:
-        return bool(self.cdp_url)
+    async def render(self, specs: Sequence[MermaidSpec]) -> list[RenderedDiagram | None]:
+        """Each specification's picture, in order, or `None` where there is none.
 
-    async def render(self, spec: MermaidSpec) -> bytes | None:
-        """The diagram's SVG, or `None` where rendering is unavailable or failed.
+        **One browser session per call.** An export's diagrams share it, so the pinned
+        Mermaid is fetched once rather than once per diagram (measured 2026-09-27: about a
+        second and a half to connect and load, then about 0.15 s a diagram), and the session
+        belongs to one export — one student's content — as rung 3's per-fetch session does.
 
-        Never raises: an unrenderable diagram degrades the export that would have
-        embedded it, and a caller that could not tell "not configured" from "the
-        specification broke the renderer" would have to guess which — this collapses
-        both into the one honest fact a caller needs, which is that there is no SVG.
+        **Never raises.** An unrenderable diagram degrades the export that would have
+        embedded it to carrying its source, and a caller that could not tell "not
+        configured" from "the specification broke the renderer" would have to guess which —
+        this collapses both into the one honest fact a caller needs, which is that there is
+        no picture. A specification Mermaid refuses costs only its own picture; a render that
+        outlasts `timeout_seconds` ends the session, because a browser that has stopped
+        answering will not answer the next diagram either.
         """
-        if self.cdp_url is None:
-            return None
+        if self.cdp_url is None or not specs:
+            return [None] * len(specs)
+        drawn: list[RenderedDiagram | None] = []
         try:
-            return await asyncio.wait_for(self._render(spec), timeout=self.timeout_seconds)
+            await self._render(self.cdp_url, specs, drawn)
         except Exception:
-            logger.warning("Mermaid render failed; the diagram embeds as text only", exc_info=True)
-            return None
+            logger.warning(
+                "Mermaid rendering was unavailable; the remaining diagrams embed as source",
+                exc_info=True,
+                extra={"diagram_count": len(specs), "diagram_rendered": len(drawn)},
+            )
+        return drawn + [None] * (len(specs) - len(drawn))
 
-    async def _render(self, spec: MermaidSpec) -> bytes:
+    async def _render(
+        self, cdp_url: str, specs: Sequence[MermaidSpec], drawn: list[RenderedDiagram | None]
+    ) -> None:
         from playwright.async_api import async_playwright
 
-        assert self.cdp_url is not None, "render() checks configuration before calling this"
-        html = _mermaid_page(spec.text)
+        timeout_ms = self.timeout_seconds * 1000
         async with async_playwright() as driver:
-            browser = await driver.chromium.connect_over_cdp(
-                self.cdp_url, timeout=self.timeout_seconds * 1000
-            )
+            browser = await driver.chromium.connect_over_cdp(cdp_url, timeout=timeout_ms)
             try:
-                context = await browser.new_context()
+                context = await browser.new_context(device_scale_factor=RASTER_SCALE)
                 page = await context.new_page()
-                await page.set_content(html, timeout=self.timeout_seconds * 1000)
-                await page.wait_for_selector("#diagram svg", timeout=self.timeout_seconds * 1000)
-                svg = await page.eval_on_selector("#diagram svg", "node => node.outerHTML")
+                page.set_default_timeout(timeout_ms)
+                await page.set_content(_MERMAID_PAGE)
+                await page.evaluate(_INITIALISE)
+                for index, spec in enumerate(specs):
+                    drawn.append(
+                        await asyncio.wait_for(
+                            _draw(page, index, spec), timeout=self.timeout_seconds
+                        )
+                    )
                 await context.close()
             finally:
                 await browser.close()
-        return str(svg).encode("utf-8")
 
 
-def _script_safe_json(value: str) -> str:
-    """`json.dumps`, hardened for embedding inside an inline `<script>` block.
+async def _draw(page: Page, index: int, spec: MermaidSpec) -> RenderedDiagram | None:
+    """One diagram's PNG, or `None` where Mermaid refused the specification.
 
-    `json.dumps` escapes quotes and backslashes but leaves `<`, `>`, `&` and the two
-    JS line-terminator code points untouched — and an HTML parser reads `</script`
-    inside that string as the *tag's own* close, regardless of JS string context. A
-    Mermaid specification is student-authored content reaching an execution context
-    (§21.4's untrusted-content posture, applied here rather than to a fetched page), so
-    this is the load-bearing escape rather than a redundant one — `_DISALLOWED_PATTERN`
-    below is defence in depth on top of it, not a substitute for it.
+    Logged without the error's text: Mermaid's parse errors quote the specification, and a
+    specification is a student's content (§25.1).
     """
-    encoded = json.dumps(value)
-    return (
-        encoded.replace("<", "\\u003c")
-        .replace(">", "\\u003e")
-        .replace("&", "\\u0026")
-        .replace(" ", "\u2028")
-        .replace(" ", "\u2029")
-    )
+    from playwright.async_api import Error as PlaywrightError
 
-
-def _mermaid_page(spec_text: str) -> str:
-    """A minimal page that loads `mermaid.js`, renders `spec_text` with a strict
-    security level, and leaves the resulting `<svg>` in `#diagram` for extraction."""
-    encoded = _script_safe_json(spec_text)
-    return (
-        '<!doctype html><html><body><div id="diagram"></div>'
-        f'<script src="{_MERMAID_SCRIPT_URL}"></script>'
-        "<script>"
-        "mermaid.initialize({startOnLoad: false, securityLevel: 'strict'});"
-        f"mermaid.render('rendered', {encoded}).then(function(result) "
-        "{ document.getElementById('diagram').innerHTML = result.svg; });"
-        "</script></body></html>"
-    )
+    try:
+        width, height = await page.evaluate(_DRAW, [f"diagram-{index}", spec.text])
+        png = await page.locator("#diagram > svg").screenshot(type="png")
+    except PlaywrightError as error:
+        logger.warning(
+            "A Mermaid diagram could not be rendered; it embeds as source",
+            extra={"diagram_index": index, "diagram_error": type(error).__name__},
+        )
+        return None
+    return RenderedDiagram(data=png, media_type="image/png", width=width, height=height)
 
 
 __all__ = [
     "MERMAID_DIRECTIVES",
+    "RASTER_SCALE",
     "ChartSeries",
     "ChartSpec",
     "DiagramValidationError",
     "MermaidRenderer",
     "MermaidSpec",
+    "RenderedDiagram",
+    "render_chart",
     "render_chart_svg",
     "validate",
     "validate_chart",

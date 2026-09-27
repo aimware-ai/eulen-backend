@@ -8,11 +8,19 @@ import io
 import uuid
 
 from docx import Document as DocxDocument
+from docx.shared import Emu
 from openpyxl import load_workbook
+from PIL import Image
 from pptx import Presentation
 
 from eulen.accounts.models import Language
-from eulen.workspace.export.docx_export import MONOSPACE, render_doc_docx
+from eulen.workspace.diagrams import RASTER_SCALE, RenderedDiagram
+from eulen.workspace.export.docx_export import (
+    EMU_PER_CSS_PIXEL,
+    MONOSPACE,
+    _text_width,
+    render_doc_docx,
+)
 from eulen.workspace.export.pptx_export import render_slides_pptx
 from eulen.workspace.export.references import Source
 from eulen.workspace.export.xlsx_export import render_sheet_csv, render_sheet_xlsx
@@ -47,7 +55,7 @@ def test_docx_export_produces_a_reopenable_document() -> None:
             ParagraphBlock(runs=(Run(text=ENGLISH_PARAGRAPH),)),
         )
     )
-    data = render_doc_docx(content, title="My Essay", language=Language.EN, sources={})
+    data = render_doc_docx(content, title="My Essay", language=Language.EN, sources={}, diagrams={})
     reopened = DocxDocument(io.BytesIO(data))
     paragraphs = [paragraph.text for paragraph in reopened.paragraphs]
     assert "Introduction" in paragraphs
@@ -62,7 +70,7 @@ def test_docx_export_sets_bidi_on_arabic_paragraphs_and_not_on_english_ones() ->
             ParagraphBlock(runs=(Run(text=ENGLISH_PARAGRAPH),)),
         )
     )
-    data = render_doc_docx(content, title="Mixed", language=Language.EN, sources={})
+    data = render_doc_docx(content, title="Mixed", language=Language.EN, sources={}, diagrams={})
     reopened = DocxDocument(io.BytesIO(data))
 
     by_text = {paragraph.text: paragraph for paragraph in reopened.paragraphs}
@@ -105,6 +113,7 @@ def test_docx_export_lists_each_cited_passage_by_its_source_and_page() -> None:
         title="Cited",
         language=Language.EN,
         sources={first: Source(title="Cell Biology", page=41), second: Source(title="Genetics")},
+        diagrams={},
     )
 
     text = _text(data)
@@ -134,6 +143,7 @@ def test_a_citation_page_overrides_the_passages_own_and_a_lost_source_shows_its_
         title="t",
         language=Language.EN,
         sources={kept: Source(title="Anatomy", page=3)},
+        diagrams={},
     )
 
     assert _text(data)[-2:] == ["[1] Anatomy, p. 7", "[2] “the quoted words”"]
@@ -156,6 +166,7 @@ def test_an_arabic_students_export_heads_its_sources_in_arabic() -> None:
         title=ARABIC_HEADING,
         language=Language.AR,
         sources={chunk: Source(title="علم الأحياء", page=12)},
+        diagrams={},
     )
 
     reopened = DocxDocument(io.BytesIO(data))
@@ -182,7 +193,11 @@ def test_citations_in_a_list_are_numbered_like_any_other() -> None:
 
     text = _text(
         render_doc_docx(
-            content, title="t", language=Language.EN, sources={chunk: Source(title="Source")}
+            content,
+            title="t",
+            language=Language.EN,
+            sources={chunk: Source(title="Source")},
+            diagrams={},
         )
     )
 
@@ -191,14 +206,17 @@ def test_citations_in_a_list_are_numbered_like_any_other() -> None:
     assert text[-1] == "[1] Source"
 
 
-def test_a_diagram_is_carried_as_its_source_rather_than_a_placeholder() -> None:
-    """§16.4.1: until diagrams are rendered to images for export (an open item), the
-    specification the student wrote is what the export carries — never `[Diagram: …]`."""
+def test_a_diagram_with_no_picture_is_carried_as_its_source_rather_than_a_placeholder() -> None:
+    """§16.4.1: where no picture was rendered — Mermaid with no renderer configured, or a
+    specification that no longer validates — the specification the student wrote is what
+    the export carries, never `[Diagram: …]`."""
     spec = "graph TD\n  A[Question] --> B[Answer]"
     content = DocContent(blocks=(DiagramBlock(format="mermaid", spec=spec),))
 
     reopened = DocxDocument(
-        io.BytesIO(render_doc_docx(content, title="t", language=Language.EN, sources={}))
+        io.BytesIO(
+            render_doc_docx(content, title="t", language=Language.EN, sources={}, diagrams={})
+        )
     )
 
     paragraphs = reopened.paragraphs
@@ -207,6 +225,71 @@ def test_a_diagram_is_carried_as_its_source_rather_than_a_placeholder() -> None:
     source = paragraphs[texts.index(spec)]
     assert source.runs[0].font.name == MONOSPACE
     assert not any("[Diagram" in text for text in texts)
+    assert not reopened.inline_shapes
+
+
+def _png(width: int, height: int) -> bytes:
+    """A PNG of `width` × `height` device pixels, as a renderer at `RASTER_SCALE` returns."""
+    buffer = io.BytesIO()
+    Image.new("RGB", (width, height), "white").save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def test_a_rendered_diagram_is_embedded_as_its_picture_at_its_own_size() -> None:
+    """§16.4.1: the DOCX carries the picture, laid out at the diagram's CSS size — not at
+    the PNG's pixel count — and not its source; a diagram with no picture keeps its source."""
+    spec = "graph TD\n  A --> B"
+    content = DocContent(
+        blocks=(
+            DiagramBlock(format="chart", spec="{}"),
+            DiagramBlock(format="mermaid", spec=spec),
+        )
+    )
+    picture = RenderedDiagram(
+        data=_png(320 * RASTER_SCALE, 200 * RASTER_SCALE),
+        media_type="image/png",
+        width=320,
+        height=200,
+    )
+
+    reopened = DocxDocument(
+        io.BytesIO(
+            render_doc_docx(
+                content, title="t", language=Language.EN, sources={}, diagrams={0: picture}
+            )
+        )
+    )
+
+    (shape,) = reopened.inline_shapes
+    assert shape.width == Emu(320 * EMU_PER_CSS_PIXEL)
+    assert shape.height == Emu(200 * EMU_PER_CSS_PIXEL)
+    texts = [paragraph.text for paragraph in reopened.paragraphs]
+    assert texts.count("Diagram, as its source text:") == 1
+    assert spec in texts
+
+
+def test_a_diagram_wider_than_the_page_is_scaled_to_the_text_width() -> None:
+    content = DocContent(blocks=(DiagramBlock(format="mermaid", spec="graph LR\n  A --> B"),))
+    picture = RenderedDiagram(
+        data=_png(3000 * RASTER_SCALE, 300 * RASTER_SCALE),
+        media_type="image/png",
+        width=3000,
+        height=300,
+    )
+
+    reopened = DocxDocument(
+        io.BytesIO(
+            render_doc_docx(
+                content, title="t", language=Language.EN, sources={}, diagrams={0: picture}
+            )
+        )
+    )
+
+    text_width = _text_width(reopened)
+    (shape,) = reopened.inline_shapes
+    assert shape.width == text_width
+    # Proportions kept: a tenth as tall as it is wide.
+    assert abs(shape.height - text_width / 10) <= 1
 
 
 def test_xlsx_export_sets_right_to_left_only_on_arabic_sheets() -> None:

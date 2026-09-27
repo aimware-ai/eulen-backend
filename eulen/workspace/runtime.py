@@ -22,7 +22,6 @@ from eulen.inference.runtime import InferenceRuntime
 from eulen.knowledge import ingest as batch_embed
 from eulen.knowledge.corpus import EmbedManyFn
 from eulen.knowledge.ingestion.runtime import IngestionRuntime
-from eulen.workspace.diagrams import MermaidRenderer
 from eulen.workspace.ingestion import LibraryIngestor
 
 STATE_ATTRIBUTE: Final = "workspace"
@@ -37,7 +36,6 @@ class WorkspaceRuntime:
     database: Database
     storage: ObjectStorage
     ingestor: LibraryIngestor
-    diagrams: MermaidRenderer
     oauth_state: Cache
     """Short-lived storage for a pending OAuth1 request token between Zotero's
     authorize redirect and its callback (§16.1) — the one piece of state a stateless
@@ -103,10 +101,6 @@ def build_workspace_runtime(
         database=database,
         storage=storage,
         ingestor=ingestor,
-        diagrams=MermaidRenderer(
-            cdp_url=settings.diagram_render_cdp_url,
-            timeout_seconds=settings.diagram_render_timeout_seconds,
-        ),
         oauth_state=Cache(redis),
         queue=queue,
         zotero_client_id=settings.zotero_client_id,
