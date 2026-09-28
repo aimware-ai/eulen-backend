@@ -141,6 +141,24 @@ measured worth asking. Arabic is the plan where participation matters most, beca
 that cannot index Arabic are not merely weaker there — asked anyway, they return volume that
 displaces the Arabic evidence that works."""
 
+PARKED: Final[tuple[ProviderPlan, ...]] = (
+    # PubMed left the English plan on 2026-09-27 (see the note in `ENGLISH`) and no plan names
+    # it now. Its parameters stay declared so that the surface is *parked* rather than absent:
+    # the provider is still built, registered and tested, and a future per-query topic route
+    # re-enters through this entry. Nothing here is returned by `plans_for` or `select`, so a
+    # parked provider is never consulted, and its absence from a page is a decision rather than
+    # a gap.
+    ProviderPlan("pubmed", "en", 1.0, ("strict", "relaxed")),
+)
+"""Surfaces that are configured and tested but that no plan consults, and the measurement that
+parked each one.
+
+The distinction is the one `test_provider_guards` enforces: every registered provider is either
+named by a plan or parked here, and never neither. A provider that quietly vanished from the
+tables would take its rung ladder, its pacing row and its tests out of the architecture without
+saying so.
+"""
+
 PLANS: Final[MappingProxyType[str, tuple[ProviderPlan, ...]]] = MappingProxyType(
     {"en": ENGLISH, "ar": ARABIC}
 )
