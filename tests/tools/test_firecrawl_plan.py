@@ -13,8 +13,8 @@ from decimal import Decimal
 
 import pytest
 
+from eulen.accounts.pricing.catalog import default_catalog
 from eulen.analytics.vendors import Vendor
-from eulen.pricing.catalog import default_catalog
 from tools import firecrawl_plan as tool
 
 NOW = datetime(2026, 9, 28, tzinfo=UTC)

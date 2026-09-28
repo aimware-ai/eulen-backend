@@ -10,7 +10,7 @@ catalog replaces every one of them: a rate is a fact about a *(provider, model, 
 
 **A missing price is a refusal, never a guess.** `model_price` and `vendor_price` raise
 rather than fall back. The application refuses to start on an unpriced inference model
-(`eulen.pricing.readiness`), and an unpriced vendor makes its capability report `absent`
+(`eulen.accounts.pricing.readiness`), and an unpriced vendor makes its capability report `absent`
 rather than serve a student at a cost nobody can state.
 
 **Effective-dated and append-only.** A call is priced by the entry in force at the instant
@@ -73,7 +73,7 @@ class UnpricedModelError(UnpricedError):
         self.at = at
         super().__init__(
             f"No price is catalogued for {key.provider}/{key.model} ({key.service_tier}) "
-            f"at {at.isoformat()}. Add an entry to eulen/pricing/catalog.toml."
+            f"at {at.isoformat()}. Add an entry to eulen/accounts/pricing/catalog.toml."
         )
 
 
@@ -85,7 +85,7 @@ class UnpricedVendorError(UnpricedError):
         self.at = at
         super().__init__(
             f"No price is catalogued for vendor {vendor.value} at {at.isoformat()}. "
-            "Add an entry to eulen/pricing/catalog.toml."
+            "Add an entry to eulen/accounts/pricing/catalog.toml."
         )
 
 
@@ -482,15 +482,15 @@ def lock_violations(catalog: PriceCatalog, locked: Sequence[str]) -> list[str]:
 
 
 _LOCK_HEADER: Final = (
-    "# The content version of every catalog entry (eulen/pricing/catalog.py). Written only by\n"
-    "# `python -m eulen.pricing.catalog --lock`, which appends and never rewrites a pinned\n"
-    "# line. A ledger line's `price_version` names one of these.\n"
+    "# The content version of every catalog entry (eulen/accounts/pricing/catalog.py). Written\n"
+    "# only by `python -m eulen.accounts.pricing --lock`, which appends and never rewrites a\n"
+    "# pinned line. A ledger line's `price_version` names one of these.\n"
 )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """`--check` verifies the lock; `--lock` appends the versions of new entries."""
-    parser = argparse.ArgumentParser(prog="python -m eulen.pricing.catalog")
+    parser = argparse.ArgumentParser(prog="python -m eulen.accounts.pricing")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--check", action="store_true")
     action.add_argument("--lock", action="store_true")
@@ -517,10 +517,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     LOCK_PATH.write_text(_LOCK_HEADER + "".join(f"{v}\n" for v in pinned), "utf-8")
     sys.stdout.write(f"catalog.lock: {len(pinned)} entries pinned, {len(unpinned)} new\n")
     return 0
-
-
-if __name__ == "__main__":  # pragma: no cover — exercised through `main` in the suite
-    raise SystemExit(main())
 
 
 __all__ = [

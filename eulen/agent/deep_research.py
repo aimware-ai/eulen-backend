@@ -61,6 +61,7 @@ from eulen.accounts.entitlements import DeepResearchAccess, entitlements_for, pe
 from eulen.accounts.ledger import Purpose, reservation_for
 from eulen.accounts.metering import AbsorbedCause, Action
 from eulen.accounts.models import Language, ReasoningTemperature, User
+from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.agent.models import DeepResearchRun, DeepResearchStatus, DeepResearchStopReason
@@ -95,7 +96,6 @@ from eulen.knowledge import citations as citation_rules
 from eulen.knowledge import corpus, passages
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.runtime import KnowledgeRuntime
-from eulen.pricing.units import hold_credits, usd_of
 
 logger = logging.getLogger(__name__)
 

@@ -19,7 +19,7 @@ register cannot be corrected in afterwards. `CostEvent` refuses the opposite mis
 student-attributed row carrying a development activity — so neither path can produce the
 other's rows by accident.
 
-**Pricing comes from `eulen.pricing.Meter`, the same object the settle path uses.** A
+**Pricing comes from `eulen.accounts.pricing.Meter`, the same object the settle path uses.** A
 recorder with its own arithmetic would eventually disagree with the ledger it is meant to be
 summable against, and "product and development cost are one `GROUP BY` apart" is only true
 if both are priced identically — by the catalog entry in force when each call started. A
@@ -49,6 +49,9 @@ import httpx2
 
 from config.base import AppSettings
 from eulen.accounts.ledger import Purpose
+from eulen.accounts.pricing.catalog import UnpricedVendorError, default_catalog
+from eulen.accounts.pricing.meter import Meter
+from eulen.accounts.pricing.readiness import meter_for
 from eulen.analytics.activity import Activity, ActivityMisattributedError
 from eulen.analytics.tinybird import (
     CostEvent,
@@ -58,9 +61,6 @@ from eulen.analytics.tinybird import (
     build_cost_ledger_stream,
 )
 from eulen.analytics.vendors import Vendor, VendorUnit, unit_for
-from eulen.pricing.catalog import UnpricedVendorError, default_catalog
-from eulen.pricing.meter import Meter
-from eulen.pricing.readiness import meter_for
 
 logger = logging.getLogger(__name__)
 

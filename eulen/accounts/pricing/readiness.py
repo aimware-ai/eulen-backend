@@ -16,8 +16,8 @@ from __future__ import annotations
 from datetime import datetime
 
 from config.base import AppSettings
-from eulen.pricing.catalog import ModelKind, PriceCatalog, UnpricedModelError
-from eulen.pricing.meter import Meter
+from eulen.accounts.pricing.catalog import ModelKind, PriceCatalog, UnpricedModelError
+from eulen.accounts.pricing.meter import Meter
 
 
 class UnpricedConfigurationError(RuntimeError):
@@ -26,7 +26,7 @@ class UnpricedConfigurationError(RuntimeError):
     def __init__(self, problems: list[str]) -> None:
         self.problems = tuple(problems)
         super().__init__(
-            "Configured models without a catalogued price in eulen/pricing/catalog.toml: "
+            "Configured models without a catalogued price in eulen/accounts/pricing/catalog.toml: "
             + "; ".join(problems)
         )
 

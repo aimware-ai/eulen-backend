@@ -47,9 +47,9 @@ import httpx2
 
 from config import Environment, load_settings
 from eulen.accounts.ledger import AUXILIARY_PURPOSES
+from eulen.accounts.pricing.units import CREDIT_USD
 from eulen.analytics.activity import DEVELOPMENT_ACTIVITIES, Activity
 from eulen.analytics.tinybird import VendorTotals, build_cost_ledger_stream
-from eulen.pricing.units import CREDIT_USD
 
 EXIT_OK: Final = 0
 EXIT_UNMEASURED: Final = 2

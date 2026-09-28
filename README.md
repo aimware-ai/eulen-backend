@@ -51,7 +51,7 @@ that had to exist before anything called a model (§0.3):
 - **Hold-then-charge and the exact-cost ledger** (§18.3, §18.5, §18.6, §25.2) —
   1 credit is $0.001 of cost; every action holds a refunded prediction before
   expensive work and is charged exactly what its calls and vendor units cost at
-  the append-only price catalog (`eulen/pricing/catalog.toml`), written line by
+  the append-only price catalog (`eulen/accounts/pricing/catalog.toml`), written line by
   line to `ledger_lines` with the price version, and reconciled nightly against
   Tinybird and monthly against every provider's and vendor's invoice. Every paid
   dependency is catalogued in the unit it bills, every billed read is held just

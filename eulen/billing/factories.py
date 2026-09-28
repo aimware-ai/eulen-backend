@@ -14,19 +14,19 @@ from datetime import timedelta
 from decimal import Decimal
 
 from config.base import AppSettings
+from eulen.accounts.pricing.units import CREDIT_USD
 from eulen.accounts.subscriptions import BillingInterval, Tier
 from eulen.billing.service import OverageRate
 from eulen.billing.stripe_gateway import PriceRef, StripeGateway
 from eulen.data.redis import Cache, RedisConnection
-from eulen.pricing.units import CREDIT_USD
 
 
 def build_overage_rate(settings: AppSettings) -> OverageRate:
     """What one overage credit sells for (§18.7).
 
-    Derived rather than declared: the credit's fixed cost (`eulen.pricing.units.CREDIT_USD`)
-    times the configured 1.4x markup. A price written down separately would be a number
-    that can disagree with the two it is the product of.
+    Derived rather than declared: the credit's fixed cost
+    (`eulen.accounts.pricing.units.CREDIT_USD`) times the configured 1.4x markup. A price
+    written down separately would be a number that can disagree with the two it is the product of.
 
     The multiplier via `str`, never `Decimal(float)`: `Decimal(1.4)` carries the float's
     full binary expansion, and this is the divisor that decides how many credits a

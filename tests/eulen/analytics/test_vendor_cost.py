@@ -24,6 +24,7 @@ from typing import Any
 import httpx2
 import pytest
 
+from eulen.accounts.pricing.catalog import UnpricedVendorError, default_catalog
 from eulen.analytics.activity import Activity, ActivityMisattributedError
 from eulen.analytics.tinybird import (
     CostEvent,
@@ -35,7 +36,6 @@ from eulen.analytics.tinybird import (
 )
 from eulen.analytics.vendors import Vendor, VendorUnit, billed_as, unit_for
 from eulen.knowledge.external.pacing import POLICIES
-from eulen.pricing.catalog import UnpricedVendorError, default_catalog
 
 API_URL = "https://api.tinybird.example"
 TOKEN = "p.test-token"

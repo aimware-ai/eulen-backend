@@ -30,7 +30,7 @@ from eulen.inference.runtime import output_caps
 BASE_URL = "https://inference.test/v1"
 MODEL = "deepseek-ai/DeepSeek-V4-Flash-0731"
 """The catalogued chat model: a client names the model a deployment configures, and a
-deployment can configure only a model the catalog prices (`eulen.pricing.readiness`)."""
+deployment can configure only a model the catalog prices (`eulen.accounts.pricing.readiness`)."""
 API_KEY = "test-credential-0123456789abcdef"
 """A well-formed credential for the suite. Reaches nothing: every request in these tests
 is answered by a `MockTransport` in this process."""

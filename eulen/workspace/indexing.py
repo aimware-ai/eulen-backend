@@ -6,7 +6,7 @@ semantically retrievable, and the student asked for the passage to be in their L
 same rule that charges an upload's embeddings charges these (`Action.LIBRARY_INDEXING`).
 
 **Held before it is spent, charged exactly after it has landed.** The hold is taken the first
-time chunks are embedded, at their own token count bounded by `eulen.pricing.bounds`, and
+time chunks are embedded, at their own token count bounded by `eulen.accounts.pricing.bounds`, and
 topped up by any later batch. The action closes only when the caller's own work has
 committed: a pin or an import whose write failed is a failure on Eulen's side, released in
 full with what it had cost recorded as Eulen's, never a charge for vectors nobody kept.
@@ -30,13 +30,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.accounts.credits import CreditService, Recorded
 from eulen.accounts.ledger import ModelCall, Reservation
 from eulen.accounts.metering import Action
+from eulen.accounts.pricing.bounds import input_bound
+from eulen.accounts.pricing.units import charge_credits, hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
 from eulen.data.engine import Database
 from eulen.knowledge import corpus
 from eulen.knowledge.corpus import EmbedManyFn
 from eulen.knowledge.models import CorpusChunk
-from eulen.pricing.bounds import input_bound
-from eulen.pricing.units import charge_credits, hold_credits, usd_of
 
 logger = logging.getLogger(__name__)
 

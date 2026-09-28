@@ -34,8 +34,8 @@ from eulen.accounts.metering import (
     Pool,
 )
 from eulen.accounts.models import ReasoningTemperature, User
+from eulen.accounts.pricing.units import CREDIT_USD
 from eulen.data.engine import Database
-from eulen.pricing.units import CREDIT_USD
 
 pytestmark = pytest.mark.usefixtures("database")
 

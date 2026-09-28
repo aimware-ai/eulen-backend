@@ -27,6 +27,7 @@ from typing import Final
 
 from config.base import AppSettings
 from eulen.accounts.credits import CreditService
+from eulen.accounts.pricing.bounds import output_cap
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
 from eulen.inference.admission import DEFAULT_NAMESPACE, LEASE_MARGIN, AdmissionController
@@ -37,7 +38,6 @@ from eulen.inference.structured import StructuredOutput
 from eulen.inference.tools import ToolRegistry
 from eulen.observability.health import Dependency, DependencyRegistry
 from eulen.observability.health import registry as health_registry
-from eulen.pricing.bounds import output_cap
 
 INFERENCE: Final = "inference"
 """Readiness name for the provider.
@@ -105,7 +105,7 @@ def build_inference_client(
 
 def output_caps(settings: AppSettings) -> dict[str, int]:
     """The `max_tokens` every wire effort carries, from the settings surface
-    (`eulen.pricing.bounds`) — the one mapping every `InferenceClient` is built with."""
+    (`eulen.accounts.pricing.bounds`) — the one mapping every `InferenceClient` is built with."""
     return {effort: output_cap(settings, effort) for effort in ReasoningEffort}
 
 

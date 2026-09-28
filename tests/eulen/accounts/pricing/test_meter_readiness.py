@@ -17,16 +17,16 @@ from decimal import Decimal
 import pytest
 
 from config import Environment, load_settings
-from eulen.analytics.vendors import Vendor
-from eulen.pricing.catalog import UnpricedModelError, UnpricedVendorError, default_catalog
-from eulen.pricing.meter import Meter
-from eulen.pricing.readiness import (
+from eulen.accounts.pricing.catalog import UnpricedModelError, UnpricedVendorError, default_catalog
+from eulen.accounts.pricing.meter import Meter
+from eulen.accounts.pricing.readiness import (
     UnpricedConfigurationError,
     configuration_problems,
     meter_for,
     require_priced,
 )
-from eulen.pricing.units import charge_credits
+from eulen.accounts.pricing.units import charge_credits
+from eulen.analytics.vendors import Vendor
 
 NOW = datetime(2026, 10, 1, tzinfo=UTC)
 CHAT = "deepseek-ai/DeepSeek-V4-Flash-0731"

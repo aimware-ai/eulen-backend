@@ -22,8 +22,8 @@ import httpx2
 import pytest
 
 from config import Environment, load_settings
+from eulen.accounts.pricing.catalog import ModelKey, ModelKind, ModelPrice, default_catalog
 from eulen.analytics.activity import Activity
-from eulen.pricing.catalog import ModelKey, ModelKind, ModelPrice, default_catalog
 from tools import ledger, load_test, prefix_cache, spend
 
 CHAT_MODEL = "deepseek-ai/DeepSeek-V4-Flash-0731"

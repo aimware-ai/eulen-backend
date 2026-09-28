@@ -144,6 +144,7 @@ from eulen.accounts.credits import CreditService, VendorUse
 from eulen.accounts.ledger import Purpose, Reservation
 from eulen.accounts.metering import Action
 from eulen.accounts.models import User
+from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.analytics.vendors import Vendor, billed_as
 from eulen.data.engine import Database
 from eulen.knowledge.external import boundary
@@ -161,7 +162,6 @@ from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReas
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import Reranker
 from eulen.knowledge.sources import SourceKind, SourceOutcome, SourceRequest, principal
-from eulen.pricing.units import hold_credits, usd_of
 
 logger = logging.getLogger(__name__)
 

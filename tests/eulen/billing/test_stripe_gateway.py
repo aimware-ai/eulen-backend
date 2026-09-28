@@ -196,7 +196,7 @@ def test_the_overage_rate_is_the_credits_value_at_the_decided_markup() -> None:
     """§18.7: 1.4x the credit's fixed dollar value. A price written down separately would be
     a number that can disagree with the two it is the product of."""
     from config import Environment, load_settings
-    from eulen.pricing.units import CREDIT_USD
+    from eulen.accounts.pricing.units import CREDIT_USD
 
     settings = load_settings(Environment.TEST)
 

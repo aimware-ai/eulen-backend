@@ -250,7 +250,7 @@ class EulenEconomicConfig(BaseModel):
     tiers: dict[str, TierEconomics]
     credit_usd: float
     """What one credit stands for, in US dollars -- fixed, not pegged to any model's
-    cost (`eulen/pricing/units.py`'s `CREDIT_USD`). A student is charged each action's
+    cost (`eulen/accounts/pricing/units.py`'s `CREDIT_USD`). A student is charged each action's
     exact cost in credits, so a price change moves how many actions a window buys and
     never what a window costs."""
 

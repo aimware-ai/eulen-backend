@@ -52,6 +52,8 @@ from eulen.accounts.credits import CreditService, Recorded, VendorUse, refusal_e
 from eulen.accounts.entitlements import QueuePriority, entitlements_for
 from eulen.accounts.ledger import ModelCall, Purpose, Reservation, TurnDimensions
 from eulen.accounts.metering import ACTION_POOL, MESSAGE_DIAL, AbsorbedCause, Action, Attribution
+from eulen.accounts.pricing.bounds import call_bound_usd
+from eulen.accounts.pricing.units import charge_credits
 from eulen.accounts.subscriptions import Subscription
 from eulen.data.engine import Database
 from eulen.inference.admission import AdmissionController, QueuedCallback
@@ -69,8 +71,6 @@ from eulen.inference.reasoning import ReasoningEffort
 from eulen.inference.structured import StructuredOutput, StructuredOutputError, StructuredResult
 from eulen.inference.tokens import count_messages
 from eulen.inference.wire import serialise
-from eulen.pricing.bounds import call_bound_usd
-from eulen.pricing.units import charge_credits
 
 logger = logging.getLogger(__name__)
 
@@ -111,7 +111,7 @@ def request_bound(
     metering: CreditService, client: InferenceClient, request: InferenceRequest, at: datetime
 ) -> Decimal:
     """The most `request` can cost, in credits: its prompt estimated and inflated by the
-    measured tolerance, plus its full output cap (`eulen.pricing.bounds`)."""
+    measured tolerance, plus its full output cap (`eulen.accounts.pricing.bounds`)."""
     usd = call_bound_usd(
         metering.model_price(at),
         estimated_input_tokens=count_messages(

@@ -19,7 +19,7 @@ crediting a student twice.
 
 **The overage grant introduces no number of its own** (§18.7). Credits are what Stripe
 settled after its processing fee, divided by the overage rate — the credit's fixed cost
-(`eulen.pricing.units.CREDIT_USD`) times `overage_price_multiplier`. The pack size is
+(`eulen.accounts.pricing.units.CREDIT_USD`) times `overage_price_multiplier`. The pack size is
 therefore whatever price exists in Stripe, and changing it is a Stripe dashboard edit rather
 than a deploy. Nothing in this backend holds a "credits per pack" constant that could drift
 out of agreement with what a student paid.

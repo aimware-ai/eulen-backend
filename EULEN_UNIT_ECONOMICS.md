@@ -3,7 +3,7 @@
 **Status:** ⚠ **Superseded twice** — by measurement on 2026-09-22 and by the fixed-dollar credit
 on 2026-09-27 (see the banners below). Retained as the record of the method and of the assumed
 inputs it was built on; the canonical figures now live in `config/base.py`,
-`eulen/pricing/catalog.toml` and `EULEN_BACKEND_ARCHITECTURE.md` §18. Eulen runs on a **managed third-party
+`eulen/accounts/pricing/catalog.toml` and `EULEN_BACKEND_ARCHITECTURE.md` §18. Eulen runs on a **managed third-party
 inference provider serving an existing model** — currently DeepInfra serving
 DeepSeek-V4-Flash-0731 — with no self-hosted deployment and no training of any kind
 (`AIMWARE_CONCEPT.md` §4.2.1). §1–§9 carry the cost method and the reasoning behind every

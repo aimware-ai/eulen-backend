@@ -52,7 +52,7 @@ from eulen.data.base import Base, UserScopedMixin
 
 CREDIT_PRECISION: Final = 18
 CREDIT_SCALE: Final = 6
-"""Precision of every credit column: the micro-credit, $10⁻⁹ (`eulen.pricing.units`).
+"""Precision of every credit column: the micro-credit, $10⁻⁹ (`eulen.accounts.pricing.units`).
 
 `numeric`, never a float, and §4.2 says so for `credit_buckets.balance`. A charge is the
 exact cost of an action rounded up to the micro-credit, and a binary float accumulates a
@@ -66,7 +66,7 @@ COST_SCALE: Final = 10
 
 Ten decimal places because a single model call costs a small fraction of a cent, and
 because catalogued rates carry at most four decimal places per million tokens
-(`eulen.pricing.catalog.MAX_RATE_PLACES`) — so every token cost is exact here, and no cost
+(`eulen.accounts.pricing.catalog.MAX_RATE_PLACES`) — so every token cost is exact here, and no cost
 this ledger records was rounded on its way in.
 """
 
@@ -118,7 +118,7 @@ class Action(StrEnum):
     A closed enum because each has a decided pool and a decided way of being held and
     charged, and a metered action that has neither is an unpriced action. What an action
     *costs* is never a property of the enum: every one is charged exactly what its calls
-    cost at catalogued prices (`eulen.pricing`). Phase 5 onward maps a request to one of
+    cost at catalogued prices (`eulen.accounts.pricing`). Phase 5 onward maps a request to one of
     these; nothing invents a new kind of spend at a call site.
     """
 
@@ -172,8 +172,8 @@ MESSAGE_ACTION: Final[dict[ReasoningTemperature, Action]] = {
 """Which metered action one chat message is, at each position of §9.5's dial.
 
 The dial is recorded as the action so a ledger row says which setting a turn ran at, and so
-a turn's hold is taken from that dial's measured costs (`eulen.pricing.holds`). It is the only
-place that knows which is which; nothing invents an action at a call site.
+a turn's hold is taken from that dial's measured costs (`eulen.accounts.pricing.holds`). It is
+the only place that knows which is which; nothing invents an action at a call site.
 """
 
 MESSAGE_DIAL: Final[dict[Action, ReasoningTemperature]] = {
@@ -411,7 +411,7 @@ class CreditLedgerEntry(Base, UserScopedMixin):
     credit_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 9), default=None)
     """What one credit on this row was worth in dollars.
 
-    `eulen.pricing.units.CREDIT_USD` on every row written since the credit was fixed at
+    `eulen.accounts.pricing.units.CREDIT_USD` on every row written since the credit was fixed at
     $0.001 (2026-09-27). Null on a row written before, under the weighted model, whose
     credits were weights rather than dollars — left unstated rather than backfilled with a
     unit nobody recorded, so a historical charge is never reinterpreted in a later one."""
@@ -538,7 +538,7 @@ class LedgerLine(Base, UserScopedMixin):
         Boolean, server_default=sql_text("true"), nullable=False
     )
     """False where the served model had no catalogued price and the call was priced at the
-    requested model's rate instead (`eulen.pricing.meter`)."""
+    requested model's rate instead (`eulen.accounts.pricing.meter`)."""
 
     vendor: Mapped[str | None] = mapped_column(default=None)
     units: Mapped[int | None] = mapped_column(default=None)
@@ -554,7 +554,7 @@ class LedgerLine(Base, UserScopedMixin):
     stream the student stopped before the provider's `usage` block arrived (§18.5)."""
 
     price_version: Mapped[str] = mapped_column(nullable=False)
-    """The catalog entry this line was priced by (`eulen/pricing/catalog.lock`)."""
+    """The catalog entry this line was priced by (`eulen/accounts/pricing/catalog.lock`)."""
 
     usd: Mapped[Decimal] = mapped_column(_dollars(), nullable=False)
     credits: Mapped[Decimal] = mapped_column(_credits(), nullable=False)

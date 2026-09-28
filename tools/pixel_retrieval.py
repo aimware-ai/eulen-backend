@@ -68,9 +68,9 @@ import httpx
 import numpy as np
 
 from eulen.accounts.ledger import Purpose
+from eulen.accounts.pricing.catalog import default_catalog
 from eulen.analytics.vendors import Vendor
 from eulen.knowledge.corpus import Embedded, EmbedManyFn
-from eulen.pricing.catalog import default_catalog
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent
 
@@ -897,9 +897,9 @@ async def run(directory: Path) -> tuple[int, dict[str, Any]]:
 
     import httpx2
 
+    from eulen.accounts.pricing.readiness import meter_for
     from eulen.analytics.activity import Activity
     from eulen.analytics.tinybird import build_cost_ledger_stream
-    from eulen.pricing.readiness import meter_for
     from tools.spend import DevelopmentSpend
 
     key = (
@@ -1019,7 +1019,8 @@ async def run(directory: Path) -> tuple[int, dict[str, Any]]:
             "ocr": ocr_usage(directory),
             "note": (
                 "Provider-reported tokens, each priced at its embedding model's catalogued "
-                "rate (eulen/pricing/catalog.toml) and recorded with `purpose = embedding`."
+                "rate (eulen/accounts/pricing/catalog.toml) and recorded with "
+                "`purpose = embedding`."
             ),
         },
         "summary": summary,

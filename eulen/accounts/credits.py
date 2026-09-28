@@ -2,7 +2,7 @@
 
 This is the one entry point every later phase uses to spend a student's credits. It
 composes the tier matrix (`entitlements`), the atomic buckets (`buckets`), the ledger
-(`ledger`), the price catalog (`eulen.pricing`) and the Tinybird cost stream
+(`ledger`), the price catalog (`eulen.accounts.pricing`) and the Tinybird cost stream
 (`analytics.tinybird`), so that no caller assembles the sequence itself and gets one of the
 steps wrong.
 
@@ -81,6 +81,11 @@ from eulen.accounts.metering import (
     Window,
 )
 from eulen.accounts.models import ReasoningTemperature
+from eulen.accounts.pricing.catalog import ModelPrice, PriceCatalog, UnpricedError, default_catalog
+from eulen.accounts.pricing.holds import HoldPolicy
+from eulen.accounts.pricing.meter import Meter
+from eulen.accounts.pricing.readiness import meter_for, require_priced
+from eulen.accounts.pricing.units import charge_credits
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.analytics.activity import Activity
@@ -94,11 +99,6 @@ from eulen.analytics.tinybird import (
 )
 from eulen.analytics.vendors import Vendor
 from eulen.data.engine import Database
-from eulen.pricing.catalog import ModelPrice, PriceCatalog, UnpricedError, default_catalog
-from eulen.pricing.holds import HoldPolicy
-from eulen.pricing.meter import Meter
-from eulen.pricing.readiness import meter_for, require_priced
-from eulen.pricing.units import charge_credits
 
 logger = logging.getLogger(__name__)
 
@@ -257,7 +257,7 @@ class CreditService:
         at wiring time, because `accounts` owns metering and `billing` owns the processor."""
         resolved = catalog if catalog is not None else default_catalog()
         # The one fail-closed check: a process that meters refuses to exist beside a model
-        # it cannot price (`eulen.pricing.readiness`).
+        # it cannot price (`eulen.accounts.pricing.readiness`).
         require_priced(settings, resolved, datetime.now(UTC))
         self._meter = meter_for(settings, resolved)
         self._holds = HoldPolicy(settings)
@@ -364,7 +364,7 @@ class CreditService:
         """Admit or refuse one metered action, holding `hold` credits (§18.5).
 
         A chat message holds its dial's measured 95th-percentile turn when `hold` is not
-        given (`eulen.pricing.holds`); every other action states its hold, because only
+        given (`eulen.accounts.pricing.holds`); every other action states its hold, because only
         the caller knows the work it is about to bound — a web search's exact vendor price,
         Council's nine calls, Deep Research's first step and its report.
         """

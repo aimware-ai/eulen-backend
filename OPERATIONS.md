@@ -348,11 +348,11 @@ with no configured price is reported as **unpriced units**, never as zero: `regi
 |---|---|---|
 | 33.1/3 — 256K load test | `uv run python -m tools.load_test --concurrency 2 4 8 16 --prompt-tokens 24000` | §20.2's semaphore size, and whether 256K is practical. **Measured 2026-09-09** — `eval/launch/load_test.json` |
 | 33.1/4 — prefix cache | `uv run python -m tools.prefix_cache --replays 4 --panelists 3` | **Measured 2026-09-10** — `eval/launch/prefix_cache.json`. Council's trailing-role layout caches **62.4%** of input; a per-panelist system prompt caches **0%**. Cached input is priced at **$0.015/M against $0.06/M** (`eval/launch/deepinfra_cached_pricing.json`), so the trailing-role layout cuts a fan-out's input cost by **46.8%** |
-| Holds — calibration | `uv run --env-file .env python -m tools.economics_calibration measure --split all --concurrency 6 --directory <outside the repository>`, then `... derive --directory <the same>` | §18.5's hold records: each served model's measured per-turn token shapes, written to `eulen/pricing/calibration/`. Tokens, never dollars — a price change moves every hold with no re-run |
+| Holds — calibration | `uv run --env-file .env python -m tools.economics_calibration measure --split all --concurrency 6 --directory <outside the repository>`, then `... derive --directory <the same>` | §18.5's hold records: each served model's measured per-turn token shapes, written to `eulen/accounts/pricing/calibration/`. Tokens, never dollars — a price change moves every hold with no re-run |
 | Holds — staleness | `uv run python -m tools.economics_calibration derive --directory <the same> --check` | Exits non-zero if a committed calibration record differs from what the measured turns derive |
 | Auxiliary share, from traffic | `uv run python -m tools.ledger --report overhead --days 30` | What the router, the memory judge and the title cost per turn beside the answer, from Tinybird — a share, not a coefficient: they are charged exactly (§18.6) |
 | The invoice | `uv run python -m tools.reconcile_invoice --month 2026-10 --invoice deepseek-ai/DeepSeek-V4-Flash-0731=412.07 --tolerance 0.02` | The provider's invoice beside what Eulen priced, per model; exit 0 agreed, 1 diverged, 2 unmeasured |
-| The price catalog | `uv run python -m eulen.pricing.catalog --check` | Every entry's content hash against `catalog.lock`. After appending a price: `--lock` |
+| The price catalog | `uv run python -m eulen.accounts.pricing --check` | Every entry's content hash against `catalog.lock`. After appending a price: `--lock` |
 | Conversation depth | `uv run --env-file .env python -m tools.ledger --report depth --days 30` | Cost per turn by thread depth *and* the depth distribution, from one aggregate. Every turn is charged its exact cost, so depth moves what a student is charged rather than Eulen's margin. Needs production traffic; until then see `eval/economics/DEPTH_EVIDENCE.md` |
 | 33.1/8 — language threshold | `uv run python -m tools.language_threshold --out eval/launch/language_threshold.json` | Sweeps §10.7.1's accept threshold over the gold set and a live DOAJ sample |
 | 33.1/5 — pixel retrieval, corpus | `uv run --env-file .env --group ingest python -m tools.pixel_corpus --out eval/pixel/books-v1` | Materialises the 74-document bilingual page corpus. Downloads and renders; the PDFs and caches are gitignored, the manifest is committed. **Measured 2026-09-16** |
@@ -429,7 +429,7 @@ now a lower charge rather than a wider margin.
 catalogued price of the model and vendors that served it (§18.3). There are no weights, no
 peg, no `w_aux` and no safety margin: `CREDIT_WEIGHT_*`, `CREDIT_COST_USD` and every
 `INFERENCE_*_PRICE_PER_MILLION` / `VENDOR_PRICE_*` variable are gone, and a price lives only
-in `eulen/pricing/catalog.toml`. **Remove those variables from every environment**; the
+in `eulen/accounts/pricing/catalog.toml`. **Remove those variables from every environment**; the
 application no longer reads them.
 
 | | Idle | Mach | Escape |
@@ -442,7 +442,7 @@ application no longer reads them.
 **Three things to know operationally.**
 
 1. **A price change is a catalog entry, never a deploy-time edit.** Append a new entry with
-   a later `effective_from`, run `python -m eulen.pricing.catalog --lock`, and deploy
+   a later `effective_from`, run `python -m eulen.accounts.pricing --lock`, and deploy
    *before* it takes effect. Readiness reports a model whose price is about to lapse, and a
    process whose configured model has no price refuses to start.
 2. **Balances may go briefly negative.** A hold is the 95th percentile of a turn, not its

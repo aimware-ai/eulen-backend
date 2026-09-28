@@ -41,7 +41,7 @@ from scipy import stats
 
 from config import Environment, load_settings
 from config.base import AppSettings
-from eulen.pricing.units import CREDIT_USD
+from eulen.accounts.pricing.units import CREDIT_USD
 from tools.thinking_effort import deduplicate
 from tools.thinking_judge import DIMENSIONS
 
@@ -430,7 +430,7 @@ class CreditModel:
     """
 
     credit_usd: float
-    """What one credit stands for (`eulen.pricing.units.CREDIT_USD`)."""
+    """What one credit stands for (`eulen.accounts.pricing.units.CREDIT_USD`)."""
 
     windows: dict[str, tuple[float, float]]
     """Each tier's general-pool capacities, `(5h, 5d)`."""

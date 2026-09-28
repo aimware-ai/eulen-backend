@@ -40,6 +40,7 @@ from eulen.accounts.metering import (
     Window,
 )
 from eulen.accounts.models import User
+from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 from eulen.analytics.activity import Activity
 from eulen.analytics.tinybird import CostEvent, CostLedgerStream
@@ -54,7 +55,6 @@ from eulen.inference.metered import HoldExhaustedError, MeteredInference, reques
 from eulen.inference.reasoning import ReasoningEffort
 from eulen.inference.structured import StructuredOutput
 from eulen.inference.wire import Message
-from eulen.pricing.units import hold_credits, usd_of
 from tests.eulen.inference.conftest import (
     Handler,
     Recorder,

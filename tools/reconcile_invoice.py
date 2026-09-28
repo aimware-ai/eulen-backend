@@ -7,7 +7,7 @@ uv run python -m tools.reconcile_invoice --month 2026-10 \\
 ```
 
 **The catalog is a belief about the invoice; the invoice is the fact.** Every call Eulen
-makes is priced from `eulen/pricing/catalog.toml` at the instant it started, and that is
+makes is priced from `eulen/accounts/pricing/catalog.toml` at the instant it started, and that is
 what students are charged. If the provider billed differently — a price changed without a
 new catalog entry, a tier Eulen does not know it is on, a model the provider substituted —
 the only place that shows is here: the stream's per-model dollar total for the month beside
@@ -25,11 +25,11 @@ started to cost. Each is spend on the invoice with no line behind it.
 
 **And the calls priced on a substitute's behalf are listed.** A call the provider served
 with a model the catalog does not price is charged at the requested model's rate and flagged
-(`eulen.pricing.meter`); the flagged lines from Postgres are reported per served model, so a
-divergence can be traced to them rather than guessed at.
+(`eulen.accounts.pricing.meter`); the flagged lines from Postgres are reported per served model,
+so a divergence can be traced to them rather than guessed at.
 
 Reports and changes nothing. A divergence is a catalog entry to add — a new effective-dated
-row, never an edit (`eulen.pricing.catalog`) — and that is a deliberate act.
+row, never an edit (`eulen.accounts.pricing.catalog`) — and that is a deliberate act.
 """
 
 from __future__ import annotations

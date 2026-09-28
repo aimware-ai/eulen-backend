@@ -27,7 +27,7 @@ allotment is spent every scrape answers `402` — there is no marginal price to 
 no production deployment should run on it.
 
 Reports and changes nothing. A catalog entry is appended by hand, effective-dated, and
-re-pinned with `python -m eulen.pricing.catalog --lock` — a deliberate act.
+re-pinned with `python -m eulen.accounts.pricing --lock` — a deliberate act.
 """
 
 from __future__ import annotations
@@ -42,8 +42,8 @@ from decimal import Decimal
 from typing import Any, Final, Protocol
 
 from config import Environment, load_settings
+from eulen.accounts.pricing.catalog import UnpricedVendorError, default_catalog
 from eulen.analytics.vendors import Vendor
-from eulen.pricing.catalog import UnpricedVendorError, default_catalog
 
 EXIT_MATCHED: Final = 0
 EXIT_UNDERPRICED: Final = 1

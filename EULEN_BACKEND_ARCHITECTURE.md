@@ -1610,7 +1610,7 @@ The separate quota is enforced by the same token-bucket mechanism as the general
 
 ### 18.3 The credit, and the price catalog
 
-**One credit is one tenth of a US cent of cost — `CREDIT_USD = $0.001` — and every action is charged exactly what it cost.** Not a message, not a token shape, not a peg to whichever model is serving this month. A student's charge for any action is the sum of the catalogued cost of every call it made and every vendor unit it consumed, divided by `CREDIT_USD` (`eulen/pricing/units.py`). **[DECIDED — founder, 2026-09-27]**
+**One credit is one tenth of a US cent of cost — `CREDIT_USD = $0.001` — and every action is charged exactly what it cost.** Not a message, not a token shape, not a peg to whichever model is serving this month. A student's charge for any action is the sum of the catalogued cost of every call it made and every vendor unit it consumed, divided by `CREDIT_USD` (`eulen/accounts/pricing/units.py`). **[DECIDED — founder, 2026-09-27]**
 
 Three consequences follow, and each is a decision rather than an artefact:
 
@@ -1620,12 +1620,12 @@ Three consequences follow, and each is a decision rather than an artefact:
 
 **Rounding is always in Eulen's favour, and always negligible.** A charge is rounded up to the micro-credit ($10⁻⁹); a grant of purchased credits is rounded down; a hold is a whole number of credits, rounded up, and refunded to the exact charge. Nothing else is rounded.
 
-**The price catalog is the only place a rate lives** (`eulen/pricing/catalog.toml`). Every model — chat, embedding, transcription — and every metered vendor (Azure Document Intelligence per page, Brave and OpenAlex per request) has an entry keyed by provider, model and service tier, with rates as exact decimal strings.
+**The price catalog is the only place a rate lives** (`eulen/accounts/pricing/catalog.toml`). Every model — chat, embedding, transcription — and every metered vendor (Azure Document Intelligence per page, Brave and OpenAlex per request) has an entry keyed by provider, model and service tier, with rates as exact decimal strings.
 
 - **Append-only and effective-dated.** A price change is a new entry with a later `effective_from`; the entry it supersedes stays. A call is priced by the entry in force at the instant it started, so two workers either side of a rolling deploy agree.
-- **Versioned by content.** Each entry's `price_version` is a hash of its economic fields, pinned in `catalog.lock`; a changed or removed entry fails the test suite and `python -m eulen.pricing.catalog --check`. Every ledger line records the version it was priced at, so any charge can be recomputed exactly.
+- **Versioned by content.** Each entry's `price_version` is a hash of its economic fields, pinned in `catalog.lock`; a changed or removed entry fails the test suite and `python -m eulen.accounts.pricing --check`. Every ledger line records the version it was priced at, so any charge can be recomputed exactly.
 - **Priced by the model that served.** A call is priced by `model_served`. A substitute the catalog does not price falls back to the requested model's rate, is logged at `error`, and is flagged on its line (`served_model_priced = false`) — which `tools.reconcile_invoice` reports — so a provider-side substitution is visible rather than silently mispriced.
-- **Refused at startup, not guessed at.** A process whose configured chat, embedding, transcription or billed OCR model has no catalogued price refuses to start (`eulen/pricing/readiness.py`), and readiness reports a price about to lapse.
+- **Refused at startup, not guessed at.** A process whose configured chat, embedding, transcription or billed OCR model has no catalogued price refuses to start (`eulen/accounts/pricing/readiness.py`), and readiness reports a price about to lapse.
 
 **The economics simulator reads the same catalog** (`economics/eulen_economics/catalog.py`), so the product and the model of the product price a token with the same number.
 
@@ -1639,10 +1639,10 @@ Implementation: a **Redis Lua script** performs refill-check-deduct atomically, 
 
 ### 18.5 Reservation before work
 
-Credits are **held before any expensive work begins**, not debited after. A hold is a prediction, sized to decide whether the action may start; settlement charges what it actually cost and refunds the rest. **[DECIDED — founder, 2026-09-27; `eulen/pricing/holds.py`]**
+Credits are **held before any expensive work begins**, not debited after. A hold is a prediction, sized to decide whether the action may start; settlement charges what it actually cost and refunds the rest. **[DECIDED — founder, 2026-09-27; `eulen/accounts/pricing/holds.py`]**
 
-- **A chat turn holds the 95th percentile of the measured cost of a whole turn** — its answer and the router before it — for its reasoning dial, priced at *current* catalog prices from a calibration record that stores tokens, never dollars (`eulen/pricing/calibration/`, written by `tools.economics_calibration derive`). A price change therefore moves every hold with no re-measurement; a model change needs a new record. At today's prices a Low or Medium turn holds 3 credits and a High turn 5.
-- **A model with no calibration is not refused; it is held at its hard bounds** (`eulen/pricing/bounds.py`): every call it can make at its estimated input × 1.25 plus its full output cap. Larger, refunded all the same, and correct from the first turn.
+- **A chat turn holds the 95th percentile of the measured cost of a whole turn** — its answer and the router before it — for its reasoning dial, priced at *current* catalog prices from a calibration record that stores tokens, never dollars (`eulen/accounts/pricing/calibration/`, written by `tools.economics_calibration derive`). A price change therefore moves every hold with no re-measurement; a model change needs a new record. At today's prices a Low or Medium turn holds 3 credits and a High turn 5.
+- **A model with no calibration is not refused; it is held at its hard bounds** (`eulen/accounts/pricing/bounds.py`): every call it can make at its estimated input × 1.25 plus its full output cap. Larger, refunded all the same, and correct from the first turn.
 - **Deep Research and Council hold at hard bounds**, step by step and all at once respectively (§12.5, §13.5). **An upload holds one billed page before its bytes exist**, then tops up to the file's own bound — every page it could OCR and every second it could transcribe — once the file is inspected, and tops up again for its embeddings before they are made (`eulen/knowledge/ingestion/metering.py`). **Library material that did not arrive as an upload** — a pinned passage, an imported reference — holds its chunks' embedding bound (`eulen/workspace/indexing.py`).
 
 **An action that costs more than its hold is debited the difference, and a balance may go briefly negative** — repaid by refill, never forgiven and never spendable. This is what lets the hold be a percentile rather than a worst case. **How far negative is bounded**: a student may have at most **3** metered actions in flight (`metering_max_concurrent_actions`), and each can overrun only by its calls' hard bounds. A hold a dead process stranded stops counting after its 2-hour lease and is released by the `sweep_holds` job, which runs every 5 minutes; the unconsumed work is Eulen's (§18.9). **[DECIDED — founder, 2026-09-27]**
@@ -2181,7 +2181,7 @@ Three reconciliations keep the pieces honest, each a command rather than a belie
 |---|---|---|
 | **Postgres against Tinybird**, daily | The nightly `reconcile_cost_ledger` job compares every student-caused line of the previous UTC day — calls, tokens and dollars — with Tinybird's daily totals, two hours after the day ends; any difference is an `error` naming the field | `eulen/analytics/reconciliation.py` |
 | **The ledger against the provider's invoice**, monthly | `python -m tools.reconcile_invoice --month YYYY-MM --invoice MODEL=USD …` puts each invoiced model beside the stream's total for it, within a tolerance; a model on either side the other lacks is reported | `tools/reconcile_invoice.py` |
-| **Holds against measured turns**, on demand | `python -m tools.economics_calibration derive --check` re-derives every calibration record from the measured turns and fails if a committed record is stale | `eulen/pricing/calibration/` |
+| **Holds against measured turns**, on demand | `python -m tools.economics_calibration derive --check` re-derives every calibration record from the measured turns and fails if a committed record is stale | `eulen/accounts/pricing/calibration/` |
 
 ### 25.3 Metrics that gate quality
 

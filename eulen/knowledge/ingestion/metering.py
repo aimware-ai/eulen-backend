@@ -33,14 +33,14 @@ from decimal import Decimal
 
 from eulen.accounts.credits import AudioUse, CreditService, Recorded, VendorUse
 from eulen.accounts.ledger import ModelCall, Purpose, Reservation
+from eulen.accounts.pricing.bounds import input_bound
+from eulen.accounts.pricing.catalog import UnpricedVendorError
+from eulen.accounts.pricing.units import charge_credits, hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
 from eulen.analytics.vendors import Vendor
 from eulen.data.engine import Database
 from eulen.knowledge.ingestion.pipeline import BillingBound, Extraction
 from eulen.knowledge.ingestion.runtime import BILLED_OCR_ENGINES
-from eulen.pricing.bounds import input_bound
-from eulen.pricing.catalog import UnpricedVendorError
-from eulen.pricing.units import charge_credits, hold_credits, usd_of
 
 
 def one_page_hold(metering: CreditService, ocr_engine: str | None, at: datetime) -> Decimal:
@@ -83,8 +83,8 @@ class UploadMetering:
     def __post_init__(self) -> None:
         """Refuse to exist beside a billed OCR engine the catalog cannot price (§18.3).
 
-        The same fail-closed rule `eulen.pricing.readiness` applies to a configured model: a
-        per-page engine is configured deliberately, every scan it reads is billed, and a
+        The same fail-closed rule `eulen.accounts.pricing.readiness` applies to a configured
+        model: a per-page engine is configured deliberately, every scan it reads is billed, and a
         process that could not charge for those pages would either guess or give them away.
         Built at startup in both the API and the worker, so the refusal is a boot failure.
         """

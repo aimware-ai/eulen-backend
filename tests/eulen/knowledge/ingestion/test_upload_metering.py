@@ -11,14 +11,14 @@ from typing import cast
 import pytest
 
 from eulen.accounts.credits import CreditService
+from eulen.accounts.pricing.catalog import UnpricedVendorError, default_catalog
+from eulen.accounts.pricing.meter import Meter
+from eulen.accounts.pricing.units import charge_credits
 from eulen.analytics.vendors import Vendor
 from eulen.data.engine import Database
 from eulen.knowledge.ingestion.azure_ocr import AZURE_DOCUMENT_INTELLIGENCE_ENGINE
 from eulen.knowledge.ingestion.metering import UploadMetering, one_page_hold
 from eulen.knowledge.ingestion.pipeline import BillingBound
-from eulen.pricing.catalog import UnpricedVendorError, default_catalog
-from eulen.pricing.meter import Meter
-from eulen.pricing.units import charge_credits
 
 NOW = datetime(2026, 10, 1, tzinfo=UTC)
 

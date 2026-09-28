@@ -58,13 +58,13 @@ from typing import Final, Protocol
 from curl_cffi import CurlOpt
 from curl_cffi.requests import AsyncSession
 
+from eulen.accounts.pricing.bounds import billed_minutes
 from eulen.analytics.vendors import Vendor
 from eulen.knowledge.external import antibot, throttle
 from eulen.knowledge.external.boundary import RawResponse
 from eulen.knowledge.external.firecrawl import FirecrawlClient
 from eulen.knowledge.external.guard import PinnedUrl, Resolver, resolve_and_pin, system_resolver
 from eulen.knowledge.external.throttle import HostThrottle
-from eulen.pricing.bounds import billed_minutes
 
 logger = logging.getLogger(__name__)
 

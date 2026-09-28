@@ -7,7 +7,7 @@ number is an assumption pending real founder-supplied data, it is labeled
 ASSUMED in the `source_note` -- never presented as if it were verified.
 
 **Every price comes from the product's catalog** (`catalog.py`,
-`eulen/pricing/catalog.toml`), so the simulator and the ledger price a token,
+`eulen/accounts/pricing/catalog.toml`), so the simulator and the ledger price a token,
 a page and a search with the same number. Nothing here writes a rate down.
 
 This is the *only* file in this package that should need editing to update
@@ -29,7 +29,7 @@ from .config import (
 )
 
 CREDIT_USD = 0.001
-"""What one credit stands for -- `eulen/pricing/units.py`'s `CREDIT_USD` (founder,
+"""What one credit stands for -- `eulen/accounts/pricing/units.py`'s `CREDIT_USD` (founder,
 2026-09-27). Fixed: a price change moves how many actions a window buys, never what a
 window costs."""
 
@@ -61,7 +61,7 @@ def deepinfra_pricing() -> ProviderPricing:
         cached_input_price_per_million=rates.cached_input_per_million,
         context_window_tokens=1_000_000,
         source_note=(
-            f"eulen/pricing/catalog.toml, entry effective {rates.effective_from}: "
+            f"eulen/accounts/pricing/catalog.toml, entry effective {rates.effective_from}: "
             f"{rates.source}"
         ),
     )

@@ -1,6 +1,6 @@
 """The price catalog: append-only, effective-dated, exact, and locked (§18.3, §25.2).
 
-Every figure a student is charged comes from `eulen/pricing/catalog.toml`. What is pinned
+Every figure a student is charged comes from `eulen/accounts/pricing/catalog.toml`. What is pinned
 here is what makes that trustworthy: the shipped catalog parses and matches its lock; an
 entry is looked up by the instant a call started, so a price change never reprices history;
 arithmetic is exact at the ledger's precision; and anything malformed is refused at load.
@@ -14,9 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from eulen.analytics.vendors import Vendor
-from eulen.pricing import catalog as catalog_module
-from eulen.pricing.catalog import (
+from eulen.accounts.pricing import catalog as catalog_module
+from eulen.accounts.pricing.catalog import (
     CatalogError,
     ModelKey,
     ModelKind,
@@ -28,6 +27,7 @@ from eulen.pricing.catalog import (
     locked_versions,
     parse,
 )
+from eulen.analytics.vendors import Vendor
 
 CHAT = ModelKey(
     provider="deepinfra", model="deepseek-ai/DeepSeek-V4-Flash-0731", service_tier="standard"
@@ -65,7 +65,7 @@ def _catalog(*entries: str) -> str:
 
 
 def test_the_shipped_catalog_parses_and_matches_its_lock() -> None:
-    """`python -m eulen.pricing.catalog --check`, as a test: every pinned entry is still
+    """`python -m eulen.accounts.pricing --check`, as a test: every pinned entry is still
     present unchanged, and every entry is pinned."""
     shipped = default_catalog()
     locked = locked_versions()

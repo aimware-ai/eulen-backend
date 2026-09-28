@@ -50,7 +50,7 @@ student, which reservation, what it cost — and a `measure` that is either a `T
 or a `VendorMeasure`. Dollars sum across both, which is what makes "how much did activity X
 cost" one question with one answer; tokens and vendor units are counted apart, because
 adding a page to a token is not an operation. See `eulen/analytics/vendors.py` for the
-vendor taxonomy and `eulen.pricing.catalog` for how a unit becomes a dollar.
+vendor taxonomy and `eulen.accounts.pricing.catalog` for how a unit becomes a dollar.
 
 **An unpriced vendor is recorded, not dropped, and never reported as free.** A deployment
 that has not configured a vendor's unit price still records how many units it consumed, with
@@ -85,8 +85,8 @@ class UnpricedModelCallError(ValueError):
     Its own class rather than a bare `ValueError`, because it means something specific and
     actionable: an evaluation vendor may honestly be unpriced — nobody catalogued its rate —
     but a model call cannot, since the application refuses to start beside a model it cannot
-    price (`eulen.pricing.readiness`). Reaching this is a defect in a recording path, and it
-    wants a different response from a missing rate.
+    price (`eulen.accounts.pricing.readiness`). Reaching this is a defect in a recording path, and
+    it wants a different response from a missing rate.
     """
 
 
@@ -111,8 +111,8 @@ class CostKind(StrEnum):
 
     **The discriminator, and the reason one stream can hold two cost shapes without either
     pretending to be the other.** A model call is measured in tokens and a vendor call in
-    requests or pages, and both are priced by the catalog (`eulen.pricing`). Summing dollars
-    across both is the whole point — "what did activity X
+    requests or pages, and both are priced by the catalog (`eulen.accounts.pricing`). Summing
+    dollars across both is the whole point — "what did activity X
     cost" has one answer — but summing *tokens* across both would be summing a number
     against a blank, and summing units across both would be worse.
 
@@ -286,8 +286,8 @@ class CostEvent:
     """The model that actually served a model call, which is what it was priced by."""
 
     price_version: str | None = None
-    """The catalog entry that priced this row (`eulen/pricing/catalog.lock`), so an aggregate
-    can be recomputed exactly and a price change is visible as a change of version."""
+    """The catalog entry that priced this row (`eulen/accounts/pricing/catalog.lock`), so an
+    aggregate can be recomputed exactly and a price change is visible as a change of version."""
 
     attribution: str | None = None
     """`student` or `platform` on a student's action (§18.9); null where there was none."""

@@ -236,7 +236,7 @@ class Usage:
 
     model_served: str | None = None
     """The model the provider reports having run (`response.model`), which is what the call
-    is priced by (`eulen.pricing.meter`). `None` where the response did not say."""
+    is priced by (`eulen.accounts.pricing.meter`). `None` where the response did not say."""
 
     def as_model_call(
         self,
@@ -585,7 +585,8 @@ class InferenceClient:
         return body
 
     def max_output_tokens(self, effort: str) -> int:
-        """The `max_tokens` a call at wire effort `effort` carries (`eulen.pricing.bounds`)."""
+        """The `max_tokens` a call at wire effort `effort` carries
+        (`eulen.accounts.pricing.bounds`)."""
         try:
             return self._max_output_tokens[effort]
         except KeyError:

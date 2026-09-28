@@ -17,7 +17,7 @@ import httpx2
 import pytest
 
 from config.base import AppSettings
-from eulen.pricing.catalog import parse
+from eulen.accounts.pricing.catalog import parse
 from tests.conftest import CATALOGUED_CHAT_MODEL
 from tests.tools.recorded import RecordedWeb, install
 from tools import prefix_cache_layout as layout

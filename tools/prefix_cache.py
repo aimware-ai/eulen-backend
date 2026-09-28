@@ -14,7 +14,7 @@ answered:
    completion: the response reports tokens, not money. It is published instead — $0.015/M
    cached against $0.06/M uncached, in the catalogue's `metadata.pricing`
    (`eval/launch/deepinfra_cached_pricing.json`) — and the price catalog carries it
-   (`eulen/pricing/catalog.toml`), so this run prices each layout's input and reports the
+   (`eulen/accounts/pricing/catalog.toml`), so this run prices each layout's input and reports the
    saving in dollars. A model catalogued with no cached rate is billed at its full input
    rate, which can overstate a cost and never understate one.
 2. **The Council layout comparison** (§32.32, §13.3). §32.32 makes panelists differ by a
@@ -48,10 +48,10 @@ from typing import Any, Final
 import httpx2
 
 from config import Environment, load_settings
+from eulen.accounts.pricing.catalog import ModelPrice, default_catalog
+from eulen.accounts.pricing.readiness import meter_for
 from eulen.analytics.activity import Activity
 from eulen.inference.tokens import count_text
-from eulen.pricing.catalog import ModelPrice, default_catalog
-from eulen.pricing.readiness import meter_for
 from tools.spend import (
     CACHE_BLOCK_TOKENS,
     DevelopmentSpend,

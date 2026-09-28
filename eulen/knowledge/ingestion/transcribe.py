@@ -9,8 +9,8 @@ reasoning §32.70 applied to diagrams.
 
 **Billed per second of audio, and charged per second of audio** (§18.3, §18.6). The provider
 prices a transcription model by input seconds, so the model has a `transcription` entry in
-`eulen/pricing/catalog.toml`, the upload's hold is topped up to the recording's own duration
-before it is sent (`Pipeline.billing_bound`), and the student is charged the duration the
+`eulen/accounts/pricing/catalog.toml`, the upload's hold is topped up to the recording's own
+duration before it is sent (`Pipeline.billing_bound`), and the student is charged the duration the
 provider reports it billed, rounded up to the second. A transcription whose duration is not
 reported is refused rather than served for free.
 
@@ -195,8 +195,9 @@ class TranscriptionEngine:
             await client.close()
 
         # A transcription whose duration is not reported cannot be charged, and a billed call
-        # nobody can charge for is exactly what §18.3 refuses (`eulen.pricing`): refused as a
-        # parse failure, which releases the student's hold, rather than served for free.
+        # nobody can charge for is exactly what §18.3 refuses (`eulen.accounts.pricing`):
+        # refused as a parse failure, which releases the student's hold, rather than served
+        # for free.
         duration = getattr(response, "duration", None)
         if not isinstance(duration, (int, float)) or duration < 0:
             raise DocumentParseError(

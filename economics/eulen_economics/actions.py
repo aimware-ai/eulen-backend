@@ -5,7 +5,7 @@ An action is charged exactly what it costs (EULEN_BACKEND_ARCHITECTURE.md Sec 18
     credit_cost(action) = dollar_cost(action) / credit_usd
 
 `credit_usd` is a fixed amount of money (`config.credit_usd`, the product's
-`eulen/pricing/units.py`), not a peg to any action's cost -- so when a price moves, an
+`eulen/accounts/pricing/units.py`), not a peg to any action's cost -- so when a price moves, an
 action costs more or fewer credits and a window buys fewer or more of them, while what a
 window costs Eulen stays its capacity times `credit_usd`.
 """

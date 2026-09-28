@@ -20,10 +20,9 @@ import pytest
 
 from config import Environment, load_settings
 from eulen.accounts.models import ReasoningTemperature
-from eulen.inference.reasoning import INTERNAL_EFFORT, WIRE_EFFORT, ReasoningEffort
-from eulen.pricing import bounds, holds
-from eulen.pricing.catalog import ModelKey, ModelKind, ModelPrice, default_catalog
-from eulen.pricing.holds import (
+from eulen.accounts.pricing import bounds, holds
+from eulen.accounts.pricing.catalog import ModelKey, ModelKind, ModelPrice, default_catalog
+from eulen.accounts.pricing.holds import (
     CalibrationError,
     HoldPolicy,
     TokenShape,
@@ -32,7 +31,7 @@ from eulen.pricing.holds import (
     parse_calibration,
     quantile,
 )
-from eulen.pricing.units import (
+from eulen.accounts.pricing.units import (
     CREDIT_USD,
     MICRO_CREDIT,
     charge_credits,
@@ -40,6 +39,7 @@ from eulen.pricing.units import (
     hold_credits,
     usd_of,
 )
+from eulen.inference.reasoning import INTERNAL_EFFORT, WIRE_EFFORT, ReasoningEffort
 
 NOW = datetime(2026, 10, 1, tzinfo=UTC)
 CHAT = ModelKey(

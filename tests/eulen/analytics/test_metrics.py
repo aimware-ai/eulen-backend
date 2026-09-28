@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.metering import Action, CreditLedgerEntry, LedgerStatus, Pool
 from eulen.accounts.models import User
+from eulen.accounts.pricing.units import CREDIT_USD
 from eulen.analytics import metrics
 from eulen.chat.models import (
     Generation,
@@ -32,7 +33,6 @@ from eulen.chat.models import (
     Thread,
 )
 from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind, RetrievalEvent
-from eulen.pricing.units import CREDIT_USD
 
 
 def now() -> datetime:

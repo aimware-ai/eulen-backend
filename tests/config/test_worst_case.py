@@ -22,8 +22,8 @@ from config import Environment, load_settings
 from config.base import AppSettings
 from eulen.accounts.entitlements import capacities_for
 from eulen.accounts.metering import Pool
+from eulen.accounts.pricing.units import CREDIT_USD
 from eulen.accounts.subscriptions import Tier
-from eulen.pricing.units import CREDIT_USD
 
 MONTHLY_PRICE_USD: Final = {Tier.MACH: Decimal(10), Tier.ESCAPE: Decimal(30)}
 """The decided monthly prices (`AIMWARE_CONCEPT.md` §4.9.2), against which the bound is

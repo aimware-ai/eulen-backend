@@ -1,7 +1,7 @@
 """The hold calibration, re-derived from the committed evidence byte for byte (§18.5).
 
 `derive` turns `eval/economics/`'s measured turns into the record the product's holds read
-(`eulen/pricing/calibration/...`). The record holds tokens, never dollars, so it must come
+(`eulen/accounts/pricing/calibration/...`). The record holds tokens, never dollars, so it must come
 out of the evidence identically whatever this machine configures — and the shipped file must
 be exactly what the evidence yields, which `derive --check` states and this suite enforces.
 `measure` is exercised through the shipping turn path with a recorded provider.
@@ -16,8 +16,8 @@ from typing import Any
 import pytest
 
 from config.base import AppSettings
-from eulen.pricing.catalog import ModelKey
-from eulen.pricing.holds import calibration_path, parse_calibration
+from eulen.accounts.pricing.catalog import ModelKey
+from eulen.accounts.pricing.holds import calibration_path, parse_calibration
 from tools import economics_calibration as calibration
 
 SHIPPED = calibration_path(

@@ -38,12 +38,12 @@ from eulen.accounts.metering import (
     Window,
 )
 from eulen.accounts.models import User
+from eulen.accounts.pricing.readiness import UnpricedConfigurationError
+from eulen.accounts.pricing.units import charge_credits
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 from eulen.analytics.tinybird import CostLedgerStream
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
-from eulen.pricing.readiness import UnpricedConfigurationError
-from eulen.pricing.units import charge_credits
 
 pytestmark = pytest.mark.usefixtures("database", "redis")
 

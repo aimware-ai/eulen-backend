@@ -14,9 +14,9 @@ they are taken, so a price change moves every hold with no re-measurement — an
 change, whose token behaviour is genuinely different, needs a new record.
 
 **A model with no calibration is not refused; it is held conservatively.** Pricing is what
-the product cannot run without (`eulen.pricing.readiness`); a calibration only makes holds
+the product cannot run without (`eulen.accounts.pricing.readiness`); a calibration only makes holds
 tighter. Without one, a turn holds the sum of every call it can make at its hard bound
-(`eulen.pricing.bounds`) — larger, refunded all the same, and correct from the first turn.
+(`eulen.accounts.pricing.bounds`) — larger, refunded all the same, and correct from the first turn.
 """
 
 from __future__ import annotations
@@ -32,9 +32,9 @@ from typing import Final
 
 from config.base import AppSettings
 from eulen.accounts.models import ReasoningTemperature
-from eulen.pricing.bounds import call_bound_usd, output_cap
-from eulen.pricing.catalog import ModelKey, ModelPrice
-from eulen.pricing.units import charge_credits, hold_credits
+from eulen.accounts.pricing.bounds import call_bound_usd, output_cap
+from eulen.accounts.pricing.catalog import ModelKey, ModelPrice
+from eulen.accounts.pricing.units import charge_credits, hold_credits
 
 CALIBRATION_DIRECTORY: Final = Path(__file__).with_name("calibration")
 

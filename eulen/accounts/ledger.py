@@ -1,13 +1,13 @@
 """Hold, then charge exactly: the cost ledger's persistence (§18.5, §18.6, §18.9, §25.2).
 
 **Credits are held before any expensive work begins, not debited after** (§18.5). A hold is
-a prediction of what the action will cost (`eulen.pricing.holds`) and is always refunded
+a prediction of what the action will cost (`eulen.accounts.pricing.holds`) and is always refunded
 down to the charge.
 
 **The charge is exact.** Every cost an action causes is written here as a `LedgerLine` —
 priced by the catalog entry in force when it happened, by the model that actually served it
 — and the action is charged the sum of its student lines. Not a weight, not an estimate:
-what the work cost, at $0.001 a credit (`eulen.pricing.units`). An action that cost less
+what the work cost, at $0.001 a credit (`eulen.accounts.pricing.units`). An action that cost less
 than it held has the difference returned; one that cost more is debited the difference,
 because a student bears the cost of their own action without exception (founder,
 2026-09-27). How far that can take a balance is bounded by every call's output cap and by
@@ -56,7 +56,7 @@ from eulen.accounts.metering import (
     Pool,
 )
 from eulen.accounts.models import User
-from eulen.pricing.units import CREDIT_USD
+from eulen.accounts.pricing.units import CREDIT_USD
 
 logger = logging.getLogger(__name__)
 

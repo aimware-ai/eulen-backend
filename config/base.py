@@ -321,12 +321,13 @@ class AppSettings(BaseSettings):
 
     inference_provider: str = "deepinfra"
     """Who serves `inference_model`, `embedding_model` and `visual_embedding_model` — the
-    provider half of every price key in `eulen/pricing/catalog.toml` (§18.3).
+    provider half of every price key in `eulen/accounts/pricing/catalog.toml` (§18.3).
 
     Named rather than inferred from `inference_base_url`, because a price belongs to a
     contract and a hostname is not one. **The application refuses to start** where the
-    configured model has no catalogued price under this provider (`eulen.pricing.readiness`),
-    so a mismatch here is a failed deploy rather than a student charged at a guess."""
+    configured model has no catalogued price under this provider
+    (`eulen.accounts.pricing.readiness`), so a mismatch here is a failed deploy rather than a
+    student charged at a guess."""
 
     inference_service_tier: str = "standard"
     """The provider tier every call is billed at, and the tier half of every price key.
@@ -725,10 +726,10 @@ class AppSettings(BaseSettings):
 
     # ------------------------------------- entitlements & metering (§18) — P4 ---
     #
-    # **A credit is $0.001 of cost, fixed** (`eulen.pricing.units.CREDIT_USD`, founder
+    # **A credit is $0.001 of cost, fixed** (`eulen.accounts.pricing.units.CREDIT_USD`, founder
     # decision 2026-09-27). What a student is charged is what their action cost at the
-    # catalogued price of whatever served it (`eulen/pricing/catalog.toml`), so there are no
-    # action weights here and no price: a model or a price change moves a catalog entry,
+    # catalogued price of whatever served it (`eulen/accounts/pricing/catalog.toml`), so there
+    # are no action weights here and no price: a model or a price change moves a catalog entry,
     # never this file. What remains is policy — how large each window is, how far a hold may
     # be overrun, how much company-side failure one student can cause Eulen to absorb.
     #

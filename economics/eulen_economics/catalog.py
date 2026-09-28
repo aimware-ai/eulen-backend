@@ -1,4 +1,4 @@
-"""The product's price catalog, read by path (`eulen/pricing/catalog.toml`).
+"""The product's price catalog, read by path (`eulen/accounts/pricing/catalog.toml`).
 
 The simulator prices a token and a vendor call with the same numbers the product charges a
 student with, so its cost figures and the ledger's cannot disagree about a rate. It reads the

@@ -54,6 +54,7 @@ from config import ENVIRONMENT_VARIABLE, Environment, load_settings
 from config.base import AppSettings
 from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
 from eulen.accounts.identity import IdentityVerificationError, VerifiedIdentity
+from eulen.accounts.pricing.catalog import CATALOG_PATH, PriceCatalog, parse
 from eulen.accounts.subscriptions import (
     BillingInterval,
     Subscription,
@@ -69,7 +70,6 @@ from eulen.data.objects import ObjectStorage
 from eulen.data.redis import RedisConnection
 from eulen.main import create_app
 from eulen.observability.health import registry
-from eulen.pricing.catalog import CATALOG_PATH, PriceCatalog, parse
 from eulen.security.turnstile import TurnstileVerifier
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
@@ -505,7 +505,8 @@ def admin_signature(
 
 
 CATALOGUED_CHAT_MODEL = "deepseek-ai/DeepSeek-V4-Flash-0731"
-"""The chat model `eulen/pricing/catalog.toml` prices, which the suite's application runs as."""
+"""The chat model `eulen/accounts/pricing/catalog.toml` prices, which the suite's application
+runs as."""
 
 
 def catalog_pricing(vendor: Vendor, usd_per_1000: str) -> PriceCatalog:
@@ -548,7 +549,7 @@ def api_settings(postgres_url: str, redis_url: str) -> AppSettings:
             "stripe_webhook_secret": STRIPE_WEBHOOK_SECRET,
             "admin_api_secret": ADMIN_API_SECRET,
             # The catalogued chat model, as every deployment configures one: a turn's hold
-            # and charge are priced from it (`eulen.pricing`). No route is configured, so
+            # and charge are priced from it (`eulen.accounts.pricing`). No route is configured, so
             # nothing reaches a provider unless a test installs one.
             "inference_model": CATALOGUED_CHAT_MODEL,
         }

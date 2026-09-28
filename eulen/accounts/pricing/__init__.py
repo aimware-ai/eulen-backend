@@ -8,5 +8,6 @@ the vendor unit it consumed (`meter`); a process refuses to start beside a confi
 cannot price (`readiness`). Holds are predictions refunded to the exact charge — a calibrated
 percentile (`holds`, `calibration/`) or a call's hard bound (`bounds`).
 
-Owns no table: what is charged is written by `eulen.accounts` to `ledger_lines` (§25.2).
+Owns no table: what is charged is written by the rest of `eulen.accounts` to `ledger_lines`
+(§25.2). A subpackage of `accounts` because §1 assigns §18 to that area.
 """

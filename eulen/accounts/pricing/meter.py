@@ -20,15 +20,15 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 
-from eulen.analytics.vendors import Vendor
-from eulen.pricing.catalog import (
+from eulen.accounts.pricing.catalog import (
     ModelKey,
     ModelPrice,
     PriceCatalog,
     UnpricedModelError,
     VendorPrice,
 )
-from eulen.pricing.units import charge_credits
+from eulen.accounts.pricing.units import charge_credits
+from eulen.analytics.vendors import Vendor
 
 logger = logging.getLogger(__name__)
 

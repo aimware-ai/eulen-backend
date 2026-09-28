@@ -31,7 +31,7 @@ from decimal import ROUND_CEILING, Decimal
 from typing import Final
 
 from config.base import AppSettings
-from eulen.pricing.catalog import ModelPrice
+from eulen.accounts.pricing.catalog import ModelPrice
 
 INPUT_TOLERANCE: Final = Decimal("1.25")
 """How far above the local estimate a provider's input count may land before it is an
@@ -44,8 +44,9 @@ _CAP_SETTING: Final[dict[str, str]] = {
     "max": "inference_max_output_tokens_max",
 }
 """Which setting bounds each wire effort. The keys are the route's own effort values
-(`eulen.inference.reasoning.ReasoningEffort`); `tests/eulen/pricing/test_bounds.py` holds the
-two sets equal, so an effort added there without a cap here fails the suite."""
+(`eulen.inference.reasoning.ReasoningEffort`);
+`tests/eulen/accounts/pricing/test_units_bounds_holds.py` holds the two sets equal, so an effort
+added there without a cap here fails the suite."""
 
 
 def output_cap(settings: AppSettings, effort: str) -> int:
@@ -81,7 +82,7 @@ def call_bound_usd(
 
 def billed_minutes(seconds: float) -> int:
     """The minutes a hosted-browser session is billed for: whole minutes, rounded up, with
-    the one-minute minimum every session carries (`eulen/pricing/catalog.toml`)."""
+    the one-minute minimum every session carries (`eulen/accounts/pricing/catalog.toml`)."""
     if seconds < 0:
         raise ValueError("A session never lasts a negative time.")
     return max(1, math.ceil(seconds / 60))

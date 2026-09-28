@@ -99,8 +99,8 @@ class ActionCost(BaseModel):
     action: Action
     pool: Pool
     typical_credits: Decimal | None
-    """The median measured cost (a message's dial, `eulen.pricing.holds`), or the exact price
-    where it is known in advance (a web search); `None` where neither is."""
+    """The median measured cost (a message's dial, `eulen.accounts.pricing.holds`), or the exact
+    price where it is known in advance (a web search); `None` where neither is."""
 
     hold_credits: Decimal | None
     """What must be available for the action to start — refunded down to what it costs —

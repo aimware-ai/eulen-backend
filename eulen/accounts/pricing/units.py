@@ -9,7 +9,7 @@ re-denomination with a migration, never a setting.
 
 **What follows from a fixed-dollar credit.** A student is charged exactly what their
 action cost at the catalogued price of the model and vendors that served it
-(`eulen.pricing.catalog`), divided by `CREDIT_USD`. When a provider's price rises, the same
+(`eulen.accounts.pricing.catalog`), divided by `CREDIT_USD`. When a provider's price rises, the same
 action costs more credits and a window buys fewer of them; when it falls, more. The
 company's cost of a window is `capacity × CREDIT_USD` whatever the model, which is what
 makes §18.1's worst-case bound a closed-form number instead of an estimate.

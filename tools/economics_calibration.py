@@ -7,11 +7,11 @@ uv run          python -m tools.economics_calibration derive
 
 **What a calibration is for.** A student is charged exactly what each call cost (§18.6);
 what a turn *holds* before it starts is a prediction, sized to cover 95% of measured turns
-(`eulen.pricing.holds`). The prediction comes from real turns, and this tool is where they
+(`eulen.accounts.pricing.holds`). The prediction comes from real turns, and this tool is where they
 come from: `measure` puts the corpus threads through the shipping turn path at all three
 dial positions, with §25.2's stream collected in process and the post-turn jobs driven the
 way `worker.py` drives them; `derive` turns what it collected into the calibration record
-the product ships (`eulen/pricing/calibration/<provider>/<tier>/<model>.json`).
+the product ships (`eulen/accounts/pricing/calibration/<provider>/<tier>/<model>.json`).
 
 **Why the stream and not the ledger.** A turn's memory judge and title run after it
 settles (§11.3) and are charged against its retention, so only the per-call stream has a
@@ -48,6 +48,17 @@ from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
 from eulen.accounts.ledger import POST_TURN_PURPOSES
 from eulen.accounts.models import ReasoningTemperature, User
+from eulen.accounts.pricing.catalog import ModelKey, default_catalog
+from eulen.accounts.pricing.holds import (
+    CALIBRATION_SCHEMA,
+    HOLD_QUANTILE,
+    HoldPolicy,
+    calibration_path,
+    parse_calibration,
+    quantile,
+)
+from eulen.accounts.pricing.readiness import meter_for
+from eulen.accounts.pricing.units import charge_credits, hold_credits
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.chat import jobs as chat_jobs
@@ -63,17 +74,6 @@ from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.evaluation import tier1
 from eulen.knowledge.ingestion.runtime import build_ingestion_runtime
 from eulen.knowledge.runtime import build_knowledge_runtime
-from eulen.pricing.catalog import ModelKey, default_catalog
-from eulen.pricing.holds import (
-    CALIBRATION_SCHEMA,
-    HOLD_QUANTILE,
-    HoldPolicy,
-    calibration_path,
-    parse_calibration,
-    quantile,
-)
-from eulen.pricing.readiness import meter_for
-from eulen.pricing.units import charge_credits, hold_credits
 from tools import thinking_effort
 from tools.collector import COLLECTOR_TOKEN, Collector
 from tools.scratch import ScratchDatabase

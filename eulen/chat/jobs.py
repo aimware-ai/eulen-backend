@@ -36,6 +36,8 @@ from eulen.accounts.credits import Recorded
 from eulen.accounts.ledger import Purpose, TurnDimensions
 from eulen.accounts.metering import Action
 from eulen.accounts.models import User
+from eulen.accounts.pricing.bounds import input_bound
+from eulen.accounts.pricing.units import hold_credits
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat import conductor, service, titles
 from eulen.chat.models import Generation, MessageRole, Thread
@@ -49,8 +51,6 @@ from eulen.inference.wire import Message as WireMessage
 from eulen.memory import lifecycle
 from eulen.memory import service as memory_service
 from eulen.memory.models import UserMemory
-from eulen.pricing.bounds import input_bound
-from eulen.pricing.units import hold_credits
 
 logger = logging.getLogger(__name__)
 

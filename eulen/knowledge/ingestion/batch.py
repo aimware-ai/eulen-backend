@@ -129,7 +129,7 @@ class BatchReport:
     """Pages the confirmed `visual_text` embedder read across the whole run (§33.1 item 5).
 
     **Unlike `ocr_pages`, this is not a vendor unit.** The visual embedder is billed per
-    *token* at its catalogued rate (`eulen/pricing/catalog.toml`), on the same account as
+    *token* at its catalogued rate (`eulen/accounts/pricing/catalog.toml`), on the same account as
     every other model call, so each page's spend reaches §25.2's stream as a model-call row
     and this counter is a page tally rather than an invoice quantity. It reconstructs the
     run's shape, not its bill."""
