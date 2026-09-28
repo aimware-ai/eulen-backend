@@ -1,6 +1,6 @@
 # lint -> type-check -> test -> build, gating merges (§29.1).
 #
-# The four jobs are chained with `needs` rather than run in parallel, deliberately: a
+# The jobs are chained with `needs` rather than run in parallel, deliberately: a
 # type error reported alongside forty test failures caused by that same type error is
 # forty pieces of noise around one fact. Each stage answers a different question, and a
 # later stage's answer is only meaningful if the earlier one passed.
@@ -23,10 +23,19 @@
 # that proves the dependency is present, before pytest, so "skipped" can only ever mean a
 # developer's machine that lacks it.
 #
-# **Runners are pinned to `ubuntu-24.04`, not `ubuntu-latest`.** The label moves to a new
-# release on its own schedule (GitHub announced Ubuntu 26 for October 2026), and the system
-# packages installed below are named for this release. A gate that changes under a
-# relabelled image is not deterministic.
+# **Every job runs on the organisation's Namespace runner profile**, `namespace-profile-eulen`.
+# It replaced the GitHub-hosted Ubuntu 24.04 image label on 2026-09-27: that label moves to a new
+# release on its own schedule, and a gate that changes under a relabelled image is not
+# deterministic.
+#
+# The profile is **Linux amd64 only**, and every job here is consistent with that: no matrix
+# carries a second OS or architecture, nothing branches on `runner.os`, `runner.arch` or
+# `matrix.os`, and the two service images below are multi-arch manifests whose `linux/amd64`
+# variant is the one this profile pulls. Keep it that way — a step that pins another platform
+# narrows the gate to a machine the deployment does not use.
+#
+# The profile's image must stay on an Ubuntu base, because the PDF-export step installs
+# `apt-get` packages by their Debian names.
 #
 # `--all-groups` includes the `ingest` group from Phase 9 onward, which is deliberate and
 # is not free: it installs the document-processing stack (§27) and the test run downloads
@@ -71,7 +80,7 @@ env:
 jobs:
   lint:
     name: Lint
-    runs-on: ubuntu-24.04
+    runs-on: namespace-profile-eulen
     steps:
       - uses: actions/checkout@v5
 
@@ -95,7 +104,7 @@ jobs:
   type-check:
     name: Type check
     needs: lint
-    runs-on: ubuntu-24.04
+    runs-on: namespace-profile-eulen
     steps:
       - uses: actions/checkout@v5
 
@@ -113,7 +122,7 @@ jobs:
   test:
     name: Test
     needs: type-check
-    runs-on: ubuntu-24.04
+    runs-on: namespace-profile-eulen
     # The per-test ceiling (`timeout` in pyproject.toml) is what turns a hang into a named
     # failure; this bounds the job as a whole, so a hang the ceiling cannot interrupt ends
     # with its log kept rather than holding a runner for hours until it is lost.
@@ -255,7 +264,7 @@ jobs:
   build:
     name: Build
     needs: test
-    runs-on: ubuntu-24.04
+    runs-on: namespace-profile-eulen
     steps:
       - uses: actions/checkout@v5
 
