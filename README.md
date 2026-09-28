@@ -481,6 +481,11 @@ A Windows development machine usually lacks them, so the PDF-rendering tests ski
 say why; CI installs them and imports WeasyPrint as its own step before the suite runs, so
 they cannot skip there.
 
+**Mermaid renders need a browser.** CI builds and runs the production `diagram-browser`
+image (`deploy/diagram-browser/`) and the diagram tests render through it. Elsewhere they
+start Playwright's own server with `python -m playwright run-server`, which needs a browser
+installed once with `uv run playwright install chromium`; without one they skip and say why.
+
 ### The authorization boundary
 
 Every request outside `PUBLIC_PATHS` resolves one principal, once, through

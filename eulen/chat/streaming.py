@@ -29,7 +29,7 @@ import asyncio
 import contextlib
 import json
 import logging
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from enum import StrEnum
@@ -38,6 +38,7 @@ from typing import Any, Final
 from redis.exceptions import RedisError
 
 from eulen.data.redis import KeyRole, RedisConnection, namespaced_key
+from eulen.workspace.diagrams import InlineDiagram
 
 logger = logging.getLogger(__name__)
 
@@ -185,6 +186,16 @@ class EventKind(StrEnum):
 
     Published on the thread's own activity stream, never on a generation's. A snapshot
     rather than a delta, so a client that missed one needs only the next."""
+
+    DIAGRAMS = "diagrams"
+    """Which of the answer's diagram blocks may be drawn (§16.4.1).
+
+    Emitted once, after the answer is complete and persisted and before `done` or
+    `stopped`, and only when the answer has a block fenced as a diagram. Carries the
+    message's own `diagrams` list — the same entries `GET /v1/threads/{id}` returns — so a
+    client that watched the answer stream and one that reads it later draw the same thing.
+    Until it arrives a client shows a diagram block as the code it is: the text has streamed,
+    but a specification is judged only whole, and one that fails is never drawn."""
 
     DONE = "done"
     """The generation finished. Carries the assistant message id."""
@@ -548,6 +559,14 @@ def notification_event(*, notification_id: str, category: str, payload: Mapping[
     return Event(
         kind=EventKind.NOTIFICATION,
         data={"id": notification_id, "category": category, "payload": dict(payload)},
+    )
+
+
+def diagrams(entries: Sequence[InlineDiagram]) -> Event:
+    """An answer's diagram blocks, judged (§16.4.1). See `EventKind.DIAGRAMS`."""
+    return Event(
+        kind=EventKind.DIAGRAMS,
+        data={"diagrams": [entry.model_dump(mode="json") for entry in entries]},
     )
 
 

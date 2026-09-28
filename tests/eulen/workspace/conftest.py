@@ -80,8 +80,7 @@ def jobs_for(app: FastAPI, runtime: WorkspaceRuntime) -> WorkspaceJobs:
         reference_manager_import_max_entries=runtime.reference_manager_import_max_entries,
         credits=accounts.credits,
         max_tries=MAX_TRIES,
-        diagrams=runtime.diagrams,
-        diagram_max_characters=runtime.diagram_mermaid_max_characters,
+        diagram_max_characters=runtime.diagram_max_characters,
     )
 
 

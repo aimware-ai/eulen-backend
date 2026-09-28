@@ -74,6 +74,7 @@ from eulen.chat.schemas import (
 from eulen.chat.streaming import KEEP_ALIVE, ThreadActivity
 from eulen.knowledge import scope as scoping
 from eulen.knowledge.scope import Scope
+from eulen.workspace.diagrams import inline_diagrams
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +102,7 @@ def _message(
     total: int,
     citations: Sequence[service.CitedPassage] = (),
     stopped_by: uuid.UUID | None = None,
+    diagram_max_characters: int,
 ) -> MessageResponse:
     author = service.author_of(message, thread)
     return MessageResponse(
@@ -115,6 +117,9 @@ def _message(
         branch_position=position,
         branch_total=total,
         citations=tuple(_citation(cited) for cited in citations),
+        diagrams=inline_diagrams(message.content, max_characters=diagram_max_characters)
+        if message.role is MessageRole.ASSISTANT
+        else (),
         stopped_by_user_id=stopped_by,
         created_at=message.created_at,
     )
@@ -214,7 +219,8 @@ async def read_thread(
     Any participant may read: the creator, and — in a shared thread — every member of its
     study group at any of §16.5's three roles, while their plan still admits them.
     """
-    async with runtime_of(request).database.session() as session:
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
         thread = await service.readable(
             session, thread_id, principal.user_id, entitled=_entitled(principal)
         )
@@ -235,6 +241,7 @@ async def read_thread(
                 total=branch.total,
                 citations=cited.get(message.id, ()),
                 stopped_by=stopped.get(message.id),
+                diagram_max_characters=runtime.settings.diagram_max_characters,
             )
             for message, branch in zip(path, branches, strict=True)
         ),

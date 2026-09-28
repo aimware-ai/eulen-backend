@@ -25,7 +25,7 @@ ten-thousand-row one.
 from __future__ import annotations
 
 import uuid
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -82,6 +82,11 @@ class ListBlock(BaseModel):
     items: tuple[tuple[Run, ...], ...] = Field(min_length=1, max_length=200)
 
 
+DIAGRAM_SPEC_CHARACTERS: Final = 20_000
+"""The most a diagram block may hold — `diagram_max_characters`'s default, as a schema bound.
+A report's fenced diagram longer than this is exported as its text."""
+
+
 class DiagramBlock(BaseModel):
     """A diagram-as-code artifact, embedded inline (§16.4.1, §32.70).
 
@@ -96,7 +101,7 @@ class DiagramBlock(BaseModel):
 
     type: Literal["diagram"] = "diagram"
     format: Literal["mermaid", "chart"]
-    spec: str = Field(max_length=20_000)
+    spec: str = Field(max_length=DIAGRAM_SPEC_CHARACTERS)
 
 
 Block = Annotated[
@@ -140,6 +145,10 @@ class Slide(BaseModel):
 
     title: str = Field(max_length=200)
     bullets: tuple[str, ...] = Field(default_factory=tuple, max_length=50)
+    diagram: DiagramBlock | None = None
+    """One diagram on the slide, beside its bullets or in their place (§16.4, §16.4.1) —
+    the same block a document holds, validated and exported the same way."""
+
     notes: str | None = Field(default=None, max_length=5_000)
 
 
@@ -188,15 +197,32 @@ def validate(
         parsed = model.model_validate(content)
     except Exception as error:
         raise ContentValidationError(str(error)) from error
-    if isinstance(parsed, DocContent):
-        for position, block in enumerate(parsed.blocks, start=1):
-            if not isinstance(block, DiagramBlock):
-                continue
-            try:
-                diagrams.validate(block.format, block.spec, max_characters=diagram_max_characters)
-            except diagrams.DiagramValidationError as error:
-                raise ContentValidationError(f"block {position}: {error}") from error
+    for where, block in diagram_blocks(parsed).items():
+        try:
+            diagrams.validate(block.format, block.spec, max_characters=diagram_max_characters)
+        except diagrams.DiagramValidationError as error:
+            unit = "slide" if isinstance(parsed, SlidesContent) else "block"
+            raise ContentValidationError(f"{unit} {where + 1}: {error}") from error
     return parsed
+
+
+def diagram_blocks(content: BaseModel) -> dict[int, DiagramBlock]:
+    """Every diagram a document holds, by position — a `doc`'s block index, a deck's slide
+    index. A sheet holds none. The one reading of "where are the diagrams" that validation
+    and every export share."""
+    if isinstance(content, DocContent):
+        return {
+            index: block
+            for index, block in enumerate(content.blocks)
+            if isinstance(block, DiagramBlock)
+        }
+    if isinstance(content, SlidesContent):
+        return {
+            index: slide.diagram
+            for index, slide in enumerate(content.slides)
+            if slide.diagram is not None
+        }
+    return {}
 
 
 def citations_in(content: DocContent) -> tuple[Citation, ...]:
@@ -238,6 +264,7 @@ def plain_text(content: DocContent) -> str:
 
 __all__ = [
     "CONTENT_MODEL",
+    "DIAGRAM_SPEC_CHARACTERS",
     "Block",
     "Citation",
     "ContentValidationError",
@@ -253,6 +280,7 @@ __all__ = [
     "Slide",
     "SlidesContent",
     "citations_in",
+    "diagram_blocks",
     "plain_text",
     "validate",
 ]

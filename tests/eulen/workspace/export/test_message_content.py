@@ -15,7 +15,9 @@ from eulen.workspace.export.message_content import (
     document_from,
 )
 from eulen.workspace.writer_content import (
+    DIAGRAM_SPEC_CHARACTERS,
     Citation,
+    DiagramBlock,
     HeadingBlock,
     ListBlock,
     ParagraphBlock,
@@ -85,6 +87,39 @@ def test_lists_keep_their_kind_and_nested_items_are_kept_in_place() -> None:
     assert numbered.items[0][0].citation is not None
     assert isinstance(bullets, ListBlock)
     assert bullets.type == "bullet_list"
+
+
+def test_a_fenced_diagram_becomes_a_diagram_block() -> None:
+    """§16.4.1: a report's diagram is exported as the drawing the student saw, recognised by
+    the same rule chat uses — the fence language, compared case-insensitively."""
+    chart = '{"kind": "line", "categories": ["a"], "series": [{"name": "n", "values": [1]}]}'
+    text = (
+        f"Before.\n\n```mermaid\nflowchart TD\n  A --> B\n```\n\n```Chart\n{chart}\n```\n\nAfter."
+    )
+
+    blocks = document_from(text, []).blocks
+
+    assert blocks[1] == DiagramBlock(format="mermaid", spec="flowchart TD\n  A --> B")
+    assert blocks[2] == DiagramBlock(format="chart", spec=chart)
+    assert isinstance(blocks[0], ParagraphBlock) and isinstance(blocks[3], ParagraphBlock)
+
+
+def test_a_diagram_the_answer_never_closed_stays_text() -> None:
+    """Cut short — a stopped answer — it would draw as a different diagram than it meant."""
+    blocks = document_from("Look:\n\n```mermaid\nflowchart TD\n  A --> B", []).blocks
+
+    assert not any(isinstance(block, DiagramBlock) for block in blocks)
+    assert "flowchart TD" in "".join(
+        run.text for block in blocks if isinstance(block, ParagraphBlock) for run in block.runs
+    )
+
+
+def test_a_diagram_longer_than_a_block_holds_stays_text() -> None:
+    spec = "flowchart TD\n" + "  A --> B\n" * (DIAGRAM_SPEC_CHARACTERS // 10)
+
+    blocks = document_from(f"```mermaid\n{spec}```\n", []).blocks
+
+    assert not any(isinstance(block, DiagramBlock) for block in blocks)
 
 
 def test_a_code_block_is_kept_as_its_text() -> None:

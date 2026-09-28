@@ -273,7 +273,7 @@ async def test_stopping_a_generation_that_does_not_exist_is_not_found(
 
 
 def _cramped(runtime: ChatRuntime) -> ChatRuntime:
-    """The same runtime with a budget region A alone cannot fit (§9.8: roughly 420)."""
+    """The same runtime with a budget region A alone cannot fit (§9.8: roughly 590)."""
     return replace(
         runtime,
         runner=TurnRunner(

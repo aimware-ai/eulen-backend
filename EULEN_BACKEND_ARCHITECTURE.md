@@ -1434,6 +1434,40 @@ The model emits a **diagram specification in a text format** (Mermaid for flow/s
 
 Backend responsibilities: validate the emitted specification against a schema before it reaches the client (a malformed diagram is a failed render, not a broken page); render server-side to SVG/PNG for export embedding; and **apply the same RTL discipline as every other surface** — Arabic labels in a diagram need correct shaping and direction, and this is covered by §16.4's export acceptance tests rather than assumed. **[DERIVED — §22.1]**
 
+##### 16.4.1.1 Where a diagram appears, and who draws it — as built
+
+**[ARCHITECTURE — 2026-09-27]** One specification format, one validator (`eulen/workspace/diagrams.py`), and one renderer per family everywhere a student meets a diagram:
+
+| Surface | How the diagram is held | Judged | Drawn |
+|---|---|---|---|
+| Chat, Council, Deep Research, agent-task results | A fenced block in the answer's Markdown, language `mermaid` or `chart` — the format region A's `DIAGRAMS` clause teaches every surface (`eulen/inference/prompt.py`) | Server-side, on the whole answer: `MessageResponse.diagrams` / `CouncilTakeResponse.diagrams`, and the `diagrams` SSE event before `done` | A client draws a block **only if its entry is `valid`**; every other block is shown as code |
+| Writer documents and slides | A `DiagramBlock` — in a document's blocks, or as a slide's one `diagram` | On every write (`writer_content.validate`), and live by `POST /v1/diagrams/preview` | By the client, as in chat |
+| DOCX, PDF, PPTX exports | The same blocks; a report's fenced diagrams become `DiagramBlock`s (`export/message_content.py`) | At render | By the server, embedded as a picture — or, where there is none, as the diagram's labelled source |
+
+**A malformed specification never reaches a client as a drawing.** In chat the text has already streamed by the time the answer can be judged whole, so the guarantee is carried by the judgment rather than by withholding the text: a block whose entry is `invalid` (with a typed `reason`) or `incomplete` (the answer stopped before the block closed) is shown as code, never drawn. A truncated diagram is `incomplete` even when what survived would parse, because it would draw a different diagram than the one the answer meant.
+
+**A chart has exactly one renderer: the server.** The SVG `render_chart_svg` draws is what PDF embeds, what DOCX and PPTX embed rasterised (WeasyPrint and PDFium, so Arabic labels are shaped by the same fontconfig match as the PDF), what a chat answer carries in its entry's `svg`, and what the preview returns to Writer. A client displays it as an image (`<img>` with a `data:` URL), never as inline markup. With no second chart implementation there is nothing to drift.
+
+**Mermaid has exactly one release: 11.17.2**, pinned in `diagrams.MERMAID_VERSION` and vendored byte-for-byte (`eulen/workspace/assets/mermaid.min.js`, MIT, identical to the npm tarball's `dist/mermaid.min.js`, integrity-checked on load). 12.0.0 (2026-09-10) re-lays out and recolours flowcharts, class and ER diagrams by default, so it is not adopted by drift: moving is a deliberate change of how every student's diagram looks, made in one place. **The client contract is `GET /v1/capabilities/diagrams`**: the fence languages, the length bound, the accepted directives, the Mermaid release with npm's `sha512` integrity for it, and the exact `mermaid.initialize` argument (`strict` security, the default theme, Noto Sans and Noto Naskh Arabic). A client pins `mermaid` to exactly that version — no range — verifies its lockfile's integrity against `npm_integrity` in its own build, bundles it (loaded lazily, only when an answer contains a diagram), loads the two Noto faces, and passes `initialize` verbatim. A native client (§1) bundles the same release. The export's drawing and the student's are then the same program on the same input.
+
+**Slides.** A slide holds at most one diagram. Beside bullets, the body splits into two columns with the bullets first in the slide's reading direction — an Arabic slide puts them on the right. Alone, the diagram takes the whole body. PPTX and PDF apply one fitting rule (`diagrams.scale_to_fit`: down as far as the box needs, up no further than the resolution the picture was drawn at), and a PDF deck's page is PPTX's own 10 × 7.5 in slide.
+
+##### 16.4.1.2 The diagram browser — selected 2026-09-27
+
+Mermaid lays labels out as HTML inside `foreignObject`, which only a browser draws (WeasyPrint has no `foreignObject`, and Mermaid's SVG-text mode broke Arabic labels under the non-browser renderer tested), so an export's Mermaid diagram is drawn by a browser and embedded as the PNG it captured. **[ARCHITECTURE — decided 2026-09-27]**
+
+| Option | Finding | Disposition |
+|---|---|---|
+| **Playwright's own server, self-hosted on Railway** — `mcr.microsoft.com/playwright`, Apache-2.0 | Official, documented remote-browser path. A fresh browser per connection (per export). Secret-path endpoint, default mode refuses client launch arguments. Private network: no student content leaves the project. Exact release-match with the Python client, enforced by a test. Fonts under Eulen's control. Measured locally: 0.45 s to connect and launch, 0.8 s to load Mermaid, 0.2 s a diagram, 254 MB a browser | **Selected** |
+| Browserless, hosted | $25–$350 a month in 30-second units (15–100 concurrent), three regions, CDP. A new vendor and cost line that would process students' content, and a render that depends on the public internet | Rejected |
+| Browserless, self-hosted | SSPL-1.0; commercial use requires its paid licence | Excluded (§28) |
+| Browserbase | $20 a month for 100 browser-hours, then $0.12 an hour, 25 concurrent; retains session data 7–30 days by plan. A new vendor processing students' content | Rejected |
+| A bare Chromium container over CDP | Chrome's DevTools endpoint accepts only an IP or `localhost` as its `Host`, so it cannot be addressed by private DNS name; no authentication; one browser shared by every export | Rejected |
+
+§32.70's constraint — no new vendor, no new cost line beyond what the feature needs — is what the self-hosted server satisfies and the hosted options do not: its cost is Railway usage for an idle Node process plus a browser for the seconds an export draws.
+
+**Production configuration.** Service `diagram-browser`, built from `deploy/diagram-browser/Dockerfile` by `deploy/diagram-browser/railway.json`: the Playwright 1.62.0 image pinned by digest, `fonts-noto-core` and `tini` added, `serve.sh` starting `playwright run-server --host :: --port 3000 --path /$DIAGRAM_BROWSER_TOKEN --max-clients 10`. No public domain. `DIAGRAM_BROWSER_TOKEN` is at least 32 URL-safe characters or the service refuses to start. `worker-long-running` alone sets `DIAGRAM_RENDER_BROWSER_URL=ws://${{diagram-browser.RAILWAY_PRIVATE_DOMAIN}}:3000/${{diagram-browser.DIAGRAM_BROWSER_TOKEN}}`, which is redacted from every log line. Mermaid is handed to the browser from the vendored file, so rendering needs no route to the internet. Observability: the worker logs each export's diagram count, how many were drawn and the seconds taken, and a warning with the exception when the browser is unreachable. **Unavailable is never an error** (§32.44): an export's Mermaid diagrams then carry their labelled source, and charts and every client are unaffected. §10.9's `BROWSER_CDP_URL` must never point at this service: that browser visits pages a turn chose on the open internet. Runbook: `OPERATIONS.md` §1.
+
 **Audio summaries remain out of MVP scope**, named explicitly rather than left ambiguous. They would add a TTS vendor, a per-minute cost line, and an Arabic-parity problem — Arabic TTS quality is materially weaker than English, which collides directly with §22.1. **[DECIDED — founder, 2026-08-21, by selecting the cheaper option]**
 
 Rendering: `python-docx`, `openpyxl`, `python-pptx`, and **WeasyPrint** for PDF via an HTML/CSS intermediate. WeasyPrint is chosen specifically because it shapes text through Pango/HarfBuzz, which is what makes correct Arabic glyph shaping and bidi reordering achievable at all; a naive PDF library with base-14 fonts has **no Arabic glyph coverage whatsoever**. **[ARCHITECTURE — §32.18; EVIDENCE — synthesis §1]**
@@ -2170,6 +2204,7 @@ A versioned REST + SSE API under `/v1`, OpenAPI-documented by FastAPI's own sche
 | Library | `GET/POST /v1/library`, `POST /v1/library/import/{vendor}`, `DELETE /v1/library/{id}` |
 | Attachments | `POST /v1/attachments` (presigned upload), `GET /v1/attachments/{id}` |
 | Writer | `GET/POST /v1/documents`, `GET/PATCH /v1/documents/{id}`, `GET /v1/documents/{id}/revisions` |
+| Diagrams | `GET /v1/capabilities/diagrams` (the rendering contract every client follows), `POST /v1/diagrams/preview` (judge a specification; draw a chart) (§16.4.1) |
 | Export | `POST /v1/exports`, `GET /v1/exports/{id}` |
 | Skills | `GET/POST /v1/skills`, `PATCH/DELETE /v1/skills/{id}`, `POST /v1/skills/{id}/publish`, `GET /v1/skills/community` |
 | Agent tasks | `GET/POST /v1/tasks`, `PATCH/DELETE /v1/tasks/{id}`, `GET /v1/tasks/{id}/runs` |
@@ -2219,7 +2254,9 @@ Organized by function. Version pinning is by lockfile (`uv.lock`), committed and
 `boto3` · `python-magic` (or equivalent magic-byte sniffing)
 
 **Export**
-`python-docx` · `openpyxl` · `python-pptx` · `weasyprint`
+`python-docx` · `openpyxl` · `python-pptx` · `weasyprint` · `pypdfium2` (a chart rasterised for DOCX and PPTX)
+
+*Mermaid 11.17.2 is vendored (MIT), and drawn in the `diagram-browser` service — Playwright's own server image (Apache-2.0), not a Python dependency (§16.4.1).*
 
 **Billing & integrations**
 `stripe` · `resend`
@@ -2263,6 +2300,7 @@ Five real, verified licence facts about packages Eulen would otherwise adopt on 
 | **Surya / Marker** (Datalab) | Code Apache-2.0; **weights under a modified OpenRAIL-M licence, free only for research/personal use and companies under a $5M funding/revenue threshold** | The OCR bake-off (§10.3.4) | **Flagged to founders before adoption at production scale.** A commercial product past that threshold cannot use the weights under this licence |
 | **MinerU** | **AGPL-3.0** | General document parsing | **Excluded** (§27) |
 | **`llama-parse`** | Proprietary hosted service, per-page pricing | Document parsing | **Excluded on architecture** (§27) |
+| **Browserless** (self-hosted image) | **SSPL-1.0**; commercial use requires its paid licence | Rendering Mermaid for export (§16.4.1) | **Excluded.** Playwright's own server (Apache-2.0) is used instead |
 | **`nvidia/llama-nemotron-embed-vl-1b-v2`** | **NVIDIA Open Model License Agreement**, plus the **Llama 3.2 Community License** (built with Llama, per the model's own card) — "ready for commercial use" | Book-library page ranking, §33.1 item 5, `eulen/knowledge/library.py`'s `VisualPageSource` | **Adopted, hosted-inference only.** Called through DeepInfra (§10.7's existing provider relationship, same credential as every other inference call) — never downloaded or self-hosted, so no weights are redistributed and no NVIDIA/Llama licence obligation attaches to Eulen's own distribution. Confirmed the only production-viable candidate in its class on the served provider by exhaustive catalogue re-survey (`eval/launch/pixel_embedding_catalogue_survey.json`, 2026-09-17) |
 
 Every dependency added after this document is written carries a licence check as part of its adoption, not after it.
@@ -2293,6 +2331,7 @@ These exist because each one guards a property that would otherwise fail silentl
 | Scheduler semantics tests | Minimum interval, DST gap rejection, overlap resolution, per-instant idempotency (§14.2) |
 | Outbox tests | `event_id` reuse on retry; event written in the same transaction as its cause; signature computed over raw bytes (§23.3) |
 | Arabic export tests | Correct shaping and direction in DOCX, XLSX, PPTX and PDF (§16.4) |
+| Diagram tests | A specification that fails validation is never drawn — in chat, Writer or export; Mermaid renders run through the production `diagram-browser` image in CI; the image, its npm package and `uv.lock` are one Playwright release (§16.4.1) |
 | Bilingual retrieval evaluation | Per-language retrieval scores, reported separately (§10.13) |
 | `Model Experience` lint | Every module contributing model-visible content declares its token and cache effect (§9.8) |
 
@@ -2316,6 +2355,7 @@ Services:
 | `worker` | ARQ worker | Horizontal by queue class |
 | `scheduler` | Due-work dispatcher | 1–2 replicas (safe by `SKIP LOCKED`) |
 | `ingest` | Batch ingestion image | Run-and-release, not always-on |
+| `diagram-browser` | Playwright's server, drawing Mermaid for exports (§16.4.1) | 1 replica, private, always-on |
 
 **`ingest` is deliberately not always-on.** Book-library ingestion is bursty, heavy, and has no latency requirement; paying for an idle GPU-adjacent worker between scanning batches would be exactly the utilization mistake the managed-provider decision was made to avoid. **[ARCHITECTURE — §32.1]**
 

@@ -165,6 +165,7 @@ def build_chat_runtime(
             knowledge=knowledge,
             context_budget=settings.context_budget_tokens,
             embed=embed,
+            diagram_max_characters=settings.diagram_max_characters,
         ),
         metered=inference.metered,
         stream=stream,

@@ -1,13 +1,13 @@
 """§16.4's remaining export rows, rendered on the worker into the real private bucket.
 
 A spreadsheet as XLSX and CSV, a deck as PPTX and PDF, a Library item as BibTeX and RIS, and a
-prose document as PDF with its diagrams: a chart embedded as SVG, and a diagram whose
-specification no longer validates carried as its labelled source rather than failing the
-export (§16.4.1).
+prose document as PDF and DOCX with its diagrams: a chart embedded as a picture, and a diagram
+whose specification no longer validates — or a Mermaid diagram with no renderer configured —
+carried as its labelled source rather than failing the export (§16.4.1).
 
-The two PDF cases need WeasyPrint's system libraries and carry `test_pdf.py`'s `renders`
-marker: skipped on a machine without them, never in CI, where the workflow imports WeasyPrint
-as its own step before the suite runs.
+The PDF cases and the DOCX one need WeasyPrint's system libraries — DOCX's chart is rasterised
+through it — and carry `test_pdf.py`'s `renders` marker: skipped on a machine without them,
+never in CI, where the workflow imports WeasyPrint as its own step before the suite runs.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 
 import httpx2
 import pytest
+from docx import Document as DocxDocument
 from fastapi import FastAPI
 from openpyxl import load_workbook
 from pptx import Presentation
@@ -177,4 +178,80 @@ async def test_a_document_pdf_embeds_a_chart_and_carries_an_invalid_diagrams_sou
 
     pdf = await _rendered(api, api_app, stored, bucket, "document", document_id, "pdf")
 
+    assert pdf.startswith(b"%PDF")
+
+
+@renders
+async def test_a_document_docx_embeds_a_chart_and_carries_what_has_no_picture_as_source(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    mach: uuid.UUID,
+    stored: WorkspaceRuntime,
+    bucket: ObjectStorage,
+) -> None:
+    """§16.4.1 in the file a student hands in: the chart as a picture, and the Mermaid
+    diagram — no renderer is configured here — as its labelled source."""
+    chart = '{"kind": "bar", "categories": ["a"], "series": [{"name": "n", "values": [1]}]}'
+    mermaid = "graph TD; A-->B"
+    document_id = await _document(
+        api,
+        "doc",
+        {
+            "blocks": [
+                {"type": "heading", "level": 1, "text": "Results"},
+                {"type": "diagram", "format": "chart", "spec": chart},
+                {"type": "diagram", "format": "mermaid", "spec": mermaid},
+            ]
+        },
+    )
+
+    docx = await _rendered(api, api_app, stored, bucket, "document", document_id, "docx")
+
+    reopened = DocxDocument(io.BytesIO(docx))
+    (picture,) = reopened.inline_shapes
+    assert picture.width > 0
+    texts = [paragraph.text for paragraph in reopened.paragraphs]
+    assert "Diagram, as its source text:" in texts
+    assert mermaid in texts
+    assert chart not in texts
+
+
+@renders
+async def test_a_deck_pptx_embeds_a_chart_and_carries_what_has_no_picture_as_source(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    mach: uuid.UUID,
+    stored: WorkspaceRuntime,
+    bucket: ObjectStorage,
+) -> None:
+    """§16.4's slide-deck row with §16.4.1's diagrams: the chart as a picture beside its
+    bullets, and the Mermaid diagram — no renderer is configured here — as its labelled
+    source."""
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    chart = '{"kind": "bar", "categories": ["a"], "series": [{"name": "n", "values": [1]}]}'
+    mermaid = "graph TD; A-->B"
+    document_id = await _document(
+        api,
+        "slides",
+        {
+            "slides": [
+                {
+                    "title": "Chart",
+                    "bullets": ["one"],
+                    "diagram": {"format": "chart", "spec": chart},
+                },
+                {"title": "Flow", "diagram": {"format": "mermaid", "spec": mermaid}},
+            ]
+        },
+    )
+
+    pptx = await _rendered(api, api_app, stored, bucket, "document", document_id, "pptx")
+    pdf = await _rendered(api, api_app, stored, bucket, "document", document_id, "pdf")
+
+    first, second = Presentation(io.BytesIO(pptx)).slides
+    assert [shape.shape_type for shape in first.shapes].count(MSO_SHAPE_TYPE.PICTURE) == 1
+    texts = [shape.text_frame.text for shape in second.shapes if shape.has_text_frame]
+    assert "Diagram, as its source text:" in texts[-1]
+    assert mermaid in texts[-1]
     assert pdf.startswith(b"%PDF")

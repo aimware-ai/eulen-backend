@@ -525,6 +525,7 @@ EXPORT_DIAGRAM_SOURCE: Final = LocalisedText(
     ar="مخطط، بنصه المصدري:",
 )
 """The label over a diagram an export carries as its specification rather than a picture
-(§16.4.1). Rendering diagrams to images for export is an open item; until it is closed the
+(§16.4.1): a Mermaid diagram where the deployment configured no renderer or the renderer
+could not draw it, and any diagram whose specification no longer validates. The
 specification itself is what the student gets, labelled as what it is, never a placeholder
 that silently drops what they wrote."""

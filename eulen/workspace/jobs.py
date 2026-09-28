@@ -28,6 +28,7 @@ from eulen.knowledge.corpus import EmbedManyFn
 from eulen.knowledge.models import CorpusChunk, CorpusDocument
 from eulen.workspace import bibliography, cards, diagrams, exports
 from eulen.workspace.export import (
+    rasterise,
     references,
     render_doc_docx,
     render_doc_pdf,
@@ -66,6 +67,7 @@ from eulen.workspace.writer_content import (
     SheetContent,
     SlidesContent,
     citations_in,
+    diagram_blocks,
 )
 
 logger = logging.getLogger(__name__)
@@ -93,10 +95,11 @@ class WorkspaceJobs:
     export jobs, which reserve nothing, can be exercised without a metering engine."""
 
     diagrams: diagrams.MermaidRenderer | None = None
-    """The deployment's Mermaid renderer, for a PDF export to embed a diagram's SVG (§16.4.1)."""
+    """The deployment's Mermaid renderer, for a DOCX, PDF or PPTX export to embed a diagram's
+    picture (§16.4.1)."""
 
     diagram_max_characters: int = 20_000
-    """`diagram_mermaid_max_characters`, the bound a diagram is validated against."""
+    """`diagram_max_characters`, the bound a diagram is validated against."""
 
     max_tries: int = 5
     """The worker's retry ceiling, so a job's last attempt can recognise itself — passed in
@@ -441,29 +444,43 @@ async def _render_doc(
     async with jobs.database.session() as session:
         language = await _language(session, owner_id)
         sources = await _sources(session, content)
+    rendered = await _rendered_diagrams(jobs, diagram_blocks(content))
     if export_format is ExportFormat.DOCX:
-        return render_doc_docx(content, title=title, language=language, sources=sources)
+        return render_doc_docx(
+            content,
+            title=title,
+            language=language,
+            sources=sources,
+            diagrams=_rasterised(rendered),
+        )
     return render_doc_pdf(
-        content,
-        title=title,
-        language=language,
-        sources=sources,
-        diagrams=await _rendered_diagrams(jobs, content),
+        content, title=title, language=language, sources=sources, diagrams=rendered
     )
 
 
-async def _rendered_diagrams(jobs: WorkspaceJobs, content: DocContent) -> dict[int, bytes]:
-    """Each diagram block's SVG, by its position, for the PDF to embed (§16.4.1).
+def _rasterised(
+    rendered: dict[int, diagrams.RenderedDiagram],
+) -> dict[int, diagrams.RenderedDiagram]:
+    """Every picture as PNG, for DOCX and PPTX, which cannot hold SVG."""
+    return {index: rasterise(diagram) for index, diagram in rendered.items()}
 
-    Rendered through `eulen/workspace/diagrams.py`, the decided renderers: a chart in pure
-    Python, always; a Mermaid diagram over the deployment's hosted Chromium, where one is
-    configured. A block with no SVG — Mermaid with no renderer, or a specification that no
-    longer validates — is simply absent here, and the PDF carries its labelled source instead.
+
+async def _rendered_diagrams(
+    jobs: WorkspaceJobs, blocks: dict[int, DiagramBlock]
+) -> dict[int, diagrams.RenderedDiagram]:
+    """Each diagram's picture, by its position, for the export to embed (§16.4.1).
+
+    `blocks` is `writer_content.diagram_blocks` — a document's diagrams by block index, a
+    deck's by slide index. Rendered through `eulen/workspace/diagrams.py`, the decided
+    renderers: a chart as SVG in pure Python, always; every Mermaid diagram as PNG in one
+    browser on the deployment's diagram browser, where one is configured. A diagram with no
+    picture — Mermaid with no browser reachable, or a specification that no longer validates
+    — is simply absent here, and the export carries its labelled source instead. DOCX and
+    PPTX, which cannot hold SVG, rasterise the charts; PDF embeds them as drawn.
     """
-    rendered: dict[int, bytes] = {}
-    for index, block in enumerate(content.blocks):
-        if not isinstance(block, DiagramBlock):
-            continue
+    rendered: dict[int, diagrams.RenderedDiagram] = {}
+    mermaid: dict[int, diagrams.MermaidSpec] = {}
+    for index, block in blocks.items():
         try:
             spec = diagrams.validate(
                 block.format, block.spec, max_characters=jobs.diagram_max_characters
@@ -471,11 +488,14 @@ async def _rendered_diagrams(jobs: WorkspaceJobs, content: DocContent) -> dict[i
         except diagrams.DiagramValidationError:
             continue
         if isinstance(spec, diagrams.ChartSpec):
-            rendered[index] = diagrams.render_chart_svg(spec)
-        elif jobs.diagrams is not None:
-            svg = await jobs.diagrams.render(spec)
-            if svg is not None:
-                rendered[index] = svg
+            rendered[index] = diagrams.render_chart(spec)
+        else:
+            mermaid[index] = spec
+    if mermaid and jobs.diagrams is not None:
+        drawn = await jobs.diagrams.render(list(mermaid.values()))
+        for index, picture in zip(mermaid, drawn, strict=True):
+            if picture is not None:
+                rendered[index] = picture
     return rendered
 
 
@@ -507,9 +527,12 @@ async def _render_document(
             return render_sheet_xlsx(sheet)
         return render_sheet_csv(sheet)
     slides = SlidesContent.model_validate(content)
+    async with jobs.database.session() as session:
+        language = await _language(session, owner_id)
+    rendered = await _rendered_diagrams(jobs, diagram_blocks(slides))
     if export_format is ExportFormat.PPTX:
-        return render_slides_pptx(slides)
-    return render_slides_pdf(slides)
+        return render_slides_pptx(slides, language=language, diagrams=_rasterised(rendered))
+    return render_slides_pdf(slides, language=language, diagrams=rendered)
 
 
 async def _render_report(

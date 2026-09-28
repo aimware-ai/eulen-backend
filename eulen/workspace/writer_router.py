@@ -92,7 +92,7 @@ async def create_document(
                 kind=body.kind,
                 title=body.title,
                 content=body.content,
-                diagram_max_characters=runtime.diagram_mermaid_max_characters,
+                diagram_max_characters=runtime.diagram_max_characters,
             )
             session.expunge_all()
     except (ContentValidationError, writer.CitationVerificationError) as error:
@@ -140,7 +140,7 @@ async def update_document(
                 title=body.title,
                 content=body.content,
                 origin=RevisionOrigin.USER,
-                diagram_max_characters=runtime.diagram_mermaid_max_characters,
+                diagram_max_characters=runtime.diagram_max_characters,
             )
             session.expunge_all()
     except (ContentValidationError, writer.CitationVerificationError) as error:
@@ -203,7 +203,7 @@ async def revert_document(
                 principal.user_id,
                 document_id,
                 revision_id,
-                diagram_max_characters=runtime.diagram_mermaid_max_characters,
+                diagram_max_characters=runtime.diagram_max_characters,
             )
             session.expunge_all()
     except ContentValidationError as error:

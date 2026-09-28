@@ -212,16 +212,39 @@ jobs:
 
       # WeasyPrint shapes PDF text through Pango and HarfBuzz, which are system libraries, and
       # Arabic needs a font that carries it (§32.18) — `fonts-noto-core` supplies Noto Sans and
-      # Noto Naskh Arabic, the faces `pdf_export.py` names. Installed, then *imported* as a
-      # step of its own, so a missing library fails the build by name here instead of letting
-      # §29.2's Arabic PDF test skip. The deployed image declares the same packages in
-      # `nixpacks.toml`.
+      # Noto Naskh Arabic, the faces `pdf_export.py` names. The same engine rasterises a
+      # DOCX export's charts (§16.4.1). Installed, then *imported* as a step of its own, so a
+      # missing library fails the build by name here instead of letting §29.2's Arabic PDF
+      # test skip. The deployed image declares the same packages in `nixpacks.toml`.
       - name: PDF export's system libraries
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
             libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-noto-core
           uv run --frozen python -c "import weasyprint; print('WeasyPrint', weasyprint.__version__)"
+
+      # §16.4.1's Mermaid renders run in Eulen's diagram browser, and the suite renders through
+      # the very image a deployment runs: built from `deploy/diagram-browser/`, started with a
+      # throwaway token, and named to the tests in EULEN_TEST_DIAGRAM_BROWSER_URL. A step of its
+      # own, so an image that does not build or a server that does not come up fails the build
+      # by name here, instead of letting `tests/eulen/workspace/test_diagrams.py`'s renders skip.
+      - name: Diagram browser
+        run: |
+          token="$(openssl rand -hex 24)"
+          docker build --file deploy/diagram-browser/Dockerfile --tag eulen-diagram-browser .
+          docker run --detach --name diagram-browser --publish 3000:3000 \
+            --env DIAGRAM_BROWSER_TOKEN="$token" eulen-diagram-browser
+          for attempt in $(seq 1 60); do
+            if docker logs diagram-browser 2>&1 | grep -q "Listening on"; then
+              break
+            fi
+            if [ "$attempt" = 60 ]; then
+              docker logs diagram-browser
+              exit 1
+            fi
+            sleep 1
+          done
+          echo "EULEN_TEST_DIAGRAM_BROWSER_URL=ws://127.0.0.1:3000/$token" >> "$GITHUB_ENV"
 
       # The selection reaches the shell as an environment variable rather than as an
       # interpolated expression, so a dispatch input is data to pytest and never script to

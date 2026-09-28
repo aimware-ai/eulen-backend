@@ -15,7 +15,7 @@ from eulen.workspace import writer_content as content
 from eulen.workspace.models import EditorKind
 
 DIAGRAM_BOUND = 20_000
-"""`diagram_mermaid_max_characters`'s default, which every write path passes."""
+"""`diagram_max_characters`'s default, which every write path passes."""
 
 
 def _validate(kind: EditorKind, value: dict[str, object]) -> BaseModel:
@@ -168,6 +168,61 @@ def test_the_configured_bound_is_the_one_applied() -> None:
             {"blocks": [{"type": "diagram", "format": "mermaid", "spec": spec}]},
             diagram_max_characters=100,
         )
+
+
+def test_a_slide_may_carry_one_diagram() -> None:
+    parsed = _validate(
+        EditorKind.SLIDES,
+        {
+            "slides": [
+                {
+                    "title": "Cycle",
+                    "bullets": ["G1", "S"],
+                    "diagram": {"format": "chart", "spec": CHART},
+                },
+                {"title": "No diagram"},
+            ]
+        },
+    )
+
+    assert isinstance(parsed, content.SlidesContent)
+    assert parsed.slides[0].diagram == content.DiagramBlock(format="chart", spec=CHART)
+    assert content.diagram_blocks(parsed) == {0: parsed.slides[0].diagram}
+
+
+def test_a_slide_diagram_that_fails_validation_is_refused_with_its_slide() -> None:
+    """The same boundary a document's diagrams pass, naming the slide that failed."""
+    with pytest.raises(content.ContentValidationError) as refused:
+        _validate(
+            EditorKind.SLIDES,
+            {
+                "slides": [
+                    {"title": "Fine"},
+                    {
+                        "title": "Unsafe",
+                        "diagram": {"format": "mermaid", "spec": "graph TD\nclick A cb"},
+                    },
+                ]
+            },
+        )
+
+    assert str(refused.value).startswith("slide 2:")
+
+
+def test_every_documents_diagrams_are_found_by_position() -> None:
+    doc = _validate(
+        EditorKind.DOC,
+        {
+            "blocks": [
+                {"type": "paragraph", "runs": [{"text": "x"}]},
+                {"type": "diagram", "format": "chart", "spec": CHART},
+            ]
+        },
+    )
+    sheet = _validate(EditorKind.SHEET, {"sheets": [{"name": "S", "cells": {}}]})
+
+    assert list(content.diagram_blocks(doc)) == [1]
+    assert content.diagram_blocks(sheet) == {}
 
 
 def test_a_bullet_list_requires_at_least_one_item() -> None:

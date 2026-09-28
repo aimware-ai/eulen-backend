@@ -4,14 +4,17 @@ to the model (§8.2, §21.3, §22.2, `EULEN_VOICE.md`).
 ## Model Experience
 
 **Model-visible text:** one system message per request, assembled from `IDENTITY`,
-`GROUNDING_HONESTY`, `TRUST_SEPARATION`, `PRECEDENCE`, `NO_INTERNAL_DISCLOSURE` and one
-language clause chosen from `LANGUAGE_CLAUSES`. Nothing else in this module reaches the
-model, and nothing outside it contributes to region A.
+`GROUNDING_HONESTY`, `TRUST_SEPARATION`, `PRECEDENCE`, `NO_INTERNAL_DISCLOSURE`, `DIAGRAMS`
+and one language clause chosen from `LANGUAGE_CLAUSES`. Nothing else in this module reaches
+the model, and nothing outside it contributes to region A.
 
-**Token effect:** approximately 420 tokens, paid on every request Eulen makes, for every
-student, forever. It is the single most-repeated cost in the product, which is why the
-text below is short, why each clause states one rule, and why there is no room here for
-anything a shorter sentence would carry.
+**Token effect:** approximately 590 tokens (582 English, 589 Arabic, measured 2026-09-27),
+paid on every request Eulen makes, for every student, forever — `DIAGRAMS` is 170 of them,
+the cost of every surface knowing the one diagram format Eulen can validate, draw and
+export. Read from the prefix cache after the first request, like the rest of region A.
+It is the single most-repeated cost in the product, which is why the text below is short,
+why each clause states one rule, and why there is no room here for anything a shorter
+sentence would carry.
 
 **KV cache effect:** this text **is** the prefix cache. It is byte-identical across every
 turn of every user on the same language, so the provider caches it once and re-reads it
@@ -126,6 +129,29 @@ showing your work, not explaining your architecture, and a prompt that forbade b
 suppress the behaviour §10.12 exists to guarantee.
 """
 
+DIAGRAMS: Final = (
+    "When a diagram or chart would make an answer clearer, include it as a fenced code "
+    "block. For a flowchart, sequence, class or entity-relationship diagram, label the "
+    "block mermaid and begin it with flowchart, graph, sequenceDiagram, classDiagram or "
+    "erDiagram; never use click, href, init directives, HTML or script. For a bar, line or "
+    'pie chart, label the block chart and write only JSON: {"kind": "bar", "title": "...", '
+    '"categories": ["..."], "series": [{"name": "...", "values": [1]}]} — kind is bar, '
+    "line or pie, every series has one number per category, and a pie has exactly one "
+    "series of shares. Chart only figures you can stand behind. Never name the diagram "
+    "format or explain how the diagram is drawn."
+)
+"""§16.4.1: a diagram is a specification in text, which the model must write in the one
+shape Eulen validates, draws and exports (`eulen/workspace/diagrams.py`).
+
+Here rather than in any one surface's prompt because every surface that answers in prose —
+chat, Council, Deep Research, agent tasks — shares region A, and a diagram is as useful in a
+research report as in an answer. The directive list and the chart schema are exactly what
+`diagrams.validate` accepts (`tests/eulen/inference/test_prompt.py` holds them together),
+so a diagram the model was taught to write is a diagram the server will pass. The last
+sentence keeps `NO_INTERNAL_DISCLOSURE`'s line: the format is how a drawing travels, not
+something the student is told about.
+"""
+
 LANGUAGE_CLAUSES: Final[dict[Language, str]] = {
     Language.EN: (
         "Reply in the language the student writes in. If they write in Arabic, reply in "
@@ -163,12 +189,14 @@ _CLAUSES: Final[tuple[str, ...]] = (
     TRUST_SEPARATION,
     PRECEDENCE,
     NO_INTERNAL_DISCLOSURE,
+    DIAGRAMS,
 )
 """The order the model reads them in.
 
 Identity first because it frames everything after it, and the two constraints most likely
 to be tested by adversarial input — trust separation and precedence — before the
-disclosure rule, which is the one least dependent on what came before.
+disclosure rule, which is the one least dependent on what came before. The diagram format
+last: it is a capability, not a constraint, and it relies on the disclosure rule above it.
 """
 
 

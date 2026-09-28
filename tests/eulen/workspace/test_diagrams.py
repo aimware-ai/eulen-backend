@@ -1,14 +1,32 @@
-"""§16.4.1's diagrams-as-code obligations: schema validation, and chart SVG rendering.
+"""§16.4.1's diagrams-as-code obligations: schema validation, chart SVG rendering, diagram
+blocks inside an answer's text, and Mermaid rendering to the PNG an export embeds.
 
 Phase 11's verification item: *a malformed diagram specification fails validation
 server-side and never reaches a client.*
+
+**The Mermaid renders run in a real browser, reached exactly as production reaches it** — a
+Playwright server behind a secret path, handed the vendored Mermaid. In CI that server is the
+production image itself: `.github/workflows/ci.yml` builds `deploy/diagram-browser/`, runs it
+and names it in `EULEN_TEST_DIAGRAM_BROWSER_URL` before the suite runs, so these tests render
+through the container a deployment runs and cannot skip. Elsewhere they start Playwright's
+own server locally, and skip, saying why, where no browser is installed to serve.
 """
 
 from __future__ import annotations
 
+import asyncio
+import io
 import json
+import os
+import secrets
+import signal
+import socket
+import sys
+from collections.abc import AsyncIterator
+from pathlib import Path
 
 import pytest
+from PIL import Image
 
 from eulen.workspace import diagrams
 
@@ -170,48 +188,380 @@ def test_chart_titles_are_escaped_against_markup_injection() -> None:
     assert "&lt;script&gt;" in svg
 
 
+def test_a_chart_renders_as_its_svg_at_its_layout_size() -> None:
+    chart = diagrams.validate_chart(
+        {"kind": "bar", "categories": ["A"], "series": [{"name": "s", "values": [1.0]}]}
+    )
+
+    rendered = diagrams.render_chart(chart)
+
+    assert rendered.media_type == "image/svg+xml"
+    assert rendered.data == diagrams.render_chart_svg(chart)
+    assert (rendered.width, rendered.height) == (640, 400)
+
+
 async def test_an_unconfigured_renderer_degrades_to_none_rather_than_raising() -> None:
-    renderer = diagrams.MermaidRenderer(cdp_url=None, timeout_seconds=5.0)
-    assert renderer.is_configured is False
+    renderer = diagrams.MermaidRenderer(browser_url=None, timeout_seconds=5.0)
     spec = diagrams.validate_mermaid("flowchart TD\nA-->B", max_characters=1_000)
-    assert await renderer.render(spec) is None
+    assert await renderer.render([spec, spec]) == [None, None]
 
 
 def test_a_closing_script_tag_is_refused_at_validation_even_with_no_opening_tag() -> None:
-    """A payload using only `</script>` (no literal `<script`) still breaks out of the
-    inline `<script>` block `_mermaid_page` builds, and must be caught here rather than
-    relying solely on the embedding-time escape."""
+    """A payload using only `</script>` (no literal `<script`) would close a script block in
+    any renderer that ever placed the text in markup; every client's renderer is one the
+    server does not control, so it is refused here."""
     payload = "flowchart TD\nA-->B</script><img src=x onerror=alert(1)>"
     with pytest.raises(diagrams.DiagramValidationError):
         diagrams.validate_mermaid(payload, max_characters=1_000)
 
 
-def test_a_closing_script_tag_is_neutralised_even_if_validation_were_bypassed() -> None:
-    """Defence in depth: even a spec that reached `_mermaid_page` unvalidated must not
-    be able to close the surrounding `<script>` block, because `MermaidSpec` is
-    constructible directly and nothing forces every caller through `validate_mermaid`.
-    """
-    payload = "A-->B</script><img src=x onerror=alert(1)>"
-    page = diagrams._mermaid_page(payload)
-    assert "</script><img" not in page
-    assert "\\u003c/script\\u003e" in page
+def _free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port: int = probe.getsockname()[1]
+    return port
 
 
 def _refused_endpoint() -> str:
-    """A CDP URL on a local port nothing is listening on, so the connection is refused."""
-    import socket
-
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    return f"http://127.0.0.1:{port}"
+    """A browser URL on a local port nothing is listening on, so the connection is refused."""
+    return f"ws://127.0.0.1:{_free_port()}/{secrets.token_urlsafe(32)}"
 
 
 async def test_a_renderer_whose_browser_cannot_be_reached_degrades_to_none() -> None:
     """Configured is not available (§32.44): the export embeds the diagram as text rather
     than failing, and the caller is not asked to tell the two apart."""
-    renderer = diagrams.MermaidRenderer(cdp_url=_refused_endpoint(), timeout_seconds=10.0)
-    assert renderer.is_configured is True
+    renderer = diagrams.MermaidRenderer(browser_url=_refused_endpoint(), timeout_seconds=10.0)
     spec = diagrams.validate_mermaid("flowchart TD\nA-->B", max_characters=1_000)
 
-    assert await renderer.render(spec) is None
+    assert await renderer.render([spec]) == [None]
+
+
+async def test_rendering_nothing_opens_no_session() -> None:
+    renderer = diagrams.MermaidRenderer(browser_url=_refused_endpoint(), timeout_seconds=10.0)
+
+    assert await renderer.render([]) == []
+
+
+# ------------------------------------------------------------- the vendored Mermaid ---
+
+
+def test_the_vendored_mermaid_is_the_pinned_release() -> None:
+    """The bytes a render hands the browser are the release every client is told to pin:
+    they pass the published integrity, and they are 11.17.2's own build."""
+    script = diagrams.mermaid_script()
+
+    assert f'{{version:"{diagrams.MERMAID_VERSION}"}}' in script
+
+
+def test_an_altered_vendored_mermaid_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file changed on disk fails loudly rather than drawing students' diagrams with
+    something nobody reviewed."""
+    altered = tmp_path / "mermaid.min.js"
+    altered.write_text("window.mermaid = {};", encoding="utf-8")
+    monkeypatch.setattr(diagrams, "_MERMAID_SCRIPT", altered)
+    diagrams.mermaid_script.cache_clear()
+    try:
+        with pytest.raises(RuntimeError, match=r"is not 11\.17\.2"):
+            diagrams.mermaid_script()
+    finally:
+        diagrams.mermaid_script.cache_clear()
+
+
+# ------------------------------------------------------- Mermaid, in a real browser ---
+
+BROWSER_URL_VARIABLE = "EULEN_TEST_DIAGRAM_BROWSER_URL"
+"""Where CI names the running `deploy/diagram-browser` container."""
+
+
+@pytest.fixture
+async def browser_endpoint() -> AsyncIterator[str]:
+    """A diagram browser's endpoint: CI's production container, or a local Playwright server
+    started exactly as the container starts one — a secret path, the default server mode."""
+    configured = os.environ.get(BROWSER_URL_VARIABLE)
+    if configured:
+        yield configured
+        return
+
+    from playwright.async_api import Error as PlaywrightError
+    from playwright.async_api import async_playwright
+
+    port = _free_port()
+    token = secrets.token_urlsafe(32)
+    endpoint = f"ws://127.0.0.1:{port}/{token}"
+    server = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-m",
+        "playwright",
+        "run-server",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(port),
+        "--path",
+        f"/{token}",
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+        start_new_session=True,
+    )
+    try:
+        assert server.stdout is not None
+        listening = await asyncio.wait_for(server.stdout.readline(), timeout=60)
+        if not listening.startswith(b"Listening"):
+            pytest.skip(f"Playwright's server did not start: {listening!r}")
+        async with async_playwright() as driver:
+            try:
+                probe = await driver.chromium.connect(endpoint, timeout=30_000)
+            except PlaywrightError as error:
+                pytest.skip(f"No local browser to render with: {error.message.splitlines()[0]}")
+            await probe.close()
+        yield endpoint
+    finally:
+        await _end_process_tree(server)
+
+
+async def _end_process_tree(process: asyncio.subprocess.Process) -> None:
+    """`python -m playwright` runs the server as a Node child of its own, so ending only the
+    wrapper would orphan the server. The fixture starts both in a session of their own and
+    ends the whole group — on Windows, by parentage, which is what `taskkill /T` follows."""
+    if process.returncode is None:
+        if os.name == "nt":
+            killer = await asyncio.create_subprocess_exec(
+                "taskkill", "/F", "/T", "/PID", str(process.pid),
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )  # fmt: skip
+            await killer.wait()
+        else:
+            os.kill(-process.pid, signal.SIGTERM)
+    await process.wait()
+
+
+async def test_a_browser_behind_another_secret_is_refused(browser_endpoint: str) -> None:
+    """The diagram browser's path is its credential: a URL naming any other path renders
+    nothing, and the export carries its source (§32.44)."""
+    wrong = f"{browser_endpoint.rsplit('/', 1)[0]}/{secrets.token_urlsafe(32)}"
+    renderer = diagrams.MermaidRenderer(browser_url=wrong, timeout_seconds=15.0)
+
+    assert await renderer.render([_mermaid("flowchart TD\n  A --> B")]) == [None]
+
+
+def _mermaid(text: str) -> diagrams.MermaidSpec:
+    return diagrams.validate_mermaid(text, max_characters=20_000)
+
+
+def _assert_picture(rendered: diagrams.RenderedDiagram | None) -> Image.Image:
+    """A PNG `RASTER_SCALE` times the diagram's layout size, that is not blank.
+
+    Within one CSS pixel: Mermaid lays a diagram out at fractional sizes, and Chromium snaps
+    a screenshot's clip outward to whole device pixels (measured in CI: 164.0625 CSS pixels
+    captured as 330 device pixels)."""
+    assert rendered is not None
+    assert rendered.media_type == "image/png"
+    image = Image.open(io.BytesIO(rendered.data)).convert("L")
+    assert abs(image.width - rendered.width * diagrams.RASTER_SCALE) <= diagrams.RASTER_SCALE
+    assert abs(image.height - rendered.height * diagrams.RASTER_SCALE) <= diagrams.RASTER_SCALE
+    assert min(image.tobytes()) < 128, "the diagram drew no ink"
+    return image
+
+
+async def test_every_family_renders_to_a_picture_in_one_session(browser_endpoint: str) -> None:
+    """§16.4.1's four families, Arabic labels included, each drawn to a PNG — the labels
+    Mermaid lays out as HTML (`foreignObject`) drawn by the browser rather than lost."""
+    renderer = diagrams.MermaidRenderer(browser_url=browser_endpoint, timeout_seconds=30.0)
+    specs = [
+        _mermaid("flowchart RL\n  A[البداية] --> B[المراجعة الأولى للنص]\n  B --> C[النهاية]"),
+        _mermaid("sequenceDiagram\n  Alice->>Bob: Hello\n  Bob-->>Alice: Hi"),
+        _mermaid("classDiagram\n  class Animal {\n    +name: string\n  }\n  Animal <|-- Dog"),
+        _mermaid("erDiagram\n  CUSTOMER ||--o{ ORDER : places"),
+    ]
+
+    rendered = await renderer.render(specs)
+
+    assert len(rendered) == len(specs)
+    for picture in rendered:
+        _assert_picture(picture)
+
+
+async def test_a_specification_mermaid_refuses_costs_only_its_own_picture(
+    browser_endpoint: str,
+) -> None:
+    """Structural validation passes it; Mermaid's parser does not. The diagrams either side
+    still render — one broken diagram never takes an export's others with it."""
+    renderer = diagrams.MermaidRenderer(browser_url=browser_endpoint, timeout_seconds=30.0)
+    valid = _mermaid("flowchart TD\n  A --> B")
+
+    first, broken, last = await renderer.render([valid, _mermaid("flowchart TD\n  A -->"), valid])
+
+    _assert_picture(first)
+    assert broken is None
+    _assert_picture(last)
+
+
+async def test_a_wide_diagram_renders_at_its_own_size_not_the_viewports(
+    browser_endpoint: str,
+) -> None:
+    """Mermaid sizes its SVG to its container; captured that way, a long chain shrinks to
+    the viewport's width and its labels to a few pixels. It must be captured as laid out."""
+    renderer = diagrams.MermaidRenderer(browser_url=browser_endpoint, timeout_seconds=30.0)
+    chain = "\n".join(
+        f"  N{i}[Step number {i}] --> N{i + 1}[Step number {i + 1}]" for i in range(12)
+    )
+
+    (rendered,) = await renderer.render([_mermaid(f"flowchart LR\n{chain}")])
+
+    image = _assert_picture(rendered)
+    assert rendered is not None
+    assert rendered.width > 1_280, "the diagram was shrunk to the viewport"
+    assert image.height >= 50 * diagrams.RASTER_SCALE
+
+
+async def test_a_specification_is_passed_to_mermaid_as_data_never_as_markup(
+    browser_endpoint: str,
+) -> None:
+    """`MermaidSpec` is constructible directly, so nothing forces a caller through
+    `validate_mermaid`. A specification that would close a `<script>` block if it were ever
+    written into the page still renders as a diagram — its text a label, not markup."""
+    renderer = diagrams.MermaidRenderer(browser_url=browser_endpoint, timeout_seconds=30.0)
+    payload = diagrams.MermaidSpec(text='flowchart TD\n  A["</script><b>x</b>"] --> B')
+
+    (rendered,) = await renderer.render([payload])
+
+    _assert_picture(rendered)
+
+
+# ------------------------------------------------------------- why a diagram failed ---
+
+
+@pytest.mark.parametrize(
+    ("diagram_format", "spec", "reason"),
+    [
+        ("mermaid", "   ", diagrams.DiagramInvalidReason.EMPTY),
+        ("chart", "", diagrams.DiagramInvalidReason.EMPTY),
+        ("mermaid", "pie title x", diagrams.DiagramInvalidReason.UNSUPPORTED_KIND),
+        ("mermaid", "flowchart TD\nclick A cb", diagrams.DiagramInvalidReason.DISALLOWED_CONSTRUCT),
+        ("chart", "{not json", diagrams.DiagramInvalidReason.MALFORMED),
+        ("chart", "[1]", diagrams.DiagramInvalidReason.MALFORMED),
+        ("chart", '{"kind": "radar"}', diagrams.DiagramInvalidReason.MALFORMED),
+    ],
+)
+def test_a_refusal_names_its_reason(
+    diagram_format: diagrams.DiagramFormat, spec: str, reason: diagrams.DiagramInvalidReason
+) -> None:
+    """A closed set a client writes its own copy for — never this module's sentence."""
+    with pytest.raises(diagrams.DiagramValidationError) as refused:
+        diagrams.validate(diagram_format, spec, max_characters=1_000)
+
+    assert refused.value.reason is reason
+
+
+@pytest.mark.parametrize("diagram_format", ["mermaid", "chart"])
+def test_both_formats_are_held_to_the_length_bound(diagram_format: diagrams.DiagramFormat) -> None:
+    spec = "flowchart TD\n" + "A-->B\n" * 50 if diagram_format == "mermaid" else " " * 5 + "{}" * 60
+
+    with pytest.raises(diagrams.DiagramValidationError) as refused:
+        diagrams.validate(diagram_format, spec, max_characters=100)
+
+    assert refused.value.reason is diagrams.DiagramInvalidReason.TOO_LONG
+
+
+@pytest.mark.parametrize("value", ["NaN", "Infinity", "-Infinity"])
+def test_a_chart_value_must_be_a_finite_number(value: str) -> None:
+    """`json.loads` accepts all three, and each would put `nan` into the drawing."""
+    spec = (
+        f'{{"kind": "bar", "categories": ["a"], "series": [{{"name": "n", "values": [{value}]}}]}}'
+    )
+
+    with pytest.raises(diagrams.DiagramValidationError):
+        diagrams.validate("chart", spec, max_characters=1_000)
+
+
+@pytest.mark.parametrize("values", [[-1.0, 2.0], [0.0, 0.0]])
+def test_a_pie_is_made_of_shares(values: list[float]) -> None:
+    """A negative share or an all-zero pie has no wedges to draw."""
+    with pytest.raises(diagrams.DiagramValidationError):
+        diagrams.validate_chart(
+            {"kind": "pie", "categories": ["a", "b"], "series": [{"name": "n", "values": values}]}
+        )
+
+
+def test_a_category_label_is_bounded() -> None:
+    with pytest.raises(diagrams.DiagramValidationError):
+        diagrams.validate_chart(
+            {"kind": "bar", "categories": ["x" * 101], "series": [{"name": "n", "values": [1]}]}
+        )
+
+
+# ------------------------------------------------------- diagrams in an answer's text ---
+
+CHART = '{"kind": "bar", "categories": ["a"], "series": [{"name": "n", "values": [1]}]}'
+
+ANSWER = f"""Here is the flow.
+
+```mermaid
+flowchart TD
+  A --> B
+```
+
+> ```Chart extra words
+> {CHART}
+> ```
+
+- A step:
+  ```mermaid
+  pie title not supported
+  ```
+
+```python
+print("code, not a diagram")
+```
+
+~~~~mermaid
+graph LR
+  X --> Y
+"""
+
+
+def test_every_diagram_block_is_found_in_order_and_nothing_else() -> None:
+    """Fenced as `mermaid` or `chart`, compared case-insensitively on the info string's first
+    word — inside a quotation or a list too — and ordinary code left alone."""
+    found = diagrams.fenced_diagrams(ANSWER)
+
+    assert [(diagram.format, diagram.complete) for diagram in found] == [
+        ("mermaid", True),
+        ("chart", True),
+        ("mermaid", True),
+        ("mermaid", False),
+    ]
+    assert found[0].spec == "flowchart TD\n  A --> B\n"
+    assert found[1].spec.strip() == CHART
+
+
+def test_each_block_is_judged_and_each_valid_chart_is_drawn() -> None:
+    judged = diagrams.inline_diagrams(ANSWER, max_characters=20_000)
+
+    assert [(entry.ordinal, entry.status, entry.reason) for entry in judged] == [
+        (0, "valid", None),
+        (1, "valid", None),
+        (2, "invalid", diagrams.DiagramInvalidReason.UNSUPPORTED_KIND),
+        (3, "incomplete", None),
+    ]
+    assert judged[0].svg is None
+    assert (
+        judged[1].svg
+        == diagrams.render_chart_svg(diagrams.validate_chart(json.loads(CHART))).decode()
+    )
+
+
+def test_a_diagram_cut_off_by_a_stop_is_incomplete_even_if_it_would_draw() -> None:
+    """A truncated flowchart still parses — as a different diagram than the answer meant."""
+    stopped = "Look:\n\n```mermaid\nflowchart TD\n  A --> B\n  B --> C"
+
+    (judged,) = diagrams.inline_diagrams(stopped, max_characters=20_000)
+
+    assert judged.status == "incomplete"
+
+
+def test_text_with_no_diagram_has_nothing_to_judge() -> None:
+    assert diagrams.inline_diagrams("Plain words.\n\n```\ncode\n```", max_characters=100) == ()
