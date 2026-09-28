@@ -319,6 +319,46 @@ class AppSettings(BaseSettings):
     """Model identifier sent on the wire. One model, no selector, and never disclosed
     through the API (§1, §26.3)."""
 
+    inference_provider: str = "deepinfra"
+    """Who serves `inference_model`, `embedding_model` and `visual_embedding_model` — the
+    provider half of every price key in `eulen/pricing/catalog.toml` (§18.3).
+
+    Named rather than inferred from `inference_base_url`, because a price belongs to a
+    contract and a hostname is not one. **The application refuses to start** where the
+    configured model has no catalogued price under this provider (`eulen.pricing.readiness`),
+    so a mismatch here is a failed deploy rather than a student charged at a guess."""
+
+    inference_service_tier: str = "standard"
+    """The provider tier every call is billed at, and the tier half of every price key.
+
+    Nothing requests another tier on the wire, and DeepInfra bills its `priority` tier at
+    1.5x this one (`eval/launch/deepinfra_cached_pricing.json`) — which is exactly why the
+    tier is part of the key: a tier changed here without a catalogued price for it fails at
+    startup instead of repricing every call silently."""
+
+    inference_max_output_tokens_low: int = Field(default=16_000, gt=0)
+    """The hard output bound on a call at wire effort `low` — the internal rung the router,
+    the memory judge and titling run on (§9.5, §18.5). **[DECIDED — 2026-09-27]**
+
+    Every call carries `max_tokens`, so every call's cost has a ceiling and every hold a
+    bound. Sized from the largest output measured on this rung (router 5,685; memory judge
+    3,125; title 1,679 — `eval/economics/calls.jsonl`) with room left for the tail those
+    samples cannot see. Reasoning tokens count against it: the route reports them inside
+    `completion_tokens`."""
+
+    inference_max_output_tokens_medium: int = Field(default=32_000, gt=0)
+    """The output bound at wire effort `medium` — a student's Low dial (§9.5, §18.5).
+    Largest measured: 17,475 output tokens (`eval/economics/`, `eval/thinking/`)."""
+
+    inference_max_output_tokens_high: int = Field(default=48_000, gt=0)
+    """The output bound at wire effort `high` — a student's Medium dial, the default.
+    Largest measured: 26,788."""
+
+    inference_max_output_tokens_max: int = Field(default=64_000, gt=0)
+    """The output bound at wire effort `max` — a student's High dial. Largest measured:
+    35,358. A generation that reaches it ends with `finish_reason = "length"`; the student
+    is charged for what was generated, which was their dial's choice."""
+
     embedding_model: str | None = None
     """Provider-served embedding model, dimension ceiling 2000 (§32.14)."""
 
@@ -581,14 +621,6 @@ class AppSettings(BaseSettings):
     `halfvec(N)` together, deliberately — changing it without a new migration would be
     exactly the drift `tests/eulen/data/test_migrations.py` exists to catch."""
 
-    visual_embedding_price_per_million_usd: float = Field(default=0.01, ge=0.0)
-    """USD per million input tokens, DeepInfra's published rate for the configured model
-    (read 2026-09-10, `eval/launch/pixel_retrieval.json`'s
-    `deepinfra_visual_embedding_availability`) — deliberately not
-    `inference_input_price_per_million`, which carries the chat model's
-    rate and is six times this one (`tools/pixel_retrieval.py`'s own note on the same
-    distinction)."""
-
     visual_embedding_image_long_side: int = Field(default=1536, gt=0)
     """The largest side a rendered page is sent at, in pixels — unchanged from the
     confirmed experimental configuration (`tools/pixel_retrieval.py:IMAGE_LONG_SIDE`).
@@ -687,95 +719,58 @@ class AppSettings(BaseSettings):
 
     # ------------------------------------- entitlements & metering (§18) — P4 ---
     #
-    # §18.1: "These values are configuration, read from a single source, never
-    # scattered as literals." This block is that source, and §18.3 puts `w_aux` in it
-    # explicitly -- "a coefficient, held in the same configuration source as the bucket
-    # capacities, not a constant in code".
+    # **A credit is $0.001 of cost, fixed** (`eulen.pricing.units.CREDIT_USD`, founder
+    # decision 2026-09-27). What a student is charged is what their action cost at the
+    # catalogued price of whatever served it (`eulen/pricing/catalog.toml`), so there are no
+    # action weights here and no price: a model or a price change moves a catalog entry,
+    # never this file. What remains is policy — how large each window is, how far a hold may
+    # be overrun, how much company-side failure one student can cause Eulen to absorb.
     #
-    # Every value here is re-derivable by running `economics/run.py`, and the
-    # recalibration trigger §18.1 sets is the first 30 days of production traffic or the
-    # first 1,000 active users, whichever comes first. That is why they are environment
-    # variables with documented defaults rather than constants: a recalibration is a
-    # configuration change, not a release.
-
-    credit_safety_margin: float = Field(default=1.1907, gt=0.0)
-    """The margin on the measured cost of a credit -- **computed, not chosen** (§18.1).
-
-    The previous figure was "a 35% padding", a round number with no derivation. This one is
-    the product of two measured factors (`eval/economics/calibration.json`):
-
-    * **1.1148 -- estimation and realisation, composed.** Resample the measured turns (the
-      peg is a mean over a few hundred of them, and the true mean is not exactly theirs),
-      then draw one window's worth of turns from each resample (a known mean still does not
-      say what one window will cost), and take the 95th percentile of the window mean over
-      the point estimate. 20,000 draws, seeded. Evaluated at the **tightest** window any
-      tier has -- 79 turns, Idle's 5-hour -- because the factor falls as a window grows, so
-      the smallest covers every other with room to spare.
-    * **1.0681 -- the language mix.** The corpus is half Arabic by construction, so the peg
-      describes a 50/50 population; real traffic will not be 50/50 and nobody knows which
-      way it leans. The charge is language-blind by founder decision of 2026-09-22, so the
-      peg has to stand up to a population that is entirely the dearer language. Pooled
-      across all three dials rather than taken at the default one, because the per-dial
-      ratios are 1.32/1.05/1.23 and a margin set by whichever cell was quietest would not
-      be a measurement.
-
-    Re-derive with `tools.economics_calibration derive`, which reads this file's values and
-    reports them beside the measured ones."""
-
-    credit_cost_usd: float = Field(default=0.00088, gt=0.0)
-    """Safety-margin-inclusive cost of one credit, in USD (§18.1).
-
-    **`credit_safety_margin` x the measured cost of one Low-reasoning message**, which is
-    what `accounts/ledger.py`'s `baseline_cost()` computes from the token shape recorded
-    there: 1.1907 x $0.000739 = $0.00088. This is the number the whole credit abstraction is
-    pegged to, and the one overage pricing derives from (§18.7).
-
-    **It was $0.000257, and that figure had already drifted.** It was `0.00019 x 1.35`, and
-    the `0.00019` implies an input price of $0.08/M -- the August rate, corrected to the
-    published $0.06/M on 2026-09-10. `baseline_cost()` followed that correction and this
-    constant did not, so the two disagreed by 9.4% with nothing to notice. §18.1 wants these
-    values environment-settable so a recalibration is a configuration change rather than a
-    release, which rules out deriving one from the other here -- `config` does not import the
-    application. `tests/eulen/accounts/test_ledger.py` asserts the relationship instead, so
-    the next drift is a failing test."""
+    # §18.1 still holds: these are configuration read from one source, never literals at a
+    # call site. They are environment-settable so an operator can move one without a release;
+    # the defaults are the decided values, and `tests/config/test_worst_case.py` fails if a
+    # combination of them breaks the founder's worst-case bound.
 
     overage_price_multiplier: float = Field(default=1.4, ge=1.0)
-    """Markup on `credit_cost_usd` at which overage credits are sold (§18.7).
+    """Markup on `CREDIT_USD` at which purchased credits are sold (§18.7). **[DECIDED]**
 
-    1.4x -- a modest markup, not sold at cost, simulated to close most of the
-    Deep-Research-on-Mach heavy-usage margin gap without being punitive. It is the
-    divisor that turns a Stripe purchase amount into a credit grant, which is why it
-    lives here rather than being re-derived at the call site."""
+    1.4x, so a purchased credit sells for $0.0014 and costs $0.001 to consume: a fixed
+    28.57% margin on every one, with the payment processor's fee borne by the buyer
+    (`eulen.billing.service`, founder decision 2026-09-27). It is the divisor that turns a
+    Stripe purchase into a credit grant, which is why it lives here rather than being
+    re-derived at the call site."""
 
     # -- General pool: text, attachments, Council, Deep Research (§18.1, §18.2) --------
+    #
+    # **[DECIDED — founder, 2026-09-27]** A paid tier's worst case — a student who exhausts
+    # every window in a 31-day month — costs at most **50% of its price**, including the web
+    # search pool and the company-absorbed budget below. With a fixed-dollar credit that cost
+    # is exact: a 31-day month refills 6.2 five-day windows, so the bound is
+    # `6.2 × (general_5d + web_search_5d + absorbed_5d) × $0.001`. Mach: $4.99 of $10.
+    # Escape: $14.95 of $30. Idle keeps the delivered turns it had (it earns no revenue, so
+    # its bound is a cost of acquisition, not a margin). Each 5-hour capacity is the 5-day
+    # one over 3.25, rounded down (`EULEN_UNIT_ECONOMICS.md` §10.3's decided ratio).
 
-    credits_idle_5h: float = Field(default=166.0, ge=0.0)
+    credits_idle_5h: float = Field(default=123.0, ge=0.0)
     """Idle's 5-hour general-pool capacity, in credits (§18.1). [DECIDED]
 
-    **Rescaled 2026-09-22, and the decided fact is unchanged.** Re-pegging the credit to
-    measured cost changes what a credit *is*, so every capacity denominated in one had to
-    move or silently mean something else. **[DECIDED -- founder, 2026-09-22]** the anchor is
-    *delivered turns*: 292 credits bought 78.9 default-dial turns per window and 166 buys
-    78.9, so a student sees no change at all. What changed is that the window is now
-    budgeted at $0.146 against a measured cost of $0.123, where before it was budgeted at
-    $0.075 against the same $0.123 -- a 1.19x headroom in place of a 0.61x shortfall.
+    $0.123 of cost: about 79–85 default-dial turns at the measured $0.00146–$0.00156 a turn,
+    which is the number of turns Idle has delivered since 2026-09-22."""
 
-    Every other capacity below is rescaled by the same ratio and for the same reason."""
+    credits_idle_5d: float = Field(default=400.0, ge=0.0)
+    """Idle's 5-day general-pool capacity (§18.1). [DECIDED] $0.40 of cost."""
 
-    credits_idle_5d: float = Field(default=541.0, ge=0.0)
-    """Idle's 5-day general-pool capacity (§18.1). [DECIDED]"""
-
-    credits_mach_5h: float = Field(default=416.0, ge=0.0)
+    credits_mach_5h: float = Field(default=203.0, ge=0.0)
     """Mach's 5-hour general-pool capacity (§18.1). [DECIDED]"""
 
-    credits_mach_5d: float = Field(default=1353.0, ge=0.0)
-    """Mach's 5-day general-pool capacity (§18.1). [DECIDED]"""
+    credits_mach_5d: float = Field(default=660.0, ge=0.0)
+    """Mach's 5-day general-pool capacity (§18.1). [DECIDED] $0.66 of cost."""
 
-    credits_escape_5h: float = Field(default=999.0, ge=0.0)
+    credits_escape_5h: float = Field(default=627.0, ge=0.0)
     """Escape's 5-hour general-pool capacity (§18.1). [DECIDED]"""
 
-    credits_escape_5d: float = Field(default=3248.0, ge=0.0)
-    """Escape's 5-day general-pool capacity (§18.1). [DECIDED]
+    credits_escape_5d: float = Field(default=2040.0, ge=0.0)
+    """Escape's 5-day general-pool capacity (§18.1). [DECIDED] $2.04 of cost.
 
     The 5-day:5-hour ratio is 3.25x across every tier, deliberately widened from a
     first-pass 2.222x so a realistic multi-day exam-period pattern fits without granting
@@ -783,184 +778,112 @@ class AppSettings(BaseSettings):
 
     # -- Web-search quota: the separate pool (§18.2) -----------------------------------
     #
-    # §33.2 item 8 recorded these as genuinely undecided -- "a separate quota needs
-    # per-tier numbers that no document supplies" -- and the implementation plan's §15
-    # named it the one item on the critical path. They are derived rather than invented:
-    # `economics/` now models the third and fourth buckets, and these are its output at a
-    # web-search budget share of the tier's monthly COGS ceiling, approved by the
-    # founder on 2026-08-23.
-    #
-    # One budget share across all three tiers, so the entitlement matrix's "Included,
-    # capped / Higher cap / Highest cap" ladder (`EULEN_UX_BLUEPRINT.md` §10.2) falls out
-    # of the ceilings rather than being three separate judgments. The ceilings were
-    # re-derived from these capacities on 2026-09-24 (`economics/`), so the share is now
-    # the value that reproduces them rather than 0.25 of the old assumed budgets.
-    #
-    # The 5-hour bucket is what binds in practice, not the monthly budget: one call
-    # weighs 8.12 credits against a ~1-credit baseline message, so Idle's 18.8 credits is
-    # 2.3 calls -- enough for two consecutive searches on one question. Full-allowance cost
-    # is +$0.19/user/month on Idle, +$0.46 on Mach, +$1.11 on Escape, and the general-pool
-    # capacities above are unchanged by it.
+    # A web-search request is charged its catalogued vendor price, from this pool. The
+    # capacities keep the number of calls each tier bought when a call was costed at $0.006
+    # (`EULEN_UNIT_ECONOMICS.md` §2.2), rounded down to whole credits.
 
-    web_search_credits_idle_5h: float = Field(default=18.8, ge=0.0)
-    """Idle's 5-hour web-search capacity, in credits (§18.2). ~2.3 calls."""
+    web_search_credits_idle_5h: float = Field(default=13.0, ge=0.0)
+    """Idle's 5-hour web-search capacity, in credits (§18.2)."""
 
-    web_search_credits_idle_5d: float = Field(default=61.2, ge=0.0)
-    """Idle's 5-day web-search capacity (§18.2). ~7.5 calls."""
+    web_search_credits_idle_5d: float = Field(default=45.0, ge=0.0)
+    """Idle's 5-day web-search capacity (§18.2)."""
 
-    web_search_credits_mach_5h: float = Field(default=47.1, ge=0.0)
-    """Mach's 5-hour web-search capacity (§18.2). ~5.8 calls."""
+    web_search_credits_mach_5h: float = Field(default=34.0, ge=0.0)
+    """Mach's 5-hour web-search capacity (§18.2)."""
 
-    web_search_credits_mach_5d: float = Field(default=152.7, ge=0.0)
-    """Mach's 5-day web-search capacity (§18.2). ~18.8 calls."""
+    web_search_credits_mach_5d: float = Field(default=112.0, ge=0.0)
+    """Mach's 5-day web-search capacity (§18.2)."""
 
-    web_search_credits_escape_5h: float = Field(default=112.9, ge=0.0)
-    """Escape's 5-hour web-search capacity (§18.2). ~13.9 calls."""
+    web_search_credits_escape_5h: float = Field(default=83.0, ge=0.0)
+    """Escape's 5-hour web-search capacity (§18.2)."""
 
-    web_search_credits_escape_5d: float = Field(default=366.4, ge=0.0)
-    """Escape's 5-day web-search capacity (§18.2). ~45.1 calls."""
+    web_search_credits_escape_5d: float = Field(default=270.0, ge=0.0)
+    """Escape's 5-day web-search capacity (§18.2)."""
 
-    # -- Action weights (§18.3) --------------------------------------------------------
-    #
-    # `EULEN_UNIT_ECONOMICS.md` §2.2's table, as regenerated by `economics/run.py`. The
-    # unrounded figures are used rather than the architecture's "~" shorthand, because
-    # rounding 8.12 down to 8 would silently change what a tier's allowance buys.
+    # -- What Eulen absorbs, and how much of it (§18.9) --------------------------------
 
-    credit_weight_low: float = Field(default=1.0, gt=0.0)
-    """A Low-reasoning message. The peg: 1 credit is this, by definition (§18.3)."""
+    absorbed_budget_fraction: float = Field(default=0.05, ge=0.0, le=1.0)
+    """How much company-side failure one student can cause Eulen to absorb, as a fraction of
+    their tier's 5-day general capacity, per rolling 5 days (§18.9). **[DECIDED]**
 
-    credit_weight_medium: float = Field(default=1.3, gt=0.0)
-    """A Medium-reasoning message (§18.3). **Measured 2026-09-22**, was an assumed 2.5."""
+    Absorbed cost is a closed list — a citation-correcting regeneration, a discarded
+    structured-output attempt, the work of a turn that failed on Eulen's side — and every
+    item on it is bounded per event. This bounds their sum per student: once it is spent,
+    the optional items are skipped and the product degrades honestly (§10.12's uncited
+    answer) rather than absorbing without limit. Idle 20, Mach 33, Escape 102 credits."""
 
-    credit_weight_high: float = Field(default=1.9123, gt=0.0)
-    """A High-reasoning message (§18.3). **Measured 2026-09-22**, was an assumed 6.
+    # -- The company-wide spend fuse (§18.9, `eulen.accounts.fuse`) --------------------
 
-    The two multipliers were `EULEN_UNIT_ECONOMICS.md` §2.1's words: *"Medium ~ 2.5x Low's
-    token volume, High ~ 6x"*, ASSUMED because no traffic existed. 216 turns at each dial
-    put them at **1.30** and **1.91**. The assumption was wrong in shape, not just in scale:
-    it treated the whole turn as scaling with the dial, when the input is roughly fixed and
-    only the output grows -- and the output grows sub-linearly because reasoning tokens
-    replace, rather than add to, part of the answer.
+    spend_ceilings_usd: dict[str, float] = Field(
+        default_factory=lambda: {
+            "deepinfra": 150.0,
+            "azure_document_intelligence": 50.0,
+            "firecrawl": 20.0,
+            "hosted_browser": 10.0,
+            "brave": 25.0,
+            "tavily": 25.0,
+            "openalex": 2.0,
+        }
+    )
+    """Each billing account's daily dollar ceiling, across every student and every platform
+    job (§18.9). **[DECIDED — 2026-09-27]** When an account's UTC day reaches it, Eulen
+    stops calling that account until the day turns, and the capabilities it serves degrade
+    exactly as an absent one does (`eulen.accounts.fuse`). Half and four-fifths of it alert.
 
-    **What this changes for a student.** A High turn cost 7.2 credits with `w_aux` and now
-    costs 2.72, so the same window buys 2.6x as many of them. That is not a concession: it
-    is what a High turn always cost, charged correctly. Corroborated independently by
-    wall-clock occupancy, which is the other constrained resource a turn consumes -- mean
-    latency across the same turns gives ratios of 1.00/1.47/1.92 against these 1.00/1.30/1.91
-    (`eval/thinking/`). Two unrelated measures of the same ladder agreeing is what makes
-    this a measurement rather than one number's opinion."""
+    A student's own spend is already bounded exactly by their windows (§18.1); this bounds
+    what no window pays for — loops, defects, platform jobs, evaluation left running, or
+    more students at once than a contract was bought for. The defaults follow one rule:
+    **one runaway day costs at most about a month of the plan the account runs on**.
 
-    credit_weight_council: float = Field(default=9.5615, gt=0.0)
-    """One Council deliberation -- four panelists plus a synthesis pass (§18.3).
+    | account | $/day | what a day buys | against |
+    |---|---|---|---|
+    | `deepinfra` | 150 | ~310 Escape students at their worst ($0.48 a day) | PAYG; raise with use |
+    | `azure_document_intelligence` | 50 | 5,000 pages | book runs: raise for a run |
+    | `firecrawl` | 20 | 4,000 credits at $5 per 1,000 | Hobby, $19 a month |
+    | `hosted_browser` | 10 | 5,000 minutes | $20 a month; no vendor cap |
+    | `brave` | 25 | 5,000 searches | pay-as-you-go |
+    | `tavily` | 25 | 3,125 basic searches | pay-as-you-go |
+    | `openalex` | 2 | 2,000 searches; pacing stops at 900 | $1 a day free |
 
-    **5 x `credit_weight_high`**, which is the model §13.5 fixes and `council_panelist_count`
-    reconciles against. It moved because the High weight moved, not because Council's shape
-    was re-measured; the "5 High-reasoning-equivalent" basis is unchanged and still
-    un-measured."""
+    An account absent from the map has no fuse — the evaluation-only `exa` is never called by
+    the product. An account nothing bills under is a boot failure, never a silent no-op.
+    Supplied as a JSON object, e.g. `{"firecrawl": 40}`."""
 
-    credit_weight_attachment: float = Field(default=21.6533, gt=0.0)
-    """Processing one attachment, at an assumed five pages (§18.3).
+    storage_allowance_bytes: int = Field(default=5_000_000_000, gt=0)
+    """How many bytes of uploads one account may store, across chat attachments and
+    Library uploads, counted once per distinct file (`eulen.accounts.storage`).
+    **[DECIDED — founder, 2026-09-28: confirmed product policy]**
 
-    **$0.016 / the peg.** Re-pegged on 2026-09-22 and not re-measured: the dollar figure is
-    `ACADEMIC_SOURCE_RESEARCH.md` §4.1's observed per-page price against an ASSUMED page
-    count, exactly as before. Re-pegging the credit without rescaling this would have
-    quietly made an attachment 4.25x dearer in real terms, which is the opposite of leaving
-    it alone."""
+    Storage is the one cost processing charges cannot bound: it is billed every month for
+    as long as a file is kept, and files are kept indefinitely (§4.6). 5 GB costs about
+    $0.075 a month in the object store, and about twice that with the page images a scanned
+    file is rendered to — a few percent of a paid tier's price at the very top of the
+    allowance, and a bounded acquisition cost for Idle. **The same for every tier**: §7.6's
+    per-file cap has no tier multiplier and never becomes an upgrade prompt, by founder
+    decision, and the aggregate follows it."""
 
-    credit_weight_deep_research: float = Field(default=663.132, gt=0.0)
-    """One Deep Research run (§18.3).
+    # -- Hard bounds on what one action can cost (§18.5) --------------------------------
 
-    The single largest weight in the model, and the least certain: it amortizes a
-    $49/month seat nobody is buying over an assumed 100 calls a month. §33.2 item 1
-    closed the Elicit dependency this number was built against on 2026-09-18, and §33.2
-    item 2 records that the number is now stale bookkeeping pending re-derivation from
-    what Deep Research actually costs without it -- not a live estimate. It stays
-    configuration so that re-deriving it moves a variable rather than a release."""
+    metering_max_concurrent_actions: int = Field(default=3, gt=0)
+    """How many metered actions one student may have in flight at once (§18.5). [DECIDED]
 
-    credit_weight_web_search: float = Field(default=8.12, gt=0.0)
-    """One web-search call, drawn from the separate quota rather than the general pool
-    (§18.2, §18.3).
+    Settlement charges exact cost, so an action that costs more than its hold is debited
+    the difference — a balance may go briefly negative, repaid by refill. This bounds how
+    negative: three actions, each overrunning by at most its call bounds."""
 
-    **$0.006 / the peg.** Re-pegged on 2026-09-22, not re-measured. The web-search pool's
-    own capacities below are rescaled by the same ratio, so every tier buys the same number
-    of calls per window it bought before."""
+    metering_concurrency_lease_seconds: int = Field(default=7200, gt=0)
+    """How long an open reservation counts toward the concurrency limit (§18.5).
 
-    credit_weight_auxiliary: float = Field(default=0.8075, ge=0.0)
-    """`w_aux` -- the additive per-turn auxiliary weight (§18.3, §32.68).
+    A reservation left open by a process that died must not lock its student out for good;
+    one older than this stops counting. Two hours is above the longest action this product
+    runs and far below a window."""
 
-    Covers the model calls a user turn causes but did not request: the router on every
-    turn, the memory lifecycle judge, compaction when it fires, title generation on a
-    thread's first turn, and skill suggestion. Settlement keeps it as a flat charge while
-    settling the turn's own work against reality (`ledger.settle`), because most of that
-    work runs after the turn settles.
+    auxiliary_retention_seconds: int = Field(default=1800, gt=0)
+    """How long a settled turn keeps credits back for its post-turn work (§11.3, §18.6).
 
-    **Additive, never a multiplier.** The auxiliary work does not scale with reasoning
-    tier -- the router runs at `off` effort whether the turn is Low or High -- so a
-    multiplier would overcharge High-reasoning turns for work that costs the same on
-    every turn.
-
-    **0.8075, measured 2026-09-22** (`eval/economics/calibration.json`,
-    `uv run python -m tools.economics_calibration`). 324 multi-turn threads across both
-    languages and all three dials, with §25.2's cost stream collected in process: the
-    auxiliary work costs **$0.000597 per turn**, which is 0.8075 of the measured peg.
-
-    **The number moved for two reasons that pull opposite ways, and both are real.** The
-    peg it is expressed against grew 4.25x, which alone would have taken 1.2 down to about
-    0.28. Against that, the 2026-09-11 calibration could only see **half** the auxiliary
-    work: it drew on `credit_ledger`, and a ledger row sums the calls that settle inside the
-    turn's reservation -- the generation and the router. The memory-lifecycle judge runs
-    asynchronously after the turn settles (§11.3) and reaches the per-call stream only.
-    Measuring from that stream instead roughly doubles the figure.
-
-    **The additive form is now measured rather than asserted.** §18.3 argues `w_aux` must
-    not be a multiplier because the auxiliary work does not scale with the reasoning tier.
-    Across the three dials the measured auxiliary cost is $0.000598 / $0.000607 / $0.000593
-    -- a spread under 2.5%, against a generation call that varies 1.9-fold over the same
-    turns. Across all seven wire efforts on the ledger-visible portion, Kruskal-Wallis gives
-    p = 0.39.
-
-    That 1.2 was chosen as "the lowest value at which the heaviest measured turn costs no
-    more per charged credit than `credit_cost_usd`" no longer applies: the weights are now
-    each dial's measured cost over the peg, so **every dial consumes its window at exactly
-    the same rate** and no choice of coefficient is needed to make one of them fit.
-    `tests/eulen/accounts/test_ledger.py` asserts that."""
-
-    # -- Provider token pricing, for the cost ledger (§25.2) ---------------------------
-
-    inference_input_price_per_million: float = Field(default=0.06, ge=0.0)
-    """USD per million input tokens (§9.1).
-
-    **DeepInfra's published standard-tier rate for the configured model**, read from its
-    own API on 2026-09-10 (`/v1/openai/models`, `metadata.pricing.input_tokens`) and
-    corroborated by the model's public pricing page. It replaces an earlier 0.08, which
-    was 33% high: erring upward is the safe direction for a refusal, but §25.2 exists to
-    turn assumptions into measurements, and a rate the provider publishes is not an
-    assumption. See `eval/launch/deepinfra_cached_pricing.json`."""
-
-    inference_output_price_per_million: float = Field(default=0.18, ge=0.0)
-    """USD per million output tokens (§9.1). DeepInfra's published standard-tier rate for
-    the configured model, confirmed unchanged on 2026-09-10."""
-
-    inference_cached_input_price_per_million: float | None = 0.015
-    """USD per million cached input tokens (§9.1, §33.1 item 4).
-
-    **§33.1 item 4's remaining half, now settled.** The item asked whether DeepInfra
-    *prices* cached input differently at all; it does, and the rate is a quarter of the
-    input rate. Established 2026-09-10 from DeepInfra's own API
-    (`metadata.pricing.cache_read_tokens = 0.015`, the model tagged `prompt_cache`) and
-    corroborated by its catalogue, which expresses the same figure as a 0.25 multiplier,
-    and by the model's public pricing page. Evidence:
-    `eval/launch/deepinfra_cached_pricing.json`.
-
-    **There is no cache-*write* charge for this model.** `rate_per_input_token_cache_write`
-    and the explicit-cache fields are null for `-0731`, so populating the prefix cache is
-    free -- which is what makes §32.32's trailing-role Council layout a saving rather than
-    a trade. The sibling non-`-0731` model does charge for retention; it is a different
-    model and its rates do not apply here.
-
-    Left as `float | None` rather than made required: a deployment on another route has no
-    reason to inherit this number, and `None` still means "bill cached input at the full
-    input rate", which overstates a cost and never understates one."""
+    The memory judge and the title run after the answer. A turn keeps back the 95th
+    percentile of their measured cost, charges them exactly as they report, and returns
+    what is left when they finish or when this elapses, whichever is first."""
 
     # --------------------------------------------------------- billing (§19) — P4 ---
 
@@ -1012,83 +935,19 @@ class AppSettings(BaseSettings):
     correct local behaviour -- the Postgres ledger is the transactional record either
     way, and Tinybird is the aggregate sink beside it."""
 
-    # --------------------------------- vendor unit pricing (§18.9 Groups C, F) — P12 ---
-    #
-    # What a thousand of each vendor's own billing units cost, for the half of §25.2's
-    # ledger that is not measured in tokens (`eulen.accounts.ledger.VendorRates`). Per
-    # *thousand* because that is the denominator all of these vendors publish in.
-    #
-    # **`None` means "nobody has told this deployment the price", and it is a real answer
-    # rather than a missing one.** A vendor with no rate here still has every call
-    # recorded, with its unit count and a null cost, and every aggregate carries the
-    # unpriced units beside its dollar total -- so the register reads "1,240 requests, not
-    # priced" instead of "$0.00", which is what it used to say about spend it had simply
-    # never recorded. A rate of `0.0` is the other fact entirely: genuinely free at this
-    # tier, measured, and not to be confused with the first.
-    #
-    # Only the two figures this repository can source are defaulted. The rest are left
-    # unset on purpose: §8.3 forbids guesswork, and a plausible-looking invented price
-    # would be far worse than an honest absence, because it would sum.
-
-    vendor_price_azure_document_intelligence_per_1k_pages: float | None = Field(
-        default=10.0, ge=0.0
-    )
-    """USD per 1,000 pages read by Azure Document Intelligence (§18.9 Group C).
-
-    **The S0 standard-tier `prebuilt-layout` rate**, which is the model §10.3.4's
-    acceptance gate selected and the one `eval/ocr/README.md` records at "$10 per 1,000
-    pages" -- against `prebuilt-read`'s $1.50, rejected there because English handwriting
-    fidelity collapses from 0.808 to 0.551 and takes §7.6's bar with it.
-
-    A deployment scoring on the **F0 free tier** -- 500 pages a month, billed nothing --
-    sets this to `0.0`, and the resulting zero is a measured one rather than an unpriced
-    one. That distinction is exactly the one the OCR report already draws when it says its
-    published cost per page "is *not* the production figure"."""
-
-    vendor_price_openalex_per_1k_requests: float | None = Field(default=1.0, ge=0.0)
-    """USD per 1,000 billed OpenAlex searches (§10.7.2, §18.9 Group F, §33.1 item 9).
-
-    OpenAlex introduced usage-based pricing in February 2026: an API key is mandatory for
-    production, each key carries $1/day of free usage, and **search is billed at $1 per
-    1,000 calls** (`eulen/knowledge/external/providers/openalex.py`'s own correction of
-    record). Lookup of a single work by id is free and is not recorded.
-
-    **The free daily allowance is not modelled here and the resulting figure is an upper
-    bound.** Subtracting it would need the fleet's whole-day search count at the moment of
-    each call, which no single process has; an overstatement is the safe direction for a
-    cost figure, and §33.1 item 9 is settled on search *volume*, which this records
-    exactly."""
-
-    vendor_price_firecrawl_per_1k_requests: float | None = None
-    """USD per 1,000 Firecrawl requests (§18.9 Group F).
-
-    Unset: §18.9 records Firecrawl's plan minimum as a fixed floor and does not state a
-    per-request marginal price, and this repository has no measurement of one. Requests are
-    counted and reported as unpriced until an operator sets the figure from the plan they
-    actually bought."""
-
-    vendor_price_brave_per_1k_requests: float | None = None
-    """USD per 1,000 Brave Search API requests (§18.9 Group F). Unset for the same reason
-    as Firecrawl: §18.9 carries a plan minimum, not a per-call price."""
-
-    vendor_price_tavily_per_1k_requests: float | None = None
-    """USD per 1,000 Tavily requests (§18.9 Group F). Unset, as above -- and separately
-    from Brave rather than behind `web_search_provider`'s one interface, because the two
-    are billed by two vendors on two contracts even though §32.11 hides that from the
-    request path."""
-
-    vendor_price_exa_per_1k_requests: float | None = None
-    """USD per 1,000 Exa requests (§18.9 Group D, §33.1 item 6).
-
-    Unset: Exa is an evaluation-only vendor whose arm was run against a trial credential,
-    and no per-request price was recorded at the time. The requests are counted, which is
-    what makes the figure recoverable the day someone reads the invoice."""
-
     # ----------------------------------------------- external retrieval (§10) — P8 ---
 
     firecrawl_api_key: str | None = None
     """Firecrawl hosted-API credential. Hosted only -- the server is AGPL-3.0 and
     self-hosting is architecturally excluded (§28, §32.42)."""
+
+    firecrawl_pdf_max_pages: int = Field(default=4, ge=0)
+    """How many pages of a PDF one Firecrawl scrape parses (§18.9).
+
+    Firecrawl bills a credit per PDF page parsed on top of the page itself, so this is the
+    bound on one scrape's cost, and a billed read is held at that bound before it is made
+    (§18.5). `0` disables PDF parsing: a PDF then costs the page's one credit and yields
+    no text."""
 
     web_search_provider: WebSearchProvider | None = None
     """Which implementation the web-search interface resolves to (§32.11)."""
@@ -1497,39 +1356,22 @@ class AppSettings(BaseSettings):
 
     deep_research_mach_run_cap_per_5d: int = Field(default=1, ge=0)
     """Mach's "limited" Deep Research allowance, as a run count per rolling 5 days
-    (§12.4, §33.2 item 2).
+    (§12.4). **[DECIDED — founder, 2026-09-27; closes §33.2 item 2]**
 
-    **This number is not founder-decided.** §33.2 item 2 defers the numeric allowance —
-    no longer pending item 1, which closed 2026-09-18 with Elicit removed as a
-    dependency, but pending a Deep Research cost re-derived without the seat the weight
-    used to amortize — and the implementation plan places the enforcing parameter here as
-    "ships configurable" rather than holding the whole tier gate for that re-derivation.
-    **A run-count cap rather than a credit-weight cap.** §12.5's original premise — that
-    one Deep Research call cost more than Mach's *entire* 5-day general-pool capacity
-    (2,579 against 2,376), so a credit-weight gate would have refused every attempt — is
-    superseded by the 2026-09-22 re-peg: measured, `credit_weight_deep_research` is 663.132
-    against a 1,353-credit Mach 5-day pool, so a run fits that pool with room for about one
-    more. The run count is therefore what holds Mach to its decided "limited" access while
-    the general pool bounds the spend. Counted independently of the general pool's own
-    admission check, both of which a run must pass. **The number itself remains §33.2 item
-    2's** — a product allowance — so this default is a placeholder for it rather than a
-    calibrated figure.
-
-    **In practice no Mach run is admitted today, and not because of this cap.** A reservation
-    must fit *both* windows (most-restrictive-wins, §18.1), and Mach's 5-hour window holds
-    416 credits against the run's 663, so every attempt is refused as `exceeds_window` — an
-    honest refusal naming the window, rather than a run that could never start (§26.3).
-    Resolving it is §33.2 item 2's, alongside the allowance itself; it is recorded in the
-    implementation plan's §14."""
+    One run per rolling 5 days. What a run costs is no longer a weight: it is metered
+    step by step at the catalogued price of every call it makes, holding only what its next
+    step needs plus its report's synthesis, which is held from the start so a run always
+    delivers what it researched (`eulen.agent.deep_research`). A Mach student's windows
+    therefore pay for the run exactly, and this count is what "limited" means beside them.
+    Counted independently of the general pool's own admission check; a run must pass both."""
 
     council_panelist_count: int = Field(default=4, gt=0)
     """How many independent agents take Council's first stage (§13.2, §13.5).
 
-    `credit_weight_council`'s ≈9.56-credit weight is modelled as "4 independent agents
-    plus 1 synthesis pass at High-reasoning-equivalent cost" (§13.5) — an economics-model
-    assumption the implementation must reconcile with rather than diverge from silently.
-    This is the reconciling value; changing panelist count without re-deriving the
-    weight is exactly the drift §13.5 warns against."""
+    Council makes one take and one cross-review per panelist and one synthesis — nine calls
+    at four panelists — and its hold is the sum of those calls' hard bounds
+    (`eulen.agent.council`), so changing this changes the hold with it rather than drifting
+    from a weight."""
 
     scheduled_task_min_interval_minutes: int = Field(default=5, gt=0)
     """The floor on a recurring task's interval, in minutes (§14.2). [DECIDED]
@@ -1544,17 +1386,6 @@ class AppSettings(BaseSettings):
     consecutive failures") without naming N. Three tolerates one restyled page and one
     transient fetch failure without silencing a task that is still working, while
     stopping short of running indefinitely against a target that has genuinely gone."""
-
-    credit_weight_agent_task: float = Field(default=1.0, gt=0.0)
-    """The baseline weight of one agent-task run's own dispatch (§18.9).
-
-    Distinct from the credit weight of whatever the task's *content* turns out to be: a
-    parallel-research task that launches a real Deep Research run reserves
-    `Action.DEEP_RESEARCH` for that run separately, and this weight covers only the
-    lightweight shapes — a monitoring check, a deadline-prep assembly pass — that have
-    no dedicated weight of their own. Pegged to a Low-reasoning message because neither
-    shape does materially more work than one; recalibrate from the ledger once real
-    usage exists, exactly as `credit_weight_auxiliary` was."""
 
     skill_catalog_max_entries: int = Field(default=40, gt=0)
     """How many skills may appear in one user's region-A catalog (§15.3).

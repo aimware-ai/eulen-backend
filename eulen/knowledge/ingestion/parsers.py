@@ -175,6 +175,13 @@ class ParsedDocument:
     `attachments.page_count` records what the student uploaded rather than what parsed.
     """
 
+    billed_audio_seconds: int = 0
+    """Seconds of audio a transcription engine was billed for, as the provider reported them
+    (rounded up to the second); zero for every engine that does not bill per second."""
+
+    billed_model: str | None = None
+    """The model a per-second engine billed under, so the charge names its price (§18.3)."""
+
     warnings: tuple[str, ...] = field(default_factory=tuple)
     """What the engine wanted to say about this parse, for the ingestion log.
 

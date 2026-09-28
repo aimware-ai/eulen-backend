@@ -18,8 +18,11 @@ import httpx2
 import pytest
 from fastapi import FastAPI
 
+from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.metering import OverageBalance
 from eulen.accounts.subscriptions import SubscriptionStatus, Tier, resolve
+from eulen.billing.models import StripeEvent
+from eulen.billing.service import UnpriceableOverageError
 from eulen.data.engine import Database
 from tests.conftest import stripe_signature
 from tests.eulen.billing.test_webhook import (
@@ -199,9 +202,21 @@ async def test_a_plan_checkout_activates_and_an_unrecognisable_one_waits(
 async def test_an_overage_purchase_that_cannot_be_priced_grants_nothing(
     billing_app: FastAPI, api: httpx2.AsyncClient, database: Database, student: uuid.UUID
 ) -> None:
+    """A paid checkout reporting no amount cannot be turned into credits. It is refused
+    loudly — the event stays unprocessed with its reason, to be looked at — rather than
+    acknowledged as a purchase that granted nothing."""
     free = checkout_object(student, purpose="overage", amount_total=0, session_id="cs_zero")
-    await _deliver(billing_app, api, database, "checkout.session.completed", free)
+    payload = envelope("checkout.session.completed", free)
+    await post(api, payload, stripe_signature(payload))
+    event_id = json.loads(payload)["id"]
+    with pytest.raises(UnpriceableOverageError):
+        await _run(billing_app, database, event_id)
     assert await _balance(database, student) is None
+    async with database.session() as session:
+        stored = await session.get(StripeEvent, event_id)
+    assert stored is not None
+    assert stored.processed_at is None
+    assert stored.last_error is not None and "UnpriceableOverageError" in stored.last_error
 
     # The same lookup does see a grant, so the assertion above can fail.
     paid = checkout_object(student, purpose="overage", amount_total=500, session_id="cs_paid")
@@ -243,7 +258,8 @@ def two_plan_app(billing_app: FastAPI) -> FastAPI:
             gateway=gateway,
             processor=EventProcessor(
                 gateway,
-                OverageRate(credit_cost_usd=Decimal("0.000257"), multiplier=Decimal("1.4")),
+                OverageRate(credit_cost_usd=Decimal("0.001"), multiplier=Decimal("1.4")),
+                BucketEngine(billing_app.state.redis),
             ),
         ),
     )

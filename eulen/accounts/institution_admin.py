@@ -185,7 +185,7 @@ async def read_usage(request: Request, principal: PrincipalDep) -> UsageResponse
                     User.id,
                     User.email,
                     func.count(CreditLedgerEntry.id),
-                    func.coalesce(func.sum(CreditLedgerEntry.settled_credits), 0),
+                    func.coalesce(func.sum(CreditLedgerEntry.charged_credits), 0),
                 )
                 .join(holders, holders.c.user_id == User.id)
                 .outerjoin(

@@ -23,10 +23,14 @@ from typing import Any
 
 import httpx
 
+from config import Environment, load_settings
 from eulen.inference.client import CredentialReference, InferenceClient
+from eulen.inference.runtime import output_caps
 
 BASE_URL = "https://inference.test/v1"
-MODEL = "test-model-0731"
+MODEL = "deepseek-ai/DeepSeek-V4-Flash-0731"
+"""The catalogued chat model: a client names the model a deployment configures, and a
+deployment can configure only a model the catalog prices (`eulen.pricing.readiness`)."""
 API_KEY = "test-credential-0123456789abcdef"
 """A well-formed credential for the suite. Reaches nothing: every request in these tests
 is answered by a `MockTransport` in this process."""
@@ -161,6 +165,11 @@ def stream_response(chunks: Sequence[dict[str, Any]]) -> httpx.Response:
 Handler = Callable[[httpx.Request], httpx.Response]
 
 
+OUTPUT_CAPS = output_caps(load_settings(Environment.TEST))
+"""The `test` profile's `max_tokens` per wire effort — what every client the suite builds
+carries, as a deployment's does."""
+
+
 def build_client(
     handler: Handler | None = None,
     *,
@@ -198,5 +207,6 @@ def build_client(
         stream_deadline_seconds=stream_deadline_seconds,
         max_retries=max_retries,
         attachment_byte_budget=attachment_byte_budget,
+        max_output_tokens=OUTPUT_CAPS,
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
     )

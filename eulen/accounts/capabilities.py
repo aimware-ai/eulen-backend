@@ -38,7 +38,8 @@ from decimal import Decimal
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict
 
-from eulen.accounts.credits import Budget, Usage
+from config.base import AppSettings
+from eulen.accounts.credits import Budget, CreditService, Usage
 from eulen.accounts.dependencies import PrincipalDep, runtime_of
 from eulen.accounts.entitlements import (
     MATRIX,
@@ -51,8 +52,9 @@ from eulen.accounts.entitlements import (
     WriterAccess,
     capacities_for,
 )
-from eulen.accounts.metering import ACTION_POOL, Action, Pool
+from eulen.accounts.metering import ACTION_POOL, MESSAGE_DIAL, Action, Pool
 from eulen.accounts.subscriptions import BillingInterval, SubscriptionStatus, Tier
+from eulen.analytics.vendors import billed_as
 
 logger = logging.getLogger(__name__)
 
@@ -80,23 +82,29 @@ class PoolLimits(BaseModel):
     capacity_5d: Decimal
 
 
-class ActionWeight(BaseModel):
-    """What one metered action costs (§18.3).
+class ActionCost(BaseModel):
+    """What one metered action costs, as far as it can be known before it runs (§18.3, §18.8).
 
-    Published so §18.8's second obligation can be met client-side as well as server-side:
-    "any costly action names its cost before committing". Deep Research's confirmation is
-    a **server-enforced precondition** (§12.2) rather than client courtesy, and this is
-    what lets the client show the number in the confirmation it is about to send.
+    Every action is charged exactly what it cost at catalogued prices, so a single fixed
+    number per action would be a fiction. What *can* be said honestly is published, and
+    nothing else: what an action usually costs where it has been measured, and what it
+    needs available to start where that does not depend on the request. Where it does —
+    Council, Deep Research and an attachment scale with what they are given — both are
+    null, and the start endpoint's refusal names exactly what the request needed
+    (`needed_credits`).
     """
 
     model_config = ConfigDict(frozen=True)
 
     action: Action
     pool: Pool
-    credits: Decimal
-    """Includes `w_aux` where the action is a user-initiated turn (§18.3), because that
-    is what will actually be reserved — publishing the base weight would understate every
-    turn by the auxiliary overhead."""
+    typical_credits: Decimal | None
+    """The median measured cost (a message's dial, `eulen.pricing.holds`), or the exact price
+    where it is known in advance (a web search); `None` where neither is."""
+
+    hold_credits: Decimal | None
+    """What must be available for the action to start — refunded down to what it costs —
+    or `None` where that depends on the request."""
 
 
 class CapabilityMatrix(BaseModel):
@@ -155,7 +163,7 @@ class CapabilitiesResponse(BaseModel):
 
     capabilities: CapabilityMatrix
     limits: tuple[PoolLimits, ...]
-    weights: tuple[ActionWeight, ...]
+    costs: tuple[ActionCost, ...]
     tiers: dict[Tier, CapabilityMatrix]
     """The whole matrix, not only this account's row.
 
@@ -261,15 +269,7 @@ async def read_capabilities(request: Request, principal: PrincipalDep) -> Capabi
             )
         )
 
-    weights = runtime.credits.weights
-    published = tuple(
-        ActionWeight(
-            action=action,
-            pool=ACTION_POOL[action],
-            credits=weights.credits_for(action),
-        )
-        for action in Action
-    )
+    published = _costs(runtime.credits, runtime.settings, datetime.now(UTC))
 
     offers = await runtime.plans.offers() if runtime.plans is not None else ()
     return CapabilitiesResponse(
@@ -279,7 +279,7 @@ async def read_capabilities(request: Request, principal: PrincipalDep) -> Capabi
         dormant=entitlements.dormant,
         capabilities=_matrix(entitlements.capabilities),
         limits=tuple(limits),
-        weights=published,
+        costs=published,
         tiers={name: _matrix(row) for name, row in MATRIX.items()},
         plans=tuple(
             PlanResponse(
@@ -293,6 +293,37 @@ async def read_capabilities(request: Request, principal: PrincipalDep) -> Capabi
         ),
         default_interval=DEFAULT_BILLING_INTERVAL,
     )
+
+
+def _costs(metering: CreditService, settings: AppSettings, at: datetime) -> tuple[ActionCost, ...]:
+    """Each action's publishable cost (§18.8's second obligation)."""
+    vendor = (
+        None
+        if settings.web_search_provider is None
+        else billed_as(settings.web_search_provider.value)
+    )
+    costs: list[ActionCost] = []
+    for action in Action:
+        typical: Decimal | None = None
+        hold: Decimal | None = None
+        if action in MESSAGE_DIAL and settings.inference_model is not None:
+            typical = metering.typical_turn(MESSAGE_DIAL[action], at)
+            hold = metering.turn_hold(action, at)
+        elif (
+            action is Action.WEB_SEARCH_CALL
+            and vendor is not None
+            and metering.prices_vendor(vendor, at)
+        ):
+            typical = hold = metering.vendor_credits(vendor, 1, at)
+        costs.append(
+            ActionCost(
+                action=action,
+                pool=ACTION_POOL[action],
+                typical_credits=typical,
+                hold_credits=hold,
+            )
+        )
+    return tuple(costs)
 
 
 @router.get("/usage", summary="Remaining budget in both windows")

@@ -30,8 +30,11 @@ from eulen.accounts.entitlements import capacities_for
 from eulen.accounts.errors import ApiError, ErrorCode
 from eulen.accounts.ledger import Purpose, Reservation
 from eulen.accounts.metering import (
+    AbsorbedCause,
     Action,
+    Attribution,
     CreditLedgerEntry,
+    LedgerLine,
     LedgerStatus,
     Pool,
     Window,
@@ -47,10 +50,11 @@ from eulen.inference.client import (
     ProviderError,
     WireContractViolationError,
 )
-from eulen.inference.metered import MeteredInference
+from eulen.inference.metered import HoldExhaustedError, MeteredInference, request_bound
 from eulen.inference.reasoning import ReasoningEffort
 from eulen.inference.structured import StructuredOutput
 from eulen.inference.wire import Message
+from eulen.pricing.units import hold_credits, usd_of
 from tests.eulen.inference.conftest import (
     Handler,
     Recorder,
@@ -66,7 +70,9 @@ pytestmark = pytest.mark.usefixtures("database", "redis")
 
 
 @pytest.fixture
-def metering(api_settings: AppSettings, redis: RedisConnection) -> CreditService:
+def metering(
+    api_settings: AppSettings, redis: RedisConnection, database: Database
+) -> CreditService:
     """The metering service with an unconfigured analytics sink.
 
     Unconfigured deliberately, exactly as `tests/eulen/accounts/test_credits.py` builds
@@ -75,7 +81,9 @@ def metering(api_settings: AppSettings, redis: RedisConnection) -> CreditService
     deployment runs.
     """
     stream = CostLedgerStream(httpx2.AsyncClient(), api_url=None, token=None, datasource="unused")
-    return CreditService(api_settings, BucketEngine(redis), stream, overage_purchasable=True)
+    return CreditService(
+        api_settings, BucketEngine(redis), stream, database=database, overage_purchasable=True
+    )
 
 
 @pytest.fixture
@@ -175,8 +183,8 @@ async def test_every_call_of_one_turn_settles_as_one_metered_action(
 ) -> None:
     """§9.4 rule 2 and §18.6: an auxiliary call is billed to the turn that triggered it.
 
-    This is what makes `w_aux` a measurement rather than an assumption (§32.68): a turn
-    that ran the router and then generated produces **one** `credit_ledger` row carrying
+    This is what makes the charge exact rather than an allowance (§32.75): a turn that ran
+    the router and then generated produces **one** `credit_ledger` row carrying
     both calls' tokens, and two Tinybird rows carrying the per-purpose split.
     """
     service = metered(
@@ -267,7 +275,7 @@ async def test_a_provider_failure_leaves_the_student_charged_for_nothing(
     assert reservation_id is not None
     row = await ledger_row(database, reservation_id)
     assert row.status is LedgerStatus.RELEASED
-    assert row.settled_credits == Decimal(0)
+    assert row.charged_credits == Decimal(0)
 
 
 async def test_a_cancelled_turn_releases_its_reservation_too(
@@ -444,11 +452,12 @@ async def test_a_discarded_attempt_is_platform_cost_and_never_the_students(
 
     async with service.turn(plan, action=Action.LOW_REASONING_MESSAGE) as turn:
         result = await turn.parse(chat(Purpose.ROUTER), Decision)
-        platform = turn.platform_calls
+        platform = [r for r in turn.recorded if r.attribution is Attribution.PLATFORM]
         reservation_id = turn.reservation.id
 
     assert result.fallback_used is True
-    assert [call.input_tokens for _, call in platform] == [500]
+    assert [r.call.input_tokens for r in platform] == [500]
+    assert {r.cause for r in platform} == {AbsorbedCause.STRUCTURED_RETRY}
 
     row = await ledger_row(database, reservation_id)
     assert row.usage_input_tokens == 80, "the student pays for the accepted call only"
@@ -529,7 +538,13 @@ async def test_a_platform_call_reaches_the_stream_and_no_bucket(
     service = metered(
         database,
         redis,
-        CreditService(api_settings, BucketEngine(redis), capturing, overage_purchasable=False),
+        CreditService(
+            api_settings,
+            BucketEngine(redis),
+            capturing,
+            database=database,
+            overage_purchasable=False,
+        ),
         lambda _: httpx.Response(
             200, json=completion_payload(prompt_tokens=11, completion_tokens=5)
         ),
@@ -562,6 +577,136 @@ async def test_a_failed_platform_call_records_nothing_and_raises(
     with pytest.raises(ProviderError):
         async with service.platform() as work:
             await work.complete(chat(Purpose.AGENT_TASK))
+
+
+async def test_a_substituted_model_is_charged_at_the_requested_rate_and_flagged(
+    database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
+) -> None:
+    """A provider that served a model the catalog does not price is charged at the rate of
+    the model Eulen asked for, and the line says so (§18.3) — the invoice reconciliation
+    reads the flag, so a substitution is found rather than silently mispriced."""
+
+    def substituted(_: httpx.Request) -> httpx.Response:
+        payload = completion_payload(prompt_tokens=1000, cached_tokens=0, completion_tokens=500)
+        payload["model"] = "someone-else/an-uncatalogued-model"
+        return httpx.Response(200, json=payload)
+
+    plan = subscription(student)
+    service = metered(database, redis, metering, substituted)
+    async with service.turn(plan, action=Action.HIGH_REASONING_MESSAGE) as turn:
+        await turn.complete(chat())
+        reservation_id = turn.reservation.id
+
+    async with database.session() as session:
+        [line] = (
+            (
+                await session.execute(
+                    select(LedgerLine).where(LedgerLine.reservation_id == reservation_id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    requested = metering.model_price(datetime.now(UTC))
+    assert line.model_served == "someone-else/an-uncatalogued-model"
+    assert line.served_model_priced is False
+    assert line.price_version == requested.version
+    assert line.usd == requested.cost_usd(input_tokens=1000, output_tokens=500)
+
+
+# ---------------------------------------------- stepped actions: one step at a time (§12.3) ---
+
+
+async def _held(
+    database: Database,
+    metering: CreditService,
+    plan: Subscription,
+    *,
+    action: Action,
+    hold: Decimal,
+) -> Reservation:
+    async with database.session() as session:
+        admission = await metering.reserve(
+            session, plan, action=action, now=datetime.now(UTC), hold=hold
+        )
+    assert admission.reservation is not None
+    return admission.reservation
+
+
+def _answered() -> Handler:
+    return lambda _: httpx.Response(
+        200, json=completion_payload(prompt_tokens=100, cached_tokens=0, completion_tokens=50)
+    )
+
+
+async def test_a_step_its_hold_cannot_cover_tops_the_hold_up_first(
+    database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
+) -> None:
+    """Deep Research holds each step's hard bound just before it runs (§12.5): an action
+    opened on a one-credit hold makes its call only after the hold has grown to cover it."""
+    plan = subscription(student, Tier.ESCAPE)
+    service = metered(database, redis, metering, _answered())
+    reservation = await _held(
+        database, metering, plan, action=Action.DEEP_RESEARCH, hold=Decimal(1)
+    )
+
+    async with service.adopt(plan, reservation) as turn:
+        turn.enable_steps(protected=Decimal(0))
+        bound = request_bound(metering, service.client, chat(), datetime.now(UTC))
+        await turn.complete(chat())
+        held = turn.reservation.credits
+
+    assert held >= bound > Decimal(1)
+    row = await ledger_row(database, reservation.id)
+    assert row.status is LedgerStatus.SETTLED
+    assert row.held_credits == held
+
+
+async def test_a_step_the_window_cannot_hold_is_never_made(
+    database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
+) -> None:
+    """A step that cannot be held ends the steps there — before the call, never mid-call —
+    and the action's own report is what still runs (`eulen.agent.deep_research`)."""
+    plan = subscription(student, Tier.ESCAPE)
+    five_hour = capacities_for(metering.settings, Tier.ESCAPE, Pool.GENERAL).five_hour
+    await _held(
+        database,
+        metering,
+        plan,
+        action=Action.ATTACHMENT_PROCESSING,
+        hold=Decimal(str(five_hour)) - Decimal(1),
+    )
+    recorder = Recorder()
+    service = metered(database, redis, metering, _answered(), recorder=recorder)
+    reservation = await _held(
+        database, metering, plan, action=Action.DEEP_RESEARCH, hold=Decimal(1)
+    )
+
+    with pytest.raises(HoldExhaustedError):
+        async with service.adopt(plan, reservation) as turn:
+            turn.enable_steps(protected=Decimal(0))
+            await turn.complete(chat())
+
+    assert recorder.requests == []
+    assert (await ledger_row(database, reservation.id)).status is LedgerStatus.RELEASED
+
+
+async def test_what_is_kept_for_the_report_is_not_spent_by_the_steps_before_it(
+    database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
+) -> None:
+    """The report's synthesis is held from the start and set aside (§12.5): a step whose
+    bound the whole hold would cover still tops up, because the protected part is not its
+    to spend."""
+    plan = subscription(student, Tier.ESCAPE)
+    service = metered(database, redis, metering, _answered())
+    bound = request_bound(metering, service.client, chat(), datetime.now(UTC))
+    hold = hold_credits(usd_of(bound)) + Decimal(1)
+    reservation = await _held(database, metering, plan, action=Action.DEEP_RESEARCH, hold=hold)
+
+    async with service.adopt(plan, reservation) as turn:
+        turn.enable_steps(protected=hold)
+        await turn.complete(chat())
+        assert turn.reservation.credits >= hold + bound
 
 
 # ------------------------------------------------- a reservation taken elsewhere (§7.9) ---
@@ -623,7 +768,8 @@ async def test_an_interrupted_stream_is_charged_for_what_it_performed(
 ) -> None:
     """A stream cut short never reports its usage, but the prompt was read and every
     delivered token generated: it settles on the locally measured work (§18.5), filed as
-    uncached input — and never above the reservation, whatever the estimate says (§18.6)."""
+    uncached input — and stopping was the student's choice, so work beyond the hold is
+    charged too (§18.6)."""
     service = metered(database, redis, metering)
     plan = subscription(student)
     async with database.session() as session:
@@ -631,7 +777,9 @@ async def test_an_interrupted_stream_is_charged_for_what_it_performed(
     reservation = await _reserved(database, metering, plan, Action.LOW_REASONING_MESSAGE)
 
     async with service.adopt(plan, reservation) as turn:
-        turn.record_interrupted(Purpose.CHAT, input_tokens=1_500, output_tokens=2_000_000)
+        turn.record_interrupted(
+            Purpose.CHAT, input_tokens=1_500, output_tokens=2_000_000, started=datetime.now(UTC)
+        )
         assert turn.performed
 
     row = await ledger_row(database, reservation.id)
@@ -642,7 +790,13 @@ async def test_an_interrupted_stream_is_charged_for_what_it_performed(
     async with database.session() as session:
         after = await metering.usage(session, plan, datetime.now(UTC))
     spent = before.general.remaining_5h - after.general.remaining_5h
-    assert Decimal(0) < spent <= row.estimated_credits
+    assert row.charged_credits is not None
+    assert row.charged_credits > row.held_credits
+    assert row.overrun_credits == row.charged_credits - row.held_credits
+    # The window moved by the charge plus the retention a turn keeps back for its post-turn
+    # work (§11.3), give or take what it refilled between the two reads.
+    assert row.retained_credits is not None
+    assert abs(spent - (row.charged_credits + row.retained_credits)) < Decimal("0.1")
 
 
 async def test_an_adopted_reservation_is_released_when_the_work_fails(

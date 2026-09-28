@@ -23,6 +23,7 @@ from eulen.agent.models import Skill, SkillProvenance, SkillStatus
 from eulen.agent.runtime import AgentRuntime
 from eulen.inference.wire import WireRole
 from eulen.knowledge import corpus
+from eulen.knowledge.corpus import Embedded
 from eulen.knowledge.models import DocumentKind
 
 PASSAGE = (
@@ -34,10 +35,10 @@ PASSAGE = (
 def _context(
     runtime: AgentRuntime, embedded: list[str] | None = None
 ) -> research_tools.SearchContext:
-    async def embed(text: str) -> list[float] | None:
+    async def embed(text: str) -> Embedded:
         assert embedded is not None
         embedded.append(text)
-        return None
+        return Embedded(vectors=None, calls=())
 
     return research_tools.SearchContext(
         user_id=uuid.uuid4(),

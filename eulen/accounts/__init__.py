@@ -14,7 +14,8 @@ implementation plus a `user_identities` backfill, not a re-keying of the databas
 
 Owns `users`, `user_identities`, `universities`, `majors`, `subscriptions`,
 `entitlement_snapshots`, `institutions`, `institution_seats` (§4.2), and §18's metering
-tables — `credit_buckets`, `web_search_quota`, `credit_ledger` and `overage_balances`.
+tables — `credit_buckets`, `web_search_quota`, `credit_ledger`, `ledger_lines` and
+`overage_balances`.
 `device_signals` is §6.3's abuse-correlation table and belongs to `security`, which
 produces and reads it.
 
@@ -97,13 +98,14 @@ from eulen.accounts.institutions import (
     provision,
     redeem,
 )
-from eulen.accounts.ledger import ModelCall, Purpose, Reservation, TokenRates, Weights
+from eulen.accounts.ledger import Line, ModelCall, Purpose, Reservation
 from eulen.accounts.metering import (
     ACTION_POOL,
     MESSAGE_ACTION,
     Action,
     CreditBucket,
     CreditLedgerEntry,
+    LedgerLine,
     LedgerStatus,
     OverageBalance,
     Pool,
@@ -167,7 +169,9 @@ __all__ = [
     "InstitutionSeat",
     "InstitutionStatus",
     "Language",
+    "LedgerLine",
     "LedgerStatus",
+    "Line",
     "Major",
     "ModelCall",
     "OidcIdentityProvider",
@@ -193,7 +197,6 @@ __all__ = [
     "SubscriptionStatus",
     "Tier",
     "TierEntitlements",
-    "TokenRates",
     "TransitionReason",
     "University",
     "Usage",
@@ -201,7 +204,6 @@ __all__ = [
     "UserIdentity",
     "VerifiedIdentity",
     "WebSearchQuota",
-    "Weights",
     "Window",
     "WriterAccess",
     "capacities_for",

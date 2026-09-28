@@ -6,7 +6,7 @@ named measurements rather than a dashboard of everything:
 | Metric | What it detects |
 |---|---|
 | Citation verification failure rate (§10.12) | Retrieval or prompt regression |
-| Estimated-vs-settled divergence (§18.6) | Credit weights no longer describing reality |
+| Hold overruns and absorbed share (§18.6, §18.9) | Holds too tight; failures Eulen pays for |
 | Cached-vs-uncached token ratio (§9.4) | A prefix-cache regression — a silent cost increase |
 | Capability-state distribution (§10.11) | A silo or a provider quietly failing |
 | Queue depth by priority class (§20) | Capacity pressure, and Standard-class starvation |
@@ -52,7 +52,7 @@ from typing import Any, Final
 from sqlalchemy import Float, case, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts.metering import USER_TURN_ACTIONS, CreditLedgerEntry, LedgerStatus
+from eulen.accounts.metering import CreditLedgerEntry, LedgerStatus
 from eulen.chat.models import Generation, GenerationStatus, Message, MessageCitation
 from eulen.inference.admission import AdmissionController
 from eulen.knowledge.models import CorpusDocument, RetrievalEvent
@@ -79,15 +79,24 @@ twenty is where that stops looking like the ordinary cost of grounding and start
 like a prompt or retrieval regression.
 """
 
-DIVERGENCE_CEILING: Final = Decimal("0.25")
-"""Mean absolute estimated-vs-settled divergence, in credits, above which it alerts
-(§18.6, §25.3).
+OVERRUN_CEILING: Final = 0.10
+"""The share of settled actions charged beyond their hold above which it alerts (§18.5).
 
-A quarter of a credit on a unit defined as one Low-reasoning message — a quarter of the
-smallest weight there is. It measures the *weights*: a user turn is compared without its
-`w_aux`, because what that allowance pays for mostly runs after the ledger row settles
-(see `_divergence`). A drifting `w_aux` is caught by `tools.ledger --report w-aux`
-instead, against §33.1 item 2's calibration.
+Holds are the 95th percentile of measured cost (`eulen.pricing.holds`), so about one action
+in twenty overrunning is the design, not a fault. Twice that means the measured distribution
+no longer describes the traffic — a model whose answers grew, a calibration gone stale — and
+holds should be re-derived (`tools.economics_calibration derive`).
+"""
+
+ABSORBED_CEILING: Final = Decimal("0.02")
+"""The share of the product's model and vendor cost Eulen absorbed above which it alerts
+(§18.9).
+
+Eulen pays only for its own failures — a citation-correcting regeneration, a discarded
+structured attempt, the work of a turn that failed on its side — and each student's share
+is bounded by `absorbed_budget_fraction`. Across the fleet, more than two cents in every
+dollar spent on those is a prompt, retrieval or provider regression, not the ordinary cost
+of correcting one (founder architecture, 2026-09-27).
 """
 
 ERROR_STATE_CEILING: Final = 0.10
@@ -133,7 +142,12 @@ class Snapshot:
     window_seconds: int
     citation_failures: Rate
     citation_failures_by_language: dict[str, Rate]
-    settlement_divergence: Decimal | None
+    hold_overruns: Rate
+    """Settled actions whose charge exceeded their hold, over all settled actions."""
+
+    absorbed_share: Decimal | None
+    """Absorbed dollars over all dollars the window's actions cost, or `None` with none."""
+
     settlements: int
     cached_input_ratio: Rate
     capability_states: dict[str, int]
@@ -157,10 +171,11 @@ class Snapshot:
             value = rate.value
             if value is not None and value > CITATION_FAILURE_CEILING:
                 found.append(f"citation_verification_failure_rate[{language}] {value:.4f}")
-        if self.settlement_divergence is not None and self.settlement_divergence > (
-            DIVERGENCE_CEILING
-        ):
-            found.append(f"estimated_vs_settled_divergence {self.settlement_divergence}")
+        overruns = self.hold_overruns.value
+        if overruns is not None and overruns > OVERRUN_CEILING:
+            found.append(f"hold_overrun_rate {overruns:.4f}")
+        if self.absorbed_share is not None and self.absorbed_share > ABSORBED_CEILING:
+            found.append(f"absorbed_cost_share {self.absorbed_share}")
         errors = self.capability_states.get("error", 0)
         total = sum(self.capability_states.values())
         if total and errors / total > ERROR_STATE_CEILING:
@@ -177,8 +192,9 @@ class Snapshot:
                 language: rate.as_json()
                 for language, rate in sorted(self.citation_failures_by_language.items())
             },
-            "estimated_vs_settled_divergence": (
-                None if self.settlement_divergence is None else str(self.settlement_divergence)
+            "hold_overrun_rate": self.hold_overruns.as_json(),
+            "absorbed_cost_share": (
+                None if self.absorbed_share is None else str(self.absorbed_share)
             ),
             "settlements": self.settlements,
             "cached_input_ratio": self.cached_input_ratio.as_json(),
@@ -197,7 +213,6 @@ async def collect(
     admission: AdmissionController | None,
     *,
     now: datetime,
-    auxiliary: Decimal,
     window: timedelta = DEFAULT_WINDOW,
 ) -> Snapshot:
     """Compute §25.3's metrics over the trailing window.
@@ -206,9 +221,6 @@ async def collect(
     Postgres, and a caller with no Redis — a test, a migration-time check — should get the
     five it can compute rather than an exception. The two queue counts are zero in that
     case, which is honest: there is no queue to be deep.
-
-    `auxiliary` is the configured `w_aux`, required rather than defaulted: a default of zero
-    would silently restore the permanent false divergence `_divergence` exists to avoid.
     """
     since = now - window
     citations = await _citation_failures(session, since=since, until=now)
@@ -217,9 +229,8 @@ async def collect(
         window_seconds=int(window.total_seconds()),
         citation_failures=citations[0],
         citation_failures_by_language=citations[1],
-        settlement_divergence=await _divergence(
-            session, since=since, until=now, auxiliary=auxiliary
-        ),
+        hold_overruns=await _hold_overruns(session, since=since, until=now),
+        absorbed_share=await _absorbed_share(session, since=since, until=now),
         settlements=await _settlements(session, since=since, until=now),
         cached_input_ratio=await _cached_ratio(session, since=since, until=now),
         capability_states=await _capability_states(session, since=since, until=now),
@@ -264,38 +275,48 @@ async def _citation_failures(
     return Rate(numerator=failed, denominator=total), per_language
 
 
-async def _divergence(
-    session: AsyncSession, *, since: datetime, until: datetime, auxiliary: Decimal
-) -> Decimal | None:
-    """§18.6's estimated-vs-settled divergence, as a mean absolute credit difference.
-
-    **Absolute rather than signed**, deliberately. §18.6 absorbs an overrun and returns an
-    underrun, so signed divergence would let the two cancel and report a healthy zero for
-    weights that are wrong in both directions on different actions — which is the specific
-    way this metric could quietly stop working.
-
-    **A user turn is compared on its weight, without `w_aux`.** The ledger row settles when
-    the answer finishes, and most of what `w_aux` pays for — the memory judge, the title —
-    runs after that and never reaches the row (founder, 2026-08-26). Comparing the whole
-    reservation would report the post-turn share as a gap on every turn at any value of the
-    coefficient. `w_aux` is measured where those calls are visible: §25.2's per-call stream,
-    through `tools.ledger --report w-aux`.
-    """
-    weight = CreditLedgerEntry.estimated_credits - case(
-        (CreditLedgerEntry.action.in_(sorted(USER_TURN_ACTIONS)), auxiliary),
-        else_=Decimal(0),
-    )
-    mean = await session.scalar(
-        select(func.avg(func.abs(CreditLedgerEntry.settled_credits - weight)))
+async def _hold_overruns(session: AsyncSession, *, since: datetime, until: datetime) -> Rate:
+    """§18.5's hold sizing, observed: how many settled actions cost more than they held."""
+    row = await session.execute(
+        select(
+            func.count(case((CreditLedgerEntry.overrun_credits > 0, 1))),
+            func.count(),
+        )
+        .select_from(CreditLedgerEntry)
         .where(CreditLedgerEntry.status == LedgerStatus.SETTLED)
         .where(CreditLedgerEntry.settled_at >= since)
         .where(CreditLedgerEntry.settled_at < until)
     )
-    return None if mean is None else Decimal(str(mean))
+    overran, total = row.one()
+    return Rate(numerator=int(overran or 0), denominator=int(total or 0))
+
+
+async def _absorbed_share(
+    session: AsyncSession, *, since: datetime, until: datetime
+) -> Decimal | None:
+    """§18.9's absorbed cost, as a share of everything the window's actions cost.
+
+    Over both settled and released actions, because a released action's whole cost is
+    absorbed — excluding them would hide exactly the failures this measures.
+    """
+    row = await session.execute(
+        select(
+            func.coalesce(func.sum(CreditLedgerEntry.absorbed_usd), 0),
+            func.coalesce(func.sum(CreditLedgerEntry.real_cost_usd), 0),
+        )
+        .where(CreditLedgerEntry.status.in_((LedgerStatus.SETTLED, LedgerStatus.RELEASED)))
+        .where(CreditLedgerEntry.settled_at >= since)
+        .where(CreditLedgerEntry.settled_at < until)
+    )
+    absorbed, charged = (Decimal(str(value)) for value in row.one())
+    total = absorbed + charged
+    if total == 0:
+        return None
+    return (absorbed / total).quantize(Decimal("0.0001"))
 
 
 async def _settlements(session: AsyncSession, *, since: datetime, until: datetime) -> int:
-    """How many settlements the divergence above was measured over."""
+    """How many settlements the window saw."""
     total = await session.scalar(
         select(func.count())
         .select_from(CreditLedgerEntry)
@@ -404,10 +425,11 @@ def report(snapshot: Snapshot) -> tuple[str, ...]:
 
 
 __all__ = [
+    "ABSORBED_CEILING",
     "CITATION_FAILURE_CEILING",
     "DEFAULT_WINDOW",
-    "DIVERGENCE_CEILING",
     "ERROR_STATE_CEILING",
+    "OVERRUN_CEILING",
     "Rate",
     "Snapshot",
     "collect",

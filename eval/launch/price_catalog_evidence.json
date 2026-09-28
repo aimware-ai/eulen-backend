@@ -1,0 +1,160 @@
+{
+  "question": "What does each vendor Eulen calls on a student's behalf charge, per the vendor's own authoritative source, for eulen/pricing/catalog.toml?",
+  "retrieved_on": "2026-09-27",
+  "deepinfra": {
+    "endpoint": "GET https://api.deepinfra.com/v1/openai/models",
+    "retrieved_at": "2026-09-27T00:51:51.652203+00:00",
+    "method": "Authenticated GET with the project's INFERENCE_API_KEY. `metadata.pricing` is USD per 1M tokens; the float artefacts (0.060000000000000005) are the API's own JSON and are recorded verbatim, the catalog carries the decimal they denote.",
+    "models": {
+      "deepseek-ai/DeepSeek-V4-Flash-0731": {
+        "pricing": {
+          "input_tokens": 0.060000000000000005,
+          "output_tokens": 0.18,
+          "cache_read_tokens": 0.015000000000000001
+        },
+        "discount": null,
+        "tags": [
+          "chat",
+          "prompt_cache",
+          "reasoning"
+        ],
+        "max_tokens": 1048576
+      },
+      "BAAI/bge-m3": {
+        "pricing": {
+          "input_tokens": 0.01
+        },
+        "discount": null,
+        "tags": [
+          "embed"
+        ],
+        "max_tokens": 8192
+      },
+      "nvidia/llama-nemotron-embed-vl-1b-v2": {
+        "pricing": {
+          "input_tokens": 0.01
+        },
+        "discount": null,
+        "tags": [
+          "embed"
+        ],
+        "max_tokens": 10240
+      },
+      "openai/whisper-large-v3-turbo": {
+        "pricing": {
+          "input_seconds": 3.3300000000000003e-06
+        },
+        "tags": [
+          "stt"
+        ],
+        "note": "USD per second of input audio; the catalog carries it as 3.33 per million seconds so the rate stays within four decimal places."
+      }
+    }
+  },
+  "deepinfra_not_catalogued": {
+    "deepseek-ai/DeepSeek-V4.1-Flash": {
+      "pricing": {
+        "input_tokens": 0.2,
+        "output_tokens": 0.6,
+        "cache_read_tokens": 0.006
+      },
+      "discount": 0.3,
+      "why": "Not configured anywhere in this deployment, and its `discount: 0.3` field is undocumented, so the price actually billed is not established. A catalog entry states a price Eulen charges against; it is added the day the model is adopted and its billed rate is confirmed against an invoice."
+    }
+  },
+  "azure_document_intelligence": {
+    "endpoint": "GET https://prices.azure.com/api/retail/prices ($filter: serviceFamily 'AI + Machine Learning', productName contains 'Document Intelligence', armRegionName 'eastus', priceType 'Consumption')",
+    "meter": {
+      "productName": "Azure Document Intelligence",
+      "skuName": "S0",
+      "meterName": "S0 Pre-built Pages",
+      "unitOfMeasure": "1K",
+      "retailPrice": 10.0,
+      "currencyCode": "USD",
+      "effectiveStartDate": "2021-08-01T00:00:00Z"
+    },
+    "why_this_meter": "`prebuilt-layout` is a pre-built model, the one §10.3.4's acceptance gate selected (eval/ocr/README.md records the same $10 per 1,000 pages). The Read meter ($1.50) is a different model this deployment does not call."
+  },
+  "brave": {
+    "url": "https://brave.com/search/api/",
+    "quote": "Search Plan — \"$5 per 1,000 requests\"; \"$5 in free\" credits monthly (automatically applied); \"50 queries per second\"",
+    "free_allowance_not_modelled": "The $5 monthly credit is applied at the account level, not per request, so the per-request figure is an upper bound on marginal cost — the same treatment config gave OpenAlex's free daily allowance."
+  },
+  "openalex": {
+    "source": "eval/launch/openalex_metered_vs_snapshot.json (https://blog.openalex.org/openalex-api-new-features-and-usage-based-pricing/)",
+    "price": "search $0.001 per call; single-entity lookup $0; list/filter $0.0001; $1/day free allowance, not modelled",
+    "effective_from": "2026-02-24",
+    "why_search_only": "Eulen's provider bills only its `search` calls (eulen/knowledge/external/providers/openalex.py); lookups are free and are not recorded."
+  },
+  "not_priced": {
+    "exa": "Evaluation-only; its responses carry their own `costDollars.total`, which the evaluation recorder uses."
+  },
+  "transcription_duration_contract": {
+    "question": "Does DeepInfra's OpenAI-compatible /audio/transcriptions route report the audio duration it bills on?",
+    "method": "Live call on 2026-09-27 with a generated 2.000-second 16 kHz mono sine tone, model openai/whisper-large-v3-turbo, response_format verbose_json.",
+    "observed": {
+      "duration": 2.0,
+      "language": "en",
+      "task": "transcribe",
+      "usage": null
+    },
+    "finding": "It does, as `duration` in seconds, on verbose_json. The text response_format carries no duration, which is why eulen/knowledge/ingestion/transcribe.py requests verbose_json.",
+    "cost_of_the_check_usd": "0.00000666"
+  },
+  "firecrawl": {
+    "urls": [
+      "https://www.firecrawl.dev/pricing",
+      "https://docs.firecrawl.dev/billing",
+      "https://docs.firecrawl.dev/rate-limits",
+      "https://docs.firecrawl.dev/features/change-tracking"
+    ],
+    "retrieved_on": "2026-09-28",
+    "billing_unit": "credit",
+    "quotes": {
+      "plans": "Free $0, 1,000 credits/month, 2 concurrent browsers; Hobby $19 monthly or $16 billed yearly, 5,000 credits; Standard $99 or $83, 100,000 credits; Growth $399 or $333, 500,000 credits; Scale $749 billed yearly, 1,000,000 credits; plan credits do not roll over below Scale",
+      "auto_recharge": "\"You buy credits in increments of 5 USD. When your credit balance reaches zero, we add one increment to your account and charge your card on file.\" Credits per increment: Hobby 1,000; Standard 2,000; Growth 2,500; Scale 5,000 — $5.00, $2.50, $2.00 and $1.00 per 1,000",
+      "scrape": "\"1 credit / page\"; PDF parsing \"+1 credit / PDF page\"; JSON/LLM formats \"+4 credits / page\"; enhanced proxy \"+0\"",
+      "search": "\"2 credits / 10 results\" rounded up, plus per-page scrape cost if results are scraped",
+      "change_tracking": "\"Basic change tracking and git-diff mode have no additional cost\"; JSON mode 5 credits per page",
+      "failures": "\"Firecrawl returned a document: 1 credit per page\" (including 403/404 pages); \"Firecrawl returned no document: 0 credits\"",
+      "exhaustion": "Free: \"The free plan does not include pay-as-you-go, so requests return an HTTP 402 once the monthly allotment runs out.\" Paid, pay-as-you-go off: HTTP 402. Paid, on: one 5 USD increment is added and charged; \"Once the monthly limit is reached and the allowance is used, requests return HTTP 402 until the next billing cycle.\"",
+      "concurrency": "Standard: 25 concurrent browsers; beyond it \"new jobs will be rejected with a 429\"; /scrape 500 per minute on Standard",
+      "research_index": "Paper search and read are free: 0 credits across 500 calls (eval/launch/exa_vs_firecrawl.json)",
+      "overage_allowance": "\"Your plan carries an overage allowance so that a burst of requests keeps running while a top-up settles: 1,500 credits on Hobby, 30,000 on Standard, 150,000 on Growth, and 600,000 on Scale\" — \"The allowance is headroom, not extra credits you keep\""
+    },
+    "catalogued": "usd_per_1000 credits = 5: the Hobby plan's extra credits, 1,000 per 5 USD — the highest marginal price of any self-serve plan. The plan Eulen will run on is not established, so the catalog prices the worst case: a student is never charged less than a credit costs, whichever self-serve plan the account is on. Included plan credits cost less (Hobby $3.80, Standard $0.99 per 1,000 monthly) and are the plan fee, a fixed floor (§18.9 Group F), not a marginal price. Once the account's plan is verified with `tools.firecrawl_plan`, a new entry at that plan's increment price is appended, effective from the day the account moved onto it — so the worst case stops overcharging the moment it is no longer the case. The entry at $2.50 (Standard) that preceded this one was never deployed and priced no line; it assumed a plan nothing established.",
+    "metered_from": "Each scrape's own `metadata.credits_used`; where a response omits it, one credit for a returned document and none for a fetch that returned nothing, which is the documented rule.",
+    "account": "No paid plan is recorded anywhere in the repository, and FIRECRAWL_API_KEY is unset in this deployment's environment. The only account ever measured was on the Free plan (1,000 of 1,000 credits remaining, 2026-09-18, eval/launch/exa_vs_firecrawl.json)."
+  },
+  "tavily": {
+    "urls": [
+      "https://www.tavily.com/pricing",
+      "https://docs.tavily.com/documentation/api-credits",
+      "https://docs.tavily.com/documentation/rate-limits"
+    ],
+    "retrieved_on": "2026-09-27",
+    "billing_unit": "credit",
+    "quotes": {
+      "pay_as_you_go": "\"$0.008 / credit\"",
+      "search": "Basic: \"Each request costs 1 API credit\"; Advanced: \"Each request costs 2 API credits\"",
+      "rate_limits": "Development 100 requests per minute; Production 1,000 requests per minute; production keys need a paid plan or PAYGO"
+    },
+    "catalogued": "usd_per_1000 credits = 8: the published pay-as-you-go rate. Eulen's provider runs basic search, one credit per request."
+  },
+  "hosted_browser": {
+    "urls": [
+      "https://www.browserbase.com/pricing",
+      "https://docs.browserbase.com/account/billing/plans"
+    ],
+    "retrieved_on": "2026-09-27",
+    "billing_unit": "minute",
+    "quotes": {
+      "billing": "\"Browser time is billed by the minute and proxy bandwidth by the MB, rounded, with a one-minute and one-MB minimum per session.\"",
+      "developer": "$20/month, 100 browser hours included, then $0.12 per browser hour; 25 concurrent sessions",
+      "startup": "$99/month, 500 browser hours included, then $0.10 per browser hour; 100 concurrent sessions",
+      "caps": "\"pay-as-you-go overage rates apply. No caps. No cut-offs.\"",
+      "session_duration": "Developer/Startup: 6 hours maximum by default"
+    },
+    "catalogued": "usd_per_1000 minutes = 2: the Developer plan's overage rate of $0.12 per browser hour, which is what one more minute costs once the included hours are spent. Eulen's CDP sessions use no proxy, so no bandwidth line applies."
+  }
+}

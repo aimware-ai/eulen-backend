@@ -47,10 +47,13 @@ from eulen.accounts.copy import (
     NOT_ENTITLED,
     NOT_FOUND,
     NOT_GROUP_OWNER,
+    OVERAGE_UNAVAILABLE,
     PROVIDER_UNAVAILABLE,
     QUEUE_FULL,
     READ_ONLY,
     STEER_NOT_PERMITTED,
+    STORAGE_FULL,
+    TOO_MANY_ACTIONS,
     TURN_ALREADY_STARTED,
     UNAUTHENTICATED,
     WINDOW_EXHAUSTED_GENERAL,
@@ -116,9 +119,18 @@ class ErrorCode(StrEnum):
     Carries the same disclosure `details` as `window_exhausted` minus a reset instant,
     because there is none."""
 
+    TOO_MANY_ACTIONS = "too_many_actions"
+    """§18.5's concurrency limit: the student already has the most metered actions running
+    at once that one account may. Its remedy is letting one finish — not waiting for a
+    window, and not upgrading."""
+
     BILLING_UNAVAILABLE = "billing_unavailable"
     """The payment processor is unconfigured or unreachable (§32.44). Nothing was
     charged, and the copy says so."""
+
+    OVERAGE_UNAVAILABLE = "overage_unavailable"
+    """This account may not buy overage: a dispute of an earlier purchase was lost (§18.7).
+    Its remedy is support, not a retry."""
 
     NO_BILLING_ACCOUNT = "no_billing_account"
     """A billing-portal request from an account that has never transacted (§19.2)."""
@@ -190,6 +202,11 @@ class ErrorCode(StrEnum):
     different file — and separating them would only inform somebody probing the boundary
     (§21.2). **Distinct from `attachment_too_large`**, which is the same file at a different
     size and has a different remedy."""
+
+    STORAGE_FULL = "storage_full"
+    """The account's uploads would exceed its storage allowance, carrying `allowance_bytes`
+    and `stored_bytes` in `details`. The same allowance on every tier, so never an upgrade
+    prompt (`eulen.accounts.storage`)."""
 
     ATTACHMENT_TOO_LARGE = "attachment_too_large"
     """§7.6's per-file cap, carrying `max_bytes` in `details`.
@@ -420,6 +437,7 @@ def window_exhausted(
     overage_available: bool,
     remaining_5h: str,
     remaining_5d: str,
+    needed_credits: str | None = None,
 ) -> ApiError:
     """§18.8's hard block: distinct, honest, and carrying everything it must.
 
@@ -458,6 +476,9 @@ def window_exhausted(
             "overage_available": overage_available,
             "remaining_5h": remaining_5h,
             "remaining_5d": remaining_5d,
+            # What the action needed to start (its hold, §18.5), so the client can say how
+            # far off it is rather than only that it is.
+            "needed_credits": needed_credits,
         },
     )
 
@@ -469,6 +490,7 @@ def exceeds_window(
     overage_available: bool,
     remaining_5h: str,
     remaining_5d: str,
+    needed_credits: str | None = None,
 ) -> ApiError:
     """An action no amount of waiting makes affordable on this tier (§18.8).
 
@@ -487,7 +509,16 @@ def exceeds_window(
             "overage_available": overage_available,
             "remaining_5h": remaining_5h,
             "remaining_5d": remaining_5d,
+            "needed_credits": needed_credits,
         },
+    )
+
+
+def too_many_actions() -> ApiError:
+    """§18.5's concurrency limit. `429`: retrying once a running action finishes succeeds,
+    and nothing about the plan or the budget refused it."""
+    return ApiError(
+        ErrorCode.TOO_MANY_ACTIONS, status.HTTP_429_TOO_MANY_REQUESTS, copy=TOO_MANY_ACTIONS
     )
 
 
@@ -639,6 +670,19 @@ def attachment_too_large(max_bytes: int) -> ApiError:
     )
 
 
+def storage_full(*, allowance_bytes: int, stored_bytes: int) -> ApiError:
+    """An upload that would take the account past its storage allowance.
+
+    `413`, like `attachment_too_large`: the request is well-formed and its size is the
+    problem. Refused before any hold is taken, so nothing was stored and nothing charged."""
+    return ApiError(
+        ErrorCode.STORAGE_FULL,
+        status.HTTP_413_CONTENT_TOO_LARGE,
+        copy=STORAGE_FULL,
+        details={"allowance_bytes": allowance_bytes, "stored_bytes": stored_bytes},
+    )
+
+
 def context_too_large() -> ApiError:
     """§8.4's refusal when region A plus the current turn will not fit.
 
@@ -663,6 +707,16 @@ def billing_unavailable() -> ApiError:
         ErrorCode.BILLING_UNAVAILABLE,
         status.HTTP_503_SERVICE_UNAVAILABLE,
         copy=BILLING_UNAVAILABLE,
+    )
+
+
+def overage_unavailable() -> ApiError:
+    """An overage purchase refused because a lost dispute blocked this account (§18.7).
+    `403`: the request is understood, and this account is not permitted it."""
+    return ApiError(
+        ErrorCode.OVERAGE_UNAVAILABLE,
+        status.HTTP_403_FORBIDDEN,
+        copy=OVERAGE_UNAVAILABLE,
     )
 
 

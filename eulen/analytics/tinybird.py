@@ -5,9 +5,10 @@
 row per metered action — transactional, per student, and the record a support
 conversation or a refund reads. Tinybird holds one row per **billed call**, carrying its
 `purpose`, what it consumed and its real dollar cost, which is what makes §18.9's
-platform-cost register summable item by item rather than an inventory. Neither is a copy
-of the other, and the nightly reconciliation compares the part they share — which is the
-model-call part, because tokens are the only cost shape Postgres settles.
+platform-cost register summable item by item rather than an inventory. Postgres also holds
+one `ledger_lines` row per call a student's action caused — the priced, attributed record
+the charge was computed from — and the nightly reconciliation compares exactly that
+population against this stream's user-attributed rows (`eulen.analytics.reconciliation`).
 
 **Why this exists at all**, in §25.2's own words: Eulen's credit model "currently has no
 verification mechanism at all" — it rests on an assumed token baseline, assumed
@@ -49,7 +50,7 @@ student, which reservation, what it cost — and a `measure` that is either a `T
 or a `VendorMeasure`. Dollars sum across both, which is what makes "how much did activity X
 cost" one question with one answer; tokens and vendor units are counted apart, because
 adding a page to a token is not an operation. See `eulen/analytics/vendors.py` for the
-vendor taxonomy and `eulen.accounts.ledger.VendorRates` for how a unit becomes a dollar.
+vendor taxonomy and `eulen.pricing.catalog` for how a unit becomes a dollar.
 
 **An unpriced vendor is recorded, not dropped, and never reported as free.** A deployment
 that has not configured a vendor's unit price still records how many units it consumed, with
@@ -82,10 +83,10 @@ class UnpricedModelCallError(ValueError):
     """A model call was recorded without a cost.
 
     Its own class rather than a bare `ValueError`, because it means something specific and
-    actionable: a vendor call may honestly be unpriced — nobody configured the rate — but a
-    model call cannot, since `TokenRates` prices every `usage` block it is handed. Reaching
-    this is a defect in a recording path, not a deployment that is missing a variable, and
-    the two want different responses from whoever sees them.
+    actionable: an evaluation vendor may honestly be unpriced — nobody catalogued its rate —
+    but a model call cannot, since the application refuses to start beside a model it cannot
+    price (`eulen.pricing.readiness`). Reaching this is a defect in a recording path, and it
+    wants a different response from a missing rate.
     """
 
 
@@ -109,9 +110,9 @@ class CostKind(StrEnum):
     """Which shape of cost a row carries (§25.2).
 
     **The discriminator, and the reason one stream can hold two cost shapes without either
-    pretending to be the other.** A model call is measured in tokens and priced by
-    `TokenRates`; a vendor call is measured in requests or pages and priced by
-    `VendorRates`. Summing dollars across both is the whole point — "what did activity X
+    pretending to be the other.** A model call is measured in tokens and a vendor call in
+    requests or pages, and both are priced by the catalog (`eulen.pricing`). Summing dollars
+    across both is the whole point — "what did activity X
     cost" has one answer — but summing *tokens* across both would be summing a number
     against a blank, and summing units across both would be worse.
 
@@ -120,6 +121,7 @@ class CostKind(StrEnum):
 
     MODEL_CALL = "model_call"
     VENDOR_CALL = "vendor_call"
+    TRANSCRIPTION = "transcription"
 
 
 MODEL_CALL_ROWS: Final = f"(cost_kind = '{CostKind.MODEL_CALL.value}' OR cost_kind = '')"
@@ -141,7 +143,7 @@ class TokenMeasure:
     """What a model call consumed (§9.3's `usage` block).
 
     `input_tokens` is the **uncached remainder**: providers report cached input separately
-    and adding the two would bill the cached portion twice (`TokenRates.cost_usd`).
+    and adding the two would bill the cached portion twice (`ModelPrice.cost_usd`).
     """
 
     input_tokens: int = 0
@@ -181,8 +183,28 @@ class VendorMeasure:
         return unit_for(self.vendor)
 
 
-Measure = TokenMeasure | VendorMeasure
-"""The two cost shapes §25.2 records.
+@dataclass(frozen=True, slots=True)
+class AudioMeasure:
+    """What a transcription consumed: whole seconds of audio (§7.6).
+
+    The third shape, because a transcription model bills neither tokens nor a vendor's
+    request — DeepInfra prices it per second of input audio — and filing it as a model call
+    with zero tokens would put a dollar figure beside a measure that explains none of it.
+    """
+
+    seconds: int
+
+    def __post_init__(self) -> None:
+        if self.seconds < 0:
+            raise ValueError("A transcription cannot consume a negative duration.")
+
+    @property
+    def kind(self) -> CostKind:
+        return CostKind.TRANSCRIPTION
+
+
+Measure = TokenMeasure | VendorMeasure | AudioMeasure
+"""The three cost shapes §25.2 records.
 
 A union rather than one class with two sets of optional fields, because `mypy --strict`
 can then refuse a vendor call carrying token counts at the point it is written rather than
@@ -228,8 +250,8 @@ class CostEvent:
     `Decimal(0)`. Collapsing the two would reintroduce the exact defect this shape exists
     to remove: a cost that was never recorded, displayed as a cost that was zero.
 
-    A model call is always priced, because `TokenRates` always yields a figure, and
-    `__post_init__` holds it to that.
+    A model call is always priced, because the application refuses to run a model the
+    catalog cannot price, and `__post_init__` holds it to that.
     """
 
     user_id: str | None = None
@@ -257,6 +279,25 @@ class CostEvent:
     passage_count: int | None = None
     """Retrieved passages in region B on this turn; `0` ungrounded, `None` where no turn."""
 
+    provider: str | None = None
+    """Who served a model call — the provider half of its price key."""
+
+    model: str | None = None
+    """The model that actually served a model call, which is what it was priced by."""
+
+    price_version: str | None = None
+    """The catalog entry that priced this row (`eulen/pricing/catalog.lock`), so an aggregate
+    can be recomputed exactly and a price change is visible as a change of version."""
+
+    attribution: str | None = None
+    """`student` or `platform` on a student's action (§18.9); null where there was none."""
+
+    cause: str | None = None
+    """Why Eulen absorbed a `platform` row (`metering.AbsorbedCause`)."""
+
+    estimated: bool = False
+    """Whether the measure is a local estimate — a stream stopped before its usage block."""
+
     activity: Activity = Activity.PRODUCT
     """§32.72's second dimension: which piece of work this spend belongs to.
 
@@ -280,9 +321,9 @@ class CostEvent:
         is already in an append-only store.
 
         **Second, an unpriced model call.** `None` means "this could not be priced", which
-        is a true thing to say about a vendor whose rate nobody configured and never a true
-        thing to say about a model call: `TokenRates` prices every `usage` block it is
-        given, so a `None` here would be a defect reporting itself as missing configuration.
+        is a true thing to say about an evaluation vendor nobody catalogued and never a true
+        thing to say about a model call: every model the application runs is catalogued, so
+        a `None` here would be a defect reporting itself as missing configuration.
 
         Raising here rather than in each recording path is deliberate: this is the one
         place every row passes through, so no future caller can route around it.
@@ -295,8 +336,8 @@ class CostEvent:
             )
         if self.real_cost_usd is None and isinstance(self.measure, TokenMeasure):
             raise UnpricedModelCallError(
-                "A model call cannot be unpriced. `TokenRates` prices every `usage` block, "
-                "so a null cost here is a defect wearing missing configuration's clothes."
+                "A model call cannot be unpriced: every model the application runs has a "
+                "catalogued price, so a null cost here is a defect in a recording path."
             )
 
     @property
@@ -343,6 +384,13 @@ class CostEvent:
             "vendor_units": 0,
             "unpriced_vendor_units": 0,
             "real_cost_usd": str(self.real_cost_usd if self.real_cost_usd is not None else 0),
+            "provider": self.provider or "",
+            "model": self.model or "",
+            "price_version": self.price_version or "",
+            "attribution": self.attribution or "",
+            "cause": self.cause or "",
+            "estimated": self.estimated,
+            "audio_seconds": 0,
         }
         match self.measure:
             case TokenMeasure() as tokens:
@@ -354,20 +402,20 @@ class CostEvent:
                 row["vendor_unit"] = vendor.unit.value
                 row["vendor_units"] = vendor.units
                 row["unpriced_vendor_units"] = vendor.units if self.real_cost_usd is None else 0
+            case AudioMeasure() as audio:
+                row["audio_seconds"] = audio.seconds
         return row
 
 
 @dataclass(frozen=True, slots=True)
 class DailyTotals:
-    """One day's user-attributed **model-call** totals, as one side of the reconciliation.
+    """One day's user-attributed totals, as one side of the reconciliation (§25.2).
 
-    Model calls only, because that is what the other side holds. `credit_ledger`'s
-    `real_cost_usd` is settled from a turn's `usage` blocks and nothing else — a
-    web-search action's row carries no dollar figure at all, since §18.3 gives that action
-    a fixed weight and there are no tokens to reconcile against. Including vendor rows
-    here would guarantee a discrepancy on every run against a Postgres column that was
-    never going to carry them, which is the same way of making a reconciliation useless
-    that excluding platform-borne rows already avoids.
+    Every row a student's action produced — model calls, vendor calls and transcription,
+    whoever paid for them — because that is exactly what `ledger_lines` holds on the other
+    side, line for line (`eulen.analytics.reconciliation`). Rows with no student (§18.9
+    Group A, and every development activity) exist only here and are excluded, or the two
+    sides could never agree.
     """
 
     day: date
@@ -454,12 +502,33 @@ class VendorTotals:
 
 
 @dataclass(frozen=True, slots=True)
-class AuxiliaryShare:
-    """What the auxiliary work around real turns actually cost (§18.3, §33.1 item 2).
+class ModelTotals:
+    """What one served model consumed over a window, across every activity — the figure a
+    provider's invoice is checked against (`tools.reconcile_invoice`).
 
-    The raw material for `w_aux`'s first calibration, kept as measured quantities rather
-    than as a coefficient: turning dollars into credits needs the baseline that *defines*
-    a credit (§18.3), which is metering's to state and not this stream's.
+    Every row on the provider's key: product and development alike, student and platform,
+    because the invoice covers all of them. Transcription is counted in seconds beside the
+    tokens, and priced into the same dollar total.
+    """
+
+    provider: str
+    model: str
+    calls: int
+    input_tokens: int
+    cached_input_tokens: int
+    output_tokens: int
+    audio_seconds: int
+    real_cost_usd: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class AuxiliaryShare:
+    """What the work around real turns cost, beside the turns' own answers (§32.57).
+
+    Every auxiliary call is charged to its turn exactly, like the answer (§18.3), so this is
+    no longer a coefficient's input: it is the monitored share of a turn's cost the student
+    did not ask for — the figure that says whether routing, remembering and titling have
+    grown relative to answering.
     """
 
     turns: int
@@ -583,12 +652,9 @@ class CostLedgerStream:
     async def daily_totals(self, day: date) -> DailyTotals | None:
         """The stream's own totals for one day, for reconciliation (§25.2).
 
-        Restricted to **user-attributed model calls**, on both counts for the same reason:
-        each is a population the other side does not hold. Platform-borne calls exist only
-        in this stream, and vendor calls carry dollars `credit_ledger` never settles —
-        §18.3 prices a web-search action by weight, not by tokens, so its Postgres row has
-        no cost to compare against. Including either would guarantee a discrepancy on every
-        run, and a reconciliation that never agrees is a reconciliation nobody reads.
+        Restricted to **user-attributed rows**, because rows with no student exist only in
+        this stream; every row a student's action produced is also a `ledger_lines` row, so
+        the two sides are the same population and must agree exactly.
 
         Returns `None` when Tinybird is not configured or does not answer, which the
         caller reports as an unreconciled day rather than as a reconciled one.
@@ -605,7 +671,6 @@ class CostLedgerStream:
             f"FROM {self._datasource} "
             f"WHERE toDate(occurred_at) = toDate('{day.isoformat()}') "
             "AND user_id IS NOT NULL "
-            f"AND {MODEL_CALL_ROWS} "
             "FORMAT JSON"
         )
         rows = await self._rows(query)
@@ -764,32 +829,58 @@ class CostLedgerStream:
             )
         return tuple(totals)
 
+    async def model_totals(self, *, since: date, until: date) -> tuple[ModelTotals, ...]:
+        """Each served model's consumption and catalogued cost over a window.
+
+        Rows written before the stream carried a model have none and are grouped under an
+        empty name rather than dropped, so the invoice comparison shows how much of the
+        window predates the dimension. Empty where the stream cannot be read.
+        """
+        if not self.is_configured:
+            return ()
+        query = (
+            "SELECT provider, model, count() AS calls, "
+            "sum(input_tokens) AS input_tokens, "
+            "sum(cached_input_tokens) AS cached_input_tokens, "
+            "sum(output_tokens) AS output_tokens, "
+            "sum(audio_seconds) AS audio_seconds, "
+            "sum(toDecimal128(real_cost_usd, 10)) AS real_cost_usd "
+            f"FROM {self._datasource} "
+            f"WHERE toDate(occurred_at) >= toDate('{since.isoformat()}') "
+            f"AND toDate(occurred_at) <= toDate('{until.isoformat()}') "
+            f"AND ({MODEL_CALL_ROWS} OR cost_kind = '{CostKind.TRANSCRIPTION.value}') "
+            "GROUP BY provider, model ORDER BY provider, model FORMAT JSON"
+        )
+        rows = await self._rows(query)
+        if rows is None:
+            return ()
+        return tuple(
+            ModelTotals(
+                provider=str(row.get("provider") or ""),
+                model=str(row.get("model") or ""),
+                calls=int(row.get("calls") or 0),
+                input_tokens=int(row.get("input_tokens") or 0),
+                cached_input_tokens=int(row.get("cached_input_tokens") or 0),
+                output_tokens=int(row.get("output_tokens") or 0),
+                audio_seconds=int(row.get("audio_seconds") or 0),
+                real_cost_usd=Decimal(str(row.get("real_cost_usd") or "0")),
+            )
+            for row in rows
+        )
+
     async def auxiliary_share(
         self, *, since: date, until: date, auxiliary_purposes: frozenset[str]
     ) -> AuxiliaryShare | None:
-        """`w_aux`'s measured input: auxiliary spend against the turns that caused it
-        (§18.3, §33.1 item 2).
+        """Auxiliary spend against the turns that caused it (§32.57).
 
-        §18.3 initialises the auxiliary coefficient at a placeholder (0.4 credits, now
-        measured at 0.8075) and §33.1 item 2 says
-        it is "measured directly from §25.2's ledger as soon as real traffic exists".
-        This is that measurement's raw material, and it is available from this stream
-        alone: every auxiliary call carries the **triggering turn's** `reservation_id`
-        (§18.6), so grouping the stream by purpose over a set of reservations separates
-        what a turn's own generation cost from what the work around it cost.
+        Every auxiliary call carries the **triggering turn's** `reservation_id` (§18.6), so
+        grouping the stream by purpose over a set of reservations separates what a turn's own
+        answer cost from what the work around it cost. Restricted to user-attributed model
+        calls: a platform call has no turn to be an overhead *of*, and a vendor call a turn
+        caused is a different measure from the model work this share describes.
 
-        Restricted to user-attributed rows, because `w_aux` is a coefficient on a
-        student's turn. A platform-borne call has no turn to be an overhead *of*.
-
-        **And restricted to model calls, because that is what `w_aux` is a coefficient
-        over.** §32.57 names the five purposes it covers and every one of them is a model
-        call; a vendor call a turn also caused — a web search — is priced by §18.2's own
-        separate weight against its own quota, not folded into this one. Letting a vendor
-        row into `primary_cost_usd` would inflate the denominator with spend `w_aux` was
-        never meant to describe and quietly drag the measured coefficient down.
-
-        Returns `None` when Tinybird is not configured or does not answer — an
-        unmeasured coefficient, not a measured zero.
+        Returns `None` when Tinybird is not configured or does not answer — an unmeasured
+        share, not a measured zero.
         """
         if not self.is_configured:
             return None
@@ -825,10 +916,10 @@ class CostLedgerStream:
     ) -> tuple[DepthBand, ...]:
         """Cost and volume per conversation depth (§25.3).
 
-        **The measurement §18.3's flat per-turn weight cannot see.** A turn's cost grows
-        with the history it re-transmits, so what a turn costs at depth 40 is not what it
-        costs at depth 1 -- and the credit model charges the same for both. This is the
-        query that says by how much, and how often it happens.
+        **How a turn's cost grows with its conversation.** A turn re-transmits its history,
+        so what it costs at depth 40 is not what it costs at depth 1 — and since every turn
+        is charged exactly, the student pays the difference. This is the query that says by
+        how much, and how often it happens.
 
         Every call a turn made carries the turn's depth, including the auxiliary work that
         settles after it (§11.3), so a band sums a turn's whole cost rather than its

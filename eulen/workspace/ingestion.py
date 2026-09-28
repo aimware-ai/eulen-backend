@@ -12,6 +12,10 @@ either give `workspace` a dependency on `chat`'s row shape or give `chat` one on
 **`document_id` is the Library item's own id**, the same alias `chat/ingestion.py`
 establishes for attachments — `knowledge/library.py`'s personal-material rung resolves
 either identifier straight to a document id.
+
+**Held and charged exactly as an attachment is**, through the one `UploadMetering` both
+ingestors share (`eulen/knowledge/ingestion/metering.py`): the upload reserves the same
+action, runs the same pipeline, and costs the same pages, seconds and tokens.
 """
 
 from __future__ import annotations
@@ -25,14 +29,15 @@ from typing import Final
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts.credits import CreditService
-from eulen.accounts.subscriptions import resolve as resolve_subscription
+from eulen.accounts.ledger import Reservation
+from eulen.accounts.subscriptions import Subscription
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage, sha256_digest
 from eulen.knowledge import corpus, lifecycle
 from eulen.knowledge.corpus import EmbedManyFn
 from eulen.knowledge.ingestion.grobid import GrobidClient
 from eulen.knowledge.ingestion.hardening import SanitisationError
+from eulen.knowledge.ingestion.metering import UploadMetering
 from eulen.knowledge.ingestion.parsers import DocumentParseError
 from eulen.knowledge.ingestion.pipeline import Extraction, Pipeline, RouteUnavailableError
 from eulen.knowledge.ingestion.registry import IngestionRoute
@@ -66,6 +71,10 @@ class LibraryIngestErrorReason:
     PARSE_FAILED: Final = "parse_failed"
     ROUTE_UNAVAILABLE: Final = "route_unavailable"
     NO_CONTENT: Final = "no_content"
+    INSUFFICIENT_CREDITS: Final = "insufficient_credits"
+    """The file is larger than the student's window can hold: refused before any page of it
+    was billed, with the window to refill as the remedy."""
+
     UPLOAD_NOT_RECEIVED: Final = "upload_not_received"
     NOT_DISPATCHED: Final = "not_dispatched"
     """The ingestion could not be handed to a worker at all, so nothing will ever run it —
@@ -87,14 +96,25 @@ class LibraryIngestor:
     storage: ObjectStorage
     pipeline: Pipeline
     grobid: GrobidClient
+    metering: UploadMetering
     english_configuration: str
     arabic_configuration: str
     embedding_model: str | None = None
     embed: EmbedManyFn | None = None
 
     async def run(
-        self, library_item_id: uuid.UUID, *, language: str | None = None
+        self,
+        library_item_id: uuid.UUID,
+        *,
+        language: str | None = None,
+        subscription: Subscription | None = None,
+        reservation: Reservation | None = None,
     ) -> LibraryIngestionResult:
+        """Ingest one Library upload, holding before each billed step (§16.1, §18.5).
+
+        `reservation` is the upload's hold; without one — a test driving the pipeline alone
+        — nothing is held or recorded.
+        """
         async with self.database.session() as session:
             item = await session.get(LibraryItem, library_item_id)
             if item is None:
@@ -126,7 +146,27 @@ class LibraryIngestor:
 
         digest = sha256_digest(data)
         if digest != expected_digest:
+            # Not the content its address names, so nobody's upload (`chat/ingestion.py`
+            # gives the full reason): deleted rather than stored for good.
+            await self.storage.delete(storage_key)
             return await self._fail(library_item_id, LibraryIngestErrorReason.DIGEST_MISMATCH)
+
+        try:
+            bound = await asyncio.to_thread(
+                self.pipeline.billing_bound, data, declared_mime=declared_mime
+            )
+        except UnrecognisedUploadError:
+            return await self._fail(library_item_id, LibraryIngestErrorReason.TYPE_REJECTED)
+        except SanitisationError:
+            return await self._fail(library_item_id, LibraryIngestErrorReason.NOT_SANITISABLE)
+        except DocumentParseError:
+            return await self._fail(library_item_id, LibraryIngestErrorReason.PARSE_FAILED)
+        if await self.metering.paused(reservation, bound):
+            return await self._fail(library_item_id, LibraryIngestErrorReason.ROUTE_UNAVAILABLE)
+        if not await self.metering.hold(
+            subscription, reservation, self.metering.bound_credits(bound)
+        ):
+            return await self._fail(library_item_id, LibraryIngestErrorReason.INSUFFICIENT_CREDITS)
 
         try:
             extraction = await asyncio.to_thread(
@@ -141,6 +181,7 @@ class LibraryIngestor:
         except DocumentParseError:
             return await self._fail(library_item_id, LibraryIngestErrorReason.PARSE_FAILED)
 
+        self.metering.record_extraction(reservation, extraction)
         if not extraction.chunks:
             return await self._fail(library_item_id, LibraryIngestErrorReason.NO_CONTENT)
 
@@ -151,6 +192,8 @@ class LibraryIngestor:
             language=language,
             filename=filename,
             digest=digest,
+            subscription=subscription,
+            reservation=reservation,
         )
         if extraction.entry.route is IngestionRoute.PAGED and self.grobid.available():
             references = await self.grobid.references(data)
@@ -210,6 +253,8 @@ class LibraryIngestor:
         language: str | None,
         filename: str,
         digest: str,
+        subscription: Subscription | None,
+        reservation: Reservation | None,
     ) -> None:
         now = datetime.now(UTC)
         document_language = language or ""
@@ -260,45 +305,36 @@ class LibraryIngestor:
                         arabic_configuration=self.arabic_configuration,
                     )
                 )
-            await self._embed(session, written)
+            await self._embed(session, written, subscription, reservation)
 
-    async def _embed(self, session: AsyncSession, chunks: list[CorpusChunk]) -> None:
+    async def _embed(
+        self,
+        session: AsyncSession,
+        chunks: list[CorpusChunk],
+        subscription: Subscription | None,
+        reservation: Reservation | None,
+    ) -> None:
+        """Attach vectors to freshly written chunks, held for before they are made (§18.9).
+
+        A window that cannot hold them, or a provider that fails, leaves the chunks lexically
+        rankable — §11.6's degradation rather than an ingestion that failed.
+        """
         if self.embed is None or self.embedding_model is None or not chunks:
             return
-        vectors = await self.embed(tuple(chunk.text for chunk in chunks))
-        if vectors is None:
-            return
-        for chunk, vector in zip(chunks, vectors, strict=False):
-            await corpus.add_embedding(session, chunk, model=self.embedding_model, embedding=vector)
-
-
-async def close_upload_reservation(
-    database: Database,
-    metering: CreditService,
-    *,
-    user_id: uuid.UUID,
-    reservation_id: uuid.UUID,
-    succeeded: bool,
-) -> None:
-    """Close a Library upload's reservation: at full weight on success, returned in full
-    otherwise (§18.5, §18.6, §29.2).
-
-    Exactly `chat/ingestion.py`'s rule for an attachment, because the reservation is the same
-    one — `POST /v1/library/uploads` reserves attachment processing — and processing is not
-    token-priced, so there is nothing to reconcile a settlement against. **It used to be closed
-    by nothing**: the route reserved, the job never learned the reservation's id, and every
-    Library upload left an open reservation behind — charged in full on success, and never
-    refunded on failure. `release` is idempotent, so a retried job cannot refund twice.
-    """
-    async with database.session() as session:
-        subscription = await resolve_subscription(session, user_id)
-        await metering.close(
-            session,
+        if not await self.metering.hold_embedding(
             subscription,
-            reservation_id=reservation_id,
-            performed=succeeded,
-            at=datetime.now(UTC),
-        )
+            reservation,
+            self.embedding_model,
+            [chunk.token_count or 0 for chunk in chunks],
+        ):
+            logger.info("The window cannot hold this upload's embedding; indexed lexically only")
+            return
+        embedded = await self.embed(tuple(chunk.text for chunk in chunks))
+        self.metering.record_calls(reservation, embedded.calls)
+        if embedded.vectors is None:
+            return
+        for chunk, vector in zip(chunks, embedded.vectors, strict=False):
+            await corpus.add_embedding(session, chunk, model=self.embedding_model, embedding=vector)
 
 
 __all__ = [
@@ -306,5 +342,4 @@ __all__ = [
     "LibraryIngestionResult",
     "LibraryIngestor",
     "ObjectNotUploadedError",
-    "close_upload_reservation",
 ]

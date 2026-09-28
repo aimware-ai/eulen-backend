@@ -120,7 +120,7 @@ async def test_a_confirmed_run_is_reserved_and_dispatched_to_the_long_running_qu
     # The window refills continuously (§18.4), so between the two reads it gains back a
     # few hundredths: the drop is the reservation less whatever refilled meanwhile.
     dropped = before - await _remaining(api)
-    assert entry.estimated_credits - Decimal(1) < dropped <= entry.estimated_credits
+    assert entry.held_credits - Decimal(1) < dropped <= entry.held_credits
 
     read = await api.get(f"/v1/deep-research/{body['id']}", headers=bearer(TOKEN))
     assert read.status_code == status.HTTP_200_OK
@@ -159,20 +159,16 @@ async def test_idle_is_not_entitled_to_deep_research(
     assert response.json()["error"]["code"] == "not_entitled"
 
 
-async def test_mach_is_told_the_truth_about_a_run_its_window_cannot_hold(
+async def test_mach_starts_a_run_holding_only_its_opening_steps(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
     agent: AgentRuntime,
     queue: RecordingQueue,
 ) -> None:
-    """Mach's "limited" Deep Research, as configured today, can never start: one run
-    (`credit_weight_deep_research`) is larger than Mach's whole 5-hour window, and windows
-    are most-restrictive-wins (§18.4). That conflict is §33.2 item 2's to resolve — the
-    weight is recorded there as pending re-derivation — and is not closed here.
-
-    What is fixed is what the student is told. With full windows they were refused as
-    `window_exhausted`, "back when your window refills", which is untrue on both counts."""
+    """A run is metered step by step (§12.5): it opens holding its plan, its first round
+    and its report — never the whole run at a weight — so Mach's 5-hour window, smaller
+    than a whole run could cost, can start one."""
     user_id = await signed_in(api, identity, TOKEN)
     await subscribe(user_id, Tier.MACH)
     thread_id = await open_thread(api, TOKEN)
@@ -180,13 +176,37 @@ async def test_mach_is_told_the_truth_about_a_run_its_window_cannot_hold(
 
     response = await _start(api, thread_id, confirmed=True)
 
-    assert response.status_code == status.HTTP_403_FORBIDDEN
-    error = response.json()["error"]
-    assert error["code"] == "exceeds_window"
-    assert "refills" not in error["message"]
-    assert error["details"]["binding_window"] == "5h"
-    assert queue.jobs == []
-    assert await _remaining(api) == before
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert queue.jobs == [(RUN_DEEP_RESEARCH, (response.json()["id"],))]
+    run = await _run(agent, uuid.UUID(response.json()["id"]))
+    assert run.reservation_id is not None
+    entry = await _ledger(agent, run.reservation_id)
+    assert entry.held_credits <= before
+
+
+async def test_mach_gets_one_run_per_rolling_five_days(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    queue: RecordingQueue,
+) -> None:
+    """§12.4's "limited", decided as one run per rolling 5 days
+    (`deep_research_mach_run_cap_per_5d`). The second is refused before anything is held,
+    and refused as what it is — not as a spent window, which would be untrue."""
+    user_id = await signed_in(api, identity, TOKEN)
+    await subscribe(user_id, Tier.MACH)
+    thread_id = await open_thread(api, TOKEN)
+    first = await _start(api, thread_id, confirmed=True)
+    assert first.status_code == status.HTTP_200_OK, first.text
+    before = await _remaining(api)
+
+    second = await _start(api, thread_id, confirmed=True)
+
+    assert second.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+    assert second.json()["error"]["code"] == "deep_research_allowance_exhausted"
+    assert len(queue.jobs) == 1
+    assert await _remaining(api) >= before
 
 
 async def test_a_run_cannot_be_pointed_at_another_students_thread(

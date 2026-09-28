@@ -256,7 +256,8 @@ Tables are grouped by the functional area that owns them. One package owns each 
 | Table | Purpose |
 |---|---|
 | `credit_buckets` | Per (user, window) token-bucket state: `balance numeric`, `last_refill_at`, `capacity`, `refill_per_second` (§18.4) |
-| `credit_ledger` | Append-only, one row per metered action: `reservation_id`, `action_type`, `estimated_credits`, `settled_credits`, `real_cost_usd` (§18.6, §25.2) |
+| `credit_ledger` | One row per metered action: `reservation_id`, `action_type`, `status`, the credits it held and was charged (physical columns `estimated_credits`, `settled_credits`), `real_cost_usd`, `credit_usd` — the dollar value of a credit when it settled — and the retention it keeps for post-turn work (§18.5, §18.6, §25.2) |
+| `ledger_lines` | Append-only, one row per billable call or vendor unit: `reservation_id`, `step_key` (unique per action, so a retry never charges twice), `kind`, `attribution` (`student` or `platform`) and, for platform lines, `cause`; `price_version`, exact `usd` and `credits`, and the token, audio or vendor units it was priced from (§18.6, §18.9, §25.2) |
 | `web_search_quota` | The separate web-search pool (§18.2) — structurally a token bucket over the same 5h/5d windows, but a distinct budget |
 | `overage_balances`, `overage_purchases` | The third, non-time-based ledger (§18.7) |
 | `stripe_events` | Raw verified Stripe envelopes, unique on Stripe event id (§19.2) |
@@ -614,7 +615,7 @@ Long-lived threads are compacted: older history spans are replaced by a summary.
 1. **Compaction is an auxiliary call that appends, never prepends** — it replays the unchanged system prompt, tools and history, and adds one trailing user message carrying the instruction. This is `deepseek-harness`'s own pattern and exists specifically to preserve prefix-cache reuse. **[EVIDENCE — synthesis §2.2]**
 2. **Merge, never copy-forward.** A new compaction summarises *the original spans plus the previous summary's source range*, producing one summary at each level rather than a summary of a summary. Without this rule, summaries of summaries degrade over an indefinitely retained thread — a blind spot named in `EULEN_REPO_RESEARCH_SYNTHESIS.md` §5.9. **[ARCHITECTURE — §32.31]**
 
-Compaction is `purpose`-tagged (§9.4) so its cost is separable in the ledger, and it is billed to the turn that triggered it through `w_aux` (§18.3).
+Compaction is `purpose`-tagged (§9.4) so its cost is separable in the ledger, and it is charged to the turn that triggered it at its exact catalogued cost (§18.6).
 
 ### 8.7 Token accounting
 
@@ -666,7 +667,7 @@ tracked on a **separate `activity` dimension** rather than by adding members her
 Two rules attach to this and both are architectural, not conventional:
 
 1. **Auxiliary calls append, never prepend.** Compaction, memory extraction, title generation, Deep Research planning and Council cross-review each replay the unchanged system prompt + tools + history and add **one trailing user message**. Prepending or introducing a distinct system prompt invalidates the provider's prefix cache before the shared content, which is the single largest identified input-token lever in the product. **[EVIDENCE + ARCHITECTURE — synthesis §2.2; §32.32]**
-2. **Auxiliary calls are billed to the student, folded into the credit weight of the turn that triggered them** (§18.3). `router`, `memory_lifecycle`, `compaction`, `title` and `skill_suggestion` all descend from a specific user turn, and each is attributed to that turn's `reservation_id` rather than metered as a separate student-visible action. A model call with **no** triggering turn remains platform cost, and §18.9 is the complete register of those. **[DECIDED — founder, 2026-08-21; supersedes this document's prior architecture decision]**
+2. **Auxiliary calls are billed to the student, charged exactly to the turn that triggered them** (§18.3, §18.6). `router`, `memory_lifecycle`, `compaction`, `title` and `skill_suggestion` all descend from a specific user turn, and each is attributed to that turn's `reservation_id` rather than metered as a separate student-visible action. A model call with **no** triggering turn remains platform cost, and §18.9 is the complete register of those. **[DECIDED — founder, 2026-08-21; supersedes this document's prior architecture decision]**
 
 ### 9.5 Reasoning temperature
 
@@ -690,7 +691,7 @@ Enforcement is structural, not documentary: the tool-selection function's signat
 Two consequences follow from the shift, and both are why it is a shift rather than four separate choices:
 
 - **Aligning the names would collapse the ladder.** If Low mapped to `low`, a student's cheapest paid turn would run at the same setting as an internal classifier, and the internal rung would have nowhere left to go but `none` — the one state the product does not want at all.
-- **The internal rung stays strictly cheaper than anything a student selects**, which is what keeps `w_aux` small (§18.3).
+- **The internal rung stays strictly cheaper than anything a student selects**, which is what keeps a turn's auxiliary calls a small share of what it is charged (§18.6).
 
 `minimal` and `xhigh` are real states on the route that sit between Eulen's rungs; they are unused, deliberately, so that four rungs mean four distinct behaviours.
 
@@ -966,7 +967,7 @@ Two consequences:
 - **Abstract-only material stays abstract-only, visibly.** Elicit's `Paper` schema had no `fullText` field, so §10.12 verifies quotes against the abstract span actually retrieved rather than an assumed full text. That rule now binds every source: item 6 measured Firecrawl's `read_paper` returning an empty passage list on 81% of papers and Exa returning no abstract at all for the results it has not resolved to a library entity. **The grounding UX must never imply full-text access it does not have** — a constraint that got *more* important when the vendor it was written for left.
 - **Framing constraint that binds generated copy, unchanged:** an independent peer-reviewed replication found Elicit's real-world search sensitivity averaging ~39.5% against marketed ~95–97%. The lesson generalises and stands: Eulen's copy and prompts present grounded answers as **well-evidenced, never exhaustive or comprehensive.** **[EVIDENCE — `EULEN_COMPETITIVE_LANDSCAPE.md` point 7]**
 
-**The dead code is removed**, in a change of its own rather than inside an evaluation: `eulen/knowledge/external/providers/elicit.py`, the `elicit_api_key` setting, its `pacing.POLICIES` row, and every wiring point, illustrative reference and stale test are gone (§33.2 item 1). What is not resolved by that change is the Deep Research credit weight, which still amortises a seat nobody is buying — re-deriving it without the seat remains §33.2 item 2, open.
+**The dead code is removed**, in a change of its own rather than inside an evaluation: `eulen/knowledge/external/providers/elicit.py`, the `elicit_api_key` setting, its `pacing.POLICIES` row, and every wiring point, illustrative reference and stale test are gone (§33.2 item 1). The Deep Research credit weight that amortised the seat went with the fixed-dollar credit on 2026-09-27: a run is now charged the exact cost of its calls (§12.5), and §33.2 item 2 is closed.
 
 <details><summary>What Elicit was, for the record</summary>
 
@@ -980,7 +981,7 @@ Eulen calls only Elicit's **verified raw-retrieval path**: `POST /search/papers`
 
 **Framing constraint that binds generated copy:** an independent peer-reviewed replication found Elicit's real-world search sensitivity averaging ~39.5% against marketed ~95–97%. Eulen's copy and prompts must present grounded answers as **well-evidenced, never exhaustive or comprehensive.** **[EVIDENCE — `EULEN_COMPETITIVE_LANDSCAPE.md` point 7]**
 
-**Cost note.** Elicit is sold as a flat monthly seat, not per call; §18.3's Deep Research credit weight amortizes a seat over an assumed call volume and is therefore the single most assumption-laden number in the credit model. §25.2's ledger is what will replace the assumption with a measurement. **[EVIDENCE — `EULEN_UNIT_ECONOMICS.md` §2.2]**
+**Cost note.** Elicit was sold as a flat monthly seat, not per call, and the Deep Research weight that amortised it over an assumed call volume was the most assumption-laden number the peg-era credit model had. Both are gone: Elicit on 2026-09-18, the weight on 2026-09-27, when every action began to be charged its exact catalogued cost (§18.3). **[EVIDENCE — `EULEN_UNIT_ECONOMICS.md` §2.2]**
 
 </details>
 
@@ -1191,18 +1192,20 @@ A **hard batch ceiling and a hard credit ceiling** bound every run regardless of
 | Tier | Deep Research |
 |---|---|
 | Idle | **Not included.** The auto-suggested prompt never fires; the manual button is **visible but locked** (a capability other tiers rely on must not make the composer's layout tier-dependent). |
-| Mach | **Limited** allowance |
+| Mach | **Limited**: one run per rolling 5 days |
 | Escape | **Full** allowance |
 
 **[DECIDED — §4.9.2; `EULEN_UX_BLUEPRINT.md` §6.3, §10.2]**
 
 **The Mach/Escape split is economically necessary, not a tier convention.** Simulated under heavy usage, unrestricted Deep Research on Mach costs roughly **21 percentage points of gross margin** (75.3% with, 96.6% without), which would push Mach materially below its 75% target. **[EVIDENCE — `EULEN_UNIT_ECONOMICS.md` §10.2]**
 
-**The numeric per-tier allowance for "limited" is not specified anywhere upstream** and is listed in §33; the derivation path is `economics/` with an added per-tier Deep Research cap parameter.
+**"Limited" is one run per rolling 5 days** (`deep_research_mach_run_cap_per_5d`), counted before the general pool's own admission check, which a run must also pass. **[DECIDED — founder, 2026-09-27; closes §33.2 item 2]**
 
 ### 12.5 Cost shape
 
-Deep Research is weighted at **≈663 credits** — roughly **663× an ordinary Low-reasoning message** — re-pegged to the measured credit on 2026-09-22; the pre-re-peg figure derived from an external-seat pricing basis, not Eulen's chat inference. That basis is now stale: Elicit is removed as a dependency (§10.8), and the weight is bookkeeping pending re-derivation (§33.2 item 2), not a live estimate. Consequently **a single Deep Research call does not fit inside Idle's 5-day budget**, about two fit in Mach's, and about five in Escape's. This is either confirmation that tight rationing is correct, or a signal that the assumed, now-orphaned $0.49/call basis needs a real figure — both readings point the same way, and §25.2's ledger is what resolves it. **[EVIDENCE — `EULEN_UNIT_ECONOMICS.md` §2.4, §5.4]**
+**A run is charged exactly what it costs, step by step — it carries no weight.** Every call it makes — the plan, each research round, the report's synthesis — is priced at the catalogue's rate for the model that served it and written as a ledger line (§18.6). **The report is paid for first**: the opening hold covers the plan, the first research round, and the synthesis at its hard bound, which stays held for the whole run. Every later round is held just before it runs, at its own hard bound. When the student's windows cannot hold another round, the research stops there and the run proceeds straight to its report — a run always delivers what it researched, and it is never left holding more than one round beyond its report. **[DECIDED — founder, 2026-09-27; `eulen/agent/deep_research.py`]**
+
+The pre-2026-09-27 figure of ≈663 credits was a weight derived from an external seat's price (`$49/month ÷ an assumed 100 calls`), and that basis ended with Elicit's removal (§33.2 item 1). Nothing replaces it: what a run costs is now a measurement of every run rather than an estimate of any.
 
 Deep Research debits the **same general credit pool** as everything else, not a separate allowance. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §10.2]**
 
@@ -1245,7 +1248,7 @@ Council has **its own Low/Medium/High dial, independent of the Chat dial** — a
 
 Its Escape-exclusivity is **confirmed to be a product/positioning choice, not an economic necessity** — simulated margin impact is negligible (within ±0.1 percentage points) on both Mach and Escape. That is worth recording precisely so it is never later defended on cost grounds it does not have. **[EVIDENCE — `EULEN_UNIT_ECONOMICS.md` §10.2]**
 
-Credit weight: **≈9.56 credits**, modelled as 4 independent agents plus 1 synthesis pass at High-reasoning-equivalent cost. The agent count is an economics-model assumption, and the implementation's actual panelist count must be reconciled with it (§25.2) rather than diverging silently. **[EVIDENCE — `economics/eulen_economics/providers.py`]**
+**One hold for the whole session, at every call's hard bound; an exact charge at the end.** A Council session holds its panelists' takes at their prompts' bounds, each review at the other takes' output caps, and the synthesis at every call's cap — all of it before the first call — and is charged the exact catalogued cost of the calls it made (§18.5, §18.6). The panelist count is `council_panelist_count` (4), and the same setting sizes both the hold and the economics simulator, so the two cannot diverge. **[DECIDED — founder, 2026-09-27; `eulen/agent/council.py`]**
 
 ---
 
@@ -1425,7 +1428,7 @@ Backend: `card_sets` + `cards` with a typed shape per card kind, produced by ski
 
 The model emits a **diagram specification in a text format** (Mermaid for flow/sequence/class/ER diagrams, and a constrained chart schema for plots), which the client renders. Three properties make this the cheap option and the reason it was chosen over image generation:
 
-- **No new vendor and no new cost line.** A diagram is output tokens from the model already serving every turn.
+- **No new vendor in the answer path.** A diagram is output tokens from the model already serving every turn. Only *exporting* a Mermaid diagram into a PDF costs anything beyond that: it is drawn in the hosted browser, billed per session minute and charged to the student whose export it is (§18.11).
 - **No vision-capable model is required**, so it does not touch the `[DECIDED]` provider/model pairing (§9.1) the way an image model or pixel-space reading would.
 - **It stays inspectable and editable.** A diagram-as-code artifact can be corrected by the student, diffed in `document_revisions`, and re-rendered — an image cannot.
 
@@ -1475,7 +1478,7 @@ A shared thread is an **ordinary thread with more than one participant** — `th
 | What the model is told | Region B of a shared turn opens with the conversation block: the group, every participant under the name the group already sees them by (their own `display_name`, else a stable "member N (no name set)"), their role, who started the thread and who is asking now. Every earlier student message carries `[from <name>]`. The asker's own profile follows in a separate block **marked private to them**, with the instruction to shape the answer by it and never state or hint at it **[DECIDED — founder, 2026-09-26]** | Without it the model reads every student message as the asker's and answers one member with another's words; the profile makes a better answer, and the group can read the answer but not the prompt |
 | Reasoning traces | A turn's reasoning trace is shown **to its author alone** — in the thread read and in the live stream — and never to other participants | A trace is where a model restates its context, and the asker's context includes what is private to them |
 | Private context in a shared answer | **None.** A turn in a shared thread injects no memory, and the personal-material rung reads the student's own uploads only where an explicit scope names one (recorded as `not_checked_reason = shared_thread` otherwise). A Deep Research run reporting into a shared thread searches the same way. The profile's university and major still steer retrieval **[DECIDED — founder, 2026-09-26]** | The answer is read by the whole group; automatic retrieval would publish a student's private upload, and memory would publish what Eulen knows about them. An explicit scope is the student bringing their own material to the group |
-| Memory and titles | §11.3's judge files a fact in the **author's** memory, replaying that message's own lineage rather than the thread's active path; the title call is attributed to the participant whose turn's reservation paid for it | Filing one student's words in another's memory would be a poisoning path between students; `w_aux` was charged to the payer, not the creator |
+| Memory and titles | §11.3's judge files a fact in the **author's** memory, replaying that message's own lineage rather than the thread's active path; the title call is attributed to the participant whose turn's reservation paid for it | Filing one student's words in another's memory would be a poisoning path between students; the post-turn calls are charged to the payer's retention, not the creator's |
 | Concurrency | Every append to a thread takes the thread's row lock and reads the tip of the active path under it, so two participants sending at once extend the conversation instead of forking it. Every write that changes a group's membership or what is shared into it takes the group's row lock | Without the first, simultaneous turns fork silently (§7.3); without the second, a share could land after the removal that should have undone it |
 | Leaving and removal | Any member but the owner leaves by removing themselves; the owner removes anyone else. **The departing member's shared threads become private** — a creator can always post in their own thread, so a removed member would otherwise keep speaking to the group. Their messages in other threads stay, as theirs. **Nothing a member has running delays their removal** | The owner cannot leave: ownership has no succession, and deleting the group is the owner's way out. A removal that waited on a member's turn would let that member hold moderation hostage |
 | Departure snapshots | Whoever loses access to a shared thread they **took part in** — wrote in, have a turn running in, or are paying for Deep Research still to land in — keeps an **exact private copy** of it as of that instant (`threads.snapshot_of_thread_id`): the same path, branches, authors, timestamps and verified sources; a hidden message keeps its place without its words; another participant's answer still being written is hidden as of the departure; a reasoning trace survives only on their own answers. A reader who wrote nothing gets no copy. Whatever they still had queued there is withdrawn (`access_ended`), never charged **[DECIDED — founder, 2026-09-26]** | What a student put into a conversation stays theirs; what they could not see does not become theirs by leaving |
@@ -1540,29 +1543,23 @@ Empty Chat, Library, Dashboard and memory panel each have situational copy rathe
 
 Limits operate on a **dual rolling-window structure: 5 hours and 5 days.** **[DECIDED — §4.8.1]**
 
-**The numeric credit values are set** (`EULEN_UNIT_ECONOMICS.md` §10.4), derived by the executable simulation package and calibrated against real comparable-product benchmarks:
+**The capacities are set in credits, and a credit is a fixed amount of cost: 1 credit = $0.001** (§18.3). **[DECIDED — founder, 2026-09-27]**
 
-| Tier | 5-hour window (credits) | 5-day window (credits) | Was |
-|---|---|---|---|
-| Idle | **166** | **541** | 292 / 950 |
-| Mach | **416** | **1,353** | 731 / 2,376 |
-| Escape | **999** | **3,248** | 1,754 / 5,702 |
+| Tier | 5-hour window | 5-day window | Web search, 5h / 5d (§18.2) | Absorbed budget per 5 days (§18.9) | Was (peg-era credits) |
+|---|---|---|---|---|---|
+| Idle | **123** | **400** | 13 / 45 | 20 | 166 / 541 |
+| Mach | **203** | **660** | 34 / 112 | 33 | 416 / 1,353 |
+| Escape | **627** | **2,040** | 83 / 270 | 102 | 999 / 3,248 |
 
-1 credit = 1 Low-reasoning message. The 5-day:5-hour ratio is **3.25×**, deliberately widened to absorb a realistic multi-day exam-period pattern without granting five independent maximal days. Safety-margin-inclusive cost per credit: **$0.00088**. **[DECIDED — §4.8.1; `EULEN_UNIT_ECONOMICS.md` §10.2–§10.4]**
+**The governing bound is the worst case, and it is exact.** A paid tier's worst month — a student who exhausts every window of both pools for 31 days, plus every credit of company-absorbed failure they could cause — costs at most **half its price**. A 31-day month refills 6.2 five-day windows, so the bound is `6.2 × (general_5d + web_search_5d + absorbed_5d) × $0.001`: **$4.99 of Mach's $10 and $14.95 of Escape's $30.** Because a credit is a fixed dollar amount this is not an estimate, and no model or price change can move it. `tests/config/test_worst_case.py` fails if any combination of the environment-settable capacities breaks it. **[DECIDED — founder, 2026-09-27]**
 
-**Rescaled 2026-09-22, and the decided fact is unchanged. [DECIDED — founder, 2026-09-22]** Re-pegging the credit to measured cost (§18.3) changed what a credit *is*, so every capacity denominated in one had to move or silently mean something else. The anchor chosen was **delivered turns**: 292 credits bought 78.9 default-dial turns per 5-hour window and 166 buys 78.9. A student sees no change at all.
+Idle earns no revenue, so its bound is a cost of acquisition rather than a margin; it keeps the delivered turns it has had since 2026-09-22 — $0.123 per 5-hour window buys about 79–85 default-dial turns at the measured $0.00146–$0.00156 a turn. The 5-day:5-hour ratio is **3.25×** on every tier, the 5-hour figure rounded down, deliberately wide enough to absorb a multi-day exam period without granting five independent maximal days. **[DECIDED — `EULEN_UNIT_ECONOMICS.md` §10.3 for the ratio]**
 
-What changed is the arithmetic underneath. An exhausted Idle 5-hour window was budgeted at $0.075 and costs **$0.123**; it is now budgeted at $0.146. Every window moves from a **0.61× shortfall to a 1.19× headroom**. The previous cost per credit, $0.000257, was `0.00019 × 1.35` — a 4.25×-too-low peg times a margin nobody derived, and the `0.00019` itself implied an input price superseded on 2026-09-10.
-
-**The margin is now computed rather than chosen**: 1.1907, the product of 1.1148 (estimation and realisation composed — resample the measured turns, draw one window's worth from each resample, take the 95th percentile of the window mean, evaluated at the tightest window any tier has) and 1.0681 (the language mix — the charge is language-blind by decision, so the peg must hold for a population that is entirely the dearer language). See `eval/economics/REPORT.md` §6. **[MEASURED]**
-
-**One thing this surfaced, now resolved.** `economics/`'s tier derivation sized each window from an ASSUMED monthly COGS ceiling of $1.00 / $2.50 / $6.00 per user (`EULEN_UNIT_ECONOMICS.md` §5.1 labels them so). Run with measured costs, every tier delivered **1.95×** what its ceiling supported. That was not a consequence of this rescaling — delivered turns are identical before and after, so the real cost of a tier did not move by a cent. The overshoot was always there and the mis-pegged credit hid it.
-
-**Settled 2026-09-24, and it was two questions wearing one word.** *As a capacity-sizing input* the ceiling was wrong: it produced buckets 1.95× smaller than the founder-decided windows, so the simulator's own exhaustion and overage figures described a product Eulen does not ship. The capacities are `[DECIDED]`, so the sizing constant became an output of them — $1.9526 / $4.8832 / $11.7226 in `economics/eulen_economics/providers.py`, guarded by `tests/economics/test_canonical_capacities_match.py`. *As a budget* the ceilings did not move: total COGS follows the population average ($0.52 / $0.59 / $0.63 a month), not the exhausting student, and re-deriving the sizing constant left mean cost per user and every tier margin unchanged. The two readings are kept apart in `EULEN_UNIT_ECONOMICS.md` §5.1.1 and `eval/economics/REPORT.md` §5.1, §13.1. **[DERIVED]**
+**What this replaced, stated plainly because it reduces paid-tier generosity.** Until 2026-09-27 a credit was pegged to one Low-reasoning message and every other action carried a weight in those units; the windows above in the last column were re-derived on 2026-09-22 against a peg-inclusive cost of $0.00088 per credit. A peg to a message is a peg to a model and a price: every provider price change silently re-denominated every balance, and a window's worst case was a probabilistic estimate over a turn distribution. Measured, the old paid windows let an exhausting student cost more than the tier's own budget. The fixed-dollar credit removes the peg, the weights, the computed safety margin and `CREDIT_COST_USD` together (§18.3), and sizes the windows directly against the bound above. **In real terms Mach's and Escape's windows are smaller than they were** — that is the decision, not a side effect of it. **[DECIDED — founder, 2026-09-27]**
 
 **Usage limits do not differ between student and teacher roles.** **[DECIDED — §4.8.2]**
 
-**These values are configuration, read from a single source, never scattered as literals.** They are re-derivable at any time by re-running `economics/run.py`; the recalibration trigger is the first 30 days of production traffic or the first 1,000 active users, whichever comes first. **[DECIDED — `EULEN_UNIT_ECONOMICS.md` §11.1; DERIVED for the single-source requirement]**
+**These values are configuration, read from a single source (`config/base.py`), never scattered as literals.** They are environment-settable so an operator can move one without a release, and the worst-case test is what keeps such a move honest. `economics/run.py` simulates exactly these windows (`DECIDED_CAPACITIES`, asserted equal to the configuration by `tests/economics/test_canonical_capacities_match.py`) rather than deriving them. **[DECIDED — founder, 2026-09-27; DERIVED for the single-source requirement]**
 
 ### 18.2 Two pools
 
@@ -1570,83 +1567,60 @@ What changed is the arithmetic underneath. An exhausted Idle 5-hour window was b
 
 > **Resolution of record.** An earlier draft of this section collapsed both pools into one, on the reasoning that `economics/` never priced a separate quota. That was the wrong direction of travel: it made this document the sole outlier against four others. **`EULEN_UX_BLUEPRINT.md` is the authoritative basis, and it — together with `AIMWARE_CONCEPT.md` §4.8.4, `doc/USAGE_LIMIT_RESEARCH.md` §3.3, and `doc/PAPERGUIDE_RESEARCH.md` §12 — consistently specifies two pools.** The two agreed buckets are preserved. This document is realigned to them; no other document required a change. **[DECIDED — founder, 2026-08-21]**
 
-**The genuine consequence, which does not disappear by resolving the contradiction:** `economics/eulen_economics/buckets.py` implements only the two rolling-window buckets plus the overage ledger, and `usage_model.py` places `web_search_call` in the same action mix as every other action. **The per-tier COGS ceilings in `EULEN_UNIT_ECONOMICS.md` §5.1 were therefore derived with web search consuming general-pool credits.** A separate quota is additional cost the margin simulation has not priced. Two things follow:
-
-1. **The economics package is now the outlier, not this document.** It needs a third bucket to model what the product actually does. Recorded in §33.2 as an item against `economics/`, not against the architecture.
-2. **Per-tier web-search caps must be derived, and they are not free.** At the observed ≈$0.006/call (§18.3), a 20-call-per-5-day allowance is ~120 calls/month, or **~$0.72 against Idle's entire $1.00 monthly ceiling.** Sizing them is a real budget decision, reopened in §33.2.
+**Both pools are now sized and simulated.** The web-search windows in §18.1 keep the number of calls each tier bought when a call was costed at $0.006, rounded down to whole credits, and each request is charged its catalogued vendor price from this pool — Brave at $0.005 a request today. `economics/eulen_economics/buckets.py` models the web-search pool as its own pair of buckets beside the general pool and the overage ledger, and the worst-case bound in §18.1 includes it. **[DECIDED — founder, 2026-09-27; closes §33.2 items 8 and 9]**
 
 The separate quota is enforced by the same token-bucket mechanism as the general pool (§18.4) over the same 5-hour and 5-day windows — a third and fourth bucket keyed to the same user, not a different algorithm.
 
-### 18.3 Weights, and the auxiliary overhead
+### 18.3 The credit, and the price catalog
 
-Base action weights, **re-derived from measured traffic on 2026-09-22** (`eval/economics/`):
+**One credit is one tenth of a US cent of cost — `CREDIT_USD = $0.001` — and every action is charged exactly what it cost.** Not a message, not a token shape, not a peg to whichever model is serving this month. A student's charge for any action is the sum of the catalogued cost of every call it made and every vendor unit it consumed, divided by `CREDIT_USD` (`eulen/pricing/units.py`). **[DECIDED — founder, 2026-09-27]**
 
-| Action | Base weight | Was | Basis | Pool |
-|---|---|---|---|---|
-| Low-reasoning message | 1 | 1 | the peg, by definition | General |
-| Medium-reasoning message | **1.30** | 2.5 | **measured**, 216 turns | General |
-| High-reasoning message | **1.91** | 6 | **measured**, 216 turns | General |
-| Council deliberation | **≈9.56** | ≈30 | 5 × High (§13.5's model, unchanged) | General |
-| Attachment processing | **≈21.65** | ≈84 | $0.016 ÷ the peg — re-pegged, not re-measured | General |
-| Deep Research | **≈663** | ≈2,579 | $0.49 ÷ the peg — re-pegged; the $0.49 is still §33.2 item 2's stale basis | General |
-| **Web search call** | **≈8.12** | ≈32 | $0.006 ÷ the peg — re-pegged, not re-measured | **Web-search quota** (§18.2) |
+Three consequences follow, and each is a decision rather than an artefact:
 
-**The credit itself was mispriced, which is why every row moved.** One credit is *defined*
-as one Low-reasoning message, and that message was `ASSUMED 800 input tokens + 700 output`
-— `EULEN_UNIT_ECONOMICS.md` §1.2's own words, because no traffic existed. Measured over 216
-production turns it is 2,609 input / 433 cached / 3,199 output, costing **$0.000739 against
-the assumed $0.000174: the peg was 4.25× too low.** The two multipliers were also roughly
-double what they should be — the assumption scaled the whole turn with the dial, when the
-input is near-constant and only the output grows, sub-linearly. **[MEASURED — 2026-09-22]**
+1. **Students absorb model-price changes.** When a provider raises a price, the same action costs more credits and a window buys fewer of them; when it falls, more. Eulen's cost of a window is `capacity × $0.001` whatever the model — which is what makes §18.1's bound exact. **[DECIDED — founder, 2026-09-27]**
+2. **Purchased credits are valued when they are consumed**, at the price in force then — a purchased credit buys $0.001 of cost, never a number of messages. No balance is converted when a price changes. **[DECIDED — founder, 2026-09-27]**
+3. **Auxiliary calls are charged exactly, per call.** The router before a turn, and the memory judge and title after it, are priced like the answer and charged to the turn that caused them (§18.6). The additive `w_aux` coefficient, its initial 0.4, its 1.2 calibration of 2026-09-11 and its 0.8075 measurement of 2026-09-22 are superseded; the history is kept in `OPERATIONS.md` §7 and `eval/economics/REPORT.md`. **[DECIDED — founder, 2026-09-27]**
 
-**Rows that were not re-measured were still re-pegged.** Attachment, web search and Deep
-Research keep the same dollar figures they always had, divided by the corrected unit.
-Leaving them alone would have made each of them 4.25× dearer in real terms — a silent
-repricing of three capabilities nobody asked to reprice.
+**Rounding is always in Eulen's favour, and always negligible.** A charge is rounded up to the micro-credit ($10⁻⁹); a grant of purchased credits is rounded down; a hold is a whole number of credits, rounded up, and refunded to the exact charge. Nothing else is rounded.
 
-**Every dial now consumes its window at the same rate**, because a weight is its dial's
-measured cost over the peg and the dial cancels out. Before, a High turn was charged 7.2
-credits and cost 2.7 Low-equivalents while a Low turn was charged 2.2 and cost 1.8, so
-which dial a student preferred decided whether their window was profitable.
-`tests/eulen/accounts/test_ledger.py` asserts the equality. **[MEASURED]**
+**The price catalog is the only place a rate lives** (`eulen/pricing/catalog.toml`). Every model — chat, embedding, transcription — and every metered vendor (Azure Document Intelligence per page, Brave and OpenAlex per request) has an entry keyed by provider, model and service tier, with rates as exact decimal strings.
 
-**Every user-initiated turn additionally debits an auxiliary weight `w_aux`**, covering the model calls the turn causes but did not explicitly request — the router (every turn), the memory lifecycle judge, compaction when it fires, title generation on a thread's first turn, and skill suggestion. **[DECIDED — founder, 2026-08-21]**
+- **Append-only and effective-dated.** A price change is a new entry with a later `effective_from`; the entry it supersedes stays. A call is priced by the entry in force at the instant it started, so two workers either side of a rolling deploy agree.
+- **Versioned by content.** Each entry's `price_version` is a hash of its economic fields, pinned in `catalog.lock`; a changed or removed entry fails the test suite and `python -m eulen.pricing.catalog --check`. Every ledger line records the version it was priced at, so any charge can be recomputed exactly.
+- **Priced by the model that served.** A call is priced by `model_served`. A substitute the catalog does not price falls back to the requested model's rate, is logged at `error`, and is flagged on its line (`served_model_priced = false`) — which `tools.reconcile_invoice` reports — so a provider-side substitution is visible rather than silently mispriced.
+- **Refused at startup, not guessed at.** A process whose configured chat, embedding, transcription or billed OCR model has no catalogued price refuses to start (`eulen/pricing/readiness.py`), and readiness reports a price about to lapse.
 
-`w_aux` is **additive, not a multiplier**, because the auxiliary work does not scale with reasoning tier: the router runs on the internal rung whether the turn is Low or High, and the memory lifecycle judge examines the turn's content, not its reasoning depth. A multiplier would overcharge High-reasoning turns for work that costs the same on every turn.
-
-**Initial value: `w_aux = 0.4` credits per user turn**, then measured and recalibrated from the ledger (§25.2) at the first opportunity — this is a coefficient, held in the same configuration source as the bucket capacities, not a constant in code. The initial figure is an order-of-magnitude estimate: a router call on the internal rung against a warm prefix costs roughly $0.00003, and a memory-lifecycle judgement roughly $0.0001 when it fires, against a $0.00019 baseline message; title and compaction amortize to near-nothing per turn. **The real value could plausibly land anywhere between 0.2 and 0.8, and nothing but measurement will settle it.** **[ARCHITECTURE — §32.68]**
-
-**Re-measured to `w_aux = 0.8075` on 2026-09-22** (`eval/economics/`). 324 multi-turn threads across both languages and all three dials, with §25.2's per-call stream collected in process: the auxiliary work costs **$0.000597 per turn**, which is 0.8075 of the measured peg. It moved for two reasons pulling opposite ways — the peg it is expressed against grew 4.25×, which alone would have taken 1.2 to about 0.28, while the 2026-09-11 calibration could see only **half** the auxiliary work, because it read `credit_ledger` and the memory-lifecycle judge settles after the turn and never reaches that row. **The additive form is now measured rather than argued**: across the three dials the auxiliary cost is $0.000598 / $0.000607 / $0.000593, a spread under 2.5%, against a generation call that varies 1.9-fold over the same turns. **[MEASURED — supersedes the calibration below]**
-
-**Calibrated to `w_aux = 1.2` on 2026-09-11** (§33.1 item 2), *superseded — retained as the record of how the coefficient was set before it could be measured properly.* Measurement put the auxiliary work at **2.73 credits** on a turn that opens a thread and **1.88** on a follow-up — well outside the estimate, because the internal rung reasons at wire `low` by decision (§9.5). 1.2 is the lowest value, rounded up to one decimal, at which the heaviest measured turn costs no more per charged credit than `CREDIT_COST_USD` — the figure every tier's capacity was sized against, so below it a student at their limit breaks the tier's COGS ceiling — and it stays under the lightest turn's auxiliary cost, so no turn pays more for that work than it costs. Adopting the full 2.73 would have cut Medium turns per window by ~39% and overcharged every follow-up. The calculation was `tools/aux_calibration.py`, removed on 2026-09-22 with the selection rule it implemented; its output `eval/launch/aux_calibration.json` is kept as the record (`eval/economics/REPORT.md` §7.7). **[MEASURED]**
-
-**The consequence, stated plainly because it reduces disclosed generosity.** The bucket capacities in §18.1 are `[DECIDED]` and unchanged, so folding auxiliary cost in means **fewer messages per window**, not a bigger window. At the initial `w_aux = 0.4` a Low-reasoning turn reserved 1.4 credits, so Idle's 292-credit 5-hour window bought roughly 208 messages instead of 292. **At the calibrated 1.2 a Low turn reserves 2.2** — at least 132 per Idle window — and a Medium turn reserves 3.7 and is charged its measured own work plus 1.2, **3.23 credits: ~90 Medium turns per Idle window, against ~100 at the initial allowance.** If that is unacceptable against `AIMWARE_CONCEPT.md` §4.8.1's "more generous than typical market limits" calibration principle, the correct response is to revisit the bucket capacities, which is a founder decision this document does not make. **[DERIVED — flagged, not resolved]**
-
-**Credits remain a user-facing abstraction, not the ledger the margin math runs on.** Internal cost accounting tracks **real dollars per action** as the source of truth, because web search and attachment processing are priced by third-party APIs unrelated to Eulen's chat provider — so their *relative* credit weight moves whenever the chat baseline moves, even though their real dollar cost did not. **[EVIDENCE + DERIVED — `EULEN_UNIT_ECONOMICS.md` §2.3]**
+**The economics simulator reads the same catalog** (`economics/eulen_economics/catalog.py`), so the product and the model of the product price a token with the same number.
 
 ### 18.4 The enforcement algorithm
 
-**Two independent token buckets per user, refilling continuously, most-restrictive-wins.** A 5-hour bucket with capacity equal to the 5h limit refilling at `capacity / 5h`, and a 5-day bucket likewise. A request's credit-weighted cost is checked against **both** before admission; admitted only if both have sufficient balance; deducted from both on success. **[DECIDED — `doc/USAGE_LIMIT_RESEARCH.md` §1.4]**
+**Two independent token buckets per user, refilling continuously, most-restrictive-wins.** A 5-hour bucket with capacity equal to the 5h limit refilling at `capacity / 5h`, and a 5-day bucket likewise. A request's hold is checked against **both** before admission; admitted only if both have sufficient balance; deducted from both on success. **[DECIDED — `doc/USAGE_LIMIT_RESEARCH.md` §1.4]**
 
-Why token bucket and not the alternatives, restated because it is load-bearing: it is the only algorithm with **zero boundary effect by construction** (which is what "rolling window" actually means), it **natively supports variable-weight debits** (which heterogeneous action costs require), it is **O(1) storage per user per window**, and it is the exact mechanism the reference class Eulen models its overage on already uses.
+Why token bucket and not the alternatives, restated because it is load-bearing: it is the only algorithm with **zero boundary effect by construction** (which is what "rolling window" actually means), it **natively supports variable-size debits** (which exact, heterogeneous action costs require), it is **O(1) storage per user per window**, and it is the exact mechanism the reference class Eulen models its overage on already uses.
 
 Implementation: a **Redis Lua script** performs refill-check-deduct atomically, so the read-then-write non-atomicity that is the one real objection to token bucket cannot occur. Balances mirror to `credit_buckets` on settle (§4.4).
 
 ### 18.5 Reservation before work
 
-Credits are **reserved before any expensive work begins**, not debited after. A reservation carries the *estimated* weight for the action **plus `w_aux`** (§18.3), so the auxiliary calls a turn is about to cause are covered by the same admission check rather than discovered at settle time; §18.6 settles it against reality. This is what makes the per-user worst case in any window a closed-form number — `credits_allowed(window) × cost_per_credit` — rather than a probabilistic estimate, and there is no adversarial path around it short of a bug in the mechanism itself. **[DERIVED — `EULEN_UNIT_ECONOMICS.md` §4]**
+Credits are **held before any expensive work begins**, not debited after. A hold is a prediction, sized to decide whether the action may start; settlement charges what it actually cost and refunds the rest. **[DECIDED — founder, 2026-09-27; `eulen/pricing/holds.py`]**
 
-A cancelled or failed generation releases its reservation minus work actually performed.
+- **A chat turn holds the 95th percentile of the measured cost of a whole turn** — its answer and the router before it — for its reasoning dial, priced at *current* catalog prices from a calibration record that stores tokens, never dollars (`eulen/pricing/calibration/`, written by `tools.economics_calibration derive`). A price change therefore moves every hold with no re-measurement; a model change needs a new record. At today's prices a Low or Medium turn holds 3 credits and a High turn 5.
+- **A model with no calibration is not refused; it is held at its hard bounds** (`eulen/pricing/bounds.py`): every call it can make at its estimated input × 1.25 plus its full output cap. Larger, refunded all the same, and correct from the first turn.
+- **Deep Research and Council hold at hard bounds**, step by step and all at once respectively (§12.5, §13.5). **An upload holds one billed page before its bytes exist**, then tops up to the file's own bound — every page it could OCR and every second it could transcribe — once the file is inspected, and tops up again for its embeddings before they are made (`eulen/knowledge/ingestion/metering.py`). **Library material that did not arrive as an upload** — a pinned passage, an imported reference — holds its chunks' embedding bound (`eulen/workspace/indexing.py`).
+
+**An action that costs more than its hold is debited the difference, and a balance may go briefly negative** — repaid by refill, never forgiven and never spendable. This is what lets the hold be a percentile rather than a worst case. **How far negative is bounded**: a student may have at most **3** metered actions in flight (`metering_max_concurrent_actions`), and each can overrun only by its calls' hard bounds. A hold a dead process stranded stops counting after its 2-hour lease and is released by the `sweep_holds` job, which runs every 5 minutes; the unconsumed work is Eulen's (§18.9). **[DECIDED — founder, 2026-09-27]**
+
+A cancelled or failed action is released: the work it actually performed is re-attributed to Eulen (§18.9), and the student is charged nothing.
 
 ### 18.6 Settlement
 
-On completion, the provider's returned `usage` block (§9.3) gives real input, cached-input and output token counts. **Every auxiliary call carries the triggering turn's `reservation_id`**, so its tokens settle against that turn rather than floating unattributed — this is what makes `w_aux` measurable rather than merely assumed.
+On completion, the provider's returned `usage` block (§9.3) gives real input, cached-input and output token counts, and each vendor reports its units. **Every call an action causes is written as one `ledger_lines` row** carrying its `reservation_id`, a `step_key` unique within the action (so a retried job never charges twice), the `price_version` it was priced at, its exact `usd` and `credits`, and whose cost it is — `student`, or `platform` with a `cause`. **The action is charged the sum of its student lines, exactly**, and `credit_ledger` records what it held, what it was charged, its real dollar cost and the value of a credit at settlement. **[DECIDED — founder, 2026-09-27]**
 
-**What a user turn is charged is its own work plus `w_aux`: `min(weight, measured own work) + w_aux`.** The generation is settled against reality, and `w_aux` is kept as a flat charge rather than returned with the unused estimate, because most of what it pays for — the memory judge, the title — runs after the turn settles and moves no bucket (founder, 2026-08-26). Returning it would leave that work paid for by nobody and make the coefficient change no charge at any value, which is how settlement behaved until 2026-09-11. **[DERIVED]**
+**A turn's post-turn work is charged through a retention.** The memory judge and the title run after the answer. A settled turn keeps back the 95th percentile of their measured cost (1 credit today), charges them exactly as they report, and returns what is left when they finish or after 30 minutes, whichever is first (`auxiliary_retention_seconds`; `sweep_holds` closes a retention whose work never reported). A post-turn call that lands after its retention closed is still written and charged — never dropped — because it is still the student's cost.
 
-The ledger records `estimated_credits`, `settled_credits` and `real_cost_usd`, and the difference between the first two is a monitored metric: **a persistent gap means the credit weights no longer describe reality** — exactly the condition the recalibration trigger exists to catch. A user turn is compared on its weight alone: the post-turn calls `w_aux` covers never reach the ledger row, so `w_aux` is measured from §25.2's per-call stream instead (`tools.ledger --report w-aux`).
+**Late lines are routed by the action's state, under its row lock.** A line that arrives while the action is open is added to it; one that arrives after a settle is charged on its own; one that arrives after a release is Eulen's. Settle, release and every late write lock the `credit_ledger` row first, so a line can never land between a settlement's sum and its commit.
 
-One asymmetry is deliberate: **a settled cost above the reservation is absorbed, never charged retroactively.** A student is admitted on the reservation, and discovering afterwards that a turn cost more does not reach back into their balance — it corrects the coefficient for the next turn instead.
+**`ledger_lines` is the record; Tinybird is its analytical copy** (§25.2). Every freshly written line is streamed with its provider, model, `price_version`, attribution, cause and units, and a nightly job reconciles the two (§25.2).
 
 ### 18.7 Overage
 
@@ -1654,7 +1628,15 @@ On hitting a limit: **hard block, unless the user has paid overage credits avail
 
 Overage is architecturally a **third, non-time-based ledger** — topped up by purchase, never by refill — and the check order is: **5h bucket → 5d bucket → overage ledger.** **[DECIDED — `doc/USAGE_LIMIT_RESEARCH.md` §1.4]**
 
-**Overage markup: 1.4×** the tier's safety-margin-inclusive cost per credit — a modest markup, not sold at cost, and simulated to close most of the Deep-Research-on-Mach heavy-usage margin gap without being punitive. **[DECIDED — `EULEN_UNIT_ECONOMICS.md` §10.2]**
+**Overage markup: 1.4×** `CREDIT_USD` — a purchased credit sells for $0.0014 and buys $0.001 of cost, a fixed 28.57% margin on every one. **[DECIDED — `EULEN_UNIT_ECONOMICS.md` §10.2; re-based on the fixed credit, founder, 2026-09-27]**
+
+**The buyer bears the payment fee, and a reversed payment takes its credits back.** **[DECIDED — founder, 2026-09-27; `eulen/billing/service.py`]**
+
+- **A grant is net of Stripe's fee.** Credits are granted on the checkout's amount times the share that settled to Eulen (the balance transaction's net over its amount), divided by the overage price and rounded down — and only once the charge has settled, so an asynchronous payment is granted on `checkout.session.async_payment_succeeded`, never on the unpaid checkout.
+- **A refund takes back its proportional share**, cumulatively: Stripe reports the total refunded so far, so a second partial refund, or the same event delivered twice, moves nothing twice. Rounded up.
+- **A dispute holds back its share** when it opens. If it closes in Eulen's favour the credits are returned; if it is lost they are kept and the account's overage purchases are blocked (`purchases_blocked_at`), and overage stops being offered to it.
+- **A clawback may take the balance below zero** — credits a reversed payment bought and the student already spent. A negative balance pays for nothing, and the next purchase settles it.
+- **Every move goes through the live balance.** The overage balance lives in Redis and Postgres is its mirror (§4.4); a grant or clawback is applied by one atomic script that seeds a cold key from the locked mirror row and writes the answer back to it, so a purchase can neither be erased by the next settle nor resurrect credits already spent.
 
 Overage is **presented plainly at the moment of the block, never pre-sold or pushed proactively.** **[DECIDED — `EULEN_UX_BLUEPRINT.md` §10.5]**
 
@@ -1672,11 +1654,13 @@ The single sharpest complaint found across the entire competitive research was a
 
 **The governing attribution rule, per founder decision (2026-08-21):** *any action the model takes that is directly related to executing the model's operation in the course of fulfilling a user's prompt or request belongs to that user's buckets — including operations involving memory, where that memory is drawn from the user's buckets. Such records must never be classified as platform cost.*
 
-Three classification consequences follow, and they narrow this register further than §18.3 alone did:
+Three classification consequences follow:
 
-1. **Every memory-layer operation attributable to a user is billed to that user** — the lifecycle judge, fact embedding on write, and re-embedding after a panel edit alike. Memory is no longer split between `w_aux` and platform cost; it is user-attributed in full.
-2. **Marginal per-request retrieval cost is user-attributed**, because it is caused by fulfilling the request. A web-search call already carries its own weight against its own pool (§18.2); academic-source calls caused by a turn are attributed to that turn.
+1. **Every memory-layer operation attributable to a user is billed to that user** — the lifecycle judge, fact embedding on write, and re-embedding after a panel edit alike. Memory is not split between the student and platform cost; it is user-attributed in full.
+2. **Marginal per-request retrieval cost is user-attributed**, because it is caused by fulfilling the request. A web-search call is already charged its vendor price against its own pool (§18.2); academic-source calls caused by a turn are attributed to that turn.
 3. **Fixed subscription floors remain platform cost**, because they are paid whether or not any student makes a request. The dividing line in Group E below is therefore *marginal versus fixed*, not *external versus internal*.
+
+**Every item below is recorded, not just listed.** A cost Eulen absorbs is written as a `ledger_lines` row attributed to `platform`, and the Group B items carry a `cause` from a closed list — `citation_regeneration`, `structured_retry`, `failed_action` — so the register is a query over the ledger rather than a belief about it. **Group B is bounded per student**: one student can cause Eulen to absorb at most `absorbed_budget_fraction` (5%) of their tier's 5-day general capacity per rolling 5 days — Idle 20, Mach 33, Escape 102 credits. Once it is spent the optional items are skipped and the product degrades honestly (§10.12's uncited answer) rather than absorbing without limit, and §18.1's worst-case bound includes it. **[DECIDED — founder, 2026-09-27]**
 
 What remains here is the genuinely complete list of model-related cost Aimware absorbs rather than passing on. Each row states whether the tier COGS ceilings in `EULEN_UNIT_ECONOMICS.md` §5.1 account for it — the part that matters, because **every group but one sits entirely outside those ceilings and is invisible to the current margin simulation.**
 
@@ -1691,11 +1675,11 @@ What remains here is the genuinely complete list of model-related cost Aimware a
 
 | Item | Where | In the tier COGS ceiling? |
 |---|---|---|
-| Failed or errored generations | §20.5 releases the reservation; the provider may still have billed partial tokens | **No** |
-| Citation-enforcement corrective regeneration | §10.12's single retry after a verification failure — Eulen's own error, not the student's request | **No** |
-| Structured-output fallback retries | §9.6's JSON-mode retry when a route rejects `json_schema` | **No** |
-| Cancelled-run remainder | §12.3 settles against work performed; the unsettled portion is absorbed | **No** |
-| Provider retry after a transient failure | §20.5's circuit-breaker path | **No** |
+| Failed or errored generations | §20.5 releases the reservation; the provider may still have billed partial tokens | **Yes** — `failed_action`, inside the absorbed budget and the worst-case bound (§18.1) |
+| Citation-enforcement corrective regeneration | §10.12's single retry after a verification failure — Eulen's own error, not the student's request | **Yes** — `citation_regeneration`, inside the absorbed budget |
+| Structured-output fallback retries | §9.6's JSON-mode retry when a route rejects `json_schema` | **Yes** — `structured_retry`, inside the absorbed budget |
+| Cancelled-run remainder | §12.3 settles against work performed; the unsettled portion is absorbed | **Yes** — `failed_action` |
+| Provider retry after a transient failure | §20.5's circuit-breaker path | **Yes** — `failed_action` |
 
 **Group C — non-conversational model and embedding compute**
 
@@ -1707,7 +1691,7 @@ What remains here is the genuinely complete list of model-related cost Aimware a
 | Grobid reference extraction | §16.4, per academic PDF | **No** (CPU, not tokens) |
 | Cross-encoder reranking | §10.5, every grounded turn | **No** (CPU, not tokens) |
 
-**Memory operations are deliberately absent from Group C.** Under the attribution rule above they belong to the user's buckets in full — lifecycle judgements, embedding on write, and re-embedding after a panel edit — and are billed through `w_aux` (turn-triggered) or as a negligible direct debit (panel-initiated). They are recorded here only to make their absence legible rather than look like an oversight.
+**Memory operations are deliberately absent from Group C.** Under the attribution rule above they belong to the user's buckets in full — lifecycle judgements, embedding on write, and re-embedding after a panel edit — and are charged exactly, through the turn's retention (turn-triggered) or directly (panel-initiated). They are recorded here only to make their absence legible rather than look like an oversight.
 
 **Group D — development, evaluation and calibration spend**
 
@@ -1739,9 +1723,10 @@ Only the *fixed* component belongs here. Per-request cost against these same ven
 
 | Item | Fixed component (platform) | Marginal component (user's buckets) |
 |---|---|---|
-| ~~**Elicit**~~ | ~~The monthly seat, paid regardless of call volume~~ — the row is dead as of the 2026-09-18 removal (§33.2 item 1); nothing is paid for a seat nobody is buying | ~~Per-call cost, amortized into the Deep Research weight~~ — the weight still assumes it pending re-derivation (§33.2 item 2) |
-| **Firecrawl** | Plan minimum; unused credits are sunk | Per-page scrape cost caused by a turn |
-| **Web-search API** | Plan minimum | Per-call cost — already its own ≈8.12 weight against the web-search quota (§18.2) |
+| ~~**Elicit**~~ | ~~The monthly seat, paid regardless of call volume~~ — the row is dead as of the 2026-09-18 removal (§33.2 item 1); nothing is paid for a seat nobody is buying | ~~Per-call cost, amortized into the Deep Research weight~~ — the weight is gone; Deep Research is charged its exact calls (§12.5) |
+| **Firecrawl** | The plan fee; its included credits do not roll over | Credits a scrape consumed — one a page, one per PDF page parsed — caused by a turn or a monitoring task, at the extra-credit price of the plan the account is verifiably on (§18.11) |
+| **Web-search API** | Brave's $5 monthly credit; Tavily has no fee | Per-search cost — a Brave request or a Tavily credit, at its catalogued price against the web-search quota (§18.2) |
+| **Hosted browser** | The plan fee and its included hours | Session minutes — rung 3 of the fetch ladder, and an export's diagram render (§18.11) |
 | **OpenAlex** | $1/day free allowance per key | $1 per 1,000 searches beyond it (§10.7.2), caused by turns; a self-hosted snapshot converts this into Group C |
 | **Tinybird** | Ingestion for the cost ledger itself — §25.2, measuring cost costs money | — |
 
@@ -1751,17 +1736,67 @@ First, **the tier COGS ceilings cover Group E and the per-turn portion of nothin
 
 Second, **most of these are currently unmeasured.** §25.2's ledger is what converts this list from an inventory into a number, and every item above is tagged so it can be summed independently. **Groups A, B, C, E and F are tagged by `purpose`** (§9.4), which classifies request-path calls. **Group D is tagged by `activity`** (§32.72) — a second, independent dimension on the same stream, because a development experiment is not a kind of request-path call and `purpose` is closed. Both dimensions are on every row, so product cost and development cost are one `GROUP BY` apart rather than two systems.
 
-Third, and until recently the sharpest hole in the register: **several of these items are not billed in tokens, and the ledger could not represent them at all.** Group C's book-library OCR is billed per page and Group F's marginal components per request, so every one of them summed to zero — a zero that meant "the ledger has no shape for this" and read as "this cost nothing", against the item this very table calls the largest single line. §25.2's rows now carry a `cost_kind`, and a `vendor_call` records the vendor, its billing unit and the unit count alongside the dollars. The per-page and per-request lines below are therefore measurable the same way the token ones are, and a vendor whose unit price a deployment has not configured is reported as *unpriced units* rather than as free.
+Third, and until recently the sharpest hole in the register: **several of these items are not billed in tokens, and the ledger could not represent them at all.** Group C's book-library OCR is billed per page and Group F's marginal components per request, so every one of them summed to zero — a zero that meant "the ledger has no shape for this" and read as "this cost nothing", against the item this very table calls the largest single line. §25.2's rows now carry a `cost_kind`, and a `vendor_call` records the vendor, its billing unit and the unit count alongside the dollars. The per-page and per-request lines below are therefore measurable the same way the token ones are, and a vendor with no catalogued price is reported as *unpriced units* rather than as free — and is never called on a student's behalf (§18.3).
 
 **Two consequences of the attribution rule, surfaced rather than buried.**
 
 A recurring-monitoring run (§14.3) that finds nothing worth surfacing is **billed to the student**, because the work genuinely happened in service of a standing instruction they set up. That follows directly from the rule, but it means a student can spend credits on silence.
 
-**Group B is my reading of the rule's boundary, not something the rule states.** Failed generations, citation-enforcement regenerations, structured-output retries and provider retries all occur "in the course of fulfilling a user's request" by the letter — but none of them *fulfils* it, and charging a student for Eulen's own failure would cut against §18.6's rule that a settled overage is absorbed rather than charged back. **I have therefore kept them as platform cost.** If the intended reading is stricter — that any token spent on the request path is the user's regardless of outcome — this is the one group that moves, and it is a one-line change to the settle path.
+**Group B is my reading of the rule's boundary, not something the rule states.** Failed generations, citation-enforcement regenerations, structured-output retries and provider retries all occur "in the course of fulfilling a user's request" by the letter — but none of them *fulfils* it, and charging a student for Eulen's own failure would charge them for something they did not receive. **They are therefore platform cost**, recorded with a `cause` and bounded per student by the absorbed budget above. If the intended reading is stricter — that any token spent on the request path is the user's regardless of outcome — this is the one group that moves, and it is a one-line change to the settle path.
 
 ### 18.10 Priority
 
 Queue priority by tier — Standard (Idle), Priority (Mach), Highest (Escape), with Escape additionally receiving prioritized compute. This is an admission-control property, specified in §20.2. **[DECIDED — §4.9.2]**
+
+### 18.11 Every paid dependency, and what bounds it
+
+§18.9 says *whose* each cost is. This section says, for every paid or quota-bound thing Eulen touches, **how it bills, who bears it, and what stops it running away** — because a cost attributed correctly but unbounded is still a margin risk. Prices and billing terms are recorded with their sources in `eval/launch/price_catalog_evidence.json`, retrieved 2026-09-27. **[DECIDED — 2026-09-27]**
+
+**Usage-billed, per call — metered exactly, line by line (§18.6).**
+
+| Dependency | Bills | Price in the catalog | Borne by | Bounded in Eulen by | Bounded at the vendor by |
+|---|---|---|---|---|---|
+| **DeepInfra** — chat, embeddings, visual embeddings, transcription | tokens; audio seconds | per model, effective-dated | the student whose action caused it; Eulen for §18.9 A–D | holds and windows (§18.1, §18.5); 3 actions in flight; absorbed budget; admission at 200 concurrent (§20.2); spend fuse | account concurrency of 200; the account's spending limit |
+| **Azure Document Intelligence** — OCR | pages (`prebuilt-layout`) | $10 per 1,000 | the uploader; Eulen for the book library | the upload's page bound held before OCR (§18.5); per-file caps; spend fuse, which also stops the book-library run | the resource's own quota |
+| **Firecrawl** — fetch rung 2, §14.3 monitoring | credits: 1 a page, +1 per PDF page, none for a fetch that returned nothing | $5.00 per 1,000 — the highest extra-credit price of any self-serve plan, until the account's plan is verified (below) | the student | each scrape held at its bound before it runs, PDF parsing capped at `FIRECRAWL_PDF_MAX_PAGES` (4); pacing; spend fuse | the plan's credits and concurrency; HTTP 402 when auto-recharge is off |
+| **Firecrawl** — research index (§10.9 paper rung) | nothing: measured at zero credits across 500 calls | not charged | — | pacing | — |
+| **Brave** — web search | requests | $5 per 1,000 | the student, from the web-search pool | the discovery call held first; the web-search windows; pacing at 5/s; spend fuse | 50 queries a second |
+| **Tavily** — web search, the secondary provider | credits: basic search 1 | $8 per 1,000 | the student | as Brave; the request names `search_depth="basic"` rather than trusting a default | 1,000 requests a minute in production |
+| **OpenAlex** — academic search | searches; lookups free | $1 per 1,000 | the student | pacing, including a 900-call daily allowance; spend fuse | $1 a day free |
+| **Hosted browser** — fetch rung 3, diagram export | session minutes, rounded up, one-minute minimum | $2 per 1,000 minutes ($0.12/hour, Developer overage) | the student | each session held at its bound; one session per export however many diagrams; spend fuse | concurrency only — **the vendor has no caps and no cut-offs**, and a session left open bills for up to six hours |
+
+**Usage-billed, shared — platform overhead, bounded but not attributed.** These scale with use but no single request's share of them can be stated, so they are not charged to students; they are bounded instead.
+
+| Dependency | Bills | Borne by | Bounded by |
+|---|---|---|---|
+| **Upstash Redis** | per command ($0.20 per 100,000 on pay-as-you-go) | Eulen | the per-principal rate limit (§6.4); **run on a fixed plan**, so the bill is flat whatever a client does (`OPERATIONS.md` §7) |
+| **Cloudflare R2** | storage $0.015/GB-month; writes $4.50 and reads $0.36 per million; free egress | Eulen, for as long as a file is kept (§4.6) | the per-account storage allowance (`STORAGE_ALLOWANCE_BYTES`, 5 GB across chat attachments and Library uploads, the same on every tier, with no upgrade wording — **[DECIDED — founder, 2026-09-28]**); the presigned `PUT` signs the declared length, so the size checked is the size stored; an object whose bytes do not match its content address is deleted |
+| **Railway** | compute and egress per second | Eulen | fixed process counts and the admission semaphore |
+| **Supabase** | plan, disk over 8 GB, egress over 250 GB, auth users over 100,000 | Eulen | signup abuse controls (§6); the spend cap left on |
+| **Tinybird** | compute seconds and storage | Eulen | appends batched per settlement; ingestion never gates the work |
+| **Sentry** | events beyond the plan's quota | Eulen | spike protection and a spend cap (`OPERATIONS.md` §7) |
+| **Resend** | emails beyond the plan | Eulen | one email per notification a student opted into, only to their own verified address, and every notification follows an action their windows already bound (§17.4) |
+
+**Transaction-billed — Stripe.** 2.9% + $0.30 a card payment, +1.5% international, +1% currency conversion. **An overage buyer bears the processing fee**: credits are granted on what settled (§18.7). **Eulen bears what a buyer cannot be charged**: the fee on a refunded payment, which Stripe does not return, and $15 for every dispute received — returned if won. A lost dispute ends that account's overage purchases, which bounds how often either can recur.
+
+**Free, and kept free.** Crossref, arXiv, DOAJ, PubMed, Springer's free tier, Turnstile, the self-hosted Grobid and the disposable-domain list cost nothing per call. Each still has a pacing row (§32.73), because a free API's limits are enforced by revocation.
+
+**Six layers stop a cost running away, each for a failure the others cannot see.**
+
+1. **The student's windows** bound everything a student causes, exactly — a paid tier's worst month costs at most half its price (§18.1).
+2. **Holds taken step by step** bound any one action before it spends: a turn at its calibrated percentile, and every billed read, round and render at its hard bound just before it runs. A step the window cannot hold is never taken, and the action degrades rather than overruns (§18.5).
+3. **The absorbed budget** bounds what one student's failures can cost Eulen (§18.9).
+4. **Pacing** holds every vendor to its published rate and daily allowance, before a vendor has to (§32.73).
+5. **The spend fuse** is a daily dollar ceiling per billing account across every student and every platform job (`SPEND_CEILINGS_USD`, `eulen.accounts.fuse`). It is fed by every priced line and asked before every billed call — the pacer, the fetch ladder, the diagram render, uploads, the book-library run and the metered inference path — so it bounds what no window pays for: loops, defects, platform jobs, evaluation left running, more students at once than a contract was bought for. It warns at half, alerts at four-fifths, and at the ceiling closes the account until the UTC day turns; a closed account degrades exactly as an absent one does (§32.44). It fails open without a broker, like the pacing gate beside it, because the next layer holds.
+6. **Vendor-side limits** — DeepInfra's spending limit, Firecrawl's auto-recharge cap, a Browserbase project session timeout, Supabase's spend cap, Sentry's spike protection — are the backstop that holds even when Eulen's own process does not. Which to set, and to what, is `OPERATIONS.md` §7's checklist.
+
+**And the ledger is checked against the invoices**, so spend that escaped all of the above is found rather than assumed away: nightly against Tinybird, monthly against every provider's and vendor's invoice (`tools.reconcile_invoice --invoice … --vendor …`, §25.2). Two gaps are known and are closed only by that check: a Firecrawl scrape a client-side timeout abandoned but the vendor completed, and a hosted-browser session a crashed process left open. Both are bounded — the first by one scrape's credits, the second by the session timeout set at the vendor.
+
+**Free allowances are not netted per call.** OpenAlex's free dollar a day and Brave's free five dollars a month are account-level, so a student is charged the catalogued price and the allowance is Eulen's; the invoice reconciliation shows the difference. Firecrawl's included plan credits are the same kind of thing — the plan fee, paid whatever is used — so a credit is catalogued at its *marginal* price: what one more credit costs once the allotment is spent.
+
+**Firecrawl's price follows the plan, so the catalog follows the verified plan.** Extra credits are bought in 5 USD increments, and what an increment buys depends on the plan: 1,000 credits on Hobby, 2,000 on Standard, 2,500 on Growth, 5,000 on Scale — $5.00, $2.50, $2.00 and $1.00 per 1,000. The plan's "overage allowance" is headroom while a top-up settles, not a cheaper tier, and the Free plan cannot buy credits at all: past its allotment every scrape answers `402`. **Rule: a credit is priced at the extra-credit rate of the plan the account is verifiably on; until that is verified, at the highest such rate of any self-serve plan — Hobby's $5.00 per 1,000.** That price never understates what a credit costs, whichever self-serve plan the account turns out to be on; `tools.firecrawl_plan` reads the account's plan through Firecrawl's own usage endpoint, and a new effective-dated entry at the verified plan's rate stops the overcharge from the day the account moved onto it. No plan is established today — the only account ever measured was on the Free plan — so $5.00 is in force. **[DECIDED — 2026-09-28; source and arithmetic in `eval/launch/price_catalog_evidence.json`]**
+
+**What that price costs a search.** A hosted read is held at one scrape's bound — five credits, the page and four PDF pages — before it is made: $0.025, or 25 of a student's credits, refunded down to what the scrape actually used. A Mach 5-hour web-search window (34) therefore holds a search and one hosted read at a time, Escape's (83) a search and three, and Idle's (13) none: an Idle search reads only what the free rungs can. That is the price being honest about the plan nobody has chosen yet; a verified cheaper plan lowers every one of those holds.
 
 ---
 
@@ -1961,13 +1996,13 @@ This binds the backend in four concrete, testable ways, and they are the reason 
 
 ### 22.1.1 Equal to the student, not identical underneath
 
-**[DECIDED — founder, 2026-09-22]** §22.1's equality is a commitment about **what a student receives**: the same confidence, accuracy, polish and functional completeness, and the same charge for the same turn. It is **not** a claim that the two languages cost or behave identically inside the system, and no product rule — §18.3's weights, this section, or any other — should impose an equality the workload makes technically or economically false.
+**[DECIDED — founder, 2026-09-22]** §22.1's equality is a commitment about **what a student receives**: the same confidence, accuracy, polish and functional completeness, and the same *price* for the same work — the same catalogued rate per token, in either language. It is **not** a claim that the two languages cost or behave identically inside the system, and no product rule — §18.3's credit, this section, or any other — should impose an equality the workload makes technically or economically false.
 
 Two measured places where they differ, and what each one does about it:
 
 | Measured difference | What it is | What follows |
 |---|---|---|
-| Arabic costs **1.04×–1.37×** English per turn at the same setting, across seven reasoning levels (`eval/thinking/`, 756 settled turns) | more tokens for the same meaning under the served model's vocabulary | **The charge stays language-blind.** A student is never debited more for writing in Arabic — the cause is tokenization, not anything they did. The *margin* on `CREDIT_COST_USD` is instead sized against an all-Arabic population, so the business is solvent at either extreme of the mix (§18.1) |
+| Arabic costs **1.04×–1.37×** English per turn at the same setting, across seven reasoning levels (`eval/thinking/`, 756 settled turns) | more tokens for the same meaning under the served model's vocabulary | **The rate is language-blind; the charge is exact.** Until 2026-09-27 the charge per turn was language-blind too — a weight — and the margin on the peg-era `CREDIT_COST_USD` was sized against an all-Arabic population. The fixed-dollar credit charges every turn its exact catalogued cost (§18.3, founder, 2026-09-27), so an Arabic turn that tokenizes to more tokens is charged for them. **Resolved by founder decision, 2026-09-27: Arabic is charged exactly as implemented — its real catalogued cost at the one language-blind rate, with no subsidy, allowance or special pricing rule.** This supersedes the 2026-09-22 "same charge" reading (§32.75) |
 | `tiktoken` under-counts Arabic input by ~9% against the route's own tokenizer, and by ~1% for Latin script | the estimator is a stand-in for a vocabulary Eulen does not have, and the error is script-dependent | **The estimate is corrected per script** (§8.7). Before the correction, §8.4 truncated region B against an estimate that was within tolerance on 93.7% of English turns and **43.1%** of Arabic ones — so Arabic turns were packing more context than the system believed. A single language-blind constant could not fix that for both |
 
 The distinction is the same one §22.1 already draws for quality: *equal outcomes, measured separately.* An implementation that assumed the languages were identical underneath produced a worse Arabic experience, not an equal one. **[EVIDENCE — measured 2026-09-20 and 2026-09-22; `eval/thinking/REPORT.md` §6, `eval/economics/calibration.json`]**
@@ -2099,11 +2134,17 @@ Structured JSON logging with a request/generation correlation id threaded throug
 
 ### 25.2 The cost ledger
 
-**Every model call is recorded with its `purpose`, its input/cached-input/output token counts, and its real dollar cost** — user-visible generation, turn-attributed auxiliary calls, and platform-borne calls alike (§9.4, §18.3, §18.9).
+**Every model call and every metered vendor unit is recorded with its `purpose`, its units — input/cached-input/output tokens, audio seconds, pages or requests — the `price_version` it was priced at, its exact dollar cost and credits, and whose cost it is** — user-visible generation, turn-attributed auxiliary calls, and platform-borne calls alike (§9.4, §18.6, §18.9).
 
-This exists because Eulen's credit model (1 credit ≈ 1 Low-reasoning message) **now has one**: the 800-in/700-out baseline and the 2.5×/6× multipliers were replaced by measurement on 2026-09-22 (`eval/economics/`), leaving only the Deep Research amortization assumed (§33.2 item 2). Nothing separates internal traffic from student traffic in the cost picture without this. The ledger is what converts every one of those assumptions into a measurement at the recalibration trigger. **[EVIDENCE + ARCHITECTURE — synthesis §2.3, §5.6; §32.65]**
+**`ledger_lines` in Postgres is the record**, transactional and per student; every charge a student sees is the sum of their lines, and every line can be re-priced exactly from `catalog.toml` by its version. **Tinybird is the analytical copy**, streamed after the ledger commits with provider, model, `price_version`, attribution, cause, `estimated` and audio seconds — and allowed to fail without failing the work. **[DECIDED — founder, 2026-09-27]**
 
-Ledger rows go to Postgres (`credit_ledger`, transactional, per student) and to Tinybird (aggregate, per purpose), and the two are reconciled nightly.
+Three reconciliations keep the pieces honest, each a command rather than a belief:
+
+| Against | How | Where |
+|---|---|---|
+| **Postgres against Tinybird**, daily | The nightly `reconcile_cost_ledger` job compares every student-caused line of the previous UTC day — calls, tokens and dollars — with Tinybird's daily totals, two hours after the day ends; any difference is an `error` naming the field | `eulen/analytics/reconciliation.py` |
+| **The ledger against the provider's invoice**, monthly | `python -m tools.reconcile_invoice --month YYYY-MM --invoice MODEL=USD …` puts each invoiced model beside the stream's total for it, within a tolerance; a model on either side the other lacks is reported | `tools/reconcile_invoice.py` |
+| **Holds against measured turns**, on demand | `python -m tools.economics_calibration derive --check` re-derives every calibration record from the measured turns and fails if a committed record is stale | `eulen/pricing/calibration/` |
 
 ### 25.3 Metrics that gate quality
 
@@ -2112,7 +2153,10 @@ Monitored with alerts, because each one is an early signal of a specific regress
 | Metric | What it detects |
 |---|---|
 | Citation verification failure rate (§10.12) | Retrieval or prompt regression |
-| Estimated-vs-settled credit divergence (§18.6) | Credit weights no longer describing reality |
+| Hold overrun rate and size (§18.5) | A calibration record no longer describing the model's real turns — re-derive it |
+| Absorbed cost by `cause` (§18.9) | Eulen's own error rate rising — a citation, structured-output or failure regression |
+| Ledger-against-stream reconciliation (§25.2) | Lost analytics appends, or a line written outside the ledger |
+| Spend fuse warnings and trips (§18.11) | An account spending towards its daily ceiling — a loop, a defect, a platform job run too wide, or growth past the contract; a trip closes the account for the day |
 | Cached-vs-uncached input token ratio (§9.4) | A prefix-cache regression, i.e. a silent cost increase |
 | Retrieval capability-state distribution (§10.11) | A silo, an academic provider, or a search provider quietly failing |
 | Queue depth and wait time by priority class (§20) | Capacity pressure, and starvation of the Standard class |
@@ -2125,7 +2169,7 @@ Monitored with alerts, because each one is an early signal of a specific regress
 
 This is deliberately not the same thing as a data-portability feature. Its purpose is platform analysis — investigating a quality complaint end-to-end, reconstructing what a turn actually saw, building an evaluation set from real usage, or an abuse investigation — and its design follows from that purpose rather than from a compliance template.
 
-**Shape.** An internal job producing a single archive per account: newline-delimited JSON per table (`users` minus credentials, `threads`, `messages` including soft-deleted rows, `turn_requests` — every submission, including those withdrawn or refused before they became messages (§7.9) — `generations`, `message_citations`, `user_memories` including superseded rows, `library_items`, `documents` with revisions, `scheduled_tasks` and runs, `credit_ledger`, `notifications`), plus a **manifest of object-storage keys rather than the objects themselves** — the archive references attachments, it does not inline hundreds of megabytes of lecture recordings.
+**Shape.** An internal job producing a single archive per account: newline-delimited JSON per table (`users` minus credentials, `threads`, `messages` including soft-deleted rows, `turn_requests` — every submission, including those withdrawn or refused before they became messages (§7.9) — `generations`, `message_citations`, `user_memories` including superseded rows, `library_items`, `documents` with revisions, `scheduled_tasks` and runs, `credit_ledger`, `ledger_lines`, `notifications`), plus a **manifest of object-storage keys rather than the objects themselves** — the archive references attachments, it does not inline hundreds of megabytes of lecture recordings.
 
 **Five controls, because this is a bulk-PII operation and treating it casually is how one becomes an incident.**
 
@@ -2333,6 +2377,8 @@ Variable names are **provider-agnostic** (`REDIS_URL`, `OBJECT_STORAGE_ENDPOINT`
 
 Alembic migrations run as a release step, not at application boot. Every migration is **backward-compatible with the previous application version** (expand, then migrate, then contract in a later release), so a rollback never requires a down-migration against live data. Destructive column drops are separated by at least one release from the code change that stopped using them.
 
+**Migration 0018 (the exact-cost ledger) is expand-only.** It adds `ledger_lines`, the `library_indexing`, `memory_embedding` and `document_export` actions (a pinned passage's or imported reference's embeddings; a fact the student wrote or corrected in the memory panel; an export's diagrams drawn in the hosted browser), the settlement, overrun, absorbed and retention columns on `credit_ledger`, the payment-intent and refund/dispute columns on `overage_purchases`, and `purchases_blocked_at` on `overage_balances`. The held and charged credit columns keep their physical names (`estimated_credits`, `settled_credits`) behind renamed attributes, so the previous release still reads and writes them. `credit_usd` is null on every row written before it — those actions were charged in peg-era credits, which is what null means — and no balance is converted, because a purchased credit is valued when it is consumed (§18.3).
+
 ---
 
 ## 31. Consolidated Decision Log
@@ -2397,9 +2443,9 @@ Every architectural decision this document makes or carries, in one place. **Bas
 | 54 | Weekly recap | Fixed weekly cadence; no recap generated for an empty week; full content never share-gated | DECIDED blueprint §11.4 |
 | 55 | Notifications | Closed category enum; in-app SSE + email at MVP; transport-agnostic model | DECIDED blueprint §9.6 / ARCHITECTURE §32.56 |
 | 56 | Usage enforcement | Two continuous token buckets, most-restrictive-wins, atomic Lua; overage as a third non-time ledger | DECIDED §4.8 / usage-limit research §1.4 |
-| 57 | Credit values | Idle 166/541, Mach 416/1,353, Escape 999/3,248; 3.25× ratio; $0.00088/credit. **Rescaled 2026-09-22 to preserve delivered turns when the credit was re-pegged to measured cost** — a student's allowance is unchanged; the unit it is counted in is now truthful | DECIDED §4.8.1, founder 2026-09-22 / EVIDENCE `eval/economics/` |
+| 57 | Credit values | Idle 123/400, Mach 203/660, Escape 627/2,040; 3.25× ratio; 1 credit = $0.001. **Re-decided 2026-09-27 against an exact worst case of half the tier's price** (Mach $4.99 of $10, Escape $14.95 of $30); the peg-era 166/541, 416/1,353, 999/3,248 at $0.00088/credit are superseded | DECIDED §4.8.1, founder 2026-09-27 / §18.1 |
 | 58 | Reserve-then-settle | Reservation before work; settlement against provider `usage`; divergence monitored | DERIVED / ARCHITECTURE §32.65 |
-| 59 | Auxiliary model calls | **Billed to the triggering turn** via an additive `w_aux` (init 0.4; measured 0.8075 on 2026-09-22), measured from the ledger | DECIDED founder 2026-08-21 / ARCHITECTURE §32.68 |
+| 59 | Auxiliary model calls | **Billed to the triggering turn**, charged exactly per call; the additive `w_aux` is superseded | DECIDED founder 2026-08-21, 2026-09-27 / §32.68, §32.75 |
 | 60 | Overage | 1.4× markup; offered only at the moment of block | DECIDED unit economics §10.2 |
 | 61 | Billing | Stripe sole processor; annual + monthly, annual default; verify → persist raw → 200 → dispatch | DECIDED §4.9.4 / DERIVED |
 | 62 | Downgrade | Paused and resumable; dormancy computed, never materialised destructively | DECIDED blueprint §10.8 / ARCHITECTURE §32.58 |
@@ -2427,6 +2473,11 @@ Every architectural decision this document makes or carries, in one place. **Bas
 | 84 | Platform portability | No exclusive vendor; standard Postgres only, identity behind an interface, provider-agnostic connection strings | DECIDED founder 2026-08-21 / ARCHITECTURE §32.67 |
 | 85 | Source-priority hierarchy | Ranked sources, book library highest, fall through on absence; no source is a blocker or a failure | DECIDED founder 2026-08-21 / ARCHITECTURE §32.71 |
 | 86 | Cost attribution rule | Work serving a user's request — memory included — belongs to that user's buckets, never platform-cost | DECIDED founder 2026-08-21 / §18.9 |
+| 87 | The credit | **Fixed at $0.001 of cost**; every action charged its exact catalogued cost; holds refunded to it; windows sized to a 50%-of-price worst case | DECIDED founder 2026-09-27 / §18.1, §18.3, §32.75 |
+| 88 | Overage reversals | Grants net of the payment fee; refunds claw back proportionally; a lost dispute blocks purchases | DECIDED founder 2026-09-27 / §18.7 |
+| 89 | Company-borne cost protection | Every paid dependency catalogued in its own billing unit; billed reads held step by step; a daily spend fuse per billing account; signed upload lengths | DECIDED 2026-09-27 / §18.11, §32.76 |
+| 90 | Storage allowance | 5 GB of uploads per account, across chat and Library, counted once per distinct file; the same on every plan; never an upgrade prompt | DECIDED founder 2026-09-28 / §18.11 |
+| 91 | Firecrawl's catalogued price | The extra-credit rate of the verified plan; until verified, Hobby's $5.00 per 1,000, the highest of any self-serve plan | DECIDED 2026-09-28 / §18.11 |
 
 ---
 
@@ -2775,7 +2826,7 @@ Each record states the decision, the constraint that determines it, the alternat
 
 ### 32.57 Auxiliary calls are billed to their triggering turn — *this document's original decision, superseded*
 **Original decision (this document's first draft).** `router`, `memory_lifecycle`, `compaction`, `title` and `skill_suggestion` were platform cost, never debiting a student, on the reasoning that billing for a router which runs on every turn makes the credit unit meaningless.
-**Superseding decision (founder, 2026-08-21).** They are billed, folded into the credit weight of the turn that triggered them, implemented as the additive `w_aux` term (§18.3, §32.68).
+**Superseding decision (founder, 2026-08-21).** They are billed to the turn that triggered them — first through the additive `w_aux` term (§32.68), and since 2026-09-27 at their exact cost (§32.75).
 **Effect.** Platform-borne model cost is now limited to calls with no triggering turn, plus failures and Eulen's own corrections — §18.9 is the complete register. The `purpose` taxonomy and full ledger recording are unchanged; what changed is which side of the billing line each purpose falls on.
 **Recorded rather than deleted** so the reversal is legible to a later reader.
 **Governs.** §9.4, §18.3, §18.9, §25.2.
@@ -2853,7 +2904,8 @@ Each record states the decision, the constraint that determines it, the alternat
 **Residual dependency, stated honestly.** Password-credentialed accounts still need a hash export or a reset flow on an identity-provider migration (§32.4), and pgvector must exist on whatever Postgres is targeted. Neither is a platform lock-in; both are real work.
 **Governs.** §3, §4.1, §4.2, §5.2, §5.3, §30.2, §30.3.
 
-### 32.68 The auxiliary overhead is an additive, measured coefficient
+### 32.68 The auxiliary overhead is an additive, measured coefficient — *superseded by §32.75*
+*Retained as the record of how auxiliary cost was billed while a credit was a message. With a fixed-dollar credit every auxiliary call is charged exactly, and the coefficient has nothing left to approximate.*
 **Decision.** Auxiliary model calls are billed to their triggering turn (founder, 2026-08-21) through an **additive per-turn weight `w_aux`, initialised at 0.4 credits** and recalibrated from the ledger — to **0.8075 on 2026-09-22**, from 648 measured turns (§18.3, `eval/economics/`), superseding the 1.2 of 2026-09-11. Bucket capacities are unchanged. Supersedes §32.57, which is retained as a record of the reversal.
 **Constraint.** The founder decision fixes *that* auxiliary cost is billed; it does not fix *how*. Three mechanisms were available and they are not equivalent.
 **Ruled out.** (a) **Redefining 1 credit to mean a complete turn including overhead** — arithmetically identical, but it changes the credit values in `AIMWARE_CONCEPT.md` §4.8.1, which are `[DECIDED]`, so it would have this document silently editing a founder decision. (b) **A multiplier on each action weight** — overcharges High-reasoning turns, because the router runs on the internal rung and the memory judge examines content rather than reasoning depth, so the auxiliary cost does not scale with the tier. (c) **Metering each auxiliary call as its own student-visible action** — accurate and unusable: a student would watch their balance move for work they did not ask for and cannot see.
@@ -2967,6 +3019,20 @@ rather than leaving it to whichever phase notices.
 **Accepted consequence.** One more always-on process (`worker-interactive`), and a broker outage now refuses new turns honestly (`provider_unavailable`) instead of answering them in-request.
 **Governs.** §7.5, §7.9, §18.5, §20.5, §24.1, §24.2, §30.1.
 
+### 32.75 A credit is a fixed amount of cost, and every action is charged exactly
+**Decision.** One credit is $0.001 of cost. Every action is charged the exact catalogued cost of the calls and vendor units it consumed, written line by line to `ledger_lines`; a hold is a refunded prediction; a balance may go briefly negative, bounded by three concurrent actions. Windows are sized so a paid tier's worst month costs at most half its price. Students absorb model-price changes; purchased credits are valued when consumed. **[DECIDED — founder, 2026-09-27]**
+**Constraint.** A credit pegged to a message is pegged to a model and a price. Each price change re-denominated every balance; each new action needed a weight; auxiliary work needed a coefficient; and a window's worst case was a distributional estimate that measurement showed could exceed a tier's budget.
+**Ruled out.** (a) **Keeping the peg and re-deriving the weights more often** — every derivation is still an estimate, and a student's charge still moves with a calibration run rather than with what they did. (b) **Eulen absorbing price changes** — it makes a tier's cost unbounded in the one variable Eulen does not control. (c) **Converting purchased balances on a price change** — a purchased credit that buys a fixed amount of cost needs no conversion, and converting would have to pick a winner on every change. (d) **Holding every action at its worst case** — correct and unusable: a Low turn would hold its full output cap and a student near the end of a window could start almost nothing.
+**Accepted consequence.** Paid windows are smaller in real terms than the peg-era windows, and a student sees their balance move by exact, uneven amounts rather than whole messages. **A turn that tokenizes to more tokens is charged for them, in either language**: Arabic is charged its exact cost at the one language-blind rate, with no subsidy, allowance or special rule (founder, 2026-09-27), superseding §22.1.1's 2026-09-22 "same charge" reading.
+**Governs.** §12.5, §13.5, §18.1–§18.9, §25.2, §30.4.
+
+### 32.76 Every paid dependency is catalogued, and every one has a ceiling
+**Decision.** Every vendor the product calls is priced in the catalog in the unit it bills — Firecrawl and Tavily in their own credits, the hosted browser in session minutes — and a vendor with no price is never called for a student. Every billed read is held at its bound just before it is made. A daily dollar ceiling per billing account, fed by every priced line and asked before every billed call, closes an account for the rest of the UTC day when reached. Stored uploads are bounded by one allowance for every account, and a presigned upload signs its declared length. **[DECIDED — 2026-09-27]**
+**Constraint.** §18.1 bounds a student's own spend exactly, and that is the larger part of the bill. What it cannot see is spend no window pays for — platform jobs, retries, loops, defects, growth past a contract — and costs that are not actions at all, such as storage kept indefinitely. Two vendors were metered in the wrong unit, one billed rung was not metered at all, and a hosted browser with no vendor-side cap was reachable from a student's search.
+**Ruled out.** (a) **A monthly budget per account** — a month is too long to notice a runaway in; a day bounds the damage to a day's ceiling. (b) **Closing the product when any account trips** — the fuse closes the account it counts, so web search can pause while chat continues. (c) **A storage allowance per tier** — §7.6's per-file cap carries a founder decision against tier multipliers and upgrade prompts, and the aggregate follows it; the 5 GB allowance for every account is confirmed product policy (founder, 2026-09-28). (e) **Pricing Firecrawl at an assumed plan** — the catalog prices the verified plan, or the most expensive self-serve plan until one is verified, so no plan is ever assumed into a student's charge. (d) **Netting free allowances per call** — an allowance is the account's, not any one request's, and the invoice reconciliation is where the difference shows.
+**Accepted consequence.** A tripped account degrades what it serves for the rest of the day, for every student; ceilings must be raised as the paying cohort grows, and `OPERATIONS.md` §7 says when.
+**Governs.** §16.4.1, §18.9, §18.11, §25.2, §25.3, §32.73.
+
 ## 33. Open Items
 
 The founder decision round of **2026-08-21** closed nine of the sixteen items this register previously carried, and changed the character of the rest. What remains divides into two kinds, and conflating them is how an open item stops being tracked:
@@ -2981,7 +3047,7 @@ The founder decision round of **2026-08-21** closed nine of the sixteen items th
 | # | Item | What it decides | How it is settled |
 |---|---|---|---|
 | 1 | **Arabic OCR / parsing acceptance gate** | The ingestion engine (§10.3.4) | KITAB-Bench + Misraj-DocOCR + 20–30 real scanned Jordanian pages including phone captures + ~10 digital Arabic PDFs, scored on reading order, text fidelity and table structure with `pdfplumber` as the measurement harness, then re-scored through §10.13's Tier 1. **Must now also cover handwriting**, since §7.6 accepts handwritten notes from day one. ~3–4 days. **Still the highest-priority experiment in the program.** Bounded downside: page images are retained (§4.3), so a wrong engine costs re-OCR compute, not re-scanning — **the genuinely irreversible variable is scan capture quality, which should be standardised before the first university is scanned** |
-| 2 | **`w_aux`, the auxiliary overhead coefficient** | Effective messages per window (§18.3) | Measured directly from §25.2's ledger as soon as real traffic exists; initialised at 0.4, measured **0.8075** on 2026-09-22. **If the measured value moves effective headroom far from §4.8.1's generosity principle, that returns to the founders** — it becomes a bucket-sizing question, not a coefficient question |
+| 2 | ~~**`w_aux`, the auxiliary overhead coefficient**~~ | ~~Effective messages per window (§18.3)~~ | **CLOSED 2026-09-27 — superseded.** Auxiliary calls are charged exactly (§18.6); the coefficient's measurement history is kept in `OPERATIONS.md` §7. What is still empirical is each model's hold calibration, re-derived by `tools.economics_calibration derive` and checked by `--check` |
 | 3 | **Throughput and latency at the real 256K operating point** | The §20.2 concurrency semaphore, and whether 256K is practical at all | Direct load test against the DeepInfra endpoint at realistic RAG-loaded prompt lengths. Safe default until then: assemble at a lower practical budget — the 256K figure is a ceiling, so operating below it contradicts nothing |
 | 4 | **Prefix-cache behaviour and pricing on the real route** | The size of Council's cost saving (§32.32) | **Precondition settled 2026-08-25: the route does report cached input separately, in whole 1,024-token blocks** — an identical 1,332-token prefix replayed came back as 308 uncached + 1,024 cached, so §32.32's saving is measurable and §25.3's cached-versus-uncached ratio is a live metric rather than a constant zero. A prefix *below* one block reports zero however often it is replayed, which is a threshold rather than an absence — a measurement taken under it answers nothing. **Settled 2026-09-10:** DeepInfra prices cached input at $0.015/M against $0.06/M uncached (`INFERENCE_CACHED_INPUT_PRICE_PER_MILLION=0.015`), and Council's trailing-role layout caches 62.4% of its input, saving 46.8% of a fan-out's input cost (`eval/launch/prefix_cache.json`) |
 | 5 | **Pixel-space retrieval as a ranking signal** | Whether OCR-then-chunk is the right pipeline (`EULEN_REPO_RESEARCH_SYNTHESIS.md` §2.13's documented non-comparison) | A bounded experiment on ~50 books in both languages: visual embeddings for ranking, OCR text for quoting. **The one bounded case:** the served model is text-only, so an outcome requiring a vision-capable model would touch the `[DECIDED]` provider/model pairing (§4.2.1) and returns to the founders rather than being adopted. **Settled 2026-09-16 — `do not adopt`, and the bounded case never fired:** pixels reached the ranker and never the generator, so the pairing was untouched. On 74 documents, 6,026 pages and 859 human-written queries, the pre-registered `fusion` arm gained **+0.0086** nDCG@10 pooled, interval **[−0.0525, 0.0608]** containing zero, with Arabic significantly worse (**−0.1282**). Two pre-specified arms the rule did not name — `visual+text` (**+0.1480** pooled) and `fusion+text` (**+0.1101**) — beat text significantly in *both* languages, and on table/figure evidence the image arm gains **+0.2157**. Recorded as the substantive finding and as what a confirmatory run should pre-register, not as an adoption (`eval/launch/pixel_retrieval.json`) |
@@ -2996,14 +3062,14 @@ The founder decision round of **2026-08-21** closed nine of the sixteen items th
 
 | # | Item | Status | What it blocks | What closes it |
 |---|---|---|---|---|
-| 1 | ~~**Elicit's actual licensing terms and cost for an embedded, multi-user product**~~ | **CLOSED by founder decision, 2026-09-18 — Elicit is removed as a dependency and as a candidate.** Elicit never answered the Enterprise-plan enquiry; its remaining commercial plans do not meet Eulen's production requirements and there is no usable free API plan. The question is therefore moot rather than open: there is no contract to establish. **The pre-re-peg Deep Research weight loses its basis with it** — that number was `$49/month ÷ an assumed 100 calls/month`, the seat it amortised is not being bought, and the weight was re-pegged to **≈663** on 2026-09-22 | Nothing. It previously blocked item 2 | **Closed, and the bookkeeping is done**: the `ElicitProvider` module, its `elicit_api_key` setting, its `pacing.POLICIES` row and every directly related reference, test and stale doc mention were removed in a dedicated dead-code cleanup. What remains is item 2 — the Deep Research weight must still be re-derived from what Deep Research actually costs without an Elicit seat |
-| 2 | **Numeric "limited" Deep Research allowance on Mach** | **Still deferred, but no longer pending item 1.** The founder decision of 2026-09-18 removed the dependency; what this now needs is the re-derived Deep Research cost, not a vendor's answer | Enforcing Mach's gate with a real number | An `economics/` sweep adding a per-tier cap parameter against Mach's margin, once Deep Research's cost is re-derived without the Elicit seat |
+| 1 | ~~**Elicit's actual licensing terms and cost for an embedded, multi-user product**~~ | **CLOSED by founder decision, 2026-09-18 — Elicit is removed as a dependency and as a candidate.** Elicit never answered the Enterprise-plan enquiry; its remaining commercial plans do not meet Eulen's production requirements and there is no usable free API plan. The question is therefore moot rather than open: there is no contract to establish. **The pre-re-peg Deep Research weight loses its basis with it** — that number was `$49/month ÷ an assumed 100 calls/month`, the seat it amortised is not being bought, and the weight was re-pegged to **≈663** on 2026-09-22, then removed on 2026-09-27 | Nothing. It previously blocked item 2 | **Closed, and the bookkeeping is done**: the `ElicitProvider` module, its `elicit_api_key` setting, its `pacing.POLICIES` row and every directly related reference, test and stale doc mention were removed in a dedicated dead-code cleanup. Item 2 is closed too: Deep Research is charged its exact calls (§12.5) |
+| 2 | ~~**Numeric "limited" Deep Research allowance on Mach**~~ | **CLOSED by founder decision, 2026-09-27 — one run per rolling 5 days** (§12.4) | Nothing | Enforced by `deep_research_mach_run_cap_per_5d`; a run is charged its exact cost against Mach's windows besides |
 | 3 | **Arabic-*specialist* index access** | **Narrowed, not closed** (§10.7.1). The free path exists and is in MVP — DOAJ and OpenAlex, both verified by live call 2026-08-21. What remains unreachable is e-Marefa, Shamaa and Arcif, all subscription or negotiated with no public API found | Nothing today. Arabic academic grounding works through the free path with local language verification | A licensing conversation, if depth of Arabic coverage ever justifies one. Same class as Scopus/IEEE/ScienceDirect |
 | 4 | **Memory handling on university/major change** | Tone decided upstream, mechanics deliberately left open (`EULEN_UX_BLUEPRINT.md` §5.10, §14) | Nothing — §11.7 ships the reversible interim (supersede, neither delete nor blend) | A product decision; either eventual answer is implementable from a preserved row |
-| 5 | **Bucket capacities, if `w_aux` measures high** | Consequential rather than open today: the capacities are `[DECIDED]` and unchanged, but §18.3 reduces effective messages per window by the overhead ratio | Nothing today | A founder decision, and only if the measured overhead makes the effective allowance fall short of §4.8.1's calibration principle |
+| 5 | ~~**Bucket capacities, if `w_aux` measures high**~~ | **CLOSED by founder decision, 2026-09-27.** The capacities are re-decided against an exact worst-case bound (§18.1) and `w_aux` is superseded | Nothing | — |
 | 6 | **Study-group usage attribution and permission model** | Resolved **here** (§16.5, §32.55) after being deferred by `EULEN_UX_BLUEPRINT.md` §7.7. Creation tier, membership tier and invite model are now founder-decided; these two are not | Nothing | Listed so it reads as answered-by-this-document rather than assumed. Overturnable |
-| 8 | **Per-tier web-search caps** | **Reopened 2026-08-21.** The two-pool model is authoritative (§18.2), so a separate quota needs per-tier numbers that no document supplies | Enforcing the web-search quota with real values | An `economics/` derivation once that package models a third bucket (item 9). At ~$0.006/call, ~120 calls/month is ~$0.72 against Idle's entire $1.00 ceiling — the sizing is a real budget call, not arithmetic |
-| 9 | **`economics/` models one pool, the product has two** | **Surfaced 2026-08-21.** `buckets.py` implements two rolling-window buckets plus overage; `usage_model.py` puts `web_search_call` in the general action mix. The per-tier COGS ceilings were derived on that basis | Trusting the simulated margins once a separate web-search quota is funded | Adding a third bucket to `economics/` and re-running `run.py`. **This is a gap in the package, not in the architecture** |
+| 8 | ~~**Per-tier web-search caps**~~ | **CLOSED by founder decision, 2026-09-27** — Idle 13 / 45, Mach 34 / 112, Escape 83 / 270 credits (§18.1, §18.2), inside the worst-case bound | Nothing | — |
+| 9 | ~~**`economics/` models one pool, the product has two**~~ | **CLOSED** — `economics/eulen_economics/buckets.py` models the web-search pool as its own buckets, at the decided caps | Nothing | — |
 | 7 | **Billing a no-result recurring-monitoring run** | Surfaced by §18.9 as a direct consequence of billing caused work | Nothing — runs are billed today | A product call on whether a student should spend credits on silence. One line in the settle path either way |
 
 ### 33.3 Closed by the 2026-08-21 decision round

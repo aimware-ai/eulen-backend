@@ -129,6 +129,32 @@ def test_a_speaker_who_never_pauses_is_still_bounded() -> None:
 # ------------------------------------------------------------------- the transcription ---
 
 
+DURATION = 61.2
+"""Seconds of audio the recorded provider reports having transcribed."""
+
+
+def test_the_billed_duration_is_read_from_the_provider_and_rounded_up() -> None:
+    """§18.9: a transcription is charged per second the provider billed, so the engine asks
+    for the shape that reports them and keeps the figure, rounded up to the second."""
+    seen: dict[str, str] = {}
+    document = _transcribing(TRANSCRIPT, seen=seen).parse(b"ID3 audio bytes", language="en")
+
+    assert "verbose_json" in seen["body"]
+    assert document.billed_audio_seconds == 62
+    assert document.billed_model == "whisper-large-v3"
+
+
+def test_a_transcript_with_no_billable_duration_is_refused() -> None:
+    """A transcription nobody can charge for is refused as a parse failure, which releases
+    the student's hold, rather than served for free."""
+
+    def no_duration(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"task": "transcribe", "text": TRANSCRIPT})
+
+    with pytest.raises(DocumentParseError, match="billable duration"):
+        _transcribing(TRANSCRIPT, handler=no_duration).parse(b"ID3 audio bytes", language="en")
+
+
 def test_a_transcript_becomes_unpaginated_blocks() -> None:
     """Audio has no page 3, and §10.4's rectangle addressing belongs to the paginated
     corpus. What a citation to a transcript carries is the verbatim span."""
@@ -195,7 +221,11 @@ def _transcribing(
         if seen is not None:
             seen["url"] = str(request.url)
             seen["body"] = request.content.decode("utf-8", errors="replace")
-        return httpx.Response(200, text=transcript)
+        # `verbose_json`, the shape the engine asks for because only it reports the billed
+        # duration (`eval/launch/price_catalog_evidence.json`).
+        return httpx.Response(
+            200, json={"task": "transcribe", "text": transcript, "duration": DURATION}
+        )
 
     respond = handler if handler is not None else answer
     return TranscriptionEngine(

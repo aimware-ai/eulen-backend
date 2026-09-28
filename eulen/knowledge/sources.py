@@ -293,6 +293,15 @@ class SourceRequest:
     """Whose material the personal rung may read (§32.21). Never a hint: the rung filters
     on it, and a rung that ignored it would return another student's uploads."""
 
+    reservation_id: uuid.UUID | None = None
+    """The student action this consultation's costs are charged to (§18.6, §18.9).
+
+    A rung that bills — an OpenAlex search, a web search, a book-library page query —
+    reports what it spent against this id (`CreditService.record_use`), so the turn or
+    Deep Research run that caused it is charged for it exactly. `None` exactly when there is
+    no student action — the evaluation harness, a fixture, a background sweep — and then
+    what a rung spends is recorded as Eulen's."""
+
     shared: bool = False
     """Whether the answer this consultation grounds is read by a whole study group (§16.5).
 

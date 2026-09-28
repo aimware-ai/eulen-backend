@@ -42,10 +42,14 @@ import asyncio
 import json
 import logging
 import re
+import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from eulen.pricing.bounds import billed_minutes
 
 logger = logging.getLogger(__name__)
 
@@ -337,11 +341,24 @@ requires of this feature."""
 
 
 @dataclass(frozen=True, slots=True)
+class RenderedDiagrams:
+    """One export's Mermaid diagrams as SVG, by the caller's own key, and the hosted-browser
+    minutes the session was billed for — `0` where no session was opened."""
+
+    svgs: Mapping[int, bytes]
+    minutes: int
+
+
+@dataclass(frozen=True, slots=True)
 class MermaidRenderer:
-    """Renders a validated Mermaid specification to SVG, over a hosted Chromium reached
+    """Renders validated Mermaid specifications to SVG, over a hosted Chromium reached
     by CDP — the same client `eulen/knowledge/external/fetch.py`'s rung 3 already uses,
     on Eulen's own connection rather than the fetch ladder's (see this module's
     docstring for why the two are not the same variable).
+
+    **One session per export, however many diagrams it holds.** The hosted browser bills
+    per session minute with a one-minute minimum, so a session per diagram would bill a
+    ten-diagram document ten minutes for seconds of work (§18.9).
     """
 
     cdp_url: str | None
@@ -351,41 +368,60 @@ class MermaidRenderer:
     def is_configured(self) -> bool:
         return bool(self.cdp_url)
 
-    async def render(self, spec: MermaidSpec) -> bytes | None:
-        """The diagram's SVG, or `None` where rendering is unavailable or failed.
+    def minutes_bound(self, count: int) -> int:
+        """The most minutes rendering `count` diagrams can be billed: the connection and
+        each diagram, every one bounded by the render timeout."""
+        return billed_minutes(self.timeout_seconds * (count + 1))
 
-        Never raises: an unrenderable diagram degrades the export that would have
-        embedded it, and a caller that could not tell "not configured" from "the
-        specification broke the renderer" would have to guess which — this collapses
-        both into the one honest fact a caller needs, which is that there is no SVG.
+    async def render_all(self, specs: Mapping[int, MermaidSpec]) -> RenderedDiagrams:
+        """Every diagram that rendered, and the minutes the session was billed for.
+
+        Never raises: an unrenderable diagram degrades the export that would have embedded
+        it to its labelled source, and a caller that could not tell "not configured" from
+        "the specification broke the renderer" would have to guess which. The session is
+        billed from the moment it opens, whatever happens after, so its minutes are
+        reported even when every diagram in it failed.
         """
-        if self.cdp_url is None:
-            return None
+        if self.cdp_url is None or not specs:
+            return RenderedDiagrams(svgs={}, minutes=0)
+        svgs: dict[int, bytes] = {}
+        opened: list[float] = []
         try:
-            return await asyncio.wait_for(self._render(spec), timeout=self.timeout_seconds)
+            async with asyncio.timeout(self.timeout_seconds * (len(specs) + 1)):
+                await self._render(specs, svgs, opened)
         except Exception:
-            logger.warning("Mermaid render failed; the diagram embeds as text only", exc_info=True)
-            return None
+            logger.warning("Mermaid rendering failed; diagrams embed as text only", exc_info=True)
+        minutes = billed_minutes(time.monotonic() - opened[0]) if opened else 0
+        return RenderedDiagrams(svgs=svgs, minutes=minutes)
 
-    async def _render(self, spec: MermaidSpec) -> bytes:
+    async def _render(
+        self, specs: Mapping[int, MermaidSpec], svgs: dict[int, bytes], opened: list[float]
+    ) -> None:
         from playwright.async_api import async_playwright
 
-        assert self.cdp_url is not None, "render() checks configuration before calling this"
-        html = _mermaid_page(spec.text)
+        assert self.cdp_url is not None, "render_all() checks configuration before this"
+        wait = self.timeout_seconds * 1000
         async with async_playwright() as driver:
-            browser = await driver.chromium.connect_over_cdp(
-                self.cdp_url, timeout=self.timeout_seconds * 1000
-            )
+            browser = await driver.chromium.connect_over_cdp(self.cdp_url, timeout=wait)
+            opened.append(time.monotonic())
             try:
                 context = await browser.new_context()
                 page = await context.new_page()
-                await page.set_content(html, timeout=self.timeout_seconds * 1000)
-                await page.wait_for_selector("#diagram svg", timeout=self.timeout_seconds * 1000)
-                svg = await page.eval_on_selector("#diagram svg", "node => node.outerHTML")
+                for key, spec in specs.items():
+                    try:
+                        await page.set_content(_mermaid_page(spec.text), timeout=wait)
+                        await page.wait_for_selector("#diagram svg", timeout=wait)
+                        svg = await page.eval_on_selector("#diagram svg", "node => node.outerHTML")
+                    except Exception:
+                        logger.warning(
+                            "A Mermaid diagram failed to render; it embeds as text only",
+                            exc_info=True,
+                        )
+                        continue
+                    svgs[key] = str(svg).encode("utf-8")
                 await context.close()
             finally:
                 await browser.close()
-        return str(svg).encode("utf-8")
 
 
 def _script_safe_json(value: str) -> str:

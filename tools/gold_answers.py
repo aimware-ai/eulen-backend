@@ -118,8 +118,13 @@ class RecordingRunner(TurnRunner):
         self._grounding: retrieval.Grounding | None = None
         self._assembly: assembly.Assembly | None = None
 
-    async def ground(self, prepared: Prepared, decision: Any) -> retrieval.Grounding:
-        grounding = await super().ground(prepared, decision)
+    async def ground(
+        self,
+        prepared: Prepared,
+        decision: Any,
+        reservation_id: uuid.UUID | None = None,
+    ) -> retrieval.Grounding:
+        grounding = await super().ground(prepared, decision, reservation_id)
         self._grounding = grounding
         return grounding
 
@@ -310,6 +315,7 @@ async def generate(
                 scratch,
                 BucketEngine(redis),
                 build_cost_ledger_stream(scratch, http),
+                database=database,
                 overage_purchasable=False,
             )
             inference = build_inference_runtime(scratch, database, redis, metering)

@@ -16,19 +16,26 @@ first wrong is what was happening.
 from __future__ import annotations
 
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import cast
+from decimal import Decimal
+from typing import Any, cast
 
 import pytest
 
 from eulen.accounts.credits import CreditService
-from eulen.accounts.ledger import Purpose
-from eulen.accounts.metering import Action
+from eulen.accounts.ledger import Purpose, Reservation
+from eulen.accounts.metering import Action, Pool
+from eulen.accounts.subscriptions import Subscription
 from eulen.analytics.activity import Activity
 from eulen.analytics.vendors import Vendor
+from eulen.data.engine import Database
 from eulen.knowledge.ingestion.azure_ocr import AZURE_DOCUMENT_INTELLIGENCE_ENGINE
 from eulen.knowledge.ingestion.batch import BookLibraryIngestor
+from eulen.knowledge.ingestion.metering import UploadMetering
+from eulen.knowledge.ingestion.parsers import ParsedDocument
 from eulen.knowledge.ingestion.pipeline import Extraction
 from eulen.knowledge.ingestion.registry import AcceptedType
 from eulen.knowledge.ingestion.runtime import BILLED_OCR_ENGINES, OCR_ENGINES
@@ -155,39 +162,60 @@ class TestTheBookLibrary:
         await unmetered._record_ocr_pages(extraction(AZURE_DOCUMENT_INTELLIGENCE_ENGINE, (1, 2, 3)))
 
 
-class TestTheAttachmentPath:
-    async def test_a_students_scanned_upload_is_attributed_to_them(self) -> None:
-        """§18.9's attribution rule: the pages were read for one student's file, so the row
-        names them — without changing what §18.3's attachment weight charged."""
-        from eulen.chat.ingestion import AttachmentIngestor
+class TestTheUploadPath:
+    async def test_a_students_scanned_pages_are_charged_to_their_upload(self) -> None:
+        """§18.9's attribution rule: the pages were read for one student's file, so they
+        are charged to that upload's hold — and only the pages a billed engine read."""
+        settled: dict[str, Any] = {}
 
-        ledger = RecordingCredits()
-        owner = uuid.uuid4()
-        recorded: list[uuid.UUID | None] = []
+        class Credits:
+            def prices_vendor(self, vendor: Vendor, at: datetime) -> bool:
+                return True
 
-        async def capture(**kwargs: object) -> None:
-            recorded.append(cast("uuid.UUID | None", kwargs.get("user_id")))
-            await ledger.record_vendor_call(**kwargs)  # type: ignore[arg-type]
+            async def settle(self, session: object, subscription: object, **kwargs: Any) -> None:
+                settled.update(kwargs)
 
-        ingest = cast(
-            "AttachmentIngestor",
-            type(
-                "Stub",
-                (),
-                {
-                    "credits": type("C", (), {"record_vendor_call": staticmethod(capture)})(),
-                    "_record_ocr_pages": AttachmentIngestor._record_ocr_pages,
-                },
-            )(),
+        class Sessions:
+            @asynccontextmanager
+            async def session(self) -> AsyncIterator[None]:
+                yield None
+
+        metering = UploadMetering(
+            credits=cast("CreditService", Credits()),
+            database=cast("Database", Sessions()),
+            ocr_engine=AZURE_DOCUMENT_INTELLIGENCE_ENGINE,
+            transcription_model=None,
+        )
+        reservation = Reservation(
+            id=uuid.uuid4(),
+            user_id=uuid.uuid4(),
+            action=Action.ATTACHMENT_PROCESSING,
+            pool=Pool.GENERAL,
+            credits=Decimal(1),
+            from_overage=False,
         )
 
-        await ingest._record_ocr_pages(
-            extraction(AZURE_DOCUMENT_INTELLIGENCE_ENGINE, (1, 2, 3, 4)),
-            owner_user_id=owner,
+        metering.record_extraction(
+            reservation, upload_extraction(AZURE_DOCUMENT_INTELLIGENCE_ENGINE, (1, 2, 3, 4))
         )
+        metering.record_extraction(reservation, upload_extraction("rapidocr", (1, 2)))
+        await metering.close(cast("Subscription", None), reservation, succeeded=True)
 
-        assert ledger.calls == [(Vendor.AZURE_DOCUMENT_INTELLIGENCE, 4)]
-        assert recorded == [owner]
+        [use] = settled["vendor"]
+        assert (use.vendor, use.units) == (Vendor.AZURE_DOCUMENT_INTELLIGENCE, 4)
+        assert settled["audio"] == []
+
+
+def upload_extraction(engine: str, pages: tuple[int, ...]) -> Extraction:
+    """An upload's `Extraction`, with a document that billed no audio."""
+    document = type("Document", (), {"billed_model": None, "billed_audio_seconds": 0})()
+    return Extraction(
+        document=cast("ParsedDocument", document),
+        chunks=(),
+        entry=cast("AcceptedType", None),
+        ocr_pages=pages,
+        ocr_engine=engine,
+    )
 
 
 @pytest.mark.parametrize("engine", sorted(OCR_ENGINES))

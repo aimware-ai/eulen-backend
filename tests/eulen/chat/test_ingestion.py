@@ -30,11 +30,19 @@ from sqlalchemy import select
 
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
-from eulen.accounts.ledger import reservation_for
-from eulen.accounts.metering import Action, CreditLedgerEntry, LedgerStatus
+from eulen.accounts.ledger import Reservation, reservation_for
+from eulen.accounts.metering import (
+    Action,
+    Attribution,
+    CreditLedgerEntry,
+    LedgerLine,
+    LedgerStatus,
+)
 from eulen.accounts.models import User
+from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.analytics.tinybird import build_cost_ledger_stream
+from eulen.analytics.vendors import Vendor
 from eulen.chat.attachments import Attachment, IngestStatus
 from eulen.chat.ingestion import (
     AttachmentIngestor,
@@ -44,7 +52,9 @@ from eulen.chat.ingestion import (
 from eulen.data.engine import Database
 from eulen.data.objects import StoragePrefix, content_addressed_key, sha256_digest
 from eulen.data.redis import RedisConnection
+from eulen.knowledge.corpus import Embedded
 from eulen.knowledge.ingestion.grobid import GrobidClient
+from eulen.knowledge.ingestion.metering import UploadMetering, one_page_hold
 from eulen.knowledge.ingestion.pipeline import Pipeline
 from eulen.knowledge.ingestion.plain import CitationParser, SpreadsheetParser, TextParser
 from eulen.knowledge.ingestion.registry import IngestionRoute
@@ -92,6 +102,9 @@ class FakeStorage:
         self.written.append(key)
         return key
 
+    async def delete(self, key: str) -> None:
+        self.objects.pop(key, None)
+
 
 def _pipeline() -> Pipeline:
     structural = DoclingParser()
@@ -116,7 +129,7 @@ async def student(database: Database) -> uuid.UUID:
 
 
 @pytest.fixture
-def metering(database_settings: Any, redis: RedisConnection) -> CreditService:
+def metering(database_settings: Any, redis: RedisConnection, database: Database) -> CreditService:
     """The real metering service, so a release goes through the real bucket engine."""
     import httpx2
 
@@ -124,21 +137,32 @@ def metering(database_settings: Any, redis: RedisConnection) -> CreditService:
         database_settings,
         BucketEngine(redis),
         build_cost_ledger_stream(database_settings, httpx2.AsyncClient()),
+        database=database,
         overage_purchasable=False,
     )
 
 
 def _ingestor(
-    database: Database, storage: FakeStorage, metering: CreditService
+    database: Database,
+    storage: FakeStorage,
+    metering: CreditService,
+    *,
+    pipeline: Pipeline | None = None,
 ) -> AttachmentIngestor:
     import httpx2
 
+    resolved = pipeline if pipeline is not None else _pipeline()
     return AttachmentIngestor(
         database=database,
         storage=storage,  # type: ignore[arg-type]
-        pipeline=_pipeline(),
+        pipeline=resolved,
         grobid=GrobidClient(None, httpx2.AsyncClient(), timeout_seconds=1.0),
-        credits=metering,
+        metering=UploadMetering(
+            credits=metering,
+            database=database,
+            ocr_engine=resolved.ocr_engine_name,
+            transcription_model=None,
+        ),
         english_configuration="english",
         arabic_configuration="arabic",
     )
@@ -469,63 +493,95 @@ async def test_a_re_run_after_a_failure_replaces_rather_than_appends(
 # ------------------------------------------------------------------------ metering ---
 
 
-async def test_a_successful_ingestion_closes_the_reservation_at_full_weight(
+async def test_a_scan_is_held_for_its_pages_and_charged_exactly_what_was_read(
     database: Database, student: uuid.UUID, metering: CreditService
 ) -> None:
-    """Attachment processing is not token-priced — the cost is OCR or transcription compute,
-    which §18.9 puts in Group C — so there is nothing to reconcile a settlement against."""
-    reservation_id = await _reserve(database, metering, student)
-    ingestor = _ingestor(database, FakeStorage(), metering)
+    """§18.5, §18.9: the upload holds one page, tops up to every page the billed engine
+    could read before any is read, and is charged the pages read at the catalogued rate."""
+    from tests.eulen.knowledge.ingestion.conftest import imageless_pdf
 
-    async with database.session() as session:
-        subscription = await resolve_subscription(session, student)
-        reservation = await reservation_for(session, reservation_id)
-    assert reservation is not None
+    document = imageless_pdf(2)
+    identifier, key = await _attachment(database, student, document)
+    storage = FakeStorage({key: document})
+    ingestor = _ingestor(database, storage, metering, pipeline=_billed_pipeline())
+    subscription, reservation = await _hold(database, metering, student, ingestor)
 
-    await ingestor.release_reservation(subscription, reservation, succeeded=True)
+    result = await ingestor.run(
+        identifier, language="en", subscription=subscription, reservation=reservation
+    )
+    held = (await _ledger_entry(database, reservation.id)).held_credits
+    await ingestor.metering.close(subscription, reservation, succeeded=True)
 
-    entry = await _ledger_entry(database, reservation_id)
+    page = metering.vendor_credits(Vendor.AZURE_DOCUMENT_INTELLIGENCE, 1, datetime.now(UTC))
+    entry = await _ledger_entry(database, reservation.id)
+    assert result.status is IngestStatus.READY
+    assert result.ocr_pages == 2
+    assert held >= 2 * page
+    assert entry.status is LedgerStatus.SETTLED
+    assert entry.charged_credits == 2 * page
+    assert len([written for written in storage.written if written.startswith("page/")]) == 2
+
+
+async def test_a_file_larger_than_the_window_is_refused_before_anything_is_billed(
+    database: Database, student: uuid.UUID, metering: CreditService
+) -> None:
+    """A top-up the window cannot hold stops the upload before a single page reaches the
+    billed engine — nothing that cannot be charged is spent."""
+    from tests.eulen.knowledge.ingestion.conftest import imageless_pdf
+
+    document = imageless_pdf(40)  # 400 credits of pages against Idle's 123-credit window
+    identifier, key = await _attachment(database, student, document)
+    pipeline = _billed_pipeline()
+    ingestor = _ingestor(database, FakeStorage({key: document}), metering, pipeline=pipeline)
+    subscription, reservation = await _hold(database, metering, student, ingestor)
+
+    result = await ingestor.run(
+        identifier, language="en", subscription=subscription, reservation=reservation
+    )
+    await ingestor.metering.close(subscription, reservation, succeeded=False)
+
+    assert result.status is IngestStatus.FAILED
+    assert result.error_reason == IngestErrorReason.INSUFFICIENT_CREDITS
+    assert result.ocr_pages == 0
+    entry = await _ledger_entry(database, reservation.id)
     assert entry.status is LedgerStatus.RELEASED
-    assert entry.settled_credits == reservation.credits
 
 
 async def test_a_failed_ingestion_never_leaves_a_student_charged(
     database: Database, student: uuid.UUID, metering: CreditService
 ) -> None:
-    """§18.5's one guarantee, and §29.2 lists it as a test that is not optional."""
-    reservation_id = await _reserve(database, metering, student)
-    ingestor = _ingestor(database, FakeStorage(), metering)
+    """§18.5's one guarantee, and §29.2 lists it as a test that is not optional: the pages a
+    failed run had already been billed become Eulen's, and the hold goes back whole."""
+    from tests.eulen.knowledge.ingestion.conftest import imageless_pdf
 
-    async with database.session() as session:
-        subscription = await resolve_subscription(session, student)
-        reservation = await reservation_for(session, reservation_id)
-    assert reservation is not None
+    document = imageless_pdf(2)
+    identifier, key = await _attachment(database, student, document)
+    ingestor = _ingestor(
+        database, FakeStorage({key: document}), metering, pipeline=_billed_pipeline()
+    )
+    subscription, reservation = await _hold(database, metering, student, ingestor)
+    await ingestor.run(
+        identifier, language="en", subscription=subscription, reservation=reservation
+    )
 
-    await ingestor.release_reservation(subscription, reservation, succeeded=False)
+    await ingestor.metering.close(subscription, reservation, succeeded=False)
+    await ingestor.metering.close(subscription, reservation, succeeded=False)
 
-    entry = await _ledger_entry(database, reservation_id)
+    entry = await _ledger_entry(database, reservation.id)
     assert entry.status is LedgerStatus.RELEASED
-    assert entry.settled_credits == Decimal(0)
-
-
-async def test_a_release_delivered_twice_refunds_once(
-    database: Database, student: uuid.UUID, metering: CreditService
-) -> None:
-    """§24.3 assumes at-least-once execution, and this is the path where a double refund would
-    be a double credit."""
-    reservation_id = await _reserve(database, metering, student)
-    ingestor = _ingestor(database, FakeStorage(), metering)
-
+    assert entry.charged_credits == Decimal(0)
+    assert entry.absorbed_usd is not None and entry.absorbed_usd > 0
     async with database.session() as session:
-        subscription = await resolve_subscription(session, student)
-        reservation = await reservation_for(session, reservation_id)
-    assert reservation is not None
-
-    await ingestor.release_reservation(subscription, reservation, succeeded=False)
-    await ingestor.release_reservation(subscription, reservation, succeeded=False)
-
-    entry = await _ledger_entry(database, reservation_id)
-    assert entry.settled_credits == Decimal(0)
+        lines = (
+            (
+                await session.execute(
+                    select(LedgerLine).where(LedgerLine.reservation_id == reservation.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert {line.attribution for line in lines} == {Attribution.PLATFORM}
 
 
 async def test_a_closed_reservation_reads_back_as_nothing_to_close(
@@ -533,30 +589,31 @@ async def test_a_closed_reservation_reads_back_as_nothing_to_close(
 ) -> None:
     """What lets a retried job tell "already settled" from "never existed" without either
     being an error."""
-    reservation_id = await _reserve(database, metering, student)
     ingestor = _ingestor(database, FakeStorage(), metering)
+    subscription, reservation = await _hold(database, metering, student, ingestor)
+    await ingestor.metering.close(subscription, reservation, succeeded=True)
 
     async with database.session() as session:
-        subscription = await resolve_subscription(session, student)
-        reservation = await reservation_for(session, reservation_id)
-    assert reservation is not None
-    await ingestor.release_reservation(subscription, reservation, succeeded=True)
-
-    async with database.session() as session:
-        assert await reservation_for(session, reservation_id) is None
+        assert await reservation_for(session, reservation.id) is None
 
 
-async def _reserve(database: Database, metering: CreditService, student: uuid.UUID) -> uuid.UUID:
+async def _hold(
+    database: Database, metering: CreditService, student: uuid.UUID, ingestor: AttachmentIngestor
+) -> tuple[Subscription, Reservation]:
+    """The one-page hold `POST /v1/attachments` takes before the bytes exist."""
+    now = datetime.now(UTC)
     async with database.session() as session:
         subscription = await resolve_subscription(session, student)
         admission = await metering.reserve(
             session,
             subscription,
             action=Action.ATTACHMENT_PROCESSING,
-            now=datetime.now(UTC),
+            now=now,
+            hold=one_page_hold(metering, ingestor.pipeline.ocr_engine_name, now),
         )
+        session.expunge_all()
     assert admission.reservation is not None
-    return admission.reservation.id
+    return subscription, admission.reservation
 
 
 async def _ledger_entry(database: Database, reservation_id: uuid.UUID) -> CreditLedgerEntry:
@@ -618,47 +675,6 @@ def _billed_pipeline() -> Pipeline:
     )
 
 
-class RecordingCredits(CreditService):
-    """The real service, recording each vendor call — or refusing it, as an unreachable
-    analytics sink would."""
-
-    def __init__(self, inner: CreditService, *, fails: bool = False) -> None:
-        self.__dict__.update(inner.__dict__)
-        self.vendor_calls: list[tuple[str, int]] = []
-        self._fails = fails
-
-    async def record_vendor_call(self, **kwargs: Any) -> None:
-        if self._fails:
-            raise ConnectionError("the analytics sink is unreachable")
-        self.vendor_calls.append((kwargs["vendor"].value, kwargs["units"]))
-
-
-@pytest.mark.parametrize("fails", [False, True], ids=["recorded", "sink-down"])
-async def test_a_scan_read_by_a_billed_engine_files_its_pages_and_keeps_their_images(
-    database: Database, student: uuid.UUID, metering: CreditService, fails: bool
-) -> None:
-    """§18.9 Group C: the pages a hosted engine read are an invoice line, filed as one — and
-    an analytics sink that cannot take the row never costs the student their upload."""
-    from dataclasses import replace
-
-    from tests.eulen.knowledge.ingestion.conftest import imageless_pdf
-
-    document = imageless_pdf(2)
-    identifier, key = await _attachment(database, student, document)
-    storage = FakeStorage({key: document})
-    recording = RecordingCredits(metering, fails=fails)
-    ingestor = replace(
-        _ingestor(database, storage, metering), pipeline=_billed_pipeline(), credits=recording
-    )
-
-    result = await ingestor.run(identifier, language="en")
-
-    assert result.status is IngestStatus.READY
-    assert result.ocr_pages == 2
-    assert recording.vendor_calls == ([] if fails else [("azure_document_intelligence", 2)])
-    assert len([written for written in storage.written if written.startswith("page/")]) == 2
-
-
 @pytest.mark.parametrize("answers", [True, False], ids=["vectors", "unavailable"])
 async def test_an_upload_is_embedded_when_an_embedder_answers(
     database: Database, student: uuid.UUID, metering: CreditService, answers: bool
@@ -669,8 +685,8 @@ async def test_an_upload_is_embedded_when_an_embedder_answers(
 
     from eulen.knowledge.models import CorpusChunkEmbedding
 
-    async def embed(texts: Sequence[str]) -> tuple[list[float], ...] | None:
-        return tuple([0.1] * 1024 for _ in texts) if answers else None
+    async def embed(texts: Sequence[str]) -> Embedded:
+        return Embedded(vectors=tuple([0.1] * 1024 for _ in texts) if answers else None, calls=())
 
     document = born_digital_pdf(LINES)
     identifier, key = await _attachment(database, student, document)

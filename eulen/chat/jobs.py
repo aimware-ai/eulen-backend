@@ -14,12 +14,10 @@ extraction claims its turn with a conditional `UPDATE` (§11.3); titling checks
 `title_generated` before writing; embedding computes the same vector whichever run does
 it.
 
-**Auxiliary calls are attributed to the turn that triggered them, and debit nothing**
-(§9.4 rule 2, §18.3, §18.9). They run through `MeteredInference.attributed`, which takes
-§20.2's admission and records to §25.2's per-call stream against the turn's own
-`reservation_id` — because `w_aux` already charged for this work when the turn was
-admitted, and charging again would bill a student twice for one thing.
-**[DECIDED — founder, 2026-08-26]**
+**Post-turn work is charged to the turn that triggered it, at exactly what it cost** (§9.4
+rule 2, §18.3, §18.9). It runs through `MeteredInference.attributed`, which takes §20.2's
+admission and charges every call against the retention the turn kept back when it settled
+— and past it, if the work cost more. **[DECIDED — founder, 2026-09-27]**
 """
 
 from __future__ import annotations
@@ -28,14 +26,16 @@ import logging
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts.credits import Recorded
 from eulen.accounts.ledger import Purpose, TurnDimensions
-from eulen.accounts.metering import MESSAGE_ACTION
-from eulen.accounts.models import ReasoningTemperature, User
+from eulen.accounts.metering import Action
+from eulen.accounts.models import User
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat import conductor, service, titles
 from eulen.chat.models import Generation, MessageRole, Thread
@@ -44,10 +44,13 @@ from eulen.chat.runtime import ChatRuntime
 from eulen.chat.turn import wire_history
 from eulen.inference.client import InferenceError, InferenceRequest
 from eulen.inference.reasoning import effort_for
+from eulen.inference.tokens import count_text
 from eulen.inference.wire import Message as WireMessage
 from eulen.memory import lifecycle
 from eulen.memory import service as memory_service
 from eulen.memory.models import UserMemory
+from eulen.pricing.bounds import input_bound
+from eulen.pricing.units import hold_credits
 
 logger = logging.getLogger(__name__)
 
@@ -156,7 +159,6 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
             subscription,
             user_id=user_id,
             reservation_id=reservation_id,
-            action=AUXILIARY_ACTION,
             dimensions=_dimensions(path, language),
         ) as attributed:
             result = await attributed.parse(request, lifecycle.MemoryJudgement)
@@ -180,16 +182,6 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
     return outcome.action.value
 
 
-AUXILIARY_ACTION = MESSAGE_ACTION[ReasoningTemperature.LOW]
-"""The action an auxiliary call's cost event is filed under (§18.3).
-
-Auxiliary work carries no action of its own — §18.3 folds it into the weight of the turn
-that triggered it — but §25.2's per-call stream files every row against one, so it needs a
-label. The cheapest message action is the honest label precisely because this record moves
-no bucket: it is a note about what the work was, not a charge for it.
-"""
-
-
 async def _reservation_for(session: AsyncSession, message_id: uuid.UUID) -> uuid.UUID | None:
     """The reservation of the turn this student message belongs to (§18.6).
 
@@ -210,10 +202,10 @@ async def _reservation_for(session: AsyncSession, message_id: uuid.UUID) -> uuid
 async def generate_title(ctx: dict[str, Any], thread_id: str) -> str:
     """§18.3's title call: once per thread, never over a name the student chose.
 
-    **Attributed to the participant whose turn paid for it**, not to the thread's creator:
-    `w_aux` was folded into that turn's own reservation, and in a shared thread the first
-    turn may be another member's (§16.5's no pooling). The reservation and its payer are
-    read from the same generation row, so the two cannot disagree.
+    **Charged to the participant whose turn caused it**, not to the thread's creator: in a
+    shared thread the first turn may be another member's (§16.5's no pooling). The
+    reservation and its payer are read from the same generation row, so the two cannot
+    disagree.
     """
     runtime = _runtime(ctx)
     identifier = uuid.UUID(thread_id)
@@ -242,7 +234,6 @@ async def generate_title(ctx: dict[str, Any], thread_id: str) -> str:
             subscription,
             user_id=user_id,
             reservation_id=reservation_id,
-            action=AUXILIARY_ACTION,
             dimensions=_dimensions(path, language),
         ) as attributed:
             completion = await attributed.complete(request)
@@ -282,13 +273,18 @@ async def _latest_turn(
     return row.user_id, row.reservation_id
 
 
-async def embed_memory(ctx: dict[str, Any], memory_id: str) -> str:
+async def embed_memory(ctx: dict[str, Any], memory_id: str, *, panel: bool = False) -> str:
     """Attach a vector to a fact written or edited without one (§11.4).
 
     Asynchronous by design: §11.4 says the row "remains readable and rankable with its
     previous embedding in the interim", and this is what closes that interim. An
     unconfigured or unreachable embedding model leaves the row rankable on its other two
     arms (§11.5), which is degradation rather than failure (§11.6).
+
+    **Charged to whoever caused it** (§18.9). A fact the memory judge remembered is post-turn
+    work of the turn that remembered it, charged to that turn's retention. A fact the student
+    wrote or corrected in the panel (`panel`) was caused by no turn — or by one whose work
+    finished long ago — so it is its own small action, held and charged exactly.
     """
     runtime = _runtime(ctx)
     if runtime.embed is None:
@@ -300,8 +296,22 @@ async def embed_memory(ctx: dict[str, Any], memory_id: str) -> str:
         if memory is None:
             return "missing"
         content = memory.content
+        user_id = memory.user_id
+        reservation_id = (
+            await _reservation_for(session, memory.source_turn_id)
+            if not panel and memory.source_turn_id is not None
+            else None
+        )
+    if reservation_id is None:
+        return await _embed_for_the_panel(runtime, identifier, user_id, content)
 
-    vector = await runtime.embed(content)
+    embedded = await runtime.embed(content)
+    await runtime.metered.credits.charge_post_turn(
+        reservation_id=reservation_id,
+        calls=tuple(Recorded(call=call) for call in embedded.calls),
+        at=datetime.now(UTC),
+    )
+    vector = embedded.vectors[0] if embedded.vectors else None
     if vector is None:
         return "unavailable"
 
@@ -310,3 +320,65 @@ async def embed_memory(ctx: dict[str, Any], memory_id: str) -> str:
         if stored is not None:
             await memory_service.apply_embedding(session, stored, vector)
     return "embedded"
+
+
+async def _embed_for_the_panel(
+    runtime: ChatRuntime, identifier: uuid.UUID, user_id: uuid.UUID, content: str
+) -> str:
+    """Embed a fact the student wrote or corrected, as its own action (§11.4, §18.9).
+
+    Held at the fact's own token bound before the call, charged exactly once the vector is
+    stored, and released — Eulen's — when the provider answered nothing or the fact was
+    deleted meanwhile. A window that cannot hold it leaves the fact rankable on its other
+    two arms, which is §11.6's degradation rather than a failure.
+    """
+    assert runtime.embed is not None
+    model = runtime.settings.embedding_model
+    if model is None:  # pragma: no cover — `runtime.embed` exists only beside a model
+        return "not_configured"
+    metering = runtime.metered.credits
+    now = datetime.now(UTC)
+    if await metering.fuse.closed(metering.spend_account(None), now):
+        logger.info(
+            "The provider's daily spend ceiling is reached; the fact ranks without a vector"
+        )
+        return "refused"
+    price = metering.meter.model_price(model, now)
+    hold = max(
+        Decimal(1), hold_credits(price.cost_usd(input_tokens=input_bound(count_text(content))))
+    )
+    async with runtime.database.session() as session:
+        subscription = await resolve_subscription(session, user_id)
+        admission = await metering.reserve(
+            session, subscription, action=Action.MEMORY_EMBEDDING, now=now, hold=hold
+        )
+    reservation = admission.reservation
+    if reservation is None:
+        logger.info("The window cannot hold this fact's embedding; it ranks without a vector")
+        return "refused"
+
+    embedded = await runtime.embed(content)
+    vector = embedded.vectors[0] if embedded.vectors else None
+    outcome = "unavailable"
+    try:
+        if vector is not None:
+            async with runtime.database.session() as session:
+                stored = await session.get(UserMemory, identifier)
+                if stored is None:
+                    outcome = "missing"
+                else:
+                    await memory_service.apply_embedding(session, stored, vector)
+                    outcome = "embedded"
+    finally:
+        calls = tuple(Recorded(call=call) for call in embedded.calls)
+        async with runtime.database.session() as session:
+            subscription = await resolve_subscription(session, user_id)
+            if outcome == "embedded":
+                await metering.settle(
+                    session, subscription, reservation=reservation, calls=calls, at=now
+                )
+            else:
+                await metering.release(
+                    session, subscription, reservation=reservation, calls=calls, at=now
+                )
+    return outcome

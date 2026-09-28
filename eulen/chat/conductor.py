@@ -855,6 +855,7 @@ async def execute(runtime: ChatRuntime, generation_id: uuid.UUID) -> str:
                 content_prefix=loaded.content_prefix,
                 situation=loaded.situation,
                 label=loaded.label,
+                reservation_id=reservation.id,
             )
             async for _ in runtime.runner.run(
                 prepared,
@@ -1052,11 +1053,10 @@ async def _close_failed(
             await service.complete_copies(session, message)
         if claimed.reservation_id is not None:
             subscription = await resolve_subscription(session, claimed.user_id)
-            await runtime.metered.credits.close(
+            await runtime.metered.credits.release_by_id(
                 session,
                 subscription,
                 reservation_id=claimed.reservation_id,
-                performed=False,
                 at=datetime.now(UTC),
             )
     await runtime.stream.publish(str(generation_id), streaming.error(code.value))

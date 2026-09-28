@@ -20,6 +20,7 @@ nothing claims availability on the strength of configuration alone.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final
@@ -31,10 +32,12 @@ from eulen.data.redis import RedisConnection
 from eulen.inference.admission import DEFAULT_NAMESPACE, LEASE_MARGIN, AdmissionController
 from eulen.inference.client import CredentialReference, InferenceClient
 from eulen.inference.metered import MeteredInference
+from eulen.inference.reasoning import ReasoningEffort
 from eulen.inference.structured import StructuredOutput
 from eulen.inference.tools import ToolRegistry
 from eulen.observability.health import Dependency, DependencyRegistry
 from eulen.observability.health import registry as health_registry
+from eulen.pricing.bounds import output_cap
 
 INFERENCE: Final = "inference"
 """Readiness name for the provider.
@@ -67,7 +70,9 @@ class InferenceRuntime:
     tools: ToolRegistry
 
 
-def build_inference_client(settings: AppSettings) -> InferenceClient:
+def build_inference_client(
+    settings: AppSettings, *, max_output_tokens: Mapping[str, int] | None = None
+) -> InferenceClient:
     """§9's provider client alone, without §20's admission layer or §18's metering.
 
     Extracted because the `ingest` image needs one and has neither of the others: corpus
@@ -92,7 +97,16 @@ def build_inference_client(settings: AppSettings) -> InferenceClient:
         stream_deadline_seconds=settings.inference_stream_deadline_seconds,
         max_retries=settings.inference_max_retries,
         attachment_byte_budget=settings.inference_attachment_byte_budget,
+        max_output_tokens=(
+            max_output_tokens if max_output_tokens is not None else output_caps(settings)
+        ),
     )
+
+
+def output_caps(settings: AppSettings) -> dict[str, int]:
+    """The `max_tokens` every wire effort carries, from the settings surface
+    (`eulen.pricing.bounds`) — the one mapping every `InferenceClient` is built with."""
+    return {effort: output_cap(settings, effort) for effort in ReasoningEffort}
 
 
 def build_inference_runtime(
@@ -102,6 +116,7 @@ def build_inference_runtime(
     metering: CreditService,
     *,
     namespace: str = DEFAULT_NAMESPACE,
+    max_output_tokens: Mapping[str, int] | None = None,
 ) -> InferenceRuntime:
     """Assemble §9's client and §20's admission layer from the settings surface.
 
@@ -114,8 +129,12 @@ def build_inference_runtime(
     value means one provider bound across every replica, which is the point; a second
     value is what keeps a staging environment — or the suite — from drawing on a bound it
     was not sized for.
+
+    `max_output_tokens` replaces the settings' caps for a measurement harness that pins
+    efforts the product never emits (`tools.thinking_effort`); it must still cap every one
+    the product does.
     """
-    client = build_inference_client(settings)
+    client = build_inference_client(settings, max_output_tokens=max_output_tokens)
     admission = AdmissionController(
         redis,
         capacity=settings.inference_max_concurrency,

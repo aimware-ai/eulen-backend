@@ -30,10 +30,13 @@ student may be on. A missing object raises so the worker retries it with bounded
 and an upload that never arrives ends as an honest `failed` row rather than a `pending` one
 nobody explains.
 
-**A failed ingestion never leaves a student charged** (§18.5, §29.2). The reservation opened
-at the upload endpoint is released in full on every failure path, and closed at its full
-weight on success — attachment processing is not token-priced, so there is nothing to
-reconcile against and everything to refund when the work did not happen.
+**Held before every billed step, and charged exactly** (§18.5, §18.6), through the
+`UploadMetering` a Library upload shares (`eulen/knowledge/ingestion/metering.py`). A top-up
+the student's window cannot afford stops there honestly: before extraction, as
+`insufficient_credits`; before embedding, by leaving the chunks lexically rankable.
+
+**A failed ingestion never leaves a student charged** (§18.5, §29.2). A failure releases the
+whole hold, and whatever the failed run had been billed is recorded as Eulen's.
 """
 
 from __future__ import annotations
@@ -43,13 +46,11 @@ import logging
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from decimal import Decimal
 from typing import Final
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts.credits import CreditService
-from eulen.accounts.ledger import Purpose, Reservation
+from eulen.accounts.ledger import Reservation
 from eulen.accounts.subscriptions import Subscription
 from eulen.chat.attachments import Attachment, IngestStatus
 from eulen.data.engine import Database
@@ -58,10 +59,10 @@ from eulen.knowledge import corpus, lifecycle
 from eulen.knowledge.corpus import EmbedManyFn
 from eulen.knowledge.ingestion.grobid import GrobidClient
 from eulen.knowledge.ingestion.hardening import SanitisationError
+from eulen.knowledge.ingestion.metering import UploadMetering
 from eulen.knowledge.ingestion.parsers import DocumentParseError
 from eulen.knowledge.ingestion.pipeline import Extraction, Pipeline, RouteUnavailableError
 from eulen.knowledge.ingestion.registry import IngestionRoute
-from eulen.knowledge.ingestion.runtime import BILLED_OCR_ENGINES
 from eulen.knowledge.ingestion.sniff import UnrecognisedUploadError
 from eulen.knowledge.models import (
     CorpusChunk,
@@ -123,6 +124,11 @@ class IngestErrorReason:
     """The ingestion could not be handed to a worker at all, so nothing would ever have run
     it. Recorded, with the reservation returned, rather than left `pending` holding credits."""
 
+    INSUFFICIENT_CREDITS: Final = "insufficient_credits"
+    """The file would cost more to read than the student's window can hold (§18.5). Refused
+    before anything was billed, with the hold returned; a smaller file, or waiting for the
+    window to refill, is the remedy."""
+
 
 @dataclass(frozen=True, slots=True)
 class IngestionResult:
@@ -146,7 +152,7 @@ class AttachmentIngestor:
     storage: ObjectStorage
     pipeline: Pipeline
     grobid: GrobidClient
-    credits: CreditService
+    metering: UploadMetering
     english_configuration: str
     arabic_configuration: str
     embedding_model: str | None = None
@@ -158,9 +164,17 @@ class AttachmentIngestor:
     """
 
     async def run(
-        self, attachment_id: uuid.UUID, *, language: str | None = None
+        self,
+        attachment_id: uuid.UUID,
+        *,
+        language: str | None = None,
+        subscription: Subscription | None = None,
+        reservation: Reservation | None = None,
     ) -> IngestionResult:
         """Ingest one attachment, end to end (§7.7).
+
+        `reservation` is the upload's hold, topped up here before each billed step; without
+        one — a test driving the pipeline alone — nothing is held or recorded.
 
         `language` is the student's own preferred language, passed as the OCR recognition
         hint. A photograph of Arabic lecture notes carries no declaration of anything, and the
@@ -201,7 +215,28 @@ class AttachmentIngestor:
 
         digest = sha256_digest(data)
         if digest != expected_digest:
+            # The object at this content address is not the content the address names, so
+            # it is nobody's upload: left in place it would be stored for good and would
+            # answer the next honest upload of the real bytes as "already stored" (§32.22).
+            await self.storage.delete(storage_key)
             return await self._fail(attachment_id, IngestErrorReason.DIGEST_MISMATCH)
+
+        try:
+            bound = await asyncio.to_thread(
+                self.pipeline.billing_bound, data, declared_mime=declared_mime
+            )
+        except UnrecognisedUploadError:
+            return await self._fail(attachment_id, IngestErrorReason.TYPE_REJECTED)
+        except SanitisationError:
+            return await self._fail(attachment_id, IngestErrorReason.NOT_SANITISABLE)
+        except DocumentParseError:
+            return await self._fail(attachment_id, IngestErrorReason.PARSE_FAILED)
+        if await self.metering.paused(reservation, bound):
+            return await self._fail(attachment_id, IngestErrorReason.ROUTE_UNAVAILABLE)
+        if not await self.metering.hold(
+            subscription, reservation, self.metering.bound_credits(bound)
+        ):
+            return await self._fail(attachment_id, IngestErrorReason.INSUFFICIENT_CREDITS)
 
         try:
             extraction = await asyncio.to_thread(
@@ -224,10 +259,10 @@ class AttachmentIngestor:
             )
             return await self._fail(attachment_id, reason)
 
+        self.metering.record_extraction(reservation, extraction)
         if not extraction.chunks:
             return await self._fail(attachment_id, IngestErrorReason.NO_CONTENT)
 
-        await self._record_ocr_pages(extraction, owner_user_id=owner_user_id)
         await self._store_page_images(extraction)
         await self._write(
             attachment_id,
@@ -236,6 +271,8 @@ class AttachmentIngestor:
             language=language,
             filename=filename,
             digest=digest,
+            subscription=subscription,
+            reservation=reservation,
         )
         await self._extract_references(data, extraction)
 
@@ -265,41 +302,6 @@ class AttachmentIngestor:
             page_count=extraction.document.page_count,
             ocr_pages=len(extraction.ocr_pages),
         )
-
-    async def _record_ocr_pages(self, extraction: Extraction, *, owner_user_id: uuid.UUID) -> None:
-        """File the pages a hosted OCR engine read, as the invoice line they are (§18.9).
-
-        **§18.9 Group C names book-library OCR the largest single item on the platform-cost
-        register, and until this existed the register reported it as zero.** Not "this was
-        free" — the ledger simply had no shape that could hold a page. `BatchReport.ocr_pages`
-        counted them into a run log, which is a number nobody can sum against the product's.
-
-        Only a **billed** engine writes a row. Four of the five this build implements run on
-        hardware the ingestion image already pays for, so their pages are CPU-seconds and the
-        register would be wrong to carry them as money.
-
-        No bucket moves. §18.3 prices attachment processing by weight and the reservation is
-        settled there; what Azure charged Aimware is the separate fact §18.9 asks for.
-        """
-        vendor = BILLED_OCR_ENGINES.get(extraction.ocr_engine)
-        if vendor is None or not extraction.ocr_pages:
-            return
-        try:
-            await self.credits.record_vendor_call(
-                vendor=vendor,
-                units=len(extraction.ocr_pages),
-                purpose=Purpose.CHAT,
-                at=datetime.now(UTC),
-                user_id=owner_user_id,
-            )
-        except Exception:
-            # §32.44: measuring what work cost never gates the work. A student whose
-            # upload succeeded does not lose it because an analytics append failed.
-            logger.warning(
-                "OCR page spend could not be recorded",
-                exc_info=True,
-                extra={"ingestion_engine": extraction.ocr_engine},
-            )
 
     async def _download(self, key: str) -> bytes:
         if not await self.storage.exists(key):
@@ -342,6 +344,8 @@ class AttachmentIngestor:
         language: str | None,
         filename: str,
         digest: str,
+        subscription: Subscription | None = None,
+        reservation: Reservation | None = None,
     ) -> None:
         """Write the corpus document and its chunks (§10.4, §32.21).
 
@@ -410,23 +414,39 @@ class AttachmentIngestor:
                     )
                 )
 
-            await self._embed(session, written)
+            await self._embed(session, written, subscription, reservation)
 
-    async def _embed(self, session: AsyncSession, chunks: list[CorpusChunk]) -> None:
-        """Attach vectors to freshly written chunks (§10.4, §18.9 Group C).
+    async def _embed(
+        self,
+        session: AsyncSession,
+        chunks: list[CorpusChunk],
+        subscription: Subscription | None,
+        reservation: Reservation | None,
+    ) -> None:
+        """Attach vectors to freshly written chunks (§10.4), charged to the student (§18.9).
 
-        Platform-borne compute rather than a student debit: §18.9's register puts corpus
-        embedding in Group C, and the student has already paid the attachment-processing
-        weight. A failure leaves the chunks lexically rankable, which is §11.6's degradation
-        applied to §10.5's two arms rather than an ingestion that failed.
+        The student's own upload, so the student's cost: held at the chunks' own token count
+        before it is spent. A window that cannot hold it, or a provider that fails, leaves the
+        chunks lexically rankable — §11.6's degradation applied to §10.5's two arms rather
+        than an ingestion that failed.
         """
         if self.embed is None or self.embedding_model is None or not chunks:
             return
-        vectors = await self.embed(tuple(chunk.text for chunk in chunks))
-        if vectors is None:
+        if not await self.metering.hold_embedding(
+            subscription,
+            reservation,
+            self.embedding_model,
+            [chunk.token_count or 0 for chunk in chunks],
+        ):
+            logger.info("The window cannot hold this upload's embedding; indexed lexically only")
             return
-        for chunk, vector in zip(chunks, vectors, strict=False):
-            await corpus.add_embedding(session, chunk, model=self.embedding_model, embedding=vector)
+        embedded = await self.embed(tuple(chunk.text for chunk in chunks))
+        self.metering.record_calls(reservation, embedded.calls)
+        if embedded.vectors is not None:
+            for chunk, vector in zip(chunks, embedded.vectors, strict=False):
+                await corpus.add_embedding(
+                    session, chunk, model=self.embedding_model, embedding=vector
+                )
 
     async def _extract_references(self, data: bytes, extraction: Extraction) -> None:
         """Grobid's reference lane, for a scholarly PDF (§16.4, §32.13).
@@ -444,30 +464,6 @@ class AttachmentIngestor:
             logger.info(
                 "References extracted from an uploaded document",
                 extra={"grobid_reference_count": len(references)},
-            )
-
-    async def release_reservation(
-        self,
-        subscription: Subscription,
-        reservation: Reservation,
-        *,
-        succeeded: bool,
-    ) -> None:
-        """Close the upload's reservation (§18.5, §18.6, §29.2).
-
-        **A failed ingestion never leaves a student charged**, which §29.2 lists as a test
-        that is not optional. Attachment processing is not token-priced — the cost is OCR or
-        transcription compute, which §18.9 puts in Group C — so there is nothing to reconcile
-        a settlement against: success closes the reservation at its full weight and failure
-        returns all of it. `release` is idempotent, so a retried handler cannot refund twice.
-        """
-        async with self.database.session() as session:
-            await self.credits.release(
-                session,
-                subscription,
-                reservation=reservation,
-                performed_credits=reservation.credits if succeeded else Decimal(0),
-                at=datetime.now(UTC),
             )
 
 

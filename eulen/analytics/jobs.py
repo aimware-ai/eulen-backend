@@ -38,7 +38,7 @@ from eulen.accounts.entitlements import effective_tier
 from eulen.accounts.metering import Pool
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Subscription
-from eulen.analytics import account_export, metrics
+from eulen.analytics import account_export, metrics, reconciliation
 from eulen.analytics.models import AccountExport
 from eulen.analytics.outbox import EventType, Outbox
 from eulen.analytics.sender import DrainResult, OutboxSender
@@ -56,6 +56,7 @@ logger = logging.getLogger(__name__)
 DELIVER_OUTBOUND_EVENTS: Final = "deliver_outbound_events"
 SNAPSHOT_HEALTH: Final = "snapshot_health"
 ROLL_USAGE_WINDOWS: Final = "roll_usage_windows"
+RECONCILE_COST_LEDGER: Final = "reconcile_cost_ledger"
 RUN_ACCOUNT_EXPORT: Final = "run_account_export"
 """The four job names, each the same string in the ARQ registry and in `due_work.kind`."""
 
@@ -202,9 +203,7 @@ async def snapshot_health(ctx: dict[str, Any]) -> str:
         )
 
     async with jobs.database.session() as session:
-        snapshot = await metrics.collect(
-            session, jobs.admission, now=now, auxiliary=jobs.credits.weights.auxiliary
-        )
+        snapshot = await metrics.collect(session, jobs.admission, now=now)
     breaches = metrics.report(snapshot)
 
     window = _window_key(now, HEALTH_INTERVAL)
@@ -216,6 +215,28 @@ async def snapshot_health(ctx: dict[str, Any]) -> str:
             event_id=f"health:{window}",
         )
     return f"{len(breaches)}"
+
+
+async def reconcile_cost_ledger(ctx: dict[str, Any]) -> str:
+    """Reconcile yesterday's cost ledger against its stream (§25.2), then schedule tomorrow's.
+
+    The day is the one that ended at least `RECONCILIATION_DELAY` ago, so a run the
+    dispatcher starts late still checks the day it was scheduled for.
+    """
+    jobs = _jobs(ctx)
+    now = datetime.now(UTC)
+    async with jobs.database.session() as session:
+        await DueWorkRepository(session).ensure_scheduled(
+            RECONCILE_COST_LEDGER,
+            reconciliation.next_run(now),
+            reference=RECONCILE_COST_LEDGER,
+        )
+    day = (now - reconciliation.RECONCILIATION_DELAY).date() - timedelta(days=1)
+    async with jobs.database.session() as session:
+        result = await reconciliation.reconcile(session, jobs.credits.stream, day)
+    if result.stream is None:
+        return f"{day.isoformat()} unreconciled"
+    return f"{day.isoformat()} {'reconciled' if result.reconciled else 'disagrees'}"
 
 
 def _window_key(now: datetime, interval: timedelta) -> str:
@@ -395,13 +416,20 @@ async def ensure_analytics_schedules(database: Database, now: datetime) -> None:
     `ensure_system_schedules` is. All three are due immediately: an outbox with pending
     rows should drain on the first poll after a deploy rather than half a minute later,
     and a fresh deployment's first health snapshot is the one that proves the pipeline
-    works at all.
+    works at all. §25.2's reconciliation is due at the next reconcilable day instead: until
+    a day has ended there is nothing to compare.
     """
     async with database.session() as session:
         repository = DueWorkRepository(session)
         for kind in (DELIVER_OUTBOUND_EVENTS, SNAPSHOT_HEALTH, ROLL_USAGE_WINDOWS):
             if await repository.ensure_scheduled(kind, now, reference=kind):
                 logger.info("System schedule created", extra={"due_work_kind": kind})
+        if await repository.ensure_scheduled(
+            RECONCILE_COST_LEDGER,
+            reconciliation.next_run(now),
+            reference=RECONCILE_COST_LEDGER,
+        ):
+            logger.info("System schedule created", extra={"due_work_kind": RECONCILE_COST_LEDGER})
 
 
 __all__ = [
@@ -410,6 +438,7 @@ __all__ = [
     "DRAIN_FOLLOW_UP",
     "DRAIN_INTERVAL",
     "HEALTH_INTERVAL",
+    "RECONCILE_COST_LEDGER",
     "ROLL_USAGE_WINDOWS",
     "RUN_ACCOUNT_EXPORT",
     "SNAPSHOT_HEALTH",
@@ -418,6 +447,7 @@ __all__ = [
     "AnalyticsJobs",
     "deliver_outbound_events",
     "ensure_analytics_schedules",
+    "reconcile_cost_ledger",
     "roll_usage_windows",
     "run_account_export",
     "snapshot_health",

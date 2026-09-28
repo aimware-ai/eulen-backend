@@ -16,8 +16,6 @@ import pytest
 from fastapi import FastAPI
 
 from config import Environment, load_settings
-from eulen.accounts.dependencies import STATE_ATTRIBUTE as ACCOUNTS_STATE
-from eulen.accounts.dependencies import AccountsRuntime
 from eulen.data.objects import ObjectStorage
 from eulen.worker import MAX_TRIES
 from eulen.workspace.jobs import STATE_KEY, WorkspaceJobs
@@ -66,8 +64,6 @@ def stored(
 
 def jobs_for(app: FastAPI, runtime: WorkspaceRuntime) -> WorkspaceJobs:
     """What `eulen/worker.py` parks under `STATE_KEY`, built from the running application."""
-    accounts = getattr(app.state, ACCOUNTS_STATE)
-    assert isinstance(accounts, AccountsRuntime)
     return WorkspaceJobs(
         database=runtime.database,
         storage=runtime.storage,
@@ -78,9 +74,8 @@ def jobs_for(app: FastAPI, runtime: WorkspaceRuntime) -> WorkspaceJobs:
         english_configuration=runtime.ingestor.english_configuration,
         arabic_configuration=runtime.ingestor.arabic_configuration,
         reference_manager_import_max_entries=runtime.reference_manager_import_max_entries,
-        credits=accounts.credits,
+        indexer=runtime.indexer,
         max_tries=MAX_TRIES,
-        diagrams=runtime.diagrams,
         diagram_max_characters=runtime.diagram_mermaid_max_characters,
     )
 

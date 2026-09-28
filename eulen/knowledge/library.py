@@ -34,14 +34,18 @@ import logging
 import time
 import uuid
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from typing import Final
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts.credits import CreditService
+from eulen.accounts.ledger import ModelCall, Purpose
 from eulen.data.engine import Database
 from eulen.inference.visual_embedding import VisualEmbedder
 from eulen.knowledge import corpus, ranking
 from eulen.knowledge import text as text_config
+from eulen.knowledge.charging import charge_call
 from eulen.knowledge.models import (
     CapabilityState,
     DocumentKind,
@@ -393,9 +397,11 @@ class VisualPageSource:
         candidate_limit: int,
         relevance_floor: float,
         query_timeout_seconds: float,
+        metering: CreditService,
     ) -> None:
         self._delegate = delegate
         self._database = database
+        self._metering = metering
         self._embedder = embedder
         self._model = model
         self._role = role
@@ -478,6 +484,7 @@ class VisualPageSource:
             university_id=request.university_id,
             major_id=request.major_id,
             user_id=request.user_id,
+            reservation_id=request.reservation_id,
             hint=request.hint,
             scope=request.scope,
         )
@@ -488,7 +495,21 @@ class VisualPageSource:
         # is exactly the condition under which `self._model` (the same setting that
         # configures the embedder) is non-None — see `book_library_visual`.
         assert self._model is not None
+        started = datetime.now(UTC)
         result = await self._embedder.embed_query(request.query)
+        # The query's embedding is the student's cost — this rung runs because their turn
+        # asked something (§18.9) — so it is charged to their action like every other call.
+        await charge_call(
+            self._metering,
+            request,
+            call=ModelCall(
+                purpose=Purpose.EMBEDDING,
+                model_requested=self._model,
+                model_served=self._model,
+                occurred_at=started,
+                input_tokens=result.input_tokens,
+            ),
+        )
         silo = Silo(
             university_id=_as_uuid(request.university_id),
             major_id=_as_uuid(request.major_id),
@@ -554,6 +575,7 @@ def book_library_visual(
     visual_candidate_limit: int,
     visual_relevance_floor: float,
     visual_query_timeout_seconds: float,
+    metering: CreditService,
 ) -> VisualPageSource:
     """Rung 1, wrapped in the confirmed `visual_text` ranking (§33.1 item 5).
 
@@ -583,6 +605,7 @@ def book_library_visual(
         candidate_limit=visual_candidate_limit,
         relevance_floor=visual_relevance_floor,
         query_timeout_seconds=visual_query_timeout_seconds,
+        metering=metering,
     )
 
 

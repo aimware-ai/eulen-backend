@@ -13,9 +13,10 @@ which is a different capability that already exists.
 `turn_requests` — every submission the account made, including those withdrawn or refused
 before they became messages (§7.9) — `generations`, `message_citations`, `user_memories`
 **including superseded rows**,
-`library_items`, `documents` with revisions, `scheduled_tasks` and runs, `credit_ledger`,
-`notifications` — plus a **manifest of object-storage keys rather than the objects
-themselves**. The archive references a 200 MB lecture recording; it does not contain one.
+`library_items`, `documents` with revisions, `scheduled_tasks` and runs, `credit_ledger`
+with every `ledger_lines` row that priced it, `notifications` — plus a **manifest of
+object-storage keys rather than the objects themselves**. The archive references a 200 MB
+lecture recording; it does not contain one.
 
 **Five controls, because this is a bulk-PII operation** (§25.4). Four of them are here:
 
@@ -63,7 +64,7 @@ from sqlalchemy import Select, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.inspection import inspect
 
-from eulen.accounts.metering import CreditLedgerEntry
+from eulen.accounts.metering import CreditLedgerEntry, LedgerLine
 from eulen.accounts.models import User
 from eulen.agent.models import ScheduledTask, TaskRun
 from eulen.analytics.models import AccountExport, AccountExportStatus
@@ -276,6 +277,11 @@ async def assemble(session: AsyncSession, subject_user_id: uuid.UUID) -> Archive
             session,
             "credit_ledger",
             select(CreditLedgerEntry).where(CreditLedgerEntry.user_id == subject_user_id),
+        ),
+        await _extract(
+            session,
+            "ledger_lines",
+            select(LedgerLine).where(LedgerLine.user_id == subject_user_id),
         ),
         await _extract(
             session,

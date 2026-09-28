@@ -63,12 +63,9 @@ import logging
 import time
 from collections.abc import Mapping
 from dataclasses import replace
-from datetime import UTC, datetime
 from typing import Final
 
 from eulen.accounts.credits import CreditService
-from eulen.accounts.ledger import Purpose
-from eulen.analytics.vendors import Vendor
 from eulen.data.engine import Database
 from eulen.knowledge.external import candidate_ranking
 from eulen.knowledge.external.credibility import CredibilitySignals, CredibilityStore
@@ -85,7 +82,7 @@ from eulen.knowledge.external.pacing import ProviderPacer
 from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import Reranker
-from eulen.knowledge.sources import SourceKind, SourceOutcome, SourceRequest, principal
+from eulen.knowledge.sources import SourceKind, SourceOutcome, SourceRequest
 
 logger = logging.getLogger(__name__)
 
@@ -259,7 +256,9 @@ class PaperPassageSource:
                 )
                 raise _PacedOutError
             hits = await self._firecrawl.search_papers(request.query, limit=self._candidate_limit)
-        await self._record_vendor_call(request)
+        # Nothing to charge: Firecrawl's research index bills no credits for either call
+        # (`eval/launch/price_catalog_evidence.json`); the invoice reconciliation is what
+        # would notice if it started to (`tools.reconcile_invoice --vendor`).
         if not hits:
             return ()
 
@@ -355,40 +354,7 @@ class PaperPassageSource:
                 )
                 return PaperRead(paper=None, passages=())
             read = await self._firecrawl.read_paper(paper_id, question, limit=request.wanted)
-        # Outside the pacing gate, because recording is not a vendor call and holding the
-        # single-flight lease across it would make every paper wait on an analytics append.
-        await self._record_vendor_call(request)
         return read
-
-    async def _record_vendor_call(self, request: SourceRequest) -> None:
-        """File one Firecrawl invoice line (§18.9 Group F).
-
-        **Both of this rung's calls are billed and both are recorded here.** A
-        `search_papers` that found nothing and a `read_paper` that returned an empty
-        passage list — which §10.9 measured at 81% of the papers Eulen asks about — cost the
-        same as ones that succeeded, so the unit is the request and an empty answer is never
-        a reason to skip the row. A call the pacer refused never reached the vendor and is
-        not recorded; a call that raised is not recorded either, for the same reason.
-
-        No bucket moves: §18.3 amortises this rung's cost into its action weight, and what
-        the vendor charged Aimware is a separate fact that §18.9's register needs and the
-        student's balance does not.
-        """
-        try:
-            await self._credits.record_vendor_call(
-                vendor=Vendor.FIRECRAWL,
-                units=1,
-                purpose=Purpose.CHAT,
-                at=datetime.now(UTC),
-                user_id=principal(request),
-            )
-        except Exception:
-            # §32.44: measuring the cost of work never gates the work.
-            logger.warning(
-                "Paper-rung vendor spend could not be recorded",
-                exc_info=True,
-                extra={"retrieval_source": self.kind.value, "provider_vendor": FIRECRAWL},
-            )
 
     def _passage_candidate(
         self, passage: PaperPassage, signals: CredibilitySignals, request: SourceRequest

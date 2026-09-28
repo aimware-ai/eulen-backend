@@ -1,0 +1,283 @@
+"""The price catalog: append-only, effective-dated, exact, and locked (§18.3, §25.2).
+
+Every figure a student is charged comes from `eulen/pricing/catalog.toml`. What is pinned
+here is what makes that trustworthy: the shipped catalog parses and matches its lock; an
+entry is looked up by the instant a call started, so a price change never reprices history;
+arithmetic is exact at the ledger's precision; and anything malformed is refused at load.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from eulen.analytics.vendors import Vendor
+from eulen.pricing import catalog as catalog_module
+from eulen.pricing.catalog import (
+    CatalogError,
+    ModelKey,
+    ModelKind,
+    UnpricedError,
+    UnpricedModelError,
+    UnpricedVendorError,
+    default_catalog,
+    lock_violations,
+    locked_versions,
+    parse,
+)
+
+CHAT = ModelKey(
+    provider="deepinfra", model="deepseek-ai/DeepSeek-V4-Flash-0731", service_tier="standard"
+)
+NOW = datetime(2026, 10, 1, tzinfo=UTC)
+
+
+def _model(
+    *,
+    effective_from: str = "2026-01-01T00:00:00Z",
+    input_rate: str = "0.06",
+    extra: str = "",
+    model: str = "m",
+) -> str:
+    return f"""
+[[model]]
+provider = "deepinfra"
+model = "{model}"
+service_tier = "standard"
+kind = "chat"
+effective_from = "{effective_from}"
+input_per_million = "{input_rate}"
+cached_input_per_million = "0.015"
+output_per_million = "0.18"
+source = "test"
+evidence = "test"
+{extra}"""
+
+
+def _catalog(*entries: str) -> str:
+    return "schema = 1\n" + "".join(entries)
+
+
+# -------------------------------------------------------------- the shipped catalog ---
+
+
+def test_the_shipped_catalog_parses_and_matches_its_lock() -> None:
+    """`python -m eulen.pricing.catalog --check`, as a test: every pinned entry is still
+    present unchanged, and every entry is pinned."""
+    shipped = default_catalog()
+    locked = locked_versions()
+
+    assert lock_violations(shipped, locked) == []
+    assert set(shipped.versions) == set(locked)
+    assert catalog_module.main(["--check"]) == 0
+
+
+def test_the_shipped_catalog_prices_every_model_the_product_runs() -> None:
+    shipped = default_catalog()
+
+    chat = shipped.model_price(CHAT, NOW)
+    assert chat.kind is ModelKind.CHAT
+    assert (chat.input_per_million, chat.cached_input_per_million, chat.output_per_million) == (
+        Decimal("0.06"),
+        Decimal("0.015"),
+        Decimal("0.18"),
+    )
+    embedding = shipped.model_price(
+        ModelKey(provider="deepinfra", model="BAAI/bge-m3", service_tier="standard"), NOW
+    )
+    assert embedding.kind is ModelKind.EMBEDDING
+    assert embedding.output_per_million is None
+    whisper = shipped.model_price(
+        ModelKey(
+            provider="deepinfra", model="openai/whisper-large-v3-turbo", service_tier="standard"
+        ),
+        NOW,
+    )
+    assert whisper.kind is ModelKind.TRANSCRIPTION
+    assert whisper.cost_usd_for_audio(3_600) == Decimal("0.011988")
+
+
+def test_a_recorded_version_resolves_to_the_entry_that_priced_it() -> None:
+    """A ledger line's `price_version` recomputes its charge exactly, forever."""
+    shipped = default_catalog()
+    for version in shipped.versions:
+        assert shipped.by_version(version).version == version
+    with pytest.raises(UnpricedError):
+        shipped.by_version("000000000000")
+
+
+# ------------------------------------------------------------------ the arithmetic ---
+
+
+def test_a_usage_block_is_priced_exactly() -> None:
+    """Uncached input, cached input and output each at their own rate, with no rounding
+    between a published number and a charge."""
+    price = default_catalog().model_price(CHAT, NOW)
+
+    assert price.cost_usd(
+        input_tokens=1_000_000, cached_input_tokens=1_000_000, output_tokens=1_000_000
+    ) == Decimal("0.255")
+    assert price.cost_usd(input_tokens=1) == Decimal("0.00000006")
+
+
+def test_an_unset_cache_rate_bills_cached_input_at_the_full_rate() -> None:
+    price = parse(
+        _catalog(_model().replace('cached_input_per_million = "0.015"\n', ""))
+    ).model_price(ModelKey("deepinfra", "m", "standard"), NOW)
+
+    assert price.cached_input_per_million is None
+    assert price.cost_usd(input_tokens=0, cached_input_tokens=1_000_000) == Decimal("0.06")
+
+
+def test_impossible_usage_is_refused_rather_than_priced() -> None:
+    price = default_catalog().model_price(CHAT, NOW)
+    with pytest.raises(ValueError, match="never negative"):
+        price.cost_usd(input_tokens=-1)
+    with pytest.raises(ValueError, match="per second"):
+        price.cost_usd_for_audio(10)
+    embedding = default_catalog().model_price(
+        ModelKey(provider="deepinfra", model="BAAI/bge-m3", service_tier="standard"), NOW
+    )
+    with pytest.raises(ValueError, match="no output"):
+        embedding.cost_usd(input_tokens=1, output_tokens=1)
+
+
+def test_a_vendor_is_priced_per_thousand_of_its_own_unit() -> None:
+    brave = default_catalog().vendor_price(Vendor.BRAVE, NOW)
+
+    assert brave.cost_usd(1) == Decimal("0.005")
+    assert brave.cost_usd(1_000) == Decimal("5")
+    with pytest.raises(ValueError):
+        brave.cost_usd(-1)
+
+
+# --------------------------------------------------------------- effective dating ---
+
+
+def test_the_entry_in_force_is_the_latest_that_has_begun() -> None:
+    """A call is priced by the rate in force when it started, so a price change never
+    reprices history and a deploy never has to land at the exact instant."""
+    catalog = parse(
+        _catalog(
+            _model(effective_from="2026-01-01T00:00:00Z", input_rate="0.06"),
+            _model(effective_from="2026-11-01T00:00:00Z", input_rate="0.08"),
+        )
+    )
+    key = ModelKey("deepinfra", "m", "standard")
+
+    assert catalog.model_price(key, NOW).input_per_million == Decimal("0.06")
+    later = datetime(2026, 11, 2, tzinfo=UTC)
+    assert catalog.model_price(key, later).input_per_million == Decimal("0.08")
+    with pytest.raises(UnpricedModelError):
+        catalog.model_price(key, datetime(2025, 12, 31, tzinfo=UTC))
+
+
+def test_prices_are_never_looked_up_at_a_naive_instant() -> None:
+    with pytest.raises(ValueError, match="aware"):
+        default_catalog().model_price(CHAT, datetime(2026, 10, 1))
+
+
+def test_an_unknown_key_or_vendor_is_unpriced() -> None:
+    shipped = default_catalog()
+    assert not shipped.prices_model(ModelKey("deepinfra", "a-later-model", "standard"), NOW)
+    with pytest.raises(UnpricedVendorError):
+        shipped.vendor_price(Vendor.EXA, NOW)
+    assert shipped.prices_vendor(Vendor.BRAVE, NOW)
+
+
+def test_a_different_service_tier_is_a_different_price() -> None:
+    """Keyed by (provider, model, tier): the same model on a priority tier is not priced by
+    the standard tier's rate."""
+    shipped = default_catalog()
+    priority = ModelKey(provider=CHAT.provider, model=CHAT.model, service_tier="priority")
+
+    assert not shipped.prices_model(priority, NOW)
+
+
+# ------------------------------------------------------------- refused at load ---
+
+
+@pytest.mark.parametrize(
+    ("text", "match"),
+    [
+        ("schema = 2\n", "schema"),
+        ("schema = 1\nextra = 1\n", "Unknown top-level"),
+        (_catalog(_model(input_rate="0.00001")), "decimal places"),
+        (_catalog(_model(input_rate="-1")), "non-negative"),
+        (_catalog(_model(input_rate="abc")), "not a decimal"),
+        (_catalog(_model(effective_from="2026-01-01T00:00:00")), "UTC offset"),
+        (_catalog(_model(), _model()), "share the version|two entries"),
+        (
+            _catalog(_model().replace('input_per_million = "0.06"', "input_per_million = 0.06")),
+            "decimal string",
+        ),
+        (_catalog(_model().replace('kind = "chat"', 'kind = "vision"')), "Unknown model kind"),
+        ("schema = 1\n[[model]]\n", "non-empty|missing"),
+        ("not toml [", "not valid TOML"),
+    ],
+)
+def test_a_malformed_catalog_is_refused_at_load(text: str, match: str) -> None:
+    with pytest.raises(CatalogError, match=match):
+        parse(text)
+
+
+def test_an_unknown_vendor_is_refused_at_load() -> None:
+    entry = """
+[[vendor]]
+vendor = "a-vendor-nobody-named"
+effective_from = "2026-01-01T00:00:00Z"
+usd_per_1000 = "1"
+source = "test"
+evidence = "test"
+"""
+    with pytest.raises(CatalogError, match="Unknown vendor"):
+        parse(_catalog(entry))
+
+
+# ------------------------------------------------------------------- the lock ---
+
+
+def test_editing_or_removing_an_entry_breaks_the_lock() -> None:
+    original = parse(_catalog(_model()))
+    edited = parse(_catalog(_model(input_rate="0.07")))
+
+    assert lock_violations(original, original.versions) == []
+    assert lock_violations(edited, original.versions)
+    assert lock_violations(parse("schema = 1\n"), original.versions)
+
+
+def test_appending_an_entry_keeps_the_lock_and_lock_pins_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An entry appended after the vendors is still an append: position is not compared."""
+    catalog_path = tmp_path / "catalog.toml"
+    lock_path = tmp_path / "catalog.lock"
+    catalog_path.write_text(_catalog(_model()), encoding="utf-8")
+    monkeypatch.setattr(catalog_module, "CATALOG_PATH", catalog_path)
+    monkeypatch.setattr(catalog_module, "LOCK_PATH", lock_path)
+
+    assert catalog_module.main(["--lock"]) == 0
+    assert catalog_module.main(["--check"]) == 0
+    catalog_path.write_text(
+        _catalog(_model(), _model(effective_from="2026-12-01T00:00:00Z", input_rate="0.05")),
+        encoding="utf-8",
+    )
+    assert catalog_module.main(["--check"]) == 1  # the new entry is not pinned yet
+    assert catalog_module.main(["--lock"]) == 0
+    assert catalog_module.main(["--check"]) == 0
+    catalog_path.write_text(_catalog(_model(input_rate="0.09")), encoding="utf-8")
+    assert catalog_module.main(["--check"]) == 1  # an edit, which the lock refuses
+
+
+def test_the_catalog_is_parsed_once_per_process() -> None:
+    assert default_catalog() is default_catalog()
+
+
+def test_an_entry_that_has_not_begun_prices_nothing_yet() -> None:
+    catalog = parse(_catalog(_model(effective_from="2026-12-01T00:00:00Z")))
+    key = ModelKey("deepinfra", "m", "standard")
+    assert not catalog.prices_model(key, NOW)
+    assert catalog.prices_model(key, NOW + timedelta(days=61))

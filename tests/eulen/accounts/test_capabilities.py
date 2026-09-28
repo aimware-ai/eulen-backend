@@ -34,7 +34,7 @@ from fastapi import FastAPI
 from eulen.accounts.capabilities import DEFAULT_BILLING_INTERVAL, CapabilityMatrix
 from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
 from eulen.accounts.entitlements import MATRIX, capacities_for
-from eulen.accounts.metering import ACTION_POOL, Action, Pool
+from eulen.accounts.metering import ACTION_POOL, MESSAGE_DIAL, Action, Pool
 from eulen.accounts.subscriptions import (
     BillingInterval,
     SubscriptionStatus,
@@ -194,24 +194,27 @@ async def test_both_pools_caps_are_published(
         assert Decimal(limits[pool.value]["capacity_5d"]) == capacities.five_day
 
 
-async def test_a_published_weight_is_what_will_actually_be_reserved(
+async def test_a_published_cost_is_what_a_turn_holds_and_usually_costs(
     api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID
 ) -> None:
-    """§18.3 and §18.8's second obligation: a costly action names its cost *before* it
-    is committed to, and the number shown has to be the number charged.
-
-    Publishing the base weight would understate every turn by `w_aux`, which is the one
-    way this endpoint could be honest field-by-field and wrong in effect.
-    """
+    """§18.8's second obligation: a costly action names its cost *before* it is committed
+    to. A turn is charged exactly what it cost, so what can be said beforehand is what it
+    holds to start and what one usually costs — both from the same catalog and calibration
+    the charge uses."""
     body = await _capabilities(api)
-    weights = _accounts(api_app).credits.weights
+    metering = _accounts(api_app).credits
+    now = datetime.now(UTC)
 
-    published = {row["action"]: row for row in body["weights"]}
+    published = {row["action"]: row for row in body["costs"]}
     assert set(published) == {action.value for action in Action}
     for action in Action:
         row = published[action.value]
-        assert Decimal(row["credits"]) == weights.credits_for(action), action
         assert row["pool"] == ACTION_POOL[action], action
+        if action in MESSAGE_DIAL:
+            assert Decimal(row["hold_credits"]) == metering.turn_hold(action, now), action
+            typical = metering.typical_turn(MESSAGE_DIAL[action], now)
+            assert typical is not None and Decimal(row["typical_credits"]) == typical
+            assert Decimal(row["typical_credits"]) <= Decimal(row["hold_credits"])
 
 
 async def test_the_billing_toggle_opens_on_annual(

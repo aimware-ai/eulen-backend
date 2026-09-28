@@ -2,9 +2,9 @@
 
 This module defines the *shape* of every configurable parameter in the
 model -- provider pricing, model settings, per-action cost assumptions,
-per-tier economics, and safety margin. It intentionally holds no concrete
-values; see `providers.py` for the research-backed defaults, each carrying
-its own source citation.
+per-tier economics, and the credit's dollar value. It intentionally holds no
+concrete values; see `providers.py` for the defaults, each carrying its own
+source citation, and `catalog.py` for where every price comes from.
 
 Design intent (per the founder's explicit requirement): every economic
 calculation elsewhere in this package reads from an `EulenEconomicConfig`
@@ -163,18 +163,18 @@ class TierEconomics(BaseModel):
     `target_monthly_cogs_ceiling_usd` is a **capacity-sizing constant, derived from
     the founder-decided capacities** rather than chosen (see `providers.py`): the
     monthly spend that reproduces `config/base.py`'s `credits_{tier}_{window}` at the
-    measured cost per credit, i.e. what one fully-exhausting student costs. It is
+    credit's fixed dollar value, i.e. what one fully-exhausting student costs. It is
     stored as a resolved dollar figure so downstream code never has to know how it was
-    produced. **It is not Aimware's per-user budget** -- that is the average, it is
-    still $1.00 / $2.50 / $6.00, and it lives in `eval/economics/REPORT.md` Sec 13.
+    produced. **It is not Aimware's per-user budget** -- that is the average, and it
+    lives in `eval/economics/REPORT.md` Sec 13.
 
     `web_search_budget_fraction_of_monthly_cogs` is the share of that same
     ceiling budgeted for the SEPARATE web-search quota
-    (EULEN_BACKEND_ARCHITECTURE.md Sec 18.2). It is the one number that
-    closes that document's Sec 33.2 item 8, and it is a budget decision
-    rather than arithmetic -- see `default_tiers()` in providers.py for the
-    reasoning behind the default, and `scenario_web_search_cap_sweep` for
-    the sweep that measures what other values would buy.
+    (EULEN_BACKEND_ARCHITECTURE.md Sec 18.2), and
+    `web_search_bucket_5h_fraction_of_5d` its own 5-hour share -- its own because the
+    decided web-search windows do not keep the general pool's 5-hour ratio. Both
+    reproduce the decided caps (`providers.py`); `scenario_web_search_cap_sweep`
+    measures what other shares would buy.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -185,6 +185,7 @@ class TierEconomics(BaseModel):
     bucket_5d_fraction_of_monthly: float
     bucket_5h_fraction_of_5d: float
     web_search_budget_fraction_of_monthly_cogs: float
+    web_search_bucket_5h_fraction_of_5d: float
     allow_deep_research: bool
     allow_council: bool
     reasoning_ceiling: Literal["medium", "high"]
@@ -198,12 +199,18 @@ class TierEconomics(BaseModel):
                 f"tier's monthly COGS ceiling and must be in [0, 1); got "
                 f"{fraction!r}"
             )
+        if not 0.0 < self.web_search_bucket_5h_fraction_of_5d <= 1.0:
+            raise ValueError(
+                "web_search_bucket_5h_fraction_of_5d is the 5-hour window's share of the "
+                "5-day one and must be in (0, 1]; got "
+                f"{self.web_search_bucket_5h_fraction_of_5d!r}"
+            )
         return self
 
 
 class OveragePricing(BaseModel):
-    """How overage credits are priced to the student, relative to the tier's
-    own (safety-margin-inflated) cost per credit.
+    """How overage credits are priced to the student, relative to the credit's
+    own dollar value.
 
     `price_multiplier = 1.0` means overage is sold at cost -- zero
     additional margin. Any value > 1.0 means overage is a real revenue/
@@ -220,21 +227,6 @@ class OveragePricing(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     price_multiplier: float = 1.0
-
-
-class SafetyMargin(BaseModel):
-    """Padding applied to the cost-per-credit figure before budgeting, per
-    EULEN_UNIT_ECONOMICS.md Part 9. Not a sourced number -- a founder-set
-    judgment call, defaulted here to the low end of the structural-
-    engineering "factor of safety" precedent that document cites (2x-2.5x
-    for common applications), expressed as a padding fraction rather than a
-    multiplier: 0.35 means costs are budgeted as if they were 35% higher
-    than the raw estimate.
-    """
-
-    model_config = ConfigDict(frozen=True)
-
-    padding_fraction: float
 
 
 class EulenEconomicConfig(BaseModel):
@@ -256,13 +248,20 @@ class EulenEconomicConfig(BaseModel):
     runpod_context_window_tokens: int
     actions: ActionAssumptions
     tiers: dict[str, TierEconomics]
-    safety_margin: SafetyMargin
+    credit_usd: float
+    """What one credit stands for, in US dollars -- fixed, not pegged to any model's
+    cost (`eulen/pricing/units.py`'s `CREDIT_USD`). A student is charged each action's
+    exact cost in credits, so a price change moves how many actions a window buys and
+    never what a window costs."""
+
     overage_pricing: OveragePricing
 
     @model_validator(mode="after")
     def _tiers_not_empty(self) -> "EulenEconomicConfig":
         if not self.tiers:
             raise ValueError("EulenEconomicConfig requires at least one tier")
+        if self.credit_usd <= 0:
+            raise ValueError("A credit stands for a positive amount of money")
         return self
 
     def active_pricing(self) -> ProviderPricing:

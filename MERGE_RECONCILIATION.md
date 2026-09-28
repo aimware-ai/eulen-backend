@@ -43,7 +43,8 @@ Corrections made:
 `economics/` remains a **separate offline simulator** that re-states the rates so it can run
 standalone. That is pre-existing, not a merge artifact; its window derivation disagreed with
 the runtime by ~1.95× — closed the same day, see *Resolved under the production-economics
-precedence rule*.
+precedence rule*. *(Since 2026-09-27 it no longer re-states them: it reads
+`eulen/pricing/catalog.toml` and simulates the decided windows, `DECIDED_CAPACITIES`.)*
 
 ### Analytics / Tinybird cost row — coherent; the dimensions are instrumentation
 The merge combined cost-ledger's `measure` union (§32.72's flat row) with eval's

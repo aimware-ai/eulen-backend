@@ -34,7 +34,7 @@ from __future__ import annotations
 import logging
 import sys
 from collections.abc import Awaitable, Callable, Sequence
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any, Final
 
@@ -48,6 +48,7 @@ from config import get_settings
 from config.base import AppSettings, ServiceRole
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
+from eulen.accounts.jobs import CONTEXT_METERING, sweep_holds
 from eulen.agent.jobs import CONTEXT_AGENT, run_council, run_deep_research
 from eulen.agent.runtime import build_agent_runtime
 from eulen.agent.tasks import CONTEXT_TASKS, TaskCollaborators, run_scheduled_task
@@ -55,6 +56,7 @@ from eulen.analytics.jobs import (
     CONTEXT_ANALYTICS,
     AnalyticsJobs,
     deliver_outbound_events,
+    reconcile_cost_ledger,
     roll_usage_windows,
     run_account_export,
     snapshot_health,
@@ -62,6 +64,7 @@ from eulen.analytics.jobs import (
 from eulen.analytics.sender import OutboxSender
 from eulen.analytics.streams import build_streams, register_streams
 from eulen.analytics.tinybird import build_cost_ledger_stream
+from eulen.analytics.vendors import Vendor
 from eulen.billing.factories import build_overage_rate, build_stripe_gateway
 from eulen.billing.jobs import (
     CONTEXT_BILLING,
@@ -98,6 +101,7 @@ from eulen.knowledge.ingestion.jobs import (
     ingest_attachment,
     ingest_book_library,
 )
+from eulen.knowledge.ingestion.metering import UploadMetering
 from eulen.knowledge.ingestion.runtime import build_ingestion_runtime
 from eulen.knowledge.jobs import (
     CONTEXT_CORPUS_RETENTION,
@@ -121,6 +125,7 @@ from eulen.security.jobs import (
     refresh_disposable_domains,
 )
 from eulen.workspace.diagrams import MermaidRenderer
+from eulen.workspace.indexing import LibraryIndexer
 from eulen.workspace.ingestion import LibraryIngestor
 from eulen.workspace.jobs import STATE_KEY as CONTEXT_WORKSPACE_JOBS
 from eulen.workspace.jobs import (
@@ -292,6 +297,7 @@ APPLICATION_CONTEXT_KEYS: Final = frozenset(
         CONTEXT_HTTP,
         _CONTEXT_REDIS,
         CONTEXT_BILLING,
+        CONTEXT_METERING,
         CONTEXT_INFERENCE,
         CONTEXT_KNOWLEDGE,
         CONTEXT_CHAT,
@@ -403,6 +409,8 @@ QUEUE_FUNCTIONS: Final[dict[JobQueue, tuple[Any, ...]]] = {
         roll_usage_windows,
         sweep_superseded_chunks,
         sweep_stalled_turns,
+        sweep_holds,
+        reconcile_cost_ledger,
     ),
     JobQueue.BATCH: (ingest_book_library,),
 }
@@ -512,9 +520,12 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     redis = RedisConnection(settings)
     ctx[_CONTEXT_REDIS] = redis
     gateway = build_stripe_gateway(settings, redis)
+    # One bucket engine for the process: an overage grant and a metered spend move the same
+    # Redis ledger, and registering its scripts twice would buy nothing.
+    engine = BucketEngine(redis)
     ctx[CONTEXT_BILLING] = BillingRuntime(
         gateway=gateway,
-        processor=EventProcessor(gateway, build_overage_rate(settings)),
+        processor=EventProcessor(gateway, build_overage_rate(settings), engine),
         queue=None,
     )
 
@@ -527,10 +538,13 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     stream = build_cost_ledger_stream(settings, ctx[CONTEXT_HTTP])
     metering = CreditService(
         settings,
-        BucketEngine(redis),
+        engine,
         stream,
+        database=ctx[CONTEXT_DATABASE],
         overage_purchasable=gateway.overage_price_id is not None and gateway.can_checkout,
     )
+    # §18.5's hold sweep closes retentions and stranded holds through the same service.
+    ctx[CONTEXT_METERING] = metering
     inference = build_inference_runtime(settings, ctx[CONTEXT_DATABASE], redis, metering)
     ctx[CONTEXT_INFERENCE] = inference
     knowledge = build_knowledge_runtime(
@@ -573,9 +587,17 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     )
 
     batch_embedder = build_batch_embedder(inference.metered.client, settings.embedding_model)
+    # One upload meter for both doors a student's file comes through — an attachment and a
+    # Library upload reserve the same action and run the same pipeline, so what reading a
+    # file costs is held and charged in one place (`eulen/knowledge/ingestion/metering.py`).
+    uploads = UploadMetering(
+        credits=metering,
+        database=ctx[CONTEXT_DATABASE],
+        ocr_engine=ingestion.pipeline.ocr_engine_name,
+        transcription_model=settings.transcription_model,
+    )
     ctx[CONTEXT_INGESTION] = IngestionJobs(
         database=ctx[CONTEXT_DATABASE],
-        credits=metering,
         # The job needs its own retry ceiling: §24.3 requires a job that exhausts its retries
         # to write a durable failure record, and ARQ exposes no failure hook -- so the last
         # attempt has to recognise itself and take the terminal path rather than raising into
@@ -586,7 +608,7 @@ async def on_startup(ctx: dict[str, Any]) -> None:
             storage=storage,
             pipeline=ingestion.pipeline,
             grobid=ingestion.grobid,
-            credits=metering,
+            metering=uploads,
             english_configuration=settings.retrieval_text_search_config_en,
             arabic_configuration=settings.retrieval_text_search_config_ar,
             embedding_model=settings.embedding_model,
@@ -651,6 +673,7 @@ async def on_startup(ctx: dict[str, Any]) -> None:
             storage=storage,
             pipeline=ingestion.pipeline,
             grobid=ingestion.grobid,
+            metering=uploads,
             english_configuration=settings.retrieval_text_search_config_en,
             arabic_configuration=settings.retrieval_text_search_config_ar,
             embedding_model=settings.embedding_model,
@@ -664,16 +687,28 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         zotero_client_secret=settings.zotero_client_secret,
         mendeley_client_id=settings.mendeley_client_id,
         mendeley_client_secret=settings.mendeley_client_secret,
-        embedding_model=settings.embedding_model,
-        embed=batch_embedder,
-        # A Library upload's reservation is closed by its job, and the last attempt has to
-        # recognise itself to close it rather than raise into silence.
-        credits=metering,
+        # A reference-manager import's entries are the student's material, so their
+        # embeddings are the student's cost (`eulen.workspace.indexing`).
+        indexer=LibraryIndexer(
+            credits=metering,
+            database=ctx[CONTEXT_DATABASE],
+            embedding_model=settings.embedding_model,
+            embed=batch_embedder,
+        ),
+        # A Library upload's hold is closed by its job, and the last attempt has to recognise
+        # itself to close it rather than raise into silence.
         max_tries=MAX_TRIES,
+        # A diagram render is billed per hosted-browser minute and charged to the student
+        # whose export it is; a browser Eulen has no catalogued price for is never reached.
         diagrams=MermaidRenderer(
-            cdp_url=settings.diagram_render_cdp_url,
+            cdp_url=(
+                settings.diagram_render_cdp_url
+                if metering.prices_vendor(Vendor.HOSTED_BROWSER, datetime.now(UTC))
+                else None
+            ),
             timeout_seconds=settings.diagram_render_timeout_seconds,
         ),
+        credits=metering,
         diagram_max_characters=settings.diagram_mermaid_max_characters,
     )
 

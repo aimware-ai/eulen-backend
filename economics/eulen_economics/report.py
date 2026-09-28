@@ -41,7 +41,7 @@ def render_markdown(suite: FullScenarioSuite) -> str:
     w("")
     w("### 2a. General pool (text, attachments, Council, Deep Research)")
     w("")
-    w("| Tier | Cost/credit (incl. safety margin) | Monthly credit budget | 5-day bucket | 5-hour bucket |")
+    w("| Tier | Credit value | Monthly credit budget | 5-day bucket | 5-hour bucket |")
     w("|---|---|---|---|---|")
     for name, cap in suite.baseline.tier_capacities.items():
         w(
@@ -164,8 +164,8 @@ def render_markdown(suite: FullScenarioSuite) -> str:
             "it's shown specifically because it's the wrong number and this "
             "report wants that visible, not hidden. The true column includes "
             f"overage revenue priced at **{suite.active_overage_multiplier:.1f}x** "
-            "the tier's own safety-margin-inclusive cost/credit (the config's "
-            "current `OveragePricing.price_multiplier` -- see `providers.py`'s "
+            "the credit's fixed dollar value (the config's current "
+            "`OveragePricing.price_multiplier` -- see `providers.py`'s "
             "`default_overage_pricing()`)."
         )
         w("")
@@ -250,23 +250,34 @@ def render_markdown(suite: FullScenarioSuite) -> str:
     w(
         "Active default: "
         + ", ".join(_fmt_pct(f) for f in active)
-        + " (see `providers.py`'s `default_tiers()` for the reasoning). "
-        "Sec 33.2 item 8's own reference point -- ~120 calls/month at ~$0.72 "
-        "against Idle's entire $1.00 ceiling -- is named there as the figure "
-        "that is too much for the free tier; read this table against it."
+        + " -- each tier's share reproduces its decided web-search caps (see "
+        "`providers.py`'s `default_tiers()`)."
     )
     w("")
 
-    # --- Safety margin sweep ---
-    w("## 7. Safety-margin sensitivity")
+    # --- Provider-price sensitivity ---
+    w("## 7. Provider-price sensitivity")
     w("")
-    w("| Padding | Idle 5-day bucket | Mach 5-day bucket | Escape 5-day bucket |")
-    w("|---|---|---|---|")
-    for pad in suite.safety_margin_sweep.padding_fractions:
-        caps = suite.safety_margin_sweep.tier_capacities_by_padding[pad]
+    w(
+        "A credit is a fixed $0.001 and every turn is charged its exact cost, so a "
+        "provider price change moves how many turns a window buys and never what a "
+        "window costs. The last three columns do not move: that is the property."
+    )
+    w("")
+    w(
+        "| Price x | Credits per Medium turn | Idle turns/5d | Mach turns/5d | "
+        "Escape turns/5d | Idle worst/mo | Mach worst/mo | Escape worst/mo |"
+    )
+    w("|---|---|---|---|---|---|---|---|")
+    sensitivity = suite.price_sensitivity
+    for multiplier in sensitivity.multipliers:
+        turns = sensitivity.turns_per_5d_window[multiplier]
+        worst = sensitivity.worst_case_monthly_cogs_usd[multiplier]
         w(
-            f"| {_fmt_pct(pad)} | {caps['idle'].bucket_5d_credits:,.0f} | "
-            f"{caps['mach'].bucket_5d_credits:,.0f} | {caps['escape'].bucket_5d_credits:,.0f} |"
+            f"| {multiplier:g}x | {sensitivity.credits_per_medium_turn[multiplier]:,.2f} | "
+            f"{turns['idle']:,.0f} | {turns['mach']:,.0f} | {turns['escape']:,.0f} | "
+            f"{_fmt_usd(worst['idle'])} | {_fmt_usd(worst['mach'])} | "
+            f"{_fmt_usd(worst['escape'])} |"
         )
     w("")
 

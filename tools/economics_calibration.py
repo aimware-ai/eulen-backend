@@ -1,39 +1,29 @@
-"""Re-derive §18's credit model from measured production traffic (§18.1, §18.3, §25.2).
+"""Measure what a turn costs, and derive the hold calibration from it (§18.5, §25.2).
 
 ```
 uv run --env-file .env python -m tools.economics_calibration measure
 uv run          python -m tools.economics_calibration derive
 ```
 
-**What this replaces.** §18.3's weights and `credit_cost_usd` were built on one assumed
-token shape — 800 input, 700 output, labelled ASSUMED in `EULEN_UNIT_ECONOMICS.md` §1.2
-because no Eulen traffic existed when they were written. `eval/thinking/` produced 756
-settled turns through the real turn path, and this tool turns that, plus a measurement of
-the auxiliary work the ledger row cannot see, into the weights the product charges.
+**What a calibration is for.** A student is charged exactly what each call cost (§18.6);
+what a turn *holds* before it starts is a prediction, sized to cover 95% of measured turns
+(`eulen.pricing.holds`). The prediction comes from real turns, and this tool is where they
+come from: `measure` puts the corpus threads through the shipping turn path at all three
+dial positions, with §25.2's stream collected in process and the post-turn jobs driven the
+way `worker.py` drives them; `derive` turns what it collected into the calibration record
+the product ships (`eulen/pricing/calibration/<provider>/<tier>/<model>.json`).
 
-**Why the thinking sweep alone is not enough, and what `measure` adds.** A `credit_ledger`
-row sums the calls that settled *inside* the turn's reservation — the generation and the
-router. The memory-lifecycle judge runs asynchronously **after** the turn settles (§11.3),
-so it reaches §25.2's per-call stream and never the ledger row; title generation runs
-there too. Deriving `w_aux` from the sweep's rows alone would therefore measure a
-coefficient biased low by exactly the calls `w_aux` exists to pay for. `measure` re-runs
-the same corpus threads with §25.2's stream collected in process and the post-turn jobs
-driven the way `worker.py` drives them, which is the only place the full per-purpose split
-exists.
+**Why the stream and not the ledger.** A turn's memory judge and title run after it
+settles (§11.3) and are charged against its retention, so only the per-call stream has a
+turn's whole cost in one place — the answer, the router, and the work after it.
 
-**Why it runs at all three charged dial positions rather than one.** The auxiliary
-purposes run on the internal rung whatever the student chose (§9.5's `UNREASONED_PURPOSES`),
-so their *effort* does not vary with the dial — but their *input* carries the conversation,
-and a higher dial writes longer answers for the next router call to read. The sweep's
-synchronous portion puts that residual at about 12% of the auxiliary mean (Kruskal-Wallis
-across seven arms, p = 0.39 unstratified) against a generation call that varies 4.5-fold,
-so the additive form §18.3 requires holds — but "holds to within 12%" is a measurement,
-and it is made here rather than assumed.
+**Tokens, never dollars.** The record holds every measured turn's token triple; holds are
+priced from it at the instant they are taken, so a price change needs no re-measurement and
+a model change needs a new one. `derive` reproduces the shipped record byte for byte from
+the committed evidence, which is what makes the record checkable rather than trusted.
 
-**What `derive` does not do.** It writes no settings. It reports the weights the evidence
-supports, the safety margin the observed dispersion justifies, and what each would do to
-every tier's window, and stops there — §18.1's capacities are founder-decided and
-re-pegging the credit unit changes what every one of them buys.
+**What `derive` does not do.** It sets nothing a student is charged. It writes the record
+the holds read and a report of what those holds are at today's prices.
 """
 
 from __future__ import annotations
@@ -42,11 +32,9 @@ import argparse
 import asyncio
 import json
 import random
-import statistics
 import sys
 import uuid
 from collections import defaultdict
-from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -58,8 +46,8 @@ import httpx2
 from config import Environment, load_settings
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
-from eulen.accounts.ledger import AUXILIARY_PURPOSES, baseline_cost
-from eulen.accounts.models import DEFAULT_REASONING_TEMPERATURE, ReasoningTemperature, User
+from eulen.accounts.ledger import POST_TURN_PURPOSES
+from eulen.accounts.models import ReasoningTemperature, User
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.chat import jobs as chat_jobs
@@ -75,10 +63,20 @@ from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.evaluation import tier1
 from eulen.knowledge.ingestion.runtime import build_ingestion_runtime
 from eulen.knowledge.runtime import build_knowledge_runtime
+from eulen.pricing.catalog import ModelKey, default_catalog
+from eulen.pricing.holds import (
+    CALIBRATION_SCHEMA,
+    HOLD_QUANTILE,
+    HoldPolicy,
+    calibration_path,
+    parse_calibration,
+    quantile,
+)
+from eulen.pricing.readiness import meter_for
+from eulen.pricing.units import charge_credits, hold_credits
 from tools import thinking_effort
-from tools.aux_overhead import COLLECTOR_TOKEN, Collector
+from tools.collector import COLLECTOR_TOKEN, Collector
 from tools.scratch import ScratchDatabase
-from tools.spend import rates_from
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent
 DIRECTORY: Final = REPOSITORY_ROOT / "eval" / "economics"
@@ -92,16 +90,16 @@ DIALS: Final[tuple[ReasoningTemperature, ...]] = (
     ReasoningTemperature.MEDIUM,
     ReasoningTemperature.HIGH,
 )
-"""The three positions a student can actually select, and the three §18.3 charges for.
+"""The three positions a student can actually select, each of which holds its own amount.
 
-The internal rung is deliberately absent: it is not a dial position, nothing is charged at
-it, and its cost reaches the model as part of `w_aux` rather than as a weight of its own.
+The internal rung is deliberately absent: it is not a dial position, and its calls are part
+of every turn's measured cost rather than a turn of their own.
 """
 
 DEFAULT_SEED: Final = 20260921
 DEFAULT_CONCURRENCY: Final = 4
 
-AUXILIARY: Final = frozenset(purpose.value for purpose in AUXILIARY_PURPOSES)
+POST_TURN: Final = frozenset(purpose.value for purpose in POST_TURN_PURPOSES)
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,6 +249,7 @@ async def measure(
                     settings,
                     BucketEngine(redis),
                     build_cost_ledger_stream(settings, http),
+                    database=database,
                     overage_purchasable=False,
                 )
                 inference = build_inference_runtime(settings, database, redis, metering)
@@ -350,12 +349,9 @@ async def measure(
         "calls_refused": refused,
         "seed": seed,
         "concurrency": concurrency,
+        "provider": settings.inference_provider,
+        "service_tier": settings.inference_service_tier,
         "model": settings.inference_model,
-        "rates_per_million": {
-            "input": str(settings.inference_input_price_per_million),
-            "cached_input": str(settings.inference_cached_input_price_per_million),
-            "output": str(settings.inference_output_price_per_million),
-        },
         "failures": failures,
     }
     return (EXIT_INCOMPLETE if failures else EXIT_OK), payload
@@ -364,383 +360,150 @@ async def measure(
 # ---------------------------------------------------------------- deriving ---
 
 
-ARM_FOR_DIAL: Final[dict[str, str]] = {"low": "medium", "medium": "high", "high": "max"}
-"""Which `eval/thinking/` arm is which dial position, through `LADDER` (§9.5, §32.34).
-
-Every rung sits one wire state above its namesake, so the sweep's `medium` arm *is* a
-student's Low, its `high` arm is Medium and its `max` arm is High. The sweep's other four
-arms are wire states the product never sends, and no weight is derived from them.
-"""
-
-BOOTSTRAP_DRAWS: Final = 20000
-CONFIDENCE: Final = 0.95
-
-CAPACITY_SETTINGS: Final[tuple[str, ...]] = (
-    "credits_idle_5h",
-    "credits_idle_5d",
-    "credits_mach_5h",
-    "credits_mach_5d",
-    "credits_escape_5h",
-    "credits_escape_5d",
-)
-"""§18.1's general-pool capacities, named so the rescaling reads them rather than restating
-them. Nothing here carries a copy of a configured number: `derive` compares what is
-configured against what was measured, which only means something if it reads the one the
-application reads."""
-
-DEFAULT_DIAL: Final = DEFAULT_REASONING_TEMPERATURE.value
-"""The dial every window is sized against, taken from the product rather than assumed."""
+def _lines(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
 
 
-def now() -> datetime:
-    """The clock a derivation is dated by — one seam, so a reproduction can hold it still."""
-    return datetime.now(UTC)
+def calibration_record(directory: Path, key: ModelKey) -> dict[str, Any]:
+    """The calibration record `directory`'s evidence supports, for `key`.
 
-
-def _quantiles(values: Sequence[float]) -> dict[str, float]:
-    ordered = sorted(values)
-
-    def at(fraction: float) -> float:
-        return ordered[min(len(ordered) - 1, int(fraction * (len(ordered) - 1)))]
-
-    return {"p05": at(0.05), "p50": at(0.50), "p95": at(0.95), "max": ordered[-1]}
-
-
-def _interval(values: Sequence[float], *, seed: int = 11) -> tuple[float, float]:
-    """A percentile bootstrap interval for the mean."""
-    rng = random.Random(seed)
-    size = len(values)
-    means = sorted(
-        statistics.mean([values[rng.randrange(size)] for _ in range(size)])
-        for _ in range(BOOTSTRAP_DRAWS)
-    )
-    tail = (1.0 - CONFIDENCE) / 2.0
-    return means[int(tail * BOOTSTRAP_DRAWS)], means[int((1.0 - tail) * BOOTSTRAP_DRAWS)]
-
-
-def _window_margin(values: Sequence[float], turns: int, *, seed: int = 11) -> float:
-    """The factor a window's budget needs for its real cost to fit, with 95% confidence.
-
-    **Two risks composed in one procedure rather than added as two guesses.** The outer
-    resample is estimation uncertainty — these are a few hundred turns, and the true mean
-    is not exactly their mean. The inner draw is realisation: even a known mean does not
-    say what one window of `turns` turns will actually cost. Drawing the second from the
-    first is what makes the result cover both at once, and it is why this is a computation
-    rather than a percentage somebody chose.
-
-    It falls as `turns` rises, which is the honest shape — a window holding many turns is
-    an average, and averages concentrate. It is therefore taken at the **tightest** window
-    any tier has, so the same number covers every other tier with room to spare.
+    Every turn in `turns.jsonl`, in its order: the sum of every call the turn caused — the
+    answer, the router, the memory judge, the title — and, separately, the sum of the two
+    that run after it, which its retention pays for. Dated by the last call measured, so
+    the same evidence always yields the same record.
     """
-    rng = random.Random(seed)
-    size = len(values)
-    point = statistics.mean(values)
-    outcomes: list[float] = []
-    for _ in range(BOOTSTRAP_DRAWS):
-        resampled = [values[rng.randrange(size)] for _ in range(size)]
-        outcomes.append(sum(resampled[rng.randrange(size)] for _ in range(turns)) / turns)
-    outcomes.sort()
-    return outcomes[int(CONFIDENCE * BOOTSTRAP_DRAWS)] / point
-
-
-def _summary(values: Sequence[float]) -> dict[str, Any]:
-    low, high = _interval(values)
-    return {
-        "turns": len(values),
-        "mean": statistics.mean(values),
-        "ci95": [low, high],
-        "sd": statistics.pstdev(values),
-        **_quantiles(values),
-    }
-
-
-def _load(directory: Path) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Every per-turn cost this calibration rests on, from both measurements.
-
-    **Both are recomputed from token counts with one arithmetic**, rather than one being
-    read from a recorded `real_cost_usd` and the other derived: the two agree exactly
-    today, and a calibration whose foundation depended on which of two code paths wrote a
-    figure would be one nobody could re-derive.
-
-    The thinking sweep supplies chat-call cost and nothing else — its rows come from
-    `credit_ledger`, which cannot see the auxiliary calls that settle after the turn. The
-    calibration run supplies both, and is the only source for `w_aux`.
-    """
-    settings = load_settings(Environment.LOCAL)
-    rates = {
-        "input": Decimal(str(settings.inference_input_price_per_million)),
-        "cached_input": Decimal(str(settings.inference_cached_input_price_per_million or 0.0)),
-        "output": Decimal(str(settings.inference_output_price_per_million)),
-    }
-    million = Decimal(1_000_000)
-
-    def cost(input_: int, cached: int, output: int) -> float:
-        return float(
-            Decimal(input_) / million * rates["input"]
-            + Decimal(cached) / million * rates["cached_input"]
-            + Decimal(output) / million * rates["output"]
-        )
-
-    chat: dict[str, list[float]] = defaultdict(list)
-    chat_by_language: dict[tuple[str, str], list[float]] = defaultdict(list)
-    dial_for_arm = {arm: dial for dial, arm in ARM_FOR_DIAL.items()}
-
-    settled: dict[tuple[str, str, int], dict[str, Any]] = {}
-    for split in ("primary", "holdout"):
-        path = REPOSITORY_ROOT / "eval" / "thinking" / "runs" / f"{split}.jsonl"
-        if not path.exists():
-            continue
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if not line:
-                continue
-            row = json.loads(line)
-            if row.get("status") == "complete" and row.get("ledger_status") == "settled":
-                settled[(row["split"], row["unit"], int(row["turn"]))] = row
-    for row in settled.values():
-        dial = dial_for_arm.get(row["arm"])
-        if dial is None:
-            continue
-        amount = cost(
-            row["generation_input_tokens"],
-            row["generation_cached_input_tokens"],
-            row["generation_output_tokens"],
-        )
-        chat[dial].append(amount)
-        chat_by_language[(dial, row["language"])].append(amount)
-    sweep_turns = sum(len(values) for values in chat.values())
-
-    turns_path = directory / "turns.jsonl"
-    calls_path = directory / "calls.jsonl"
-    index = {
-        json.loads(line)["reservation_id"]: json.loads(line)
-        for line in turns_path.read_text(encoding="utf-8").splitlines()
-        if line
-    }
-    auxiliary_purposes = frozenset(purpose.value for purpose in AUXILIARY_PURPOSES)
-    per_turn: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
-    by_purpose: dict[str, list[float]] = defaultdict(list)
-    for line in calls_path.read_text(encoding="utf-8").splitlines():
-        if not line:
-            continue
-        call = json.loads(line)
+    index = _lines(directory / "turns.jsonl")
+    calls = _lines(directory / "calls.jsonl")
+    whole: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0])
+    after: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0])
+    for call in calls:
         reservation = call.get("reservation_id")
-        if reservation not in index:
+        if reservation is None:
             continue
-        amount = cost(call["input_tokens"], call["cached_input_tokens"], call["output_tokens"])
-        bucket = "aux" if call["purpose"] in auxiliary_purposes else "chat"
-        per_turn[reservation][bucket] += amount
-        by_purpose[call["purpose"]].append(amount)
-
-    auxiliary: list[float] = []
-    auxiliary_by_language: dict[str, list[float]] = defaultdict(list)
-    auxiliary_by_position: dict[int, list[float]] = defaultdict(list)
-    complete: dict[str, list[float]] = defaultdict(list)
-    complete_by_language: dict[tuple[str, str], list[float]] = defaultdict(list)
-    for reservation, buckets in per_turn.items():
-        turn = index[reservation]
-        chat[turn["dial"]].append(buckets["chat"])
-        chat_by_language[(turn["dial"], turn["language"])].append(buckets["chat"])
-        auxiliary.append(buckets["aux"])
-        auxiliary_by_language[turn["language"]].append(buckets["aux"])
-        auxiliary_by_position[int(turn["turn"])].append(buckets["aux"])
-        # The complete cost of one turn, chat and auxiliary paired on the same turn rather
-        # than two means added. This is the distribution a window actually spends from, so
-        # it is the one the safety margin is computed over -- adding the means would drop
-        # the covariance between the two and understate the spread.
-        whole = buckets["chat"] + buckets["aux"]
-        complete[turn["dial"]].append(whole)
-        complete_by_language[(turn["dial"], turn["language"])].append(whole)
-
-    evidence = {
-        "chat": chat,
-        "chat_by_language": chat_by_language,
-        "complete": complete,
-        "complete_by_language": complete_by_language,
-        "auxiliary": auxiliary,
-        "auxiliary_by_language": auxiliary_by_language,
-        "auxiliary_by_position": auxiliary_by_position,
-        "by_purpose": by_purpose,
-    }
-    # The model the evidence was measured on, from the measurement's own record. Reading the
-    # configured model instead stamped whatever the deriving process had configured as the
-    # provenance of traffic another model may have produced; a calibration re-derived after
-    # a model change would then claim the new model's name for the old model's costs.
-    measured = directory / "measure.json"
-    measured_model = (
-        json.loads(measured.read_text(encoding="utf-8")).get("model") if measured.exists() else None
+        triple = (
+            int(call["input_tokens"]),
+            int(call["cached_input_tokens"]),
+            int(call["output_tokens"]),
+        )
+        for bucket in (whole, after) if call["purpose"] in POST_TURN else (whole,):
+            total = bucket[reservation]
+            for position, value in enumerate(triple):
+                total[position] += value
+    turns: dict[str, list[list[int]]] = {dial.value: [] for dial in DIALS}
+    post_turn: list[list[int]] = []
+    for row in index:
+        reservation = row["reservation_id"]
+        if reservation not in whole:
+            continue
+        turns[row["dial"]].append(whole[reservation])
+        post_turn.append(after[reservation])
+    measured_on = (
+        max(datetime.fromisoformat(call["occurred_at"]) for call in calls).astimezone(UTC)
+        if calls
+        else None
     )
-    provenance = {
-        "thinking_sweep_turns": sweep_turns,
-        "calibration_turns": len(per_turn),
-        "model": measured_model,
-        "rates_per_million": {name: str(value) for name, value in rates.items()},
+    try:
+        where = directory.resolve().relative_to(REPOSITORY_ROOT).as_posix()
+    except ValueError:
+        where = directory.resolve().as_posix()
+    return {
+        "schema": CALIBRATION_SCHEMA,
+        "provider": key.provider,
+        "model": key.model,
+        "service_tier": key.service_tier,
+        "measured_on": None if measured_on is None else measured_on.date().isoformat(),
+        "evidence": f"{where}/calls.jsonl, {where}/turns.jsonl",
+        "turns": turns,
+        "post_turn": post_turn,
     }
-    return evidence, provenance
 
 
-def derive(directory: Path) -> tuple[int, dict[str, Any]]:
-    """Turn the measurements into the weights, the coefficient and the margin (§18.3).
+def serialise(record: dict[str, Any]) -> str:
+    """The record as it is committed — one form, so a re-derivation is a byte comparison."""
+    return json.dumps(record, indent=1) + "\n"
 
-    Writes no settings. It reports what the evidence supports and what each figure would do
-    to every tier's window, and stops there.
+
+def _measured_key(directory: Path) -> ModelKey | None:
+    """The model the evidence was measured on, from the measurement's own record.
+
+    Never the deriving process's configuration: a calibration re-derived after a model
+    change would otherwise claim the new model's name for the old model's turns. Provider and
+    tier fall back to the configured ones only for a measurement written before it recorded
+    them.
+    """
+    measured = directory / "measure.json"
+    if not measured.exists():
+        return None
+    document = json.loads(measured.read_text(encoding="utf-8"))
+    model = document.get("model")
+    if not isinstance(model, str) or not model:
+        return None
+    settings = load_settings(Environment.LOCAL)
+    return ModelKey(
+        provider=str(document.get("provider") or settings.inference_provider),
+        model=model,
+        service_tier=str(document.get("service_tier") or settings.inference_service_tier),
+    )
+
+
+def hold_report(record: dict[str, Any], at: datetime) -> dict[str, Any]:
+    """What the record's holds are at the catalog prices in force at `at`.
+
+    Per dial: the hold (the 95th-percentile turn, whole credits), the typical turn a
+    student is told about (the median), and the costliest turn measured — which the hold
+    does not cover and settlement debits (§18.6).
     """
     settings = load_settings(Environment.LOCAL)
-    configured_weights = {
-        "low": settings.credit_weight_low,
-        "medium": settings.credit_weight_medium,
-        "high": settings.credit_weight_high,
-    }
-    configured_auxiliary = settings.credit_weight_auxiliary
-    configured_credit_cost = settings.credit_cost_usd
-    capacities_now = {
-        name.removeprefix("credits_"): float(getattr(settings, name)) for name in CAPACITY_SETTINGS
-    }
-
-    evidence, provenance = _load(directory)
-    chat: dict[str, list[float]] = evidence["chat"]
-    missing = [dial for dial in ARM_FOR_DIAL if not chat.get(dial)]
-    if missing:
-        return EXIT_UNRUNNABLE, {"error": f"no measured turns at dial(s): {missing}"}
-
-    # What the credit is pegged to *today*, computed from the shape `accounts/ledger.py`
-    # holds, so "the margin the configuration currently carries" is a derived number rather
-    # than a remembered one.
-    baseline_now = float(baseline_cost(rates_from(settings)))
-    peg = statistics.mean(chat["low"])
-    auxiliary: list[float] = evidence["auxiliary"]
-    auxiliary_mean = statistics.mean(auxiliary)
-
-    weights = {dial: statistics.mean(values) / peg for dial, values in chat.items()}
-    w_aux = auxiliary_mean / peg
-
-    # Anchor A, the founder decision of 2026-09-22: capacities are rescaled so a window
-    # buys the number of turns it buys today. The turn count per window is therefore
-    # unchanged, which is also what fixes the margin's `turns` -- it is today's count, not
-    # a figure that moves with the new weights.
-    current_charge = configured_weights[DEFAULT_DIAL] + configured_auxiliary
-    new_charge = weights[DEFAULT_DIAL] + w_aux
-    turns_per_window = {
-        name: capacity / current_charge for name, capacity in capacities_now.items()
-    }
-    tightest = min(turns_per_window.values())
-
-    # The margin is computed over the **complete** per-turn cost at the default dial, which
-    # is what a window spends. `credit_cost_usd` multiplies a charge of `weight + w_aux`,
-    # and that product is the complete cost by construction -- so a margin derived from the
-    # chat call alone would be a margin on the wrong distribution.
-    whole: dict[str, list[float]] = evidence["complete"]
-    spent = whole.get(DEFAULT_DIAL) or whole.get("low") or chat["low"]
-    realisation = _window_margin(spent, max(1, round(tightest)))
-    # Language-blind charging, the founder decision of 2026-09-22: a turn costs the same
-    # credits in either language, so the peg has to stand up to a population that is
-    # entirely the dearer one rather than to the mix this corpus happens to have.
-    #
-    # **Pooled across all three dials rather than taken at the default one.** The per-dial
-    # Arabic/English ratios are 1.32, 1.05 and 1.23 -- the middle cell is the outlier, and a
-    # margin taken from it alone would be a margin set by which of three cells happened to
-    # be quietest. The gap is a property of the tokenizer, not of the dial, so the estimate
-    # that uses all the evidence is the right one; the dials are equally represented, so
-    # pooling does not weight one cost level over another.
-    whole_by_language: dict[tuple[str, str], list[float]] = evidence["complete_by_language"]
-    pooled: dict[str, list[float]] = defaultdict(list)
-    for (_, language), values in whole_by_language.items():
-        pooled[language].extend(values)
-    everything = [value for values in pooled.values() for value in values]
-    languages = {language: statistics.mean(values) for language, values in pooled.items()}
-    mix = max(languages.values()) / statistics.mean(everything) if languages and everything else 1.0
-    margin = realisation * mix
-    credit_cost_usd = peg * margin
-
-    # The per-dial complete cost a window is sized against. Chat is pooled over both
-    # measurements; the auxiliary mean is the calibration run's, and is added rather than
-    # paired because the sweep's turns have no auxiliary figure of their own.
-    complete_cost = {
-        dial: statistics.mean(values) + auxiliary_mean for dial, values in chat.items()
-    }
-    capacities = {name: turns * new_charge for name, turns in turns_per_window.items()}
-    solvency = {
-        name: {
-            "turns_per_window": turns_per_window[name],
-            "credits_now": capacities_now[name],
-            "credits_rescaled": capacities[name],
-            "budget_usd": capacities[name] * credit_cost_usd,
-            "measured_cogs_usd": turns_per_window[name] * complete_cost[DEFAULT_DIAL],
-            "headroom": (capacities[name] * credit_cost_usd)
-            / (turns_per_window[name] * complete_cost[DEFAULT_DIAL]),
-            "budget_usd_before": capacities_now[name] * configured_credit_cost,
-            "headroom_before": (capacities_now[name] * configured_credit_cost)
-            / (turns_per_window[name] * complete_cost[DEFAULT_DIAL]),
+    calibration = parse_calibration(record)
+    price = meter_for(settings, default_catalog()).model_price(calibration.key.model, at)
+    policy = HoldPolicy(settings)
+    dials: dict[str, Any] = {}
+    for dial in DIALS:
+        costs = [shape.cost_usd(price) for shape in calibration.turns[dial]]
+        hold = hold_credits(policy.turn_usd(price, dial, calibration))
+        over = sum(1 for cost in costs if charge_credits(cost) > hold)
+        dials[dial.value] = {
+            "turns": len(costs),
+            "hold_credits": str(hold),
+            "typical_credits": str(charge_credits(quantile(costs, Decimal("0.5")))),
+            "mean_credits": str(charge_credits(sum(costs, Decimal(0)) / len(costs))),
+            "max_credits": str(charge_credits(max(costs))),
+            "turns_over_hold": over,
+            "unconditioned_hold_credits": str(hold_credits(policy.turn_usd(price, dial, None))),
         }
-        for name in capacities_now
+    post = [shape.cost_usd(price) for shape in calibration.post_turn]
+    return {
+        "priced_at": at.isoformat(),
+        "price_version": price.version,
+        "hold_quantile": str(HOLD_QUANTILE),
+        "dials": dials,
+        "retention_credits": str(hold_credits(policy.retention_usd(price, calibration))),
+        "post_turn_max_credits": str(charge_credits(max(post))),
     }
 
-    payload: dict[str, Any] = {
-        "derived_on": now().date().isoformat(),
-        "provenance": provenance,
-        "chat_cost_by_dial": {dial: _summary(values) for dial, values in sorted(chat.items())},
-        "chat_cost_by_dial_and_language": {
-            f"{dial}:{language}": _summary(values)
-            for (dial, language), values in sorted(evidence["chat_by_language"].items())
-            if values
-        },
-        "auxiliary": {
-            **_summary(auxiliary),
-            "by_language": {
-                language: _summary(values)
-                for language, values in sorted(evidence["auxiliary_by_language"].items())
-            },
-            "by_turn_position": {
-                str(position): _summary(values)
-                for position, values in sorted(evidence["auxiliary_by_position"].items())
-            },
-            "by_purpose_mean": {
-                purpose: statistics.mean(values)
-                for purpose, values in sorted(evidence["by_purpose"].items())
-            },
-        },
-        "peg_usd": peg,
-        "weights": {dial: weights[dial] for dial in ("low", "medium", "high")},
-        "weights_now": configured_weights,
-        "w_aux": w_aux,
-        "w_aux_now": configured_auxiliary,
-        "margin": {
-            "window_turns": round(tightest),
-            "estimation_and_realisation": realisation,
-            "language_mix": mix,
-            "language_mix_means": languages,
-            "total": margin,
-            "total_now": configured_credit_cost / baseline_now if baseline_now else None,
-        },
-        "credit_cost_usd": credit_cost_usd,
-        "credit_cost_usd_now": configured_credit_cost,
-        "complete_turn_cost_usd": complete_cost,
-        "complete_turn_cost_measured": {
-            dial: _summary(values) for dial, values in sorted(whole.items())
-        },
-        "charge_credits": {dial: weights[dial] + w_aux for dial in ("low", "medium", "high")},
-        "charge_credits_now": {
-            dial: configured_weights[dial] + configured_auxiliary for dial in configured_weights
-        },
-        "capacities": solvency,
-        # A window spent entirely at one dial, for each dial: what fraction of its budget
-        # the real cost consumes. **These should be identical**, and their being identical
-        # is the property that makes the weights correct rather than merely measured -- a
-        # weight is the dial's cost over the peg, so the cost-to-budget ratio cancels the
-        # dial out entirely and no mix of dials can be cheaper or dearer to serve than any
-        # other. A row that drifted from the others would mean a weight had stopped
-        # describing the cost it was derived from.
-        "coverage_by_dial": {
-            dial: complete_cost[dial] / ((weights[dial] + w_aux) * credit_cost_usd)
-            for dial in ("low", "medium", "high")
-        },
+
+def derive(directory: Path) -> tuple[int, dict[str, Any], str | None]:
+    """The calibration record and its report, or why there is none."""
+    key = _measured_key(directory)
+    if key is None:
+        return EXIT_UNRUNNABLE, {"error": f"{directory / 'measure.json'} names no model"}, None
+    record = calibration_record(directory, key)
+    missing = [dial for dial, values in record["turns"].items() if not values]
+    if missing:
+        return EXIT_UNRUNNABLE, {"error": f"no measured turns at dial(s): {missing}"}, None
+    report = {
+        "record": str(calibration_path(key).relative_to(REPOSITORY_ROOT).as_posix()),
+        "measured_on": record["measured_on"],
+        "turns_measured": sum(len(values) for values in record["turns"].values()),
+        **hold_report(record, datetime.now(UTC)),
     }
-    return EXIT_OK, payload
+    return EXIT_OK, report, serialise(record)
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="economics_calibration",
-        description="Re-derive §18's credit weights from measured traffic.",
+        description="Measure what a turn costs, and derive the hold calibration from it.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -759,9 +522,15 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--limit", type=int, default=None)
     run.add_argument("--out", type=Path, default=None)
 
-    derived = sub.add_parser("derive", help="Turn the measurements into weights and a margin.")
+    derived = sub.add_parser(
+        "derive", help="Write the calibration record the holds read, and report the holds."
+    )
     derived.add_argument("--directory", type=Path, default=DIRECTORY)
-    derived.add_argument("--out", type=Path, default=DIRECTORY / "calibration.json")
+    derived.add_argument(
+        "--check",
+        action="store_true",
+        help="Write nothing; fail if the shipped record differs from what the evidence yields.",
+    )
     run.add_argument(
         "--directory",
         type=Path,
@@ -798,14 +567,20 @@ def main(argv: list[str] | None = None) -> int:
         print(text)  # noqa: T201
         return code
     # The subparsers are required, so argparse admits only `measure` and `derive`.
-    code, payload = derive(arguments.directory)
-    text = json.dumps(payload, indent=2, ensure_ascii=False)
-    # Written only when the derivation ran: `--out` defaults to the committed record, and
-    # an unrunnable invocation must not overwrite that evidence with its error.
-    if code == EXIT_OK:
-        arguments.out.parent.mkdir(parents=True, exist_ok=True)
-        arguments.out.write_text(text + "\n", encoding="utf-8")
-    print(text)  # noqa: T201
+    code, payload, record = derive(arguments.directory)
+    if code == EXIT_OK and record is not None:
+        target = REPOSITORY_ROOT / payload["record"]
+        if arguments.check:
+            current = target.read_text(encoding="utf-8") if target.exists() else None
+            payload["matches_shipped_record"] = current == record
+            if current != record:
+                code = EXIT_INCOMPLETE
+        else:
+            # Written only when the derivation ran: an unrunnable invocation must not
+            # overwrite the shipped record with nothing.
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(record, encoding="utf-8", newline="\n")
+    print(json.dumps(payload, indent=2, ensure_ascii=False))  # noqa: T201
     return code
 
 

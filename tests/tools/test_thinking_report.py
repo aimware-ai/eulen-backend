@@ -2,12 +2,10 @@
 
 **The committed statistics are reproduced from the committed rows, byte for byte.** That is
 the claim `tools/thinking_report.py` makes about itself — "the numbers in the report are
-reproducible from the raw rows beside them" — and it stopped being true when the credit
-model was re-pegged on 2026-09-22: the projection read the live settings, so a re-run no
-longer produced the record. The model is now an input, and the record reproduces under the
-model it was made with, read from `config/base.py` as of the commit before the re-peg
-(`f862b03^`). The statistical primitives the decision rests on are pinned separately, on
-inputs whose answers are known.
+reproducible from the raw rows beside them". The credit model is an input rather than a
+lookup, so the record reproduces under the model it states: the fixed $0.001 credit and the
+decided capacities, since 2026-09-27. The statistical primitives the decision rests on are
+pinned separately, on inputs whose answers are known.
 """
 
 from __future__ import annotations
@@ -22,38 +20,43 @@ import pytest
 from config import Environment, load_settings
 from tools import thinking_report as report
 
-PRE_REPEG = report.CreditModel(
-    charged_per_turn=2.5 + 1.2,
-    credit_cost_usd=0.000257,
+RECORDED_UNDER = report.CreditModel(
+    credit_usd=0.001,
     windows={
-        "idle": (292.0, 950.0),
-        "mach": (731.0, 2376.0),
-        "escape": (1754.0, 5702.0),
+        "idle": (123.0, 400.0),
+        "mach": (203.0, 660.0),
+        "escape": (627.0, 2040.0),
     },
 )
-"""§18's model when these statistics were computed: `credit_weight_medium` 2.5,
-`credit_weight_auxiliary` 1.2, `credit_cost_usd` 0.000257 and the six general-pool
-capacities, all from `config/base.py` at `f862b03^`."""
+"""§18's model the committed statistics state: the fixed $0.001 credit and the six decided
+general-pool capacities (founder, 2026-09-27)."""
 
 
 @pytest.mark.parametrize("split", ["primary", "holdout"])
 def test_the_committed_statistics_are_reproduced_byte_for_byte(split: str) -> None:
-    payload = report._finite(report.analyse(split, credit_model=PRE_REPEG))
+    payload = report._finite(report.analyse(split, credit_model=RECORDED_UNDER))
 
     committed = (report.THINKING / f"statistics-{split}.json").read_text(encoding="utf-8")
     assert report.render(payload) == committed
 
 
 def test_the_projection_follows_the_model_it_is_given() -> None:
-    """The same rows under today's model: the charge and the unit are today's, and the
+    """A turn is charged its cost, so the credits per turn follow the credit's value and the
     turns a window buys follow the capacities — which is why the model must be an input."""
     today = report.CreditModel.from_settings(load_settings(Environment.LOCAL))
+    doubled = report.CreditModel(credit_usd=today.credit_usd * 2, windows=today.windows)
     payload = report.analyse("holdout", credit_model=today)["subscription_projection"]
+    cheaper = report.analyse("holdout", credit_model=doubled)["subscription_projection"]
 
-    assert payload["charged_credits_per_turn"] == round(today.charged_per_turn, 3)
-    assert payload["credit_cost_usd"] == today.credit_cost_usd
-    idle_five_hour = today.windows["idle"][0] / today.charged_per_turn
-    assert payload["turns_per_window"]["idle"]["five_hour"] == round(idle_five_hour, 1)
+    assert today == RECORDED_UNDER
+    arm, figures = next(iter(payload["by_arm"].items()))
+    assert figures["credits_per_turn"] == round(figures["usd_per_turn"] / today.credit_usd, 3)
+    assert cheaper["by_arm"][arm]["credits_per_turn"] == pytest.approx(
+        figures["credits_per_turn"] / 2, abs=0.001
+    )
+    assert payload["usd_per_exhausted_window"]["idle"]["five_day"] == round(
+        today.windows["idle"][1] * today.credit_usd, 4
+    )
 
 
 def test_main_writes_the_statistics_where_it_is_pointed(tmp_path: Path) -> None:

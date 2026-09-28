@@ -105,11 +105,22 @@ class Price:
         return (self.amount_usd / days).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
+@dataclass(frozen=True, slots=True)
+class SettledCharge:
+    """A settled charge, as far as an overage grant needs one (§18.7)."""
+
+    charge_id: str
+    net_ratio: Decimal
+    """What reached Eulen after Stripe's fee, as a share of what the buyer paid —
+    `net / amount` on the charge's balance transaction. A ratio rather than an amount, so it
+    holds whatever currency the account settles in."""
+
+
 class StripeGateway:
     """Everything this backend does with Stripe, and nothing more.
 
-    Four operations: verify a webhook, read a price, open a Checkout session, open a
-    billing-portal session. There is deliberately no method that creates, cancels or
+    Verify a webhook, read a price, read what a payment settled, open a Checkout session,
+    open a billing-portal session. There is deliberately no method that creates, cancels or
     modifies a subscription — those are the student's own actions through the portal
     (§19.2), and a backend that could mutate a subscription directly would be a second
     place plan state can change without a webhook to record it.
@@ -269,25 +280,45 @@ class StripeGateway:
             currency=currency,
         )
 
-    async def unit_amount_usd(self, price_id: str) -> Decimal | None:
-        """The amount behind any price id, uncached and unclassified.
+    async def settled_charge(self, payment_intent_id: str) -> SettledCharge | None:
+        """The charge behind a payment and the share of it that reached Eulen (§18.7).
 
-        Used by the overage grant, where the amount is not a plan's sticker price but the
-        divisor that decides how many credits a purchase is worth. Uncached deliberately:
-        a credit grant is money changing hands, and it must be computed against the price
-        Stripe charged rather than against one this process cached an hour ago.
+        Read from the charge's balance transaction, uncached: an overage grant is money
+        changing hands, and it is computed from what Stripe actually settled. `None` where
+        the charge has not settled yet — the balance transaction of an asynchronous method
+        can lag the payment — or Stripe could not be read; the grant is retried until it
+        has.
         """
         try:
-            fetched = await self._require().v1.prices.retrieve_async(price_id)
-        except stripe.StripeError as error:
-            logger.warning(
-                "Overage price lookup failed",
-                extra={"stripe_error": type(error).__name__},
+            intent = await self._require().v1.payment_intents.retrieve_async(
+                payment_intent_id, {"expand": ["latest_charge.balance_transaction"]}
             )
+        except stripe.StripeError as error:
+            logger.warning("Payment lookup failed", extra={"stripe_error": type(error).__name__})
             return None
-        if fetched.unit_amount is None:
+        charge = intent.latest_charge
+        if not isinstance(charge, stripe.Charge):
             return None
-        return (Decimal(fetched.unit_amount) / _CENTS).quantize(Decimal("0.01"))
+        transaction = charge.balance_transaction
+        if not isinstance(transaction, stripe.BalanceTransaction) or transaction.amount <= 0:
+            return None
+        return SettledCharge(
+            charge_id=charge.id,
+            net_ratio=Decimal(transaction.net) / Decimal(transaction.amount),
+        )
+
+    async def charge_amount_minor(self, charge_id: str) -> int | None:
+        """What a charge was for, in minor units, or `None` where Stripe cannot say.
+
+        Used to size a partial dispute against the purchase it disputes: a dispute reports
+        its own amount, not the amount of the charge it is about.
+        """
+        try:
+            charge = await self._require().v1.charges.retrieve_async(charge_id)
+        except stripe.StripeError as error:
+            logger.warning("Charge lookup failed", extra={"stripe_error": type(error).__name__})
+            return None
+        return charge.amount if charge.amount > 0 else None
 
     async def checkout_session(
         self,

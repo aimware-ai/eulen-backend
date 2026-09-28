@@ -50,18 +50,21 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Final
+from typing import Final, Protocol
 
 from curl_cffi import CurlOpt
 from curl_cffi.requests import AsyncSession
 
+from eulen.analytics.vendors import Vendor
 from eulen.knowledge.external import antibot, throttle
 from eulen.knowledge.external.boundary import RawResponse
 from eulen.knowledge.external.firecrawl import FirecrawlClient
 from eulen.knowledge.external.guard import PinnedUrl, Resolver, resolve_and_pin, system_resolver
 from eulen.knowledge.external.throttle import HostThrottle
+from eulen.pricing.bounds import billed_minutes
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +100,45 @@ the bytes, and accepting it would ground an answer in a navigation menu. Set abo
 `antibot.INTEGRITY_TEXT_FLOOR` on purpose: that floor answers "is this a block", this one
 answers "is this worth escalating for", and the second is a lower bar than the first.
 """
+
+
+class LadderMeter(Protocol):
+    """How one fetch pays for the billed rungs it reaches (§18.5, §18.6).
+
+    The ladder asks before each billed rung and reports what the rung consumed after it,
+    in the vendor's own unit. Asking first is what keeps a search's hold equal to one
+    discovery call rather than every read it might need: each billed read is held just
+    before it is made, and a read the student's window cannot hold is never made — the
+    ladder stops beneath it, which is the degradation §10.11 already has for an absent rung.
+    """
+
+    async def approve(self, vendor: Vendor, bound: int) -> bool:
+        """Whether a call to `vendor` that can consume up to `bound` units may be made."""
+        ...
+
+    def record(self, vendor: Vendor, units: int) -> None:
+        """`units` of `vendor` were consumed — billed, whatever the call returned."""
+        ...
+
+
+class NoBilledRungs:
+    """A `LadderMeter` for a caller that must never reach a billed rung — an evaluation
+    harness measuring the free ladder. Every billed rung is refused before it is reached,
+    so nothing is ever consumed and nothing needs recording."""
+
+    async def approve(self, vendor: Vendor, bound: int) -> bool:
+        return False
+
+    def record(self, vendor: Vendor, units: int) -> None:
+        raise AssertionError("A refused rung consumed nothing, so nothing is recorded.")
+
+
+class BrowserSessionError(RuntimeError):
+    """A hosted-browser session failed after it was opened — and was billed regardless."""
+
+    def __init__(self, billed_minutes: int) -> None:
+        self.billed_minutes = billed_minutes
+        super().__init__("The hosted browser session failed after it was opened.")
 
 
 class Rung(StrEnum):
@@ -179,8 +221,9 @@ class BrowserFetcher:
     def is_configured(self) -> bool:
         return bool(self._cdp_url)
 
-    async def fetch(self, pinned: PinnedUrl) -> RawResponse:
-        """Render `pinned` in the hosted browser and return its HTML.
+    async def fetch(self, pinned: PinnedUrl) -> tuple[RawResponse, int]:
+        """Render `pinned` in the hosted browser and return its HTML, with the minutes the
+        session was billed for.
 
         The connection is opened per fetch and closed after. A long-lived CDP session would
         share cookies and storage between two students' fetches, which is a cross-user leak
@@ -195,6 +238,8 @@ class BrowserFetcher:
             browser = await driver.chromium.connect_over_cdp(
                 self._cdp_url, timeout=self._policy.timeout_seconds * 1000
             )
+            # The session is billed from here, whatever happens next (§18.9).
+            opened = time.monotonic()
             try:
                 context = await browser.new_context(
                     user_agent=self._policy.headers["User-Agent"],
@@ -214,15 +259,21 @@ class BrowserFetcher:
                 status = response.status if response is not None else 200
                 headers = dict(response.headers) if response is not None else {}
                 await context.close()
+            except Exception as error:
+                raise BrowserSessionError(billed_minutes(time.monotonic() - opened)) from error
             finally:
                 await browser.close()
+            minutes = billed_minutes(time.monotonic() - opened)
 
-        return RawResponse(
-            url=pinned.url,
-            status=status,
-            headers=headers,
-            body=html[: self._policy.max_bytes],
-            rung=Rung.BROWSER.value,
+        return (
+            RawResponse(
+                url=pinned.url,
+                status=status,
+                headers=headers,
+                body=html[: self._policy.max_bytes],
+                rung=Rung.BROWSER.value,
+            ),
+            minutes,
         )
 
 
@@ -356,12 +407,13 @@ class FetchLadder:
         self._resolver = resolver
         self._impersonating = ImpersonatingFetcher(policy, resolver=resolver)
 
-    async def fetch(self, url: str) -> RawResponse:
+    async def fetch(self, url: str, *, meter: LadderMeter) -> RawResponse:
         """Walk the ladder until a rung produces something worth extracting.
 
         Raises rather than returning a sentinel, because there is no useful "empty
         response": a caller either has bytes to put through the boundary or has a reason to
-        record a capability state, and the exception type carries which reason.
+        record a capability state, and the exception type carries which reason. Whatever
+        billed rungs the walk reached have been reported to `meter` by then, raised or not.
         """
         current = url
         for hop in range(self._policy.max_redirects + 1):
@@ -370,7 +422,7 @@ class FetchLadder:
                 raise ThrottledError(decision.reason)
             pinned = resolve_and_pin(current, resolver=self._resolver)
 
-            response = await self._climb(pinned)
+            response = await self._climb(pinned, meter)
             location = _redirect_target(response)
             if location is None:
                 return response
@@ -383,8 +435,21 @@ class FetchLadder:
             )
         raise FetchError(f"{url} redirected more than {self._policy.max_redirects} times.")
 
-    async def _climb(self, pinned: PinnedUrl) -> RawResponse:
-        """Rung 1, then rung 2, then rung 3, each on the signal beneath it.
+    @property
+    def scrape_bound(self) -> int:
+        """The most credits one Firecrawl scrape can consume: the page, and one per PDF page
+        up to the parser's cap (`FirecrawlClient.scrape`)."""
+        return self._firecrawl.scrape_credit_bound
+
+    @property
+    def browser_bound(self) -> int:
+        """The most minutes one hosted-browser session can be billed: its connection, its
+        navigation and its read, each bounded by the rung timeout."""
+        return billed_minutes(3 * self._policy.timeout_seconds)
+
+    async def _climb(self, pinned: PinnedUrl, meter: LadderMeter) -> RawResponse:
+        """Rung 1, then rung 2, then rung 3, each on the signal beneath it — each billed
+        rung approved by `meter` before it is reached and reported to it after.
 
         A redirect returns immediately: the caller follows the hop and re-enters the ladder
         against the new URL, so the cheap rung gets first refusal on the destination too.
@@ -399,12 +464,15 @@ class FetchLadder:
         if signal is None:
             return response
 
-        if self._firecrawl.is_configured:
+        if self._firecrawl.is_configured and await meter.approve(
+            Vendor.FIRECRAWL, self.scrape_bound
+        ):
             logger.info(
                 "Escalating fetch to the hosted API",
                 extra={"fetch_rung": Rung.FIRECRAWL.value, "fetch_signal": signal},
             )
-            escalated = await self._rung_two(pinned)
+            escalated, credits_used = await self._rung_two(pinned)
+            meter.record(Vendor.FIRECRAWL, credits_used)
             if escalated is not None:
                 await self._observe(pinned, escalated)
                 signal = needs_escalation(escalated)
@@ -412,23 +480,31 @@ class FetchLadder:
                     return escalated
                 response = escalated
 
-        if self._browser.is_configured:
+        if self._browser.is_configured and await meter.approve(
+            Vendor.HOSTED_BROWSER, self.browser_bound
+        ):
             logger.info(
                 "Escalating fetch to the hosted browser",
                 extra={"fetch_rung": Rung.BROWSER.value, "fetch_signal": signal},
             )
             try:
-                return await self._browser.fetch(pinned)
+                rendered, minutes = await self._browser.fetch(pinned)
             except Exception as error:
                 # The last rung failing leaves the best response the ladder actually got,
                 # which the boundary will judge on its merits. Returning nothing instead
                 # would convert "the expensive rung was unavailable" into "the page had
-                # nothing", which is the `error`-as-`empty` collapse §10.11 forbids.
+                # nothing", which is the `error`-as-`empty` collapse §10.11 forbids. A
+                # session that opened before it failed was billed, and is charged.
                 logger.warning(
                     "Hosted browser rung failed; keeping the best response so far",
                     exc_info=error,
                     extra={"fetch_rung": Rung.BROWSER.value},
                 )
+                if isinstance(error, BrowserSessionError):
+                    meter.record(Vendor.HOSTED_BROWSER, error.billed_minutes)
+                return response
+            meter.record(Vendor.HOSTED_BROWSER, minutes)
+            return rendered
         return response
 
     async def _observe(self, pinned: PinnedUrl, response: RawResponse) -> None:
@@ -476,7 +552,10 @@ class FetchLadder:
                 rung=Rung.IMPERSONATE.value,
             )
 
-    async def _rung_two(self, pinned: PinnedUrl) -> RawResponse | None:
+    async def _rung_two(self, pinned: PinnedUrl) -> tuple[RawResponse | None, int]:
+        """Rung 2's response, or `None` where it produced no usable HTML — and the credits
+        Firecrawl billed for it either way. A call that raised returned no document, which
+        Firecrawl does not bill."""
         try:
             page = await self._firecrawl.scrape(pinned.url, track_changes=True)
         except Exception as error:
@@ -485,16 +564,21 @@ class FetchLadder:
                 exc_info=error,
                 extra={"fetch_rung": Rung.FIRECRAWL.value},
             )
-            return None
+            return None, 0
         if page is None:
-            return None
-        return RawResponse(
-            url=page.url,
-            status=page.status,
-            headers={},
-            body=page.html[: self._policy.max_bytes],
-            rung=Rung.FIRECRAWL.value,
-            change_status=page.change_status,
+            return None, 0
+        if not page.html:
+            return None, page.credits
+        return (
+            RawResponse(
+                url=page.url,
+                status=page.status,
+                headers={},
+                body=page.html[: self._policy.max_bytes],
+                rung=Rung.FIRECRAWL.value,
+                change_status=page.change_status,
+            ),
+            page.credits,
         )
 
 

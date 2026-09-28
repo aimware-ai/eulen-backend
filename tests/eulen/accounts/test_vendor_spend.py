@@ -1,20 +1,17 @@
-"""`CreditService.record_vendor_call` — the in-application half of §25.2's vendor shape.
+"""`CreditService.record_vendor_call` — vendor spend no student caused (§18.9, §25.2).
 
-**The invariant that matters most is the one about buckets.** §18.2 and §18.3 already decide
-what a student pays for a web-search call: a fixed weight against a separate quota, settled at
-that weight because there are no tokens to reconcile. Recording what the *vendor* charged
-Aimware is a different fact, and the whole design rests on it changing nothing about the first.
-A method that moved a bucket here would be repricing a `[DECIDED]` model under cover of
-measuring it.
+A textbook's OCR pages, an evaluation run's searches: real cost Aimware bears, streamed with
+no student. A vendor call a student's action made is charged through that action's ledger
+lines instead (`record_use`, `settle`), so **this path touches no bucket and no ledger row**
+— the invariant the tests below hold it to.
 
 The rest pin what a row means: only billed calls, the vendor's own figure where it gives one,
-and a `None` cost that survives all the way to the aggregate instead of being flattened into a
-zero.
+the catalogued rate otherwise, and a `None` cost that survives all the way to the aggregate
+instead of being flattened into a zero.
 """
 
 from __future__ import annotations
 
-import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -25,10 +22,9 @@ from config.base import AppSettings
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
 from eulen.accounts.ledger import Purpose
-from eulen.accounts.metering import Action
-from eulen.analytics.activity import Activity, ActivityMisattributedError
 from eulen.analytics.tinybird import CostEvent, CostLedgerStream, VendorMeasure
 from eulen.analytics.vendors import Vendor
+from eulen.data.redis import RedisConnection
 
 AT = datetime(2026, 9, 21, 12, 0, tzinfo=UTC)
 
@@ -46,16 +42,20 @@ class CapturingStream(CostLedgerStream):
 
 
 def service(stream: CostLedgerStream, settings: AppSettings) -> CreditService:
-    """A service whose bucket engine is deliberately unusable.
+    """A service whose bucket engine and database are deliberately unusable.
 
-    `record_vendor_call` moves no bucket by definition, so handing it a working engine would
-    only give it something it must not touch — and would make this test unable to tell the
-    difference between "did not move a bucket" and "moved one that happened to be empty".
+    `record_vendor_call` moves no bucket and writes no ledger row by definition, so handing
+    it working ones would only give it something it must not touch — and would make these
+    tests unable to tell "did not touch" from "touched something that happened to be empty".
+    The broker is unconfigured rather than absent: the spend fuse counts every call and fails
+    open without one (`eulen.accounts.fuse`), while a bucket would still refuse.
     """
+    unconfigured = RedisConnection(settings.model_copy(update={"redis_url": None}))
     return CreditService(
         settings,
-        BucketEngine(None),  # type: ignore[arg-type]
+        BucketEngine(unconfigured),
         stream,
+        database=None,  # type: ignore[arg-type]
         overage_purchasable=False,
     )
 
@@ -82,31 +82,9 @@ class TestWhatIsRecorded:
         assert isinstance(row.measure, VendorMeasure)
         assert row.measure.vendor is Vendor.AZURE_DOCUMENT_INTELLIGENCE
         assert row.measure.units == 1_204
-        # 1,204 pages at Azure S0's published $10 per 1,000 (`eval/ocr/README.md`).
-        assert row.real_cost_usd == Decimal("12.0400000000")
-
-    async def test_a_turns_call_carries_the_student_and_the_reservation_it_settled_under(
-        self, settings: AppSettings
-    ) -> None:
-        """§18.9's attribution rule, made readable against the same reservation §18.3's
-        weight settled under — without changing what that weight charged."""
-        stream = CapturingStream()
-        user, reservation = uuid.uuid4(), uuid.uuid4()
-
-        await service(stream, settings).record_vendor_call(
-            vendor=Vendor.BRAVE,
-            units=1,
-            purpose=Purpose.CHAT,
-            at=AT,
-            user_id=user,
-            reservation_id=reservation,
-            action=Action.WEB_SEARCH_CALL,
-        )
-
-        (row,) = stream.rows
-        assert row.user_id == str(user)
-        assert row.reservation_id == str(reservation)
-        assert row.action == Action.WEB_SEARCH_CALL.value
+        # 1,204 pages at the catalogued S0 rate, $10 per 1,000.
+        assert row.real_cost_usd == Decimal("12.04")
+        assert row.price_version is not None
 
     async def test_a_platform_borne_call_carries_no_student(self, settings: AppSettings) -> None:
         """A textbook enters the shared corpus for everyone, so §18.9 gives its OCR to
@@ -135,9 +113,7 @@ class TestWhatIsRecorded:
 
 
 class TestPricing:
-    async def test_a_vendor_with_no_configured_rate_is_recorded_unpriced(
-        self, settings: AppSettings
-    ) -> None:
+    async def test_an_uncatalogued_vendor_is_recorded_unpriced(self, settings: AppSettings) -> None:
         """The defect this whole shape exists to remove, at the point it would be
         reintroduced: the units are real and the cost is unknown, and flattening the second
         into a zero would report unmeasured spend as free spend."""
@@ -176,7 +152,7 @@ class TestPricing:
         self, settings: AppSettings
     ) -> None:
         """Both available is the case where the rule has to be stated: the vendor knows what
-        it charged and the configuration only guesses."""
+        it charged and the catalog is only this deployment's belief about it."""
         stream = CapturingStream()
 
         await service(stream, settings).record_vendor_call(
@@ -192,40 +168,15 @@ class TestPricing:
 
 
 class TestItChangesNoBucket:
-    async def test_recording_vendor_spend_moves_no_bucket(self, settings: AppSettings) -> None:
-        """**The invariant the whole design rests on.**
-
-        The service is built with `BucketEngine(None)`, so any bucket operation would raise
-        on a `None` connection. Completing without raising is the assertion: measuring what a
-        vendor charged Aimware cannot reprice what §18.2 and §18.3 charge a student.
-        """
+    async def test_recording_vendor_spend_moves_no_bucket_and_writes_no_row(
+        self, settings: AppSettings
+    ) -> None:
+        """The service is built with no Redis connection and no database, so any bucket or
+        ledger operation would raise. Completing without raising is the assertion."""
         stream = CapturingStream()
 
         await service(stream, settings).record_vendor_call(
-            vendor=Vendor.TAVILY,
-            units=1,
-            purpose=Purpose.CHAT,
-            at=AT,
-            user_id=uuid.uuid4(),
-            reservation_id=uuid.uuid4(),
-            action=Action.WEB_SEARCH_CALL,
+            vendor=Vendor.TAVILY, units=1, purpose=Purpose.CHAT, at=AT
         )
 
         assert len(stream.rows) == 1
-
-    async def test_a_student_attributed_vendor_row_cannot_claim_a_development_activity(
-        self, settings: AppSettings
-    ) -> None:
-        """§32.72's invariant reaches the new shape through the same choke point, so the
-        recording path did not have to remember it."""
-        stream = CapturingStream()
-
-        with pytest.raises(ActivityMisattributedError):
-            await service(stream, settings).record_vendor_call(
-                vendor=Vendor.BRAVE,
-                units=1,
-                purpose=Purpose.CHAT,
-                at=AT,
-                activity=Activity.WEB_SEARCH_EVALUATION,
-                user_id=uuid.uuid4(),
-            )

@@ -18,10 +18,10 @@ make the worker's failure unrecoverable: it could not reprocess what it never re
 
 **No amount appears in either table.** §19.2 makes Stripe the sole source of truth for
 money and says Eulen's own tables record entitlement state, never a parallel revenue
-figure. `overage_purchases` therefore records the credits granted and the Stripe session
-that granted them — not what it sold for. "Why this many credits" is answerable from
-those two things plus the configured rate, and answering it from a column here would be
-keeping a second set of books.
+figure. `overage_purchases` therefore records credits — granted, refunded, disputed — and
+the Stripe identifiers that moved them, never what they sold for. "Why this many credits"
+is answerable from those plus Stripe's own record of the payment, and answering it from a
+column here would be keeping a second set of books.
 """
 
 from __future__ import annotations
@@ -114,16 +114,35 @@ class OveragePurchase(Base, UserScopedMixin):
     student twice, because the second insert cannot land.
     """
 
+    stripe_payment_intent_id: Mapped[str | None] = mapped_column(unique=True, default=None)
+    """The payment the session collected — what a refund or a dispute names (§18.7).
+
+    A refund or a dispute arrives as an event about the charge, not about the session, and
+    this is how it finds the credits it takes back. Null only on a grant made before
+    clawback existed."""
+
     credits_granted: Mapped[Decimal] = mapped_column(
         Numeric(CREDIT_PRECISION, CREDIT_SCALE), nullable=False
     )
     """Credits added to the overage balance (§18.7).
 
-    Derived at grant time from the amount Stripe actually charged, divided by the
-    tier-independent overage rate — the safety-margin-inclusive cost per credit times
-    the 1.4x markup. The divisor is configuration and the amount is Stripe's, so this
-    column is the one durable record of what the student received.
+    What Stripe settled after its fee, divided by the overage rate — the credit's fixed
+    cost times the 1.4x markup (`OverageRate`). The buyer bears the processing fee, so a
+    purchase is worth what reached Eulen; this column is the one durable record of what
+    the student received.
     """
+
+    credits_refunded: Mapped[Decimal] = mapped_column(
+        Numeric(CREDIT_PRECISION, CREDIT_SCALE), server_default=text("0"), nullable=False
+    )
+    """Credits taken back for refunds of this payment so far, in proportion to the amount
+    refunded. Cumulative, so a second partial refund takes back only its own share."""
+
+    credits_disputed: Mapped[Decimal] = mapped_column(
+        Numeric(CREDIT_PRECISION, CREDIT_SCALE), server_default=text("0"), nullable=False
+    )
+    """Credits held back while a dispute of this payment is open or was lost; returned to
+    the balance, and to zero here, when the dispute closes in Eulen's favour."""
 
     granted_at: Mapped[datetime] = mapped_column(nullable=False)
     """When the purchase completed at Stripe — not when this row was written. Webhook

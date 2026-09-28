@@ -18,15 +18,14 @@ These rows are therefore authoritative-on-recovery rather than authoritative-per
 `buckets.py` seeds Redis from them and writes them back, and neither side is allowed to
 be the only copy.
 
-**The cost ledger is per metered action here, and per model call in Tinybird.** §25.2 is
-precise about the split — "Ledger rows go to Postgres (`credit_ledger`, transactional,
-per student) and to Tinybird (aggregate, per purpose), and the two are reconciled
-nightly" — and §4.2 says `credit_ledger` is "one row per metered action". So a turn that
-causes a router call, a memory-lifecycle judgement and the generation itself is **one**
-row here carrying the totals, and three rows in Tinybird carrying the per-`purpose`
-breakdown. Platform-borne calls (§18.9) have no student and no reservation, so they
-appear only in the Tinybird stream; that is what "per student" versus "per purpose"
-means, and it is why this table's `user_id` is non-null without an exception.
+**The cost ledger is two tables, at two grains.** `credit_ledger` is one row per metered
+*action* — what was held, what was charged, what was returned — and `ledger_lines` is one
+row per *cost*: every model call, vendor call and second of transcribed audio an action
+caused, with the catalogued price it was charged at (`price_version`), the model that
+actually served it, and whether the student or Eulen paid for it. An action's charge is the
+sum of its student lines, exactly; nothing about it is estimated after the fact. Tinybird
+still receives one row per cost for the aggregate views (§25.2), and platform calls with no
+student at all (§18.9 Group A) reach only Tinybird, because a row here always has a student.
 """
 
 from __future__ import annotations
@@ -53,23 +52,22 @@ from eulen.data.base import Base, UserScopedMixin
 
 CREDIT_PRECISION: Final = 18
 CREDIT_SCALE: Final = 6
-"""Precision of every credit column.
+"""Precision of every credit column: the micro-credit, $10⁻⁹ (`eulen.pricing.units`).
 
-`numeric`, never a float, and §4.2 says so for `credit_buckets.balance`. Credits are
-debited in fractional amounts — `w_aux`, a web-search call, an attachment each take a
-fraction of a window — and a binary float accumulates a residue over thousands of debits
-that eventually shows up as a balance that will not reach zero, or one that overdraws by a
-hundredth of a credit. Six decimal places is well past the smallest weight in the model and
-still far inside what `numeric` handles exactly.
+`numeric`, never a float, and §4.2 says so for `credit_buckets.balance`. A charge is the
+exact cost of an action rounded up to the micro-credit, and a binary float accumulates a
+residue over thousands of debits that eventually shows up as a balance that will not reach
+zero, or one that overdraws by a hundredth of a credit.
 """
 
 COST_PRECISION: Final = 18
 COST_SCALE: Final = 10
-"""Precision of `real_cost_usd`.
+"""Precision of every dollar column.
 
-Ten decimal places because a single model call costs a small fraction of a cent — a
-Low-reasoning message is a few ten-thousandths of a dollar — and rounding those to cents
-would record every one of them as zero. The ledger exists precisely to sum them (§25.2).
+Ten decimal places because a single model call costs a small fraction of a cent, and
+because catalogued rates carry at most four decimal places per million tokens
+(`eulen.pricing.catalog.MAX_RATE_PLACES`) — so every token cost is exact here, and no cost
+this ledger records was rounded on its way in.
 """
 
 
@@ -115,11 +113,13 @@ instant rather than an estimate.
 
 
 class Action(StrEnum):
-    """The metered actions of §18.3's weight table.
+    """The metered actions (§18.3).
 
-    A closed enum because every one of them has a decided weight and a decided pool, and
-    a metered action that is neither is an unpriced action. Phase 5 onward maps a request
-    to one of these; nothing invents a new kind of spend at a call site.
+    A closed enum because each has a decided pool and a decided way of being held and
+    charged, and a metered action that has neither is an unpriced action. What an action
+    *costs* is never a property of the enum: every one is charged exactly what its calls
+    cost at catalogued prices (`eulen.pricing`). Phase 5 onward maps a request to one of
+    these; nothing invents a new kind of spend at a call site.
     """
 
     LOW_REASONING_MESSAGE = "low_reasoning_message"
@@ -130,13 +130,24 @@ class Action(StrEnum):
     DEEP_RESEARCH = "deep_research"
     WEB_SEARCH_CALL = "web_search_call"
     AGENT_TASK = "agent_task"
-    """One agent-task run's own baseline dispatch (§14, §18.9, Phase 10).
+    """One agent-task run's own dispatch (§14, Phase 10) — a monitoring check or a
+    deadline-prep assembly pass. A parallel-research task that launches a real Deep Research
+    run holds `DEEP_RESEARCH` for that run instead; this is the charge for the shapes nothing
+    else covers."""
 
-    Covers the lightweight task shapes with no dedicated weight of their own — a
-    monitoring check, a deadline-prep assembly pass. A parallel-research task that
-    launches a real Deep Research run reserves `DEEP_RESEARCH` for that run instead;
-    this is not a second charge for the same work, it is the charge for the shapes nothing
-    else prices."""
+    LIBRARY_INDEXING = "library_indexing"
+    """Embedding Library material that did not arrive as an upload — a pinned passage, a
+    reference-manager import (§16.1, `eulen.workspace.indexing`). An upload's own embeddings
+    are part of its `ATTACHMENT_PROCESSING`."""
+
+    MEMORY_EMBEDDING = "memory_embedding"
+    """Embedding a fact the student wrote or corrected in the memory panel (§11.4, §18.9).
+    A fact the memory judge remembered is embedded as its turn's post-turn work instead."""
+
+    DOCUMENT_EXPORT = "document_export"
+    """Rendering an export's Mermaid diagrams in the hosted browser (§16.4.1, §18.9) — the
+    one part of an export that costs anything. An export with no Mermaid diagram, or with
+    no hosted browser configured, takes no action at all."""
 
 
 ACTION_POOL: Final[dict[Action, Pool]] = {
@@ -148,6 +159,9 @@ ACTION_POOL: Final[dict[Action, Pool]] = {
     Action.DEEP_RESEARCH: Pool.GENERAL,
     Action.WEB_SEARCH_CALL: Pool.WEB_SEARCH,
     Action.AGENT_TASK: Pool.GENERAL,
+    Action.LIBRARY_INDEXING: Pool.GENERAL,
+    Action.MEMORY_EMBEDDING: Pool.GENERAL,
+    Action.DOCUMENT_EXPORT: Pool.GENERAL,
 }
 """Which budget each action draws.
 
@@ -163,32 +177,61 @@ MESSAGE_ACTION: Final[dict[ReasoningTemperature, Action]] = {
 }
 """Which metered action one chat message is, at each position of §9.5's dial.
 
-§18.3 prices the three positions separately — 1, 1.3 and 1.9123 credits — so the dial is not
-a modifier on one action but a selector among three, and this is the only place that
-knows which is which. Phase 5's inference path reads it; nothing invents an action at a
-call site.
+The dial is recorded as the action so a ledger row says which setting a turn ran at, and so
+a turn's hold is taken from that dial's measured costs (`eulen.pricing.holds`). It is the only
+place that knows which is which; nothing invents an action at a call site.
 """
 
+MESSAGE_DIAL: Final[dict[Action, ReasoningTemperature]] = {
+    action: dial for dial, action in MESSAGE_ACTION.items()
+}
+"""The inverse of `MESSAGE_ACTION`, for the hold a message action takes."""
 
-USER_TURN_ACTIONS: Final[frozenset[Action]] = frozenset(
-    {
-        Action.LOW_REASONING_MESSAGE,
-        Action.MEDIUM_REASONING_MESSAGE,
-        Action.HIGH_REASONING_MESSAGE,
-        Action.COUNCIL_DELIBERATION,
-        Action.DEEP_RESEARCH,
-    }
-)
-"""The actions that are a **user-initiated turn**, and therefore carry `w_aux` (§18.3).
 
-§18.3: "Every user-initiated turn additionally debits an auxiliary weight `w_aux`",
-covering the router, the memory lifecycle judge, compaction, title generation and skill
-suggestion — all of which descend from a turn.
+class Attribution(StrEnum):
+    """Who pays for one cost (§18.9).
 
-Attachment processing and a web-search call are excluded because neither is a turn:
-they are work a turn *contains*, and a turn that uploads a file and asks a question
-would otherwise pay the auxiliary overhead twice for one router call.
-"""
+    **Users bear the costs of their own actions, without exception, and the company absorbs
+    only its own failures** (founder, 2026-09-27). Every line names one of the two, and a
+    `PLATFORM` line names its `AbsorbedCause` — so what Eulen absorbs is a closed, summable
+    list rather than whatever did not get charged.
+    """
+
+    STUDENT = "student"
+    """Work that fulfils the student's request, charged to them exactly."""
+
+    PLATFORM = "platform"
+    """Work the student caused that Eulen absorbs because it corrects Eulen's own failure."""
+
+
+class AbsorbedCause(StrEnum):
+    """Why Eulen, not the student, paid for a cost (§18.9 Group B). A closed list."""
+
+    CITATION_REGENERATION = "citation_regeneration"
+    """§10.12's one corrective regeneration: Eulen's answer cited what its sources did not
+    say, and fixing that is Eulen's cost."""
+
+    STRUCTURED_RETRY = "structured_retry"
+    """A structured-output attempt whose output did not validate and was thrown away
+    (§9.6). At most one per structured call."""
+
+    FAILED_ACTION = "failed_action"
+    """The calls an action had already made when it failed on Eulen's or the provider's
+    side (§20.5). A student is never charged for an action that did not complete for a
+    reason that was not theirs."""
+
+
+class LineKind(StrEnum):
+    """What a ledger line measures."""
+
+    MODEL_CALL = "model_call"
+    """One language-model or embedding call, priced from its `usage` block."""
+
+    VENDOR_CALL = "vendor_call"
+    """One call to a vendor that bills per request or per page (§18.9 Groups C, F)."""
+
+    TRANSCRIPTION = "transcription"
+    """Seconds of transcribed audio, priced per second (§7.6)."""
 
 
 def _enum(python_type: type[StrEnum], name: str) -> Enum:
@@ -203,6 +246,10 @@ def _enum(python_type: type[StrEnum], name: str) -> Enum:
 
 def _credits() -> Numeric[Decimal]:
     return Numeric(CREDIT_PRECISION, CREDIT_SCALE)
+
+
+def _dollars() -> Numeric[Decimal]:
+    return Numeric(COST_PRECISION, COST_SCALE)
 
 
 class TokenBucketMixin:
@@ -223,8 +270,11 @@ class TokenBucketMixin:
     balance: Mapped[Decimal] = mapped_column(_credits(), nullable=False)
     """Credits available at `last_refill_at`, before any refill since.
 
-    Never read on its own: a balance without its instant is a balance from an unknown
-    time, and the refill between then and now is the whole mechanism.
+    **May be negative.** An action is charged what it cost, and one that cost more than it
+    held is debited the difference after it finishes (§18.6); the balance then refills back
+    through zero at the window's ordinary rate, and nothing is admitted until it can afford
+    a hold again. How far negative is bounded by the per-call output caps and
+    `metering_max_concurrent_actions`.
     """
 
     last_refill_at: Mapped[datetime] = mapped_column(nullable=False)
@@ -292,50 +342,56 @@ class OverageBalance(Base, UserScopedMixin):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
 
     balance: Mapped[Decimal] = mapped_column(_credits(), nullable=False)
-    """Purchased credits remaining. Never negative: the engine checks affordability
-    before it debits, and a negative balance here would mean the check did not run."""
+    """Purchased credits remaining, consumed at current cost (founder, 2026-09-27).
+
+    **May be negative**, for two reasons and no others: an overage-funded action that cost
+    more than its hold, and a refunded or disputed purchase whose credits were already
+    spent (`billing.service`). A negative balance admits nothing; the next purchase repays
+    it first."""
+
+    purchases_blocked_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When a lost payment dispute ended this account's ability to buy overage (§18.7).
+
+    Set by `billing.service` when Stripe reports a dispute on an overage purchase closed as
+    lost, and read in two places that must agree: the purchase route refuses, and a block's
+    refusal stops offering overage it could not sell."""
 
 
 class LedgerStatus(StrEnum):
-    """Where a metered action is in the reserve-then-settle cycle (§18.5, §18.6)."""
+    """Where a metered action is in the hold-then-charge cycle (§18.5, §18.6)."""
 
     RESERVED = "reserved"
     """Credits are held; the work has not finished. A row resting here after a process
     died is what the release path exists to find."""
 
     SETTLED = "settled"
-    """The work completed and the reservation was reconciled against real usage."""
+    """The work completed and was charged exactly. A chat turn may still hold a retention
+    for its post-turn work (`retained_credits`) until `retention_closed_at`."""
 
     RELEASED = "released"
-    """The work failed or was cancelled, and the unused reservation was returned
-    (§18.5). A student is never left charged for work that did not happen."""
+    """The work failed on Eulen's or the provider's side, or never started; the hold was
+    returned and nothing was charged (§18.5)."""
 
 
 class CreditLedgerEntry(Base, UserScopedMixin):
-    """§4.2's `credit_ledger`: append-only, one row per metered action (§18.6, §25.2).
+    """§4.2's `credit_ledger`: one row per metered action (§18.6, §25.2).
 
     Append-only in the sense that matters — no row is ever deleted and no row's identity
     changes — while the settlement columns are filled in when the action completes,
-    because that *is* the reserve-then-settle cycle. A second row for the settlement
-    would make "what did this action cost" a join that can return two answers.
-
-    The gap between `estimated_credits` and `settled_credits` is a monitored metric
-    (§25.3): a persistent divergence means the credit weights, or `w_aux`, no longer
-    describe reality — which is exactly the condition §18.1's recalibration trigger
-    exists to catch.
+    because that *is* the hold-then-charge cycle. What the action cost, item by item, is in
+    `ledger_lines`; this row is the action's account: held, charged, overrun, returned.
     """
 
     __tablename__ = "credit_ledger"
     __table_args__ = (
-        # §18.6: every auxiliary call carries the triggering turn's `reservation_id`, so
-        # the id has to be unique and has to be the thing settlement and release are
-        # addressed by. Unique rather than the primary key so the row keeps the
-        # schema-wide UUID primary key convention.
+        # §18.6: every call an action causes carries its `reservation_id`, so the id has to
+        # be unique and has to be the thing settlement and release are addressed by.
+        # Unique rather than the primary key so the row keeps the schema-wide UUID primary
+        # key convention.
         UniqueConstraint("reservation_id"),
-        # The ledger is read two ways and both are frequent: "this student's recent
-        # spend" for §26.2's usage endpoint, and "everything settled in this window" for
-        # §25.2's nightly reconciliation. One composite index serves the first; the
-        # second gets its own below.
+        # Read two ways and both are frequent: "this student's recent spend" and "their
+        # actions still in flight" for the concurrency limit, served by the composite; and
+        # "everything settled in this window" for §25.2's reconciliation.
         Index("ix_credit_ledger_user_id_created_at", "user_id", "created_at"),
         Index("ix_credit_ledger_settled_at", "settled_at"),
         ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_credit_ledger_user_id_users"),
@@ -344,65 +400,68 @@ class CreditLedgerEntry(Base, UserScopedMixin):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
 
     reservation_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    """The handle §18.5's reservation is settled or released by, and the key every
-    auxiliary call of the same turn is attributed to (§18.6). Minted when the
-    reservation is taken, so the caller holds it before any expensive work begins."""
+    """The handle an action is charged or released by, and the key every call it causes —
+    and every ledger line — is attributed to (§18.6). Minted when the hold is taken, so the
+    caller holds it before any expensive work begins."""
 
     action: Mapped[Action] = mapped_column(_enum(Action, "credit_action"), nullable=False)
     pool: Mapped[Pool] = mapped_column(_enum(Pool, "credit_pool"), nullable=False)
     """Which budget this action drew. Denormalised from `ACTION_POOL` deliberately: a
-    later reweighting that moved an action between pools must not silently rewrite what
-    an already-settled row means."""
+    later change that moved an action between pools must not silently rewrite what an
+    already-settled row means."""
 
     status: Mapped[LedgerStatus] = mapped_column(
         _enum(LedgerStatus, "credit_ledger_status"), nullable=False
     )
 
-    estimated_credits: Mapped[Decimal] = mapped_column(_credits(), nullable=False)
-    """What was reserved before the work began — the action weight plus `w_aux` where
-    the action is a user turn (§18.5)."""
+    credit_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 9), default=None)
+    """What one credit on this row was worth in dollars.
+
+    `eulen.pricing.units.CREDIT_USD` on every row written since the credit was fixed at
+    $0.001 (2026-09-27). Null on a row written before, under the weighted model, whose
+    credits were weights rather than dollars — left unstated rather than backfilled with a
+    unit nobody recorded, so a historical charge is never reinterpreted in a later one."""
+
+    held_credits: Mapped[Decimal] = mapped_column("estimated_credits", _credits(), nullable=False)
+    """What was held before the work began, including every top-up a stepped action took
+    (§18.5). A prediction, and refunded down to the charge.
+
+    Stored in the column the weighted model named `estimated_credits` — which is what a hold
+    is — because §30.4 keeps every migration readable by the previous release, and renaming
+    a column in place is the one change that release cannot survive."""
 
     from_overage: Mapped[bool] = mapped_column(
         Boolean, server_default=sql_text("false"), nullable=False
     )
-    """Whether purchased credits paid for this reservation (§18.7).
+    """Whether purchased credits paid for this action (§18.7).
 
-    **What a refund needs and cannot infer.** §18.6 returns an unused reservation to the
-    ledger it came from, and an overage credit returned to a rolling window would be a
-    purchase silently converted into an allowance. While a reservation was opened and closed
-    inside one request that fact lived in memory; from Phase 9 onward a *job* closes
-    reservations a *request* opened — an attachment ingested minutes later, and every
-    long-running action after it — so the fact has to survive the queue boundary.
-
-    Not named by §4.2's column list, for the reason `corpus_chunks.search_vector` is not:
-    §4.2 names what a table is *for*, and this is what makes the release it already describes
-    land in the right place.
+    **What a refund needs and cannot infer.** A hold is returned to the ledger it came
+    from, and an overage credit returned to a rolling window would be a purchase silently
+    converted into an allowance. From Phase 9 onward a *job* closes holds a *request*
+    opened, so the fact has to survive the queue boundary.
     """
 
-    settled_credits: Mapped[Decimal | None] = mapped_column(_credits(), default=None)
-    """What the action actually cost, or null until it settles.
-
-    **Never greater than `estimated_credits` in effect**, because §18.6's asymmetry is
-    deliberate: a settled cost above the reservation is absorbed, never charged back.
-    The measured figure is still recorded here in full — that is the number the
-    recalibration reads — while what is returned to the bucket is the difference only
-    when it is positive.
-    """
-
-    real_cost_usd: Mapped[Decimal | None] = mapped_column(
-        Numeric(COST_PRECISION, COST_SCALE), default=None
+    charged_credits: Mapped[Decimal | None] = mapped_column(
+        "settled_credits", _credits(), default=None
     )
-    """The provider's real dollar cost for every model call this action caused (§25.2).
+    """What the student was charged: the exact sum of this action's student lines, or null
+    until it settles. Equal to `held - returned + overrun` by construction. Stored in
+    `settled_credits` for the reason `held_credits` keeps its column (§30.4)."""
 
-    The source of truth the margin math runs on. Credits are a user-facing abstraction
-    whose relative weights move whenever the chat baseline moves; dollars do not
-    (§18.3).
-    """
+    overrun_credits: Mapped[Decimal | None] = mapped_column(_credits(), default=None)
+    """How far the charge exceeded the hold, debited after the work finished (§18.6).
+    Monitored: a persistently non-zero rate means holds are sized too tight (§25.3)."""
+
+    real_cost_usd: Mapped[Decimal | None] = mapped_column(_dollars(), default=None)
+    """The student's cost in dollars: the sum of their lines, at catalogued prices."""
+
+    absorbed_usd: Mapped[Decimal | None] = mapped_column(_dollars(), default=None)
+    """What Eulen absorbed for this action: the sum of its platform lines (§18.9)."""
 
     usage_input_tokens: Mapped[int | None] = mapped_column(default=None)
     usage_cached_input_tokens: Mapped[int | None] = mapped_column(default=None)
     usage_output_tokens: Mapped[int | None] = mapped_column(default=None)
-    """Token counts summed across every model call attributed to this action (§25.2).
+    """Token counts summed across the student's model-call lines (§25.2).
 
     Cached input is kept apart from input rather than folded in, because the
     cached-vs-uncached ratio is itself a monitored metric — a drop in it is a prefix-
@@ -410,4 +469,103 @@ class CreditLedgerEntry(Base, UserScopedMixin):
     """
 
     settled_at: Mapped[datetime | None] = mapped_column(default=None)
-    """When the action settled or was released, or null while it is still reserved."""
+    """When the action settled or was released, or null while it is still held."""
+
+    retained_credits: Mapped[Decimal | None] = mapped_column(_credits(), default=None)
+    """What a settled turn kept back for its post-turn work (§11.3), or null."""
+
+    retention_charged_credits: Mapped[Decimal | None] = mapped_column(_credits(), default=None)
+    """What that post-turn work was charged so far, against the retention."""
+
+    retention_closed_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the retention's remainder was returned, or null while it is open."""
+
+
+class LedgerLine(Base, UserScopedMixin):
+    """`ledger_lines`: one row per cost an action caused (§18.6, §18.9, §25.2).
+
+    **The unit of audit.** Every line records what was consumed (tokens, pages, requests,
+    seconds), which catalog entry priced it (`price_version`, resolvable with
+    `PriceCatalog.by_version` forever, because the catalog is append-only), the exact dollar
+    cost, the credits it charged, and who paid. So any historical charge can be recomputed
+    from its lines alone, and a discrepancy between what was charged and what the catalog
+    says is a query rather than an investigation.
+
+    Append-only: a line is written once and its cost never changes. Its payer changes in
+    exactly one case — an action released after a failure on Eulen's side, whose lines
+    become Eulen's at the moment the failure is known (`eulen.accounts.ledger.release`).
+    """
+
+    __tablename__ = "ledger_lines"
+    __table_args__ = (
+        # A line is written at most once per step of an action, whatever retries the job
+        # that recorded it (§24.3's at-least-once execution).
+        UniqueConstraint("reservation_id", "step_key"),
+        Index("ix_ledger_lines_reservation_id", "reservation_id"),
+        # The absorbed-budget read: one student's platform lines in a trailing window.
+        Index(
+            "ix_ledger_lines_user_id_attribution_occurred_at",
+            "user_id",
+            "attribution",
+            "occurred_at",
+        ),
+        ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_ledger_lines_user_id_users"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    reservation_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    """The action this cost belongs to. Not a foreign key, for the reason
+    `credit_ledger.reservation_id` is not one: append-only history must outlive whatever
+    it refers to."""
+
+    step_key: Mapped[str] = mapped_column(nullable=False)
+    """This line's identity within its action — what makes a retried recording a no-op."""
+
+    kind: Mapped[LineKind] = mapped_column(_enum(LineKind, "ledger_line_kind"), nullable=False)
+    attribution: Mapped[Attribution] = mapped_column(
+        _enum(Attribution, "ledger_attribution"), nullable=False
+    )
+    cause: Mapped[AbsorbedCause | None] = mapped_column(
+        _enum(AbsorbedCause, "absorbed_cause"), default=None
+    )
+    """Why Eulen absorbed this line; null on every student line."""
+
+    purpose: Mapped[str] = mapped_column(nullable=False)
+    """§9.4's purpose for a model call; the purpose the work served for a vendor call."""
+
+    provider: Mapped[str | None] = mapped_column(default=None)
+    model_requested: Mapped[str | None] = mapped_column(default=None)
+    model_served: Mapped[str | None] = mapped_column(default=None)
+    """The model the provider reports having run, which is what the line is priced by."""
+
+    service_tier: Mapped[str | None] = mapped_column(default=None)
+    served_model_priced: Mapped[bool] = mapped_column(
+        Boolean, server_default=sql_text("true"), nullable=False
+    )
+    """False where the served model had no catalogued price and the call was priced at the
+    requested model's rate instead (`eulen.pricing.meter`)."""
+
+    vendor: Mapped[str | None] = mapped_column(default=None)
+    units: Mapped[int | None] = mapped_column(default=None)
+    input_tokens: Mapped[int | None] = mapped_column(default=None)
+    cached_input_tokens: Mapped[int | None] = mapped_column(default=None)
+    output_tokens: Mapped[int | None] = mapped_column(default=None)
+    audio_seconds: Mapped[int | None] = mapped_column(default=None)
+
+    estimated: Mapped[bool] = mapped_column(
+        Boolean, server_default=sql_text("false"), nullable=False
+    )
+    """True where the measure is the local estimate rather than the provider's report: a
+    stream the student stopped before the provider's `usage` block arrived (§18.5)."""
+
+    price_version: Mapped[str] = mapped_column(nullable=False)
+    """The catalog entry this line was priced by (`eulen/pricing/catalog.lock`)."""
+
+    usd: Mapped[Decimal] = mapped_column(_dollars(), nullable=False)
+    credits: Mapped[Decimal] = mapped_column(_credits(), nullable=False)
+    """`usd` over the credit, rounded up to the micro-credit."""
+
+    provider_request_id: Mapped[str | None] = mapped_column(default=None)
+    occurred_at: Mapped[datetime] = mapped_column(nullable=False)
+    """When the call started — the instant its price was looked up at."""

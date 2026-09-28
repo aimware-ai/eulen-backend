@@ -39,6 +39,7 @@ import asyncio
 import json
 import sys
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
@@ -49,6 +50,8 @@ from eulen.accounts.models import Language
 from eulen.analytics.activity import Activity
 from eulen.inference.context import CONTEXT_CLOSE, CONTEXT_OPEN
 from eulen.inference.prompt import region_a
+from eulen.pricing.catalog import default_catalog
+from eulen.pricing.readiness import meter_for
 from tools import clients
 from tools.spend import DevelopmentSpend, recorder, usage_from
 
@@ -163,15 +166,14 @@ async def run(*, turns: int) -> tuple[int, dict[str, Any]]:
             layouts[name] = rows
         spend_report = spend.report()
 
-    rates = {
-        "input": float(settings.inference_input_price_per_million),
-        "cached": float(settings.inference_cached_input_price_per_million or 0.0),
-    }
+    price = meter_for(settings, default_catalog()).model_price(
+        settings.inference_model, datetime.now(UTC)
+    )
 
     def summarise(rows: list[dict[str, int]]) -> dict[str, Any]:
         prompt = sum(r["prompt_tokens"] for r in rows)
         cached = sum(r["cached_tokens"] for r in rows)
-        cost = (prompt - cached) * rates["input"] / 1e6 + cached * rates["cached"] / 1e6
+        cost = float(price.cost_usd(input_tokens=prompt - cached, cached_input_tokens=cached))
         return {
             "turns": len(rows),
             "prompt_tokens": prompt,
@@ -197,7 +199,15 @@ async def run(*, turns: int) -> tuple[int, dict[str, Any]]:
     return EXIT_OK, {
         "measurement": "prefix cache reuse as a function of message order",
         "model": settings.inference_model,
-        "rates_per_million": rates,
+        "price_version": price.version,
+        "rates_per_million": {
+            "input": float(price.input_per_million),
+            "cached": float(
+                price.cached_input_per_million
+                if price.cached_input_per_million is not None
+                else price.input_per_million
+            ),
+        },
         "history_tokens_per_turn": HISTORY_TOKENS_PER_TURN,
         "passage_tokens": PASSAGE_TOKENS,
         "passages_before_history": before,

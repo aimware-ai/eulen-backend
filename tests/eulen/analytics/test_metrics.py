@@ -32,6 +32,7 @@ from eulen.chat.models import (
     Thread,
 )
 from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind, RetrievalEvent
+from eulen.pricing.units import CREDIT_USD
 
 
 def now() -> datetime:
@@ -45,11 +46,6 @@ def now() -> datetime:
     return datetime.now(UTC) + timedelta(minutes=1)
 
 
-W_AUX = Decimal("0.4")
-"""A `w_aux` for the snapshot to be computed under. Any value serves: the divergence
-tests state their estimates relative to it."""
-
-
 async def account(session: AsyncSession) -> User:
     user = User(email="student@example.edu.jo", email_verified_at=datetime.now(UTC))
     session.add(user)
@@ -58,17 +54,27 @@ async def account(session: AsyncSession) -> User:
 
 
 def settled_row(
-    user: User, action: Action, estimated: Decimal, settled: Decimal
+    user: User,
+    action: Action,
+    held: Decimal,
+    charged: Decimal,
+    *,
+    absorbed_usd: Decimal = Decimal(0),
+    status: LedgerStatus = LedgerStatus.SETTLED,
 ) -> CreditLedgerEntry:
-    """A ledger row settled an hour ago, inside the snapshot's window."""
+    """A ledger row closed an hour ago, inside the snapshot's window."""
     return CreditLedgerEntry(
         user_id=user.id,
         reservation_id=uuid.uuid4(),
         action=action,
         pool=Pool.GENERAL,
-        status=LedgerStatus.SETTLED,
-        estimated_credits=estimated,
-        settled_credits=settled,
+        status=status,
+        credit_usd=CREDIT_USD,
+        held_credits=held,
+        charged_credits=charged,
+        overrun_credits=max(Decimal(0), charged - held),
+        real_cost_usd=charged * CREDIT_USD,
+        absorbed_usd=absorbed_usd,
         from_overage=False,
         settled_at=datetime.now(UTC) - timedelta(hours=1),
     )
@@ -155,10 +161,11 @@ async def test_a_window_with_nothing_in_it_reports_no_measurement(
     session: AsyncSession,
 ) -> None:
     """`None`, never `0.0`. Reporting zero would say "nothing failed"."""
-    snapshot = await metrics.collect(session, None, now=now(), auxiliary=W_AUX)
+    snapshot = await metrics.collect(session, None, now=now())
 
     assert snapshot.citation_failures.value is None
-    assert snapshot.settlement_divergence is None
+    assert snapshot.hold_overruns.value is None
+    assert snapshot.absorbed_share is None
     assert snapshot.cached_input_ratio.value is None
     assert snapshot.ocr_routing.value is None
     assert snapshot.mean_parse_confidence is None
@@ -190,7 +197,7 @@ async def test_the_citation_failure_rate_is_measured_and_split_by_language(
     await answered(session, user, language="en", verified=[True] * 20)
     await answered(session, user, language="ar", verified=[False, False, True])
 
-    snapshot = await metrics.collect(session, None, now=now(), auxiliary=W_AUX)
+    snapshot = await metrics.collect(session, None, now=now())
 
     assert snapshot.citation_failures.denominator == 23
     assert snapshot.citation_failures_by_language["en"].value == pytest.approx(0.0)
@@ -200,47 +207,50 @@ async def test_the_citation_failure_rate_is_measured_and_split_by_language(
     assert any("[ar]" in breach for breach in snapshot.breaches())
 
 
-# ---------------------------------------------------------- settlement divergence ---
+# ------------------------------------------------------- holds and absorbed cost ---
 
 
-async def test_the_divergence_is_absolute_so_opposite_errors_cannot_cancel(
+async def test_the_overrun_rate_counts_actions_charged_beyond_their_hold(
     session: AsyncSession,
 ) -> None:
-    """§18.6 absorbs an overrun and returns an underrun, so signed divergence would report
-    a healthy zero for weights that are wrong in both directions."""
+    """§18.5: holds are the 95th percentile, so one action in twenty overrunning is the
+    design. Two in ten means the calibration no longer describes the traffic."""
     user = await account(session)
-    # A Low turn reserves its 1.0 weight plus `w_aux`; one settles a credit over the weight
-    # and one a credit under it, so a signed mean would read a healthy zero.
-    for settled in (Decimal("2.0"), Decimal("0.0")):
-        session.add(settled_row(user, Action.LOW_REASONING_MESSAGE, Decimal(1) + W_AUX, settled))
+    for charged in (Decimal("2"), Decimal("5"), Decimal("2.5"), Decimal("1")):
+        session.add(settled_row(user, Action.LOW_REASONING_MESSAGE, Decimal(3), charged))
     await session.flush()
 
-    snapshot = await metrics.collect(session, None, now=now(), auxiliary=W_AUX)
+    snapshot = await metrics.collect(session, None, now=now())
 
-    assert snapshot.settlements == 2
-    assert snapshot.settlement_divergence == Decimal("1")
-    assert any("estimated_vs_settled" in breach for breach in snapshot.breaches())
+    assert snapshot.settlements == 4
+    assert (snapshot.hold_overruns.numerator, snapshot.hold_overruns.denominator) == (1, 4)
+    assert any("hold_overrun_rate" in breach for breach in snapshot.breaches())
 
 
-async def test_a_turn_is_compared_on_its_weight_not_its_auxiliary_allowance(
+async def test_the_absorbed_share_includes_what_released_actions_cost(
     session: AsyncSession,
 ) -> None:
-    """What `w_aux` pays for mostly runs after the ledger row settles, so the row can never
-    show it. A turn whose weight was exactly right must read as no divergence however large
-    the allowance — or the alert fires on every turn and stops meaning anything. An action
-    that is not a turn carries no allowance and is compared on its whole estimate."""
+    """§18.9: a released action's whole cost is Eulen's. Leaving released actions out would
+    hide exactly the failures the share measures."""
     user = await account(session)
-    large = Decimal("5")
+    session.add(settled_row(user, Action.LOW_REASONING_MESSAGE, Decimal(3), Decimal(2)))
     session.add(
-        settled_row(user, Action.MEDIUM_REASONING_MESSAGE, Decimal("2.5") + large, Decimal("2.5"))
+        settled_row(
+            user,
+            Action.LOW_REASONING_MESSAGE,
+            Decimal(3),
+            Decimal(0),
+            absorbed_usd=Decimal("0.0005"),
+            status=LedgerStatus.RELEASED,
+        )
     )
-    session.add(settled_row(user, Action.ATTACHMENT_PROCESSING, Decimal("84.21"), Decimal("84.21")))
     await session.flush()
 
-    snapshot = await metrics.collect(session, None, now=now(), auxiliary=large)
+    snapshot = await metrics.collect(session, None, now=now())
 
-    assert snapshot.settlement_divergence == Decimal("0")
-    assert not any("estimated_vs_settled" in breach for breach in snapshot.breaches())
+    # $0.0005 absorbed of $0.0025 in total: a fifth, far past the two-percent ceiling.
+    assert snapshot.absorbed_share == Decimal("0.2000")
+    assert any("absorbed_cost_share" in breach for breach in snapshot.breaches())
 
 
 # --------------------------------------------------------------- the cached ratio ---
@@ -255,7 +265,7 @@ async def test_the_cached_input_ratio_is_a_live_measurement(session: AsyncSessio
     generation.usage_cached_input_tokens = 1_024
     await session.flush()
 
-    snapshot = await metrics.collect(session, None, now=now(), auxiliary=W_AUX)
+    snapshot = await metrics.collect(session, None, now=now())
 
     assert snapshot.cached_input_ratio.numerator == 1_024
     assert snapshot.cached_input_ratio.denominator == 1_332
@@ -287,7 +297,7 @@ async def test_the_capability_state_distribution_includes_the_skipped_rungs(
         )
     await session.flush()
 
-    snapshot = await metrics.collect(session, None, now=now(), auxiliary=W_AUX)
+    snapshot = await metrics.collect(session, None, now=now())
 
     assert snapshot.capability_states == {"ok": 1, "not_checked": 1, "error": 1}
     # A third of consultations erroring is well past the ceiling, and `error` is the state
@@ -308,7 +318,8 @@ def test_a_breach_is_logged_at_error_so_it_reaches_sentry(
         window_seconds=86_400,
         citation_failures=metrics.Rate(numerator=10, denominator=20),
         citation_failures_by_language={},
-        settlement_divergence=None,
+        hold_overruns=metrics.Rate(numerator=0, denominator=0),
+        absorbed_share=None,
         settlements=0,
         cached_input_ratio=metrics.Rate(numerator=0, denominator=0),
         capability_states={},
@@ -333,7 +344,8 @@ def test_a_healthy_snapshot_is_logged_without_alerting(
         window_seconds=86_400,
         citation_failures=metrics.Rate(numerator=0, denominator=100),
         citation_failures_by_language={},
-        settlement_divergence=Decimal("0.01"),
+        hold_overruns=metrics.Rate(numerator=4, denominator=100),
+        absorbed_share=Decimal("0.0100"),
         settlements=100,
         cached_input_ratio=metrics.Rate(numerator=50, denominator=100),
         capability_states={"ok": 100},
@@ -362,7 +374,8 @@ def test_the_snapshot_serialises_to_the_health_event_payload() -> None:
         window_seconds=900,
         citation_failures=metrics.Rate(numerator=0, denominator=0),
         citation_failures_by_language={},
-        settlement_divergence=Decimal("0.0123"),
+        hold_overruns=metrics.Rate(numerator=1, denominator=3),
+        absorbed_share=Decimal("0.0123"),
         settlements=3,
         cached_input_ratio=metrics.Rate(numerator=0, denominator=0),
         capability_states={"ok": 2},
@@ -377,5 +390,6 @@ def test_the_snapshot_serialises_to_the_health_event_payload() -> None:
     assert payload["queue_waiting"] == 4
     assert payload["queue_in_flight"] == 8
     # Decimal as a string, never a float — the same discipline §25.2's cost rows follow.
-    assert payload["estimated_vs_settled_divergence"] == "0.0123"
+    assert payload["absorbed_cost_share"] == "0.0123"
+    assert payload["hold_overrun_rate"]["denominator"] == 3
     assert payload["citation_verification_failures"]["value"] is None

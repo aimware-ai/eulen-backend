@@ -364,7 +364,9 @@ async def import_endnote_file(
         logger.warning("Reference-file import could not be enqueued", exc_info=True)
         raise errors.provider_unavailable() from error
 
-    url = await runtime.storage.presigned_write_url(key, content_type="application/octet-stream")
+    url = await runtime.storage.presigned_write_url(
+        key, content_type="application/octet-stream", content_length=body.bytes
+    )
     return FileImportResponse(url=url)
 
 

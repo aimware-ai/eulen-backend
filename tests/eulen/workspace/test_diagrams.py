@@ -170,11 +170,25 @@ def test_chart_titles_are_escaped_against_markup_injection() -> None:
     assert "&lt;script&gt;" in svg
 
 
-async def test_an_unconfigured_renderer_degrades_to_none_rather_than_raising() -> None:
+async def test_an_unconfigured_renderer_renders_nothing_and_bills_nothing() -> None:
     renderer = diagrams.MermaidRenderer(cdp_url=None, timeout_seconds=5.0)
     assert renderer.is_configured is False
     spec = diagrams.validate_mermaid("flowchart TD\nA-->B", max_characters=1_000)
-    assert await renderer.render(spec) is None
+
+    rendered = await renderer.render_all({0: spec})
+
+    assert rendered.svgs == {}
+    assert rendered.minutes == 0
+
+
+def test_a_renders_bound_covers_the_connection_and_every_diagram() -> None:
+    """One session renders every diagram of an export, so its bound grows with them —
+    each bounded by the timeout — and is billed in whole minutes (§18.5)."""
+    renderer = diagrams.MermaidRenderer(cdp_url="ws://browser", timeout_seconds=10.0)
+
+    assert renderer.minutes_bound(1) == 1
+    assert renderer.minutes_bound(5) == 1
+    assert renderer.minutes_bound(6) == 2
 
 
 def test_a_closing_script_tag_is_refused_at_validation_even_with_no_opening_tag() -> None:
@@ -207,11 +221,14 @@ def _refused_endpoint() -> str:
     return f"http://127.0.0.1:{port}"
 
 
-async def test_a_renderer_whose_browser_cannot_be_reached_degrades_to_none() -> None:
+async def test_an_unreachable_browser_renders_nothing_and_bills_nothing() -> None:
     """Configured is not available (§32.44): the export embeds the diagram as text rather
-    than failing, and the caller is not asked to tell the two apart."""
+    than failing. No session opened, so none was billed."""
     renderer = diagrams.MermaidRenderer(cdp_url=_refused_endpoint(), timeout_seconds=10.0)
     assert renderer.is_configured is True
     spec = diagrams.validate_mermaid("flowchart TD\nA-->B", max_characters=1_000)
 
-    assert await renderer.render(spec) is None
+    rendered = await renderer.render_all({0: spec})
+
+    assert rendered.svgs == {}
+    assert rendered.minutes == 0

@@ -93,6 +93,8 @@ to a job that exhausted its retries comes back on the next restart.
 | `generate_weekly_recaps` | Weekly | Next Monday 00:00 UTC | §17.3's recap sweep |
 | `sweep_stalled_turns` | 1m | Immediately | §7.9's repair: closes, free, a turn whose worker went silent or never came, and starts what waited behind it |
 | `sweep_superseded_chunks` | 24h (configurable) | In 24h | §10.3.6's retention: deletes superseded chunks past the horizon that **nothing cites** |
+| `sweep_holds` | 5m | Immediately | §18.5–§18.6: returns a settled turn's retention after `AUXILIARY_RETENTION_SECONDS` (30 min), and releases a hold a dead process stranded past `METERING_CONCURRENCY_LEASE_SECONDS` (2 h) — its work re-attributed to Eulen. Logs `retentions_closed=N holds_released=N` |
+| `reconcile_cost_ledger` | 24h | Next 02:00 UTC | §25.2: the previous UTC day's `ledger_lines` against Tinybird's daily totals. A difference logs at `error` naming each field; an unreadable stream logs at `warning` as **unreconciled**, never as agreed |
 
 **Every one schedules its own successor before it does any work.** The dispatcher deletes
 a row once it has been enqueued, so a job that scheduled at the end would lose its schedule
@@ -148,7 +150,10 @@ event. There is no second alerting system.
 |---|---|---|---|
 | Citation verification failure rate | > 5% | Retrieval or prompt regression (§10.12) | Run `tools.retrieval_eval --tier 1`; compare against the gold set's own floors |
 | Same, **per language** | > 5% on `ar` | An Arabic regression English numbers hide (§22.1) | Same, restricted to `--language ar` |
-| Estimated-vs-settled divergence | > 0.25 credits | A weight has stopped describing reality (§18.6). User turns are compared on their weight alone — the post-turn calls `w_aux` covers never reach the ledger row | Re-measure and re-derive: `tools.economics_calibration measure` then `derive`, which reports every configured weight beside its measured value |
+| Hold overrun share | Rising | A calibration record no longer describes the model's real turns (§18.5) — charges stay exact, but more actions go briefly negative | Re-measure and re-derive: `tools.economics_calibration measure`, then `derive`, then `derive --check` in CI |
+| Absorbed cost by `cause` | Rising | Eulen's own error rate rising (§18.9): `citation_regeneration`, `structured_retry` or `failed_action` | The cause names the subsystem; a rising `failed_action` is usually §5's provider incident |
+| Cost-ledger reconciliation | Any `error` | Tinybird lost appends, or a line was written outside the ledger (§25.2) | `tools.reconcile_invoice` for the month, then compare the day's `ledger_lines` with the stream by `purpose` |
+| Spend fuse (`eulen.accounts.fuse`) | Half: `warning`; four-fifths and the ceiling: `error` | An account spending towards its daily ceiling (§18.11). A trip closes it until 00:00 UTC — the capabilities it serves degrade as if absent | Read the day's `ledger_lines` for the account by `purpose` and `cause`. Growth: raise `SPEND_CEILINGS_USD` for it. A loop or defect: fix it and let the day turn |
 | Retrieval `error`-state share | > 10% | A source failing quietly (§10.11) | Check the capability-state distribution in the snapshot; `error` is never `empty` |
 | Cached-vs-uncached ratio | Falling | A prefix-cache regression — a silent cost increase (§9.4) | Look for a prepended message; §32.32 requires auxiliary calls to append |
 | Queue depth / in-flight | Rising | Capacity pressure (§20) | Re-run `tools.load_test`; the semaphore is sized on measured numbers |
@@ -287,10 +292,12 @@ with no configured price is reported as **unpriced units**, never as zero: `regi
 |---|---|---|
 | 33.1/3 — 256K load test | `uv run python -m tools.load_test --concurrency 2 4 8 16 --prompt-tokens 24000` | §20.2's semaphore size, and whether 256K is practical. **Measured 2026-09-09** — `eval/launch/load_test.json` |
 | 33.1/4 — prefix cache | `uv run python -m tools.prefix_cache --replays 4 --panelists 3` | **Measured 2026-09-10** — `eval/launch/prefix_cache.json`. Council's trailing-role layout caches **62.4%** of input; a per-panelist system prompt caches **0%**. Cached input is priced at **$0.015/M against $0.06/M** (`eval/launch/deepinfra_cached_pricing.json`), so the trailing-role layout cuts a fan-out's input cost by **46.8%** |
-| 33.1/2 — `w_aux`, before traffic | `uv run python -m tools.aux_overhead --turns 40 --out eval/launch/aux_overhead.json` | §18.3's coefficient over real turns, from §25.2's own cost events — see below |
-| 33.1/2 — `w_aux`, from traffic | `uv run python -m tools.ledger --report w-aux --days 30` | The same coefficient from Tinybird, once real students exist |
-| 33.1/2 — `w_aux`, calibration | `uv run --env-file .env python -m tools.economics_calibration derive` | Superseded 2026-09-22: `w_aux` is now the measured auxiliary cost over the measured peg, with no selection rule in between — see below |
-| Conversation depth | `uv run --env-file .env python -m tools.ledger --report depth --days 30` | **The one dimension the flat per-turn weight is blind to.** Reports cost per turn by depth *and* the depth distribution, from one aggregate. Needs production traffic; until then see `eval/economics/DEPTH_EVIDENCE.md` |
+| Holds — calibration | `uv run --env-file .env python -m tools.economics_calibration measure --split all --concurrency 6 --directory <outside the repository>`, then `... derive --directory <the same>` | §18.5's hold records: each served model's measured per-turn token shapes, written to `eulen/pricing/calibration/`. Tokens, never dollars — a price change moves every hold with no re-run |
+| Holds — staleness | `uv run python -m tools.economics_calibration derive --directory <the same> --check` | Exits non-zero if a committed calibration record differs from what the measured turns derive |
+| Auxiliary share, from traffic | `uv run python -m tools.ledger --report overhead --days 30` | What the router, the memory judge and the title cost per turn beside the answer, from Tinybird — a share, not a coefficient: they are charged exactly (§18.6) |
+| The invoice | `uv run python -m tools.reconcile_invoice --month 2026-10 --invoice deepseek-ai/DeepSeek-V4-Flash-0731=412.07 --tolerance 0.02` | The provider's invoice beside what Eulen priced, per model; exit 0 agreed, 1 diverged, 2 unmeasured |
+| The price catalog | `uv run python -m eulen.pricing.catalog --check` | Every entry's content hash against `catalog.lock`. After appending a price: `--lock` |
+| Conversation depth | `uv run --env-file .env python -m tools.ledger --report depth --days 30` | Cost per turn by thread depth *and* the depth distribution, from one aggregate. Every turn is charged its exact cost, so depth moves what a student is charged rather than Eulen's margin. Needs production traffic; until then see `eval/economics/DEPTH_EVIDENCE.md` |
 | 33.1/8 — language threshold | `uv run python -m tools.language_threshold --out eval/launch/language_threshold.json` | Sweeps §10.7.1's accept threshold over the gold set and a live DOAJ sample |
 | 33.1/5 — pixel retrieval, corpus | `uv run --env-file .env --group ingest python -m tools.pixel_corpus --out eval/pixel/books-v1` | Materialises the 74-document bilingual page corpus. Downloads and renders; the PDFs and caches are gitignored, the manifest is committed. **Measured 2026-09-16** |
 | 33.1/5 — pixel retrieval, run | `uv run --env-file .env --group ingest python -m tools.pixel_retrieval --corpus eval/pixel/books-v1` | Five arms over that corpus, writing `report.json` beside the manifest. **`do not adopt`** on the pre-registered rule — see below. Re-runs are near-free: page vectors and OCR pages are cached, so only what is missing is billed |
@@ -312,10 +319,10 @@ with no configured price is reported as **unpriced units**, never as zero: `regi
 | §32.45 judge validation | `uv run python -m tools.judge_validation emit` then `agree` | The Arabic judge's agreement rate |
 | §10.13 Tier 2 | `uv run python -m tools.retrieval_eval --tier 2` | Release gate; **refuses Arabic until the judge is validated** |
 
-**Two of these return to the founders rather than being applied.** A `w_aux` measurement
-that moves effective headroom far from §4.8.1's generosity principle is a bucket-sizing
-question (§33.1 item 2), and any outcome that would change a user-visible entitlement or
-price is outside the standing selection rule's authority (§33.1's preamble).
+**What returns to the founders rather than being applied:** any outcome that would change
+a user-visible entitlement or price, which is outside the standing selection rule's
+authority (§33.1's preamble). A calibration record is not one — it moves what an action
+*holds*, never what it is charged.
 
 ### §33.1 — where every item stands (2026-09-11)
 
@@ -325,7 +332,7 @@ item is only "settled" where something was measured.
 | # | Status | Result | Evidence |
 |---|---|---|---|
 | 1 — OCR gate | **Settled**; standing input outstanding | Azure Document Intelligence adopted: ar typeset 0.931, handwriting bar 0.793 ≥ 0.75, 1/86 failed. The Jordanian scans and ~10 digital Arabic PDFs are not in the set — produced by the scanning operation, non-gating by decision (limitation 3) | `eval/ocr/README.md`, `acceptance-v1/report.json` |
-| 2 — `w_aux` | **Re-measured 2026-09-22; the whole credit model with it** | Superseded the 2026-09-11 calibration, which read `credit_ledger` and could therefore see only **half** the auxiliary work — the memory-lifecycle judge settles after the turn and never reaches that row. 324 multi-turn threads, both languages, all three dials, §25.2's per-call stream collected in process: auxiliary **$0.000597/turn**, `CREDIT_WEIGHT_AUXILIARY` **1.2 → 0.8075**. The same run re-pegged the credit itself: the unit was **4.25× too low** and the Medium/High multipliers roughly double, so every weight, `CREDIT_COST_USD` and every tier capacity moved. **Delivered turns per window are unchanged** — see the section below | `eval/economics/REPORT.md`, `calibration.json`, `calls.jsonl`, `turns.jsonl` |
+| 2 — `w_aux` | **Superseded 2026-09-27** — auxiliary calls are charged exactly (§18.6). Before that: **re-measured 2026-09-22; the whole credit model with it** | Superseded the 2026-09-11 calibration, which read `credit_ledger` and could therefore see only **half** the auxiliary work — the memory-lifecycle judge settles after the turn and never reaches that row. 324 multi-turn threads, both languages, all three dials, §25.2's per-call stream collected in process: auxiliary **$0.000597/turn**, `CREDIT_WEIGHT_AUXILIARY` **1.2 → 0.8075**. The same run re-pegged the credit itself: the unit was **4.25× too low** and the Medium/High multipliers roughly double, so every weight, `CREDIT_COST_USD` and every tier capacity moved. **Delivered turns per window are unchanged** — see the section below | `eval/economics/REPORT.md`, `calibration.json`, `calls.jsonl`, `turns.jsonl` |
 | 3 — 256K | **Settled** | 0 failures at every level to 200 concurrent; `INFERENCE_MAX_CONCURRENCY=200` stands | `eval/launch/load_test.json` |
 | 4 — prefix cache | **Settled** | 62.4% of Council input cached; cached input $0.015/M; **46.8%** of a fan-out's input cost saved. `INFERENCE_INPUT_PRICE_PER_MILLION` corrected 0.08 → **0.06**, the published rate | `eval/launch/prefix_cache.json`, `deepinfra_cached_pricing.json` |
 | 5 — pixel retrieval | **Settled 2026-09-16; do not adopt** | 74 documents, 6,026 pages, 859 human-written queries (ViDoRe V3 CC BY 4.0; TyDi QA Apache-2.0). The pre-registered `fusion` arm gained **+0.0086** nDCG@10 pooled, interval **[−0.0525, 0.0608]** containing zero, Arabic significantly worse (**−0.1282**) — the image-only arm collapses in Arabic (**−0.3658**). Two pre-specified arms the rule did not name beat text significantly in both languages: `visual+text` **+0.1480**, `fusion+text` **+0.1101**; on table/figure evidence the image arm gains **+0.2157**. Recorded as the substantive finding, not as an adoption. Cost $3.52 ($0.09 embeddings, $3.43 OCR) | `eval/launch/pixel_retrieval.json`, `eval/pixel/books-v1/report.json` |
@@ -356,10 +363,109 @@ should now *rise* with `thread_depth`, not fall — `tools.ledger --report depth
 something has been emitted in front of the history again, and the test that pins it is
 `test_retrieved_passages_are_emitted_after_the_history_they_would_invalidate`.
 
-**What this did not change:** the peg. It was measured under the old layout and is now 1–2%
-conservative, which is inside the 19.07% margin. The calibration is deliberately not re-run.
+**What this did not change:** the peg, which was measured under the old layout. The peg is
+itself gone since 2026-09-27 — every turn is charged its exact cost, so a cheaper layout is
+now a lower charge rather than a wider margin.
 
-### The credit model — re-derived from measured traffic, 2026-09-22
+### The credit model — a fixed-dollar credit and an exact charge, 2026-09-27
+
+**1 credit = $0.001 of cost, and every action is charged exactly what it cost** at the
+catalogued price of the model and vendors that served it (§18.3). There are no weights, no
+peg, no `w_aux` and no safety margin: `CREDIT_WEIGHT_*`, `CREDIT_COST_USD` and every
+`INFERENCE_*_PRICE_PER_MILLION` / `VENDOR_PRICE_*` variable are gone, and a price lives only
+in `eulen/pricing/catalog.toml`. **Remove those variables from every environment**; the
+application no longer reads them.
+
+| | Idle | Mach | Escape |
+|---|---|---|---|
+| General 5h / 5d | 123 / 400 | 203 / 660 | 627 / 2,040 |
+| Web search 5h / 5d | 13 / 45 | 34 / 112 | 83 / 270 |
+| Absorbed budget / 5d | 20 | 33 | 102 |
+| Worst month, exact | $2.88 | **$4.99 of $10** | **$14.95 of $30** |
+
+**Three things to know operationally.**
+
+1. **A price change is a catalog entry, never a deploy-time edit.** Append a new entry with
+   a later `effective_from`, run `python -m eulen.pricing.catalog --lock`, and deploy
+   *before* it takes effect. Readiness reports a model whose price is about to lapse, and a
+   process whose configured model has no price refuses to start.
+2. **Balances may go briefly negative.** A hold is the 95th percentile of a turn, not its
+   worst case; an action that overruns it is debited the difference. At most three actions
+   are in flight per student, so the overrun is bounded. A negative balance is not a bug.
+3. **Overage needs four more Stripe webhook events** — `checkout.session.async_payment_succeeded`,
+   `charge.refunded`, `charge.dispute.created` and `charge.dispute.closed` — enabled on the
+   endpoint beside the existing ones (§6's Stripe secret is unchanged). Without them a
+   delayed payment is never granted and a refund or chargeback takes nothing back.
+
+**The Tinybird datasource needs seven new columns** for the stream to land: `provider`,
+`model`, `price_version`, `attribution`, `cause`, `estimated` and `audio_seconds`
+(`eulen/analytics/tinybird.py`). Add them before deploying; an append the datasource
+rejects is lost from the analytical copy, and the nightly reconciliation will say so.
+
+### Company-borne cost — what to set at each vendor, and when to raise a ceiling
+
+Architecture §18.11 is the register: every paid dependency, how it bills, who bears it and
+what bounds it inside Eulen. What bounds it **outside** Eulen is set here, once per
+environment, because those are the limits that still hold when Eulen's own process does not.
+
+| Vendor | Set | Why |
+|---|---|---|
+| **DeepInfra** | An account spending limit of about 30× `SPEND_CEILINGS_USD["deepinfra"]` a month | The last stop if the fuse cannot count (Redis down) |
+| **Firecrawl** | A **paid** plan, then `tools.firecrawl_plan` (below); auto-recharge **on** with a monthly cap near the plan fee | The Free plan cannot buy credits and answers `402` past 1,000 a month; auto-recharge off does the same at the plan's end; uncapped, it is unbounded |
+| **Browserbase** | Project session timeout **60 seconds**; keep-alive off | The vendor has **no caps and no cut-offs**, and a session a crashed process leaves open otherwise bills for up to six hours |
+| **Brave** | The dashboard's monthly usage limit near 30× its daily ceiling | Pay-as-you-go, like the next row |
+| **Tavily** | Pay-as-you-go with a monthly limit near 30× its daily ceiling; production key | Development keys are held to 100 requests a minute |
+| **Azure Document Intelligence** | An Azure budget alert on the resource | Book-library runs are large and planned — alert, do not cap |
+| **Upstash Redis** | A **fixed** plan, not pay-as-you-go | Pay-as-you-go bills every command, so a misbehaving client becomes a bill; fixed is flat |
+| **Supabase** | Spend cap **on** | Overage beyond the plan is then refused rather than billed |
+| **Sentry** | Spike protection and a spend cap | An error loop otherwise bills per event |
+| **Stripe** | Radar's default rules; the four overage webhook events above | A lost dispute costs $15 and ends that account's overage purchases |
+
+**The spend fuse's ceilings** (`SPEND_CEILINGS_USD`, a JSON object of dollars per UTC day)
+are sized so one runaway day costs at most about a month of the plan the account runs on;
+the table and the reasoning are in `config/base.py`. **Raise one when the business grows
+into it, not when it trips**: a warning on an ordinary day means the ceiling is near what
+the product now legitimately spends. For `deepinfra` the ceiling should stay above the
+paying cohort's worst day — about $0.48 per Escape student and $0.16 per Mach student.
+
+**The storage allowance** (`STORAGE_ALLOWANCE_BYTES`, 5 GB) is confirmed product policy
+(founder, 2026-09-28): one allowance per account across chat attachments and Library uploads,
+counted once per distinct file, the same on every plan and never an upgrade prompt. A student
+who reaches it deletes files; there is nothing to buy.
+
+**Firecrawl's price follows the account's plan — check it whenever the plan is chosen or
+changes, and monthly beside the invoices:**
+
+```
+uv run --env-file .env python -m tools.firecrawl_plan
+```
+
+It reads the account's monthly allotment from Firecrawl's usage endpoint and compares the
+plan's extra-credit price ($5.00 per 1,000 on Hobby, $2.50 Standard, $2.00 Growth, $1.00
+Scale) with the catalog's. Exit `0` matched; `1` **underpriced** — students are charged less
+than a credit costs: append an entry at the plan's price today; `2` overpriced — append one
+at the plan's price, effective from the day the account moved onto it; `3` unmeasured (no key,
+or an Enterprise allotment: catalogue the contract price); `4` the Free plan, which cannot buy
+credits and must not serve production. Until a paid plan is verified the catalog stays at
+Hobby's $5.00, which no self-serve plan exceeds.
+
+**Monthly, reconcile every invoice** — the models and each vendor:
+
+```
+uv run python -m tools.reconcile_invoice --month 2026-10 \
+    --invoice deepseek-ai/DeepSeek-V4-Flash-0731=412.07 --invoice BAAI/bge-m3=3.18 \
+    --vendor azure_document_intelligence=120.40 --vendor firecrawl=61.20 \
+    --vendor brave=18.45 --vendor hosted_browser=4.12
+```
+
+A vendor invoiced above what the ledger recorded is spend that escaped metering — two known
+sources are a Firecrawl scrape a client-side timeout abandoned but the vendor completed, and
+a browser session a crashed process left open. Below it, usually a free allowance.
+
+### The credit model — re-derived from measured traffic, 2026-09-22 *(superseded)*
+
+> **Superseded 2026-09-27 by the section above.** Kept as the record of the peg-era credit
+> and of the measurement that showed why a peg could not hold.
 
 **What changed, in one line: nothing a student receives, and every number describing it.**
 
@@ -393,8 +499,8 @@ conservative, which is inside the 19.07% margin. The calibration is deliberately
    See `EULEN_UNIT_ECONOMICS.md` §5.1 and §5.1.1. **Falsifier: if real conversion lands
    below 5%, Idle's ceiling should fall to $0.50.**
 
-**Re-deriving it** — `derive` reads the configured values and reports them beside the
-measured ones, so running it after a configuration change is a check rather than a proposal:
+**Re-measuring** — the same two commands now write §18.5's hold calibration records rather than
+weights (§7's table above):
 
 ```
 uv run --env-file .env python -m tools.economics_calibration measure     --split all --concurrency 6 --directory <outside the repository>
@@ -422,8 +528,8 @@ credit. **Total spend under $2.**
 | Reliability gate | **FAILED** on English, α = 0.392 against a 0.40 floor, so no winner is declared (§11) |
 | Held-out | The rule's provisional `xhigh` pick shrank 60% out of sample — fitted, not real |
 | Parameter structure | Seven values, **three behaviours**: `none`, a light band (`minimal`/`low`/`medium`, mutually indistinguishable), and a heavy band from `high` |
-| Economics | Every arm costs more than it charges. At the default a turn settles at **7.55 credits against a 3.70 charge** — §18.6 absorbs 3.85. §18.1's recalibration trigger, reported, weights untouched |
-| Bilingual | Arabic costs **1.04×–1.37×** English at the same setting, with no trend along the dial, while §18.3's weights are language-blind (corrected 2026-09-22; the earlier 1.33×–2.03× was hand-computed and wrong — `eval/thinking/REPORT.md` §6) |
+| Economics | Every arm cost more than the peg-era weights charged: at the default a turn settled at **7.55 credits against a 3.70 charge**, §18.6 absorbing 3.85. Resolved by the fixed-dollar credit (2026-09-27): every turn is now charged its exact cost |
+| Bilingual | Arabic costs **1.04×–1.37×** English at the same setting, with no trend along the dial, and since 2026-09-27 each language is charged its exact cost at one language-blind rate (corrected 2026-09-22; the earlier 1.33×–2.03× was hand-computed and wrong — `eval/thinking/REPORT.md` §6) |
 | Defects | Six found. Four fixed: the context estimator counting `reasoning_content` the route discards (+323% error), two agent-task shapes raising after reserving credits, no record of reasoning-token spend (migration 0014), three call sites computing one turn's effort. Two escalated: §3.5's timeouts (now resized) and §3.6's citation/chunk-deletion conflict |
 | Config changed | `INFERENCE_REQUEST_TIMEOUT_SECONDS` 120 → **600** (it sat below the median of the calls it bounded); new `INFERENCE_STREAM_DEADLINE_SECONDS` = **900** (a streamed turn had no total bound; one ran 26 minutes) |
 | Raw evidence | `eval/thinking/REPORT.md`, `PREREGISTRATION.md`, `statistics-primary.json`, `statistics-holdout.json` |
@@ -512,7 +618,8 @@ invalidate Tier 1's thresholds, which were calibrated over it.
 
 ### §33.1 item 2 — `w_aux` measured at 2.73, calibrated to 1.2 *(superseded)*
 
-> **Superseded 2026-09-22 by "The credit model — re-derived from measured traffic" above.**
+> **Superseded 2026-09-22, and the coefficient itself on 2026-09-27** — auxiliary calls are
+> now charged exactly, and `tools.ledger --report w-aux` became `--report overhead`.
 > Kept as the record of how the coefficient was set before it could be measured properly,
 > and because one of its limitations is the reason the figure was wrong: every turn here is
 > a **fresh, single-turn** gold question, and the measurement was drawn from
@@ -591,12 +698,9 @@ between 0.4 and the measurement. The bucket capacities themselves are unchanged.
 Low turn reserves 2.2 instead of 1.4, at least 132 per Idle window. High reserves 7.2
 instead of 6.4. Their own-work costs were not measured, so neither is in the calibration.
 
-**Re-measure from production** with `tools.ledger --report w-aux --days 30` once real
-students exist: this traffic is academic, single-turn and freshly titled, and a real mix
-will differ. That report *is* the procedure now — `tools/aux_calibration.py` was removed
-on 2026-09-22 with the selection rule it implemented, and `w_aux` is the measured
-auxiliary cost over the peg rather than a value chosen from a band
-(`eval/economics/REPORT.md` §7.7).
+**Nothing is re-measured for it any more.** The router, the memory judge and the title are
+charged at their exact cost; `tools.ledger --report overhead --days 30` reports what share
+of a turn they are, for interest rather than for pricing.
 
 ### §33.1 item 3 — the 256K operating point, measured
 
@@ -759,6 +863,12 @@ uv run alembic downgrade -1        # development only
 
 A rollback is a deploy of the previous image, not a database operation. The schema the new
 version added is one the old version ignores.
+
+**0018 (the exact-cost ledger)** adds `ledger_lines` and nullable columns only; the held and
+charged credit columns keep their physical names. Rows written before it carry a null
+`credit_usd` — they were charged in peg-era credits — and no balance is converted. Rolling
+back leaves `ledger_lines` written but unread, and the previous version settles against
+`credit_ledger` exactly as it did.
 
 ---
 

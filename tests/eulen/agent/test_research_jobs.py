@@ -32,8 +32,6 @@ from sqlalchemy import select
 from eulen.accounts.buckets import _bucket_key, _overage_key
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import (
-    USER_TURN_ACTIONS,
-    Action,
     CreditBucket,
     CreditLedgerEntry,
     LedgerStatus,
@@ -315,7 +313,7 @@ async def test_a_failed_plan_is_survived_and_the_question_itself_is_researched(
     assert run.plan == {"angles": ["How does mitosis separate chromosomes?"]}
 
 
-async def test_a_provider_failure_fails_the_run_and_still_settles(
+async def test_a_provider_failure_fails_the_run_and_releases_its_hold(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
@@ -334,7 +332,9 @@ async def test_a_provider_failure_fails_the_run_and_still_settles(
     assert run.status is DeepResearchStatus.FAILED
     assert run.stop_reason is DeepResearchStopReason.FAILED
     assert await _assistant_messages(bounded, thread_id) == []
-    assert await _ledger_status(bounded, run.reservation_id) is LedgerStatus.SETTLED
+    # A provider failure is Eulen's side (§20.5): the whole hold goes back, and what the run
+    # had already cost is recorded as Eulen's rather than charged.
+    assert await _ledger_status(bounded, run.reservation_id) is LedgerStatus.RELEASED
 
 
 async def test_a_redelivered_job_for_a_finished_run_does_nothing(
@@ -448,16 +448,10 @@ async def test_an_overage_funded_run_refunds_to_the_overage_it_came_from(
             session, await _subscription(bounded, user_id), datetime.now(UTC)
         )
     assert entry.status is LedgerStatus.SETTLED
-    assert entry.settled_credits is not None
-    # §18.6's charge: what the run measurably cost, never above the reservation, plus the
-    # `w_aux` allowance every user-initiated action keeps (`ledger.settle`).
-    allowance = (
-        min(Decimal(str(bounded.settings.credit_weight_auxiliary)), entry.estimated_credits)
-        if Action.DEEP_RESEARCH in USER_TURN_ACTIONS
-        else Decimal(0)
-    )
-    charged = min(entry.estimated_credits - allowance, entry.settled_credits) + allowance
-    assert charged < entry.estimated_credits
+    assert entry.charged_credits is not None
+    # §18.6's charge: exactly what the run's calls cost, below what it held.
+    charged = entry.charged_credits
+    assert charged < entry.held_credits
     # Everything not charged went back to what paid for it ...
     assert usage.overage_credits == purchased - charged
     # ... and none of it to the windows, which hold only what refilled meanwhile.
@@ -560,7 +554,7 @@ async def test_council_takes_review_the_others_and_synthesises_in_one_voice(
     assert await _ledger_status(bounded, council_row.reservation_id) is LedgerStatus.SETTLED
 
 
-async def test_a_failed_review_fails_the_session_and_still_settles_and_notifies(
+async def test_a_failed_review_fails_the_session_and_releases_its_hold(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
@@ -580,7 +574,7 @@ async def test_a_failed_review_fails_the_session_and_still_settles_and_notifies(
         assert row.status is CouncilStatus.FAILED
         assert row.finished_at is not None
         reservation_id = row.reservation_id
-    assert await _ledger_status(bounded, reservation_id) is LedgerStatus.SETTLED
+    assert await _ledger_status(bounded, reservation_id) is LedgerStatus.RELEASED
     stages = {take.stage for take in await _takes(bounded, session_id)}
     assert stages == {CouncilStage.TAKE}
 

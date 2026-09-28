@@ -10,7 +10,8 @@ The three properties, in the order a turn meets them:
    `not_entitled`, recorded rather than omitted.
 2. **Budget** (§18.2). A spent web-search quota skips the rung and **never fails the turn** —
    the general pool paid for the turn, this pool paid for one optional source. A completed
-   search settles at its full weight, because for a non-model action the weight *is* the cost.
+   search is charged exactly its catalogued vendor price — the discovery call and every hosted
+   read it made — and a failed one is released.
 3. **The boundary** (§21.4). Whatever a discovery provider returns is a URL, and the only way
    it becomes text is down the ladder and through `boundary.extract`.
 """
@@ -39,17 +40,19 @@ from eulen.accounts.subscriptions import (
     transition,
 )
 from eulen.analytics.tinybird import CostLedgerStream
+from eulen.analytics.vendors import Vendor
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
 from eulen.knowledge.external.boundary import RawResponse
 from eulen.knowledge.external.cache import WebCache
-from eulen.knowledge.external.fetch import AuthenticationWallError, ThrottledError
+from eulen.knowledge.external.fetch import AuthenticationWallError, LadderMeter, ThrottledError
 from eulen.knowledge.external.guard import SSRFRejectedError
 from eulen.knowledge.external.pacing import POLICIES, ProviderPacer, ProviderPolicy
 from eulen.knowledge.external.websearch import SearchResult, WebSearchSource
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
 from eulen.knowledge.rerank import NoReranker
 from eulen.knowledge.sources import SourceKind, SourceRequest
+from tests.conftest import catalog_pricing
 
 pytestmark = pytest.mark.usefixtures("database", "redis")
 
@@ -67,6 +70,8 @@ CHALLENGE = (
 
 @dataclass
 class StubSearch:
+    """A discovery provider that bills as Brave, so the shipped catalog prices each search."""
+
     results: tuple[SearchResult, ...] = ()
     is_available: bool = True
     calls: list[str] = field(default_factory=list)
@@ -74,7 +79,7 @@ class StubSearch:
 
     @property
     def name(self) -> str:
-        return "stub"
+        return "brave"
 
     def available(self) -> bool:
         return self.is_available
@@ -97,20 +102,34 @@ class StubLadder:
     bodies: dict[str, str] = field(default_factory=dict)
     raises: dict[str, Exception] = field(default_factory=dict)
     fetched: list[str] = field(default_factory=list)
+    scrapes_hosted: bool = False
+    """Whether every read goes through the billed hosted scraper, as the real ladder does on
+    a page rung 1 cannot read: approved by the search's meter first, one credit after."""
 
-    async def fetch(self, url: str) -> RawResponse:
+    async def fetch(self, url: str, *, meter: LadderMeter) -> RawResponse:
         self.fetched.append(url)
         if url in self.raises:
             raise self.raises[url]
+        hosted = self.scrapes_hosted and await meter.approve(Vendor.FIRECRAWL, 5)
+        if hosted:
+            meter.record(Vendor.FIRECRAWL, 1)
         return RawResponse(
-            url=url, status=200, headers={}, body=self.bodies.get(url, ARTICLE), rung="impersonate"
+            url=url,
+            status=200,
+            headers={},
+            body=self.bodies.get(url, ARTICLE),
+            rung="firecrawl" if hosted else "impersonate",
         )
 
 
 @pytest.fixture
-def metering(api_settings: AppSettings, redis: RedisConnection) -> CreditService:
+def metering(
+    api_settings: AppSettings, redis: RedisConnection, database: Database
+) -> CreditService:
     stream = CostLedgerStream(httpx2.AsyncClient(), api_url=None, token=None, datasource="unused")
-    return CreditService(api_settings, BucketEngine(redis), stream, overage_purchasable=False)
+    return CreditService(
+        api_settings, BucketEngine(redis), stream, database=database, overage_purchasable=False
+    )
 
 
 @pytest.fixture
@@ -141,13 +160,13 @@ async def disabled_student(database: Database) -> uuid.UUID:
 
 
 def stub_policies(*, rate: float = 1.0, burst: int = 2) -> dict[str, ProviderPolicy]:
-    """§32.73's table plus the stub vendor.
+    """§32.73's table, with the stub provider's vendor paced as a test needs.
 
     **The gate refuses an unknown vendor by design** — a provider added without a policy would
-    silently be unpaced, which is the defect the table exists to close — so a fake provider has
-    to be declared here rather than assumed by name.
+    silently be unpaced, which is the defect the table exists to close — so the stub's pace is
+    declared here rather than assumed.
     """
-    return {**POLICIES, "stub": ProviderPolicy(vendor="stub", rate_per_second=rate, burst=burst)}
+    return {**POLICIES, "brave": ProviderPolicy(vendor="brave", rate_per_second=rate, burst=burst)}
 
 
 def unpaced() -> ProviderPacer:
@@ -286,11 +305,8 @@ async def test_a_completed_search_spends_the_web_search_quota(
     metering: CreditService,
     enabled_student: uuid.UUID,
 ) -> None:
-    """§18.5 reserves before the work and §18.6 settles it.
-
-    For a non-model action the weight *is* the cost — there are no tokens to reconcile — so a
-    completed search settles at its full weight rather than being refunded.
-    """
+    """§18.5 holds before the work and §18.6 charges it exactly: one Brave request, at the
+    catalogued price in force — no hosted read was made, so none is charged."""
     from eulen.accounts import subscriptions
 
     async with database.session() as db:
@@ -308,7 +324,51 @@ async def test_a_completed_search_spends_the_web_search_quota(
         subscription = await subscriptions.resolve(db, enabled_student)
         after = (await metering.usage(db, subscription, datetime.now(UTC))).web_search.remaining_5h
 
-    assert after < before
+    one_search = metering.vendor_credits(Vendor.BRAVE, 1, datetime.now(UTC))
+    assert Decimal(str(before)) - Decimal(str(after)) == pytest.approx(
+        one_search, abs=Decimal("0.01")
+    )
+
+
+async def test_a_hosted_read_is_charged_beside_the_search(
+    session: AsyncSession,
+    database: Database,
+    api_settings: AppSettings,
+    redis: RedisConnection,
+    enabled_student: uuid.UUID,
+) -> None:
+    """A page the ladder had to read through the hosted scraper was a billed request too, and
+    it is the student's search that caused it (§18.9): charged beside the discovery call."""
+    from eulen.accounts import subscriptions
+
+    priced = CreditService(
+        api_settings,
+        BucketEngine(redis),
+        CostLedgerStream(httpx2.AsyncClient(), api_url=None, token=None, datasource="unused"),
+        database=database,
+        overage_purchasable=False,
+        catalog=catalog_pricing(Vendor.FIRECRAWL, "1"),
+    )
+    async with database.session() as db:
+        subscription = await subscriptions.resolve(db, enabled_student)
+        before = (await priced.usage(db, subscription, datetime.now(UTC))).web_search.remaining_5h
+
+    await rung(
+        database=database,
+        metering=priced,
+        provider=StubSearch(results=(SearchResult(url="https://a.test/1"),)),
+        ladder=StubLadder(scrapes_hosted=True),
+    ).search(request(enabled_student))
+
+    async with database.session() as db:
+        subscription = await subscriptions.resolve(db, enabled_student)
+        after = (await priced.usage(db, subscription, datetime.now(UTC))).web_search.remaining_5h
+
+    now = datetime.now(UTC)
+    charged = priced.vendor_credits(Vendor.BRAVE, 1, now) + priced.vendor_credits(
+        Vendor.FIRECRAWL, 1, now
+    )
+    assert Decimal(str(before)) - Decimal(str(after)) == pytest.approx(charged, abs=Decimal("0.01"))
 
 
 async def test_a_spent_quota_skips_the_rung_without_failing_the_turn(
@@ -330,7 +390,11 @@ async def test_a_spent_quota_skips_the_rung_without_failing_the_turn(
         # Drain the separate pool without touching the general one.
         for _ in range(40):
             admission = await metering.reserve(
-                db, subscription, action=Action.WEB_SEARCH_CALL, now=datetime.now(UTC)
+                db,
+                subscription,
+                action=Action.WEB_SEARCH_CALL,
+                now=datetime.now(UTC),
+                hold=Decimal(5),
             )
             if admission.reservation is None:
                 break
@@ -356,13 +420,16 @@ async def test_a_provider_at_its_own_ceiling_is_recorded_and_not_billed(
 
     A discovery call Eulen paced itself out of is `not_checked` with `rate_limited` — not
     `error` (no vendor was asked) and not `empty` (Eulen never looked). And because the
-    refusal happens before `_reserve`, the student's separate pool is untouched: §18.3's
-    weight is the cost of a call that happened, and this one did not.
+    refusal happens before `_reserve`, the student's separate pool is untouched: a student is
+    charged for calls that happened (§18.6), and this one did not.
     """
     from eulen.accounts import subscriptions
 
     pace = ProviderPacer(redis, policies=stub_policies(rate=0.001, burst=1))
-    async with pace.reserve("stub", timeout_seconds=1.0) as spent:
+    # The pacing state is Redis's and outlives a run; a rate this slow would still be
+    # spent from the last one, so this test starts from a vendor that has made no call.
+    await redis.client.delete(pace._key("brave"))
+    async with pace.reserve("brave", timeout_seconds=1.0) as spent:
         assert spent.allowed
 
     async with database.session() as db:

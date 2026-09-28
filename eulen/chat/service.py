@@ -855,8 +855,8 @@ async def record_generated_title(session: AsyncSession, thread: Thread, title: s
 async def count_turns(session: AsyncSession, thread_id: uuid.UUID) -> int:
     """How many student turns this thread holds.
 
-    Read to decide whether the thread still needs a title: §18.3 bills title generation
-    through `w_aux` on a thread's first turn, so the question is "is this the first" and
+    Read to decide whether the thread still needs a title: title generation is charged to
+    a thread's first turn (§18.6), so the question is "is this the first" and
     the answer is a count rather than a flag that could drift from the rows.
     """
     found = await session.execute(

@@ -18,21 +18,22 @@ from eulen.accounts.subscriptions import BillingInterval, Tier
 from eulen.billing.service import OverageRate
 from eulen.billing.stripe_gateway import PriceRef, StripeGateway
 from eulen.data.redis import Cache, RedisConnection
+from eulen.pricing.units import CREDIT_USD
 
 
 def build_overage_rate(settings: AppSettings) -> OverageRate:
     """What one overage credit sells for (§18.7).
 
-    Derived from two configured values rather than declared as a third: the
-    safety-margin-inclusive cost per credit, and the 1.4x markup. A price written down
-    separately would be a number that can disagree with the two it is the product of.
+    Derived rather than declared: the credit's fixed cost (`eulen.pricing.units.CREDIT_USD`)
+    times the configured 1.4x markup. A price written down separately would be a number
+    that can disagree with the two it is the product of.
 
-    Via `str`, never `Decimal(float)`: `Decimal(0.00088)` carries the float's full
-    binary expansion, and this is the divisor that decides how many credits a student's
-    payment buys.
+    The multiplier via `str`, never `Decimal(float)`: `Decimal(1.4)` carries the float's
+    full binary expansion, and this is the divisor that decides how many credits a
+    student's payment buys.
     """
     return OverageRate(
-        credit_cost_usd=Decimal(str(settings.credit_cost_usd)),
+        credit_cost_usd=CREDIT_USD,
         multiplier=Decimal(str(settings.overage_price_multiplier)),
     )
 

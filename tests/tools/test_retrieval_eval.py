@@ -22,6 +22,7 @@ import pytest
 from config.base import AppSettings
 from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.evaluation import tier2
+from tests.conftest import CATALOGUED_CHAT_MODEL
 from tools import retrieval_eval
 from tools.scratch import ScratchDatabase
 
@@ -354,9 +355,9 @@ def _tier_two_settings(api_settings: AppSettings, **overrides: object) -> AppSet
     return api_settings.model_copy(
         update={
             "inference_base_url": "https://inference.recorded/v1",
-            "inference_model": "judge",
+            "inference_model": CATALOGUED_CHAT_MODEL,
             "inference_api_key": "recorded-key",
-            "embedding_model": "embedder",
+            "embedding_model": "BAAI/bge-m3",
             "analytics_api_url": "https://analytics.recorded",
             "analytics_token": "recorded-token",
             **overrides,

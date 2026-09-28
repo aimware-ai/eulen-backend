@@ -64,11 +64,14 @@ import logging
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Final
 
 from redis.commands.core import AsyncScript
 
+from eulen.accounts.fuse import SpendFuse
+from eulen.analytics.vendors import billed_as
 from eulen.data.redis import KeyRole, RedisConnection, namespaced_key
 from eulen.knowledge.external.providers import (
     ProviderError,
@@ -273,8 +276,9 @@ class PacingRefusal(StrEnum):
     """The vendor's configured rate for this instant is spent."""
 
     DAILY_BUDGET = "daily_budget"
-    """The vendor's allowance for this UTC day is spent — a financial ceiling, not a load
-    one, and the only refusal that will not clear within the hour."""
+    """The vendor's allowance for this UTC day is spent — its call allowance, or its
+    account's spend ceiling (`eulen.accounts.fuse`). A financial ceiling, not a load one, and
+    the only refusal that will not clear within the hour."""
 
     SINGLE_FLIGHT = "single_flight"
     """The vendor permits one request at a time and another replica is holding it."""
@@ -502,9 +506,14 @@ class ProviderPacer:
         connection: RedisConnection,
         *,
         policies: Mapping[str, ProviderPolicy] = POLICIES,
+        fuse: SpendFuse | None = None,
     ) -> None:
         self._connection = connection
         self._policies = dict(policies)
+        self._fuse = fuse
+        """The company-wide spend fuse (`eulen.accounts.fuse`): a vendor whose account has
+        reached its daily ceiling is refused as `DAILY_BUDGET`, like one whose call allowance
+        is spent, before the rate is even consulted."""
         self._take_script: AsyncScript | None = None
         self._record_script: AsyncScript | None = None
 
@@ -552,6 +561,14 @@ class ProviderPacer:
         vendor outage.
         """
         policy = self.policy(vendor)
+        account = billed_as(vendor)
+        if (
+            self._fuse is not None
+            and account is not None
+            and await self._fuse.closed(account.value, datetime.now(UTC))
+        ):
+            yield PacingDecision(allowed=False, refusal=PacingRefusal.DAILY_BUDGET)
+            return
         decision = await self._take(
             policy,
             timeout_seconds=timeout_seconds,

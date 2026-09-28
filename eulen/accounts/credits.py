@@ -1,47 +1,57 @@
-"""The metering service: admission, settlement, release, and disclosure (§18).
+"""The metering service: admission, charging, release, and disclosure (§18).
 
 This is the one entry point every later phase uses to spend a student's credits. It
-composes four things that are deliberately separate underneath — the tier matrix
-(`entitlements`), the atomic buckets (`buckets`), the ledger (`ledger`), and the
-Tinybird cost stream (`analytics.tinybird`) — so that no caller assembles the sequence
-itself and gets one of the steps wrong.
+composes the tier matrix (`entitlements`), the atomic buckets (`buckets`), the ledger
+(`ledger`), the price catalog (`eulen.pricing`) and the Tinybird cost stream
+(`analytics.tinybird`), so that no caller assembles the sequence itself and gets one of the
+steps wrong.
+
+**A student is charged exactly what their action cost** (founder, 2026-09-27). Every model
+call, vendor call and second of audio an action causes becomes a ledger line priced at the
+catalogued rate in force when it happened, for the model that actually served it; the
+action is charged the sum, at $0.001 a credit. There are no weights. A hold is taken before
+the work and refunded down to the charge; an action that cost more than it held is debited
+the difference, because the cost was the student's.
 
 **A tier gate and a usage block are different facts, and this module never conflates
-them** (§18.8, §26.3). An Idle student asking for Deep Research is *not entitled*; a
-Mach student who has spent their window is *blocked until an exact instant*. They have
-different error codes, different copy, and different remedies — upgrading versus
-waiting or buying overage — and telling a student they are "out of credits" when the
-capability was never theirs is the dishonest version of both.
+them** (§18.8, §26.3). An Idle student asking for Deep Research is *not entitled*; a Mach
+student who has spent their window is *blocked until an exact instant*; a student with
+three actions already running is asked to let one finish. Each has its own error code, its
+own copy and its own remedy.
 
-**Disclosure comes before the block, always** (§18.8). Remaining budget in both windows
-is queryable at any time and is returned alongside every admission, so a client can
-surface a lighter signal once a window is more than roughly three-quarters spent. The
-single sharpest complaint found across the entire competitive research was an
-undisclosed mid-task cliff; this is the mechanism that makes that impossible rather than
-unlikely.
+**Disclosure comes before the block, always** (§18.8). Remaining budget in both windows is
+queryable at any time and is returned alongside every admission.
 
-**Order of operations on admission, and why it is that order.** Check the tier gate,
-then check-and-deduct atomically, then write the ledger row, then start the work. The
-gate first because a refusal that costs no Redis round trip is the cheapest correct
-answer. The deduct before the ledger row because the deduct is the thing that must be
-atomic and the row is the thing that must be recoverable — a row written first and a
-deduct that then failed would be a charge with no spend behind it.
+**Order of operations on admission, and why it is that order.** Check the tier gate, then
+lock the student's admissions and count what is in flight, then check-and-deduct
+atomically, then write the ledger row, then start the work. The gate first because a
+refusal that costs no Redis round trip is the cheapest correct answer; the deduct before
+the row because the deduct is the thing that must be atomic and the row is the thing that
+must be recoverable.
 """
 
 from __future__ import annotations
 
 import logging
 import uuid
-from dataclasses import dataclass
-from datetime import datetime
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.base import AppSettings
-from eulen.accounts import errors
-from eulen.accounts.buckets import BucketEngine, Capacities, Outcome, PoolState
+from eulen.accounts import errors, ledger
+from eulen.accounts.buckets import (
+    BucketEngine,
+    Capacities,
+    Outcome,
+    PoolState,
+    SpendSource,
+    overage_purchases_blocked,
+)
 from eulen.accounts.entitlements import (
     TierEntitlements,
     capacities_for,
@@ -49,27 +59,52 @@ from eulen.accounts.entitlements import (
     entitlements_for,
     permits,
 )
+from eulen.accounts.fuse import SpendFuse
 from eulen.accounts.ledger import (
+    Line,
     ModelCall,
     Purpose,
     Reservation,
     Settlement,
     TurnDimensions,
-    Weights,
-    open_reservation,
-    release,
-    reservation_for,
-    settle,
-    token_rates_from,
-    vendor_rates_from,
 )
-from eulen.accounts.metering import ACTION_POOL, Action, Pool, Window
+from eulen.accounts.metering import (
+    ACTION_POOL,
+    MESSAGE_DIAL,
+    AbsorbedCause,
+    Action,
+    Attribution,
+    CreditLedgerEntry,
+    LedgerStatus,
+    LineKind,
+    Pool,
+    Window,
+)
+from eulen.accounts.models import ReasoningTemperature
 from eulen.accounts.subscriptions import Subscription
+from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.analytics.activity import Activity
-from eulen.analytics.tinybird import CostEvent, CostLedgerStream, TokenMeasure, VendorMeasure
+from eulen.analytics.tinybird import (
+    AudioMeasure,
+    CostEvent,
+    CostLedgerStream,
+    Measure,
+    TokenMeasure,
+    VendorMeasure,
+)
 from eulen.analytics.vendors import Vendor
+from eulen.data.engine import Database
+from eulen.pricing.catalog import ModelPrice, PriceCatalog, UnpricedError, default_catalog
+from eulen.pricing.holds import HoldPolicy
+from eulen.pricing.meter import Meter
+from eulen.pricing.readiness import meter_for, require_priced
+from eulen.pricing.units import charge_credits
 
 logger = logging.getLogger(__name__)
+
+ABSORBED_WINDOW: timedelta = timedelta(days=5)
+"""The trailing window the absorbed budget is measured over — the general pool's 5-day
+window, so the budget and the capacity it is a fraction of refresh at the same pace."""
 
 
 class Refusal(StrEnum):
@@ -83,24 +118,25 @@ class Refusal(StrEnum):
     """§18.8's hard block. Waiting helps, and the response says exactly how long for."""
 
     EXCEEDS_WINDOW = "exceeds_window"
-    """The action costs more than one of this tier's windows can ever hold (§18.8).
+    """The action holds more than one of this tier's windows can ever hold (§18.8).
 
-    Neither of the two above. The tier includes the capability, so it is not a tier gate;
-    and waiting never helps, because a window refills only to its capacity and the cost is
-    above it, so it is not a usage block with a reset instant either. Reporting it as
-    `WINDOW_EXHAUSTED` told a student with full windows that they were out of messages and
-    would be back when the window refilled — both untrue. Only purchased credits, where a
+    Neither of the two above: the tier includes the capability, and waiting never helps,
+    because a window refills only to its capacity. Only purchased credits, where a
     deployment sells them, can pay for such an action (§18.7's overage is drawn whole)."""
+
+    TOO_MANY_ACTIONS = "too_many_actions"
+    """`metering_max_concurrent_actions` are already running for this student (§18.5).
+
+    The bound that keeps an overrun — an action that cost more than it held — from being
+    multiplied across a flood of parallel actions. Waiting for one to finish helps."""
 
 
 @dataclass(frozen=True, slots=True)
 class Budget:
     """One pool's remaining budget, as §18.8 requires it disclosed.
 
-    Both windows, always. §18.2 shows **two independent budgets, not one combined bar**,
-    and §18.1's dual windows mean each budget is itself two numbers — a student out of
-    their 5-hour window but not their 5-day one is in a genuinely different position
-    from one who is out of both, and a single "remaining" figure cannot say which.
+    Both windows, always. §18.2 shows **two independent budgets, not one combined bar**, and
+    §18.1's dual windows mean each budget is itself two numbers.
     """
 
     pool: Pool
@@ -111,17 +147,17 @@ class Budget:
 
     @property
     def fraction_remaining(self) -> Decimal:
-        """The tighter of the two windows as a fraction of its capacity.
+        """The tighter of the two windows as a fraction of its capacity, never below zero.
 
-        What a composer renders its lighter signal from once a window is more than
-        roughly three-quarters spent (§18.8). Expressed as the *tighter* fraction
-        because that is the one that will actually stop the next turn.
+        A window an overrun took below zero reads as empty rather than as a negative
+        fraction: what a composer renders from this is how much is left to spend, and
+        nothing is.
         """
         fractions = [
             self.remaining_5h / self.capacity_5h if self.capacity_5h > 0 else Decimal(0),
             self.remaining_5d / self.capacity_5d if self.capacity_5d > 0 else Decimal(0),
         ]
-        return min(fractions)
+        return max(Decimal(0), min(fractions))
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,44 +177,62 @@ class Admission:
     """The outcome of asking to spend.
 
     Carries the budget on **both** the admitted and the refused path, because §18.8's
-    disclosure obligation does not pause when a request is refused — a client that has
-    just been blocked is exactly the client that needs to render the remaining budget
-    and the reset instant.
+    disclosure obligation does not pause when a request is refused.
     """
 
     reservation: Reservation | None
     refusal: Refusal | None
     usage: Usage
     pool: Pool | None = None
-    """Which budget the action drew, on a refusal (§18.2).
-
-    Carried rather than re-derived, because §18.2's two pools have two exhaustion
-    messages and picking the wrong one tells a student who is out of web searches that
-    they are out of messages. `None` on a tier-gate refusal, where no pool was consulted.
-    """
+    """Which budget the action drew, on a refusal (§18.2). `None` on a tier gate."""
 
     binding_window: Window | None = None
     """Which window bound, on a `WINDOW_EXHAUSTED` refusal (§18.8)."""
 
     reset_at: datetime | None = None
-    """The exact instant the request would become affordable (§18.8).
-
-    Computable because a token bucket's refill rate is known. `None` on a refusal means
-    waiting will never make this affordable — the action costs more than the tier's
-    entire window — which is a different sentence for the client to say.
-    """
+    """The exact instant the request would become affordable (§18.8). `None` on a refusal
+    means waiting will never make it affordable."""
 
     overage_available: bool = False
-    """Whether purchased credits can be bought to continue right now (§18.7).
+    """Whether purchased credits can be bought to continue right now (§18.7) — populated
+    only on a refusal, where the block may honestly offer a way past itself."""
 
-    Overage is **presented plainly at the moment of the block, never pre-sold or pushed
-    proactively** — so this flag is populated only on a refusal, and the client shows the
-    option there rather than anywhere earlier.
-    """
+    held_credits: Decimal | None = None
+    """What the action would have held, on a window refusal — what the student needs."""
 
     @property
     def allowed(self) -> bool:
         return self.reservation is not None
+
+
+@dataclass(frozen=True, slots=True)
+class Recorded:
+    """One model call an action made, with who pays for it (§18.9)."""
+
+    call: ModelCall
+    attribution: Attribution = Attribution.STUDENT
+    cause: AbsorbedCause | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class VendorUse:
+    """One vendor call an action made."""
+
+    vendor: Vendor
+    units: int
+    purpose: Purpose
+    occurred_at: datetime
+    step_key: str
+
+
+@dataclass(frozen=True, slots=True)
+class AudioUse:
+    """Seconds of audio an action had transcribed (§7.6)."""
+
+    model: str
+    seconds: int
+    occurred_at: datetime
+    step_key: str
 
 
 class CreditService:
@@ -190,44 +244,86 @@ class CreditService:
         engine: BucketEngine,
         stream: CostLedgerStream,
         *,
+        database: Database,
         overage_purchasable: bool,
+        catalog: PriceCatalog | None = None,
     ) -> None:
         self._settings = settings
         self._engine = engine
         self._stream = stream
+        self._database = database
         self._overage_purchasable = overage_purchasable
-        """Whether §18.7's overage can actually be bought in this deployment.
-
-        Resolved once at wiring time from whether Stripe and an overage price are
-        configured, rather than asked of the gateway per refusal: `accounts` owns
-        metering and `billing` owns the processor, and a metering module that reached
-        into the payment gateway to answer a block would invert that. It is a single
-        boolean because it answers a single question -- whether the block may honestly
-        offer a way past itself."""
-        self._weights = Weights(
-            per_action={
-                Action.LOW_REASONING_MESSAGE: Decimal(str(settings.credit_weight_low)),
-                Action.MEDIUM_REASONING_MESSAGE: Decimal(str(settings.credit_weight_medium)),
-                Action.HIGH_REASONING_MESSAGE: Decimal(str(settings.credit_weight_high)),
-                Action.COUNCIL_DELIBERATION: Decimal(str(settings.credit_weight_council)),
-                Action.ATTACHMENT_PROCESSING: Decimal(str(settings.credit_weight_attachment)),
-                Action.DEEP_RESEARCH: Decimal(str(settings.credit_weight_deep_research)),
-                Action.WEB_SEARCH_CALL: Decimal(str(settings.credit_weight_web_search)),
-                Action.AGENT_TASK: Decimal(str(settings.credit_weight_agent_task)),
-            },
-            auxiliary=Decimal(str(settings.credit_weight_auxiliary)),
+        """Whether §18.7's overage can actually be bought in this deployment — resolved once
+        at wiring time, because `accounts` owns metering and `billing` owns the processor."""
+        resolved = catalog if catalog is not None else default_catalog()
+        # The one fail-closed check: a process that meters refuses to exist beside a model
+        # it cannot price (`eulen.pricing.readiness`).
+        require_priced(settings, resolved, datetime.now(UTC))
+        self._meter = meter_for(settings, resolved)
+        self._holds = HoldPolicy(settings)
+        self._fuse = SpendFuse(
+            engine.connection,
+            {account: Decimal(str(usd)) for account, usd in settings.spend_ceilings_usd.items()},
+            accounts=frozenset(vendor.value for vendor in Vendor) | {settings.inference_provider},
         )
-        self._rates = token_rates_from(settings)
-        self._vendor_rates = vendor_rates_from(settings)
 
     @property
-    def weights(self) -> Weights:
-        """§18.3's weights, so a client can be told what an action will cost before it
-        commits to it (§18.8's second obligation)."""
-        return self._weights
+    def meter(self) -> Meter:
+        """The deployment's pricing, for a caller that must bound a call before making it."""
+        return self._meter
+
+    @property
+    def stream(self) -> CostLedgerStream:
+        """§25.2's analytical copy of the ledger, for its nightly reconciliation."""
+        return self._stream
+
+    @property
+    def fuse(self) -> SpendFuse:
+        """The company-wide daily ceiling per billing account (§18.9)."""
+        return self._fuse
+
+    def spend_account(self, vendor: Vendor | None) -> str:
+        """The billing account a call is counted under: its vendor, or — for a model, an
+        embedding or a transcription — the deployment's inference provider."""
+        return self._settings.inference_provider if vendor is None else vendor.value
+
+    @property
+    def holds(self) -> HoldPolicy:
+        return self._holds
+
+    @property
+    def settings(self) -> AppSettings:
+        return self._settings
+
+    # ------------------------------------------------------------------ prices ---
+
+    def model_price(self, at: datetime) -> ModelPrice:
+        """The configured inference model's catalogued price at `at`."""
+        model = self._settings.inference_model
+        if model is None:
+            raise UnpricedError("No inference model is configured, so no turn can be priced.")
+        return self._meter.model_price(model, at)
+
+    def turn_hold(self, action: Action, at: datetime) -> Decimal:
+        """What a chat turn at `action`'s dial holds before it starts (§18.5)."""
+        return self._holds.turn(self.model_price(at), MESSAGE_DIAL[action])
+
+    def typical_turn(self, dial: ReasoningTemperature, at: datetime) -> Decimal | None:
+        """What a turn at `dial` usually costs, for §18.8's disclosure."""
+        return self._holds.typical_turn(self.model_price(at), dial)
+
+    def vendor_credits(self, vendor: Vendor, units: int, at: datetime) -> Decimal:
+        """What `units` of `vendor` cost in credits at `at` — known exactly beforehand."""
+        return self._meter.price_vendor(vendor, units, at).credits
+
+    def prices_vendor(self, vendor: Vendor, at: datetime) -> bool:
+        """Whether `vendor` can be charged for at all — its capability is absent if not."""
+        return self._meter.prices_vendor(vendor, at)
 
     def _capacities(self, subscription: Subscription, pool: Pool) -> Capacities:
         return capacities_for(self._settings, effective_tier(subscription), pool)
+
+    # -------------------------------------------------------------- disclosure ---
 
     async def usage(
         self, session: AsyncSession, subscription: Subscription, now: datetime
@@ -253,6 +349,8 @@ class CreditService:
             overage_credits=general.overage_remaining,
         )
 
+    # --------------------------------------------------------------- admission ---
+
     async def reserve(
         self,
         session: AsyncSession,
@@ -260,13 +358,15 @@ class CreditService:
         *,
         action: Action,
         now: datetime,
+        hold: Decimal | None = None,
         reservation_id: uuid.UUID | None = None,
     ) -> Admission:
-        """Admit or refuse one metered action (§18.5).
+        """Admit or refuse one metered action, holding `hold` credits (§18.5).
 
-        The reservation carries the action's weight **plus `w_aux`** where the action is
-        a user turn, so the auxiliary calls the turn is about to cause are covered by
-        this same admission check rather than discovered at settle time.
+        A chat message holds its dial's measured 95th-percentile turn when `hold` is not
+        given (`eulen.pricing.holds`); every other action states its hold, because only
+        the caller knows the work it is about to bound — a web search's exact vendor price,
+        Council's nine calls, Deep Research's first step and its report.
         """
         entitlements: TierEntitlements = entitlements_for(subscription)
         pool = ACTION_POOL[action]
@@ -276,26 +376,37 @@ class CreditService:
                 reservation=None,
                 refusal=Refusal.NOT_ENTITLED,
                 usage=await self.usage(session, subscription, now),
-            )  # No pool: the capability was never this tier's, so nothing was consulted.
+            )
 
-        cost = self._weights.credits_for(action)
-        capacities = self._capacities(subscription, pool)
-        result = await self._engine.spend(
-            session,
-            subscription.user_id,
-            pool=pool,
-            cost=cost,
-            capacities=capacities,
-            now=now,
-        )
+        if hold is None:
+            if action not in MESSAGE_DIAL:
+                raise ValueError(f"{action.value} states its hold; only a message has a default.")
+            hold = self.turn_hold(action, now)
+        if hold <= 0:
+            raise ValueError("A hold is positive: an action that costs nothing is not metered.")
 
-        if result.outcome is Outcome.BLOCKED:
-            usage = await self.usage(session, subscription, now)
-            reset_at = result.state.reset_at(cost, capacities, now)
+        await ledger.lock_account(session, subscription.user_id)
+        lease = now - timedelta(seconds=self._settings.metering_concurrency_lease_seconds)
+        if (
+            await ledger.in_flight(session, subscription.user_id, since=lease)
+            >= self._settings.metering_max_concurrent_actions
+        ):
             return Admission(
                 reservation=None,
-                # No reset instant means no amount of waiting makes this affordable
-                # (`PoolState.reset_at`), which is a different fact with a different remedy.
+                refusal=Refusal.TOO_MANY_ACTIONS,
+                usage=await self.usage(session, subscription, now),
+                pool=pool,
+            )
+
+        capacities = self._capacities(subscription, pool)
+        result = await self._engine.spend(
+            session, subscription.user_id, pool=pool, cost=hold, capacities=capacities, now=now
+        )
+        if result.outcome is Outcome.BLOCKED:
+            usage = await self.usage(session, subscription, now)
+            reset_at = result.state.reset_at(hold, capacities, now)
+            return Admission(
+                reservation=None,
                 refusal=Refusal.WINDOW_EXHAUSTED
                 if reset_at is not None
                 else Refusal.EXCEEDS_WINDOW,
@@ -303,20 +414,19 @@ class CreditService:
                 pool=pool,
                 binding_window=result.state.binding_window,
                 reset_at=reset_at,
-                # §18.7: overage is offered **only at the moment of the block**, never
-                # pre-sold or pushed proactively. A student whose purchased balance
-                # already covered this would have been admitted against it, so what this
-                # flag says is "buying more would unblock you" -- which is exactly what
-                # the block is entitled to say, and only where it is true.
-                overage_available=self._overage_purchasable,
+                # §18.7: overage is offered only at the moment of the block, and only to
+                # an account that may still buy it.
+                overage_available=self._overage_purchasable
+                and not await overage_purchases_blocked(session, subscription.user_id),
+                held_credits=hold,
             )
 
-        reservation = await open_reservation(
+        reservation = await ledger.open_reservation(
             session,
             reservation_id=reservation_id if reservation_id is not None else uuid.uuid4(),
             user_id=subscription.user_id,
             action=action,
-            reserved_credits=cost,
+            held_credits=hold,
             from_overage=result.from_overage,
         )
         other = await self._other_budget(session, subscription, pool, now)
@@ -326,19 +436,41 @@ class CreditService:
             usage=_usage_from(pool, _budget(result.state), other, result.overage_remaining),
         )
 
-    async def _other_budget(
+    async def top_up(
         self,
         session: AsyncSession,
         subscription: Subscription,
-        spent: Pool,
+        *,
+        reservation: Reservation,
+        amount: Decimal,
         now: datetime,
-    ) -> Budget:
-        """The pool this action did not touch, read for the disclosure payload.
+    ) -> Reservation | None:
+        """Hold `amount` more for a stepped action's next step, or `None` if the source the
+        action drew cannot afford it (§18.5).
 
-        Read rather than inferred: §18.2 shows two independent budgets, and a response
-        that reported only the pool it just debited would leave a client unable to render
-        the other bar without a second request on every turn.
+        From the same source only — windows for a window-funded action, purchased credits
+        for an overage-funded one — so a refund always returns to one ledger. A refused
+        top-up is not an error: Deep Research ends its research there and writes its report
+        from what it has (`eulen.agent.deep_research`).
         """
+        if amount <= 0:
+            return reservation
+        result = await self._engine.spend(
+            session,
+            reservation.user_id,
+            pool=reservation.pool,
+            cost=amount,
+            capacities=self._capacities(subscription, reservation.pool),
+            now=now,
+            source=SpendSource.OVERAGE if reservation.from_overage else SpendSource.WINDOWS,
+        )
+        if result.outcome is Outcome.BLOCKED:
+            return None
+        return await ledger.extend_hold(session, reservation, amount)
+
+    async def _other_budget(
+        self, session: AsyncSession, subscription: Subscription, spent: Pool, now: datetime
+    ) -> Budget:
         other = Pool.WEB_SEARCH if spent is Pool.GENERAL else Pool.GENERAL
         result = await self._engine.read(
             session,
@@ -349,72 +481,152 @@ class CreditService:
         )
         return _budget(result.state)
 
+    # ----------------------------------------------------------------- pricing ---
+
+    def price_calls(self, reservation: Reservation, calls: Sequence[Recorded]) -> list[Line]:
+        """Price model calls into ledger lines, each at the instant it started."""
+        lines: list[Line] = []
+        for recorded in calls:
+            call = recorded.call
+            priced = self._meter.price_call(
+                model_requested=call.model_requested,
+                model_served=call.model_served,
+                at=call.occurred_at,
+                input_tokens=call.input_tokens,
+                cached_input_tokens=call.cached_input_tokens,
+                output_tokens=call.output_tokens,
+            )
+            lines.append(
+                Line(
+                    reservation_id=reservation.id,
+                    user_id=reservation.user_id,
+                    step_key=call.step_key,
+                    kind=LineKind.MODEL_CALL,
+                    attribution=recorded.attribution,
+                    cause=recorded.cause,
+                    purpose=call.purpose.value,
+                    price_version=priced.price_version,
+                    usd=priced.usd,
+                    credits=priced.credits,
+                    occurred_at=call.occurred_at,
+                    provider=self._settings.inference_provider,
+                    model_requested=call.model_requested,
+                    model_served=priced.model_served,
+                    service_tier=self._settings.inference_service_tier,
+                    served_model_priced=priced.served_model_priced,
+                    input_tokens=call.input_tokens,
+                    cached_input_tokens=call.cached_input_tokens,
+                    output_tokens=call.output_tokens,
+                    estimated=call.estimated,
+                    provider_request_id=call.provider_request_id,
+                )
+            )
+        return lines
+
+    def price_vendor(self, reservation: Reservation, uses: Sequence[VendorUse]) -> list[Line]:
+        lines: list[Line] = []
+        for use in uses:
+            priced = self._meter.price_vendor(use.vendor, use.units, use.occurred_at)
+            lines.append(
+                Line(
+                    reservation_id=reservation.id,
+                    user_id=reservation.user_id,
+                    step_key=use.step_key,
+                    kind=LineKind.VENDOR_CALL,
+                    attribution=Attribution.STUDENT,
+                    cause=None,
+                    purpose=use.purpose.value,
+                    price_version=priced.price_version,
+                    usd=priced.usd,
+                    credits=priced.credits,
+                    occurred_at=use.occurred_at,
+                    vendor=use.vendor.value,
+                    units=use.units,
+                )
+            )
+        return lines
+
+    def price_audio(self, reservation: Reservation, uses: Sequence[AudioUse]) -> list[Line]:
+        lines: list[Line] = []
+        for use in uses:
+            price = self._meter.model_price(use.model, use.occurred_at)
+            usd = price.cost_usd_for_audio(use.seconds)
+            lines.append(
+                Line(
+                    reservation_id=reservation.id,
+                    user_id=reservation.user_id,
+                    step_key=use.step_key,
+                    kind=LineKind.TRANSCRIPTION,
+                    attribution=Attribution.STUDENT,
+                    cause=None,
+                    purpose=Purpose.CHAT.value,
+                    price_version=price.version,
+                    usd=usd,
+                    credits=charge_credits(usd),
+                    occurred_at=use.occurred_at,
+                    provider=self._settings.inference_provider,
+                    model_requested=use.model,
+                    model_served=use.model,
+                    service_tier=self._settings.inference_service_tier,
+                    audio_seconds=use.seconds,
+                )
+            )
+        return lines
+
+    # -------------------------------------------------------------- settlement ---
+
     async def settle(
         self,
         session: AsyncSession,
         subscription: Subscription,
         *,
         reservation: Reservation,
-        calls: tuple[ModelCall, ...],
+        calls: Sequence[Recorded] = (),
+        vendor: Sequence[VendorUse] = (),
+        audio: Sequence[AudioUse] = (),
         at: datetime,
         dimensions: TurnDimensions | None = None,
+        retain: bool = False,
     ) -> Settlement | None:
-        """Reconcile a reservation against real usage, and return the difference (§18.6).
+        """Charge an action exactly what it cost (§18.6), in one transaction.
 
-        Three things happen here in one transaction, and the order is deliberate: the
-        ledger row is settled, the unused difference is returned to the bucket it came
-        from, and the balances are mirrored to Postgres. Mirroring last means the row
-        that Redis will be re-seeded from reflects the refund as well as the spend.
+        The lines are written, the action's row is settled from their sum, the bucket moves
+        by the difference between what was held and what is now spoken for — back when the
+        action cost less, out when it cost more — and the balances are mirrored. `retain`
+        keeps back a chat turn's post-turn retention (§11.3).
 
-        The Tinybird append happens **after** the ledger write and cannot fail it: §25.2
-        exists to measure the cost of work, not to gate it, and a student's turn must
-        never depend on an analytics endpoint being reachable.
+        The Tinybird append happens after the ledger write and cannot fail it: §25.2 exists
+        to measure the cost of work, not to gate it.
+
+        An action no longer open — released by the stranded-hold sweep, or settled by a
+        delivery of this call that came first — takes the lines as late work
+        (`_write_late`) and returns `None`.
         """
-        dims = dimensions if dimensions is not None else TurnDimensions()
-        settlement = await settle(
-            session,
-            reservation=reservation,
-            calls=calls,
-            rates=self._rates,
-            auxiliary=self._weights.auxiliary,
-            at=at,
+        lines = [
+            *self.price_calls(reservation, calls),
+            *self.price_vendor(reservation, vendor),
+            *self.price_audio(reservation, audio),
+        ]
+        entry = await ledger.entry_for(session, reservation.id, lock=True)
+        if entry is None:
+            raise LookupError(f"No action {reservation.id} to settle.")
+        if entry.status is not LedgerStatus.RESERVED:
+            late = await self._write_late(session, entry, lines, at)
+            await self._stream_lines(late, reservation.action, dimensions)
+            return None
+        written = await ledger.write_lines(session, lines)
+        retained = self._holds.retention(self.model_price(at)) if retain else Decimal(0)
+        settlement = await ledger.settle(
+            session, reservation=reservation, retained_credits=retained, at=at
         )
         if settlement is None:
             return None
-
-        capacities = self._capacities(subscription, reservation.pool)
-        await self._engine.refund(
-            reservation.user_id,
-            pool=reservation.pool,
-            amount=settlement.returned_credits,
-            capacities=capacities,
-            to_overage=reservation.from_overage,
+        movement = settlement.returned_credits - settlement.debited_credits
+        await self._move(
+            session, subscription, reservation.pool, movement, reservation.from_overage, at
         )
-        await self._mirror(session, subscription, reservation.pool, at)
-        await self._stream.record(
-            *(
-                CostEvent(
-                    occurred_at=at,
-                    purpose=call.purpose.value,
-                    user_id=str(reservation.user_id),
-                    reservation_id=str(reservation.id),
-                    action=reservation.action.value,
-                    measure=TokenMeasure(
-                        input_tokens=call.input_tokens,
-                        cached_input_tokens=call.cached_input_tokens,
-                        output_tokens=call.output_tokens,
-                    ),
-                    thread_depth=dims.thread_depth,
-                    language=dims.language,
-                    passage_count=dims.passage_count,
-                    real_cost_usd=self._rates.cost_usd(
-                        input_tokens=call.input_tokens,
-                        cached_input_tokens=call.cached_input_tokens,
-                        output_tokens=call.output_tokens,
-                    ),
-                )
-                for call in calls
-            )
+        await self._stream_lines(
+            [line for line in lines if line.step_key in written], reservation.action, dimensions
         )
         return settlement
 
@@ -424,111 +636,260 @@ class CreditService:
         subscription: Subscription,
         *,
         reservation: Reservation,
-        performed_credits: Decimal,
+        calls: Sequence[Recorded] = (),
+        vendor: Sequence[VendorUse] = (),
+        audio: Sequence[AudioUse] = (),
         at: datetime,
+        dimensions: TurnDimensions | None = None,
     ) -> Decimal:
-        """Return an unused reservation after a failure or cancellation (§18.5, §20.5).
+        """Return the whole hold of an action that failed on Eulen's or the provider's side,
+        or never started, and record what it had cost as Eulen's (§18.5, §20.5, §18.9).
 
-        The one guarantee this method exists for: **a failed or cancelled operation
-        never leaves a student charged** for work that did not happen. §29.2 lists that
-        as a test that is not optional, and the release is idempotent so a retried
-        failure handler cannot refund twice.
+        `calls`, `vendor` and `audio` are the work the action had already done; the student's become
+        `FAILED_ACTION` platform lines and those already Eulen's keep their own cause, so the
+        failure's cost is in the register rather than lost from it. Idempotent: a release
+        delivered twice refunds once.
         """
-        returned = await release(
-            session, reservation=reservation, performed_credits=performed_credits, at=at
+        lines = self.price_calls(
+            reservation,
+            [
+                recorded
+                if recorded.attribution is Attribution.PLATFORM
+                else Recorded(
+                    call=recorded.call,
+                    attribution=Attribution.PLATFORM,
+                    cause=AbsorbedCause.FAILED_ACTION,
+                )
+                for recorded in calls
+            ],
         )
-        if returned <= 0:
+        lines.extend(
+            replace(line, attribution=Attribution.PLATFORM, cause=AbsorbedCause.FAILED_ACTION)
+            for line in [
+                *self.price_vendor(reservation, vendor),
+                *self.price_audio(reservation, audio),
+            ]
+        )
+        entry = await ledger.entry_for(session, reservation.id, lock=True)
+        if entry is None:
+            raise LookupError(f"No action {reservation.id} to release.")
+        if entry.status is not LedgerStatus.RESERVED:
+            late = await self._write_late(session, entry, lines, at)
+            await self._stream_lines(late, reservation.action, dimensions)
             return Decimal(0)
-        await self._engine.refund(
-            reservation.user_id,
-            pool=reservation.pool,
-            amount=returned,
-            capacities=self._capacities(subscription, reservation.pool),
-            to_overage=reservation.from_overage,
+        written = await ledger.write_lines(session, lines)
+        returned = await ledger.release(session, reservation=reservation, at=at)
+        if returned > 0:
+            await self._move(
+                session, subscription, reservation.pool, returned, reservation.from_overage, at
+            )
+        await self._stream_lines(
+            [line for line in lines if line.step_key in written], reservation.action, dimensions
         )
-        await self._mirror(session, subscription, reservation.pool, at)
         return returned
 
-    async def close(
+    async def release_by_id(
         self,
         session: AsyncSession,
         subscription: Subscription,
         *,
         reservation_id: uuid.UUID,
-        performed: bool,
         at: datetime,
     ) -> Decimal:
-        """Close a reservation held by id, for work that is not token-priced (§18.5).
-
-        For the callers that hold a reservation's id and not the reservation — a job that did
-        not open it, or a request whose work could not be handed to one. `performed` closes it
-        at its full weight (the work happened), and otherwise returns all of it (the work never
-        started). A reservation already closed is left alone, which is what makes this safe to
-        call from a retried handler: it returns zero rather than refunding twice.
-        """
-        reservation = await reservation_for(session, reservation_id)
+        """Release a hold by id, for a caller that holds only the id — a job that did not
+        take it, or a request whose work could not be handed to one. Nothing had run, so
+        nothing is recorded; an action already closed is left alone."""
+        reservation = await ledger.reservation_for(session, reservation_id)
         if reservation is None:
             return Decimal(0)
-        return await self.release(
-            session,
-            subscription,
-            reservation=reservation,
-            performed_credits=reservation.credits if performed else Decimal(0),
-            at=at,
-        )
+        return await self.release(session, subscription, reservation=reservation, at=at)
 
-    async def record_attributed_call(
+    # --------------------------------------------- work landing after the action ---
+
+    async def charge_post_turn(
         self,
         *,
-        user_id: uuid.UUID,
         reservation_id: uuid.UUID,
-        action: Action,
-        purpose: Purpose,
-        call: ModelCall,
+        calls: Sequence[Recorded],
         at: datetime,
         dimensions: TurnDimensions | None = None,
     ) -> None:
-        """Record an auxiliary call that reached the provider after its turn settled.
+        """Charge a turn's post-turn work — the memory judge, the title, the memory
+        embedding — against its retention (§11.3, §18.6).
 
-        **[DECIDED — founder, 2026-08-26]** §11.3 runs the memory judge asynchronously off
-        the response path, and §18.3 folds auxiliary calls into the weight of the turn
-        that triggered them — but a turn's reservation closes when its answer finishes, so
-        a job running afterwards has no open reservation to settle against.
-
-        §25.2 already splits the two sinks along exactly this line: Postgres holds **one
-        row per metered action**, Tinybird **one row per model call**. So the call reaches
-        the per-call stream carrying its user, its `purpose` and the reservation of the
-        turn that caused it, and **no bucket moves** — `w_aux` already charged for it at
-        admission (§18.5), and debiting again would charge a student twice for one piece
-        of work.
-
-        What this preserves is the measurement §33.1 item 2 depends on: `w_aux` is
-        settled from the ledger against real auxiliary calls, and a call that reached no
-        sink at all would make the coefficient permanently unfalsifiable.
+        Student lines are charged exactly and drawn from the retention first; what it cannot
+        cover is debited at once, because the work was the student's whenever it lands.
+        Platform lines (a discarded structured attempt) are recorded as Eulen's. The turn's
+        own row decides the action and the source it is charged to.
         """
-        dims = dimensions if dimensions is not None else TurnDimensions()
-        await self._stream.record(
-            CostEvent(
-                occurred_at=at,
-                purpose=purpose.value,
-                user_id=str(user_id),
-                reservation_id=str(reservation_id),
-                action=action.value,
-                measure=TokenMeasure(
-                    input_tokens=call.input_tokens,
-                    cached_input_tokens=call.cached_input_tokens,
-                    output_tokens=call.output_tokens,
-                ),
-                thread_depth=dims.thread_depth,
-                language=dims.language,
-                passage_count=dims.passage_count,
-                real_cost_usd=self._rates.cost_usd(
-                    input_tokens=call.input_tokens,
-                    cached_input_tokens=call.cached_input_tokens,
-                    output_tokens=call.output_tokens,
-                ),
-            )
+        if not calls:
+            return
+        async with self._database.session() as session:
+            entry = await ledger.entry_for(session, reservation_id, lock=True)
+            if entry is None:
+                raise LookupError(f"No turn {reservation_id} to charge post-turn work to.")
+            lines = self.price_calls(ledger.reservation_of(entry), calls)
+            written = await self._write_late(session, entry, lines, at)
+        await self._stream_lines(written, entry.action, dimensions)
+
+    async def _write_late(
+        self,
+        session: AsyncSession,
+        entry: CreditLedgerEntry,
+        lines: Sequence[Line],
+        at: datetime,
+    ) -> list[Line]:
+        """Write lines against an action in whatever state it is in, and charge them by it.
+
+        The caller holds the action's row locked (`ledger.entry_for(lock=True)`). An open
+        action takes them for its settlement to sum. A settled one is charged for its
+        student lines now — against a turn's retention first, the rest debited at once,
+        because the work was the student's whenever it landed. A released one failed on
+        Eulen's side, so its student lines become Eulen's. Returns the lines that were new,
+        for the stream; a line delivered twice is written and charged once.
+        """
+        if entry.status is LedgerStatus.RELEASED:
+            lines = [
+                replace(line, attribution=Attribution.PLATFORM, cause=AbsorbedCause.FAILED_ACTION)
+                if line.attribution is Attribution.STUDENT
+                else line
+                for line in lines
+            ]
+        written = await ledger.write_lines(session, lines)
+        fresh = [line for line in lines if line.step_key in written]
+        if entry.status is not LedgerStatus.SETTLED:
+            return fresh
+        student = sum(
+            (line.credits for line in fresh if line.attribution is Attribution.STUDENT),
+            Decimal(0),
         )
+        if student <= 0:
+            return fresh
+        charge = await ledger.charge_retention(
+            session, reservation_id=entry.reservation_id, amount=student
+        )
+        if charge is not None and charge.debited_credits > 0:
+            subscription = await resolve_subscription(session, entry.user_id)
+            await self._move(
+                session,
+                subscription,
+                charge.pool,
+                -charge.debited_credits,
+                charge.from_overage,
+                at,
+            )
+        return fresh
+
+    async def release_stranded(self, now: datetime) -> int:
+        """Release every hold a dead process left open past the concurrency lease (§18.5).
+
+        Nothing this product runs outlives the lease, so such a hold will never be closed by
+        the work that opened it — and a hold nobody closes is credits a student can never
+        spend again. Released in full, whatever it had recorded becoming Eulen's; work that
+        reports in afterwards lands as Eulen's too (`_write_late`). Idempotent.
+        """
+        cutoff = now - timedelta(seconds=self._settings.metering_concurrency_lease_seconds)
+        async with self._database.session() as session:
+            due = await ledger.stranded(session, reserved_before=cutoff)
+        released = 0
+        for reservation_id in due:
+            async with self._database.session() as session:
+                entry = await ledger.entry_for(session, reservation_id, lock=True)
+                if entry is None or entry.status is not LedgerStatus.RESERVED:
+                    continue
+                subscription = await resolve_subscription(session, entry.user_id)
+                logger.warning(
+                    "Releasing a hold its work never closed",
+                    extra={
+                        "reservation_id": str(reservation_id),
+                        "credit_action": entry.action.value,
+                    },
+                )
+                await self.release(
+                    session, subscription, reservation=ledger.reservation_of(entry), at=now
+                )
+                released += 1
+        return released
+
+    async def close_retentions(self, now: datetime) -> int:
+        """Return what post-turn work did not use, for every retention that has aged out
+        (`auxiliary_retention_seconds`). The scheduled sweep; idempotent."""
+        cutoff = now - timedelta(seconds=self._settings.auxiliary_retention_seconds)
+        async with self._database.session() as session:
+            due = await ledger.retentions_due(session, settled_before=cutoff)
+        closed = 0
+        for reservation_id in due:
+            async with self._database.session() as session:
+                entry = await ledger.entry_for(session, reservation_id)
+                if entry is None:  # pragma: no cover — found by the query above
+                    continue
+                subscription = await resolve_subscription(session, entry.user_id)
+                remainder = await ledger.close_retention(
+                    session, reservation_id=reservation_id, at=now
+                )
+                if remainder is None:
+                    continue
+                if remainder.charged_credits > 0:
+                    await self._move(
+                        session,
+                        subscription,
+                        remainder.pool,
+                        remainder.charged_credits,
+                        remainder.from_overage,
+                        now,
+                    )
+                closed += 1
+        return closed
+
+    async def record_use(
+        self,
+        *,
+        reservation_id: uuid.UUID,
+        vendor: VendorUse | None = None,
+        call: ModelCall | None = None,
+    ) -> None:
+        """Charge one call made on an action's behalf by code that holds only its id.
+
+        A retrieval rung — an OpenAlex search, a web search, a book-library page query —
+        runs inside a student's turn or Deep Research run but holds only the action's id, so
+        it reports what it spent here, written at once so the settlement cannot miss it. How
+        it is charged follows the action's state: an open action is charged for it when it
+        settles; a settled one is charged now, against a turn's retention first; a released
+        one failed on Eulen's side, so the call is Eulen's (§18.9).
+        """
+        if (vendor is None) == (call is None):
+            raise ValueError("Record one use: a vendor call or a model call.")
+        async with self._database.session() as session:
+            entry = await ledger.entry_for(session, reservation_id, lock=True)
+            if entry is None:
+                raise LookupError(f"No action {reservation_id} to charge a call to.")
+            reservation = ledger.reservation_of(entry)
+            lines = (
+                self.price_vendor(reservation, [vendor])
+                if vendor is not None
+                else self.price_calls(reservation, [Recorded(call=call)])
+                if call is not None
+                else []
+            )
+            at = lines[0].occurred_at
+            written = await self._write_late(session, entry, lines, at)
+        await self._stream_lines(written, entry.action, None)
+
+    # ------------------------------------------------------------ absorbed work ---
+
+    async def absorbed_remaining(
+        self, session: AsyncSession, subscription: Subscription, now: datetime
+    ) -> Decimal:
+        """How much more company-side failure Eulen will absorb for this student in the
+        trailing 5 days (§18.9, `absorbed_budget_fraction`)."""
+        capacity = self._capacities(subscription, Pool.GENERAL).five_day
+        budget = capacity * Decimal(str(self._settings.absorbed_budget_fraction))
+        spent = await ledger.absorbed_since(
+            session, subscription.user_id, since=now - ABSORBED_WINDOW
+        )
+        return budget - spent
+
+    # --------------------------------------------------------- platform streams ---
 
     async def record_platform_call(
         self,
@@ -538,45 +899,35 @@ class CreditService:
         at: datetime,
         activity: Activity = Activity.PRODUCT,
     ) -> None:
-        """Record a model call with no triggering turn (§18.9, §32.72).
+        """Record a model call with no triggering student (§18.9 Group A, §32.72).
 
-        §18.9's register is the complete list of these: a weekly recap generation, a
-        readiness probe against the inference endpoint, a citation-enforcement
-        regeneration, a structured-output retry. Each is real cost Aimware absorbs, and
-        each is `purpose`-tagged so it can be summed independently — which is what turns
-        that register from an inventory into a number.
-
-        It reaches the Tinybird stream and **no bucket**: there is no student to charge,
-        and inventing one would be the opposite of the founder attribution rule.
-
-        **`activity` is §32.72's second recording path, and it belongs here rather than on
-        the two student-attributed methods** (§18.9 Group D). This is the one method in
-        metering that already records a call with no student, which is exactly the shape a
-        Group D activity has — so an activity that runs *inside* the application, as
-        §10.13's Tier 2 does, reaches the stream through the platform-call path it already
-        matches instead of through a parallel one. It defaults to `product` because that
-        is what every request-path platform call is, and `CostEvent` refuses the
-        combination that would be wrong: a student-attributed row carrying a development
-        activity cannot be constructed at all.
+        A weekly recap's phrasing, a book-library embedding, an evaluation run: real cost
+        Aimware bears, priced exactly like a student's call and streamed with no student, so
+        §18.9's register sums it. It never touches a bucket or a ledger row, because there is
+        nobody to charge.
         """
-        await self._stream.record(
+        priced = self._meter.price_call(
+            model_requested=call.model_requested,
+            model_served=call.model_served,
+            at=call.occurred_at,
+            input_tokens=call.input_tokens,
+            cached_input_tokens=call.cached_input_tokens,
+            output_tokens=call.output_tokens,
+        )
+        await self._publish(
             CostEvent(
                 occurred_at=at,
                 purpose=purpose.value,
                 activity=activity,
-                user_id=None,
-                reservation_id=None,
-                action=None,
                 measure=TokenMeasure(
                     input_tokens=call.input_tokens,
                     cached_input_tokens=call.cached_input_tokens,
                     output_tokens=call.output_tokens,
                 ),
-                real_cost_usd=self._rates.cost_usd(
-                    input_tokens=call.input_tokens,
-                    cached_input_tokens=call.cached_input_tokens,
-                    output_tokens=call.output_tokens,
-                ),
+                real_cost_usd=priced.usd,
+                provider=self._settings.inference_provider,
+                model=priced.model_served,
+                price_version=priced.price_version,
             )
         )
 
@@ -589,80 +940,111 @@ class CreditService:
         at: datetime,
         activity: Activity = Activity.PRODUCT,
         reported_cost_usd: Decimal | None = None,
-        user_id: uuid.UUID | None = None,
-        reservation_id: uuid.UUID | None = None,
-        action: Action | None = None,
     ) -> None:
-        """Record a call to a vendor that bills in something other than tokens (§18.9).
+        """Record a vendor call no student caused (§18.9 Groups C, D, F).
 
-        **§0.3 says nothing reaches a provider except through this service, and until now
-        that was only true of the providers that speak tokens.** A page read by Azure
-        Document Intelligence, a Firecrawl request, a Brave or Tavily search and an
-        OpenAlex query are all real invoices, and none of them produced a ledger row: the
-        register answered "what did this cost" with a zero that meant "never recorded".
-        §18.9 Group C calls book-library OCR the largest single line on that register, so
-        the gap was widest exactly where the number mattered most.
-
-        **What this changes is the measurement, never the charge.** §18.2 and §18.3 already
-        decide what a student pays for a web-search call — a fixed weight against a separate
-        quota, settled at that weight because there are no tokens to reconcile against — and
-        this method moves no bucket and opens no reservation. It carries `user_id`,
-        `reservation_id` and `action` where a turn caused the call, which is what makes
-        §18.9's attribution rule *visible* without repricing anything, and leaves all three
-        null for a platform-borne or development call.
-
-        **Only a call the vendor actually billed for.** A call Eulen paced itself out of,
-        or one that failed before reaching the vendor, cost nothing and is not recorded —
-        recording it would invent spend. A call that reached the vendor and then failed
-        downstream *was* billed and is recorded, which is the same rule the grading harness
-        follows for a reply that arrived and would not parse. Each retry that reached the
-        vendor is its own row, because each one is its own invoice line.
-
-        **An unpriced vendor is recorded with its units and no cost.** `VendorRates`
-        returns `None` where this deployment has not been told what the vendor charges, and
-        that `None` travels all the way to the aggregate as `unpriced_vendor_units` — so
-        the register reads "1,240 requests, not priced" rather than "$0.00". A vendor
-        genuinely free at its tier is configured at `0.0` and reports a measured zero.
-
-        **`reported_cost_usd` wins over the configured rate, for the same reason a `usage`
-        block wins over a token estimate.** Some vendors return what the call cost in the
-        response — Exa's `costDollars.total` is one — and that figure is the invoice, where
-        a configured rate is this deployment's belief about the invoice. Taking the vendor's
-        own number keeps §12's standard ("reported, not estimated") true for the half of the
-        ledger that is not tokens, and it prices a vendor nobody configured a rate for.
+        A textbook's OCR pages, an evaluation run's searches: streamed with no student. The
+        catalogued rate prices it where one exists; `reported_cost_usd` — a vendor's own
+        figure for the call, Exa's `costDollars.total` — wins over it, because the vendor's
+        own number is the invoice. A vendor with neither is recorded with its units and no
+        cost, so the register reads "unpriced" rather than "$0.00".
         """
         if units <= 0:
-            # Nothing was consumed, so there is no invoice line. Recording a zero-unit row
-            # would inflate the call count with calls that were never billed, which is the
-            # one measure in `VendorTotals` that has no other correction.
             return
-        await self._stream.record(
+        cost: Decimal | None = reported_cost_usd
+        version: str | None = None
+        if cost is None:
+            try:
+                priced = self._meter.price_vendor(vendor, units, at)
+            except UnpricedError:
+                priced = None
+            if priced is not None:
+                cost, version = priced.usd, priced.price_version
+        await self._publish(
             CostEvent(
                 occurred_at=at,
                 purpose=purpose.value,
                 activity=activity,
                 measure=VendorMeasure(vendor=vendor, units=units),
-                user_id=None if user_id is None else str(user_id),
-                reservation_id=None if reservation_id is None else str(reservation_id),
-                action=None if action is None else action.value,
-                real_cost_usd=(
-                    reported_cost_usd
-                    if reported_cost_usd is not None
-                    else self._vendor_rates.cost_usd(vendor, units)
-                ),
+                real_cost_usd=cost,
+                price_version=version,
             )
         )
+
+    # ---------------------------------------------------------------- internals ---
+
+    async def _move(
+        self,
+        session: AsyncSession,
+        subscription: Subscription,
+        pool: Pool,
+        amount: Decimal,
+        from_overage: bool,
+        at: datetime,
+    ) -> None:
+        """Apply a signed movement to the action's source, then mirror the pool."""
+        capacities = self._capacities(subscription, pool)
+        await self._engine.adjust(
+            session,
+            subscription.user_id,
+            pool=pool,
+            amount=amount,
+            capacities=capacities,
+            to_overage=from_overage,
+            now=at,
+        )
+        await self._mirror(session, subscription, pool, at)
+
+    async def _stream_lines(
+        self, lines: Sequence[Line], action: Action, dimensions: TurnDimensions | None
+    ) -> None:
+        dims = dimensions if dimensions is not None else TurnDimensions()
+        events = [
+            CostEvent(
+                occurred_at=line.occurred_at,
+                purpose=line.purpose,
+                measure=_measure(line),
+                real_cost_usd=line.usd,
+                user_id=str(line.user_id),
+                reservation_id=str(line.reservation_id),
+                action=action.value,
+                thread_depth=dims.thread_depth,
+                language=dims.language,
+                passage_count=dims.passage_count,
+                provider=line.provider,
+                model=line.model_served,
+                price_version=line.price_version,
+                attribution=line.attribution.value,
+                cause=None if line.cause is None else line.cause.value,
+                estimated=line.estimated,
+            )
+            for line in lines
+        ]
+        if events:
+            await self._publish(*events)
+
+    async def _publish(self, *events: CostEvent) -> None:
+        """Count every priced event against its account's spend fuse, then stream it.
+
+        The one place every line the ledger writes and every call nobody caused passes
+        through, which is why the fuse is fed here and nowhere else (`eulen.accounts.fuse`).
+        """
+        for event in events:
+            if event.real_cost_usd is None:
+                continue
+            vendor = event.measure.vendor if isinstance(event.measure, VendorMeasure) else None
+            await self._fuse.spend(
+                self.spend_account(vendor), event.real_cost_usd, event.occurred_at
+            )
+        await self._stream.record(*events)
 
     async def _mirror(
         self, session: AsyncSession, subscription: Subscription, pool: Pool, at: datetime
     ) -> None:
         """Write the pool's current balances back to Postgres (§18.4, §4.4)."""
+        capacities = self._capacities(subscription, pool)
         result = await self._engine.read(
-            session,
-            subscription.user_id,
-            pool=pool,
-            capacities=self._capacities(subscription, pool),
-            now=at,
+            session, subscription.user_id, pool=pool, capacities=capacities, now=at
         )
         await self._engine.mirror(
             session,
@@ -670,31 +1052,45 @@ class CreditService:
             pool=pool,
             state=result.state,
             overage=result.overage_remaining,
-            capacities=self._capacities(subscription, pool),
+            capacities=capacities,
             now=at,
         )
+
+
+def _measure(line: Line) -> Measure:
+    """The stream's measure for one ledger line — the shape its kind bills in."""
+    match line.kind:
+        case LineKind.VENDOR_CALL:
+            if line.vendor is None or line.units is None:  # pragma: no cover — built together
+                raise ValueError("A vendor line names its vendor and units.")
+            return VendorMeasure(vendor=Vendor(line.vendor), units=line.units)
+        case LineKind.TRANSCRIPTION:
+            return AudioMeasure(seconds=line.audio_seconds or 0)
+        case LineKind.MODEL_CALL:
+            return TokenMeasure(
+                input_tokens=line.input_tokens or 0,
+                cached_input_tokens=line.cached_input_tokens or 0,
+                output_tokens=line.output_tokens or 0,
+            )
 
 
 def refusal_error(admission: Admission) -> errors.ApiError:
     """Turn a refusal into the typed, honest response §18.8 and §26.3 require.
 
-    One function, so the two refusals cannot drift into looking alike at a call site.
-    **A tier gate and a usage block are different facts with different remedies** — one
-    is fixed by upgrading, the other by waiting or buying overage — and the whole reason
-    `Refusal` has two members is that a client has to be able to offer the right next
-    step.
-
-    The window block carries everything §18.8 asks it to: the pool that ran out, the
-    window that bound, the exact reset instant, whether overage can be bought, and both
-    remaining balances. None of it is prose — the client renders the instant in the
-    device's timezone and shows overage only where it exists.
+    One function, so the refusals cannot drift into looking alike at a call site. **A tier
+    gate, a usage block and a concurrency limit are different facts with different
+    remedies** — upgrading, waiting or buying overage, and letting a running action finish —
+    and a client has to be able to offer the right next step.
     """
     if admission.refusal is Refusal.NOT_ENTITLED:
         return errors.not_entitled()
+    if admission.refusal is Refusal.TOO_MANY_ACTIONS:
+        return errors.too_many_actions()
 
     pool = admission.pool if admission.pool is not None else Pool.GENERAL
     budget = admission.usage.budget(pool)
     window = admission.binding_window if admission.binding_window is not None else Window.FIVE_HOURS
+    needed = None if admission.held_credits is None else str(admission.held_credits)
     if admission.refusal is Refusal.EXCEEDS_WINDOW:
         return errors.exceeds_window(
             pool=pool.value,
@@ -702,6 +1098,7 @@ def refusal_error(admission: Admission) -> errors.ApiError:
             overage_available=admission.overage_available,
             remaining_5h=str(budget.remaining_5h),
             remaining_5d=str(budget.remaining_5d),
+            needed_credits=needed,
         )
     return errors.window_exhausted(
         pool=pool.value,
@@ -710,6 +1107,7 @@ def refusal_error(admission: Admission) -> errors.ApiError:
         overage_available=admission.overage_available,
         remaining_5h=str(budget.remaining_5h),
         remaining_5d=str(budget.remaining_5d),
+        needed_credits=needed,
     )
 
 
@@ -727,3 +1125,16 @@ def _usage_from(spent: Pool, spent_budget: Budget, other_budget: Budget, overage
     if spent is Pool.GENERAL:
         return Usage(general=spent_budget, web_search=other_budget, overage_credits=overage)
     return Usage(general=other_budget, web_search=spent_budget, overage_credits=overage)
+
+
+__all__ = [
+    "Admission",
+    "AudioUse",
+    "Budget",
+    "CreditService",
+    "Recorded",
+    "Refusal",
+    "Usage",
+    "VendorUse",
+    "refusal_error",
+]

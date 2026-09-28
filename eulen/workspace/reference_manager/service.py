@@ -25,8 +25,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.knowledge import corpus
-from eulen.knowledge.corpus import EmbedManyFn
-from eulen.knowledge.models import DocumentKind
+from eulen.knowledge.models import CorpusChunk, DocumentKind
+from eulen.workspace.indexing import Indexing
 from eulen.workspace.models import (
     LibraryItem,
     LibraryItemKind,
@@ -95,12 +95,16 @@ async def import_entries(
     max_entries: int,
     english_configuration: str,
     arabic_configuration: str,
-    embedding_model: str | None = None,
-    embed: EmbedManyFn | None = None,
+    indexing: Indexing | None = None,
 ) -> ImportResult:
     """Write every new entry as a Library item, skipping what this student already has
-    (§16.1)."""
+    (§16.1).
+
+    The new entries are embedded together at the end, as one charged batch, through
+    `indexing` (`eulen.workspace.indexing`); without it they are lexically rankable only.
+    """
     imported = 0
+    written: list[CorpusChunk] = []
     skipped = 0
     now = datetime.now(UTC)
 
@@ -153,12 +157,7 @@ async def import_entries(
             english_configuration=english_configuration,
             arabic_configuration=arabic_configuration,
         )
-        if embed is not None and embedding_model is not None:
-            vectors = await embed((chunk.text,))
-            if vectors is not None:
-                await corpus.add_embedding(
-                    session, chunk, model=embedding_model, embedding=vectors[0]
-                )
+        written.append(chunk)
 
         session.add(
             LibraryItem(
@@ -171,6 +170,8 @@ async def import_entries(
         )
         imported += 1
 
+    if indexing is not None:
+        await indexing.embed(session, written)
     return ImportResult(imported=imported, skipped_duplicates=skipped)
 
 

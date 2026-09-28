@@ -6,12 +6,17 @@ this repository (which itself cites the original primary source). Where a
 number is an assumption pending real founder-supplied data, it is labeled
 ASSUMED in the `source_note` -- never presented as if it were verified.
 
+**Every price comes from the product's catalog** (`catalog.py`,
+`eulen/pricing/catalog.toml`), so the simulator and the ledger price a token,
+a page and a search with the same number. Nothing here writes a rate down.
+
 This is the *only* file in this package that should need editing to update
 a default value. Everything downstream reads through `EulenEconomicConfig`.
 """
 
 from __future__ import annotations
 
+from .catalog import model_rates, vendor_unit_usd
 from .config import (
     ActionAssumptions,
     EulenEconomicConfig,
@@ -19,36 +24,48 @@ from .config import (
     ProviderName,
     ProviderPricing,
     ReasoningTierTokens,
-    SafetyMargin,
     SelfHostedGpuEconomics,
     TierEconomics,
 )
+
+CREDIT_USD = 0.001
+"""What one credit stands for -- `eulen/pricing/units.py`'s `CREDIT_USD` (founder,
+2026-09-27). Fixed: a price change moves how many actions a window buys, never what a
+window costs."""
+
+DECIDED_CAPACITIES: dict[str, tuple[int, int, int, int]] = {
+    "idle": (123, 400, 13, 45),
+    "mach": (203, 660, 34, 112),
+    "escape": (627, 2040, 83, 270),
+}
+"""Each tier's decided windows in credits -- general 5h, general 5d, web-search 5h,
+web-search 5d -- exactly as `config/base.py` states them. Every ceiling and share below
+is derived from these, and `tests/economics/test_canonical_capacities_match.py` asserts
+the two files agree."""
 
 # ---------------------------------------------------------------------------
 # Provider pricing
 # ---------------------------------------------------------------------------
 
-# Observed: doc/INFERENCE_PROVIDER_COMPARISON.md Sec 2.3, sourced from
-# OpenRouter's live provider telemetry (2026-08-19). DeepInfra serving
-# DeepSeek-V4-Flash-0731. This is the founder-decided, standing provider for
-# development and production (AIMWARE_CONCEPT.md Sec 4.2.1).
-DEEPINFRA_DEEPSEEK_V4_FLASH = ProviderPricing(
-    provider=ProviderName.DEEPINFRA,
-    model_name="deepseek-ai/DeepSeek-V4-Flash-0731",
-    input_price_per_million=0.06,
-    output_price_per_million=0.18,
-    cached_input_price_per_million=0.015,
-    context_window_tokens=1_000_000,
-    source_note=(
-        "Observed: DeepInfra's own API (/v1/openai/models, metadata.pricing), "
-        "read 2026-09-10 -- $0.06/M input, $0.18/M output, $0.015/M cache read. "
-        "Supersedes the $0.08/M input and unknown cache rate this file carried "
-        "from doc/INFERENCE_PROVIDER_COMPARISON.md Sec 2.3 (OpenRouter telemetry, "
-        "2026-08-19); config/base.py was corrected then and this was not, so every "
-        "figure this package produced between those dates overstated input cost by "
-        "33%. See eval/launch/deepinfra_cached_pricing.json."
-    ),
-)
+def deepinfra_pricing() -> ProviderPricing:
+    """DeepInfra serving DeepSeek-V4-Flash-0731 -- the founder-decided, standing
+    provider (AIMWARE_CONCEPT.md Sec 4.2.1) -- at the catalogued rate in force now."""
+    rates = model_rates("deepinfra", "deepseek-ai/DeepSeek-V4-Flash-0731", "standard")
+    if rates.output_per_million is None:
+        raise ValueError("The catalogued chat model carries no output rate.")
+    return ProviderPricing(
+        provider=ProviderName.DEEPINFRA,
+        model_name="deepseek-ai/DeepSeek-V4-Flash-0731",
+        input_price_per_million=rates.input_per_million,
+        output_price_per_million=rates.output_per_million,
+        cached_input_price_per_million=rates.cached_input_per_million,
+        context_window_tokens=1_000_000,
+        source_note=(
+            f"eulen/pricing/catalog.toml, entry effective {rates.effective_from}: "
+            f"{rates.source}"
+        ),
+    )
+
 
 # Observed: doc/USAGE_LIMIT_RESEARCH.md Part 2.1 / Part 4.1. RunPod A100
 # 80GB PCIe Secure Cloud pod pricing, and a 32B-class-model throughput proxy
@@ -103,20 +120,20 @@ def default_action_assumptions() -> ActionAssumptions:
         low=ReasoningTierTokens(input_tokens=2717, output_tokens=3199),
         medium=ReasoningTierTokens(input_tokens=2557, output_tokens=4484),
         high=ReasoningTierTokens(input_tokens=2769, output_tokens=6927),
-        # Observed: doc/ACADEMIC_SOURCE_RESEARCH.md Part 4.2 (Tavily/Brave
-        # web-search API per-call pricing, ~$0.005-0.007/call; midpoint used).
-        web_search_cost_usd=0.006,
-        # Observed: doc/ACADEMIC_SOURCE_RESEARCH.md Part 4.1b (Firecrawl
-        # Hobby tier, $16/mo / 5,000 credits = $0.0032/credit, 1 credit/page).
-        attachment_cost_per_page_usd=0.0032,
+        # Catalogued: the configured web-search provider's per-request price.
+        web_search_cost_usd=vendor_unit_usd("brave"),
+        # Catalogued: a page read by Azure Document Intelligence, the OCR engine an
+        # attachment's scanned pages go to. A born-digital page costs nothing to read, so
+        # this is the cost of a scanned attachment -- the dear case, deliberately.
+        attachment_cost_per_page_usd=vendor_unit_usd("azure_document_intelligence"),
         # ASSUMED: average attachment length.
         attachment_avg_pages=5,
-        # ASSUMED entirely, and now stale bookkeeping rather than a live estimate:
-        # Elicit is removed as a dependency (EULEN_BACKEND_ARCHITECTURE.md Sec 33.2
-        # item 1, founder decision 2026-09-18), and this amortizes a $49/mo seat
-        # nobody is buying over an ASSUMED 100 Deep-Research-triggering calls/month.
-        # Pending re-derivation from what Deep Research actually costs without it
-        # (item 2, doc/ELICIT_RESEARCH.md Sec 10 for the original basis).
+        # ASSUMED: the average dollar cost of one Deep Research run, for this margin
+        # model only. The product no longer uses any such figure -- a run is charged
+        # exactly, call by call, at catalogued prices (EULEN_BACKEND_ARCHITECTURE.md
+        # Sec 12.4, closing Sec 33.2 item 2) -- so this number moves no student's charge.
+        # It is the old weight's dollar basis (663 credits at $0.000738855), kept as the
+        # simulator's assumption until Sec 25.2's ledger has measured runs to replace it.
         deep_research_cost_usd=0.49,
         # ASSUMED: doc/EULEN_UX_BLUEPRINT.md Sec 7.6 Council spec -- 4
         # independent agents plus 1 synthesis pass, each at High-reasoning
@@ -172,92 +189,51 @@ def default_tiers() -> dict[str, TierEconomics]:
     # this model's actual backstops against a sustained-worst-case user. Re-run
     # after this change (Sec 4 of the regenerated report) to confirm margins
     # still hold; do not treat this literal as safe without that check.
-    # **The ceilings below are DERIVED, not assumed.** Until 2026-09-24 this package
-    # sized every window from an ASSUMED monthly COGS ceiling ($1.00 / $2.50 / $6.00).
-    # Run against measured costs those produced buckets about half the size the tiers
-    # actually grant (a 1.95x gap, eval/economics/REPORT.md Sec 5.1) -- so this package's
-    # own exhaustion and overage statistics described a product Eulen does not ship. The
-    # founder resolved it by deciding the *capacities*, not the ceilings: the windows
-    # are config/base.py's founder-decided values (Idle 166/541, Mach 416/1,353,
-    # Escape 999/3,248 credits). Each ceiling written below is therefore the value that
-    # reproduces those capacities at the measured, margin-inclusive cost per credit
-    # ($0.00087974) -- an output of the decided model, not an input to it:
+    # **The ceilings below are DERIVED, not assumed.** The founders decided the
+    # *capacities* (`DECIDED_CAPACITIES`, from config/base.py), and a credit is a fixed
+    # $0.001, so each ceiling is simply the monthly spend that reproduces its tier's 5-day
+    # window -- an output of the decided model, not an input to it:
     #
-    #   ceiling = bucket_5d_credits * cost_per_credit / bucket_5d_fraction_of_monthly
-    #
-    # `tests/economics/test_canonical_capacities_match.py` asserts the agreement, so a
-    # future change to either side is a failing test rather than a silent divergence.
+    #   ceiling = bucket_5d_credits * CREDIT_USD / bucket_5d_fraction_of_monthly
     #
     # **Read these as sizing constants, not as Aimware's per-user budget.** A ceiling here
-    # is what one fully-exhausting student costs; the budget is the average, it is still
-    # $1.00 / $2.50 / $6.00, and it is checked against the business in
-    # eval/economics/REPORT.md Sec 13. Confusing the two is the error
-    # EULEN_UNIT_ECONOMICS.md Sec 5.1.1 exists to name. Re-deriving these changed no
-    # margin and no mean cost per user in the generated report -- only the bucket sizes,
-    # and with them how often a student reaches overage.
+    # is what one fully-exhausting student costs -- the closed-form worst case a
+    # fixed-dollar credit makes possible; the budget is the average, checked against the
+    # business in eval/economics/REPORT.md Sec 13.
     _BUCKET_5D_FRACTION_OF_MONTHLY = 0.24375
-    _BUCKET_5H_FRACTION_OF_5D = 1.0 / 3.25
 
-    # The separate web-search quota (EULEN_BACKEND_ARCHITECTURE.md Sec 18.2),
-    # closing that document's Sec 33.2 item 8 -- "per-tier web-search caps ...
-    # a separate quota needs per-tier numbers that no document supplies" --
-    # and its item 9, "economics/ models one pool, the product has two".
-    #
-    # ONE fraction, applied to every tier, rather than three independent
-    # numbers. The tiers already differ by their monthly COGS ceilings
-    # ($1.00 / $2.50 / $6.00), so a single share reproduces the entitlement
-    # matrix's "Included, capped / Higher cap / Highest cap" ladder
-    # (EULEN_UX_BLUEPRINT.md Sec 10.2) as a consequence rather than as three
-    # separate judgments to defend. It is also one number to revisit when
-    # real web-search invocation rates exist, not three.
-    #
-    # Sized to reproduce the decided caps (see the note on the ceilings above); the
-    # reasoning below is why those caps are the right shape:
-    #
-    #  * The binding constraint is the 5-HOUR bucket, not the monthly
-    #    budget. Web search is a coarse action -- one call is 8.12 credits
-    #    against a ~1-credit baseline message -- so a fraction that looks
-    #    generous monthly can still leave the free tier unable to run two
-    #    searches in one sitting. At the active fraction, Idle's 5-hour bucket holds
-    #    ~2.3 calls, so two consecutive searches on one research question fit;
-    #    a fraction below ~0.09 holds fewer than two and the second search blocks.
-    #    That is the difference the sizing is actually buying.
-    #  * Monthly, it lands Idle at ~31 calls, Mach ~77, Escape ~185 -- unchanged
-    #    across the re-peg, because the caps moved with the web-search weight so a
-    #    window still buys the same number of calls.
-    #  * The cost, stated plainly rather than buried: because the quota is
-    #    additive to the general pool rather than carved out of it (Sec 18.1's
-    #    capacities are [DECIDED] and unchanged), a student who spends the
-    #    whole allowance adds ~9.5% to their tier's monthly COGS ceiling --
-    #    $0.185 on Idle, $0.463 on Mach, $1.11 on Escape. That is the real
-    #    budget decision, and `scenario_web_search_cap_sweep` measures what
-    #    every other candidate fraction would cost instead.
-    #
-    # ASSUMED, and explicitly so: no real Eulen web-search invocation rate
-    # exists. The recalibration trigger for this number is the same one Sec
-    # 18.1 sets for the bucket capacities -- the first 30 days of production
-    # traffic or the first 1,000 active users.
-    #
-    # DERIVED like the ceilings above, not chosen: 0.11312 is the share of the (now
-    # higher) general ceiling that reproduces the founder-decided web-search caps in
-    # config/base.py -- Idle 18.8/61.2, Mach 47.1/152.7, Escape 112.9/366.4 credits,
-    # which kept the same calls-per-window as before the 2026-09-22 re-peg. It replaces
-    # the 0.25 that was sized against the old $1.00/$2.50/$6.00 ceilings; the caps it
-    # now reproduces are the same ones 0.25 used to.
-    _WEB_SEARCH_BUDGET_FRACTION = 0.11312
+    # The separate web-search quota (EULEN_BACKEND_ARCHITECTURE.md Sec 18.2). Its caps
+    # are decided too, so both of its shares are derived from them: the share of the
+    # tier's ceiling its 5-day window costs, and its own 5-hour share of that window --
+    # its own because the decided web-search windows do not keep the general pool's
+    # 5-hour ratio. `scenario_web_search_cap_sweep` measures what other shares would buy.
+
+    def ceiling(tier: str) -> float:
+        return DECIDED_CAPACITIES[tier][1] * CREDIT_USD / _BUCKET_5D_FRACTION_OF_MONTHLY
+
+    def general_5h_share(tier: str) -> float:
+        # The decided windows keep the 3.25x ratio reasoned above to within a credit;
+        # taking each tier's own share reproduces them exactly rather than to rounding.
+        general_5h, general_5d, _, _ = DECIDED_CAPACITIES[tier]
+        return general_5h / general_5d
+
+    def web_search_share(tier: str) -> float:
+        _, general_5d, _, web_5d = DECIDED_CAPACITIES[tier]
+        return web_5d / general_5d
+
+    def web_search_5h_share(tier: str) -> float:
+        _, _, web_5h, web_5d = DECIDED_CAPACITIES[tier]
+        return web_5h / web_5d
 
     return {
         "idle": TierEconomics(
             name="Idle",
             monthly_price_usd=0.0,
-            # DERIVED, not assumed: the monthly ceiling that reproduces Idle's
-            # founder-decided capacities (166/541 credits) at the measured,
-            # margin-inclusive cost per credit. See this function's header note and
-            # config/base.py, the source of the decided capacities.
-            target_monthly_cogs_ceiling_usd=1.9526,
+            target_monthly_cogs_ceiling_usd=ceiling("idle"),
             bucket_5d_fraction_of_monthly=_BUCKET_5D_FRACTION_OF_MONTHLY,
-            bucket_5h_fraction_of_5d=_BUCKET_5H_FRACTION_OF_5D,
-            web_search_budget_fraction_of_monthly_cogs=_WEB_SEARCH_BUDGET_FRACTION,
+            bucket_5h_fraction_of_5d=general_5h_share("idle"),
+            web_search_budget_fraction_of_monthly_cogs=web_search_share("idle"),
+            web_search_bucket_5h_fraction_of_5d=web_search_5h_share("idle"),
             allow_deep_research=False,
             allow_council=False,
             reasoning_ceiling="medium",
@@ -265,13 +241,11 @@ def default_tiers() -> dict[str, TierEconomics]:
         "mach": TierEconomics(
             name="Mach",
             monthly_price_usd=10.0,
-            # DERIVED: the ceiling that reproduces Mach's founder-decided capacities
-            # (416/1,353 credits). No longer the assumed 75%-target-margin figure -- see
-            # this function's header note.
-            target_monthly_cogs_ceiling_usd=4.8832,
+            target_monthly_cogs_ceiling_usd=ceiling("mach"),
             bucket_5d_fraction_of_monthly=_BUCKET_5D_FRACTION_OF_MONTHLY,
-            bucket_5h_fraction_of_5d=_BUCKET_5H_FRACTION_OF_5D,
-            web_search_budget_fraction_of_monthly_cogs=_WEB_SEARCH_BUDGET_FRACTION,
+            bucket_5h_fraction_of_5d=general_5h_share("mach"),
+            web_search_budget_fraction_of_monthly_cogs=web_search_share("mach"),
+            web_search_bucket_5h_fraction_of_5d=web_search_5h_share("mach"),
             allow_deep_research=True,  # "limited" per AIMWARE_CONCEPT.md Sec 4.9.2 tier matrix
             allow_council=False,  # Escape-exclusive per EULEN_UX_BLUEPRINT.md Sec 7.6
             reasoning_ceiling="high",
@@ -279,29 +253,16 @@ def default_tiers() -> dict[str, TierEconomics]:
         "escape": TierEconomics(
             name="Escape",
             monthly_price_usd=30.0,
-            # DERIVED: the ceiling that reproduces Escape's founder-decided capacities
-            # (999/3,248 credits). No longer the assumed 80%-target-margin figure.
-            target_monthly_cogs_ceiling_usd=11.7226,
+            target_monthly_cogs_ceiling_usd=ceiling("escape"),
             bucket_5d_fraction_of_monthly=_BUCKET_5D_FRACTION_OF_MONTHLY,
-            bucket_5h_fraction_of_5d=_BUCKET_5H_FRACTION_OF_5D,
-            web_search_budget_fraction_of_monthly_cogs=_WEB_SEARCH_BUDGET_FRACTION,
+            bucket_5h_fraction_of_5d=general_5h_share("escape"),
+            web_search_budget_fraction_of_monthly_cogs=web_search_share("escape"),
+            web_search_bucket_5h_fraction_of_5d=web_search_5h_share("escape"),
             allow_deep_research=True,  # "full" access
             allow_council=True,
             reasoning_ceiling="high",
         ),
     }
-
-
-def default_safety_margin() -> SafetyMargin:
-    # COMPUTED 2026-09-22, superseding the ASSUMED 0.35 -- "a starting point within the
-    # 20%-50% range" EULEN_UNIT_ECONOMICS.md Sec 8 suggested, itself not a sourced number.
-    # 0.1907 is the product of two measured factors: 1.1148 for estimation and realisation
-    # composed (resample the measured turns, draw one window's worth from each resample,
-    # take the 95th percentile of the window mean, at the tightest window any tier has),
-    # and 1.0681 for the language mix (the charge is language-blind by founder decision, so
-    # the peg must hold for a population that is entirely the dearer language).
-    # See eval/economics/REPORT.md Sec 6.
-    return SafetyMargin(padding_fraction=0.1907)
 
 
 def default_overage_pricing() -> OveragePricing:
@@ -325,12 +286,12 @@ def default_config() -> EulenEconomicConfig:
     """
     return EulenEconomicConfig(
         active_provider=ProviderName.DEEPINFRA,
-        deepinfra_pricing=DEEPINFRA_DEEPSEEK_V4_FLASH,
+        deepinfra_pricing=deepinfra_pricing(),
         runpod_economics=RUNPOD_A100_SELF_HOSTED,
         runpod_model_name=RUNPOD_MODEL_NAME,
         runpod_context_window_tokens=RUNPOD_CONTEXT_WINDOW_TOKENS,
         actions=default_action_assumptions(),
         tiers=default_tiers(),
-        safety_margin=default_safety_margin(),
+        credit_usd=CREDIT_USD,
         overage_pricing=default_overage_pricing(),
     )

@@ -287,6 +287,15 @@ was never going to open. It names no tier and no price: what a plan costs belong
 pricing surface, not inside a refusal.
 """
 
+OVERAGE_UNAVAILABLE: Final = LocalisedText(
+    en="Extra credits can't be bought on this account. Contact support if this looks wrong.",
+    ar="لا يمكن شراء أرصدة إضافية على هذا الحساب. تواصل مع الدعم إذا بدا لك هذا خطأً.",
+)
+"""A lost payment dispute ended this account's overage purchases (§18.7).
+
+Says what is unavailable and where to go, and nothing about the dispute: the student knows
+what they disputed, and the copy is read on a screen others may see."""
+
 BILLING_UNAVAILABLE: Final = LocalisedText(
     en="Billing isn't available right now. Nothing was charged — try again shortly.",
     ar="خدمة الدفع غير متاحة في الوقت الحالي. لم يُخصم أي مبلغ — حاول مرة أخرى بعد قليل.",
@@ -453,11 +462,18 @@ DEEP_RESEARCH_ALLOWANCE_EXHAUSTED: Final = LocalisedText(
         "ولا يتأثر استخدامك للرسائل العادية."
     ),
 )
-"""Mach's own "limited" allowance (§12.4), refused distinctly from `window_exhausted`:
-the general credit pool may well still afford the run — §12.5 records that it usually
-cannot on Mach regardless — so this is a *different* ceiling with a different remedy
-(wait for the rolling count to clear, or upgrade to Escape) and must not be told to a
-student as though their ordinary message budget had run out."""
+"""Mach's own "limited" allowance (§12.4) — one run per rolling 5 days — refused
+distinctly from `window_exhausted`: the general credit pool may well still afford the run,
+so this is a *different* ceiling with a different remedy (wait for the rolling count to
+clear, or upgrade to Escape) and must not be told to a student as though their ordinary
+message budget had run out."""
+
+TOO_MANY_ACTIONS: Final = LocalisedText(
+    en=("You already have a few things running. This can start as soon as one of them finishes."),
+    ar="لديك بالفعل عدة مهام قيد التنفيذ. يمكن أن يبدأ هذا فور انتهاء إحداها.",
+)
+"""§18.5's concurrency limit, reached. Says what to do and that nothing is lost; says nothing
+about budgets, because the student's budget is not what refused them."""
 
 ATTACHMENT_REJECTED: Final = LocalisedText(
     en="I can't read that kind of file. Try a document, an image, or a recording.",
@@ -481,6 +497,16 @@ refuse. Naming formats in one language and not the other would be worse than nam
 the categories are what a student needs, and the exact list is one request away at
 `GET /v1/capabilities/attachments`.
 """
+
+STORAGE_FULL: Final = LocalisedText(
+    en="Your uploads have filled your storage. Delete files you no longer need to make room.",
+    ar="امتلأت مساحة التخزين بملفاتك المرفوعة. احذف الملفات التي لم تعد تحتاجها لإفساح المجال.",
+)
+"""The account-wide storage allowance, refused (`eulen.accounts.storage`).
+
+Says what happened and the one remedy the student controls, and nothing about plans: the
+allowance is the same on every tier, so there is nothing to buy. The number is in `details`
+for a client to render, for the reason `ATTACHMENT_TOO_LARGE` gives."""
 
 ATTACHMENT_TOO_LARGE: Final = LocalisedText(
     en="That file is larger than I can take. The size limit is in the upload panel.",

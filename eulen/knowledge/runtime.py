@@ -35,13 +35,15 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Final
 
 import httpx2
 
 from config.base import AppSettings
 from eulen.accounts.credits import CreditService
+from eulen.accounts.fuse import SpendFuse
+from eulen.analytics.vendors import Vendor
 from eulen.data.engine import Database
 from eulen.data.redis import Cache, RedisConnection
 from eulen.inference.client import CredentialReference
@@ -135,7 +137,7 @@ def build_host_throttle(settings: AppSettings, redis: RedisConnection) -> HostTh
     )
 
 
-def build_provider_pacer(redis: RedisConnection) -> pacing.ProviderPacer:
+def build_provider_pacer(redis: RedisConnection, fuse: SpendFuse) -> pacing.ProviderPacer:
     """§32.73's gate, built in exactly one place.
 
     Same reasoning as `build_host_throttle`: §33.1's evaluation harness paces its own provider
@@ -143,7 +145,7 @@ def build_provider_pacer(redis: RedisConnection) -> pacing.ProviderPacer:
     a copy of the numbers. A harness that paced itself differently from the product would be
     measuring a limit the product does not have.
     """
-    return pacing.ProviderPacer(redis)
+    return pacing.ProviderPacer(redis, fuse=fuse)
 
 
 def disabled_providers(settings: AppSettings) -> frozenset[str]:
@@ -242,10 +244,19 @@ def build_knowledge_runtime(
     )
     verifier = LanguageVerifier(arabic_ratio=settings.arabic_verification_ratio)
     policy = build_fetch_policy(settings)
-    pacer = build_provider_pacer(redis)
+    pacer = build_provider_pacer(redis, metering.fuse)
     disabled = disabled_providers(settings)
+    # A vendor Eulen has no catalogued price for is never called on a student's behalf
+    # (§18.3): without one the scraper is unconfigured, so the paper rung reports `absent`
+    # and the fetch ladder stops beneath it, rather than spending on a cost nobody can charge.
     firecrawl = FirecrawlClient(
-        settings.firecrawl_api_key, timeout_seconds=settings.fetch_timeout_seconds
+        (
+            settings.firecrawl_api_key
+            if metering.prices_vendor(Vendor.FIRECRAWL, datetime.now(UTC))
+            else None
+        ),
+        timeout_seconds=settings.fetch_timeout_seconds,
+        pdf_max_pages=settings.firecrawl_pdf_max_pages,
     )
     crossref = CrossrefProvider(client, contact_email=settings.crossref_contact_email)
     academic = build_academic_providers(settings, client)
@@ -315,6 +326,7 @@ def build_knowledge_runtime(
             visual_candidate_limit=settings.retrieval_candidate_limit,
             visual_relevance_floor=settings.retrieval_relevance_floor,
             visual_query_timeout_seconds=settings.visual_embedding_query_timeout_seconds,
+            metering=metering,
         )
     )
     registry.register(corpus_rung(library.personal_material))
@@ -362,7 +374,16 @@ def build_knowledge_runtime(
                 policy=policy,
                 host_throttle=build_host_throttle(settings, redis),
                 firecrawl=firecrawl,
-                browser=BrowserFetcher(settings.browser_cdp_url, policy=policy),
+                # Rung 3 is billed per session minute; like the scraper above, a browser
+                # Eulen has no catalogued price for is never reached (§18.3).
+                browser=BrowserFetcher(
+                    (
+                        settings.browser_cdp_url
+                        if metering.prices_vendor(Vendor.HOSTED_BROWSER, datetime.now(UTC))
+                        else None
+                    ),
+                    policy=policy,
+                ),
             ),
             cache=WebCache(ttl=timedelta(hours=settings.web_cache_ttl_hours)),
             database=database,

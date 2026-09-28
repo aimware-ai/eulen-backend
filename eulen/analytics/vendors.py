@@ -15,14 +15,16 @@ tokens understates the product's real cost by exactly the items its own text cal
 
 **The unit is a property of the vendor, not of the call site.** `unit_for` states it
 once, the cost row reads it, and no caller passes it — so a page can never be recorded as a
-request by a call site that was written in a hurry. A vendor that changes its billing unit
-gets a new member rather than a changed one, for the reason §32.72 gives about `activity`:
-rows already filed under a value must keep meaning what they meant.
+request by a call site that was written in a hurry. **Every row stores the unit it was filed
+in** (`vendor_unit`) and every aggregate groups by it, so a vendor whose unit is corrected
+leaves its earlier rows meaning what they meant: Firecrawl's and Tavily's evaluation rows
+filed as `request` before 2026-09-27 stay requests, and later rows are the credits both
+vendors actually bill.
 
 **Why this enum may grow where `Activity` and `Purpose` may not.** Those two are closed
 because a value added later leaves *every earlier row* unclassifiable — a `purpose` that did
 not exist when a row was written cannot be recovered from the row. A vendor is different: a
-row names the vendor that billed it, and adding a seventh vendor reclassifies nothing. What
+row names the vendor that billed it, and adding another vendor reclassifies nothing. What
 is fixed here is the *wire value* of each member, for the same reason §26.3's error codes
 are fixed.
 
@@ -43,10 +45,10 @@ from typing import assert_never
 class VendorUnit(StrEnum):
     """What a vendor counts when it bills.
 
-    Two members because two is what the register contains: every vendor Eulen pays either
-    charges for making a call or for reading a page. Stated as a dimension rather than
-    folded into the price, because "4,000" means nothing without it and a reader of the
-    datasource should not have to know each vendor's contract to read a row.
+    One member per billing dimension a contract Eulen holds actually uses — a call, a page,
+    a vendor's own credit, a minute of hosted browser time. Stated as a dimension rather
+    than folded into the price, because "4,000" means nothing without it and a reader of
+    the datasource should not have to know each vendor's contract to read a row.
     """
 
     REQUEST = "request"
@@ -58,6 +60,15 @@ class VendorUnit(StrEnum):
 
     PAGE = "page"
     """One page read. Azure Document Intelligence's billing unit, and §18.9 Group C's."""
+
+    CREDIT = "credit"
+    """One of the vendor's own credits — what Firecrawl and Tavily meter, and not a call:
+    a Firecrawl scrape of a PDF costs a credit per page, a Tavily advanced search costs
+    two. Recorded as the vendor reports it, so the charge follows the invoice's own unit."""
+
+    MINUTE = "minute"
+    """One minute of hosted browser time, per session, rounded up — the hosted browser's
+    billing unit, with its one-minute minimum per session (§18.9 Group F)."""
 
 
 class Vendor(StrEnum):
@@ -72,7 +83,9 @@ class Vendor(StrEnum):
     """
 
     FIRECRAWL = "firecrawl"
-    """§10.9's paper rung and fetch ladder, billed per request (§18.9 Group F)."""
+    """§10.9's paper rung, the fetch ladder's second rung and §14.3's monitoring, billed in
+    Firecrawl credits — one per page a scrape returns, more for stacked modifiers, none
+    for a fetch that returned no document (§18.9 Group F)."""
 
     OPENALEX = "openalex"
     """§10.7.2's search, billed per request beyond the key's free daily allowance.
@@ -86,7 +99,8 @@ class Vendor(StrEnum):
     """§32.11's web-search interface, one implementation, billed per request."""
 
     TAVILY = "tavily"
-    """§32.11's web-search interface, the other implementation, billed per request."""
+    """§32.11's web-search interface, the other implementation, billed in Tavily credits —
+    one per basic search, two per advanced."""
 
     EXA = "exa"
     """§33.1 item 6's paper-rung comparison arm, billed per request.
@@ -97,11 +111,20 @@ class Vendor(StrEnum):
     money belongs in.
     """
 
+    HOSTED_BROWSER = "hosted_browser"
+    """The Chromium the fetch ladder's third rung and §16.4.1's diagram render reach over
+    CDP (`BROWSER_CDP_URL`, `DIAGRAM_RENDER_CDP_URL`), billed per session minute.
+
+    Named for the capability rather than the host, because the configuration is too
+    (§30.3): the catalog entry in force names whose price it is, and a different host is a
+    new effective-dated entry rather than a new member.
+    """
+
 
 def unit_for(vendor: Vendor) -> VendorUnit:
     """What `vendor` bills in.
 
-    **A `match` rather than a lookup table, because `mypy --strict` checks it.** A seventh
+    **A `match` rather than a lookup table, because `mypy --strict` checks it.** A new
     vendor added without deciding what it bills for is a type error at the next static check
     — `assert_never` receives a value the narrowing could not eliminate — rather than a
     `KeyError` in a process that had already made the call, or, worse, a silent default of
@@ -112,8 +135,12 @@ def unit_for(vendor: Vendor) -> VendorUnit:
     match vendor:
         case Vendor.AZURE_DOCUMENT_INTELLIGENCE:
             return VendorUnit.PAGE
-        case Vendor.FIRECRAWL | Vendor.OPENALEX | Vendor.BRAVE | Vendor.TAVILY | Vendor.EXA:
+        case Vendor.FIRECRAWL | Vendor.TAVILY:
+            return VendorUnit.CREDIT
+        case Vendor.OPENALEX | Vendor.BRAVE | Vendor.EXA:
             return VendorUnit.REQUEST
+        case Vendor.HOSTED_BROWSER:
+            return VendorUnit.MINUTE
     assert_never(vendor)
 
 

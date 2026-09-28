@@ -781,14 +781,14 @@ async def discover(args: argparse.Namespace) -> int:
     return 0
 
 
-VENDOR_BY_SYSTEM: Final[Mapping[str, Vendor]] = MappingProxyType(
-    {"E": Vendor.EXA, "F": Vendor.FIRECRAWL}
-)
+VENDOR_BY_SYSTEM: Final[Mapping[str, Vendor]] = MappingProxyType({"E": Vendor.EXA})
 """Which arms of this comparison cost money, and to whom.
 
 `B` is the free academic stack and the two `OA` arms are keyless OpenAlex, which is free by
 construction — §10.7.2 bills `search` only against a key, and the keyless baseline is
-deliberately the unbilled route. Only the two vendor arms have an invoice, and filing the
+deliberately the unbilled route. `F` is Firecrawl's research index, which bills in credits
+and billed none: its account showed all 1,000 free credits unspent across the arm's 500
+calls (`eval/launch/exa_vs_firecrawl.json`). Only Exa's arm has an invoice, and filing the
 free ones would put spend in the register that nobody was charged for.
 """
 
@@ -798,13 +798,8 @@ async def _record_discovery_spend(spend: DevelopmentSpend, found: Sequence[Disco
 
     **Priced from the vendor where the vendor says so.** Exa returns `costDollars.total` on
     every response and that figure is the invoice, so it is passed through rather than
-    re-derived from a configured rate. Firecrawl says nothing, so its requests are counted
-    and priced from configuration — or reported as unpriced, which is the honest answer for a
-    plan whose per-request price §18.9 does not state.
-
-    `calls` rather than one row per `Discovery`, because the Firecrawl arm makes several: a
-    `search_papers` plus a `read_paper` per paper it enriches, each its own invoice line.
-    A call that failed before reaching the vendor leaves `calls` at zero and writes nothing.
+    re-derived from a configured rate. A call that failed before reaching the vendor leaves
+    `calls` at zero and writes nothing.
     """
     for row in found:
         vendor = VENDOR_BY_SYSTEM.get(row.system)
@@ -813,7 +808,6 @@ async def _record_discovery_spend(spend: DevelopmentSpend, found: Sequence[Disco
         await spend.record_vendor(
             vendor,
             row.calls,
-            # Exa prices itself; a zero from Firecrawl means "not reported", not "free".
             reported_cost_usd=Decimal(str(row.cost_usd)) if row.cost_usd else None,
         )
 

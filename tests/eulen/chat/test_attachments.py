@@ -269,7 +269,7 @@ async def test_an_upload_reserves_the_attachment_weight(
 
     assert len(entries) == 1
     assert entries[0].status is LedgerStatus.RESERVED
-    assert entries[0].estimated_credits > 0
+    assert entries[0].held_credits > 0
 
 
 async def test_a_refused_type_reserves_nothing(
@@ -325,6 +325,67 @@ async def test_a_repeated_upload_of_the_same_bytes_returns_the_same_row(
 
     assert len(rows) == 1
     assert len(ledger) == 1
+
+
+async def _fill_storage(database: Database, owner: uuid.UUID, total: int) -> None:
+    """Store `total` bytes for `owner` as rows of at most 1.9 GB — the column is 32-bit and
+    no single upload approaches it."""
+    async with database.session() as session:
+        remaining = total
+        while remaining > 0:
+            size = min(remaining, 1_900_000_000)
+            digest = sha256_digest(uuid.uuid4().bytes)
+            session.add(
+                Attachment(
+                    id=uuid.uuid4(),
+                    owner_user_id=owner,
+                    filename="stored.pdf",
+                    storage_key=content_addressed_key(StoragePrefix.ATTACHMENT, digest),
+                    mime=PDF,
+                    bytes=size,
+                    sha256=digest,
+                    ingest_status=IngestStatus.READY,
+                )
+            )
+            remaining -= size
+
+
+async def test_an_upload_past_the_storage_allowance_is_refused_before_anything_is_held(
+    api: httpx2.AsyncClient, student: uuid.UUID, database_from: Database
+) -> None:
+    """Storage is billed monthly for as long as a file is kept, so its total is bounded —
+    the same allowance on every tier, never an upgrade prompt (`eulen.accounts.storage`)."""
+    allowance = load_settings(Environment.TEST).storage_allowance_bytes
+    await _fill_storage(database_from, student, allowance - 100_000)
+
+    response = await api.post("/v1/attachments", json=_body(bytes=240_000), headers=bearer(TOKEN))
+
+    assert response.status_code == status.HTTP_413_CONTENT_TOO_LARGE
+    error = response.json()["error"]
+    assert error["code"] == ErrorCode.STORAGE_FULL.value
+    assert error["details"] == {
+        "allowance_bytes": allowance,
+        "stored_bytes": allowance - 100_000,
+    }
+    async with database_from.session() as session:
+        ledger = list((await session.execute(select(CreditLedgerEntry))).scalars())
+    assert ledger == []
+
+
+async def test_bytes_already_stored_count_once(
+    api: httpx2.AsyncClient, student: uuid.UUID, database_from: Database
+) -> None:
+    """Uploads are content-addressed: re-sending bytes the student already stores adds
+    nothing, so it is never refused for room — even with the allowance spent."""
+    first = await api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))
+    assert first.status_code == status.HTTP_201_CREATED
+    allowance = load_settings(Environment.TEST).storage_allowance_bytes
+    await _fill_storage(database_from, student, allowance)
+
+    again = await api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))
+
+    assert again.status_code == status.HTTP_201_CREATED
+    assert again.json()["id"] == first.json()["id"]
 
 
 async def test_two_students_uploading_the_same_file_get_two_rows(

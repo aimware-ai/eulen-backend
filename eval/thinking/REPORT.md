@@ -1,5 +1,11 @@
 # The production thinking level for `deepseek-ai/DeepSeek-V4-Flash-0731`
 
+> **Economics note, 2026-09-27.** The credit figures in §7 ("absorbed vs the 3.70 charge", the
+> weights and `w_aux`) describe the peg-era credit. Since the fixed-dollar credit
+> (`EULEN_BACKEND_ARCHITECTURE.md` §18.3, §32.75) every turn is charged its exact catalogued
+> cost, so no arm is absorbed; the dollar-per-turn figures are unaffected. The quality findings
+> and the decided default effort are unaffected.
+
 **Status: complete.** Every number here is reproducible from the files beside it:
 `PREREGISTRATION.md` (written first, amended only in dated sections that say what changed
 and why), `corpus.json`, `route_contract.json`, `judge_selection.json`, `runs/*.jsonl`

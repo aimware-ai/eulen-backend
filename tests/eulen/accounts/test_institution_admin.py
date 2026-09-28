@@ -94,8 +94,8 @@ async def _spend(
                 action=Action.HIGH_REASONING_MESSAGE,
                 pool=Pool.GENERAL,
                 status=status,
-                estimated_credits=Decimal(estimated),
-                settled_credits=None if settled is None else Decimal(settled),
+                held_credits=Decimal(estimated),
+                charged_credits=None if settled is None else Decimal(settled),
             )
         )
 

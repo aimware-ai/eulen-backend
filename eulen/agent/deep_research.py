@@ -11,10 +11,8 @@ passage block does).
 
 **Token effect:** the largest single generation this backend produces — up to
 `deep_research_batch_ceiling` batches, each up to `deep_research_tool_call_ceiling`
-search calls, plus one synthesis pass over the accumulated bibliography. Priced as one
-flat action weight (§18.3) but *settled* like every other call, from the real `usage`
-every model call under the run's reservation reports (§18.6) — so what a run actually
-costs is measured, never assumed, exactly as an ordinary turn is.
+search calls, plus one synthesis pass over the accumulated bibliography. Charged exactly
+what every call it made cost at catalogued prices (§18.6), like an ordinary turn.
 
 **KV cache effect:** each batch's own tool-calling loop appends only (§9.4,
 `toolloop.py`); across batches, each batch's instruction is itself appended to the
@@ -27,14 +25,18 @@ model call decides when a run has read enough. **A hard batch ceiling and a hard
 tool-call ceiling bound every run regardless of what the confidence signal says**
 (§12.3).
 
-**One reservation for the whole run, settled from real usage, always** (§18.5, §18.6).
-A `Turn` is opened directly against the reservation `start` already took, rather than
-through `MeteredInference.turn()`'s all-or-nothing settle-or-release, because
-`credits.settle()` — given whatever `ModelCall`s the run actually made — already
-produces the right number in every case: `Decimal(0)` settled (full refund) for a run
-cancelled before its first call, and a real figure for one that made real, billable
-calls before stopping. Completion, cancellation and failure all settle through the
-same call (§12.3: "cancellation... settles the ledger against work actually done").
+**Metered step by step, and the report is paid for first** (§12.3, §18.5, §18.6). `start`
+holds the plan, the first research round and the report's synthesis — the synthesis at
+its bound, kept aside for the whole run — and every later round is held just before it
+runs, from the source the run drew. A round that cannot be held ends the research there
+(`CREDIT_CEILING`), and the report is written from what was found: a run the student
+started always delivers what it researched, and never costs more than their budget
+allowed it to.
+
+**What a run costs depends on how it ended, and whose doing that was.** A run that
+completes, or that the student cancels, is charged exactly what its calls cost (§12.3:
+"cancellation... settles the ledger against work actually done"). A run that fails on
+Eulen's or the provider's side is released and its calls recorded as Eulen's (§20.5).
 
 **Confirmation is a server-enforced precondition, not client courtesy** (§12.2).
 `start` refuses outright, before any reservation, when `confirmed` is not `True`.
@@ -57,8 +59,8 @@ from eulen.accounts import errors
 from eulen.accounts.credits import CreditService, refusal_error
 from eulen.accounts.entitlements import DeepResearchAccess, entitlements_for, permits
 from eulen.accounts.ledger import Purpose, reservation_for
-from eulen.accounts.metering import Action
-from eulen.accounts.models import ReasoningTemperature, User
+from eulen.accounts.metering import AbsorbedCause, Action
+from eulen.accounts.models import Language, ReasoningTemperature, User
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.agent.models import DeepResearchRun, DeepResearchStatus, DeepResearchStopReason
@@ -77,7 +79,14 @@ from eulen.chat.streaming import (
 from eulen.data.engine import Database
 from eulen.inference.admission import AdmissionController
 from eulen.inference.client import InferenceClient, InferenceError, InferenceRequest
-from eulen.inference.metered import Turn as MeteredTurn
+from eulen.inference.metered import (
+    HoldExhaustedError,
+    ceiling_bound,
+    request_bound,
+)
+from eulen.inference.metered import (
+    Turn as MeteredTurn,
+)
 from eulen.inference.prompt import region_a
 from eulen.inference.reasoning import effort_for
 from eulen.inference.structured import StructuredOutput
@@ -86,6 +95,7 @@ from eulen.knowledge import citations as citation_rules
 from eulen.knowledge import corpus, passages
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.runtime import KnowledgeRuntime
+from eulen.pricing.units import hold_credits, usd_of
 
 logger = logging.getLogger(__name__)
 
@@ -161,6 +171,61 @@ async def _mach_runs_in_window(
     return len(found.scalars().all())
 
 
+def _planning_request(
+    language: Language, query: str, dial: ReasoningTemperature
+) -> InferenceRequest:
+    return InferenceRequest(
+        messages=(
+            region_a(language),
+            WireMessage.user(query),
+            WireMessage.user(PLANNING_INSTRUCTION),
+        ),
+        purpose=Purpose.DEEP_RESEARCH_PLAN,
+        effort=effort_for(Purpose.DEEP_RESEARCH_PLAN, dial),
+    )
+
+
+def synthesis_reserve(
+    metering: CreditService,
+    client: InferenceClient,
+    dial: ReasoningTemperature,
+    at: datetime,
+) -> Decimal:
+    """What a run keeps aside for its report from the first step (§12.3).
+
+    The synthesis at its hard bound: its whole input at the context budget and its full
+    output cap. A real synthesis reads the run's transcript and the passages it gathered —
+    at most `deep_research_search_result_budget` of them — so the budget is a ceiling it
+    never approaches, and the difference is refunded when the run settles.
+    """
+    return ceiling_bound(
+        metering,
+        client,
+        input_tokens=metering.settings.context_budget_tokens,
+        effort=effort_for(Purpose.DEEP_RESEARCH_SYNTHESIS, dial),
+        at=at,
+    )
+
+
+def opening_hold(
+    metering: CreditService,
+    client: InferenceClient,
+    *,
+    language: Language,
+    query: str,
+    dial: ReasoningTemperature,
+    at: datetime,
+) -> Decimal:
+    """What a run holds to start: its plan, its first research round, and its report.
+
+    The first round reads what the plan read plus one instruction, so it is bounded by the
+    plan's own prompt. Held at start so an admitted run always researches at least once and
+    always reports; every round after it is held as it comes (`Turn.enable_steps`).
+    """
+    plan = request_bound(metering, client, _planning_request(language, query, dial), at)
+    return hold_credits(usd_of(plan * 2 + synthesis_reserve(metering, client, dial, at)))
+
+
 async def start(
     session: AsyncSession,
     *,
@@ -170,15 +235,16 @@ async def start(
     query: str,
     confirmed: bool,
     credit_service: CreditService,
+    client: InferenceClient,
     settings: AppSettings,
     now: datetime | None = None,
 ) -> DeepResearchRun:
-    """§12.2's one entry point for both doors: refuse, reserve, then open the run.
+    """§12.2's one entry point for both doors: refuse, hold, then open the run.
 
     Refuses in this order, each a distinct honest reason (§26.3): unconfirmed, then
     not entitled, then Mach's own rolling allowance, then the general pool's own
-    admission. Nothing expensive happens before the last of these — the reservation is
-    the first thing that can cost anything.
+    admission. Nothing expensive happens before the last of these — the hold is the
+    first thing that can cost anything.
     """
     if not confirmed:
         raise errors.confirmation_required()
@@ -197,7 +263,18 @@ async def start(
             raise errors.deep_research_allowance_exhausted()
 
     admission = await credit_service.reserve(
-        session, subscription, action=Action.DEEP_RESEARCH, now=moment
+        session,
+        subscription,
+        action=Action.DEEP_RESEARCH,
+        now=moment,
+        hold=opening_hold(
+            credit_service,
+            client,
+            language=user.preferred_language,
+            query=query,
+            dial=user.reasoning_default,
+            at=moment,
+        ),
     )
     if admission.reservation is None:
         raise refusal_error(admission)
@@ -297,8 +374,15 @@ async def execute(run_id: uuid.UUID, collaborators: RunCollaborators) -> None:
         client=collaborators.client,
         structured=collaborators.structured,
         admission=collaborators.admission,
+        metering=collaborators.credits,
+        database=collaborators.database,
         subscription=subscription,
         reservation=reservation,
+    )
+    turn.enable_steps(
+        protected=synthesis_reserve(
+            collaborators.credits, collaborators.client, dial, datetime.now(UTC)
+        )
     )
 
     stats = new_statistics(query, language=language.value)
@@ -314,11 +398,7 @@ async def execute(run_id: uuid.UUID, collaborators: RunCollaborators) -> None:
     try:
         transcript: tuple[WireMessage, ...] = (region_a(language), WireMessage.user(query))
 
-        planning_request = InferenceRequest(
-            messages=(*transcript, WireMessage.user(PLANNING_INSTRUCTION)),
-            purpose=Purpose.DEEP_RESEARCH_PLAN,
-            effort=effort_for(Purpose.DEEP_RESEARCH_PLAN, dial),
-        )
+        planning_request = _planning_request(language, query, dial)
         try:
             planned = await turn.parse(planning_request, DeepResearchPlan)
             if planned.value.angles:
@@ -339,6 +419,8 @@ async def execute(run_id: uuid.UUID, collaborators: RunCollaborators) -> None:
             rung_ceiling=collaborators.knowledge.rung_ceiling,
             descent_seconds=collaborators.knowledge.descent_seconds,
             embed=collaborators.embed,
+            reservation_id=reservation.id,
+            record=turn.record_call,
         )
         tools = ToolRunSet(
             (build_search_tool(collaborators.knowledge, context=search_context, budget=budget),)
@@ -354,15 +436,21 @@ async def execute(run_id: uuid.UUID, collaborators: RunCollaborators) -> None:
             batch_transcript.append(
                 WireMessage.user(BATCH_INSTRUCTION_TEMPLATE.format(angles=angles))
             )
-            result: ToolLoopResult = await run_tool_loop(
-                turn,
-                messages=tuple(batch_transcript),
-                purpose=Purpose.DEEP_RESEARCH_PLAN,
-                effort=effort_for(Purpose.DEEP_RESEARCH_PLAN, dial),
-                tools=tools,
-                call_ceiling=settings.deep_research_tool_call_ceiling,
-                default_timeout_seconds=settings.tool_call_timeout_seconds,
-            )
+            try:
+                result: ToolLoopResult = await run_tool_loop(
+                    turn,
+                    messages=tuple(batch_transcript),
+                    purpose=Purpose.DEEP_RESEARCH_PLAN,
+                    effort=effort_for(Purpose.DEEP_RESEARCH_PLAN, dial),
+                    tools=tools,
+                    call_ceiling=settings.deep_research_tool_call_ceiling,
+                    default_timeout_seconds=settings.tool_call_timeout_seconds,
+                )
+            except HoldExhaustedError:
+                # The student's budget cannot hold another round: the research ends here
+                # and the report is written from what was found (§12.3, §18.5).
+                stop_reason = DeepResearchStopReason.CREDIT_CEILING
+                break
             batch_transcript.extend(result.messages)
             batch_transcript.append(WireMessage.assistant(result.final.message.content))
 
@@ -388,9 +476,6 @@ async def execute(run_id: uuid.UUID, collaborators: RunCollaborators) -> None:
             if confidence >= weights.threshold:
                 stop_reason = DeepResearchStopReason.SATURATED
                 break
-            if _estimated_credits_spent(turn) >= reservation.credits > 0:
-                stop_reason = DeepResearchStopReason.CREDIT_CEILING
-                break
         else:
             stop_reason = DeepResearchStopReason.BATCH_CEILING
 
@@ -403,6 +488,7 @@ async def execute(run_id: uuid.UUID, collaborators: RunCollaborators) -> None:
                 message_id=None,
             )
         else:
+            turn.release_protection()
             message_id = await _synthesise_and_publish(
                 turn,
                 database=collaborators.database,
@@ -422,7 +508,7 @@ async def execute(run_id: uuid.UUID, collaborators: RunCollaborators) -> None:
             )
             await collaborators.stream.publish(str(run_id), done(message_id=str(message_id)))
 
-    except Exception:
+    except BaseException:
         logger.exception("Deep Research run failed", extra={"deep_research_run_id": str(run_id)})
         await _finish(
             collaborators.database,
@@ -434,17 +520,29 @@ async def execute(run_id: uuid.UUID, collaborators: RunCollaborators) -> None:
         await collaborators.stream.publish(
             str(run_id), error(errors.ErrorCode.PROVIDER_UNAVAILABLE.value)
         )
-        raise
-    finally:
+        # Failed on Eulen's or the provider's side: nothing is charged, and what the run had
+        # cost is recorded as Eulen's (§20.5).
         async with collaborators.database.session() as session:
-            await collaborators.credits.settle(
+            await collaborators.credits.release(
                 session,
                 subscription,
-                reservation=reservation,
-                calls=turn.calls,
+                reservation=turn.reservation,
+                calls=turn.recorded,
+                vendor=turn.vendor_uses,
                 at=datetime.now(UTC),
             )
         await collaborators.notifications.publish(str(user_id), done(message_id=str(run_id)))
+        raise
+    async with collaborators.database.session() as session:
+        await collaborators.credits.settle(
+            session,
+            subscription,
+            reservation=turn.reservation,
+            calls=turn.recorded,
+            vendor=turn.vendor_uses,
+            at=datetime.now(UTC),
+        )
+    await collaborators.notifications.publish(str(user_id), done(message_id=str(run_id)))
 
 
 async def _cancelled(database: Database, run_id: uuid.UUID) -> bool:
@@ -460,18 +558,6 @@ async def _update_run(database: Database, run_id: uuid.UUID, **fields: object) -
             for name, value in fields.items():
                 setattr(run, name, value)
             await session.flush()
-
-
-def _estimated_credits_spent(turn: MeteredTurn) -> Decimal:
-    """A running, conservative estimate of what this run has spent so far, from token
-    counts alone — cheap enough to check every batch. It can only under-count relative
-    to the eventual real settlement, never over-count and stop a run early that the
-    ledger would still have afforded; the real figure always comes from `credits.settle`.
-    """
-    total_tokens = sum(
-        call.input_tokens + call.cached_input_tokens + call.output_tokens for call in turn.calls
-    )
-    return Decimal(total_tokens) / Decimal(1500)
 
 
 async def _synthesise_and_publish(
@@ -527,7 +613,11 @@ async def _synthesise_and_publish(
             effort=effort_for(Purpose.DEEP_RESEARCH_SYNTHESIS, dial),
         )
         try:
-            current = (await turn.complete(corrective)).message.content
+            # Eulen's own error to correct, so Eulen's cost (§18.9 Group B) — made only
+            # while the student's absorbed budget can cover it.
+            current = (
+                await turn.complete(corrective, absorbed=AbsorbedCause.CITATION_REGENERATION)
+            ).message.content
         except InferenceError:
             current = citation_rules.strip_all(current)
             break
@@ -580,5 +670,7 @@ __all__ = [
     "DeepResearchPlan",
     "RunCollaborators",
     "execute",
+    "opening_hold",
     "start",
+    "synthesis_reserve",
 ]

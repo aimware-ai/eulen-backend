@@ -261,9 +261,9 @@ class AccountsRuntime:
     settings: AppSettings
     """The configuration this application was built from.
 
-    Carried so routes can read the capacities and weights §26.2's capabilities endpoint
-    publishes without reaching for a process-global settings object — which is what lets
-    a test build an application against a different `w_aux` and have the endpoint agree."""
+    Carried so routes can read the capacities §26.2's capabilities endpoint publishes
+    without reaching for a process-global settings object — which is what lets a test
+    build an application against different windows and have the endpoint agree."""
 
     plans: PlanSource | None = None
     """Where §19.3's priced plans come from, or `None` where none can be priced.

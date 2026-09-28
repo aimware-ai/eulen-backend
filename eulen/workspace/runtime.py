@@ -15,14 +15,16 @@ from arq import ArqRedis
 from fastapi import Request
 
 from config.base import AppSettings
+from eulen.accounts.credits import CreditService
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
 from eulen.data.redis import Cache, RedisConnection
 from eulen.inference.runtime import InferenceRuntime
 from eulen.knowledge import ingest as batch_embed
 from eulen.knowledge.corpus import EmbedManyFn
+from eulen.knowledge.ingestion.metering import UploadMetering
 from eulen.knowledge.ingestion.runtime import IngestionRuntime
-from eulen.workspace.diagrams import MermaidRenderer
+from eulen.workspace.indexing import LibraryIndexer
 from eulen.workspace.ingestion import LibraryIngestor
 
 STATE_ATTRIBUTE: Final = "workspace"
@@ -37,7 +39,9 @@ class WorkspaceRuntime:
     database: Database
     storage: ObjectStorage
     ingestor: LibraryIngestor
-    diagrams: MermaidRenderer
+    indexer: LibraryIndexer
+    """Embeds a pinned passage and charges the student for it (`eulen.workspace.indexing`)."""
+
     oauth_state: Cache
     """Short-lived storage for a pending OAuth1 request token between Zotero's
     authorize redirect and its callback (§16.1) — the one piece of state a stateless
@@ -78,6 +82,7 @@ def build_workspace_runtime(
     ingestion: IngestionRuntime,
     redis: RedisConnection,
     queue: ArqRedis | None,
+    metering: CreditService,
 ) -> WorkspaceRuntime:
     """Assemble §16's workspace layer.
 
@@ -94,6 +99,12 @@ def build_workspace_runtime(
         storage=storage,
         pipeline=ingestion.pipeline,
         grobid=ingestion.grobid,
+        metering=UploadMetering(
+            credits=metering,
+            database=database,
+            ocr_engine=ingestion.pipeline.ocr_engine_name,
+            transcription_model=settings.transcription_model,
+        ),
         english_configuration=settings.retrieval_text_search_config_en,
         arabic_configuration=settings.retrieval_text_search_config_ar,
         embedding_model=settings.embedding_model,
@@ -103,9 +114,11 @@ def build_workspace_runtime(
         database=database,
         storage=storage,
         ingestor=ingestor,
-        diagrams=MermaidRenderer(
-            cdp_url=settings.diagram_render_cdp_url,
-            timeout_seconds=settings.diagram_render_timeout_seconds,
+        indexer=LibraryIndexer(
+            credits=metering,
+            database=database,
+            embedding_model=settings.embedding_model,
+            embed=embed,
         ),
         oauth_state=Cache(redis),
         queue=queue,

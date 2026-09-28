@@ -39,6 +39,7 @@ from eulen.knowledge.ingestion.jobs import (
     ingest_attachment,
     ingest_book_library,
 )
+from eulen.knowledge.ingestion.metering import UploadMetering
 from eulen.knowledge.ingestion.pipeline import Pipeline
 from eulen.knowledge.ingestion.plain import CitationParser, SpreadsheetParser, TextParser
 from eulen.knowledge.ingestion.registry import IngestionRoute
@@ -79,11 +80,12 @@ async def student(database: Database) -> uuid.UUID:
 
 
 @pytest.fixture
-def metering(database_settings: Any, redis: RedisConnection) -> CreditService:
+def metering(database_settings: Any, redis: RedisConnection, database: Database) -> CreditService:
     return CreditService(
         database_settings,
         BucketEngine(redis),
         build_cost_ledger_stream(database_settings, httpx2.AsyncClient()),
+        database=database,
         overage_purchasable=False,
     )
 
@@ -91,15 +93,20 @@ def metering(database_settings: Any, redis: RedisConnection) -> CreditService:
 def _context(
     database: Database, storage: FakeStorage, metering: CreditService, **overrides: Any
 ) -> dict[str, Any]:
+    pipeline = _pipeline()
     jobs = IngestionJobs(
         database=database,
-        credits=metering,
         attachments=AttachmentIngestor(
             database=database,
             storage=storage,  # type: ignore[arg-type]
-            pipeline=_pipeline(),
+            pipeline=pipeline,
             grobid=GrobidClient(None, httpx2.AsyncClient(), timeout_seconds=1.0),
-            credits=metering,
+            metering=UploadMetering(
+                credits=metering,
+                database=database,
+                ocr_engine=pipeline.ocr_engine_name,
+                transcription_model=None,
+            ),
             english_configuration="english",
             arabic_configuration="arabic",
         ),
@@ -144,6 +151,7 @@ async def _reserve(database: Database, metering: CreditService, student: uuid.UU
             subscription,
             action=Action.ATTACHMENT_PROCESSING,
             now=datetime.now(UTC),
+            hold=Decimal(1),
         )
     assert admission.reservation is not None
     return admission.reservation.id
@@ -179,10 +187,11 @@ async def test_a_successful_job_readies_the_row_and_closes_the_reservation(
 
     assert result == IngestStatus.READY.value
 
+    # Settled at exactly what was billed: a born-digital PDF reads no OCR page, and with no
+    # embedder configured nothing else was billed either, so the whole hold came back.
     entry = await _entry(database, reservation_id)
-    assert entry.status is LedgerStatus.RELEASED
-    assert entry.settled_credits is not None
-    assert entry.settled_credits > 0
+    assert entry.status is LedgerStatus.SETTLED
+    assert entry.charged_credits == Decimal(0)
 
 
 async def test_a_failed_job_refunds_in_full(
@@ -199,7 +208,7 @@ async def test_a_failed_job_refunds_in_full(
     result = await ingest_attachment(context, str(identifier), str(reservation_id), "en")
 
     assert result == IngestStatus.FAILED.value
-    assert (await _entry(database, reservation_id)).settled_credits == Decimal(0)
+    assert (await _entry(database, reservation_id)).charged_credits == Decimal(0)
 
 
 async def test_an_early_attempt_raises_so_arq_retries(
@@ -239,7 +248,7 @@ async def test_the_last_attempt_records_the_failure_and_refunds(
     assert stored is not None
     assert stored.ingest_status is IngestStatus.FAILED
     assert stored.error_reason == IngestErrorReason.UPLOAD_NOT_RECEIVED
-    assert (await _entry(database, reservation_id)).settled_credits == Decimal(0)
+    assert (await _entry(database, reservation_id)).charged_credits == Decimal(0)
 
 
 async def test_a_closed_reservation_is_not_closed_twice(

@@ -34,6 +34,7 @@ import asyncio
 import logging
 import sys
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from typing import Final
 
 import httpx2
@@ -42,6 +43,7 @@ from config import get_settings
 from config.base import AppSettings, ServiceRole
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
+from eulen.accounts.ledger import ModelCall, Purpose
 from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
@@ -49,7 +51,7 @@ from eulen.data.redis import RedisConnection
 from eulen.inference.client import CredentialReference, InferenceClient, InferenceError
 from eulen.inference.runtime import CREDENTIAL_ENTRY_POINT, build_inference_client
 from eulen.inference.visual_embedding import VisualEmbedder, VisualEmbeddingClient
-from eulen.knowledge.corpus import EmbedManyFn, PageEmbedFn
+from eulen.knowledge.corpus import Embedded, EmbedManyFn, PageEmbedded, PageEmbedFn
 from eulen.knowledge.ingestion.batch import BatchReport, BookLibraryIngestor
 from eulen.knowledge.ingestion.runtime import build_ingestion_runtime
 from eulen.observability import configure_observability
@@ -91,28 +93,38 @@ def build_embedder(client: InferenceClient, model: str | None) -> EmbedManyFn | 
     a different number of vectors than texts is refused for the same reason — the callers zip
     vectors onto chunks, and a short reply would put every vector after the gap on the wrong
     chunk.
+
+    **Every batch the provider answered is reported, whatever happened after it** (§18.9): a
+    document whose third batch failed still paid for its first two, and the caller charges
+    them to whoever caused the work.
     """
     if model is None or not client.is_configured:
         return None
 
-    async def embed(texts: Sequence[str]) -> tuple[list[float], ...] | None:
+    async def embed(texts: Sequence[str]) -> Embedded:
         vectors: list[list[float]] = []
+        calls: list[ModelCall] = []
         try:
             for start in range(0, len(texts), EMBEDDING_BATCH):
                 batch = texts[start : start + EMBEDDING_BATCH]
+                started = datetime.now(UTC)
                 answered = await client.embed(batch, model=model)
-                if len(answered) != len(batch):
+                calls.append(answered.as_model_call(Purpose.EMBEDDING, occurred_at=started))
+                if len(answered.vectors) != len(batch):
                     logger.warning(
                         "Embedding answered the wrong number of vectors; the document is "
                         "indexed lexically only",
-                        extra={"embedding_sent": len(batch), "embedding_received": len(answered)},
+                        extra={
+                            "embedding_sent": len(batch),
+                            "embedding_received": len(answered.vectors),
+                        },
                     )
-                    return None
-                vectors.extend(answered)
+                    return Embedded(vectors=None, calls=tuple(calls))
+                vectors.extend(answered.vectors)
         except InferenceError:
             logger.warning("Embedding unavailable; the corpus is indexed lexically only")
-            return None
-        return tuple(vectors)
+            return Embedded(vectors=None, calls=tuple(calls))
+        return Embedded(vectors=tuple(vectors), calls=tuple(calls))
 
     return embed
 
@@ -131,13 +143,23 @@ def build_page_embedder(embedder: VisualEmbedder, model: str | None) -> PageEmbe
     if model is None or not embedder.is_configured:
         return None
 
-    async def embed_page(image: bytes, text: str | None) -> list[float] | None:
+    async def embed_page(image: bytes, text: str | None) -> PageEmbedded:
+        started = datetime.now(UTC)
         try:
             result = await embedder.embed_document(image=image, text=text)
         except InferenceError:
             logger.warning("Visual embedding unavailable; this page is not visually rankable")
-            return None
-        return list(result.vector)
+            return PageEmbedded(vector=None, call=None)
+        return PageEmbedded(
+            vector=list(result.vector),
+            call=ModelCall(
+                purpose=Purpose.EMBEDDING,
+                model_requested=model,
+                model_served=model,
+                occurred_at=started,
+                input_tokens=result.input_tokens,
+            ),
+        )
 
     return embed_page
 
@@ -169,13 +191,14 @@ async def run(settings: AppSettings) -> BatchReport:
             manifest_key=ingestion.manifest_key,
             # §18.9 Group C's largest single line is billed per page by a hosted engine, and
             # this is the process that spends it — so this is the process that files it
-            # (§25.2). The bucket engine is one this service never touches:
-            # `record_vendor_call` moves no bucket by definition, there being no student to
-            # charge for a textbook that enters the corpus for everyone.
+            # (§25.2), with every embedding the textbook cost beside it. The bucket engine is
+            # one this service never touches: a textbook enters the corpus for everyone, so
+            # there is no student to charge and every row is streamed as Eulen's.
             metering=CreditService(
                 settings,
                 BucketEngine(RedisConnection(settings)),
                 build_cost_ledger_stream(settings, client),
+                database=database,
                 overage_purchasable=False,
             ),
             english_configuration=settings.retrieval_text_search_config_en,

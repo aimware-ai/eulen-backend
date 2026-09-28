@@ -80,6 +80,7 @@ def collaborators(
             settings,
             BucketEngine(RedisConnection(settings)),
             CostLedgerStream(client, api_url=None, token=None, datasource="unused"),
+            database=database,
             overage_purchasable=False,
         ),
         admission=None,

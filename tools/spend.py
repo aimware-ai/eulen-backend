@@ -19,11 +19,12 @@ register cannot be corrected in afterwards. `CostEvent` refuses the opposite mis
 student-attributed row carrying a development activity — so neither path can produce the
 other's rows by accident.
 
-**Pricing comes from `TokenRates` and `VendorRates`, the same objects the settle path
-uses.** A recorder with its own arithmetic would eventually disagree with the ledger it is
-meant to be summable against, and "product and development cost are one `GROUP BY` apart"
-is only true if both are priced identically. Both resolvers live in
-`eulen.accounts.ledger`, so there is one place that decides what a token and a page cost.
+**Pricing comes from `eulen.pricing.Meter`, the same object the settle path uses.** A
+recorder with its own arithmetic would eventually disagree with the ledger it is meant to be
+summable against, and "product and development cost are one `GROUP BY` apart" is only true
+if both are priced identically — by the catalog entry in force when each call started. A
+vendor the catalog does not price (an evaluation arm's Exa or Tavily) is recorded with its
+units and no price, never a guessed one.
 
 **It records both cost shapes, because Group D spends in both.** Three of the eight
 activities buy tokens — Tier 2's judge, the load test, the prefix-cache measurement — and
@@ -47,8 +48,7 @@ from typing import Any, Final
 import httpx2
 
 from config.base import AppSettings
-from eulen.accounts.ledger import Purpose, TokenRates, VendorRates, token_rates_from
-from eulen.accounts.ledger import vendor_rates_from as _vendor_rates_from
+from eulen.accounts.ledger import Purpose
 from eulen.analytics.activity import Activity, ActivityMisattributedError
 from eulen.analytics.tinybird import (
     CostEvent,
@@ -58,6 +58,9 @@ from eulen.analytics.tinybird import (
     build_cost_ledger_stream,
 )
 from eulen.analytics.vendors import Vendor, VendorUnit, unit_for
+from eulen.pricing.catalog import UnpricedVendorError, default_catalog
+from eulen.pricing.meter import Meter
+from eulen.pricing.readiness import meter_for
 
 logger = logging.getLogger(__name__)
 
@@ -144,10 +147,10 @@ class DevelopmentSpend:
     def __init__(
         self,
         stream: CostLedgerStream,
-        rates: TokenRates,
+        meter: Meter,
         *,
         activity: Activity,
-        vendor_rates: VendorRates | None = None,
+        model: str | None,
     ) -> None:
         if activity is Activity.PRODUCT:
             raise ActivityMisattributedError(
@@ -156,14 +159,13 @@ class DevelopmentSpend:
                 "write the product's own value would make that separation unrecoverable."
             )
         self._stream = stream
-        self._rates = rates
-        # An empty mapping rather than a refusal, so a token-only activity can build a
-        # recorder without naming vendor prices it will never use. A vendor call recorded
-        # against it is then unpriced, which is exactly what "nobody told this process the
-        # price" means and is reported as such rather than as zero.
-        self._vendor_rates = vendor_rates if vendor_rates is not None else VendorRates({})
+        self._meter = meter
+        self._model = model
+        """The model a token call is priced as unless it names its own — the deployment's
+        configured inference model, which is what every harness here calls."""
         self._activity = activity
         self._total = Usage()
+        self._cost = Decimal(0)
         self._calls = 0
         self._vendors: dict[Vendor, VendorTally] = {}
 
@@ -182,15 +184,18 @@ class DevelopmentSpend:
 
     @property
     def cost_usd(self) -> Decimal:
-        """The run's real dollar cost, at the configured provider rates."""
-        return self._rates.cost_usd(
-            input_tokens=self._total.input_tokens,
-            cached_input_tokens=self._total.cached_input_tokens,
-            output_tokens=self._total.output_tokens,
-        )
+        """The run's real dollar cost: each call at the catalogued price in force when it
+        started, summed — not the total re-priced, which a price change mid-run would
+        misstate."""
+        return self._cost
 
     async def record(
-        self, usage: Usage, *, purpose: Purpose = Purpose.CHAT, at: datetime | None = None
+        self,
+        usage: Usage,
+        *,
+        purpose: Purpose = Purpose.CHAT,
+        at: datetime | None = None,
+        model: str | None = None,
     ) -> bool:
         """Append one call's spend. Returns whether it reached the stream.
 
@@ -199,14 +204,30 @@ class DevelopmentSpend:
         `activity = retrieval_eval_tier2`", in §32.72's own words. The two axes stay
         orthogonal: the purpose says what kind of call it was, the activity says what it
         was for.
+
+        Priced as `model`, or the recorder's default model; a call with neither cannot be
+        priced, and a model call is never recorded unpriced, so that is refused.
         """
         if usage.empty:
             return False
+        priced_as = model if model is not None else self._model
+        if priced_as is None:
+            raise ValueError("A model call needs a model to be priced as.")
+        started = at if at is not None else datetime.now(UTC)
+        priced = self._meter.price_call(
+            model_requested=priced_as,
+            model_served=priced_as,
+            at=started,
+            input_tokens=usage.input_tokens,
+            cached_input_tokens=usage.cached_input_tokens,
+            output_tokens=usage.output_tokens,
+        )
         self._total = self._total + usage
+        self._cost += priced.usd
         self._calls += 1
         return await self._stream.record(
             CostEvent(
-                occurred_at=at if at is not None else datetime.now(UTC),
+                occurred_at=started,
                 purpose=purpose.value,
                 activity=self._activity,
                 measure=TokenMeasure(
@@ -219,11 +240,10 @@ class DevelopmentSpend:
                 user_id=None,
                 reservation_id=None,
                 action=None,
-                real_cost_usd=self._rates.cost_usd(
-                    input_tokens=usage.input_tokens,
-                    cached_input_tokens=usage.cached_input_tokens,
-                    output_tokens=usage.output_tokens,
-                ),
+                real_cost_usd=priced.usd,
+                provider=self._meter.key(priced_as).provider,
+                model=priced.model_served,
+                price_version=priced.price_version,
             )
         )
 
@@ -259,8 +279,16 @@ class DevelopmentSpend:
         """
         if tally.unreported_units == 0:
             return tally.reported_usd
-        rate_priced = self._vendor_rates.cost_usd(tally.vendor, tally.unreported_units)
+        rate_priced = self._vendor_cost(tally.vendor, tally.unreported_units)
         return None if rate_priced is None else tally.reported_usd + rate_priced
+
+    def _vendor_cost(self, vendor: Vendor, units: int) -> Decimal | None:
+        """`units` of `vendor` at the catalogued price in force now, or `None` where the
+        catalog does not price that vendor."""
+        try:
+            return self._meter.price_vendor(vendor, units, datetime.now(UTC)).usd
+        except UnpricedVendorError:
+            return None
 
     async def record_vendor(
         self,
@@ -301,7 +329,7 @@ class DevelopmentSpend:
                 real_cost_usd=(
                     reported_cost_usd
                     if reported_cost_usd is not None
-                    else self._vendor_rates.cost_usd(vendor, units)
+                    else self._vendor_cost(vendor, units)
                 ),
             )
         )
@@ -342,31 +370,15 @@ class DevelopmentSpend:
         }
 
 
-def rates_from(settings: AppSettings) -> TokenRates:
-    """Provider token pricing, from the one configuration surface (§25.2).
-
-    A thin alias onto `eulen.accounts.ledger.token_rates_from`, kept because several
-    harnesses import this name. The arithmetic used to live here in a second copy, which is
-    precisely how the offline recorder and the settle path would have come to price a
-    `usage` block differently — and "one `GROUP BY` apart" only holds while they do not.
-    """
-    return token_rates_from(settings)
-
-
-def vendor_rates_from(settings: AppSettings) -> VendorRates:
-    """Per-unit vendor pricing, from the same surface (§18.9 Groups C, D, F)."""
-    return _vendor_rates_from(settings)
-
-
 def recorder(
     settings: AppSettings, http: httpx2.AsyncClient, activity: Activity
 ) -> DevelopmentSpend:
-    """Build a recorder for one offline activity, priced for both cost shapes."""
+    """Build a recorder for one offline activity, priced by the deployment's catalog."""
     return DevelopmentSpend(
         build_cost_ledger_stream(settings, http),
-        token_rates_from(settings),
+        meter_for(settings, default_catalog()),
         activity=activity,
-        vendor_rates=_vendor_rates_from(settings),
+        model=settings.inference_model,
     )
 
 
@@ -395,7 +407,7 @@ def usage_from(block: Any) -> Usage:
     return Usage(
         # `prompt_tokens` is the total; the ledger's `input_tokens` is the **uncached
         # remainder**, because adding the two would bill the cached portion twice
-        # (`TokenRates.cost_usd`).
+        # (`ModelPrice.cost_usd`).
         input_tokens=max(prompt - cached, 0),
         cached_input_tokens=cached,
         output_tokens=completion,
@@ -425,8 +437,6 @@ __all__ = [
     "Usage",
     "Vendor",
     "VendorTally",
-    "rates_from",
     "recorder",
     "usage_from",
-    "vendor_rates_from",
 ]

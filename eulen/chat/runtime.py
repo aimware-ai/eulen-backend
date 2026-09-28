@@ -19,12 +19,14 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Final
 
 from arq import ArqRedis
 from fastapi import Request
 
 from config.base import AppSettings
+from eulen.accounts.ledger import Purpose
 from eulen.chat.compaction import SummaryCache
 from eulen.chat.streaming import (
     GenerationStream,
@@ -39,6 +41,7 @@ from eulen.data.redis import Cache, RedisConnection
 from eulen.inference.client import InferenceError
 from eulen.inference.metered import MeteredInference
 from eulen.inference.runtime import InferenceRuntime
+from eulen.knowledge.corpus import Embedded
 from eulen.knowledge.ingestion.runtime import IngestionRuntime
 from eulen.knowledge.runtime import KnowledgeRuntime
 
@@ -188,19 +191,25 @@ def build_embedder(settings: AppSettings, inference: InferenceRuntime) -> EmbedF
 
     Returns `None` rather than a function that raises, so the absence is a value the
     ranking can branch on instead of an exception every caller has to catch. A provider
-    that is configured but unreachable is a different case and lands as `None` per call —
+    that is configured but unreachable is a different case and lands as no vector per call —
     §11.6 degrades on both.
+
+    **The call it made comes back with the vector**, because the provider billed it and the
+    caller knows whose it was: a turn's query, a Deep Research search, a remembered fact
+    are each charged to the student action that caused them (§18.9).
     """
     model = settings.embedding_model
     if model is None or not inference.metered.client.is_configured:
         return None
 
-    async def embed(text: str) -> list[float] | None:
+    async def embed(text: str) -> Embedded:
+        started = datetime.now(UTC)
         try:
-            vectors = await inference.metered.client.embed((text,), model=model)
+            answered = await inference.metered.client.embed((text,), model=model)
         except InferenceError:
             logger.warning("Embedding unavailable; ranking without the vector arm")
-            return None
-        return list(vectors[0]) if vectors else None
+            return Embedded(vectors=None, calls=())
+        call = answered.as_model_call(Purpose.EMBEDDING, occurred_at=started)
+        return Embedded(vectors=answered.vectors or None, calls=(call,))
 
     return embed

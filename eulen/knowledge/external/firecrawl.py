@@ -54,6 +54,7 @@ from dataclasses import dataclass, field
 from typing import Any, Final
 
 from firecrawl import AsyncFirecrawl
+from firecrawl.v2.types import PDFParser
 
 from eulen.knowledge.external.credibility import normalise_doi
 
@@ -93,6 +94,12 @@ class ScrapedPage:
     status: int = 200
     change_status: str | None = None
     """`new`, `same`, `changed` or `removed` where `changeTracking` answered (§10.10)."""
+
+    credits: int = 1
+    """The Firecrawl credits this scrape consumed, as the response reports them
+    (`metadata.creditsUsed`) — the unit Firecrawl bills and Eulen charges (§18.6). A
+    document with no usable HTML was still billed, which is why `html` may be empty here
+    rather than the whole page being `None`."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,9 +222,17 @@ class FirecrawlClient:
     alternative is Eulen maintaining a hand-rolled client for an API it does not own.
     """
 
-    def __init__(self, api_key: str | None, *, timeout_seconds: float) -> None:
+    def __init__(self, api_key: str | None, *, timeout_seconds: float, pdf_max_pages: int) -> None:
         self._timeout = timeout_seconds
+        self._pdf_max_pages = pdf_max_pages
         self._client: AsyncFirecrawl | None = AsyncFirecrawl(api_key=api_key) if api_key else None
+
+    @property
+    def scrape_credit_bound(self) -> int:
+        """The most credits one scrape can consume: one for the page, and one per PDF page
+        parsed, which the parser is capped at (`FIRECRAWL_PDF_MAX_PAGES`). Every other modifier that
+        costs credits — JSON, extraction, screenshots — is never requested."""
+        return 1 + self._pdf_max_pages
 
     @property
     def is_configured(self) -> bool:
@@ -239,25 +254,34 @@ class FirecrawlClient:
         plain request cannot: a headless browser fleet, residential egress, and challenge
         handling. None of that is Eulen's to operate.
 
-        Returns `None` where the call produced no HTML. A vendor that answered without
-        content is `empty` from the caller's side; a vendor that failed raises, and the
-        caller records `error` — §10.11 keeps those apart.
+        Returns `None` only where Firecrawl returned no document, which it does not bill. A
+        document it returned is billed whatever it held — an error page, a page with no
+        markup — so it comes back with its `credits` and an `html` that may be empty; the
+        caller reads an empty `html` as `empty` and still charges the credits. A vendor that
+        failed raises, and the caller records `error` — §10.11 keeps those apart.
         """
         formats: list[Any] = [RAW_HTML_FORMAT]
         if track_changes:
             formats.append({"type": CHANGE_TRACKING_FORMAT, "modes": ["git-diff"]})
+        # A PDF is billed a credit per page parsed, so an uncapped parser makes one scrape's
+        # cost the length of whatever document a URL happens to point at (§18.9).
+        parsers = [PDFParser(max_pages=self._pdf_max_pages)] if self._pdf_max_pages else []
         document = await asyncio.wait_for(
-            self._require().scrape(url, formats=formats), timeout=self._timeout
+            self._require().scrape(url, formats=formats, parsers=parsers),
+            timeout=self._timeout,
         )
+        if document is None:
+            return None
         html = _string(getattr(document, "raw_html", None)) or _string(
             getattr(document, "html", None)
         )
-        if not html:
-            return None
+        metadata = getattr(document, "metadata", None)
         return ScrapedPage(
             url=url,
             html=html,
+            status=_status(metadata),
             change_status=_change_status(getattr(document, "change_tracking", None)),
+            credits=_credits_used(metadata),
         )
 
     async def search(self, query: str, *, limit: int) -> tuple[SearchHit, ...]:
@@ -395,6 +419,23 @@ class FirecrawlUnavailableError(RuntimeError):
             "Firecrawl is not configured. Check `is_configured` before calling — an "
             "unconfigured rung is skipped and recorded, never searched."
         )
+
+
+def _credits_used(metadata: object) -> int:
+    """The credits a returned document consumed: its own `credits_used` where the response
+    reports one, and otherwise the documented one credit a returned page costs."""
+    reported = getattr(metadata, "credits_used", None)
+    if isinstance(reported, int) and not isinstance(reported, bool) and reported >= 0:
+        return reported
+    return 1
+
+
+def _status(metadata: object) -> int:
+    """The origin's status as Firecrawl reports it, `200` where it reports none."""
+    reported = getattr(metadata, "status_code", None)
+    if isinstance(reported, int) and not isinstance(reported, bool) and 100 <= reported < 600:
+        return reported
+    return 200
 
 
 def _string(value: object) -> str:

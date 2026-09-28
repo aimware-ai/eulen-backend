@@ -64,6 +64,7 @@ EXPECTED_TABLES = {
     "scheduled_tasks",
     "task_runs",
     "credit_ledger",
+    "ledger_lines",
     "notifications",
 }
 """§25.4's own list, restated as the assertion it is.
@@ -71,8 +72,8 @@ EXPECTED_TABLES = {
 "`users` minus credentials, `threads`, `messages` including soft-deleted rows,
 `turn_requests` (every submission, including those withdrawn or refused), `generations`,
 `message_citations`, `user_memories` including superseded rows,
-`library_items`, `documents` with revisions, `scheduled_tasks` and runs, `credit_ledger`,
-`notifications`."
+`library_items`, `documents` with revisions, `scheduled_tasks` and runs, `credit_ledger`
+with its `ledger_lines`, `notifications`."
 """
 
 

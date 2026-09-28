@@ -56,7 +56,7 @@ def test_a_unit_is_answered_metered_and_settled_at_its_pinned_effort(
     assert {row["arm"] for row in rows} == {"xhigh"}
     assert all(row["error"] is None and row["answer"] for row in rows)
     assert {row["ledger_status"] for row in rows} == {"settled"}
-    assert all(row["settled_credits"] is not None for row in rows)
+    assert all(row["charged_credits"] is not None for row in rows)
     assert _efforts(recorder) == ["xhigh"] * 3
     assert {row["wire_effort"] for row in rows} == {"xhigh"}
 

@@ -29,6 +29,7 @@ from sqlalchemy import select
 from eulen.data.engine import Database
 from eulen.data.objects import sha256_digest
 from eulen.knowledge import ranking
+from eulen.knowledge.corpus import Embedded, PageEmbedded
 from eulen.knowledge.ingestion.batch import BookLibraryIngestor
 from eulen.knowledge.ingestion.pipeline import Pipeline
 from eulen.knowledge.ingestion.plain import CitationParser, SpreadsheetParser, TextParser
@@ -588,6 +589,7 @@ def test_the_report_summarises_a_run_in_countable_terms() -> None:
         "ingest_chunks": 4,
         "ingest_ocr_pages": 2,
         "ingest_visual_pages": 3,
+        "ingest_paused": 0,
     }
 
 
@@ -611,12 +613,13 @@ async def test_chunks_and_pages_are_embedded_and_a_failed_page_is_left_out(
     )
     embedded_pages: list[str | None] = []
 
-    async def embed(texts: Sequence[str]) -> tuple[list[float], ...] | None:
-        return tuple([0.1] * 1024 for _ in texts)
+    async def embed(texts: Sequence[str]) -> Embedded:
+        return Embedded(vectors=tuple([0.1] * 1024 for _ in texts), calls=())
 
-    async def embed_page(image: bytes, text: str | None) -> list[float] | None:
+    async def embed_page(image: bytes, text: str | None) -> PageEmbedded:
         embedded_pages.append(text)
-        return None if len(embedded_pages) == 2 else [0.2] * 2048
+        vector = None if len(embedded_pages) == 2 else [0.2] * 2048
+        return PageEmbedded(vector=vector, call=None)
 
     ingestor = replace(
         _ingestor(database, storage),
@@ -649,8 +652,8 @@ async def test_an_embedder_that_answers_nothing_leaves_the_chunks_lexical(
         {MANIFEST_KEY: _manifest(_record()), "src/uoj-bio-101.pdf": born_digital_pdf(LINES)}
     )
 
-    async def unavailable(texts: Any) -> None:
-        return None
+    async def unavailable(texts: Any) -> Embedded:
+        return Embedded(vectors=None, calls=())
 
     ingestor = replace(
         _ingestor(database, storage), embedding_model="text-embedder", embed=unavailable

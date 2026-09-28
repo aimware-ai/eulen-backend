@@ -33,14 +33,16 @@ from eulen.inference.structured import StructuredOutput
 from eulen.knowledge.external.pacing import KNOWN_VENDORS, SEGMENT
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.chat.conftest import InlineQueue
-from tests.eulen.inference.conftest import API_KEY, MODEL, completion_payload
+from tests.eulen.inference.conftest import API_KEY, MODEL, OUTPUT_CAPS, completion_payload
 
 
 @pytest.fixture
 def api_settings(api_settings: AppSettings) -> AppSettings:
     """The suite's settings, with every outbound retrieval vendor switched off."""
     return api_settings.model_copy(
-        update={"disabled_retrieval_providers": tuple(sorted(KNOWN_VENDORS))}
+        update={
+            "disabled_retrieval_providers": tuple(sorted(KNOWN_VENDORS)),
+        }
     )
 
 
@@ -181,6 +183,7 @@ def install(
         timeout_seconds=10.0,
         max_retries=0,
         attachment_byte_budget=65_536,
+        max_output_tokens=OUTPUT_CAPS,
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(provider.respond)),
     )
     swapped = replace(

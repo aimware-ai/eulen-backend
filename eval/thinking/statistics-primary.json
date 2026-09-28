@@ -707,8 +707,6 @@
       "usd_per_turn_mean": 0.0005141641666666667,
       "usd_per_conversation_mean": 0.0015424925,
       "complete_conversations": 24,
-      "settled_credits_mean": 2.954966513888889,
-      "estimated_credits_mean": 3.6999999999999997,
       "answer_words_mean": 472.7083333333333,
       "grounded_rate": 0.4583333333333333,
       "by_language": {
@@ -750,8 +748,6 @@
       "usd_per_turn_mean": 0.0016720375,
       "usd_per_conversation_mean": 0.0050161125,
       "complete_conversations": 24,
-      "settled_credits_mean": 9.60941086111111,
-      "estimated_credits_mean": 3.6999999999999997,
       "answer_words_mean": 438.9583333333333,
       "grounded_rate": 0.4027777777777778,
       "by_language": {
@@ -793,8 +789,6 @@
       "usd_per_turn_mean": 0.0009252616666666669,
       "usd_per_conversation_mean": 0.0027757849999999994,
       "complete_conversations": 24,
-      "settled_credits_mean": 5.317595777777778,
-      "estimated_credits_mean": 3.6999999999999997,
       "answer_words_mean": 491.69444444444446,
       "grounded_rate": 0.4583333333333333,
       "by_language": {
@@ -836,8 +830,6 @@
       "usd_per_turn_mean": 0.0009083716666666667,
       "usd_per_conversation_mean": 0.002725115,
       "complete_conversations": 24,
-      "settled_credits_mean": 5.2205268333333334,
-      "estimated_credits_mean": 3.6999999999999997,
       "answer_words_mean": 465.6666666666667,
       "grounded_rate": 0.4305555555555556,
       "by_language": {
@@ -879,8 +871,6 @@
       "usd_per_turn_mean": 0.0013142091666666666,
       "usd_per_conversation_mean": 0.0039426274999999995,
       "complete_conversations": 24,
-      "settled_credits_mean": 7.5529262500000005,
-      "estimated_credits_mean": 3.6999999999999997,
       "answer_words_mean": 404.34722222222223,
       "grounded_rate": 0.4027777777777778,
       "by_language": {
@@ -922,8 +912,6 @@
       "usd_per_turn_mean": 0.0008549033333333333,
       "usd_per_conversation_mean": 0.00256471,
       "complete_conversations": 24,
-      "settled_credits_mean": 4.913237555555556,
-      "estimated_credits_mean": 3.6999999999999997,
       "answer_words_mean": 477.69444444444446,
       "grounded_rate": 0.4166666666666667,
       "by_language": {
@@ -965,8 +953,6 @@
       "usd_per_turn_mean": 0.0016545358333333335,
       "usd_per_conversation_mean": 0.004963607500000001,
       "complete_conversations": 24,
-      "settled_credits_mean": 9.508826541666668,
-      "estimated_credits_mean": 3.6999999999999997,
       "answer_words_mean": 457.59722222222223,
       "grounded_rate": 0.3472222222222222,
       "by_language": {
@@ -983,154 +969,146 @@
     }
   },
   "subscription_projection": {
-    "_what": "Cost to Eulen of one fully exhausted general-pool window, per tier and per arm. Turns per window are identical across arms because the charge is.",
-    "charged_credits_per_turn": 3.7,
-    "credit_cost_usd": 0.000257,
-    "turns_per_window": {
+    "_what": "What one turn at each arm charges, and how many turns each tier's general-pool window buys at that arm. The window's cost to Eulen is its capacity at the credit's price whatever the arm, because every turn is charged its cost.",
+    "credit_usd": 0.001,
+    "usd_per_exhausted_window": {
       "idle": {
-        "five_hour": 78.9,
-        "five_day": 256.8
+        "five_hour": 0.123,
+        "five_day": 0.4
       },
       "mach": {
-        "five_hour": 197.6,
-        "five_day": 642.2
+        "five_hour": 0.203,
+        "five_day": 0.66
       },
       "escape": {
-        "five_hour": 474.1,
-        "five_day": 1541.1
+        "five_hour": 0.627,
+        "five_day": 2.04
       }
     },
     "by_arm": {
       "none": {
         "usd_per_turn": 0.000514,
-        "settled_credits_per_turn": 2.95,
-        "absorbed_credits_per_turn": 0.0,
-        "usd_per_exhausted_window": {
+        "credits_per_turn": 0.514,
+        "turns_per_window": {
           "idle": {
-            "five_hour": 0.0406,
-            "five_day": 0.132
+            "five_hour": 239.2,
+            "five_day": 778.0
           },
           "mach": {
-            "five_hour": 0.1016,
-            "five_day": 0.3302
+            "five_hour": 394.8,
+            "five_day": 1283.6
           },
           "escape": {
-            "five_hour": 0.2437,
-            "five_day": 0.7924
+            "five_hour": 1219.5,
+            "five_day": 3967.6
           }
         }
       },
       "max": {
         "usd_per_turn": 0.001672,
-        "settled_credits_per_turn": 9.61,
-        "absorbed_credits_per_turn": 5.91,
-        "usd_per_exhausted_window": {
+        "credits_per_turn": 1.672,
+        "turns_per_window": {
           "idle": {
-            "five_hour": 0.132,
-            "five_day": 0.4293
+            "five_hour": 73.6,
+            "five_day": 239.2
           },
           "mach": {
-            "five_hour": 0.3303,
-            "five_day": 1.0737
+            "five_hour": 121.4,
+            "five_day": 394.7
           },
           "escape": {
-            "five_hour": 0.7926,
-            "five_day": 2.5767
+            "five_hour": 375.0,
+            "five_day": 1220.1
           }
         }
       },
       "medium": {
         "usd_per_turn": 0.000925,
-        "settled_credits_per_turn": 5.32,
-        "absorbed_credits_per_turn": 1.62,
-        "usd_per_exhausted_window": {
+        "credits_per_turn": 0.925,
+        "turns_per_window": {
           "idle": {
-            "five_hour": 0.073,
-            "five_day": 0.2376
+            "five_hour": 132.9,
+            "five_day": 432.3
           },
           "mach": {
-            "five_hour": 0.1828,
-            "five_day": 0.5942
+            "five_hour": 219.4,
+            "five_day": 713.3
           },
           "escape": {
-            "five_hour": 0.4386,
-            "five_day": 1.4259
+            "five_hour": 677.6,
+            "five_day": 2204.8
           }
         }
       },
       "minimal": {
         "usd_per_turn": 0.000908,
-        "settled_credits_per_turn": 5.22,
-        "absorbed_credits_per_turn": 1.52,
-        "usd_per_exhausted_window": {
+        "credits_per_turn": 0.908,
+        "turns_per_window": {
           "idle": {
-            "five_hour": 0.0717,
-            "five_day": 0.2332
+            "five_hour": 135.4,
+            "five_day": 440.3
           },
           "mach": {
-            "five_hour": 0.1795,
-            "five_day": 0.5833
+            "five_hour": 223.5,
+            "five_day": 726.6
           },
           "escape": {
-            "five_hour": 0.4306,
-            "five_day": 1.3999
+            "five_hour": 690.2,
+            "five_day": 2245.8
           }
         }
       },
       "high": {
         "usd_per_turn": 0.001314,
-        "settled_credits_per_turn": 7.55,
-        "absorbed_credits_per_turn": 3.85,
-        "usd_per_exhausted_window": {
+        "credits_per_turn": 1.314,
+        "turns_per_window": {
           "idle": {
-            "five_hour": 0.1037,
-            "five_day": 0.3374
+            "five_hour": 93.6,
+            "five_day": 304.4
           },
           "mach": {
-            "five_hour": 0.2596,
-            "five_day": 0.8439
+            "five_hour": 154.5,
+            "five_day": 502.2
           },
           "escape": {
-            "five_hour": 0.623,
-            "five_day": 2.0253
+            "five_hour": 477.1,
+            "five_day": 1552.3
           }
         }
       },
       "low": {
         "usd_per_turn": 0.000855,
-        "settled_credits_per_turn": 4.91,
-        "absorbed_credits_per_turn": 1.21,
-        "usd_per_exhausted_window": {
+        "credits_per_turn": 0.855,
+        "turns_per_window": {
           "idle": {
-            "five_hour": 0.0675,
-            "five_day": 0.2195
+            "five_hour": 143.9,
+            "five_day": 467.9
           },
           "mach": {
-            "five_hour": 0.1689,
-            "five_day": 0.549
+            "five_hour": 237.5,
+            "five_day": 772.0
           },
           "escape": {
-            "five_hour": 0.4053,
-            "five_day": 1.3175
+            "five_hour": 733.4,
+            "five_day": 2386.2
           }
         }
       },
       "xhigh": {
         "usd_per_turn": 0.001655,
-        "settled_credits_per_turn": 9.51,
-        "absorbed_credits_per_turn": 5.81,
-        "usd_per_exhausted_window": {
+        "credits_per_turn": 1.655,
+        "turns_per_window": {
           "idle": {
-            "five_hour": 0.1306,
-            "five_day": 0.4248
+            "five_hour": 74.3,
+            "five_day": 241.8
           },
           "mach": {
-            "five_hour": 0.3269,
-            "five_day": 1.0625
+            "five_hour": 122.7,
+            "five_day": 398.9
           },
           "escape": {
-            "five_hour": 0.7843,
-            "five_day": 2.5498
+            "five_hour": 379.0,
+            "five_day": 1233.0
           }
         }
       }

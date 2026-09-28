@@ -11,10 +11,11 @@ A retried attachment job finds a `ready` row and returns; a retried batch run fi
 document's recorded content digest unchanged and skips it. At-least-once execution is assumed,
 so safety comes from the key rather than from the queue.
 
-**The reservation is settled by the job, not by the request.** `POST /v1/attachments` reserves
-the attachment-processing weight where the student is present and a refusal can name its
-binding window (§18.8); the work happens here, so this is where the reservation closes at full
-weight on success and returns in full on failure (§18.5, §29.2).
+**The reservation is settled by the job, not by the request.** `POST /v1/attachments` opens
+the upload's hold where the student is present and a refusal can name its binding window
+(§18.8); the work happens here, so this is where the hold is topped up before each billed step
+and closes — charged exactly what was billed on success, returned in full on failure (§18.5,
+§18.6, §29.2).
 
 **The last attempt recognises itself**, because ARQ exposes no failure hook. §24.3 requires that
 *"a job that exhausts retries writes a durable failure record and, where a student is waiting on
@@ -32,8 +33,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Final
 
-from eulen.accounts.credits import CreditService
-from eulen.accounts.ledger import reservation_for
+from eulen.accounts.ledger import Reservation, reservation_for
+from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat.attachments import Attachment, IngestStatus
 from eulen.chat.ingestion import (
@@ -61,7 +62,6 @@ class IngestionJobs:
     """Everything both jobs need, assembled once per worker process."""
 
     database: Database
-    credits: CreditService
     attachments: AttachmentIngestor
     library: BookLibraryIngestor
     max_tries: int = 5
@@ -96,18 +96,44 @@ async def ingest_attachment(
     """
     jobs = _jobs(ctx)
     identifier = uuid.UUID(attachment_id)
+    held = await _held(jobs, identifier, reservation_id)
     try:
-        result = await jobs.attachments.run(identifier, language=language)
+        result = await jobs.attachments.run(
+            identifier,
+            language=language,
+            subscription=held[0] if held is not None else None,
+            reservation=held[1] if held is not None else None,
+        )
     except ObjectNotUploadedError:
         if int(ctx.get("job_try", 1)) < jobs.max_tries:
             raise
         await _abandon(jobs, identifier, reservation_id)
         return IngestStatus.FAILED.value
+    except BaseException:
+        # A defect or a cancelled worker: the run failed on Eulen's side, so the hold goes back
+        # in full (§20.5) and the exception is the worker's to report.
+        await _close_reservation(jobs, identifier, reservation_id, succeeded=False)
+        raise
 
     await _close_reservation(
         jobs, identifier, reservation_id, succeeded=result.status is IngestStatus.READY
     )
     return result.status.value
+
+
+async def _held(
+    jobs: IngestionJobs, attachment_id: uuid.UUID, reservation_id: str
+) -> tuple[Subscription, Reservation] | None:
+    """The upload's open hold and its payer, or `None` where there is none to top up."""
+    async with jobs.database.session() as session:
+        attachment = await session.get(Attachment, attachment_id)
+        if attachment is None:
+            return None
+        reservation = await reservation_for(session, uuid.UUID(reservation_id))
+        if reservation is None:
+            return None
+        subscription = await resolve_subscription(session, attachment.owner_user_id)
+    return subscription, reservation
 
 
 async def _abandon(jobs: IngestionJobs, attachment_id: uuid.UUID, reservation_id: str) -> None:
@@ -130,30 +156,30 @@ async def _abandon(jobs: IngestionJobs, attachment_id: uuid.UUID, reservation_id
 
 
 async def _close_reservation(
-    jobs: IngestionJobs, attachment_id: uuid.UUID, reservation_id: str, *, succeeded: bool
+    jobs: IngestionJobs,
+    attachment_id: uuid.UUID,
+    reservation_id: str,
+    *,
+    succeeded: bool,
 ) -> None:
-    """Settle or refund the upload's reservation (§18.5, §18.6, §29.2).
+    """Charge or release the upload's hold (§18.5, §18.6, §29.2).
 
-    Idempotent through `release`, which returns zero for a reservation that is not open — so a
-    retried failure handler cannot refund twice, which matters more here than anywhere else in
-    the metering path.
+    Idempotent through the ledger, which ignores an action that is not open — so a retried
+    failure handler cannot refund twice, which matters more here than anywhere else in the
+    metering path.
     """
-    async with jobs.database.session() as session:
-        attachment = await session.get(Attachment, attachment_id)
-        if attachment is None:  # pragma: no cover — the caller just read it
-            return
-        subscription = await resolve_subscription(session, attachment.owner_user_id)
-        reservation = await reservation_for(session, uuid.UUID(reservation_id))
-    if reservation is None:
-        # The reservation is already closed, or the upload endpoint could not open one. Both
-        # are states `release` would ignore anyway; returning here keeps the log honest about
+    held = await _held(jobs, attachment_id, reservation_id)
+    if held is None:
+        # The hold is already closed, or the upload endpoint could not open one. Both are
+        # states the ledger would ignore anyway; returning here keeps the log honest about
         # which happened.
         logger.info(
             "No open reservation to close for this ingestion",
             extra={"attachment_id": str(attachment_id)},
         )
         return
-    await jobs.attachments.release_reservation(subscription, reservation, succeeded=succeeded)
+    subscription, reservation = held
+    await jobs.attachments.metering.close(subscription, reservation, succeeded=succeeded)
 
 
 async def ingest_book_library(ctx: dict[str, Any]) -> str:

@@ -35,7 +35,9 @@ interactive path acquiring a licence date.
 
 from __future__ import annotations
 
+import io
 import logging
+import math
 from dataclasses import dataclass, field
 from typing import Final
 
@@ -137,6 +139,11 @@ class Extraction:
     """
 
     @property
+    def audio_seconds(self) -> int:
+        """Seconds of audio the transcription was billed for (§7.6); zero for any other route."""
+        return self.document.billed_audio_seconds
+
+    @property
     def parse_confidence(self) -> float | None:
         """The mean per-page confidence, for `corpus_documents.parse_confidence`.
 
@@ -146,6 +153,20 @@ class Extraction:
         """
         scored = [page.confidence for page in self.document.pages if page.confidence is not None]
         return sum(scored) / len(scored) if scored else None
+
+
+@dataclass(frozen=True, slots=True)
+class BillingBound:
+    """The most one file can cost to ingest, in each billed unit, before any of it is spent.
+
+    What an upload's hold is topped up to once its bytes exist (§18.5): every page a billed
+    OCR engine could be asked to read, and every second of audio a transcription could be
+    billed for. Measured locally — a page count, a container's own duration — so taking it
+    costs nothing.
+    """
+
+    ocr_pages: int
+    audio_seconds: int
 
 
 class Pipeline:
@@ -173,6 +194,12 @@ class Pipeline:
         self._chunk_overlap = chunk_overlap
         self._render_dpi = render_dpi
 
+    @property
+    def ocr_engine_name(self) -> str | None:
+        """The configured OCR engine's name — what decides whether its pages are billed
+        (`runtime.BILLED_OCR_ENGINES`) — or `None` where none is configured."""
+        return self._ocr.name if self._ocr is not None else None
+
     def available_routes(self) -> frozenset[IngestionRoute]:
         """Which routes this deployment can actually serve (§7.6's property 1, §32.44).
 
@@ -181,6 +208,38 @@ class Pipeline:
         the student has waited for it.
         """
         return frozenset(route for route, parser in self._parsers.items() if parser.available())
+
+    def billing_bound(
+        self, data: bytes, *, declared_mime: str, password: str | None = None
+    ) -> BillingBound:
+        """What ingesting `data` could at most be billed, measured before anything is billed.
+
+        A paginated source may send every page to OCR, and the bound is its page count, read
+        from the sanitised file exactly as the branch will read it; an image is one page; a
+        recording is its container's own duration, rounded up. Every other route bills
+        nothing per unit. Raises what `extract` would raise for a file that cannot be read,
+        so an unreadable upload is refused before it has held anything more.
+        """
+        sniffed = sniff(data, declared=declared_mime)
+        route = sniffed.entry.route
+        if route is IngestionRoute.PAGED:
+            from pypdf import PdfReader
+
+            hardened = sanitise_pdf(data, password=password)
+            return BillingBound(
+                ocr_pages=len(PdfReader(io.BytesIO(hardened)).pages), audio_seconds=0
+            )
+        if route is IngestionRoute.IMAGE:
+            return BillingBound(ocr_pages=1, audio_seconds=0)
+        if route is IngestionRoute.AUDIO:
+            import mutagen
+
+            recording = mutagen.File(io.BytesIO(data))
+            length = getattr(getattr(recording, "info", None), "length", None)
+            if not isinstance(length, (int, float)) or length <= 0:
+                raise DocumentParseError("audio", "the recording's duration could not be read")
+            return BillingBound(ocr_pages=0, audio_seconds=math.ceil(length))
+        return BillingBound(ocr_pages=0, audio_seconds=0)
 
     def extract(
         self,
@@ -218,7 +277,16 @@ class Pipeline:
             )
 
         document = parser.parse(data, language=language)
-        return self._finish(document, entry=entry, language=language, triage=None, images=())
+        return self._finish(
+            document,
+            entry=entry,
+            language=language,
+            triage=None,
+            images=(),
+            # An image is read by the OCR engine as its one page, and that page is billed like
+            # any page of a scan — counted here so it is charged (§18.9), which it was not.
+            ocr_pages=(1,) if route is IngestionRoute.IMAGE else (),
+        )
 
     def _paged(
         self,

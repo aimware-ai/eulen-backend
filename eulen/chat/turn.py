@@ -10,10 +10,11 @@ fixes its position:**
 2. **Refuse before reserving where region A and the turn will not fit** (§8.4). That check
    needs neither retrieval nor a model call, so it is the last thing `prepare` does and it
    costs a student nothing when it fires.
-3. **Reserve credits before the work** (§18.5), through `MeteredInference`, which refuses
+3. **Hold credits before the work** (§18.5), through `MeteredInference`, which refuses
    with the typed, honest response §18.8 requires rather than a generic error.
 4. **Classify the turn** (§10.2) — one structured call at `purpose = router`, inside the
-   reservation, so `w_aux` pays for it (§18.3) and §20.2 admits it like every other request.
+   hold, charged to the turn at what it cost (§18.3) and admitted by §20.2 like every other
+   request.
    Its `is_course_specific` reaches the client as §5.4's nudge signal, and only where the
    nudge is actually actionable.
 5. **Walk the source hierarchy** (§10.1.1), recording what every rung said (§10.11).
@@ -74,8 +75,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.entitlements import entitlements_for
 from eulen.accounts.errors import ErrorCode
-from eulen.accounts.ledger import Purpose, Reservation, TurnDimensions
-from eulen.accounts.metering import MESSAGE_ACTION
+from eulen.accounts.ledger import ModelCall, Purpose, Reservation, TurnDimensions
+from eulen.accounts.metering import MESSAGE_ACTION, AbsorbedCause
 from eulen.accounts.models import Language, ReasoningTemperature, Role, User
 from eulen.accounts.subscriptions import Subscription
 from eulen.chat import service, streaming
@@ -93,7 +94,7 @@ from eulen.inference.client import (
     StreamEvent,
     UsageReported,
 )
-from eulen.inference.metered import Attribution, MeteredInference
+from eulen.inference.metered import MeteredInference
 from eulen.inference.metered import Turn as MeteredTurn
 from eulen.inference.prompt import region_a
 from eulen.inference.reasoning import ReasoningEffort, effort_for
@@ -101,6 +102,7 @@ from eulen.inference.tokens import count_text, reconcile
 from eulen.inference.wire import Message as WireMessage
 from eulen.knowledge import citations as citation_rules
 from eulen.knowledge import corpus, events, passages, retrieval, routing
+from eulen.knowledge.corpus import Embedded
 from eulen.knowledge.runtime import KnowledgeRuntime
 from eulen.knowledge.scope import Scope
 from eulen.knowledge.silos import Silo
@@ -128,12 +130,14 @@ regeneration is platform cost (§18.9 Group B). A retry budget a student does no
 is a retry budget that has to be bounded by something other than patience.
 """
 
-EmbedFn = Callable[[str], Awaitable[list[float] | None]]
-"""How the runner obtains a query embedding, or `None` where it cannot.
+EmbedFn = Callable[[str], Awaitable[Embedded]]
+"""How the runner obtains a query embedding, and what the embedding cost.
 
 A callable rather than a client, so the turn path depends on the *capability* rather than
 on the provider — and so §11.6's degradation has somewhere honest to land: a deployment
 with no embedding model configured passes `None` and the vector arm simply does not rank.
+Whatever it returns, the calls it made are the student's cost and are charged to the turn
+(§18.9).
 
 **One embedding per turn, used twice.** The same vector ranks §11.5's memory selection and
 §10.5's retrieval, because it is the same question in both cases; embedding it twice would
@@ -217,6 +221,12 @@ class Prepared:
     situation: assembly.Situation | None = None
     """Where the turn is happening beyond who is asking (§16.5.1, §7.9): the group and its
     participants in a shared thread, and who redirected the answer this turn replaces."""
+
+    embedding_calls: tuple[ModelCall, ...] = ()
+    """The query embedding's calls, where no hold existed yet to charge them to when they
+    were made — `prepare`'s callers, which hold the turn inside `run`. `run` charges them to
+    the turn as soon as its hold is open. Empty for a conductor-run turn, whose hold existed
+    first and was charged at once (`compose`)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -424,21 +434,25 @@ class TurnRunner:
             budget=self._budget,
         )
 
-    async def embedding_for(self, query: str) -> tuple[float, ...] | None:
-        """The turn's one query vector, or `None` (§11.5, §11.6, §10.5).
+    async def embedding_for(
+        self, query: str
+    ) -> tuple[tuple[float, ...] | None, tuple[ModelCall, ...]]:
+        """The turn's one query vector, or `None`, and the calls it cost (§11.5, §11.6, §10.5).
 
         Best-effort by design and at both call sites: without it §11.5's memory ranking
         keeps its keyword and recency arms and §10.5's retrieval keeps its lexical arm.
-        Degradation, not a disabled layer.
+        Degradation, not a disabled layer. The calls are returned whatever the outcome,
+        because the provider billed them.
         """
         if self._embed is None:
-            return None
+            return None, ()
         try:
-            vector = await self._embed(query)
+            embedded = await self._embed(query)
         except Exception:
             logger.warning("Query embedding unavailable; ranking without it", exc_info=True)
-            return None
-        return tuple(vector) if vector is not None else None
+            return None, ()
+        vector = embedded.vectors[0] if embedded.vectors else None
+        return (tuple(vector) if vector is not None else None), embedded.calls
 
     async def memories(
         self,
@@ -551,8 +565,9 @@ class TurnRunner:
         content_prefix: str | None = None,
         situation: assembly.Situation | None = None,
         label: Callable[[MessageRow], str] | None = None,
+        reservation_id: uuid.UUID | None = None,
     ) -> Prepared:
-        """Everything the turn reads, gathered once its rows exist — then §8.4's floor check.
+        """Everything the turn reads, gathered once its rows exist, after §8.4's floor check.
 
         **The history is the new message's own lineage**, not the thread's present path:
         it is exactly the conversation the turn was written at the end of, whatever has
@@ -566,8 +581,12 @@ class TurnRunner:
 
         **What is left of §8.4 here is region A plus the current turn**, the one part that
         depends on neither retrieval nor memory: nothing later can make those fit, so
-        `ContextTooLargeError` here is a refusal at the first moment the answer is knowable,
-        before a student has been charged for anything.
+        `ContextTooLargeError` here is a refusal at the first moment the answer is knowable —
+        checked before the query is embedded, so a refused turn has cost nothing at all.
+
+        `reservation_id` is the turn's hold where one was taken before it was composed (the
+        conductor's); the query embedding is charged to it the moment it is made, so no
+        failure between here and the answer can lose that cost.
 
         **`catalog` and `content_prefix` are already-resolved, generic inputs** (Phase 10).
         This module knows nothing about skills as a concept; what is guaranteed here is
@@ -588,18 +607,22 @@ class TurnRunner:
             ]
         depth = sum(1 for row in history if row.role is MessageRole.USER) + 1
 
-        embedding = await self.embedding_for(content)
         effective_content = f"{content_prefix}\n\n{content}" if content_prefix else content
         if label is not None and situation is not None and situation.asker is not None:
             effective_content = assembly.attributed(effective_content, situation.asker)
+        language = language_of(user)
+        self.ensure_fits(user, effective_content)
+
+        embedding, embedding_calls = await self.embedding_for(content)
+        if reservation_id is not None:
+            for call in embedding_calls:
+                await self._metered.credits.record_use(reservation_id=reservation_id, call=call)
+            embedding_calls = ()
 
         selected: tuple[str, ...] = ()
         if not shared:
             async with self._database.session() as session:
                 selected = await self.memories(session, user.id, content, embedding)
-
-        language = language_of(user)
-        self.ensure_fits(user, effective_content)
 
         return Prepared(
             thread=thread,
@@ -621,6 +644,7 @@ class TurnRunner:
             shared=shared,
             catalog=catalog,
             situation=situation,
+            embedding_calls=embedding_calls,
         )
 
     async def prepare(
@@ -749,7 +773,10 @@ class TurnRunner:
         )
 
     async def ground(
-        self, prepared: Prepared, decision: routing.RoutingDecision
+        self,
+        prepared: Prepared,
+        decision: routing.RoutingDecision,
+        reservation_id: uuid.UUID | None = None,
     ) -> retrieval.Grounding:
         """Walk §10.1.1's hierarchy, or don't (§10.2, §10.11).
 
@@ -774,6 +801,7 @@ class TurnRunner:
             university_id=prepared.silo.university_id,
             major_id=prepared.silo.major_id,
             user_id=prepared.user_id,
+            reservation_id=reservation_id,
             scope=prepared.scope,
             shared=prepared.shared,
         )
@@ -868,15 +896,20 @@ class TurnRunner:
                 # their auxiliary calls to this turn even if the process dies mid-stream
                 # (§18.6, §9.4 rule 2).
                 await self._begin(prepared.generation_id, metered.reservation.id)
+                for call in prepared.embedding_calls:
+                    metered.record_call(call)
                 assembled: assembly.Assembly | None = None
                 held = False
                 received = False
+                generation_started: datetime | None = None
                 try:
                     _check(interrupt)
                     decision = await _racing(
                         self.classify(metered, prepared, subscription, on_queued), interrupt
                     )
-                    grounding = await _racing(self.ground(prepared, decision), interrupt)
+                    grounding = await _racing(
+                        self.ground(prepared, decision, metered.reservation.id), interrupt
+                    )
                     assembled = self.assemble(prepared, grounding)
                     await self._record_preflight(prepared, assembled, grounding, decision)
 
@@ -904,6 +937,7 @@ class TurnRunner:
                         temperature=prepared.temperature,
                     )
                     held = grounding.is_grounded
+                    generation_started = datetime.now(UTC)
                     async for event in _racing_stream(
                         metered.stream(request, on_queued=on_queued), interrupt
                     ):
@@ -923,11 +957,12 @@ class TurnRunner:
                         yield await self._publish(generation_id, streaming.delta(answer))
                 except _StoppedError:
                     stopped_by = interrupt.by if interrupt is not None else None
-                    if received and assembled is not None:
+                    if received and assembled is not None and generation_started is not None:
                         metered.record_interrupted(
                             Purpose.CHAT,
                             input_tokens=assembled.estimated_tokens,
                             output_tokens=count_text(record.answer + (record.trace or "")),
+                            started=generation_started,
                         )
                     if held and record.answer:
                         # Never verified, so never released with its citation markers.
@@ -984,9 +1019,9 @@ class TurnRunner:
         list keeps the failures, because §25.3 monitors the verification failure rate and a
         record of only successes would report zero forever.
 
-        The regeneration is **platform cost** (§18.9 Group B): it is Eulen's own error
-        rather than the student's request, so it takes `Attribution.PLATFORM`, moves no
-        bucket, and reaches §25.2's stream with no student attached.
+        The regeneration is **platform cost** (§18.9 Group B): it is Eulen's own error rather
+        than the student's request, so it is recorded as `CITATION_REGENERATION`, moves no
+        bucket, and is made only while the student's absorbed budget can cover it.
         """
         checked: tuple[citation_rules.Citation, ...] = ()
         current = answer
@@ -1036,17 +1071,19 @@ class TurnRunner:
         assembled: assembly.Assembly,
         answer: str,
     ) -> str | None:
-        """§10.12's single corrective regeneration, at platform cost (§18.9 Group B).
+        """§10.12's single corrective regeneration, at Eulen's cost (§18.9 Group B).
 
         The failed answer and the correction are **appended** to the same assembled
         context (§9.4, §32.32), so the system prompt, region B and the whole conversation
         in front of them are read from the provider's cache — a regeneration re-pays for
         its own output and for nothing else.
 
-        Returns `None` where the provider did not answer. A failed regeneration is not a
-        failed turn: the first answer still exists, and §10.12's terminal state — an
-        explicitly uncited answer — is a better outcome than an error for a student who
-        asked a question that was, in fact, answered.
+        Returns `None` where the provider did not answer, or where the student's absorbed
+        budget could not cover the call and it was not made (`AbsorbedBudgetExhaustedError`).
+        A regeneration that did not happen is not a failed turn: the first answer still
+        exists, and §10.12's terminal state — an explicitly uncited answer — is a better
+        outcome than an error for a student who asked a question that was, in fact,
+        answered.
         """
         request = InferenceRequest(
             messages=(
@@ -1059,7 +1096,9 @@ class TurnRunner:
             temperature=prepared.temperature,
         )
         try:
-            completion = await metered.complete(request, attribution=Attribution.PLATFORM)
+            completion = await metered.complete(
+                request, absorbed=AbsorbedCause.CITATION_REGENERATION
+            )
         except InferenceError:
             logger.warning(
                 "Corrective regeneration failed; degrading to an uncited answer",

@@ -10,8 +10,8 @@ the student so the judge can compare rather than guess.
 **Token effect:** roughly 200 tokens of instruction plus the existing facts it is asked
 to compare against — bounded by `COMPARISON_LIMIT`, so on the order of 350 tokens on a
 turn that fires. It runs on the internal reasoning rung (§9.5) because judgement here is
-classification, not reasoning, and it is billed to the triggering turn through `w_aux`
-(§18.3) rather than metered as a student-visible action.
+classification, not reasoning, and it is charged exactly to the triggering turn's
+retention (§18.6) rather than metered as a student-visible action.
 
 **KV cache effect:** none, and that is the point of the shape. §9.4's rule is that
 auxiliary calls **append, never prepend** — this replays the turn's unchanged system

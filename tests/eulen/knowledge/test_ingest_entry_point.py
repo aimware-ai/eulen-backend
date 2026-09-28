@@ -23,6 +23,7 @@ from config.base import AppSettings, ServiceRole
 from eulen.inference.client import InferenceClient
 from eulen.knowledge import ingest
 from eulen.knowledge.ingestion.batch import BatchReport, DocumentOutcome
+from tests.eulen.inference.conftest import OUTPUT_CAPS
 
 
 @pytest.fixture
@@ -107,6 +108,7 @@ def test_no_embedding_model_means_no_embedder(settings: AppSettings) -> None:
         timeout_seconds=1.0,
         max_retries=0,
         attachment_byte_budget=1024,
+        max_output_tokens=OUTPUT_CAPS,
     )
 
     assert ingest.build_embedder(client, None) is None
@@ -130,12 +132,15 @@ async def test_an_unreachable_provider_degrades_to_no_vectors(
         timeout_seconds=1.0,
         max_retries=0,
         attachment_byte_budget=1024,
+        max_output_tokens=OUTPUT_CAPS,
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(refuse)),
     )
     embed = ingest.build_embedder(client, "bge-m3")
     assert embed is not None
 
-    assert await embed(("a chunk of a textbook",)) is None
+    embedded = await embed(("a chunk of a textbook",))
+    assert embedded.vectors is None
+    assert embedded.calls == ()  # nothing answered, so nothing was billed
 
 
 async def test_a_reachable_provider_returns_vectors() -> None:
@@ -163,14 +168,19 @@ async def test_a_reachable_provider_returns_vectors() -> None:
         timeout_seconds=5.0,
         max_retries=0,
         attachment_byte_budget=1024,
+        max_output_tokens=OUTPUT_CAPS,
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(answer)),
     )
     embed = ingest.build_embedder(client, "bge-m3")
     assert embed is not None
 
-    vectors = await embed(("first chunk", "second chunk"))
+    embedded = await embed(("first chunk", "second chunk"))
 
-    assert vectors == ([0.1, 0.2], [0.3, 0.4])
+    assert embedded.vectors == ([0.1, 0.2], [0.3, 0.4])
+    # The call the provider billed, reported so whoever caused it can be charged (§18.9).
+    [call] = embedded.calls
+    assert call.input_tokens == 4
+    assert call.model_served == "bge-m3"
 
 
 def _route(*, limit: int, short_by: int = 0, seen: list[int] | None = None) -> InferenceClient:
@@ -207,6 +217,7 @@ def _route(*, limit: int, short_by: int = 0, seen: list[int] | None = None) -> I
         timeout_seconds=5.0,
         max_retries=0,
         attachment_byte_budget=1024,
+        max_output_tokens=OUTPUT_CAPS,
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(answer)),
     )
 
@@ -220,12 +231,13 @@ async def test_a_textbook_larger_than_one_request_still_gets_every_vector() -> N
     assert embed is not None
     chunks = tuple(f"chunk {i}" for i in range(2_600))
 
-    vectors = await embed(chunks)
+    embedded = await embed(chunks)
 
-    assert vectors is not None
-    assert [vector[0] for vector in vectors] == [float(i) for i in range(2_600)]
+    assert embedded.vectors is not None
+    assert [vector[0] for vector in embedded.vectors] == [float(i) for i in range(2_600)]
     assert max(seen) <= ingest.EMBEDDING_BATCH
     assert sum(seen) == 2_600
+    assert len(embedded.calls) == len(seen)
 
 
 async def test_a_reply_short_of_vectors_embeds_nothing() -> None:
@@ -234,7 +246,10 @@ async def test_a_reply_short_of_vectors_embeds_nothing() -> None:
     embed = ingest.build_embedder(_route(limit=1024, short_by=1), "bge-m3")
     assert embed is not None
 
-    assert await embed(tuple(f"chunk {i}" for i in range(10))) is None
+    embedded = await embed(tuple(f"chunk {i}" for i in range(10)))
+    assert embedded.vectors is None
+    # The provider answered, so the call was billed and is still reported.
+    assert len(embedded.calls) == 1
 
 
 async def test_one_refused_batch_embeds_nothing_rather_than_half_a_document() -> None:
@@ -243,7 +258,9 @@ async def test_one_refused_batch_embeds_nothing_rather_than_half_a_document() ->
     embed = ingest.build_embedder(_route(limit=ingest.EMBEDDING_BATCH - 1), "bge-m3")
     assert embed is not None
 
-    assert await embed(tuple(f"chunk {i}" for i in range(ingest.EMBEDDING_BATCH + 5))) is None
+    embedded = await embed(tuple(f"chunk {i}" for i in range(ingest.EMBEDDING_BATCH + 5)))
+    assert embedded.vectors is None
+    assert embedded.calls == ()
 
 
 def _credential() -> Any:
@@ -291,7 +308,10 @@ async def test_a_page_is_embedded_or_left_unrankable_when_the_route_refuses() ->
 
     from tests.eulen.knowledge.ingestion.conftest import png
 
-    answers = [httpx2.Response(200, json={"embeddings": [[0.5, 0.25]]}), httpx2.Response(400)]
+    answers = [
+        httpx2.Response(200, json={"embeddings": [[0.5, 0.25]], "input_tokens": 812}),
+        httpx2.Response(400),
+    ]
 
     def respond(_request: httpx2.Request) -> httpx2.Response:
         return answers.pop(0)
@@ -299,8 +319,12 @@ async def test_a_page_is_embedded_or_left_unrankable_when_the_route_refuses() ->
     embed_page = ingest.build_page_embedder(_visual(respond), "vendor/visual-embedder")
     assert embed_page is not None
 
-    assert await embed_page(png(), "a page") == [0.5, 0.25]
-    assert await embed_page(png(), None) is None
+    embedded = await embed_page(png(), "a page")
+    refused = await embed_page(png(), None)
+
+    assert embedded.vector == [0.5, 0.25]
+    assert embedded.call is not None and embedded.call.input_tokens == 812
+    assert (refused.vector, refused.call) == (None, None)
 
 
 async def test_a_run_over_no_manifest_completes_with_nothing_ingested(

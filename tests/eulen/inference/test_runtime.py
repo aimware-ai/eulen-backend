@@ -30,7 +30,7 @@ from eulen.observability.health import DependencyRegistry, DependencyState
 CONFIGURED = {
     "inference_base_url": "https://inference.test/v1",
     "inference_api_key": "test-credential-0123456789abcdef",
-    "inference_model": "test-model-0731",
+    "inference_model": "deepseek-ai/DeepSeek-V4-Flash-0731",
 }
 
 
@@ -38,7 +38,11 @@ CONFIGURED = {
 def metering(settings: AppSettings) -> CreditService:
     stream = CostLedgerStream(httpx2.AsyncClient(), api_url=None, token=None, datasource="unused")
     return CreditService(
-        settings, BucketEngine(RedisConnection(settings)), stream, overage_purchasable=False
+        settings,
+        BucketEngine(RedisConnection(settings)),
+        stream,
+        database=Database(settings),
+        overage_purchasable=False,
     )
 
 

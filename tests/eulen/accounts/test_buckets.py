@@ -22,7 +22,12 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import select
 
-from eulen.accounts.buckets import BucketEngine, Capacities, Outcome
+from eulen.accounts.buckets import (
+    BucketEngine,
+    Capacities,
+    Outcome,
+    overage_purchases_blocked,
+)
 from eulen.accounts.metering import CreditBucket, OverageBalance, Pool, WebSearchQuota, Window
 from eulen.accounts.models import User
 from eulen.data.engine import Database
@@ -451,6 +456,93 @@ async def test_the_overage_ledger_is_shared_by_both_pools(
             session, account, pool=Pool.WEB_SEARCH, cost=Decimal("32"), capacities=search, now=now
         )
     assert result.outcome is Outcome.ALLOWED_FROM_OVERAGE
+
+
+async def _mirrored_overage(database: Database, user_id: uuid.UUID) -> Decimal:
+    async with database.session() as session:
+        found = await session.execute(
+            select(OverageBalance.balance).where(OverageBalance.user_id == user_id)
+        )
+        return found.scalar_one()
+
+
+async def test_a_grant_on_a_cold_key_seeds_from_the_mirror_and_writes_both(
+    engine: BucketEngine, database: Database, redis: RedisConnection, account: uuid.UUID
+) -> None:
+    """A purchase for an account with no live key adds to the persisted balance, and the
+    key and the mirror agree afterwards."""
+    async with database.session() as session:
+        assert await engine.adjust_overage(session, account, Decimal("300")) == Decimal("300")
+    async with database.session() as session:
+        assert await engine.adjust_overage(session, account, Decimal("0")) == Decimal("300")
+
+    assert await _mirrored_overage(database, account) == Decimal("300")
+    live = await redis.client.get(namespaced_key(KeyRole.CREDIT_BUCKET, str(account), "overage"))
+    assert live is not None
+    assert Decimal(live.decode() if isinstance(live, bytes) else live) == Decimal("300")
+
+
+async def test_a_grant_on_a_warm_key_adds_to_the_live_balance_not_the_mirror(
+    engine: BucketEngine, database: Database, account: uuid.UUID
+) -> None:
+    """The defect this path exists for: spending moved the live key while the mirror lagged,
+    so a grant computed from the mirror would resurrect credits already spent — and a grant
+    written only to the mirror would be erased by the next settle."""
+    now = datetime.now(UTC)
+    limits = capacities("0", "0")
+    async with database.session() as session:
+        await engine.adjust_overage(session, account, Decimal("500"))
+    async with database.session() as session:
+        spent = await engine.spend(
+            session, account, pool=Pool.GENERAL, cost=Decimal("200"), capacities=limits, now=now
+        )
+    assert spent.overage_remaining == Decimal("300")
+    assert await _mirrored_overage(database, account) == Decimal("500")  # not yet mirrored
+
+    async with database.session() as session:
+        assert await engine.adjust_overage(session, account, Decimal("100")) == Decimal("400")
+    assert await _mirrored_overage(database, account) == Decimal("400")
+
+
+async def test_a_clawback_may_go_negative_and_a_negative_balance_pays_for_nothing(
+    engine: BucketEngine, database: Database, account: uuid.UUID
+) -> None:
+    """Credits a refunded payment bought and the student already spent are a debt the next
+    purchase settles — never forgiven, never spendable."""
+    now = datetime.now(UTC)
+    limits = capacities("0", "0")
+    async with database.session() as session:
+        await engine.adjust_overage(session, account, Decimal("100"))
+        await engine.spend(
+            session, account, pool=Pool.GENERAL, cost=Decimal("80"), capacities=limits, now=now
+        )
+        assert await engine.adjust_overage(session, account, Decimal("-100")) == Decimal("-80")
+
+    async with database.session() as session:
+        refused = await engine.spend(
+            session, account, pool=Pool.GENERAL, cost=Decimal("1"), capacities=limits, now=now
+        )
+    assert not refused.allowed
+
+    async with database.session() as session:
+        assert await engine.adjust_overage(session, account, Decimal("100")) == Decimal("20")
+
+
+async def test_only_a_lost_dispute_blocks_purchases(
+    engine: BucketEngine, database: Database, account: uuid.UUID
+) -> None:
+    async with database.session() as session:
+        assert not await overage_purchases_blocked(session, account)
+        await engine.adjust_overage(session, account, Decimal("10"))
+        assert not await overage_purchases_blocked(session, account)
+        row = (
+            (await session.execute(select(OverageBalance).where(OverageBalance.user_id == account)))
+            .scalars()
+            .one()
+        )
+        row.purchases_blocked_at = datetime.now(UTC)
+    async with database.session() as session:
+        assert await overage_purchases_blocked(session, account)
 
 
 # ------------------------------------------------------- the Postgres mirror ---

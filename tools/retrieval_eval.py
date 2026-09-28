@@ -192,35 +192,45 @@ async def record_tier2_spend(settings: AppSettings, usage: tier2.JudgeUsage) -> 
     existing platform-call path with an activity set. That path is `CreditService`'s, and
     building one here reaches it without a second copy of the pricing or the row shape.
 
-    The service is constructed with a bucket engine it never touches: `record_platform_call`
-    moves no bucket by definition — there is no student — and handing it the real engine
-    would only give it something it must not use.
+    The service is constructed with a bucket engine and a database it never touches:
+    `record_platform_call` moves no bucket and writes no ledger row by definition — there is
+    no student — and handing it either would only give it something it must not use.
 
     **Public because `tools/judge_validation.py` runs the same judge.** §32.45's validation
     drives `tier2.score_one` against the live provider over the same `MeasuredClient`, so its
     spend is the same activity's and has to reach the same row. A second copy of this would
     be a second place for the activity, the purpose or the pricing to drift.
     """
-    async with clients.web() as http:
-        metering = CreditService(
-            settings,
-            BucketEngine(RedisConnection(settings)),
-            build_cost_ledger_stream(settings, http),
-            overage_purchasable=False,
-        )
-        call = ModelCall(
-            purpose=Purpose.CHAT,
-            input_tokens=usage.input_tokens,
-            cached_input_tokens=usage.cached_input_tokens,
-            output_tokens=usage.output_tokens,
-        )
-        if usage.calls:
-            await metering.record_platform_call(
-                purpose=Purpose.CHAT,
-                call=call,
-                at=datetime.now(UTC),
-                activity=Activity.RETRIEVAL_EVAL_TIER2,
+    if settings.inference_model is None:
+        raise ValueError("Tier 2's judge ran on no configured model, so nothing can price it.")
+    database = Database(settings)
+    try:
+        async with clients.web() as http:
+            metering = CreditService(
+                settings,
+                BucketEngine(RedisConnection(settings)),
+                build_cost_ledger_stream(settings, http),
+                database=database,
+                overage_purchasable=False,
             )
+            now = datetime.now(UTC)
+            call = ModelCall(
+                purpose=Purpose.CHAT,
+                model_requested=settings.inference_model,
+                occurred_at=now,
+                input_tokens=usage.input_tokens,
+                cached_input_tokens=usage.cached_input_tokens,
+                output_tokens=usage.output_tokens,
+            )
+            if usage.calls:
+                await metering.record_platform_call(
+                    purpose=Purpose.CHAT,
+                    call=call,
+                    at=now,
+                    activity=Activity.RETRIEVAL_EVAL_TIER2,
+                )
+    finally:
+        await database.dispose()
     return {"activity": Activity.RETRIEVAL_EVAL_TIER2.value, **usage.as_json()}
 
 

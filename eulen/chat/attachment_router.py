@@ -53,11 +53,13 @@ from eulen.accounts.credits import refusal_error
 from eulen.accounts.dependencies import ConsumingPrincipalDep, PrincipalDep
 from eulen.accounts.dependencies import runtime_of as accounts_runtime_of
 from eulen.accounts.metering import Action
+from eulen.accounts.storage import require_room
 from eulen.chat.attachments import Attachment, IngestStatus
 from eulen.chat.ingestion import IngestErrorReason
 from eulen.chat.runtime import runtime_of
 from eulen.data.objects import StoragePrefix, content_addressed_key
 from eulen.data.redis import BROKER_UNAVAILABLE
+from eulen.knowledge.ingestion.metering import one_page_hold
 from eulen.knowledge.ingestion.registry import (
     AUDIO_MAX_BYTES,
     DOCUMENT_MAX_BYTES,
@@ -279,13 +281,25 @@ async def create_attachment(
                 upload=None if stored else await _upload_for(request, existing),
             )
 
-    admission = None
+    async with runtime.database.session() as session:
+        await require_room(
+            session,
+            principal.user_id,
+            digest=digest,
+            size=body.bytes,
+            allowance=accounts.settings.storage_allowance_bytes,
+        )
+
+    # One page's bound: the bytes do not exist yet, and the job tops the hold up to the
+    # file's own bound before anything is billed (`eulen/knowledge/ingestion/metering.py`).
+    now = datetime.now(UTC)
     async with accounts.database.session() as session:
         admission = await accounts.credits.reserve(
             session,
             principal.entitlements.subscription,
             action=Action.ATTACHMENT_PROCESSING,
-            now=datetime.now(UTC),
+            now=now,
+            hold=one_page_hold(accounts.credits, runtime.ingestion.pipeline.ocr_engine_name, now),
         )
     if admission.reservation is None:
         # §18.8's hard block, carrying its binding window and exact reset instant. Nothing has
@@ -367,7 +381,7 @@ async def _upload_for(request: Request, attachment: Attachment) -> UploadInstruc
         # provisioned storage rather than a 500 at the moment of asking.
         return None
     url = await runtime.storage.presigned_write_url(
-        attachment.storage_key, content_type=attachment.mime
+        attachment.storage_key, content_type=attachment.mime, content_length=attachment.bytes
     )
     return UploadInstruction(url=url, headers={"Content-Type": attachment.mime})
 
@@ -429,11 +443,10 @@ async def _enqueue(
             attachment.error_reason = IngestErrorReason.NOT_DISPATCHED
     accounts = accounts_runtime_of(request)
     async with accounts.database.session() as session:
-        await accounts.credits.close(
+        await accounts.credits.release_by_id(
             session,
             principal.entitlements.subscription,
             reservation_id=reservation_id,
-            performed=False,
             at=datetime.now(UTC),
         )
     return False

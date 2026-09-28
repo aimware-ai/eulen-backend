@@ -44,6 +44,7 @@ from eulen.worker import queue_of
 from tests.eulen.inference.conftest import (
     API_KEY,
     MODEL,
+    OUTPUT_CAPS,
     Recorder,
     chunk_payload,
     completion_payload,
@@ -67,7 +68,9 @@ def api_settings(api_settings: AppSettings) -> AppSettings:
     `tests/eulen/agent/conftest.py` records for the same override.
     """
     return api_settings.model_copy(
-        update={"disabled_retrieval_providers": tuple(sorted(KNOWN_VENDORS))}
+        update={
+            "disabled_retrieval_providers": tuple(sorted(KNOWN_VENDORS)),
+        }
     )
 
 
@@ -205,11 +208,18 @@ class InlineQueue:
     def __init__(self, app: FastAPI) -> None:
         self._app = app
         self.jobs: list[tuple[str, tuple[str, ...], str]] = []
+        self.keywords: list[dict[str, object]] = []
 
     async def enqueue_job(
-        self, name: str, *arguments: str, _queue_name: str, _job_id: str | None = None
+        self,
+        name: str,
+        *arguments: str,
+        _queue_name: str,
+        _job_id: str | None = None,
+        **keywords: object,
     ) -> None:
         self.jobs.append((name, arguments, _queue_name))
+        self.keywords.append(keywords)
         if name == RUN_TURN:
             runtime = getattr(self._app.state, STATE_ATTRIBUTE)
             task = asyncio.create_task(jobs.run_turn({jobs.STATE_KEY: runtime}, arguments[0]))
@@ -268,6 +278,7 @@ def install(app: FastAPI, handler: Transport) -> ChatRuntime:
         timeout_seconds=10.0,
         max_retries=0,
         attachment_byte_budget=65_536,
+        max_output_tokens=OUTPUT_CAPS,
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
     )
     metered = MeteredInference(
