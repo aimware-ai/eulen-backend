@@ -74,11 +74,15 @@ against today's tree computes other numbers:
   distinct relevant works reach a page (206 against 173). The English plan no longer consults
   PubMed (§10.7).
 
-To reproduce these tables exactly, run both tools from a checkout of `3ec6e3e`'s parent with
-`--grades` pointed at `git show 3ec6e3e:eval/papers/free-stack-grades-v1.jsonl` (Part A needs only
-the grades). Records written from now on carry each input's path, SHA-256 and line count
-(`tools/paths.py`'s `fingerprint`), and the contribution record also carries the weights it
-composed with, so a later reader can tell which state produced them.
+To reproduce these tables exactly, check out `3ec6e3e` — both tools were added there, and its raw
+file and 2,329-pair grades file are the ones the tables read — restore
+`eulen/knowledge/external/plans.py` from its parent, the weights the tables were composed under, and
+run both tools from the checkout's root with their defaults. Part A reads no weights, so with
+`--grades` pointed at `git show 3ec6e3e:eval/papers/free-stack-grades-v1.jsonl` it reproduces from
+any tree carrying `3ec6e3e`'s raw file, which has not changed since. Records written from now on
+carry each input's path, SHA-256 and line count (`tools/paths.py`'s `fingerprint`), and the
+contribution record also carries the weights it composed with, so a later reader can tell which
+state produced them.
 
 ---
 

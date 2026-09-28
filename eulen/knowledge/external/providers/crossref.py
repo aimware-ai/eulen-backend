@@ -133,10 +133,14 @@ class CrossrefProvider:
         **`query=` was the wrong parameter, and the probes say so.** Crossref's bare `query`
         searches every indexed field including the reference list, which makes it a fuzzy
         "anything vaguely like this" match: a full Arabic question returned 8,618 records of
-        which three in ten carried an abstract at all, and a *nonsense* query in the same shape
-        returned over 300,000. `query.bibliographic` is Crossref's documented field for a
-        citation-like query — title, authors, container, year — and it returned 4,674 for the
-        same question, with a materially better keep rate. `eval/papers/free-stack-probes.json`.
+        which three in ten carried an abstract at all, and three other Arabic questions in the
+        same shape returned over 300,000 each. `query.bibliographic` is Crossref's documented
+        field for a citation-like query — title, authors, container, year — and it returned 4,674
+        for the same question, with a materially better keep rate.
+        `eval/papers/free-stack-probes.json`. (`FREE_STACK_RETRIEVAL_FINAL_REPORT.md` §1 as first
+        committed, in `d8c7e0a`, gives 322,816 as a *nonsense* query's total; the probe matrix
+        records exactly that total for `ar-31`, a real question, and no committed record of a
+        nonsense query exists.)
 
         **No Boolean operators, because Crossref does not document any here.** The ladder is
         expressed as *different term sets* instead: the `strict` rung asks with every phrase and

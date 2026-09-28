@@ -533,8 +533,8 @@ async def test_the_polite_pool_contact_is_sent_when_configured() -> None:
 async def test_crossref_asks_the_bibliographic_query_and_not_the_bare_one() -> None:
     """`query=` searches every indexed field including the reference list, which makes it a
     fuzzy "anything vaguely like this": measured, a full Arabic question returned 8,618
-    records of which three in ten carried an abstract, and a *nonsense* query of the same
-    shape returned over 300,000. `query.bibliographic` is the documented field for a
+    records of which three in ten carried an abstract, and three other Arabic questions of the
+    same shape returned over 300,000 each. `query.bibliographic` is the documented field for a
     citation-like query and had a materially better keep rate.
     """
     seen: list[dict[str, str]] = []

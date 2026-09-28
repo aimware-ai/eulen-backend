@@ -160,9 +160,13 @@ class PubMedProvider:
 
         That second number is the defect worth naming. PMC does not fail on non-Latin input — it
         discards it, and then answers the remaining query, which is the filter alone, with an
-        arbitrary slice of the entire subset. Twenty-five thousand records unrelated to the
-        question were returned per Arabic turn, and `_candidate_ranking` had no way to tell them
-        apart from an answer. See `eval/papers/free-stack-probes.json`.
+        arbitrary slice of the entire subset. Twenty-five records unrelated to the question —
+        the most one search fetched — were returned per Arabic turn, and `_candidate_ranking` had
+        no way to tell them apart from an answer. The Arabic questions and the subset itself are
+        in `eval/papers/free-stack-probes.json`, as are two English sentences that returned 0 the
+        same way. The nonsense token was measured live beside it and is recorded in
+        `FREE_STACK_RETRIEVAL_FINAL_REPORT.md` §1 as first committed, in `d8c7e0a`; the sentence
+        above was measured live too, and nothing committed records it but this docstring.
 
         The fix is the term set (`query.content_terms`), and the routing: an Arabic question
         reaches this provider only with translated English terms, because

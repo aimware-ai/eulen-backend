@@ -166,7 +166,9 @@ class OpenAlexProvider:
         so the sentence `الفرق بين داء السكري من النوع الأول والنوع الثاني` was a conjunction of
         nine terms — the function words included — and returned zero results at every filter
         setting tried. The same question as `("داء السكري" OR السكري OR النوع)` returned 21,265.
-        Measured live, both ways; `eval/papers/free-stack-probes.json`.
+        Measured live, both ways. The zero is also in `eval/papers/free-stack-probes.json`; the
+        21,265 is recorded only in `FREE_STACK_RETRIEVAL_FINAL_REPORT.md` §1 as first committed,
+        in `d8c7e0a`.
 
         **Phrases are quoted and terms are not.** OpenAlex treats a bare word as a token and a
         quoted string as a phrase, and `type 1` is a different query from `type` and `1`.
