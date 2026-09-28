@@ -14,7 +14,9 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-CATALOG_PATH = Path(__file__).resolve().parents[2] / "eulen" / "pricing" / "catalog.toml"
+CATALOG_PATH = (
+    Path(__file__).resolve().parents[2] / "eulen" / "accounts" / "pricing" / "catalog.toml"
+)
 
 
 @dataclass(frozen=True)

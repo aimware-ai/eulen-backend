@@ -160,3 +160,59 @@ clean and `mypy --strict` clean across 498 files. Both passes above recorded the
 DB-backed tests as erroring at connection setup and verified the rest — so the `purge`
 foreign-key fix, the worker context key, the chunk lifecycle, the depth instrumentation and
 the reasoning accounting had been reasoned about but not executed. They pass.
+
+## Consolidation of 2026-09-28 — four branches into `main`
+
+Every local branch, remote branch, worktree and stash was inventoried against `c3d93da`. Four
+branches held work `main` did not, all forked from `main`'s tip; the `eulen-llm-economics`
+worktree held `feat/llm-economics` exactly as pushed, `eulen-baseline` was a clean detached
+`c3d93da`, and there were no stashes and no local-only commits. They were merged with
+`--no-ff`, smallest and oldest first, so the largest change was reconciled last against all
+the others:
+
+| Branch | Commits | Conflicts |
+|---|---|---|
+| `worktree-free-stack-equal-weights` | 10 | none |
+| `worktree-free-stack-category-b` | 3 | none — its CI commit repeats the other's hunks by design |
+| `feat/docx-diagram-embedding` | 4 | the implementation plan's §14 table |
+| `feat/llm-economics` | 1 | seven files, below |
+
+### Diagram export — rendered by Eulen's own browser, and not charged
+`feat/llm-economics` was written against `main`'s old CDP renderer and metered it as the
+per-minute hosted browser: a `document_export` hold, settled per session minute and charged
+to the student. `feat/docx-diagram-embedding` had replaced that renderer with the self-hosted
+diagram browser (§16.4.1.2), which bills nothing per use. **Founder decision (2026-09-28): an
+export's diagram render is not charged.** The diagram branch's renderer stands; the export's
+hold/settle path, `MermaidRenderer.minutes_bound`/`render_all`, the price gate in the worker,
+`Action.DOCUMENT_EXPORT` and `tests/eulen/workspace/test_export_charging.py` were removed as
+unused. Migration 0018 is unchanged: `document_export` stays on `credit_action`, because
+Postgres has no `DROP VALUE`, and nothing writes it. Architecture §16.4.1, §18.11, the spend
+fuse and the 0018 note, `accounts/fuse.py` and `analytics/vendors.py` now say this.
+Hosted-browser metering for fetch rung 3 is untouched.
+
+### Other conflicts
+- `workspace/runtime.py`, `tests/eulen/workspace/conftest.py`: both sides had removed the API
+  process's renderer; economics' `LibraryIndexer` and the diagram branch's
+  `diagram_max_characters` rename are both kept.
+- `EULEN_BACKEND_IMPLEMENTATION_PLAN.md` §14, twice: each side had closed rows the other still
+  carried as Open. Every row takes its newest state; economics' two new rows (storage
+  allowance, Firecrawl's price) are added.
+
+### Found by the gate, and fixed
+Run 36481755347 on the Namespace runners — the first full gate of the merged tree — passed
+lint and types and failed one test of 5,163: `test_package_layout`, because
+`feat/llm-economics` had added `eulen/pricing` as a twelfth top-level package, which it would
+have failed on its own branch too. It cannot be cross-cutting (it imports `accounts` and
+`analytics`), and §1 assigns §18 to `accounts`. **Founder decision (2026-09-29): it is
+`eulen.accounts.pricing`.** The catalog lock runs as `python -m eulen.accounts.pricing`, a
+package `__main__`, since `-m` on `catalog` would execute a second copy of a module
+`eulen.accounts` already imports. The simulator's catalog path, built from segments, followed
+in the next pass. `eval/launch/price_catalog_evidence.json` keeps the path it was written
+against.
+
+### Checked on the seams that merged without conflict
+The CI runner (every job on `namespace-profile-eulen`, the diagram-browser step beside it);
+`env.py`'s `MAPPED_MODELS` (the study-group and turn models and `LedgerLine` all present);
+migrations `0016 → 0017 → 0018`, one head; PubMed only in `plans.PARKED`; `relevance_floor`
+only on the corpus rungs; rung 4 carrying Firecrawl's own score; no document still assuming
+PubMed in the English plan.
