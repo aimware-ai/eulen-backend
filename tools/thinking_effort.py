@@ -65,6 +65,7 @@ import httpx2
 from sqlalchemy import select
 
 from config import Environment, load_settings
+from config.base import AppSettings
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
 from eulen.accounts.metering import CreditLedgerEntry
@@ -81,7 +82,7 @@ from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
 from eulen.inference import context as assembly
 from eulen.inference.reasoning import ReasoningEffort
-from eulen.inference.runtime import build_inference_runtime
+from eulen.inference.runtime import build_inference_runtime, output_caps
 from eulen.knowledge import retrieval
 from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.evaluation import tier1
@@ -126,6 +127,17 @@ class ArmEffort(StrEnum):
 
 
 ARMS: Final[tuple[str, ...]] = tuple(effort.value for effort in ArmEffort)
+
+
+def arm_caps(settings: AppSettings) -> dict[str, int]:
+    """Every arm's `max_tokens`: the product's own cap where the arm is a product effort,
+    and the nearest product bound where it is not — Low's for `none` and `minimal`, Max's
+    for `xhigh` — so no arm runs uncapped and none is capped below what it sits beside."""
+    caps = output_caps(settings)
+    caps[ArmEffort.NONE] = caps[ArmEffort.MINIMAL] = caps[ReasoningEffort.LOW]
+    caps[ArmEffort.XHIGH] = caps[ReasoningEffort.MAX]
+    return caps
+
 
 DIAL: Final = ReasoningTemperature.MEDIUM
 """The dial position every arm's account sits at.
@@ -184,8 +196,13 @@ class PinnedEffortRunner(TurnRunner):
         """
         return self._arm  # type: ignore[return-value]
 
-    async def ground(self, prepared: Prepared, decision: Any) -> retrieval.Grounding:
-        grounding = await super().ground(prepared, decision)
+    async def ground(
+        self,
+        prepared: Prepared,
+        decision: Any,
+        reservation_id: uuid.UUID | None = None,
+    ) -> retrieval.Grounding:
+        grounding = await super().ground(prepared, decision, reservation_id)
         self._grounding = grounding
         return grounding
 
@@ -311,9 +328,9 @@ async def _settlement(database: Database, generation_id: uuid.UUID) -> dict[str,
             return row
         row.update(
             {
-                "estimated_credits": str(entry.estimated_credits),
-                "settled_credits": (
-                    None if entry.settled_credits is None else str(entry.settled_credits)
+                "held_credits": str(entry.held_credits),
+                "charged_credits": (
+                    None if entry.charged_credits is None else str(entry.charged_credits)
                 ),
                 "real_cost_usd": None if entry.real_cost_usd is None else str(entry.real_cost_usd),
                 "action_input_tokens": entry.usage_input_tokens,
@@ -546,9 +563,12 @@ async def sweep(
                 scratch,
                 BucketEngine(redis),
                 build_cost_ledger_stream(scratch, http),
+                database=database,
                 overage_purchasable=False,
             )
-            inference = build_inference_runtime(scratch, database, redis, metering)
+            inference = build_inference_runtime(
+                scratch, database, redis, metering, max_output_tokens=arm_caps(scratch)
+            )
             knowledge = build_knowledge_runtime(scratch, database, redis, metering, http)
             try:
                 gold = gold_set.load(REPOSITORY_ROOT / "eval" / "gold" / "v1")
@@ -627,10 +647,9 @@ async def sweep(
         "seed": seed,
         "concurrency": concurrency,
         "dial": DIAL.value,
+        "provider": settings.inference_provider,
+        "service_tier": settings.inference_service_tier,
         "model": settings.inference_model,
-        "input_price_per_million": settings.inference_input_price_per_million,
-        "output_price_per_million": settings.inference_output_price_per_million,
-        "cached_input_price_per_million": settings.inference_cached_input_price_per_million,
         "failures": failures,
     }
     return (EXIT_INCOMPLETE if failures else EXIT_OK), payload

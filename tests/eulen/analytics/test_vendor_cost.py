@@ -24,8 +24,6 @@ from typing import Any
 import httpx2
 import pytest
 
-from config.base import AppSettings
-from eulen.accounts.ledger import VendorRates, vendor_rates_from
 from eulen.analytics.activity import Activity, ActivityMisattributedError
 from eulen.analytics.tinybird import (
     CostEvent,
@@ -37,6 +35,7 @@ from eulen.analytics.tinybird import (
 )
 from eulen.analytics.vendors import Vendor, VendorUnit, billed_as, unit_for
 from eulen.knowledge.external.pacing import POLICIES
+from eulen.pricing.catalog import UnpricedVendorError, default_catalog
 
 API_URL = "https://api.tinybird.example"
 TOKEN = "p.test-token"
@@ -203,48 +202,39 @@ class TestUnpricedIsNotFree:
         assert row["real_cost_usd"] == "0"
         assert row["unpriced_vendor_units"] == 0
 
-    def test_rates_distinguish_an_unset_price_from_a_free_tier(self) -> None:
-        rates = VendorRates(
-            {Vendor.AZURE_DOCUMENT_INTELLIGENCE: Decimal(0), Vendor.FIRECRAWL: None}
+    def test_an_uncatalogued_vendor_is_unpriced_not_free(self) -> None:
+        """Exa has no catalogued price, so its spend is recorded as units with no dollars —
+        never as a zero that would read as free (§8.3 forbids the guess)."""
+        catalog = default_catalog()
+        now = datetime.now(UTC)
+
+        assert not catalog.prices_vendor(Vendor.EXA, now)
+        with pytest.raises(UnpricedVendorError):
+            catalog.vendor_price(Vendor.EXA, now)
+
+    def test_the_catalogued_azure_rate_prices_a_page_count_the_way_azure_does(self) -> None:
+        """$10 per 1,000 pages for `prebuilt-layout` on S0 — the figure §18.9 Group C
+        carries. Arithmetic a reader can check against an invoice."""
+        price = default_catalog().vendor_price(
+            Vendor.AZURE_DOCUMENT_INTELLIGENCE, datetime.now(UTC)
         )
 
-        assert rates.cost_usd(Vendor.AZURE_DOCUMENT_INTELLIGENCE, 500) == Decimal(0)
-        assert rates.cost_usd(Vendor.FIRECRAWL, 500) is None
-        assert rates.prices(Vendor.AZURE_DOCUMENT_INTELLIGENCE)
-        assert not rates.prices(Vendor.FIRECRAWL)
+        assert price.cost_usd(1_204) == Decimal("12.04")
 
-    def test_the_published_azure_rate_prices_a_page_count_the_way_azure_does(self) -> None:
-        """$10 per 1,000 pages for `prebuilt-layout` on S0 — `eval/ocr/README.md`, and the
-        figure §18.9 Group C carries. Arithmetic a reader can check against an invoice."""
-        rates = VendorRates({Vendor.AZURE_DOCUMENT_INTELLIGENCE: Decimal("10.0")})
+    def test_the_catalog_prices_the_vendors_this_repository_can_source(self) -> None:
+        """Every vendor the product calls is priced, each with its evidence
+        (`eval/launch/price_catalog_evidence.json`) and in its own billing unit; only the
+        evaluation-only Exa is not, and the product never calls it."""
+        catalog = default_catalog()
+        now = datetime.now(UTC)
 
-        assert rates.cost_usd(Vendor.AZURE_DOCUMENT_INTELLIGENCE, 1_204) == Decimal("12.0400000000")
-
-    def test_the_configured_defaults_price_the_two_vendors_this_repository_can_source(
-        self,
-    ) -> None:
-        """Only two: §8.3 forbids guesswork, and a plausible invented price would sum.
-
-        Azure's $10/1,000 pages and OpenAlex's $1/1,000 searches are both stated in this
-        repository with their sources. The rest are unset, and their spend is reported as
-        unpriced units rather than as zero.
-        """
-        rates = vendor_rates_from(AppSettings())
-
-        assert rates.prices(Vendor.AZURE_DOCUMENT_INTELLIGENCE)
-        assert rates.prices(Vendor.OPENALEX)
-        assert rates.cost_usd(Vendor.OPENALEX, 1_000) == Decimal("1.0000000000")
-        assert not rates.prices(Vendor.FIRECRAWL)
-
-    def test_every_vendor_has_a_configuration_field_even_where_it_is_unset(
-        self,
-    ) -> None:
-        """A vendor missing from `vendor_rates_from` would price at `None` forever and
-        report its spend as unpriced, which nobody would be alerted by — the quiet failure,
-        so the mapping is exhaustive and this says so at runtime."""
-        rates = vendor_rates_from(AppSettings())
-
-        assert set(rates.per_thousand_units) == set(Vendor)
+        assert {vendor for vendor in Vendor if not catalog.prices_vendor(vendor, now)} == {
+            Vendor.EXA
+        }
+        assert catalog.vendor_price(Vendor.OPENALEX, now).cost_usd(1_000) == Decimal(1)
+        assert catalog.vendor_price(Vendor.FIRECRAWL, now).cost_usd(1_000) == Decimal(5)
+        assert catalog.vendor_price(Vendor.TAVILY, now).cost_usd(1) == Decimal("0.008")
+        assert catalog.vendor_price(Vendor.HOSTED_BROWSER, now).cost_usd(60) == Decimal("0.12")
 
 
 # --------------------------------------------------------------------- the aggregates ---
@@ -345,10 +335,11 @@ class TestAggregation:
         assert totals == ()
 
     async def test_reconciliation_compares_only_the_population_postgres_holds(self) -> None:
-        """`credit_ledger.real_cost_usd` is settled from `usage` blocks and nothing else — a
-        web-search action's row carries no dollars at all, because §18.3 prices it by weight.
-        Letting vendor rows into this side would guarantee a discrepancy on every run, which
-        is how a reconciliation stops being read."""
+        """`ledger_lines` holds every cost a student's action caused — model calls, vendor
+        calls and transcription alike — and nothing without a student. So the stream's side
+        is every user-attributed row, whatever its shape, and no platform row: anything else
+        would guarantee a discrepancy on every run, which is how a reconciliation stops
+        being read."""
         captured: dict[str, object] = {}
 
         def respond(request: httpx2.Request) -> httpx2.Response:
@@ -357,13 +348,14 @@ class TestAggregation:
 
         await stream(httpx2.MockTransport(respond)).daily_totals(date(2026, 9, 21))
 
-        assert "(cost_kind = 'model_call' OR cost_kind = '')" in str(captured["query"])
+        assert "user_id IS NOT NULL" in str(captured["query"])
+        assert "cost_kind" not in str(captured["query"])
 
     async def test_the_auxiliary_coefficient_is_measured_over_model_calls_only(self) -> None:
-        """§32.57 names the five purposes `w_aux` covers and every one is a model call. A
-        web search the same turn caused is priced by §18.2's own separate weight, and letting
-        it into `primary_cost_usd` would drag the measured coefficient down with spend it was
-        never meant to describe."""
+        """§32.57 names the five auxiliary purposes and every one is a model call. A web
+        search the same turn caused is a different measure, and letting it into
+        `primary_cost_usd` would drag the measured share down with spend it was never meant
+        to describe."""
         captured: dict[str, object] = {}
 
         def respond(request: httpx2.Request) -> httpx2.Response:
@@ -385,7 +377,7 @@ class TestAggregation:
 class TestHistoricalRows:
     @pytest.mark.parametrize(
         "reader",
-        ["activity_totals", "daily_totals", "auxiliary_share"],
+        ["activity_totals", "auxiliary_share"],
     )
     async def test_every_model_call_reader_accepts_a_row_written_before_cost_kind_existed(
         self, reader: str
@@ -405,9 +397,7 @@ class TestHistoricalRows:
             return httpx2.Response(200, json={"data": []})
 
         sink = stream(httpx2.MockTransport(respond))
-        if reader == "daily_totals":
-            await sink.daily_totals(date(2026, 9, 21))
-        elif reader == "activity_totals":
+        if reader == "activity_totals":
             await sink.activity_totals(since=date(2026, 9, 1), until=date(2026, 9, 21))
         else:
             await sink.auxiliary_share(
@@ -418,22 +408,14 @@ class TestHistoricalRows:
 
         assert "cost_kind = ''" in str(captured["query"])
 
-    def test_no_database_migration_is_needed_for_any_of_this(self) -> None:
-        """§32.72 predicted this property and it still holds for the second cost shape.
+    def test_an_actions_row_is_its_account_and_its_lines_are_the_detail(self) -> None:
+        """An action's `credit_ledger` row states what it held and was charged; what each
+        cost consumed — tokens, a vendor's units, seconds of audio — is on its
+        `ledger_lines`, one per cost. A vendor column on the action's row would be a second,
+        summarised copy of a fact its lines already hold exactly."""
+        from eulen.accounts.metering import CreditLedgerEntry, LedgerLine
 
-        Vendor spend has no student, no metered action and no bucket, so it never reaches
-        `credit_ledger`; `cost_kind`, `vendor`, `vendor_unit`, `vendor_units` and
-        `unpriced_vendor_units` live only on the Tinybird stream, whose schema the Events
-        API evolves on ingest. The assertion is that the Postgres ledger row still carries
-        exactly the token columns it always did — if a vendor column had leaked into it,
-        this would be a migration and the claim would be false.
-        """
-        from eulen.accounts.metering import CreditLedgerEntry
-
-        columns = set(CreditLedgerEntry.__table__.columns.keys())
-        assert {
-            "usage_input_tokens",
-            "usage_cached_input_tokens",
-            "usage_output_tokens",
-        } <= columns
-        assert not {name for name in columns if "vendor" in name or "cost_kind" in name}
+        action = set(CreditLedgerEntry.__table__.columns.keys())
+        lines = set(LedgerLine.__table__.columns.keys())
+        assert not {name for name in action if "vendor" in name or "kind" in name}
+        assert {"kind", "vendor", "units", "audio_seconds", "price_version"} <= lines

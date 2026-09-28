@@ -27,11 +27,13 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 
 from sqlalchemy import literal, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts.ledger import ModelCall
 from eulen.inference.tokens import count_text
 from eulen.knowledge import text as text_config
 from eulen.knowledge.models import (
@@ -44,21 +46,43 @@ from eulen.knowledge.models import (
 )
 from eulen.knowledge.silos import Coverage, Silo
 
-type EmbedManyFn = Callable[[Sequence[str]], Awaitable[tuple[list[float], ...] | None]]
-"""How a batch of chunk texts becomes vectors, for the ingestion paths that write them.
+
+@dataclass(frozen=True, slots=True)
+class Embedded:
+    """What an embedding produced, and what it cost (§18.9).
+
+    `vectors` is `None` where the provider could not produce them — a value the caller
+    branches on rather than an exception every call site has to catch, and §11.6's
+    degradation rather than an ingestion that failed (§32.44). `calls` is every embedding
+    call the provider billed along the way, **including when `vectors` is `None`**: a
+    document whose third batch failed still paid for its first two, and whoever caused the
+    work is charged for them — the student for an upload or a query, Eulen for a textbook.
+    """
+
+    vectors: tuple[list[float], ...] | None
+    calls: tuple[ModelCall, ...]
+
+
+type EmbedManyFn = Callable[[Sequence[str]], Awaitable[Embedded]]
+"""How a batch of texts becomes vectors — chunks being ingested, or one query.
 
 **Batched rather than one call per chunk**, because a 900-page textbook is tens of thousands
-of chunks and an embedding endpoint takes an array — one round trip per document rather than
+of chunks and an embedding endpoint takes an array — one round trip per batch rather than
 one per paragraph, on the workload §18.9 Group C calls the largest single item on the
 platform-cost register.
-
-Returns `None` where the provider was unreachable, which is a value the caller branches on
-rather than an exception every call site has to catch. A document with no embeddings is a
-document §10.5's lexical arm still ranks, which is §11.6's degradation rather than an
-ingestion that failed (§32.44).
 """
 
-type PageEmbedFn = Callable[[bytes, str | None], Awaitable[list[float] | None]]
+
+@dataclass(frozen=True, slots=True)
+class PageEmbedded:
+    """One page's visual vector, or `None` where it could not be made, and the call it cost
+    — `None` only where no call was billed."""
+
+    vector: list[float] | None
+    call: ModelCall | None
+
+
+type PageEmbedFn = Callable[[bytes, str | None], Awaitable[PageEmbedded]]
 """How one rendered page becomes the confirmed `visual_text` vector (§33.1 item 5).
 
 **One page at a time, not batched** — the unavoidable difference from `EmbedManyFn`. The
@@ -66,11 +90,7 @@ confirmed model's route takes one `multimodal_inputs` message per call
 (`eval/launch/pixel_retrieval.json`'s `model_capability_verified`); there is no array
 form to exploit the way the text embeddings route has one. Concurrency is therefore the
 caller's job (`eulen/knowledge/ingestion/batch.py`'s bounded fan-out over a document's
-pages), not this function's.
-
-Returns `None` for a page that could not be embedded, exactly as `EmbedManyFn` does for a
-whole document — a page with no visual vector is a page `VisualPageSource` degrades past
-rather than an ingestion that failed (§32.44)."""
+pages), not this function's."""
 
 
 async def add_document(
@@ -302,7 +322,9 @@ async def chunk_texts(
 
 __all__ = [
     "EmbedManyFn",
+    "Embedded",
     "PageEmbedFn",
+    "PageEmbedded",
     "add_chunk",
     "add_document",
     "add_embedding",

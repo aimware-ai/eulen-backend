@@ -1,7 +1,7 @@
 """The shipping turn path, for the harnesses that drive it, with only the provider recorded.
 
-`thinking_effort`, `layout_ab`, `gold_answers`, `economics_calibration measure` and
-`aux_overhead` exist to put real turns through `TurnRunner` — classification, descent,
+`thinking_effort`, `layout_ab`, `gold_answers` and `economics_calibration measure` exist
+to put real turns through `TurnRunner` — classification, descent,
 assembly, streaming, metering, settlement — on a scratch database. Tested here the same way
 `tests/eulen/chat/conftest.py` tests a route: the database, Redis, admission, metering and
 the runner are the real ones, and the one thing replaced is the inference client, whose
@@ -12,7 +12,7 @@ and its wiring, never a model's behaviour.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import httpx
@@ -45,7 +45,9 @@ def recorded_route(
 ) -> None:
     """Every inference client the process builds answers from `handler`."""
 
-    def build(settings: AppSettings) -> InferenceClient:
+    def build(
+        settings: AppSettings, *, max_output_tokens: Mapping[str, int] | None = None
+    ) -> InferenceClient:
         return InferenceClient(
             base_url=settings.inference_base_url,
             model=settings.inference_model,
@@ -56,6 +58,11 @@ def recorded_route(
             timeout_seconds=10.0,
             max_retries=0,
             attachment_byte_budget=settings.inference_attachment_byte_budget,
+            max_output_tokens=(
+                max_output_tokens
+                if max_output_tokens is not None
+                else inference_runtime.output_caps(settings)
+            ),
             http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
         )
 

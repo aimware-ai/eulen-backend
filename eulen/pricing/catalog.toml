@@ -1,0 +1,120 @@
+# Every price Eulen charges a student against, and the only place any of them lives.
+#
+# `eulen/pricing/catalog.py` reads this file; nothing else holds a rate. The economics
+# simulator (`economics/`) reads it too, by path, so the product and the model of the
+# product price a token with the same number.
+#
+# **Append-only.** An entry is never edited: a price change is a new entry for the same
+# key with a later `effective_from`, and the entry it supersedes stays so every ledger line
+# priced against it can be recomputed exactly (`ledger_lines.price_version`). `catalog.lock`
+# records each entry's content hash in file order, and `tests/eulen/pricing/test_catalog.py`
+# fails when an existing entry changes or is removed. After appending, regenerate the lock:
+#
+#     uv run python -m eulen.pricing.catalog --lock
+#
+# **Effective-dated, never deploy-dated.** A call is priced by the entry in force at the
+# instant it started, so two workers on either side of a rolling deploy agree. Deploy an
+# entry before its `effective_from`; readiness reports a model whose price is about to lapse.
+#
+# **Rates are decimal strings with at most four decimal places**, so that
+# `tokens × rate ÷ 1,000,000` is exact at the ledger's ten decimal places and no rounding
+# stands between a vendor's published number and a student's charge.
+#
+# Units: model rates are USD per 1,000,000 tokens; vendor rates are USD per 1,000 of the
+# vendor's billing unit (`eulen.analytics.vendors.unit_for`) — a request, a page, a vendor
+# credit or a hosted-browser minute. Evidence for every entry:
+# `eval/launch/price_catalog_evidence.json` unless the entry names another file.
+
+schema = 1
+
+# ------------------------------------------------------------------ language models ---
+
+[[model]]
+provider = "deepinfra"
+model = "deepseek-ai/DeepSeek-V4-Flash-0731"
+service_tier = "standard"
+kind = "chat"
+effective_from = "2026-09-10T00:00:00Z"
+input_per_million = "0.06"
+cached_input_per_million = "0.015"
+output_per_million = "0.18"
+source = "DeepInfra's own models API, metadata.pricing (input_tokens, cache_read_tokens, output_tokens); read 2026-09-10 and confirmed unchanged 2026-09-27"
+evidence = "eval/launch/deepinfra_cached_pricing.json"
+
+# --------------------------------------------------------------------- embeddings ---
+
+[[model]]
+provider = "deepinfra"
+model = "BAAI/bge-m3"
+service_tier = "standard"
+kind = "embedding"
+effective_from = "2026-09-27T00:00:00Z"
+input_per_million = "0.01"
+source = "DeepInfra's own models API, metadata.pricing.input_tokens; read 2026-09-27"
+evidence = "eval/launch/price_catalog_evidence.json"
+
+[[model]]
+provider = "deepinfra"
+model = "nvidia/llama-nemotron-embed-vl-1b-v2"
+service_tier = "standard"
+kind = "embedding"
+effective_from = "2026-09-10T00:00:00Z"
+input_per_million = "0.01"
+source = "DeepInfra's published rate, read 2026-09-10 and confirmed through its models API 2026-09-27"
+evidence = "eval/launch/pixel_retrieval.json"
+
+# -------------------------------------------------------------------------- vendors ---
+
+[[vendor]]
+vendor = "azure_document_intelligence"
+effective_from = "2021-08-01T00:00:00Z"
+usd_per_1000 = "10"
+source = "Azure Retail Prices API, meter 'S0 Pre-built Pages' (prebuilt-layout), effectiveStartDate 2021-08-01"
+evidence = "eval/launch/price_catalog_evidence.json"
+
+[[vendor]]
+vendor = "openalex"
+effective_from = "2026-02-24T00:00:00Z"
+usd_per_1000 = "1"
+source = "OpenAlex usage-based pricing: search $0.001 per call; lookups free and never recorded"
+evidence = "eval/launch/openalex_metered_vs_snapshot.json"
+
+[[vendor]]
+vendor = "brave"
+effective_from = "2026-09-27T00:00:00Z"
+usd_per_1000 = "5"
+source = "brave.com/search/api, Search plan: $5 per 1,000 requests"
+evidence = "eval/launch/price_catalog_evidence.json"
+
+[[vendor]]
+vendor = "firecrawl"
+effective_from = "2026-09-27T00:00:00Z"
+usd_per_1000 = "5"
+source = "firecrawl.dev/pricing and docs.firecrawl.dev/billing: the Hobby plan's extra credits, 1,000 per 5 USD, the highest marginal price of any self-serve plan; in force until the account's plan is verified (tools.firecrawl_plan)"
+evidence = "eval/launch/price_catalog_evidence.json"
+
+[[vendor]]
+vendor = "tavily"
+effective_from = "2026-09-27T00:00:00Z"
+usd_per_1000 = "8"
+source = "tavily.com/pricing, Pay As You Go: $0.008 per credit; a basic search is one credit"
+evidence = "eval/launch/price_catalog_evidence.json"
+
+[[vendor]]
+vendor = "hosted_browser"
+effective_from = "2026-09-27T00:00:00Z"
+usd_per_1000 = "2"
+source = "browserbase.com/pricing, Developer plan overage: $0.12 per browser hour, billed per minute with a one-minute minimum per session"
+evidence = "eval/launch/price_catalog_evidence.json"
+
+# ------------------------------------------------------------------ transcription ---
+
+[[model]]
+provider = "deepinfra"
+model = "openai/whisper-large-v3-turbo"
+service_tier = "standard"
+kind = "transcription"
+effective_from = "2026-09-27T00:00:00Z"
+per_million_seconds = "3.33"
+source = "DeepInfra's own models API, metadata.pricing.input_seconds = 0.00000333 USD per second of audio; read 2026-09-27"
+evidence = "eval/launch/price_catalog_evidence.json"

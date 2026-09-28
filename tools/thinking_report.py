@@ -41,6 +41,7 @@ from scipy import stats
 
 from config import Environment, load_settings
 from config.base import AppSettings
+from eulen.pricing.units import CREDIT_USD
 from tools.thinking_effort import deduplicate
 from tools.thinking_judge import DIMENSIONS
 
@@ -385,8 +386,6 @@ def economics(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
             "usd_per_turn_mean": float(np.mean(costs)) if costs else None,
             "usd_per_conversation_mean": float(np.mean(complete_units)) if complete_units else None,
             "complete_conversations": len(complete_units),
-            "settled_credits_mean": float(np.mean(total("settled_credits") or [0])),
-            "estimated_credits_mean": float(np.mean(total("estimated_credits") or [0])),
             "answer_words_mean": float(np.mean([r["answer_words"] for r in arm_rows])),
             "grounded_rate": float(np.mean([1.0 if r["grounded"] else 0.0 for r in arm_rows])),
             "by_language": _language_costs(arm_rows),
@@ -425,18 +424,14 @@ def _language_costs(arm_rows: list[dict[str, Any]]) -> dict[str, Any]:
 class CreditModel:
     """The §18 credit model a projection is computed under.
 
-    **An input, not a lookup.** The projection used to read the live settings, so the
-    committed `statistics-*.json` stopped being reproducible from the raw rows beside them
-    the moment the credit model moved: the 2026-09-22 re-peg changed the charge and every
-    capacity after these statistics were computed. Everything else in `analyse` is a function
-    of the committed evidence; with the model an explicit input, so is this, and a record
-    reproduces under the model it was made with (`tests/tools/test_thinking_report.py`).
+    **An input, not a lookup**, so the committed `statistics-*.json` reproduce from the raw
+    rows beside them under the model they state (`tests/tools/test_thinking_report.py`):
+    everything else in `analyse` is a function of the committed evidence.
     """
 
-    charged_per_turn: float
-    """A default-dial turn's charge: the Medium weight plus `w_aux` (§18.3)."""
+    credit_usd: float
+    """What one credit stands for (`eulen.pricing.units.CREDIT_USD`)."""
 
-    credit_cost_usd: float
     windows: dict[str, tuple[float, float]]
     """Each tier's general-pool capacities, `(5h, 5d)`."""
 
@@ -444,8 +439,7 @@ class CreditModel:
     def from_settings(cls, settings: AppSettings) -> CreditModel:
         """The model this deployment runs today."""
         return cls(
-            charged_per_turn=settings.credit_weight_medium + settings.credit_weight_auxiliary,
-            credit_cost_usd=settings.credit_cost_usd,
+            credit_usd=float(CREDIT_USD),
             windows={
                 "idle": (settings.credits_idle_5h, settings.credits_idle_5d),
                 "mach": (settings.credits_mach_5h, settings.credits_mach_5d),
@@ -455,49 +449,39 @@ class CreditModel:
 
 
 def subscription_projection(money: dict[str, dict[str, Any]], model: CreditModel) -> dict[str, Any]:
-    """What each arm costs under §18's own buckets, per tier.
+    """What a turn at each arm charges, and how many such turns each tier's window buys.
 
-    **What a student is charged does not move with the arm, and that is the point.**
-    §18.3 charges a turn its configured weight plus `w_aux` whatever effort the dial
-    resolves to, so every arm buys a student exactly the same number of turns per window.
-    What moves is what those turns cost Eulen, and §18.6 absorbs the difference rather
-    than charging it back.
-
-    So the figures below are not student-facing. They are the COGS of one fully exhausted
-    window at each tier, which is what §18.1's recalibration trigger and §25.2's margin
-    math are actually about.
+    **A turn is charged exactly what it cost** (§18.6), so the charge moves with the arm
+    and the window's cost to Eulen does not: an exhausted window cost its capacity at the
+    credit's price, whichever arm spent it. What an arm changes is how many turns a window
+    buys — the figure a student feels, and the one this projection exists to show.
     """
-    charged = model.charged_per_turn
-    windows = model.windows
+    credit = model.credit_usd
     by_arm: dict[str, Any] = {}
     for arm, figures in money.items():
         per_turn = figures.get("usd_per_turn_mean")
         if not per_turn:
             continue
-        settled = figures.get("settled_credits_mean") or 0.0
+        charged = per_turn / credit
         by_arm[arm] = {
             "usd_per_turn": round(per_turn, 6),
-            "settled_credits_per_turn": round(settled, 2),
-            "absorbed_credits_per_turn": round(max(settled - charged, 0.0), 2),
-            "usd_per_exhausted_window": {
+            "credits_per_turn": round(charged, 3),
+            "turns_per_window": {
                 tier: {
-                    "five_hour": round(five / charged * per_turn, 4),
-                    "five_day": round(day / charged * per_turn, 4),
+                    "five_hour": round(five / charged, 1),
+                    "five_day": round(day / charged, 1),
                 }
-                for tier, (five, day) in windows.items()
+                for tier, (five, day) in model.windows.items()
             },
         }
     return {
-        "_what": "Cost to Eulen of one fully exhausted general-pool window, per tier and "
-        "per arm. Turns per window are identical across arms because the charge is.",
-        "charged_credits_per_turn": round(charged, 3),
-        "credit_cost_usd": model.credit_cost_usd,
-        "turns_per_window": {
-            tier: {
-                "five_hour": round(five / charged, 1),
-                "five_day": round(day / charged, 1),
-            }
-            for tier, (five, day) in windows.items()
+        "_what": "What one turn at each arm charges, and how many turns each tier's "
+        "general-pool window buys at that arm. The window's cost to Eulen is its capacity "
+        "at the credit's price whatever the arm, because every turn is charged its cost.",
+        "credit_usd": credit,
+        "usd_per_exhausted_window": {
+            tier: {"five_hour": round(five * credit, 4), "five_day": round(day * credit, 4)}
+            for tier, (five, day) in model.windows.items()
         },
         "by_arm": by_arm,
     }

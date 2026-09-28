@@ -1,14 +1,13 @@
 """Cost computation for each Eulen action type, given an economic config.
 
-This is the module that makes the credit-weighting formula from
-doc/USAGE_LIMIT_RESEARCH.md Part 3.2 executable:
+An action is charged exactly what it costs (EULEN_BACKEND_ARCHITECTURE.md Sec 18.6):
 
-    credit_cost(action) = round(real_cost(action) / baseline_unit_cost)
+    credit_cost(action) = dollar_cost(action) / credit_usd
 
-`baseline_unit_cost` is pegged to one Low-reasoning chat message (the
-cheapest, highest-frequency action), matching every precedent surveyed in
-that research (Notion's dollar-denominated credit peg, Anthropic/OpenAI's
-token peg).
+`credit_usd` is a fixed amount of money (`config.credit_usd`, the product's
+`eulen/pricing/units.py`), not a peg to any action's cost -- so when a price moves, an
+action costs more or fewer credits and a window buys fewer or more of them, while what a
+window costs Eulen stays its capacity times `credit_usd`.
 """
 
 from __future__ import annotations
@@ -69,20 +68,10 @@ def dollar_cost(action: ActionType, config: EulenEconomicConfig) -> float:
     raise ValueError(f"Unhandled action type: {action!r}")
 
 
-def baseline_unit_cost(config: EulenEconomicConfig) -> float:
-    """The credit peg: the dollar cost of one Low-reasoning message under the
-    config's active provider. 1 credit == this amount, by definition."""
-    return dollar_cost(ActionType.LOW, config)
-
-
 def credit_cost(action: ActionType, config: EulenEconomicConfig) -> float:
-    """The action's cost expressed in credits (not rounded -- callers that
-    need an integer/user-facing credit count should round explicitly; the
-    simulation engine uses the unrounded figure for accuracy)."""
-    base = baseline_unit_cost(config)
-    if base <= 0:
-        raise ValueError("baseline_unit_cost must be positive to compute credit_cost")
-    return dollar_cost(action, config) / base
+    """The action's exact cost in credits -- its dollar cost over the credit's fixed
+    dollar value, unrounded, as the product charges it."""
+    return dollar_cost(action, config) / config.credit_usd
 
 
 ALL_ACTION_TYPES: tuple[ActionType, ...] = (

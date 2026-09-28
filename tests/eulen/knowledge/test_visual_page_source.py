@@ -18,7 +18,15 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+import httpx2
+import pytest
+
+from config.base import AppSettings
+from eulen.accounts.buckets import BucketEngine
+from eulen.accounts.credits import CreditService
+from eulen.analytics.tinybird import CostLedgerStream
 from eulen.data.engine import Database
+from eulen.data.redis import RedisConnection
 from eulen.inference.visual_embedding import PageEmbeddingResult
 from eulen.knowledge import corpus, library
 from eulen.knowledge.models import CapabilityState, DocumentKind, PageEmbeddingRole
@@ -65,9 +73,12 @@ class FakeEmbedder:
         return PageEmbeddingResult(vector=self.vector, input_tokens=len(text.split()))
 
 
-def _rung(database: Database, embedder: FakeEmbedder, **overrides: Any) -> library.VisualPageSource:
+def _rung(
+    database: Database, metering: CreditService, embedder: FakeEmbedder, **overrides: Any
+) -> library.VisualPageSource:
     defaults: dict[str, Any] = {
         "database": database,
+        "metering": metering,
         "reranker": NoReranker(),
         "embedding_model": None,
         "english_configuration": "english",
@@ -82,6 +93,20 @@ def _rung(database: Database, embedder: FakeEmbedder, **overrides: Any) -> libra
     }
     defaults.update(overrides)
     return library.book_library_visual(**defaults)
+
+
+@pytest.fixture
+def metering(
+    database_settings: AppSettings, redis: RedisConnection, database: Database
+) -> CreditService:
+    """The real metering service: a visual query's embedding is charged like any call (§18.9)."""
+    return CreditService(
+        database_settings,
+        BucketEngine(redis),
+        CostLedgerStream(httpx2.AsyncClient(), api_url=None, token=None, datasource="unused"),
+        database=database,
+        overage_purchasable=False,
+    )
 
 
 def _request(**overrides: Any) -> SourceRequest:
@@ -152,25 +177,30 @@ async def _chunk(database: Database, document_id: uuid.UUID, *, page: int, text:
 
 async def test_an_unconfigured_embedder_delegates_without_attempting_a_call(
     database: Database,
+    metering: CreditService,
 ) -> None:
     """§32.44's "configuration is not availability" honesty: no model configured means
     the rung behaves exactly as `book_library` alone always has, and never spends a call
     finding that out."""
     embedder = FakeEmbedder(configured=False)
 
-    outcome = await _rung(database, embedder).search(_request())
+    outcome = await _rung(database, metering, embedder).search(_request())
 
     assert embedder.calls == 0
     assert outcome.state is CapabilityState.ABSENT  # the delegate's own answer: empty corpus
 
 
-async def test_a_visual_timeout_falls_back_to_the_existing_ranking(database: Database) -> None:
+async def test_a_visual_timeout_falls_back_to_the_existing_ranking(
+    database: Database, metering: CreditService
+) -> None:
     """A slow provider degrades this rung's ranking, never the rung's availability."""
     document_id = await _cleared_document(database)
     await _chunk(database, document_id, page=1, text="Mitosis separates chromosomes.")
     embedder = FakeEmbedder(delay_seconds=5.0)
 
-    outcome = await _rung(database, embedder, visual_query_timeout_seconds=0.05).search(_request())
+    outcome = await _rung(database, metering, embedder, visual_query_timeout_seconds=0.05).search(
+        _request()
+    )
 
     assert outcome.state is CapabilityState.OK
     assert any("Mitosis" in p.text for p in outcome.passages)
@@ -178,12 +208,13 @@ async def test_a_visual_timeout_falls_back_to_the_existing_ranking(database: Dat
 
 async def test_a_visual_provider_error_falls_back_to_the_existing_ranking(
     database: Database,
+    metering: CreditService,
 ) -> None:
     document_id = await _cleared_document(database)
     await _chunk(database, document_id, page=1, text="Mitosis separates chromosomes.")
     embedder = FakeEmbedder(raises=RuntimeError("provider unavailable"))
 
-    outcome = await _rung(database, embedder).search(_request())
+    outcome = await _rung(database, metering, embedder).search(_request())
 
     assert outcome.state is CapabilityState.OK
     assert any("Mitosis" in p.text for p in outcome.passages)
@@ -191,6 +222,7 @@ async def test_a_visual_provider_error_falls_back_to_the_existing_ranking(
 
 async def test_a_visually_unmatched_query_falls_back_rather_than_reporting_empty(
     database: Database,
+    metering: CreditService,
 ) -> None:
     """No visually-embedded page cleared the floor — mid-rollout, or an ingestion that
     has not yet embedded this document — and the hybrid arm still has full coverage."""
@@ -199,7 +231,7 @@ async def test_a_visually_unmatched_query_falls_back_rather_than_reporting_empty
     # No page embedding exists at all for this document.
     embedder = FakeEmbedder(vector=_visual_unit_vector(1))
 
-    outcome = await _rung(database, embedder).search(_request())
+    outcome = await _rung(database, metering, embedder).search(_request())
 
     assert outcome.state is CapabilityState.OK
     assert any("Mitosis" in p.text for p in outcome.passages)
@@ -207,13 +239,14 @@ async def test_a_visually_unmatched_query_falls_back_rather_than_reporting_empty
 
 async def test_a_scope_excluded_query_delegates_without_attempting_a_visual_call(
     database: Database,
+    metering: CreditService,
 ) -> None:
     """§10.6's explicit scope excludes the book library identically whether the answer
     would come from the visual arm or the hybrid one — checked before either runs."""
     embedder = FakeEmbedder()
     scope = Scope(kind=ScopeKind.ATTACHMENT, ids=(uuid.uuid4(),))
 
-    outcome = await _rung(database, embedder).search(_request(scope=scope))
+    outcome = await _rung(database, metering, embedder).search(_request(scope=scope))
 
     assert embedder.calls == 0
     assert outcome.state is CapabilityState.NOT_CHECKED
@@ -222,7 +255,9 @@ async def test_a_scope_excluded_query_delegates_without_attempting_a_visual_call
 # ----------------------------------------------------------------- the visual arm hits ---
 
 
-async def test_a_visual_hit_is_served_without_touching_the_delegate(database: Database) -> None:
+async def test_a_visual_hit_is_served_without_touching_the_delegate(
+    database: Database, metering: CreditService
+) -> None:
     """When the visual arm finds something, that is the answer — the delegate's own
     (unrelated) content must not appear alongside it."""
     document_id = await _cleared_document(database)
@@ -231,7 +266,7 @@ async def test_a_visual_hit_is_served_without_touching_the_delegate(database: Da
     await _chunk(database, document_id, page=1, text="The visually-ranked page.")
     embedder = FakeEmbedder(vector=vector)
 
-    outcome = await _rung(database, embedder).search(_request())
+    outcome = await _rung(database, metering, embedder).search(_request())
 
     assert outcome.state is CapabilityState.OK
     assert [p.text for p in outcome.passages] == ["The visually-ranked page."]

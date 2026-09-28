@@ -17,12 +17,20 @@ overage grant is idempotent on the Checkout session id — enforced by a unique 
 rather than by a check, so a race between two deliveries loses one insert instead of
 crediting a student twice.
 
-**The overage grant introduces no number of its own** (§18.7). Credits are the amount
-Stripe actually charged, divided by the overage rate — `credit_cost_usd ×
-overage_price_multiplier`, both configuration, both decided. The pack size is therefore
-whatever price exists in Stripe, and changing it is a Stripe dashboard edit rather than
-a deploy. Nothing in this backend holds a "credits per pack" constant that could drift
+**The overage grant introduces no number of its own** (§18.7). Credits are what Stripe
+settled after its processing fee, divided by the overage rate — the credit's fixed cost
+(`eulen.pricing.units.CREDIT_USD`) times `overage_price_multiplier`. The pack size is
+therefore whatever price exists in Stripe, and changing it is a Stripe dashboard edit rather
+than a deploy. Nothing in this backend holds a "credits per pack" constant that could drift
 out of agreement with what a student paid.
+
+**The buyer bears what their purchase costs to collect and to reverse** (founder,
+2026-09-27). The grant is net of Stripe's fee. A refund takes back the refunded share of
+the credits; a dispute holds back the disputed share until it closes — returned if Eulen
+wins, kept if it loses, and a lost dispute ends the account's ability to buy overage. Credits
+already spent leave the balance negative, which admits nothing until a purchase repays it.
+Every move goes through the bucket engine, because the live balance is in Redis and the
+Postgres row is its mirror (`BucketEngine.adjust_overage`).
 """
 
 from __future__ import annotations
@@ -31,13 +39,14 @@ import logging
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from decimal import ROUND_DOWN, Decimal
+from decimal import ROUND_DOWN, ROUND_UP, Decimal
 from typing import Any, Final
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.metering import CREDIT_SCALE, OverageBalance
 from eulen.accounts.subscriptions import (
     BillingInterval,
@@ -59,10 +68,24 @@ SUBSCRIPTION_UPDATED: Final = "customer.subscription.updated"
 SUBSCRIPTION_DELETED: Final = "customer.subscription.deleted"
 INVOICE_PAID: Final = "invoice.paid"
 INVOICE_PAYMENT_FAILED: Final = "invoice.payment_failed"
+ASYNC_PAYMENT_SUCCEEDED: Final = "checkout.session.async_payment_succeeded"
+CHARGE_REFUNDED: Final = "charge.refunded"
+DISPUTE_CREATED: Final = "charge.dispute.created"
+DISPUTE_CLOSED: Final = "charge.dispute.closed"
+
+DISPUTE_RETURNED: Final[frozenset[str]] = frozenset({"won", "warning_closed"})
+"""A closed dispute's statuses under which the money stayed with Eulen: won, or an inquiry
+that closed without becoming a chargeback. The disputed credits are returned."""
+
+DISPUTE_LOST: Final = "lost"
 
 HANDLED_EVENT_TYPES: Final[frozenset[str]] = frozenset(
     {
         CHECKOUT_COMPLETED,
+        ASYNC_PAYMENT_SUCCEEDED,
+        CHARGE_REFUNDED,
+        DISPUTE_CREATED,
+        DISPUTE_CLOSED,
         SUBSCRIPTION_CREATED,
         SUBSCRIPTION_UPDATED,
         SUBSCRIPTION_DELETED,
@@ -118,14 +141,27 @@ which is §19.5's graceful pause and where a genuinely failed payment belongs.
 _CREDIT_QUANTUM: Final = Decimal(1).scaleb(-CREDIT_SCALE)
 
 
+class ChargeNotSettledError(RuntimeError):
+    """A paid overage purchase whose settlement Stripe cannot report yet.
+
+    Raised so the event is retried (`billing.jobs`): the grant is net of Stripe's fee, and
+    the fee is known only once the charge has settled. Never granted at a guessed fee.
+    """
+
+
+class UnpriceableOverageError(RuntimeError):
+    """A paid overage purchase this backend cannot turn into credits — a currency the
+    overage rate is not stated in, or a session reporting no amount. Raised so the event
+    stays visibly unprocessed with its reason, rather than a payment granting nothing."""
+
+
 @dataclass(frozen=True, slots=True)
 class OverageRate:
     """What one overage credit sells for (§18.7).
 
-    `credit_cost_usd × overage_price_multiplier` — the tier's safety-margin-inclusive
-    cost per credit at a 1.4x markup, "a modest markup, not sold at cost". Both inputs
-    are configuration, so this object is derived rather than declared and there is no
-    third place the rate could be written down differently.
+    The credit's fixed cost times `overage_price_multiplier` — "a modest markup, not sold
+    at cost". Derived rather than declared, so there is no third place the rate could be
+    written down differently.
     """
 
     credit_cost_usd: Decimal
@@ -146,6 +182,13 @@ class OverageRate:
             raise ValueError("The overage rate must be positive.")
         exact = amount_usd / self.price_per_credit_usd
         return exact.quantize(_CREDIT_QUANTUM, rounding=ROUND_DOWN)
+
+
+def _share(granted: Decimal, part: int, whole: int) -> Decimal:
+    """`granted × part / whole`, rounded up to the ledger's precision and never past
+    `granted` — the share of a purchase a refund or a dispute takes back."""
+    exact = granted * Decimal(part) / Decimal(whole)
+    return min(granted, exact.quantize(_CREDIT_QUANTUM, rounding=ROUND_UP))
 
 
 def _object(payload: dict[str, Any]) -> dict[str, Any]:
@@ -240,10 +283,12 @@ def _plan_from_subscription(
 
 async def _grant_overage(
     session: AsyncSession,
+    engine: BucketEngine,
     *,
     user_id: uuid.UUID,
     granted: Decimal,
     checkout_session_id: str,
+    payment_intent_id: str,
     at: datetime,
 ) -> bool:
     """Add purchased credits to the overage balance. Idempotent on the session id.
@@ -263,6 +308,7 @@ async def _grant_overage(
                 OveragePurchase(
                     user_id=user_id,
                     stripe_checkout_session_id=checkout_session_id,
+                    stripe_payment_intent_id=payment_intent_id,
                     credits_granted=granted,
                     granted_at=at,
                 )
@@ -274,16 +320,7 @@ async def _grant_overage(
         )
         return False
 
-    balance = (
-        (await session.execute(select(OverageBalance).where(OverageBalance.user_id == user_id)))
-        .scalars()
-        .first()
-    )
-    if balance is None:
-        session.add(OverageBalance(user_id=user_id, balance=granted))
-    else:
-        balance.balance = balance.balance + granted
-    await session.flush()
+    await engine.adjust_overage(session, user_id, granted)
 
     logger.info(
         "Overage credits granted",
@@ -301,9 +338,10 @@ class EventProcessor:
     its Track A outbox event commit together or not at all (§19.5, §23.3).
     """
 
-    def __init__(self, gateway: StripeGateway, rate: OverageRate) -> None:
+    def __init__(self, gateway: StripeGateway, rate: OverageRate, engine: BucketEngine) -> None:
         self._gateway = gateway
         self._rate = rate
+        self._engine = engine
 
     async def apply(self, session: AsyncSession, event: StripeEvent) -> None:
         """Act on one event. Unknown types are a no-op, never an error (§19.2)."""
@@ -319,6 +357,14 @@ class EventProcessor:
 
         if event.event_type == CHECKOUT_COMPLETED:
             await self._checkout_completed(session, payload, at)
+        elif event.event_type == ASYNC_PAYMENT_SUCCEEDED:
+            await self._async_payment_succeeded(session, payload, at)
+        elif event.event_type == CHARGE_REFUNDED:
+            await self._charge_refunded(session, payload)
+        elif event.event_type == DISPUTE_CREATED:
+            await self._dispute_created(session, payload)
+        elif event.event_type == DISPUTE_CLOSED:
+            await self._dispute_closed(session, payload, at)
         elif event.event_type in (SUBSCRIPTION_CREATED, SUBSCRIPTION_UPDATED):
             await self._subscription_changed(session, payload, at)
         elif event.event_type == SUBSCRIPTION_DELETED:
@@ -350,24 +396,16 @@ class EventProcessor:
         customer_id = obj.get("customer") if isinstance(obj.get("customer"), str) else None
 
         if purpose == PURPOSE_OVERAGE:
-            session_id = obj.get("id")
-            if not isinstance(session_id, str):  # pragma: no cover — always present
-                logger.warning("Checkout session carried no id; cannot grant overage")
-                return
-            granted = await self._overage_credits(obj)
-            if granted is None or granted <= 0:
-                logger.warning(
-                    "Overage purchase could not be priced; no credits granted",
+            if obj.get("payment_status") != "paid":
+                # An asynchronous method — a bank debit — completes the session before the
+                # money moves. The grant waits for `async_payment_succeeded`; granting now
+                # would hand out credits for a payment that may still fail.
+                logger.info(
+                    "Overage checkout completed unpaid; awaiting the payment",
                     extra={"user_id": str(user_id)},
                 )
                 return
-            await _grant_overage(
-                session,
-                user_id=user_id,
-                granted=granted,
-                checkout_session_id=session_id,
-                at=at,
-            )
+            await self._grant(session, obj, user_id, at)
             return
 
         plan = _plan_from_metadata(payload)
@@ -389,24 +427,176 @@ class EventProcessor:
             ),
         )
 
-    async def _overage_credits(self, checkout: dict[str, Any]) -> Decimal | None:
-        """How many credits this purchase bought (§18.7).
+    async def _async_payment_succeeded(
+        self, session: AsyncSession, payload: dict[str, Any], at: datetime
+    ) -> None:
+        """An asynchronous payment for overage cleared — the grant its checkout deferred."""
+        obj = _object(payload)
+        metadata = obj.get("metadata")
+        purpose = metadata.get(METADATA_PURPOSE) if isinstance(metadata, dict) else None
+        if purpose != PURPOSE_OVERAGE:
+            return
+        user_id = _user_id(payload)
+        if user_id is None:
+            logger.warning("Overage payment succeeded with no Eulen user id; ignoring")
+            return
+        await self._grant(session, obj, user_id, at)
 
-        Priced from `amount_total`, which is what Stripe actually charged including any
-        quantity the student chose — not from the configured price's unit amount, which
-        would ignore a purchase of two packs. Falling back to the price lookup covers a
-        session that reports no total.
+    async def _grant(
+        self, session: AsyncSession, checkout: dict[str, Any], user_id: uuid.UUID, at: datetime
+    ) -> None:
+        """Grant a paid overage checkout its credits, net of Stripe's fee (§18.7).
+
+        Priced from `amount_total`, which is what Stripe charged including any quantity the
+        student chose, times the share of it that settled to Eulen.
         """
+        session_id = checkout.get("id")
+        payment_intent_id = checkout.get("payment_intent")
         amount_total = checkout.get("amount_total")
-        if isinstance(amount_total, int):
-            amount = (Decimal(amount_total) / Decimal(100)).quantize(Decimal("0.01"))
-            return self._rate.credits_for(amount)
+        currency = checkout.get("currency")
+        if not isinstance(session_id, str) or not isinstance(payment_intent_id, str):
+            raise UnpriceableOverageError("A paid overage checkout carried no payment.")
+        if not isinstance(amount_total, int) or amount_total <= 0:
+            raise UnpriceableOverageError("A paid overage checkout reported no amount.")
+        if not isinstance(currency, str) or currency.casefold() != "usd":
+            raise UnpriceableOverageError(
+                f"Overage is priced in USD; this checkout was paid in {currency!r}."
+            )
+        settled = await self._gateway.settled_charge(payment_intent_id)
+        if settled is None:
+            raise ChargeNotSettledError(
+                "The overage payment has not settled yet; its grant is retried."
+            )
+        paid = Decimal(amount_total) / Decimal(100)
+        granted = self._rate.credits_for(paid * settled.net_ratio)
+        if granted <= 0:
+            raise UnpriceableOverageError("A paid overage checkout settled to nothing.")
+        await _grant_overage(
+            session,
+            self._engine,
+            user_id=user_id,
+            granted=granted,
+            checkout_session_id=session_id,
+            payment_intent_id=payment_intent_id,
+            at=at,
+        )
 
-        price_id = self._gateway.overage_price_id
-        if price_id is None:  # pragma: no cover — the route refuses without one
+    async def _purchase(
+        self, session: AsyncSession, payment_intent_id: object
+    ) -> OveragePurchase | None:
+        """The overage purchase a charge event is about, locked; `None` for any other
+        charge — a subscription's, which moves no credits."""
+        if not isinstance(payment_intent_id, str):
             return None
-        unit = await self._gateway.unit_amount_usd(price_id)
-        return None if unit is None else self._rate.credits_for(unit)
+        return (
+            (
+                await session.execute(
+                    select(OveragePurchase)
+                    .where(OveragePurchase.stripe_payment_intent_id == payment_intent_id)
+                    .with_for_update()
+                )
+            )
+            .scalars()
+            .first()
+        )
+
+    async def _charge_refunded(self, session: AsyncSession, payload: dict[str, Any]) -> None:
+        """Take back the refunded share of an overage purchase's credits (§18.7).
+
+        Cumulative: Stripe reports the total refunded so far, so the share is recomputed
+        from it and only the difference is taken — a second partial refund, or this event
+        delivered again, moves nothing twice. Rounded up, in Eulen's favour, and never past
+        what the purchase granted less what a dispute already holds.
+        """
+        charge = _object(payload)
+        purchase = await self._purchase(session, charge.get("payment_intent"))
+        if purchase is None:
+            return
+        amount = charge.get("amount")
+        refunded = charge.get("amount_refunded")
+        if not isinstance(amount, int) or amount <= 0 or not isinstance(refunded, int):
+            logger.warning("A refund carried no amounts; nothing taken back")
+            return
+        share = _share(purchase.credits_granted, refunded, amount)
+        target = min(share, purchase.credits_granted - purchase.credits_disputed)
+        taken = target - purchase.credits_refunded
+        if taken <= 0:
+            return
+        purchase.credits_refunded = target
+        await self._engine.adjust_overage(session, purchase.user_id, -taken)
+        logger.info(
+            "Overage credits taken back for a refund",
+            extra={"user_id": str(purchase.user_id), "credits_taken": str(taken)},
+        )
+
+    async def _dispute_created(self, session: AsyncSession, payload: dict[str, Any]) -> None:
+        """Hold back the disputed share of an overage purchase's credits (§18.7)."""
+        dispute = _object(payload)
+        purchase = await self._purchase(session, dispute.get("payment_intent"))
+        if purchase is None:
+            return
+        disputed = dispute.get("amount")
+        charge_id = dispute.get("charge")
+        if not isinstance(disputed, int) or not isinstance(charge_id, str):
+            logger.warning("A dispute carried no amount or charge; nothing held back")
+            return
+        charged = await self._gateway.charge_amount_minor(charge_id)
+        if charged is None:
+            raise ChargeNotSettledError("The disputed charge could not be read; retried.")
+        share = _share(purchase.credits_granted, disputed, charged)
+        target = min(share, purchase.credits_granted - purchase.credits_refunded)
+        held = target - purchase.credits_disputed
+        if held <= 0:
+            return
+        purchase.credits_disputed = target
+        await self._engine.adjust_overage(session, purchase.user_id, -held)
+        logger.info(
+            "Overage credits held back for a dispute",
+            extra={"user_id": str(purchase.user_id), "credits_held": str(held)},
+        )
+
+    async def _dispute_closed(
+        self, session: AsyncSession, payload: dict[str, Any], at: datetime
+    ) -> None:
+        """Return the held-back credits if Eulen kept the money; otherwise keep them, and
+        a lost dispute ends the account's overage purchases (§18.7)."""
+        dispute = _object(payload)
+        purchase = await self._purchase(session, dispute.get("payment_intent"))
+        if purchase is None:
+            return
+        status = dispute.get("status")
+        if status in DISPUTE_RETURNED:
+            returned = purchase.credits_disputed
+            if returned <= 0:
+                return
+            purchase.credits_disputed = Decimal(0)
+            await self._engine.adjust_overage(session, purchase.user_id, returned)
+            logger.info(
+                "Overage credits returned after a dispute closed in Eulen's favour",
+                extra={"user_id": str(purchase.user_id), "credits_returned": str(returned)},
+            )
+            return
+        if status == DISPUTE_LOST:
+            # A zero move creates and locks the balance row, so the block lands on a row
+            # that exists whatever the account had bought before.
+            await self._engine.adjust_overage(session, purchase.user_id, Decimal(0))
+            balance = (
+                (
+                    await session.execute(
+                        select(OverageBalance)
+                        .where(OverageBalance.user_id == purchase.user_id)
+                        .with_for_update()
+                    )
+                )
+                .scalars()
+                .one()
+            )
+            if balance.purchases_blocked_at is None:
+                balance.purchases_blocked_at = at
+            logger.warning(
+                "An overage dispute was lost; overage purchases are blocked for this account",
+                extra={"user_id": str(purchase.user_id)},
+            )
 
     async def _subscription_changed(
         self, session: AsyncSession, payload: dict[str, Any], at: datetime

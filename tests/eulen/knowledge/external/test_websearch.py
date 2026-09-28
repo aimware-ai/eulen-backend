@@ -404,10 +404,12 @@ async def test_the_rung_hands_the_provider_the_turns_language() -> None:
         arabic_configuration="arabic",
     )
 
-    # `None` for the reservation: this asserts the language hop, and a call with no student
-    # never opened one. The vendor row it files is platform-borne, which is what a harness
-    # call is.
-    assert await source._consult(request(language="ar"), None) == ()
+    # The uses collected for the settlement are this test's concern elsewhere
+    # (`test_vendor_attribution.py`); this asserts the language hop.
+    from tests.eulen.knowledge.external.test_vendor_attribution import _meter
+
+    arabic = request(language="ar")
+    assert await source._consult(arabic, _meter(arabic)) == ()
     assert provider.languages == ["ar"]
 
 

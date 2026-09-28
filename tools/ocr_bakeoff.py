@@ -198,9 +198,9 @@ async def _record_spend(report: RunReport) -> dict[str, object]:
     """File every engine's spend against `activity = ocr_bakeoff` (§32.72, §18.9 Group D).
 
     **Both cost shapes, from one run, which is the clearest demonstration that §25.2 can now
-    hold both.** A page read by the hosted OCR service is a vendor unit priced from
-    `VENDOR_PRICE_AZURE_DOCUMENT_INTELLIGENCE_PER_1K_PAGES`; a page read by `paddleocr-vl` is
-    a model call priced from the same `TokenRates` every other token row uses; a page read by
+    hold both.** A page read by the hosted OCR service is a vendor unit priced from the
+    price catalog's Azure Document Intelligence entry; a page read by `paddleocr-vl` is a
+    model call priced from the catalog like every other token row; a page read by
     a local engine is neither, and recording a zero-unit row for it would inflate the call
     count with calls nobody was billed for.
 

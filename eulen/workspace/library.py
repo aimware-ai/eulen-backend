@@ -28,12 +28,12 @@ from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat import service as chat_service
 from eulen.chat.models import Message, MessageCitation
 from eulen.knowledge import corpus, lifecycle
-from eulen.knowledge.corpus import EmbedManyFn
 from eulen.knowledge.models import (
     CorpusChunk,
     CorpusDocument,
     DocumentKind,
 )
+from eulen.workspace.indexing import Indexing
 from eulen.workspace.models import LibraryItem, LibraryItemKind
 
 
@@ -207,8 +207,7 @@ async def pin_passage(
     note: str | None = None,
     english_configuration: str,
     arabic_configuration: str,
-    embedding_model: str | None = None,
-    embed: EmbedManyFn | None = None,
+    indexing: Indexing | None = None,
 ) -> LibraryItem:
     """Save one cited passage as a new, personal document — never the whole source
     (§16.1).
@@ -223,6 +222,9 @@ async def pin_passage(
     §10.12's second check. A pinned passage is therefore an unpaginated chunk of its own
     document, and the original's page survives on `message_citations` where it is still
     checkable.
+
+    Embedded through `indexing`, charged to the student who pinned it
+    (`eulen.workspace.indexing`); without it the passage is lexically rankable only.
     """
     chunk, source_document = await _owned_citation(session, owner_user_id, message_citation_id)
 
@@ -244,12 +246,8 @@ async def pin_passage(
         english_configuration=english_configuration,
         arabic_configuration=arabic_configuration,
     )
-    if embed is not None and embedding_model is not None:
-        vectors = await embed((written.text,))
-        if vectors is not None:
-            await corpus.add_embedding(
-                session, written, model=embedding_model, embedding=vectors[0]
-            )
+    if indexing is not None:
+        await indexing.embed(session, (written,))
 
     item = LibraryItem(
         id=document_id,

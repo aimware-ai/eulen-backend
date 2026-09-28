@@ -276,6 +276,10 @@ ingest = [
     "pdfplumber>=0.11",
     "pypdf>=6.0",
     "azure-ai-documentintelligence>=1.0.2",
+    # Reads an uploaded recording's duration before it is transcribed, so the transcription
+    # — billed per second of audio — can be held at its exact bound first (§18.5). Pure
+    # Python, and it reads every audio container the registry accepts.
+    "mutagen>=1.47",
 ]
 # §10.3.4's bake-off candidates, and **only** the candidates (§33.1 item 1).
 #

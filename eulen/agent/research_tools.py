@@ -47,10 +47,12 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Final
 
+from eulen.accounts.ledger import ModelCall
 from eulen.accounts.models import Language
 from eulen.agent.toolloop import ToolExecution
 from eulen.inference.tools import ToolDefinition
 from eulen.knowledge import passages, retrieval
+from eulen.knowledge.corpus import Embedded
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.runtime import KnowledgeRuntime
 from eulen.knowledge.sources import SourceRequest
@@ -86,7 +88,8 @@ Deliberately smaller than a chat turn's own `retrieval_top_k`: Deep Research cal
 many times over a run, and a narrower per-call ask is what makes the round-robin merge
 across queries meaningful rather than one call exhausting the whole result budget."""
 
-EmbedFn = Callable[[str], Awaitable[list[float] | None]]
+EmbedFn = Callable[[str], Awaitable[Embedded]]
+"""How a search query becomes a vector, and what that cost (`chat.runtime.build_embedder`)."""
 
 
 @dataclass(slots=True)
@@ -164,6 +167,12 @@ class SearchContext:
     """Whether the run reports into a thread shared through a study group (§16.5), so its
     searches leave the student's own uploads unread (`SourceRequest.shared`)."""
 
+    reservation_id: uuid.UUID | None = None
+    """The run's hold, which every rung a search reaches charges what it spent to (§18.6)."""
+
+    record: Callable[[ModelCall], None] | None = None
+    """Where a search's query embedding is charged — the run's own `Turn` (§18.9)."""
+
 
 async def _run_search(
     args: dict[str, Any],
@@ -180,7 +189,11 @@ async def _run_search(
 
     embedding: tuple[float, ...] | None = None
     if context.embed is not None:
-        vector = await context.embed(query)
+        embedded = await context.embed(query)
+        if context.record is not None:
+            for call in embedded.calls:
+                context.record(call)
+        vector = embedded.vectors[0] if embedded.vectors else None
         embedding = tuple(vector) if vector is not None else None
 
     wanted = budget.take_results(RESULTS_PER_QUERY)
@@ -196,6 +209,7 @@ async def _run_search(
         university_id=context.university_id,
         major_id=context.major_id,
         user_id=context.user_id,
+        reservation_id=context.reservation_id,
         shared=context.shared,
         background=True,
     )

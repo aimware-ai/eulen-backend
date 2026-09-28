@@ -29,6 +29,7 @@ import pytest
 from fastapi import FastAPI
 from sqlalchemy import select
 
+from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
 from eulen.accounts.metering import OverageBalance
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier, resolve
@@ -43,6 +44,7 @@ from eulen.billing.models import StripeEvent
 from eulen.billing.runtime import STATE_ATTRIBUTE as BILLING_STATE
 from eulen.billing.runtime import BillingRuntime
 from eulen.billing.service import EventProcessor, OverageRate
+from eulen.billing.stripe_gateway import SettledCharge
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWork
 from eulen.security.jobs import CONTEXT_DATABASE
@@ -92,7 +94,21 @@ def checkout_object(
     }
     if amount_total is not None:
         obj["amount_total"] = amount_total
+    if purpose == "overage":
+        # A card payment: paid when the session completes, in the rate's currency, through
+        # one payment intent a later refund or dispute names.
+        obj |= {"payment_status": "paid", "currency": "usd", "payment_intent": f"pi_{session_id}"}
     return obj
+
+
+NET_RATIO = Decimal("0.941")
+"""The share of a charge that reached Eulen after Stripe's fee, as the recorded settlement
+reports it — a 5.9% fee, so a grant visibly differs from the gross amount."""
+
+
+async def settled(payment_intent_id: str) -> SettledCharge:
+    """Stripe's settlement of a paid charge, as `StripeGateway.settled_charge` reads it."""
+    return SettledCharge(charge_id=f"ch_{payment_intent_id}", net_ratio=NET_RATIO)
 
 
 def subscription_object(
@@ -131,6 +147,8 @@ def billing_app(api_app: FastAPI) -> FastAPI:
     runtime = getattr(api_app.state, BILLING_STATE)
     assert isinstance(runtime, BillingRuntime)
     gateway = build_stripe_gateway(settings, api_app.state.redis)
+    # The settlement a paid charge reports, recorded: the gateway holds no API key (§29.3).
+    gateway.settled_charge = settled  # type: ignore[method-assign]
     setattr(
         api_app.state,
         BILLING_STATE,
@@ -139,7 +157,8 @@ def billing_app(api_app: FastAPI) -> FastAPI:
             gateway=gateway,
             processor=EventProcessor(
                 gateway,
-                OverageRate(credit_cost_usd=Decimal("0.000257"), multiplier=Decimal("1.4")),
+                OverageRate(credit_cost_usd=Decimal("0.001"), multiplier=Decimal("1.4")),
+                BucketEngine(api_app.state.redis),
             ),
             queue=None,
         ),
@@ -398,11 +417,11 @@ async def test_a_failed_invoice_moves_to_past_due_not_paused(
 async def test_an_overage_purchase_grants_credits_at_the_configured_rate(
     billing_app: FastAPI, api: httpx2.AsyncClient, database: Database, student: uuid.UUID
 ) -> None:
-    """§18.7: the grant is the amount Stripe actually charged divided by the overage rate.
+    """§18.7: the grant is what Stripe settled after its fee, divided by the overage rate.
 
-    Nothing in this backend holds a "credits per pack" constant — a $5.00 charge at
-    $0.0003598 per credit is 13,896.609227 credits, and changing the pack is a Stripe
-    dashboard edit.
+    Nothing in this backend holds a "credits per pack" constant — a $5.00 charge that
+    settled $4.705 at $0.0014 per credit is 3,360.714285 credits, and changing the pack is
+    a Stripe dashboard edit.
     """
     payload = envelope(
         "checkout.session.completed",
@@ -417,7 +436,7 @@ async def test_an_overage_purchase_grants_credits_at_the_configured_rate(
             .scalars()
             .one()
         )
-    assert str(balance.balance) == "13896.609227"
+    assert str(balance.balance) == "3360.714285"
 
 
 async def test_a_redelivered_overage_purchase_grants_once(
@@ -448,7 +467,7 @@ async def test_a_redelivered_overage_purchase_grants_once(
             .scalars()
             .one()
         )
-    assert str(balance.balance) == "13896.609227"
+    assert str(balance.balance) == "3360.714285"
 
 
 # -------------------------------------------------------------------- the sweeper ---

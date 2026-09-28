@@ -164,6 +164,12 @@ async def _ensure_stored(
     return stored, overage
 
 
+async def overage_purchases_blocked(session: AsyncSession, user_id: uuid.UUID) -> bool:
+    """Whether a lost payment dispute has ended this account's overage purchases (§18.7)."""
+    row = await _overage_row(session, user_id)
+    return row is not None and row.purchases_blocked_at is not None
+
+
 async def _overage_row(session: AsyncSession, user_id: uuid.UUID) -> OverageBalance | None:
     found = await session.execute(select(OverageBalance).where(OverageBalance.user_id == user_id))
     return found.scalars().first()
@@ -185,6 +191,27 @@ class Outcome(StrEnum):
     BLOCKED = "blocked"
     """§18.8's hard block. The response carries the binding window and its exact reset
     instant, never a generic error."""
+
+
+class SpendSource(StrEnum):
+    """Which ledgers a spend may draw (§18.7).
+
+    An admission may draw either — windows first, purchased credits once they are spent. A
+    stepped action's top-up draws only the source its first hold came from, so every refund
+    of that action returns to one ledger and a purchased credit is never silently
+    converted into a window's allowance.
+    """
+
+    ANY = "any"
+    WINDOWS = "windows"
+    OVERAGE = "overage"
+
+
+_SOURCE_ARGUMENT: Final[dict[SpendSource, str]] = {
+    SpendSource.ANY: "0",
+    SpendSource.WINDOWS: "1",
+    SpendSource.OVERAGE: "2",
+}
 
 
 _STATUS_TO_OUTCOME: Final[dict[int, Outcome]] = {
@@ -211,7 +238,8 @@ local function load(key, capacity, rate, now_ms, seeded, seed_balance, seed_ms)
     balance = balance + ((now_ms - instant) / 1000.0) * rate
   end
   if balance > capacity then balance = capacity end
-  if balance < 0 then balance = 0 end
+  -- No floor: a balance an overrun took below zero refills back through it at the ordinary
+  -- rate, and nothing is admitted until it can afford a hold again (Sec 18.6).
   return balance
 end
 
@@ -228,6 +256,7 @@ local rate_b       = tonumber(ARGV[10])
 local seed_bal_b   = tonumber(ARGV[11])
 local seed_ms_b    = tonumber(ARGV[12])
 local seed_overage = tonumber(ARGV[13])
+local source       = tonumber(ARGV[14])
 
 local balance_a = load(KEYS[1], cap_a, rate_a, now_ms, seeded, seed_bal_a, seed_ms_a)
 local balance_b = load(KEYS[2], cap_b, rate_b, now_ms, seeded, seed_bal_b, seed_ms_b)
@@ -244,13 +273,13 @@ else
 end
 
 local status
-if balance_a >= cost and balance_b >= cost then
+if source ~= 2 and balance_a >= cost and balance_b >= cost then
   -- Most-restrictive-wins: admitted only if BOTH windows can afford it, and debited
   -- from both on success (Sec 18.4).
   balance_a = balance_a - cost
   balance_b = balance_b - cost
   status = 1
-elseif overage >= cost then
+elseif source ~= 1 and overage >= cost then
   -- Sec 18.7's check order: 5h bucket, then 5d bucket, then the overage ledger. The
   -- windows are left untouched -- an exhausted window is exhausted, and spending
   -- purchased credits must not push a bucket negative and delay its own refill.
@@ -287,45 +316,68 @@ small balance never reaches Redis in scientific notation and come back as an unp
 `1e-06`.
 """
 
-_REFUND: Final = """
-local ttl = tonumber(ARGV[1])
-local amount = tonumber(ARGV[2])
-local cap_a = tonumber(ARGV[3])
-local cap_b = tonumber(ARGV[4])
-local to_overage = tonumber(ARGV[5])
+_ADJUST: Final = """
+local ttl          = tonumber(ARGV[1])
+local amount       = tonumber(ARGV[2])
+local cap_a        = tonumber(ARGV[3])
+local cap_b        = tonumber(ARGV[4])
+local to_overage   = tonumber(ARGV[5])
+local seeded       = tonumber(ARGV[6])
+local seed_bal_a   = tonumber(ARGV[7])
+local seed_ms_a    = tonumber(ARGV[8])
+local seed_bal_b   = tonumber(ARGV[9])
+local seed_ms_b    = tonumber(ARGV[10])
+local seed_overage = tonumber(ARGV[11])
 
 if to_overage == 1 then
   local overage = redis.call('GET', KEYS[3])
-  if overage == false then return 0 end
+  if overage == false then
+    if seeded == 0 then return 0 end
+    overage = seed_overage
+  end
   redis.call('SET', KEYS[3], string.format('%.6f', tonumber(overage) + amount), 'PX', ttl)
   return 1
 end
 
 local keys = {KEYS[1], KEYS[2]}
 local caps = {cap_a, cap_b}
+local seeds = {{seed_bal_a, seed_ms_a}, {seed_bal_b, seed_ms_b}}
+local stored = {}
 for i = 1, 2 do
-  local stored = redis.call('HMGET', keys[i], 'b', 't')
-  if stored[1] == false then return 0 end
-  local balance = tonumber(stored[1]) + amount
+  stored[i] = redis.call('HMGET', keys[i], 'b', 't')
+  if stored[i][1] == false and seeded == 0 then return 0 end
+end
+for i = 1, 2 do
+  local balance, instant
+  if stored[i][1] == false then
+    balance, instant = seeds[i][1], seeds[i][2]
+  else
+    balance, instant = tonumber(stored[i][1]), tonumber(stored[i][2])
+  end
+  balance = balance + amount
   if balance > caps[i] then balance = caps[i] end
-  redis.call('HSET', keys[i], 'b', string.format('%.6f', balance), 't', tonumber(stored[2]))
+  redis.call('HSET', keys[i], 'b', string.format('%.6f', balance), 't', instant)
   redis.call('PEXPIRE', keys[i], ttl)
 end
 return 1
 """
-"""Return unused credits to whichever ledger they came from (§18.5, §18.6).
+"""Move a signed amount into or out of whichever ledger an action drew (§18.5, §18.6).
 
-**The refill instant is deliberately left alone.** Moving it to `now` would discard
-every second of refill accrued since the reservation was taken, so a student who
-cancelled a generation would silently lose the passive refill they were owed while it
-ran.
+Positive returns an unused hold; negative charges what an action cost beyond its hold, or
+post-turn work beyond its retention. Only a return is capped at capacity; a charge has no
+floor, because a student bears what their action cost (founder, 2026-09-27).
 
-**A missing key returns 0 rather than creating one.** A refund against a bucket Redis no
-longer holds is a refund into a balance that will be re-seeded from Postgres anyway, and
-inventing a key here would seed it from a refund amount rather than from the record —
-which is precisely the "Redis grants usage" failure §4.4 rules out. The caller treats a
-0 as "the mirror will carry this", and it does, because settlement writes Postgres from
-the ledger row.
+**The refill instant is deliberately left alone.** Moving it to `now` would discard every
+second of refill accrued since the hold was taken, so a student who cancelled a generation
+would silently lose the passive refill they were owed while it ran — and applying a signed
+amount at the stored instant is arithmetically the same as applying it after the refill,
+since neither side is clamped at zero.
+
+**A missing key is seeded from Postgres, never from the amount.** Inventing a key from a
+refund would be Redis granting usage (§4.4); dropping the amount — what this script did
+before, returning 0 on a missing key — lost the refund outright, because the mirror that
+follows re-seeded from the row the refund never reached. So the call is two-phase like
+`_SPEND`: attempt, and on a missing key load the seed and attempt again.
 """
 
 
@@ -413,6 +465,22 @@ class SpendResult:
         return self.outcome is Outcome.ALLOWED_FROM_OVERAGE
 
 
+_ADJUST_OVERAGE: Final = """
+local current = redis.call('GET', KEYS[1])
+if current == false then current = ARGV[3] end
+local updated = string.format('%.6f', tonumber(current) + tonumber(ARGV[2]))
+redis.call('SET', KEYS[1], updated, 'PX', tonumber(ARGV[1]))
+return updated
+"""
+"""Move a signed amount into or out of the overage ledger and return the new balance.
+
+Seeded from the caller's locked Postgres row when the key is cold, in the same atomic step
+as the move — so a spend that seeds the key concurrently either runs first (and this adds
+to what it seeded) or finds the key this wrote. Either order leaves Redis and the mirror
+agreeing, which a Postgres-only write cannot: the next settle mirrors Redis back over it.
+"""
+
+
 def _bucket_key(user_id: uuid.UUID, pool: Pool, window: Window) -> str:
     return namespaced_key(KeyRole.CREDIT_BUCKET, str(user_id), pool.value, window.value)
 
@@ -440,17 +508,72 @@ class BucketEngine:
     def __init__(self, connection: RedisConnection) -> None:
         self._connection = connection
         self._spend_script: AsyncScript | None = None
-        self._refund_script: AsyncScript | None = None
+        self._adjust_script: AsyncScript | None = None
+        self._overage_script: AsyncScript | None = None
+
+    @property
+    def connection(self) -> RedisConnection:
+        """The process's Redis connection, for the metering state that sits beside the
+        buckets — the spend fuse (`eulen.accounts.fuse`)."""
+        return self._connection
 
     def _spend_lua(self) -> AsyncScript:
         if self._spend_script is None:
             self._spend_script = self._connection.client.register_script(_SPEND)
         return self._spend_script
 
-    def _refund_lua(self) -> AsyncScript:
-        if self._refund_script is None:
-            self._refund_script = self._connection.client.register_script(_REFUND)
-        return self._refund_script
+    def _adjust_lua(self) -> AsyncScript:
+        if self._adjust_script is None:
+            self._adjust_script = self._connection.client.register_script(_ADJUST)
+        return self._adjust_script
+
+    def _overage_lua(self) -> AsyncScript:
+        if self._overage_script is None:
+            self._overage_script = self._connection.client.register_script(_ADJUST_OVERAGE)
+        return self._overage_script
+
+    async def adjust_overage(
+        self, session: AsyncSession, user_id: uuid.UUID, amount: Decimal
+    ) -> Decimal:
+        """Grant (positive) or claw back (negative) purchased credits; return the balance
+        (§18.7).
+
+        The one way a purchase moves the overage ledger, because the live balance is the
+        Redis key and Postgres is its mirror (§4.4): a grant written to the mirror alone is
+        invisible to enforcement while the key lives, and erased by the next settle's
+        mirror. The mirror row is locked for the move and written with the balance Redis
+        answered, in the caller's transaction.
+
+        A clawback may take the balance below zero — credits a refunded or disputed payment
+        bought and the student already spent. A negative balance simply cannot pay for
+        anything (`spend` draws overage only where it covers the cost), so the debt is
+        settled by the next purchase rather than forgiven.
+        """
+        await session.execute(
+            insert(OverageBalance)
+            .values(id=uuid.uuid4(), user_id=user_id, balance=Decimal(0))
+            .on_conflict_do_nothing(index_elements=["user_id"])
+        )
+        row = (
+            (
+                await session.execute(
+                    select(OverageBalance)
+                    .where(OverageBalance.user_id == user_id)
+                    .with_for_update()
+                )
+            )
+            .scalars()
+            .one()
+        )
+        if amount == 0:
+            return row.balance
+        updated = await self._overage_lua()(
+            keys=[_overage_key(user_id)],
+            args=[str(int(KEY_TTL.total_seconds() * 1000)), str(amount), str(row.balance)],
+        )
+        row.balance = Decimal(str(updated))
+        await session.flush()
+        return row.balance
 
     async def spend(
         self,
@@ -461,6 +584,7 @@ class BucketEngine:
         cost: Decimal,
         capacities: Capacities,
         now: datetime,
+        source: SpendSource = SpendSource.ANY,
     ) -> SpendResult:
         """Check `cost` against both of `pool`'s windows and deduct, or refuse (§18.4).
 
@@ -469,12 +593,12 @@ class BucketEngine:
         full bucket. Only then is Postgres read — or the mirror rows created, for an
         account that has never spent anything — and the script attempted again.
         """
-        result = await self._invoke(user_id, pool, cost, capacities, now, seed=None)
+        result = await self._invoke(user_id, pool, cost, capacities, now, source, seed=None)
         if result.outcome is not Outcome.UNINITIALISED:
             return result
 
         seed = await self._load_seed(session, user_id, pool, capacities, now)
-        result = await self._invoke(user_id, pool, cost, capacities, now, seed=seed)
+        result = await self._invoke(user_id, pool, cost, capacities, now, source, seed=seed)
         if result.outcome is Outcome.UNINITIALISED:  # pragma: no cover — seeded call
             raise RuntimeError("A seeded bucket call still reported uninitialised state.")
         return result
@@ -486,6 +610,7 @@ class BucketEngine:
         cost: Decimal,
         capacities: Capacities,
         now: datetime,
+        source: SpendSource,
         *,
         seed: _Seed | None,
     ) -> SpendResult:
@@ -508,6 +633,7 @@ class BucketEngine:
                 ]
             )
         arguments.append(str(seed.overage if seed is not None else Decimal(0)))
+        arguments.append(_SOURCE_ARGUMENT[source])
 
         raw = await self._spend_lua()(
             keys=[
@@ -535,38 +661,68 @@ class BucketEngine:
             overage_remaining=Decimal(str(overage)),
         )
 
-    async def refund(
+    async def adjust(
         self,
+        session: AsyncSession,
         user_id: uuid.UUID,
         *,
         pool: Pool,
         amount: Decimal,
         capacities: Capacities,
         to_overage: bool,
+        now: datetime,
     ) -> None:
-        """Return `amount` to whichever ledger it was taken from (§18.5, §18.6).
+        """Apply a signed `amount` to whichever ledger an action drew (§18.5, §18.6).
 
-        A non-positive amount is a no-op rather than an error: §18.6's asymmetry means a
-        settlement above the reservation produces a negative difference, and that
-        difference is **absorbed, never charged back**, so the arithmetic simply yields
-        nothing to return.
+        Positive returns an unused hold; negative charges what an action cost beyond what
+        it held. Zero is a no-op. Seeded from Postgres on a cold key, exactly as `spend` is.
         """
-        if amount <= 0:
+        if amount == 0:
             return
-        await self._refund_lua()(
+        if await self._invoke_adjust(user_id, pool, amount, capacities, to_overage, seed=None):
+            return
+        seed = await self._load_seed(session, user_id, pool, capacities, now)
+        if not await self._invoke_adjust(user_id, pool, amount, capacities, to_overage, seed=seed):
+            raise RuntimeError(
+                "A seeded adjustment still reported uninitialised state."
+            )  # pragma: no cover
+
+    async def _invoke_adjust(
+        self,
+        user_id: uuid.UUID,
+        pool: Pool,
+        amount: Decimal,
+        capacities: Capacities,
+        to_overage: bool,
+        *,
+        seed: _Seed | None,
+    ) -> bool:
+        windows = (Window.FIVE_HOURS, Window.FIVE_DAYS)
+        arguments: list[str] = [
+            str(int(KEY_TTL.total_seconds() * 1000)),
+            str(amount),
+            str(capacities.five_hour),
+            str(capacities.five_day),
+            "1" if to_overage else "0",
+            "1" if seed is not None else "0",
+        ]
+        for window in windows:
+            arguments.extend(
+                [
+                    str(seed.balance[window] if seed is not None else Decimal(0)),
+                    str(int(seed.instant[window].timestamp() * 1000)) if seed is not None else "0",
+                ]
+            )
+        arguments.append(str(seed.overage if seed is not None else Decimal(0)))
+        applied = await self._adjust_lua()(
             keys=[
                 _bucket_key(user_id, pool, Window.FIVE_HOURS),
                 _bucket_key(user_id, pool, Window.FIVE_DAYS),
                 _overage_key(user_id),
             ],
-            args=[
-                str(int(KEY_TTL.total_seconds() * 1000)),
-                str(amount),
-                str(capacities.five_hour),
-                str(capacities.five_day),
-                "1" if to_overage else "0",
-            ],
+            args=arguments,
         )
+        return bool(int(applied))
 
     async def read(
         self,

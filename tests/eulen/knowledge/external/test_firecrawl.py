@@ -30,11 +30,18 @@ from eulen.knowledge.external.firecrawl import (
 
 
 @dataclass
+class StubMetadata:
+    credits_used: Any = None
+    status_code: Any = None
+
+
+@dataclass
 class StubDocument:
     raw_html: str | None = None
     html: str | None = None
     markdown: str | None = "# markdown Eulen must not use"
     change_tracking: dict[str, Any] | None = None
+    metadata: StubMetadata | None = None
 
 
 @dataclass
@@ -80,7 +87,9 @@ def _bind_like_the_sdk(terminal: Any, *args: Any, **kwargs: Any) -> None:
 
 
 def build(sdk: StubSdk | None) -> FirecrawlClient:
-    client = FirecrawlClient("key" if sdk is not None else None, timeout_seconds=5.0)
+    client = FirecrawlClient(
+        "key" if sdk is not None else None, timeout_seconds=5.0, pdf_max_pages=4
+    )
     if sdk is not None:
         client._client = sdk
     return client
@@ -92,8 +101,8 @@ def build(sdk: StubSdk | None) -> FirecrawlClient:
 def test_an_unset_key_is_an_unavailable_rung() -> None:
     """§32.44: configuration is not availability, and its absence is a state rather than a
     failure. The ladder stops at rung 1 and the paper-passages rung is skipped and recorded."""
-    assert not FirecrawlClient(None, timeout_seconds=1.0).is_configured
-    assert FirecrawlClient("k", timeout_seconds=1.0).is_configured
+    assert not FirecrawlClient(None, timeout_seconds=1.0, pdf_max_pages=4).is_configured
+    assert FirecrawlClient("k", timeout_seconds=1.0, pdf_max_pages=4).is_configured
 
 
 async def test_calling_an_unconfigured_client_refuses_rather_than_returning_nothing() -> None:
@@ -102,7 +111,7 @@ async def test_calling_an_unconfigured_client_refuses_rather_than_returning_noth
 
     Callers check `is_configured` first; reaching this is a wiring bug, not a runtime state.
     """
-    client = FirecrawlClient(None, timeout_seconds=1.0)
+    client = FirecrawlClient(None, timeout_seconds=1.0, pdf_max_pages=4)
 
     with pytest.raises(FirecrawlUnavailableError):
         await client.scrape("https://example.org/a")
@@ -120,7 +129,7 @@ def test_the_client_takes_no_base_url() -> None:
 
     parameters = set(inspect.signature(FirecrawlClient.__init__).parameters)
 
-    assert parameters == {"self", "api_key", "timeout_seconds"}
+    assert parameters == {"self", "api_key", "timeout_seconds", "pdf_max_pages"}
 
 
 # ---------------------------------------------------------------------- scraping ---
@@ -183,10 +192,82 @@ async def test_html_falls_back_when_raw_html_is_absent() -> None:
     assert page.html == "<html><body>x</body></html>"
 
 
-async def test_a_scrape_with_no_html_is_a_miss_rather_than_an_error() -> None:
-    """A vendor that answered without content is `empty` from the caller's side; a vendor that
-    failed raises, and the caller records `error` — §10.11 keeps those apart."""
-    assert await build(StubSdk(document=StubDocument())).scrape("https://example.org/a") is None
+async def test_a_document_with_no_html_is_empty_and_still_billed() -> None:
+    """A vendor that answered without content is `empty` from the caller's side — and
+    Firecrawl billed the document all the same, so its credits come back with it. A vendor
+    that failed raises, and the caller records `error` — §10.11 keeps those apart."""
+    page = await build(StubSdk(document=StubDocument())).scrape("https://example.org/a")
+
+    assert page is not None
+    assert page.html == ""
+    assert page.credits == 1
+
+
+async def test_no_document_is_no_page_and_no_charge() -> None:
+    """Firecrawl bills nothing for a fetch that returned no document."""
+    assert await build(StubSdk(document=None)).scrape("https://example.org/a") is None
+
+
+@pytest.mark.parametrize(
+    ("reported", "charged"),
+    [(7, 7), (0, 0), (None, 1), ("3", 1), (-2, 1), (True, 1)],
+    ids=["reported", "zero", "absent", "not-an-int", "negative", "a-bool"],
+)
+async def test_the_credits_are_what_firecrawl_reports_or_the_documented_one(
+    reported: Any, charged: int
+) -> None:
+    """`metadata.credits_used` is the invoice's own unit; where it is absent or malformed, a
+    returned page costs the documented one credit."""
+    sdk = StubSdk(
+        document=StubDocument(raw_html="<html/>", metadata=StubMetadata(credits_used=reported))
+    )
+
+    page = await build(sdk).scrape("https://example.org/a")
+
+    assert page is not None
+    assert page.credits == charged
+
+
+@pytest.mark.parametrize(
+    ("reported", "status"),
+    [(404, 404), (403, 403), (None, 200), (99, 200), ("404", 200)],
+    ids=["404", "403", "absent", "out-of-range", "not-an-int"],
+)
+async def test_the_origins_status_is_carried_through(reported: Any, status: int) -> None:
+    """A 404 or a 403 Firecrawl fetched from the origin is that status, not a success —
+    which is what the ladder's escalation and the boundary judge a page by."""
+    sdk = StubSdk(
+        document=StubDocument(raw_html="<html/>", metadata=StubMetadata(status_code=reported))
+    )
+
+    page = await build(sdk).scrape("https://example.org/a")
+
+    assert page is not None
+    assert page.status == status
+
+
+async def test_pdf_parsing_is_capped_and_bounds_a_scrapes_credits() -> None:
+    """Firecrawl bills a credit per PDF page parsed, so the parser is capped and the cap is
+    what bounds a scrape's cost — the figure a billed read is held at (§18.5)."""
+    sdk = StubSdk(document=StubDocument(raw_html="<html/>"))
+    client = build(sdk)
+
+    await client.scrape("https://example.org/a.pdf")
+
+    [parser] = sdk.scrape_calls[0]["parsers"]
+    assert parser.max_pages == 4
+    assert client.scrape_credit_bound == 5
+
+
+async def test_a_zero_page_cap_disables_pdf_parsing() -> None:
+    sdk = StubSdk(document=StubDocument(raw_html="<html/>"))
+    client = FirecrawlClient("key", timeout_seconds=5.0, pdf_max_pages=0)
+    client._client = sdk
+
+    await client.scrape("https://example.org/a.pdf")
+
+    assert sdk.scrape_calls[0]["parsers"] == []
+    assert client.scrape_credit_bound == 1
 
 
 def test_a_scraped_page_carries_no_text_property() -> None:

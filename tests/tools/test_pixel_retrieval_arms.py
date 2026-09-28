@@ -35,6 +35,8 @@ import numpy as np
 import pytest
 from PIL import Image
 
+from eulen.inference.client import Embedding, Usage
+from eulen.knowledge.corpus import Embedded
 from eulen.knowledge.models import EMBEDDING_DIMENSIONS
 from tests.eulen.knowledge.ingestion.conftest import born_digital_pdf, png
 from tools import pixel_retrieval
@@ -185,9 +187,12 @@ def test_the_pages_own_text_is_what_the_pipeline_read_on_them() -> None:
 async def test_the_embedder_cache_stores_the_vectors_not_just_the_call(tmp_path: Path) -> None:
     calls: list[tuple[str, ...]] = []
 
-    async def embed(texts: Any) -> tuple[list[float], ...] | None:
+    async def embed(texts: Any) -> Embedded:
         calls.append(tuple(texts))
-        return tuple([float(index) for index in range(len(texts))] for _ in texts)
+        return Embedded(
+            vectors=tuple([float(index) for index in range(len(texts))] for _ in texts),
+            calls=(),
+        )
 
     cached = cached_embedder(tmp_path, embed)
 
@@ -195,18 +200,18 @@ async def test_the_embedder_cache_stores_the_vectors_not_just_the_call(tmp_path:
     again = await cached(["a", "b"])
     other = await cached(["c"])
 
-    assert first == ([0.0, 1.0], [0.0, 1.0])
-    assert again == first
+    assert first.vectors == ([0.0, 1.0], [0.0, 1.0])
+    assert again.vectors == first.vectors
     assert len(calls) == 2
-    assert other == ([0.0],)
+    assert other.vectors == ([0.0],)
 
 
 async def test_an_embedder_that_answers_nothing_stops_the_run(tmp_path: Path) -> None:
     """A lexical-only text arm is not the shipped pipeline, so the run stops rather than
     measuring something else."""
 
-    async def embed(texts: Any) -> tuple[list[float], ...] | None:
-        return None
+    async def embed(texts: Any) -> Embedded:
+        return Embedded(vectors=None, calls=())
 
     with pytest.raises(RuntimeError, match="lexical-only"):
         await cached_embedder(tmp_path, embed)(["a"])
@@ -248,9 +253,11 @@ class _Spend:
 
     def __init__(self) -> None:
         self.recorded: list[Any] = []
+        self.models: list[str | None] = []
 
-    async def record(self, usage: Any) -> bool:
+    async def record(self, usage: Any, *, purpose: Any = None, model: str | None = None) -> bool:
         self.recorded.append(usage)
+        self.models.append(model)
         return True
 
 
@@ -288,6 +295,8 @@ async def test_a_page_is_embedded_on_the_native_route_in_the_document_formulatio
     assert vector.dtype == np.float32
     assert list(vector) == [0.5, 0.25]
     assert spend.recorded[0].input_tokens == 812
+    # Priced as the visual encoder it bought, at that model's catalogued rate.
+    assert spend.models[0] == pixel_retrieval.VISUAL_MODEL
     [request] = route.requests
     assert str(request.url) == pixel_retrieval.VISUAL_ROUTE
     assert request.headers["Authorization"] == "Bearer visual-recorded-key"
@@ -390,9 +399,18 @@ class _Inference:
         self.requests: list[tuple[str, ...]] = []
         self.closed = False
 
-    async def embed(self, texts: Any, *, model: str | None = None) -> list[list[float]]:
+    async def embed(self, texts: Any, *, model: str) -> Embedding:
         self.requests.append(tuple(texts))
-        return [_one_hot(text) for text in texts]
+        return Embedding(
+            vectors=tuple(_one_hot(text) for text in texts),
+            usage=Usage(
+                input_tokens=sum(len(text.split()) for text in texts),
+                cached_input_tokens=0,
+                output_tokens=0,
+                model_served=model,
+            ),
+            model_requested=model,
+        )
 
     async def aclose(self) -> None:
         self.closed = True

@@ -158,7 +158,11 @@ async def run(args: argparse.Namespace) -> int:
         # Rungs 2 and 3 unconfigured, exactly as item 7 ran them: the comparison is of which
         # URLs a provider chose, and giving this run a fetch capability item 7's numbers were
         # produced without would make the two incomparable.
-        firecrawl=FirecrawlClient(None, timeout_seconds=settings.fetch_timeout_seconds),
+        firecrawl=FirecrawlClient(
+            None,
+            timeout_seconds=settings.fetch_timeout_seconds,
+            pdf_max_pages=settings.firecrawl_pdf_max_pages,
+        ),
         browser=BrowserFetcher(None, policy=policy),
     )
     pipeline = Pipeline(

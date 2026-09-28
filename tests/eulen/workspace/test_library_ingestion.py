@@ -11,15 +11,19 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Sequence
+from typing import cast
 
 import httpx2
 import pytest
 from sqlalchemy import select
 
+from eulen.accounts.credits import CreditService
 from eulen.accounts.models import User
 from eulen.data.engine import Database
 from eulen.data.objects import StoragePrefix, content_addressed_key, sha256_digest
+from eulen.knowledge.corpus import Embedded
 from eulen.knowledge.ingestion.grobid import GrobidClient
+from eulen.knowledge.ingestion.metering import UploadMetering
 from eulen.knowledge.models import CorpusChunk, CorpusChunkEmbedding, CorpusDocument
 from eulen.workspace.ingestion import LibraryIngestErrorReason, LibraryIngestor
 from eulen.workspace.models import LibraryIngestStatus, LibraryItem, LibraryItemKind
@@ -73,11 +77,20 @@ def _ingestor(
     embed: object = None,
     embedding_model: str | None = None,
 ) -> LibraryIngestor:
+    pipeline = _pipeline()
     return LibraryIngestor(
         database=database,
         storage=storage,  # type: ignore[arg-type]
-        pipeline=_pipeline(),
+        pipeline=pipeline,
         grobid=GrobidClient(None, httpx2.AsyncClient(), timeout_seconds=1.0),
+        # Nothing held here: these tests drive the pipeline alone, without a reservation,
+        # so the meter is never asked to hold or charge (`UploadMetering.hold`).
+        metering=UploadMetering(
+            credits=cast("CreditService", None),
+            database=database,
+            ocr_engine=None,
+            transcription_model=None,
+        ),
         english_configuration="english",
         arabic_configuration="arabic",
         embedding_model=embedding_model,
@@ -141,9 +154,9 @@ async def test_an_item_becomes_citable_chunks_with_vectors_and_is_never_reingest
     identifier, key = await _item(database, owner, document)
     embedded: list[tuple[str, ...]] = []
 
-    async def embed(texts: Sequence[str]) -> list[list[float]]:
+    async def embed(texts: Sequence[str]) -> Embedded:
         embedded.append(tuple(texts))
-        return [[0.1] * 1024 for _ in texts]
+        return Embedded(vectors=tuple([0.1] * 1024 for _ in texts), calls=())
 
     ingestor = _ingestor(
         database, FakeStorage({key: document}), embed=embed, embedding_model="embedder"

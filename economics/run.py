@@ -42,7 +42,7 @@ def main() -> None:
         print(
             f"{name:>8}: 5h={cap.bucket_5h_credits:,.0f} credits, "
             f"5d={cap.bucket_5d_credits:,.0f} credits, "
-            f"cost/credit=${cap.cost_per_credit_usd:.6f}"
+            f"credit=${cap.cost_per_credit_usd:.6f}"
         )
     print(
         f"RunPod is {suite.provider_switch.baseline_cost_ratio_runpod_to_deepinfra:.1f}x "

@@ -24,13 +24,15 @@ from decimal import Decimal
 import httpx2
 import pytest
 
-from eulen.accounts.ledger import Purpose, TokenRates
+from eulen.accounts.ledger import Purpose
 from eulen.analytics.activity import (
     DEVELOPMENT_ACTIVITIES,
     Activity,
     ActivityMisattributedError,
 )
 from eulen.analytics.tinybird import CostEvent, CostLedgerStream, TokenMeasure
+from eulen.pricing.catalog import default_catalog
+from eulen.pricing.meter import Meter
 from tests.conftest import REPOSITORY_ROOT
 from tools.spend import DevelopmentSpend, Usage
 
@@ -38,11 +40,9 @@ API_URL = "https://api.tinybird.example"
 TOKEN = "p.test-token"
 DATASOURCE = "eulen_cost_ledger"
 
-RATES = TokenRates(
-    input_per_million=Decimal("0.08"),
-    output_per_million=Decimal("0.18"),
-    cached_input_per_million=None,
-)
+CHAT_MODEL = "deepseek-ai/DeepSeek-V4-Flash-0731"
+METER = Meter(default_catalog(), provider="deepinfra", service_tier="standard")
+"""The deployment's catalog, which prices the offline recorder and the settle path alike."""
 
 
 def stream(transport: httpx2.MockTransport, *, configured: bool = True) -> CostLedgerStream:
@@ -162,7 +162,7 @@ def test_the_development_recorder_refuses_to_write_product() -> None:
     """
     transport, _ = capturing()
     with pytest.raises(ActivityMisattributedError):
-        DevelopmentSpend(stream(transport), RATES, activity=Activity.PRODUCT)
+        DevelopmentSpend(stream(transport), METER, model=CHAT_MODEL, activity=Activity.PRODUCT)
 
 
 def test_a_platform_row_may_carry_a_development_activity() -> None:
@@ -349,8 +349,11 @@ async def test_the_offline_recorder_and_the_in_application_path_write_the_same_s
     tell which wrote a row from its shape.
     """
     transport, bodies = capturing()
-    recorder = DevelopmentSpend(stream(transport), RATES, activity=Activity.DSPY_COMPILATION)
+    recorder = DevelopmentSpend(
+        stream(transport), METER, model=CHAT_MODEL, activity=Activity.DSPY_COMPILATION
+    )
     await recorder.record(Usage(input_tokens=1_000, output_tokens=250))
+    price = METER.model_price(CHAT_MODEL, datetime.now(UTC))
 
     in_application = CostEvent(
         occurred_at=datetime(2026, 9, 6, tzinfo=UTC),
@@ -360,7 +363,10 @@ async def test_the_offline_recorder_and_the_in_application_path_write_the_same_s
             cached_input_tokens=0,
             output_tokens=250,
         ),
-        real_cost_usd=RATES.cost_usd(input_tokens=1_000, cached_input_tokens=0, output_tokens=250),
+        real_cost_usd=price.cost_usd(input_tokens=1_000, cached_input_tokens=0, output_tokens=250),
+        provider="deepinfra",
+        model=CHAT_MODEL,
+        price_version=price.version,
     )
 
     offline_row = json.loads(bodies[0])
@@ -381,10 +387,14 @@ async def test_the_offline_recorder_prices_with_the_settle_paths_own_rates() -> 
     """ "Product and development cost are one `GROUP BY` apart" is only true if both are
     priced identically."""
     transport, bodies = capturing()
-    recorder = DevelopmentSpend(stream(transport), RATES, activity=Activity.WEB_SEARCH_EVALUATION)
+    recorder = DevelopmentSpend(
+        stream(transport), METER, model=CHAT_MODEL, activity=Activity.WEB_SEARCH_EVALUATION
+    )
     await recorder.record(Usage(input_tokens=800, cached_input_tokens=0, output_tokens=700))
 
-    expected = RATES.cost_usd(input_tokens=800, cached_input_tokens=0, output_tokens=700)
+    expected = METER.model_price(CHAT_MODEL, datetime.now(UTC)).cost_usd(
+        input_tokens=800, cached_input_tokens=0, output_tokens=700
+    )
 
     assert json.loads(bodies[0])["real_cost_usd"] == str(expected)
     assert recorder.cost_usd == expected
@@ -402,7 +412,7 @@ async def test_an_unconfigured_sink_skips_the_append_without_failing_the_run() -
     """
     transport, bodies = capturing()
     recorder = DevelopmentSpend(
-        stream(transport, configured=False), RATES, activity=Activity.LOAD_TEST
+        stream(transport, configured=False), METER, model=CHAT_MODEL, activity=Activity.LOAD_TEST
     )
 
     assert await recorder.record(Usage(input_tokens=10, output_tokens=5)) is False
@@ -418,7 +428,10 @@ async def test_an_unreachable_sink_is_swallowed_and_the_total_still_stands() -> 
         return httpx2.Response(500)
 
     recorder = DevelopmentSpend(
-        stream(httpx2.MockTransport(refuse)), RATES, activity=Activity.PAPER_RETRIEVAL_COMPARISON
+        stream(httpx2.MockTransport(refuse)),
+        METER,
+        model=CHAT_MODEL,
+        activity=Activity.PAPER_RETRIEVAL_COMPARISON,
     )
 
     assert await recorder.record(Usage(input_tokens=10, output_tokens=5)) is False
@@ -430,7 +443,9 @@ async def test_an_empty_usage_block_records_nothing() -> None:
     """A call the provider reported no usage for is not a call to file a zero-cost row
     against — §12's own standard is that these counts are measurements."""
     transport, bodies = capturing()
-    recorder = DevelopmentSpend(stream(transport), RATES, activity=Activity.LOAD_TEST)
+    recorder = DevelopmentSpend(
+        stream(transport), METER, model=CHAT_MODEL, activity=Activity.LOAD_TEST
+    )
 
     assert await recorder.record(Usage()) is False
     assert bodies == []

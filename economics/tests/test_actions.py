@@ -1,28 +1,64 @@
 import math
 
-from eulen_economics.actions import ActionType, baseline_unit_cost, credit_cost, dollar_cost
+from eulen_economics.actions import ActionType, credit_cost, dollar_cost
+from eulen_economics.catalog import model_rates, vendor_unit_usd
 from eulen_economics.config import ProviderName
-from eulen_economics.providers import default_config
+from eulen_economics.providers import CREDIT_USD, default_config
 
 
 def test_low_reasoning_message_cost_matches_the_measurement():
     # MEASURED 2026-09-22 (eval/economics/): the mean Low-reasoning chat call over 216
-    # production turns costs $0.000739 at DeepInfra's published $0.06/M input, $0.015/M
-    # cache read and $0.18/M output. Was an ASSUMED 800/700 at a superseded $0.08/M,
-    # giving $0.00019 -- the credit was pegged 4.25x too low.
+    # production turns costs $0.000739 at DeepInfra's catalogued $0.06/M input, $0.015/M
+    # cache read and $0.18/M output.
     config = default_config()
     cost = dollar_cost(ActionType.LOW, config)
     assert math.isclose(cost, 0.000739, rel_tol=1e-3)
 
 
-def test_baseline_unit_cost_equals_low_message_cost():
+def test_the_active_pricing_is_the_catalogued_rate():
     config = default_config()
-    assert baseline_unit_cost(config) == dollar_cost(ActionType.LOW, config)
+    rates = model_rates("deepinfra", "deepseek-ai/DeepSeek-V4-Flash-0731", "standard")
+    pricing = config.active_pricing()
+    assert pricing.input_price_per_million == rates.input_per_million
+    assert pricing.output_price_per_million == rates.output_per_million
+    assert pricing.cached_input_price_per_million == rates.cached_input_per_million
+    assert "catalog.toml" in pricing.source_note
 
 
-def test_low_message_credit_cost_is_exactly_one():
+def test_vendor_costs_are_the_catalogued_rates():
     config = default_config()
-    assert math.isclose(credit_cost(ActionType.LOW, config), 1.0, rel_tol=1e-9)
+    assert config.actions.web_search_cost_usd == vendor_unit_usd("brave")
+    assert config.actions.attachment_cost_per_page_usd == vendor_unit_usd(
+        "azure_document_intelligence"
+    )
+
+
+def test_an_action_is_charged_its_exact_cost_at_a_fixed_credit():
+    config = default_config()
+    assert config.credit_usd == CREDIT_USD == 0.001
+    for action in ActionType:
+        assert math.isclose(
+            credit_cost(action, config), dollar_cost(action, config) / 0.001, rel_tol=1e-12
+        )
+
+
+def test_a_price_change_moves_the_charge_not_the_credit():
+    config = default_config()
+    pricing = config.deepinfra_pricing
+    doubled = config.model_copy(
+        update={
+            "deepinfra_pricing": pricing.model_copy(
+                update={
+                    "input_price_per_million": pricing.input_price_per_million * 2,
+                    "output_price_per_million": pricing.output_price_per_million * 2,
+                }
+            )
+        }
+    )
+    assert doubled.credit_usd == config.credit_usd
+    assert math.isclose(
+        credit_cost(ActionType.LOW, doubled), 2 * credit_cost(ActionType.LOW, config)
+    )
 
 
 def test_medium_and_high_scale_as_measured_relative_to_low():
@@ -30,10 +66,8 @@ def test_medium_and_high_scale_as_measured_relative_to_low():
     low = dollar_cost(ActionType.LOW, config)
     medium = dollar_cost(ActionType.MEDIUM, config)
     high = dollar_cost(ActionType.HIGH, config)
-    # MEASURED 2026-09-22: 1.30x and 1.91x, not the ASSUMED 2.5x and 6x. The assumption
-    # was wrong in shape as well as scale -- it scaled the whole turn with the dial, when
-    # the input is roughly fixed and only the output grows, and grows sub-linearly because
-    # reasoning tokens replace part of the answer rather than adding to it.
+    # MEASURED 2026-09-22: 1.30x and 1.91x -- the input is roughly fixed and only the
+    # output grows with the dial, sub-linearly.
     assert math.isclose(medium / low, 1.300, rel_tol=5e-3)
     assert math.isclose(high / low, 1.912, rel_tol=5e-3)
 

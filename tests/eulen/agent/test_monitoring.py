@@ -24,7 +24,7 @@ class _FakeFirecrawl:
 
 
 async def test_an_unconfigured_deployment_reports_target_lost_not_unchanged() -> None:
-    client = FirecrawlClient(None, timeout_seconds=5.0)
+    client = FirecrawlClient(None, timeout_seconds=5.0, pdf_max_pages=4)
     result = await monitoring.check(client, "https://example.edu/syllabus", known_fingerprint=None)
     assert result.outcome is monitoring.CheckOutcome.TARGET_LOST
     assert result.failure_reason is not None

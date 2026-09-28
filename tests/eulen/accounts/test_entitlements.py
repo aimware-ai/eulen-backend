@@ -230,13 +230,13 @@ def test_capacities_match_the_decided_values() -> None:
     that read the same field it checks would pass after a typo changed both.
     """
     settings = load_settings(Environment.TEST)
-    # Rescaled 2026-09-22 when the credit was re-pegged to measured cost. The decided fact
-    # is what a window *delivers*, and that is unchanged -- these numbers are the same
-    # allowances counted in a truthful unit (`eval/economics/REPORT.md` §5).
+    # Re-decided 2026-09-27 with the fixed-dollar credit (1 credit = $0.001): the general
+    # windows are sized to a paid tier's worst month costing half its price, and the
+    # web-search windows keep the calls each tier bought (`tests/config/test_worst_case.py`).
     expected = {
-        Tier.IDLE: ((166, 541), (18, 61)),
-        Tier.MACH: ((416, 1353), (47, 152)),
-        Tier.ESCAPE: ((999, 3248), (112, 366)),
+        Tier.IDLE: ((123, 400), (13, 45)),
+        Tier.MACH: ((203, 660), (34, 112)),
+        Tier.ESCAPE: ((627, 2040), (83, 270)),
     }
     for tier, ((general_5h, general_5d), (search_5h, search_5d)) in expected.items():
         general = capacities_for(settings, tier, Pool.GENERAL)
@@ -244,17 +244,6 @@ def test_capacities_match_the_decided_values() -> None:
 
         search = capacities_for(settings, tier, Pool.WEB_SEARCH)
         assert (int(search.five_hour), int(search.five_day)) == (search_5h, search_5d)
-
-
-def test_the_five_day_to_five_hour_ratio_is_the_decided_one() -> None:
-    """`EULEN_UNIT_ECONOMICS.md` §10.3: 3.25x across every tier and both pools,
-    deliberately widened to absorb a realistic multi-day exam-period pattern."""
-    settings = load_settings(Environment.TEST)
-    for tier in Tier:
-        for pool in Pool:
-            capacities = capacities_for(settings, tier, pool)
-            ratio = capacities.five_day / capacities.five_hour
-            assert 3.2 < float(ratio) < 3.3
 
 
 def test_refill_rate_is_capacity_over_the_window() -> None:

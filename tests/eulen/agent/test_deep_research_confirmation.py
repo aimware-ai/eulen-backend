@@ -26,6 +26,7 @@ async def test_an_unconfirmed_request_is_refused_before_any_session_access() -> 
             query="What does the literature say about spaced repetition?",
             confirmed=False,
             credit_service=None,  # type: ignore[arg-type]
+            client=None,  # type: ignore[arg-type]
             settings=None,  # type: ignore[arg-type]
         )
     assert excinfo.value.code is errors.ErrorCode.CONFIRMATION_REQUIRED

@@ -360,7 +360,7 @@ async def test_the_corrective_regeneration_is_not_charged_to_the_student(
 
     **Asserted as an equality between two turns rather than as an absolute number**, and
     that shape is the point: a turn's settled tokens legitimately include the router's
-    (§9.4 rule 2 attributes it to the triggering turn through `w_aux`), so an absolute
+    (§9.4 rule 2 charges it to the triggering turn), so an absolute
     figure would encode how many auxiliary calls a turn happens to make. What must be true
     is narrower and stronger — a turn that regenerated settles at *exactly* what a turn
     that did not settles at, because only the accepted generation is the student's.

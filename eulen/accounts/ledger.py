@@ -1,117 +1,66 @@
-"""Reserve-then-settle, and the cost ledger that will prove whether the credit model is
-real (§18.5, §18.6, §18.9, §25.2).
+"""Hold, then charge exactly: the cost ledger's persistence (§18.5, §18.6, §18.9, §25.2).
 
-**Credits are reserved before any expensive work begins, not debited after** (§18.5).
-That is what makes the per-user worst case in any window a closed-form number —
-`credits_allowed(window) × cost_per_credit` — rather than a probabilistic estimate, and
-there is no adversarial path around it short of a bug in the mechanism itself. A
-reservation carries the action's weight **plus `w_aux`**, so the auxiliary calls a turn
-is about to cause are covered by the same admission check rather than discovered at
-settle time.
+**Credits are held before any expensive work begins, not debited after** (§18.5). A hold is
+a prediction of what the action will cost (`eulen.pricing.holds`) and is always refunded
+down to the charge.
 
-**Settlement has one deliberate asymmetry** (§18.6). A settled cost *below* the
-reservation returns the difference. A settled cost *above* it is **absorbed, never
-charged retroactively** — a student is admitted on the reservation, and discovering
-afterwards that a turn cost more corrects the coefficient for the next turn instead of
-reaching back into their balance. The measured figure is still recorded in full, because
-the gap between estimated and settled is the monitored metric that tells you `w_aux` or
-a weight has stopped describing reality (§25.3).
+**The charge is exact.** Every cost an action causes is written here as a `LedgerLine` —
+priced by the catalog entry in force when it happened, by the model that actually served it
+— and the action is charged the sum of its student lines. Not a weight, not an estimate:
+what the work cost, at $0.001 a credit (`eulen.pricing.units`). An action that cost less
+than it held has the difference returned; one that cost more is debited the difference,
+because a student bears the cost of their own action without exception (founder,
+2026-09-27). How far that can take a balance is bounded by every call's output cap and by
+`metering_max_concurrent_actions`.
 
-**A failed or cancelled operation never leaves a student charged** (§18.5, §20.5). The
-release path returns the reservation minus work actually performed, and §29.2 lists that
-as a test that is not optional.
+**Eulen pays for its own failures, and only those** (§18.9). A line is `PLATFORM` when it
+corrects Eulen's error or belongs to an action that failed on Eulen's or the provider's
+side; each names its `AbsorbedCause`, and `absorbed_since` is what bounds their sum per
+student (`absorbed_budget_fraction`). Nothing is absorbed by default: a line is a student's
+unless a caller names a cause.
 
-**The founder attribution rule of §18.9 is implemented here.** Work serving a user's
-request — *memory included* — is attributed to that user's buckets and never classified
-as platform cost. Concretely: every auxiliary call carries the triggering turn's
-`reservation_id` and settles against that turn, which is what makes `w_aux` measurable
-rather than merely assumed. A model call with **no** triggering turn is platform cost;
-it reaches the Tinybird stream with its `purpose` and no student, and never touches a
-bucket.
+**A failed or cancelled operation never leaves a student charged for work that did not
+serve them** (§18.5, §20.5). A release returns the whole hold; the calls the action had
+already made are written as platform lines, so the cost is recorded rather than lost.
 
-**The ledger's two sinks are not redundant** (§25.2). Postgres holds one row per metered
-action, transactional and per student. Tinybird holds one row per billed call, aggregate
-and per `purpose` — which is what makes §18.9's register summable item by item. They are
-reconciled nightly, and the reconciliation compares the user-attributed subset, because
-platform-borne calls exist only in the second.
-
-**Not every billed call is a model call, and this module prices both** (§18.9 Groups C and
-F). `TokenRates` turns a `usage` block into dollars; `VendorRates` turns a count of a
-vendor's own billing unit — a page read by Azure Document Intelligence, a Firecrawl or
-Brave request — into dollars the same way. They are separate types because their measures
-have nothing in common, and they live in the same module because a cost priced by two
-pieces of arithmetic eventually disagrees with itself.
-
-**Vendor spend reaches the stream and never the buckets, and that is not an oversight.**
-§18.2 and §18.3 already decide what a student pays for a web-search call: a fixed weight
-against a separate quota, settled at that weight because there are no tokens to reconcile.
-Recording what the vendor charged Aimware changes nothing about what the student is
-charged — it makes §18.9's register true. Pricing and measurement are separate questions
-here, exactly as they are for an absorbed overrun (§18.6).
+**This module prices nothing.** `CreditService` prices each line through the deployment's
+`Meter` and hands the priced lines here; this module persists them, sums them and moves the
+action's row through its states — idempotently, because §24.3 assumes at-least-once jobs.
 """
 
 from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
 from typing import Final
 
-from sqlalchemy import select
+from sqlalchemy import func, select, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.base import AppSettings
 from eulen.accounts.metering import (
     ACTION_POOL,
-    COST_SCALE,
     CREDIT_SCALE,
-    USER_TURN_ACTIONS,
+    AbsorbedCause,
     Action,
+    Attribution,
     CreditLedgerEntry,
+    LedgerLine,
     LedgerStatus,
+    LineKind,
     Pool,
 )
-from eulen.analytics.vendors import Vendor
+from eulen.accounts.models import User
+from eulen.pricing.units import CREDIT_USD
 
 logger = logging.getLogger(__name__)
 
-BASELINE_INPUT_TOKENS: Final = 2609
-BASELINE_CACHED_INPUT_TOKENS: Final = 433
-BASELINE_OUTPUT_TOKENS: Final = 3199
-"""The token shape of the Low-reasoning message one credit is pegged to (§18.3).
-
-**Measured, 2026-09-22.** It was `ASSUMED 800 input tokens + 700 output tokens` --
-`EULEN_UNIT_ECONOMICS.md` §1.2's own words, because no Eulen traffic existed when that
-was written. The shape above is the mean of a Low-reasoning chat call over **216 turns**
-through the production path, in both languages, across 18 university-level multi-turn
-scenarios (`eval/economics/`, `eval/thinking/`). It costs $0.000739, against the assumed
-shape's $0.000174: the credit was pegged **4.25x too low**, which is why every weight and
-every capacity moved with it.
-
-**The cached component is new and is not decoration.** The route prices cached input at a
-quarter of the uncached rate (§33.1 item 4), a real turn carries a warm prefix, and a
-baseline that pretended otherwise would overstate the unit by about 5%.
-
-It appears here rather than in configuration because it is not a tunable coefficient: it is
-the *definition* of the unit, and changing it silently would reprice every historical ledger
-row against a different credit. Recalibrating it is a deliberate act that re-derives every
-weight in §18.3 alongside it -- which is what `tools/economics_calibration.py` does, and
-what `tests/eulen/accounts/test_ledger.py` asserts has actually been done.
-"""
-
-
 _CREDIT_QUANTUM: Final = Decimal(1).scaleb(-CREDIT_SCALE)
-_COST_QUANTUM: Final = Decimal(1).scaleb(-COST_SCALE)
-"""Rounding quanta matching the ledger columns' scales.
-
-Quantising before the write rather than letting the database truncate: a value that
-rounds on its way into a column is a value the application never saw, and the ledger's
-whole purpose is that its numbers can be reasoned about after the fact.
-"""
 
 
 class Purpose(StrEnum):
@@ -135,6 +84,10 @@ class Purpose(StrEnum):
     TITLE = "title"
     AGENT_TASK = "agent_task"
     SKILL_SUGGESTION = "skill_suggestion"
+    EMBEDDING = "embedding"
+    """A text or page embedding: a student's query, an upload's chunks, a remembered fact,
+    a textbook's pages. Added 2026-09-27, when embeddings began to be charged; no earlier row
+    recorded one, so none is left unclassifiable by it."""
 
 
 AUXILIARY_PURPOSES: Final[frozenset[Purpose]] = frozenset(
@@ -146,215 +99,45 @@ AUXILIARY_PURPOSES: Final[frozenset[Purpose]] = frozenset(
         Purpose.SKILL_SUGGESTION,
     }
 )
-"""The five calls `w_aux` exists to cover (§18.3, §32.57).
+"""The work a turn causes but did not ask for (§32.57): routing, remembering, compacting,
+titling and suggesting a skill.
 
-§32.57 names them exactly: `router`, `memory_lifecycle`, `compaction`, `title` and
-`skill_suggestion` were this document's original platform-cost list, and the founder
-decision of 2026-08-21 moved them onto the triggering turn as the additive `w_aux` term
-rather than changing what they are. They are still the same five, so the set that defines
-the coefficient is the set that measures it (§33.1 item 2).
+A classification for reporting — `tools.ledger`'s depth report splits a turn's cost into its
+answer and this — and nothing more. Since 2026-09-27 every one of these is charged to the turn
+that caused it at exactly what it cost, like the answer is; there is no flat coefficient left
+for the set to define."""
 
-Declared here rather than in the calibration tool, because a coefficient measured over a
-different set of purposes than the one it charges for is a number that looks like a
-measurement and is not.
-"""
-
-
-@dataclass(frozen=True, slots=True)
-class Weights:
-    """§18.3's action weights and the auxiliary coefficient, resolved from configuration.
-
-    A value object rather than direct settings reads, so the one place that decides what
-    an action costs is `credits_for` below — and so a test can exercise a different
-    `w_aux` without reconstructing the application's settings.
-    """
-
-    per_action: dict[Action, Decimal]
-    auxiliary: Decimal
-    """`w_aux` (§18.3). **Additive, never a multiplier**, because the auxiliary work does
-    not scale with reasoning tier: the router runs on the internal rung whether the turn is
-    Low or High. A multiplier would overcharge High-reasoning turns for work that costs
-    the same on every turn."""
-
-    def credits_for(self, action: Action) -> Decimal:
-        """What `action` costs, including `w_aux` where the action is a user turn.
-
-        The auxiliary weight is added for the actions in `USER_TURN_ACTIONS` and no
-        others (§18.3: "every user-initiated turn additionally debits an auxiliary
-        weight"). Attachment processing and a web-search call are work a turn contains
-        rather than turns themselves, so a message that uploads a file pays the
-        auxiliary overhead once, for the one router call it caused.
-        """
-        base = self.per_action[action]
-        if action in USER_TURN_ACTIONS:
-            return (base + self.auxiliary).quantize(_CREDIT_QUANTUM)
-        return base.quantize(_CREDIT_QUANTUM)
-
-
-@dataclass(frozen=True, slots=True)
-class TokenRates:
-    """Provider token pricing, for turning a `usage` block into real dollars (§25.2)."""
-
-    input_per_million: Decimal
-    output_per_million: Decimal
-    cached_input_per_million: Decimal | None
-    """Absent means cached input is billed at the ordinary input rate.
-
-    §33.1 item 4 settled that DeepInfra does price cached input separately, and the
-    configured rate carries it. Falling back to the full input rate when it is unset
-    assumes no discount, which can overstate a cost but can never understate one — the
-    correct direction for a figure the margin math depends on.
-    """
-
-    def cost_usd(
-        self, *, input_tokens: int, cached_input_tokens: int, output_tokens: int
-    ) -> Decimal:
-        """Real dollar cost of one model call's `usage` block.
-
-        `input_tokens` is the uncached remainder: providers report cached input
-        separately, and adding the two would bill the cached portion twice.
-        """
-        cached_rate = (
-            self.cached_input_per_million
-            if self.cached_input_per_million is not None
-            else self.input_per_million
-        )
-        million = Decimal(1_000_000)
-        total = (
-            Decimal(input_tokens) / million * self.input_per_million
-            + Decimal(cached_input_tokens) / million * cached_rate
-            + Decimal(output_tokens) / million * self.output_per_million
-        )
-        return total.quantize(_COST_QUANTUM)
-
-
-@dataclass(frozen=True, slots=True)
-class VendorRates:
-    """Per-unit pricing for the vendors that do not bill in tokens (§18.9 Groups C, F).
-
-    **`TokenRates`'s counterpart, and deliberately its sibling rather than its extension.**
-    The two answer the same question — what did this call really cost — from measures that
-    have nothing in common, and a single class taking either would be a class with two
-    mutually exclusive halves. What they do share is where they live: one module decides
-    what a thing costs, so a figure in the register and a figure in a run report cannot be
-    priced by two different pieces of arithmetic.
-
-    **Per *thousand* units, because that is the denominator every one of these vendors
-    publishes in** — Azure's `prebuilt-layout` at $10 per 1,000 pages, OpenAlex search at
-    $1 per 1,000 calls. Converting a published price into a per-unit fraction before storing
-    it would put a rounding decision between the vendor's own number and the ledger's, for
-    no gain.
-    """
-
-    per_thousand_units: Mapping[Vendor, Decimal | None]
-    """What a thousand of each vendor's billing units cost, or `None` where nobody said.
-
-    **`None` and `Decimal(0)` are different facts and this mapping keeps them apart.**
-    `None` is "this deployment has not been told what this vendor charges", and the honest
-    response is to record the units and decline to price them. `Decimal(0)` is "this really
-    is free at this tier" — Azure's F0 allows 500 pages a month and bills nothing, and
-    `eval/ocr/README.md` reports a measured zero against it that is *not* the production
-    figure. Folding the first into the second is how a register comes to report unmeasured
-    spend as free spend, which is the defect this whole mechanism exists to remove.
-    """
-
-    def cost_usd(self, vendor: Vendor, units: int) -> Decimal | None:
-        """What `units` of `vendor`'s billing unit cost, or `None` where it is unpriced.
-
-        Quantised to the ledger column's scale for the reason the token path quantises: a
-        value that rounds on its way into a column is a value the application never saw.
-        """
-        rate = self.per_thousand_units.get(vendor)
-        if rate is None:
-            return None
-        return (Decimal(units) / Decimal(1000) * rate).quantize(_COST_QUANTUM)
-
-    def prices(self, vendor: Vendor) -> bool:
-        """Whether this deployment knows what `vendor` charges."""
-        return self.per_thousand_units.get(vendor) is not None
-
-
-def token_rates_from(settings: AppSettings) -> TokenRates:
-    """Provider token pricing, from the one configuration surface (§25.2).
-
-    Here rather than at each call site because there were two copies of this arithmetic —
-    `CreditService`'s and the offline recorder's — and "product and development cost are one
-    `GROUP BY` apart" is only true while both price a `usage` block identically. A second
-    copy is not a duplication risk in the abstract; it is the specific way this particular
-    invariant breaks.
-    """
-    return TokenRates(
-        input_per_million=Decimal(str(settings.inference_input_price_per_million)),
-        output_per_million=Decimal(str(settings.inference_output_price_per_million)),
-        cached_input_per_million=(
-            None
-            if settings.inference_cached_input_price_per_million is None
-            else Decimal(str(settings.inference_cached_input_price_per_million))
-        ),
-    )
-
-
-def vendor_rates_from(settings: AppSettings) -> VendorRates:
-    """Per-unit vendor pricing, from the same surface (§18.9 Groups C, F).
-
-    Exhaustive over `Vendor` by construction: every member is named, so a seventh vendor
-    added without a configuration field fails to type-check here rather than silently
-    pricing at `None` and reporting its spend as unpriced forever. That failure mode is the
-    quiet one — unpriced units *are* reported, so nobody would be alerted by a zero — which
-    is why the check belongs at the one place the mapping is built.
-    """
-
-    def rate(value: float | None) -> Decimal | None:
-        return None if value is None else Decimal(str(value))
-
-    return VendorRates(
-        per_thousand_units={
-            Vendor.AZURE_DOCUMENT_INTELLIGENCE: rate(
-                settings.vendor_price_azure_document_intelligence_per_1k_pages
-            ),
-            Vendor.OPENALEX: rate(settings.vendor_price_openalex_per_1k_requests),
-            Vendor.FIRECRAWL: rate(settings.vendor_price_firecrawl_per_1k_requests),
-            Vendor.BRAVE: rate(settings.vendor_price_brave_per_1k_requests),
-            Vendor.TAVILY: rate(settings.vendor_price_tavily_per_1k_requests),
-            Vendor.EXA: rate(settings.vendor_price_exa_per_1k_requests),
-        }
-    )
-
-
-def baseline_cost(rates: TokenRates) -> Decimal:
-    """What one credit costs in real dollars, at these prices (§18.3).
-
-    The credit is *defined* as the cost of one Low-reasoning message, so this is the
-    divisor that turns measured dollars into settled credits — and the same divisor
-    §33.1 item 2's `w_aux` calibration needs to express measured auxiliary spend as a
-    coefficient rather than as an amount.
-
-    Public because it is read from two places and the arithmetic must be the same in
-    both: a calibration that divided by a slightly different baseline than the settle
-    path would produce a coefficient that never reconciles against the ledger it was
-    derived from.
-    """
-    return rates.cost_usd(
-        input_tokens=BASELINE_INPUT_TOKENS,
-        cached_input_tokens=BASELINE_CACHED_INPUT_TOKENS,
-        output_tokens=BASELINE_OUTPUT_TOKENS,
-    )
+POST_TURN_PURPOSES: Final[frozenset[Purpose]] = frozenset({Purpose.MEMORY_LIFECYCLE, Purpose.TITLE})
+"""The work that runs after a turn's answer (§11.3), which the turn's retention pays for."""
 
 
 @dataclass(frozen=True, slots=True)
 class ModelCall:
-    """One model call's contribution to a settlement (§9.3's `usage` block, §25.2).
+    """One model call as the provider reported it (§9.3's `usage` block, §25.2).
 
-    A turn produces several of these — the generation itself plus the router, the memory
-    lifecycle judge, compaction, the title — and every one carries the triggering turn's
-    `reservation_id` (§18.6). They sum into one `credit_ledger` row and reach Tinybird
-    individually, which is exactly §25.2's "per student" versus "per purpose" split.
+    `input_tokens` is the uncached remainder: providers report cached input inside the
+    prompt total, and `inference.client.usage_from` splits it out, so the two cannot bill a
+    cached token twice.
     """
 
     purpose: Purpose
+    model_requested: str
+    occurred_at: datetime
+    """When the call started — the instant its price is looked up at."""
+
     input_tokens: int = 0
     cached_input_tokens: int = 0
     output_tokens: int = 0
+    model_served: str | None = None
+    """The model the provider reports having run. `None` where it did not say, in which
+    case the call is priced as the model requested."""
+
+    provider_request_id: str | None = None
+    estimated: bool = False
+    """True where these counts are the local estimate of a stream stopped before the
+    provider's `usage` block arrived (§18.5)."""
+
+    step_key: str = field(default_factory=lambda: uuid.uuid4().hex)
 
 
 @dataclass(frozen=True, slots=True)
@@ -362,11 +145,10 @@ class TurnDimensions:
     """What a turn's cost rows are analysed *by* (§25.2, §25.3).
 
     **Three dimensions the cost stream could not answer, and one it could.** A `CostEvent`
-    already carries the action -- which names the dial, since §18.3 prices the three
-    positions as three separate actions -- and `cached_input_tokens`, which is the cache
-    behaviour itself. What it had no way to express was how deep into a conversation the
-    turn sat, which language it was in, and whether it grounded. Those are per-*turn*
-    facts, shared by every call the turn makes, so they belong here rather than on
+    already carries the action — which names the dial — and `cached_input_tokens`, which is
+    the cache behaviour itself. What it had no way to express was how deep into a
+    conversation the turn sat, which language it was in, and whether it grounded. Those are
+    per-*turn* facts, shared by every call the turn makes, so they belong here rather than on
     `ModelCall`.
 
     **Why depth is recorded as an ordinal and not a thread id.** The question this exists
@@ -390,51 +172,126 @@ class TurnDimensions:
     between the two languages is a query rather than a re-run of the calibration."""
 
     passage_count: int | None = None
-    """How many retrieved passages reached region B, or `0` for an ungrounded turn.
-
-    The count rather than a boolean: it is the same cardinality to store and it explains
-    the cache behaviour beside it, because region B's size is what decides how much of the
-    prefix a grounded turn invalidates (§8.2).
-    """
+    """How many retrieved passages reached region B, or `0` for an ungrounded turn."""
 
 
 @dataclass(frozen=True, slots=True)
 class Reservation:
-    """A held reservation, returned before any expensive work begins (§18.5)."""
+    """A held action, returned before any expensive work begins (§18.5)."""
 
     id: uuid.UUID
     user_id: uuid.UUID
     action: Action
     pool: Pool
     credits: Decimal
+    """What is held — including every top-up a stepped action has taken."""
+
     from_overage: bool
-    """Whether purchased credits paid for this, which is what a release has to know: a
-    refund must return credits to the ledger they came from, and an overage credit
-    returned to a rolling window would be a purchase silently converted into an
-    allowance."""
+    """Whether purchased credits paid for this, which is what a refund has to know: it
+    must return credits to the ledger they came from, and an overage credit returned to a
+    rolling window would be a purchase silently converted into an allowance."""
+
+    created_at: datetime | None = None
+    """When the hold was taken. `None` only on a reservation built before it was stored."""
+
+
+@dataclass(frozen=True, slots=True)
+class Line:
+    """One priced cost, ready to be written (`LedgerLine`)."""
+
+    reservation_id: uuid.UUID
+    user_id: uuid.UUID
+    step_key: str
+    kind: LineKind
+    attribution: Attribution
+    cause: AbsorbedCause | None
+    purpose: str
+    price_version: str
+    usd: Decimal
+    credits: Decimal
+    occurred_at: datetime
+    provider: str | None = None
+    model_requested: str | None = None
+    model_served: str | None = None
+    service_tier: str | None = None
+    served_model_priced: bool = True
+    vendor: str | None = None
+    units: int | None = None
+    input_tokens: int | None = None
+    cached_input_tokens: int | None = None
+    output_tokens: int | None = None
+    audio_seconds: int | None = None
+    estimated: bool = False
+    provider_request_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if (self.attribution is Attribution.PLATFORM) != (self.cause is not None):
+            raise ValueError("A platform line names its cause, and only a platform line does.")
+
+    def row(self) -> dict[str, object]:
+        return {
+            "id": uuid.uuid4(),
+            "reservation_id": self.reservation_id,
+            "user_id": self.user_id,
+            "step_key": self.step_key,
+            "kind": self.kind,
+            "attribution": self.attribution,
+            "cause": self.cause,
+            "purpose": self.purpose,
+            "price_version": self.price_version,
+            "usd": self.usd,
+            "credits": self.credits,
+            "occurred_at": self.occurred_at,
+            "provider": self.provider,
+            "model_requested": self.model_requested,
+            "model_served": self.model_served,
+            "service_tier": self.service_tier,
+            "served_model_priced": self.served_model_priced,
+            "vendor": self.vendor,
+            "units": self.units,
+            "input_tokens": self.input_tokens,
+            "cached_input_tokens": self.cached_input_tokens,
+            "output_tokens": self.output_tokens,
+            "audio_seconds": self.audio_seconds,
+            "estimated": self.estimated,
+            "provider_request_id": self.provider_request_id,
+        }
 
 
 @dataclass(frozen=True, slots=True)
 class Settlement:
-    """What a settled action actually cost."""
+    """What a settled action was charged, and how its hold moved."""
 
     reservation_id: uuid.UUID
-    settled_credits: Decimal
-    """What the calls settled here measurably cost — the figure the recalibration reads.
-    Not what the student paid: that is `charged_credits`."""
+    charged_credits: Decimal
+    """The exact sum of the action's student lines."""
 
     real_cost_usd: Decimal
-    charged_credits: Decimal
-    """What the student paid for this action: the reservation less `returned_credits`."""
+    absorbed_usd: Decimal
+    retained_credits: Decimal
+    """Kept back for post-turn work (§11.3); zero for every other action."""
 
     returned_credits: Decimal
-    """The difference returned to the bucket. Zero when the settlement met or exceeded
-    the reservation — §18.6 absorbs an overrun rather than charging it back."""
+    """Returned to the source the hold came from: `held - charged - retained`, where positive."""
 
-    absorbed_credits: Decimal
-    """How much the measured cost exceeded what was charged, absorbed rather than charged.
-    Recorded because a persistently non-zero value is the signal that `w_aux` or a weight
-    has stopped describing reality (§25.3)."""
+    debited_credits: Decimal
+    """Debited from that source after the fact: `charged + retained - held`, where positive."""
+
+    overrun_credits: Decimal
+    """How far the charge alone exceeded the hold — the monitored figure (§25.3)."""
+
+
+def reservation_of(entry: CreditLedgerEntry) -> Reservation:
+    """An action's row as the hold it stands for, in whatever state it is in."""
+    return Reservation(
+        id=entry.reservation_id,
+        user_id=entry.user_id,
+        action=entry.action,
+        pool=entry.pool,
+        credits=entry.held_credits,
+        from_overage=entry.from_overage,
+        created_at=entry.created_at,
+    )
 
 
 async def open_reservation(
@@ -443,226 +300,426 @@ async def open_reservation(
     reservation_id: uuid.UUID,
     user_id: uuid.UUID,
     action: Action,
-    reserved_credits: Decimal,
+    held_credits: Decimal,
     from_overage: bool,
 ) -> Reservation:
-    """Record the held reservation. Does not commit; the caller owns the transaction.
+    """Record the hold. Does not commit; the caller owns the transaction.
 
-    The row is written **after** the bucket has been debited and before the work starts,
-    so a process that dies mid-turn leaves a `reserved` row naming exactly what is owed
-    back rather than a debited bucket with no record of why.
+    Written **after** the bucket has been debited and before the work starts, so a process
+    that dies mid-action leaves a `reserved` row naming exactly what is held rather than a
+    debited bucket with no record of why.
     """
-    pool = ACTION_POOL[action]
-    session.add(
-        CreditLedgerEntry(
-            user_id=user_id,
-            reservation_id=reservation_id,
-            action=action,
-            pool=pool,
-            status=LedgerStatus.RESERVED,
-            estimated_credits=reserved_credits.quantize(_CREDIT_QUANTUM),
-            from_overage=from_overage,
-        )
-    )
-    await session.flush()
-    return Reservation(
-        id=reservation_id,
+    entry = CreditLedgerEntry(
         user_id=user_id,
+        reservation_id=reservation_id,
         action=action,
-        pool=pool,
-        credits=reserved_credits,
+        pool=ACTION_POOL[action],
+        status=LedgerStatus.RESERVED,
+        credit_usd=CREDIT_USD,
+        held_credits=held_credits.quantize(_CREDIT_QUANTUM),
         from_overage=from_overage,
     )
+    session.add(entry)
+    await session.flush()
+    return reservation_of(entry)
+
+
+async def entry_for(
+    session: AsyncSession, reservation_id: uuid.UUID, *, lock: bool = False
+) -> CreditLedgerEntry | None:
+    """The action's row in any state, or `None` where it never existed.
+
+    `lock` takes the row for the rest of the transaction. Every write that depends on the
+    action's state — a line, a settlement, a release — takes it first, so a line cannot land
+    between a settlement's sum and its status change and go uncharged.
+    """
+    statement = select(CreditLedgerEntry).where(CreditLedgerEntry.reservation_id == reservation_id)
+    if lock:
+        statement = statement.with_for_update()
+    found = await session.execute(statement)
+    return found.scalars().first()
 
 
 async def reservation_for(session: AsyncSession, reservation_id: uuid.UUID) -> Reservation | None:
-    """Read an open reservation back, for a job that did not open it (§18.5, §24.1).
+    """An open hold read back, for a job that did not take it (§18.5, §24.1).
 
-    **Needed because the work and the admission are not always in the same process.** A turn
-    reserves and settles inside one request; an attachment reserves in a request and is
-    ingested minutes later on the long-running queue, and every action in §24.1's long-running
-    class after it does the same. The job holds an id, and this is what turns that id back
-    into the object `settle` and `release` take.
-
-    Returns `None` for a reservation that is already closed or never existed. Both mean the
-    same thing to a caller — there is nothing to settle — and neither is an error: §24.3
-    assumes at-least-once execution, so a retried job meeting a closed reservation is the
-    ordinary case rather than a fault.
+    Returns `None` for an action that is already closed or never existed. Both mean the same
+    thing to a caller — there is nothing to charge — and neither is an error: §24.3 assumes
+    at-least-once execution, so a retried job meeting a closed action is the ordinary case.
     """
-    entry = await _entry(session, reservation_id)
+    entry = await entry_for(session, reservation_id)
     if entry is None or entry.status is not LedgerStatus.RESERVED:
         return None
-    return Reservation(
-        id=entry.reservation_id,
-        user_id=entry.user_id,
-        action=entry.action,
-        pool=entry.pool,
-        credits=entry.estimated_credits,
-        # Stored rather than re-derived: a refund must return credits to the ledger they came
-        # from, and nothing outside the row records which that was.
-        from_overage=entry.from_overage,
-    )
+    return reservation_of(entry)
 
 
-async def _entry(session: AsyncSession, reservation_id: uuid.UUID) -> CreditLedgerEntry | None:
-    found = await session.execute(
-        select(CreditLedgerEntry).where(CreditLedgerEntry.reservation_id == reservation_id)
+async def extend_hold(
+    session: AsyncSession, reservation: Reservation, amount: Decimal
+) -> Reservation:
+    """Record a top-up the bucket already granted: a stepped action's next step (§18.5)."""
+    if amount <= 0:
+        raise ValueError("A top-up holds a positive amount.")
+    entry = await entry_for(session, reservation.id)
+    if entry is None or entry.status is not LedgerStatus.RESERVED:
+        raise LookupError(f"Reservation {reservation.id} is not open to extend.")
+    entry.held_credits = (entry.held_credits + amount).quantize(_CREDIT_QUANTUM)
+    await session.flush()
+    return reservation_of(entry)
+
+
+async def write_lines(session: AsyncSession, lines: Sequence[Line]) -> frozenset[str]:
+    """Persist priced lines, each at most once. Returns the step keys that were new."""
+    if not lines:
+        return frozenset()
+    statement = (
+        insert(LedgerLine)
+        .values([line.row() for line in lines])
+        .on_conflict_do_nothing(index_elements=["reservation_id", "step_key"])
+        .returning(LedgerLine.step_key)
     )
-    return found.scalars().first()
+    written = frozenset((await session.execute(statement)).scalars().all())
+    await session.flush()
+    return written
+
+
+@dataclass(frozen=True, slots=True)
+class _Totals:
+    credits: Decimal
+    usd: Decimal
+    input_tokens: int
+    cached_input_tokens: int
+    output_tokens: int
+
+
+async def _totals(
+    session: AsyncSession, reservation_id: uuid.UUID, attribution: Attribution
+) -> _Totals:
+    row = (
+        await session.execute(
+            select(
+                func.coalesce(func.sum(LedgerLine.credits), 0),
+                func.coalesce(func.sum(LedgerLine.usd), 0),
+                func.coalesce(func.sum(LedgerLine.input_tokens), 0),
+                func.coalesce(func.sum(LedgerLine.cached_input_tokens), 0),
+                func.coalesce(func.sum(LedgerLine.output_tokens), 0),
+            ).where(
+                LedgerLine.reservation_id == reservation_id,
+                LedgerLine.attribution == attribution,
+            )
+        )
+    ).one()
+    return _Totals(
+        credits=Decimal(row[0]),
+        usd=Decimal(row[1]),
+        input_tokens=int(row[2]),
+        cached_input_tokens=int(row[3]),
+        output_tokens=int(row[4]),
+    )
 
 
 async def settle(
     session: AsyncSession,
     *,
     reservation: Reservation,
-    calls: tuple[ModelCall, ...],
-    rates: TokenRates,
-    auxiliary: Decimal,
+    retained_credits: Decimal,
     at: datetime,
 ) -> Settlement | None:
-    """Reconcile a reservation against what the work really cost (§18.6).
+    """Charge an action exactly what its student lines cost (§18.6).
 
-    `calls` is every model call the action caused before it settled — the generation and
-    the in-turn auxiliary calls, each carrying this reservation's id (§18.6). Their token
-    counts sum onto the one ledger row, and their per-`purpose` detail is what the
-    Tinybird stream carries separately.
+    `retained_credits` is what a chat turn keeps back for its post-turn work (§11.3), taken
+    out of the hold like the charge is; every other action passes zero. The bucket movement
+    is the difference between what was held and what is now spoken for, in either
+    direction, and is returned for the caller to apply.
 
-    **Settled credits are derived from real dollars, not re-estimated from weights.**
-    The credit is defined as the cost of one Low-reasoning message (§18.3), so dividing
-    the measured dollar cost by that baseline is what makes `settled_credits` a
-    measurement rather than a second guess. That division is the whole reason the ledger
-    can later say whether the weights were right.
-
-    **A user turn is charged its own work plus the flat `w_aux` — `auxiliary` here.**
-    §18.3 has every user turn *debit* `w_aux` for the auxiliary calls it causes, and most
-    of those run after this point: the memory judge and the title are post-turn jobs that
-    move no bucket because `w_aux` already paid for them (founder, 2026-08-26). Returning
-    the allowance with the rest of an unused estimate would leave that work paid for by
-    nobody and make `w_aux` inert at any value. So the generation is settled against
-    reality — `min(weight, measured non-auxiliary cost)`, an underrun returned and an
-    overrun absorbed (§18.6) — and the allowance is kept. The in-turn auxiliary calls (the
-    router, compaction) are inside it, not charged a second time at cost. An action that
-    is not a user turn carries no allowance and is settled on everything it measured.
-
-    Returns `None` when the reservation is not open — a settlement delivered twice, or
-    delivered after a release. Idempotent rather than an error, because §24.3 assumes
-    at-least-once execution for the jobs that will call this.
+    Returns `None` when the action is not open — a settlement delivered twice, or after a
+    release. Idempotent rather than an error, because §24.3 assumes at-least-once execution.
     """
-    entry = await _entry(session, reservation.id)
+    entry = await entry_for(session, reservation.id, lock=True)
     if entry is None or entry.status is not LedgerStatus.RESERVED:
         logger.info(
-            "Settlement ignored for a reservation that is not open",
+            "Settlement ignored for an action that is not open",
             extra={"reservation_id": str(reservation.id)},
         )
         return None
+    if retained_credits < 0:
+        raise ValueError("A retention is never negative.")
 
-    input_tokens = sum(call.input_tokens for call in calls)
-    cached_tokens = sum(call.cached_input_tokens for call in calls)
-    output_tokens = sum(call.output_tokens for call in calls)
-    real_cost = rates.cost_usd(
-        input_tokens=input_tokens,
-        cached_input_tokens=cached_tokens,
-        output_tokens=output_tokens,
-    )
-
-    baseline = baseline_cost(rates)
-    settled = (
-        (real_cost / baseline).quantize(_CREDIT_QUANTUM) if baseline > 0 else reservation.credits
-    )
-
-    if reservation.action in USER_TURN_ACTIONS:
-        # Never more than was reserved, so a coefficient raised between reservation and
-        # settlement cannot charge a student beyond the admission they were given.
-        allowance = min(auxiliary, reservation.credits)
-        own_work = [call for call in calls if call.purpose not in AUXILIARY_PURPOSES]
-        own_cost = rates.cost_usd(
-            input_tokens=sum(call.input_tokens for call in own_work),
-            cached_input_tokens=sum(call.cached_input_tokens for call in own_work),
-            output_tokens=sum(call.output_tokens for call in own_work),
-        )
-        measured = (
-            (own_cost / baseline).quantize(_CREDIT_QUANTUM)
-            if baseline > 0
-            else reservation.credits - allowance
-        )
-    else:
-        allowance = Decimal(0)
-        measured = settled
-
-    # §18.6's asymmetry: an overrun on the weight is absorbed, never charged back.
-    charged = min(reservation.credits - allowance, measured) + allowance
-    returned = reservation.credits - charged
-    absorbed = max(Decimal(0), settled - charged)
+    student = await _totals(session, reservation.id, Attribution.STUDENT)
+    platform = await _totals(session, reservation.id, Attribution.PLATFORM)
+    charged = student.credits.quantize(_CREDIT_QUANTUM)
+    held = entry.held_credits
+    committed = charged + retained_credits
+    returned = max(Decimal(0), held - committed)
+    debited = max(Decimal(0), committed - held)
+    overrun = max(Decimal(0), charged - held)
 
     entry.status = LedgerStatus.SETTLED
-    entry.settled_credits = settled
-    entry.real_cost_usd = real_cost
-    entry.usage_input_tokens = input_tokens
-    entry.usage_cached_input_tokens = cached_tokens
-    entry.usage_output_tokens = output_tokens
+    entry.charged_credits = charged
+    entry.overrun_credits = overrun
+    entry.real_cost_usd = student.usd
+    entry.absorbed_usd = platform.usd
+    entry.usage_input_tokens = student.input_tokens
+    entry.usage_cached_input_tokens = student.cached_input_tokens
+    entry.usage_output_tokens = student.output_tokens
     entry.settled_at = at
+    if retained_credits > 0:
+        entry.retained_credits = retained_credits
+        entry.retention_charged_credits = Decimal(0)
+    else:
+        entry.retention_closed_at = at
     await session.flush()
 
-    if absorbed > 0:
+    if overrun > 0:
         logger.info(
-            "Settled cost exceeded what was charged and was absorbed",
+            "An action cost more than it held; the difference was charged",
             extra={
                 "reservation_id": str(reservation.id),
-                "absorbed_credits": str(absorbed),
+                "overrun_credits": str(overrun),
                 "credit_action": reservation.action.value,
             },
         )
-
     return Settlement(
         reservation_id=reservation.id,
-        settled_credits=settled,
-        real_cost_usd=real_cost,
         charged_credits=charged,
+        real_cost_usd=student.usd,
+        absorbed_usd=platform.usd,
+        retained_credits=retained_credits,
         returned_credits=returned,
-        absorbed_credits=absorbed,
+        debited_credits=debited,
+        overrun_credits=overrun,
     )
 
 
-async def release(
-    session: AsyncSession,
-    *,
-    reservation: Reservation,
-    performed_credits: Decimal,
-    at: datetime,
-) -> Decimal:
-    """Return an unused reservation after a failure or a cancellation (§18.5, §20.5).
+async def release(session: AsyncSession, *, reservation: Reservation, at: datetime) -> Decimal:
+    """Return the whole hold of an action that did not complete for a reason not the
+    student's (§18.5, §20.5), and record what Eulen absorbed for it.
 
-    "A cancelled or failed generation releases its reservation minus work actually
-    performed" — so `performed_credits` is what really happened before the failure, and
-    the remainder goes back. A cancelled Deep Research run that had already spent a
-    third of its budget returns the other two thirds; a provider failure before the
-    first token returns everything.
-
-    Returns the amount to hand back to the bucket, and `Decimal(0)` when the reservation
-    is not open — a release delivered twice must not refund twice, which matters more
-    here than anywhere else in the metering path.
+    Whatever calls it had already made are written as platform lines by the caller before
+    this runs, and any line a retrieval rung wrote while the action was open is re-attributed
+    here — **the one moment a line's payer changes**, because it is the moment the failure
+    becomes known. So `absorbed_usd` is the real cost of the failure rather than nothing, and
+    a released action never carries a student line. Returns the credits to hand back, and
+    `Decimal(0)` when the action is not open — a release delivered twice must not refund
+    twice.
     """
-    entry = await _entry(session, reservation.id)
+    entry = await entry_for(session, reservation.id, lock=True)
     if entry is None or entry.status is not LedgerStatus.RESERVED:
         logger.info(
-            "Release ignored for a reservation that is not open",
+            "Release ignored for an action that is not open",
             extra={"reservation_id": str(reservation.id)},
         )
         return Decimal(0)
-
-    performed = max(Decimal(0), min(performed_credits, reservation.credits))
+    await session.execute(
+        update(LedgerLine)
+        .where(
+            LedgerLine.reservation_id == reservation.id,
+            LedgerLine.attribution == Attribution.STUDENT,
+        )
+        .values(attribution=Attribution.PLATFORM, cause=AbsorbedCause.FAILED_ACTION)
+    )
+    platform = await _totals(session, reservation.id, Attribution.PLATFORM)
     entry.status = LedgerStatus.RELEASED
-    entry.settled_credits = performed.quantize(_CREDIT_QUANTUM)
+    entry.charged_credits = Decimal(0)
+    entry.overrun_credits = Decimal(0)
+    entry.real_cost_usd = Decimal(0)
+    entry.absorbed_usd = platform.usd
     entry.settled_at = at
+    entry.retention_closed_at = at
     await session.flush()
-
-    returned = reservation.credits - performed
     logger.info(
-        "Reservation released",
+        "Hold released; nothing was charged",
         extra={
             "reservation_id": str(reservation.id),
-            "returned_credits": str(returned),
+            "returned_credits": str(entry.held_credits),
             "credit_action": reservation.action.value,
         },
     )
-    return returned
+    return entry.held_credits
+
+
+@dataclass(frozen=True, slots=True)
+class RetentionCharge:
+    """What charging post-turn work against a retention moved."""
+
+    charged_credits: Decimal
+    debited_credits: Decimal
+    """What the retention could not cover, debited from its source at once (§18.6)."""
+
+    from_overage: bool
+    pool: Pool
+
+
+async def charge_retention(
+    session: AsyncSession,
+    *,
+    reservation_id: uuid.UUID,
+    amount: Decimal,
+) -> RetentionCharge | None:
+    """Charge post-turn work against its turn's retention (§11.3, §18.6).
+
+    Locks the row, so two post-turn jobs finishing together cannot both spend the same
+    remainder. The part the retention cannot cover — including all of it once the retention
+    has closed — is returned as a debit for the caller to apply: the work was the student's,
+    and it is charged whenever it lands. Returns `None` only where the turn never settled,
+    which leaves nothing to attribute the work to.
+    """
+    entry = (
+        (
+            await session.execute(
+                select(CreditLedgerEntry)
+                .where(CreditLedgerEntry.reservation_id == reservation_id)
+                .with_for_update()
+            )
+        )
+        .scalars()
+        .first()
+    )
+    if entry is None or entry.status is not LedgerStatus.SETTLED:
+        return None
+    retained = entry.retained_credits or Decimal(0)
+    used = entry.retention_charged_credits or Decimal(0)
+    open_remainder = (
+        max(Decimal(0), retained - used) if entry.retention_closed_at is None else Decimal(0)
+    )
+    covered = min(open_remainder, amount)
+    entry.retention_charged_credits = used + amount
+    entry.charged_credits = (entry.charged_credits or Decimal(0)) + amount
+    await session.flush()
+    return RetentionCharge(
+        charged_credits=amount,
+        debited_credits=amount - covered,
+        from_overage=entry.from_overage,
+        pool=entry.pool,
+    )
+
+
+async def close_retention(
+    session: AsyncSession, *, reservation_id: uuid.UUID, at: datetime
+) -> RetentionCharge | None:
+    """Close a turn's retention and return what its post-turn work did not use.
+
+    Idempotent: a retention already closed returns `None`. The returned value's
+    `charged_credits` is the remainder to refund.
+    """
+    entry = (
+        (
+            await session.execute(
+                select(CreditLedgerEntry)
+                .where(CreditLedgerEntry.reservation_id == reservation_id)
+                .with_for_update()
+            )
+        )
+        .scalars()
+        .first()
+    )
+    if (
+        entry is None
+        or entry.status is not LedgerStatus.SETTLED
+        or entry.retention_closed_at is not None
+    ):
+        return None
+    remainder = max(
+        Decimal(0),
+        (entry.retained_credits or Decimal(0)) - (entry.retention_charged_credits or Decimal(0)),
+    )
+    entry.retention_closed_at = at
+    await session.flush()
+    return RetentionCharge(
+        charged_credits=remainder,
+        debited_credits=Decimal(0),
+        from_overage=entry.from_overage,
+        pool=entry.pool,
+    )
+
+
+async def retentions_due(session: AsyncSession, *, settled_before: datetime) -> list[uuid.UUID]:
+    """The turns whose retention has outlived `auxiliary_retention_seconds`."""
+    found = await session.execute(
+        select(CreditLedgerEntry.reservation_id).where(
+            CreditLedgerEntry.status == LedgerStatus.SETTLED,
+            CreditLedgerEntry.retention_closed_at.is_(None),
+            CreditLedgerEntry.settled_at < settled_before,
+        )
+    )
+    return list(found.scalars().all())
+
+
+async def stranded(session: AsyncSession, *, reserved_before: datetime) -> list[uuid.UUID]:
+    """Holds still open past the concurrency lease — left by a process that died (§18.5).
+
+    Nothing this product runs lives that long (`metering_concurrency_lease_seconds`), so an
+    action still held then will never be closed by the work that opened it.
+    """
+    found = await session.execute(
+        select(CreditLedgerEntry.reservation_id).where(
+            CreditLedgerEntry.status == LedgerStatus.RESERVED,
+            CreditLedgerEntry.created_at < reserved_before,
+        )
+    )
+    return list(found.scalars().all())
+
+
+async def in_flight(session: AsyncSession, user_id: uuid.UUID, *, since: datetime) -> int:
+    """How many of this student's actions are still held, counting only those taken after
+    `since` — a hold left behind by a dead process stops counting at its lease (§18.5)."""
+    count = await session.scalar(
+        select(func.count())
+        .select_from(CreditLedgerEntry)
+        .where(
+            CreditLedgerEntry.user_id == user_id,
+            CreditLedgerEntry.status == LedgerStatus.RESERVED,
+            CreditLedgerEntry.created_at >= since,
+        )
+    )
+    return int(count or 0)
+
+
+async def absorbed_since(session: AsyncSession, user_id: uuid.UUID, *, since: datetime) -> Decimal:
+    """The credits Eulen has absorbed on this student's behalf since `since` (§18.9)."""
+    total = await session.scalar(
+        select(func.coalesce(func.sum(LedgerLine.credits), 0)).where(
+            LedgerLine.user_id == user_id,
+            LedgerLine.attribution == Attribution.PLATFORM,
+            LedgerLine.occurred_at >= since,
+        )
+    )
+    return Decimal(total or 0)
+
+
+async def lock_account(session: AsyncSession, user_id: uuid.UUID) -> None:
+    """Serialise this student's admissions for the rest of the transaction.
+
+    The concurrency limit is a count followed by an insert, and two admissions interleaved
+    between them would both see room for one more. Locking the student's own row makes the
+    pair atomic per student without a database function (§32.67) and without contending
+    across students.
+    """
+    await session.execute(select(User.id).where(User.id == user_id).with_for_update())
+
+
+__all__ = [
+    "AUXILIARY_PURPOSES",
+    "POST_TURN_PURPOSES",
+    "Line",
+    "ModelCall",
+    "Purpose",
+    "Reservation",
+    "RetentionCharge",
+    "Settlement",
+    "TurnDimensions",
+    "absorbed_since",
+    "charge_retention",
+    "close_retention",
+    "entry_for",
+    "extend_hold",
+    "in_flight",
+    "lock_account",
+    "open_reservation",
+    "release",
+    "reservation_for",
+    "reservation_of",
+    "retentions_due",
+    "settle",
+    "stranded",
+    "write_lines",
+]

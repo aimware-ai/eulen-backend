@@ -52,6 +52,7 @@ from eulen.agent.models import (
 )
 from eulen.analytics.tinybird import CostLedgerStream
 from eulen.chat.models import Message, MessageRole, Thread
+from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
 from eulen.retention import dashboard as dashboards
 from eulen.retention.models import DailyActivity, Recap
@@ -76,6 +77,7 @@ def metering(settings: AppSettings) -> CreditService:
         settings,
         BucketEngine(RedisConnection(settings)),
         CostLedgerStream(httpx2.AsyncClient(), api_url=None, token=None, datasource="unused"),
+        database=Database(settings),
         overage_purchasable=False,
     )
 

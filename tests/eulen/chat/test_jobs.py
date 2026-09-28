@@ -9,8 +9,9 @@ Two properties carry the module, and both are invisible until they fail in produ
 
 - **Every job is idempotent**, because §24.3 assumes at-least-once execution. A retry that
   duplicated a fact or re-billed a call is a defect no single run can reveal.
-- **Auxiliary calls debit nothing** (§18.3, §18.9). `w_aux` already charged for this work
-  when the turn was admitted, so a second debit would bill a student twice for one thing.
+- **Auxiliary calls are charged exactly, to the turn that caused them** (§18.6, §18.9):
+  through the retention that turn kept back when it settled, as lines on its own action —
+  never as a second action a student would see as a second charge.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import json
 import uuid
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any, cast
 
 import httpx
@@ -28,11 +30,19 @@ from arq import ArqRedis
 from fastapi import FastAPI, status
 from sqlalchemy import func, select
 
-from eulen.accounts.metering import CreditLedgerEntry
+from eulen.accounts.ledger import ModelCall, Purpose
+from eulen.accounts.metering import (
+    Action,
+    Attribution,
+    CreditLedgerEntry,
+    LedgerLine,
+    LedgerStatus,
+)
 from eulen.chat import jobs
 from eulen.chat.models import Message as MessageRow
 from eulen.chat.models import MessageRole, Thread
-from eulen.chat.runtime import ChatRuntime
+from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
+from eulen.knowledge.corpus import Embedded
 from eulen.memory.lifecycle import MemoryAction
 from eulen.memory.models import EMBEDDING_DIMENSIONS, MemoryStatus, UserMemory
 from eulen.worker import JobQueue
@@ -45,6 +55,7 @@ from tests.eulen.inference.conftest import (
     usage_payload,
 )
 
+EMBEDDING_MODEL = "BAAI/bge-m3"
 TOKEN = "jobs-student"
 
 pytestmark = pytest.mark.usefixtures("api_app")
@@ -165,27 +176,50 @@ async def test_a_retried_job_remembers_nothing_twice(
         assert await session.scalar(select(func.count()).select_from(UserMemory)) == 1
 
 
-async def test_an_auxiliary_call_debits_nothing(
+async def test_an_auxiliary_call_is_charged_to_its_turns_retention(
     api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
 ) -> None:
-    """§18.3 and §18.9's decided rule: `w_aux` already charged for this at admission.
-
-    The call is *recorded* — §25.2's per-call stream carries it, attributed to the turn's
-    own reservation — but it moves no bucket and writes no ledger row. A second debit here
-    would be a student billed twice for one thing, which surfaces as a support ticket
-    rather than as a failing test.
-    """
+    """§18.6's retention: the memory judge runs after the turn settled, and is charged
+    exactly — one student line on the turn's own action, drawn from what the turn kept
+    back — rather than written as a second action."""
     runtime = install(api_app, _transport(_judgement(MemoryAction.NOOP)))
     _, message_id = await _turn(api, identity, "hello")
 
     async with runtime.database.session() as session:
-        before = await session.scalar(select(func.count()).select_from(CreditLedgerEntry))
+        [entry] = (await session.execute(select(CreditLedgerEntry))).scalars().all()
+        lines_before = await session.scalar(
+            select(func.count())
+            .select_from(LedgerLine)
+            .where(LedgerLine.reservation_id == entry.reservation_id)
+        )
 
     assert await jobs.extract_memory(_ctx(runtime), str(message_id)) == MemoryAction.NOOP.value
 
     async with runtime.database.session() as session:
-        after = await session.scalar(select(func.count()).select_from(CreditLedgerEntry))
-    assert after == before, "an auxiliary call writes no second debit"
+        entries = (await session.execute(select(CreditLedgerEntry))).scalars().all()
+        judged = (
+            (
+                await session.execute(
+                    select(LedgerLine).where(
+                        LedgerLine.reservation_id == entry.reservation_id,
+                        LedgerLine.purpose == Purpose.MEMORY_LIFECYCLE.value,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        lines_after = await session.scalar(
+            select(func.count())
+            .select_from(LedgerLine)
+            .where(LedgerLine.reservation_id == entry.reservation_id)
+        )
+    assert [row.reservation_id for row in entries] == [entry.reservation_id]
+    assert lines_after == (lines_before or 0) + 1
+    [line] = judged
+    assert line.attribution is Attribution.STUDENT
+    assert line.credits > 0
+    assert entries[0].retention_charged_credits == line.credits
 
 
 async def test_an_assistants_words_are_never_a_candidate(
@@ -251,6 +285,44 @@ async def test_a_stored_fact_is_queued_for_its_embedding(
     await jobs.extract_memory(_ctx(runtime), str(message_id))
 
     assert enqueued == [("embed_memory", JobQueue.POST_TURN.value)]
+
+
+async def test_a_fact_the_student_writes_or_corrects_is_queued_as_their_own_action(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """§11.4's asynchronous embedding for the panel: written and edited facts are vectorised
+    after the write commits, and flagged as panel work so no turn is charged for them."""
+    installed = install(api_app, _transport("unused"))
+    enqueued: list[tuple[str, tuple[str, ...], str, dict[str, object]]] = []
+
+    class _Queue:
+        async def enqueue_job(
+            self, name: str, *args: str, _queue_name: str, **keywords: object
+        ) -> None:
+            enqueued.append((name, args, _queue_name, keywords))
+
+    async def embed(text: str) -> Embedded:  # pragma: no cover — only its presence is read
+        return Embedded(vectors=None, calls=())
+
+    setattr(
+        api_app.state,
+        STATE_ATTRIBUTE,
+        replace(_with_embedder(installed, embed), queue=cast("ArqRedis", _Queue())),
+    )
+    await _sign_in(api, identity)
+    memory_id = await _remembered(api)
+    edited = await api.patch(
+        f"/v1/memories/{memory_id}", json={"content": "Prefers diagrams"}, headers=bearer(TOKEN)
+    )
+    assert edited.status_code == status.HTTP_200_OK
+
+    assert (
+        enqueued
+        == [
+            ("embed_memory", (str(memory_id),), JobQueue.POST_TURN.value, {"panel": True}),
+        ]
+        * 2
+    )
 
 
 # -------------------------------------------------------------- generate_title (§18.3) ---
@@ -340,23 +412,56 @@ async def _remembered(api: httpx2.AsyncClient) -> uuid.UUID:
     return uuid.UUID(written.json()["id"])
 
 
+def _with_embedder(runtime: ChatRuntime, embed: Callable[..., Any]) -> ChatRuntime:
+    """`runtime` with an embedding model configured and `embed` standing in for its route."""
+    settings = runtime.settings.model_copy(update={"embedding_model": EMBEDDING_MODEL})
+    return replace(runtime, embed=embed, settings=settings)
+
+
+def _embedding_call(text: str) -> ModelCall:
+    return ModelCall(
+        purpose=Purpose.EMBEDDING,
+        model_requested=EMBEDDING_MODEL,
+        model_served=EMBEDDING_MODEL,
+        occurred_at=datetime.now(UTC),
+        input_tokens=len(text.split()) * 2,
+    )
+
+
+async def _panel_entries(runtime: ChatRuntime) -> list[CreditLedgerEntry]:
+    async with runtime.database.session() as session:
+        found = await session.execute(
+            select(CreditLedgerEntry).where(CreditLedgerEntry.action == Action.MEMORY_EMBEDDING)
+        )
+        rows = list(found.scalars().all())
+        session.expunge_all()
+        return rows
+
+
 async def test_a_fact_written_without_a_vector_receives_one(
     api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
 ) -> None:
-    """A student's own panel entry is written with no embedding and vectorised after."""
+    """A student's own panel entry is written with no embedding and vectorised after — as
+    its own action, charged exactly, because no turn caused it (§11.4, §18.9)."""
     runtime = install(api_app, _transport("unused"))
     await _sign_in(api, identity)
     memory_id = await _remembered(api)
 
-    async def embed(_text: str) -> list[float] | None:
-        return [0.1] * EMBEDDING_DIMENSIONS
+    async def embed(text: str) -> Embedded:
+        return Embedded(vectors=([0.1] * EMBEDDING_DIMENSIONS,), calls=(_embedding_call(text),))
 
-    outcome = await jobs.embed_memory(_ctx(replace(runtime, embed=embed)), str(memory_id))
+    outcome = await jobs.embed_memory(
+        _ctx(_with_embedder(runtime, embed)), str(memory_id), panel=True
+    )
 
     assert outcome == "embedded"
     async with runtime.database.session() as session:
         stored = await session.get(UserMemory, memory_id)
         assert stored is not None and stored.embedding is not None
+    [entry] = await _panel_entries(runtime)
+    assert entry.status is LedgerStatus.SETTLED
+    assert entry.charged_credits is not None and entry.charged_credits > 0
+    assert entry.charged_credits <= entry.held_credits
 
 
 async def test_an_unconfigured_embedding_model_is_not_a_failure(api_app: FastAPI) -> None:
@@ -374,12 +479,17 @@ async def test_an_unreachable_embedding_model_leaves_the_row_rankable(
     await _sign_in(api, identity)
     memory_id = await _remembered(api)
 
-    async def unavailable(_text: str) -> list[float] | None:
-        return None
+    async def unavailable(text: str) -> Embedded:
+        return Embedded(vectors=None, calls=(_embedding_call(text),))
 
-    outcome = await jobs.embed_memory(_ctx(replace(runtime, embed=unavailable)), str(memory_id))
+    outcome = await jobs.embed_memory(
+        _ctx(_with_embedder(runtime, unavailable)), str(memory_id), panel=True
+    )
 
     assert outcome == "unavailable"
+    # The provider billed a call that produced nothing usable: Eulen's, not the student's.
+    [entry] = await _panel_entries(runtime)
+    assert entry.status is LedgerStatus.RELEASED
     async with runtime.database.session() as session:
         stored = await session.get(UserMemory, memory_id)
         assert stored is not None
@@ -391,8 +501,8 @@ async def test_a_fact_deleted_before_the_job_ran_is_not_an_error(api_app: FastAP
     """A student pressing delete between enqueue and execution (§4.6's hard delete)."""
     runtime = install(api_app, _transport("unused"))
 
-    async def embed(_text: str) -> list[float] | None:
-        return [0.1] * EMBEDDING_DIMENSIONS
+    async def embed(_text: str) -> Embedded:
+        return Embedded(vectors=([0.1] * EMBEDDING_DIMENSIONS,), calls=())
 
     outcome = await jobs.embed_memory(_ctx(replace(runtime, embed=embed)), str(uuid.uuid4()))
 

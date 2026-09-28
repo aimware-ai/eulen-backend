@@ -534,9 +534,9 @@ class Generation(Base, UserScopedMixin):
     **What lets an auxiliary call be attributed to the turn that triggered it after that
     turn has settled** (§9.4 rule 2, §18.9). The memory judge and the titler run
     asynchronously off the response path (§11.3), by which point the reservation is
-    closed — so they record their cost to §25.2's per-call stream carrying *this* id,
-    which is how `w_aux` stays measurable (§33.1 item 2) without a second debit against a
-    student who already paid for the turn through it.
+    settled — so they charge their exact cost to the retention the turn kept back,
+    carrying *this* id, rather than opening a second action a student would see as a
+    second charge (§18.6).
 
     Not a foreign key: `credit_ledger` is append-only and a generation must not become
     undeletable because its metering record is enforced by a constraint.

@@ -32,6 +32,7 @@ from eulen.accounts.institutions import Institution, InstitutionSeat
 from eulen.accounts.metering import (
     CreditBucket,
     CreditLedgerEntry,
+    LedgerLine,
     OverageBalance,
     WebSearchQuota,
 )
@@ -113,6 +114,7 @@ MAPPED_MODELS = (
     Generation,
     Institution,
     InstitutionSeat,
+    LedgerLine,
     LibraryItem,
     Major,
     Message,

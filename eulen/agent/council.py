@@ -8,9 +8,8 @@ panelist's take, at the review stage; and `SYNTHESIS_INSTRUCTION` at the last.
 
 **Token effect:** the most token-hungry surface in the product (§13.3) —
 `council_panelist_count` independent takes, the same number of cross-reviews, and one
-synthesis pass, all at the student's own Council reasoning setting (§13.4). Priced as
-one flat ≈30-credit action weight (§18.3), reconciled against real `usage` at
-settlement exactly as every other call is (§18.6).
+synthesis pass, all at the student's own Council reasoning setting (§13.4). Charged exactly
+what those calls cost at catalogued prices (§18.6), like every other action.
 
 **KV cache effect:** this is §32.32's whole point. **Panelists differ by a trailing
 role message, never by system prompt** — every take request replays the identical
@@ -35,10 +34,12 @@ names an "agent", a "panelist", or a model — the deliberation is visible to th
 as their own product feature, never as an implementation detail leaking into the
 answer's voice.
 
-**One reservation for the whole session, settled from real usage** (§18.5, §18.6) —
-the same reasoning `deep_research.py` documents at length: `credits.settle()` derives
-the right figure from whatever `ModelCall`s were actually made, so a failure partway
-through still settles honestly rather than needing a separate release path.
+**One hold for the whole session, at every call's hard bound** (§18.5, §18.6). A Council
+half-run has no answer to give, so it is held whole before its first call — the takes at
+their prompts' bounds, each review at the others' takes' output caps, the synthesis at every
+take and review's — and charged exactly what it cost when it finishes. A session that
+fails on Eulen's or the provider's side is released and its calls recorded as Eulen's
+(§20.5).
 """
 
 from __future__ import annotations
@@ -47,6 +48,7 @@ import asyncio
 import logging
 import uuid
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Final
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -56,7 +58,7 @@ from eulen.accounts import errors as accounts_errors
 from eulen.accounts.credits import CreditService, refusal_error
 from eulen.accounts.ledger import Purpose, reservation_for
 from eulen.accounts.metering import Action
-from eulen.accounts.models import ReasoningTemperature, User
+from eulen.accounts.models import Language, ReasoningTemperature, User
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.agent.models import CouncilSession, CouncilStage, CouncilStatus, CouncilTake
@@ -65,10 +67,15 @@ from eulen.data.engine import Database
 from eulen.inference.admission import AdmissionController
 from eulen.inference.client import InferenceClient, InferenceRequest
 from eulen.inference.metered import Turn as MeteredTurn
+from eulen.inference.metered import ceiling_bound, request_bound
 from eulen.inference.prompt import region_a
 from eulen.inference.reasoning import ReasoningEffort, effort_for
 from eulen.inference.structured import StructuredOutput
+from eulen.inference.tokens import count_messages
 from eulen.inference.wire import Message as WireMessage
+from eulen.inference.wire import serialise
+from eulen.pricing.bounds import input_bound
+from eulen.pricing.units import hold_credits, usd_of
 from eulen.retention.models import NotificationCategory
 from eulen.retention.notifications import Notifier
 
@@ -119,6 +126,69 @@ def _panelist_role(index: int) -> str:
     return PANELIST_ROLES[index % len(PANELIST_ROLES)]
 
 
+def _estimate(messages: tuple[WireMessage, ...], metering: CreditService) -> int:
+    return input_bound(
+        count_messages(
+            serialise(
+                messages,
+                attachment_byte_budget=metering.settings.inference_attachment_byte_budget,
+            )
+        )
+    )
+
+
+def opening_hold(
+    metering: CreditService,
+    client: InferenceClient,
+    *,
+    language: Language,
+    question: str,
+    dial: ReasoningTemperature,
+    at: datetime,
+) -> Decimal:
+    """What one Council session holds before its first call: all of it, at its bound.
+
+    Takes read the shared prefix and one role; each review reads the prefix and every other
+    take, each at most the take's output cap; the synthesis reads the prefix and every take
+    and review. Refunded down to what the session cost.
+    """
+    panelists = metering.settings.council_panelist_count
+    prefix: tuple[WireMessage, ...] = (region_a(language), WireMessage.user(question))
+    take_effort = effort_for(Purpose.COUNCIL_TAKE, dial)
+    synthesis_effort = effort_for(Purpose.COUNCIL_SYNTHESIS, dial)
+    cap = client.max_output_tokens(take_effort)
+
+    total = Decimal(0)
+    for index in range(panelists):
+        total += request_bound(
+            metering,
+            client,
+            InferenceRequest(
+                messages=(*prefix, WireMessage.user(_panelist_role(index))),
+                purpose=Purpose.COUNCIL_TAKE,
+                effort=take_effort,
+            ),
+            at,
+        )
+    review_prompt = (*prefix, WireMessage.user(REVIEW_INSTRUCTION_TEMPLATE.format(others="")))
+    total += panelists * ceiling_bound(
+        metering,
+        client,
+        input_tokens=_estimate(review_prompt, metering) + (panelists - 1) * cap,
+        effort=take_effort,
+        at=at,
+    )
+    synthesis_prompt = (*prefix, WireMessage.user(SYNTHESIS_INSTRUCTION.format(deliberation="")))
+    total += ceiling_bound(
+        metering,
+        client,
+        input_tokens=_estimate(synthesis_prompt, metering) + 2 * panelists * cap,
+        effort=synthesis_effort,
+        at=at,
+    )
+    return hold_credits(usd_of(total))
+
+
 async def start(
     session: AsyncSession,
     *,
@@ -126,6 +196,7 @@ async def start(
     subscription: Subscription,
     question: str,
     credit_service: CreditService,
+    client: InferenceClient,
     now: datetime | None = None,
 ) -> CouncilSession:
     """Reserve and open one Council session (§13.2, §18.5).
@@ -141,7 +212,18 @@ async def start(
     effort = effort_for(Purpose.COUNCIL_TAKE, dial)
 
     admission = await credit_service.reserve(
-        session, subscription, action=Action.COUNCIL_DELIBERATION, now=moment
+        session,
+        subscription,
+        action=Action.COUNCIL_DELIBERATION,
+        now=moment,
+        hold=opening_hold(
+            credit_service,
+            client,
+            language=user.preferred_language,
+            question=question,
+            dial=dial,
+            at=moment,
+        ),
     )
     if admission.reservation is None:
         raise refusal_error(admission)
@@ -220,6 +302,8 @@ async def execute(session_id: uuid.UUID, collaborators: RunCollaborators) -> Non
         client=collaborators.client,
         structured=collaborators.structured,
         admission=collaborators.admission,
+        metering=collaborators.credits,
+        database=collaborators.database,
         subscription=subscription,
         reservation=reservation,
     )
@@ -269,7 +353,7 @@ async def execute(session_id: uuid.UUID, collaborators: RunCollaborators) -> Non
                 await session.flush()
         await collaborators.stream.publish(str(session_id), done(message_id=str(session_id)))
 
-    except Exception:
+    except BaseException:
         logger.exception("Council session failed", extra={"council_session_id": str(session_id)})
         async with collaborators.database.session() as session:
             failed = await session.get(CouncilSession, session_id)
@@ -280,16 +364,27 @@ async def execute(session_id: uuid.UUID, collaborators: RunCollaborators) -> Non
         await collaborators.stream.publish(
             str(session_id), error(accounts_errors.ErrorCode.PROVIDER_UNAVAILABLE.value)
         )
+        # Failed on Eulen's or the provider's side: nothing is charged, and what the session
+        # had cost is recorded as Eulen's (§20.5).
+        async with collaborators.database.session() as session:
+            await collaborators.credits.release(
+                session,
+                subscription,
+                reservation=reservation,
+                calls=turn.recorded,
+                at=datetime.now(UTC),
+            )
         raise
-    finally:
+    else:
         async with collaborators.database.session() as session:
             await collaborators.credits.settle(
                 session,
                 subscription,
                 reservation=reservation,
-                calls=turn.calls,
+                calls=turn.recorded,
                 at=datetime.now(UTC),
             )
+    finally:
         # §17.4's `council_ready`: a **durable** notification, not only a stream event.
         # A session finishes minutes after it was started and the student may well have
         # closed the tab, which is exactly the case §17.4 requires a durable row for.
@@ -392,5 +487,6 @@ __all__ = [
     "SYNTHESIS_INSTRUCTION",
     "RunCollaborators",
     "execute",
+    "opening_hold",
     "start",
 ]

@@ -95,7 +95,15 @@ class StructuredOutputError(InferenceError):
     Distinct from a provider failure: the provider answered, and what it said did not
     validate. §20.5's breaker is for a provider that is not answering, and counting this
     toward it would trip admission over a schema the model finds hard.
+
+    **Carries every attempt it threw away.** The provider billed each of them, and a failure
+    that dropped their usage would lose the cost from the register entirely (§18.9) — which
+    is what happened before this error carried them.
     """
+
+    def __init__(self, message: str, *, discarded: tuple[Usage, ...] = ()) -> None:
+        super().__init__(message)
+        self.discarded = discarded
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,7 +162,7 @@ class StructuredOutput:
         return self._instructor
 
     async def parse[T: BaseModel](
-        self, request: InferenceRequest, response_model: type[T]
+        self, request: InferenceRequest, response_model: type[T], *, allow_retry: bool = True
     ) -> StructuredResult[T]:
         """One structured call, with §9.6's single documented retry beneath it.
 
@@ -162,6 +170,12 @@ class StructuredOutput:
         mode that cannot go wrong when the route supports it, and the JSON-object retry
         second because it is the documented working fallback when the route rejects the
         first at request time.
+
+        `allow_retry=False` withholds the retry that follows an answer that *did not
+        validate* — the one attempt Eulen pays for, because the discarded answer was its
+        own failure (§18.9) — once a student's absorbed budget is spent. A route that
+        rejects `json_schema` outright is not that case: nothing was generated, and the
+        fallback is simply the call.
         """
         body = self._client.prepare(request)
         try:
@@ -182,6 +196,12 @@ class StructuredOutput:
             # The route accepted the mode and the answer did not validate. That attempt's
             # tokens were spent and thrown away — platform cost, not the student's.
             discarded = _discarded_usage(invalid)
+            if not allow_retry:
+                raise StructuredOutputError(
+                    f"The structured response did not validate as {response_model.__name__}, "
+                    "and no retry was allowed.",
+                    discarded=discarded,
+                ) from invalid
             logger.info(
                 "Structured response failed validation; retrying in JSON-object mode",
                 extra={"model_purpose": request.purpose.value},
@@ -190,7 +210,7 @@ class StructuredOutput:
         except openai.OpenAIError as error:
             raise translate(error) from error
 
-        usage = usage_from(completion.usage)
+        usage = usage_from(completion.usage, model_served=getattr(completion, "model", None))
         if usage is None:
             raise StructuredOutputError(
                 "The structured call returned no usage block, so it cannot be settled "
@@ -237,12 +257,14 @@ class StructuredOutput:
             # is rejected as such rather than coerced.
             if not isinstance(repaired, str):  # pragma: no cover - library contract
                 raise StructuredOutputError(
-                    f"The retry produced no valid {response_model.__name__}."
+                    f"The retry produced no valid {response_model.__name__}.",
+                    discarded=(*discarded, completion.usage),
                 )
             value = response_model.model_validate_json(repaired)
         except ValidationError as invalid:
             raise StructuredOutputError(
-                f"The retry produced no valid {response_model.__name__}."
+                f"The retry produced no valid {response_model.__name__}.",
+                discarded=(*discarded, completion.usage),
             ) from invalid
         return StructuredResult(
             value=value,
@@ -259,5 +281,7 @@ def _discarded_usage(error: InstructorRetryException) -> tuple[Usage, ...]:
     reshaped `last_completion` must cost a measurement rather than a turn.
     """
     completion = getattr(error, "last_completion", None)
-    usage = usage_from(getattr(completion, "usage", None))
+    usage = usage_from(
+        getattr(completion, "usage", None), model_served=getattr(completion, "model", None)
+    )
     return () if usage is None else (usage,)

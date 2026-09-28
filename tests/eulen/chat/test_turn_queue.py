@@ -216,9 +216,15 @@ class _Parked(InlineQueue):
     recorded and nothing runs until a test runs the job itself."""
 
     async def enqueue_job(
-        self, name: str, *arguments: str, _queue_name: str, _job_id: str | None = None
+        self,
+        name: str,
+        *arguments: str,
+        _queue_name: str,
+        _job_id: str | None = None,
+        **keywords: object,
     ) -> None:
         self.jobs.append((name, arguments, _queue_name))
+        self.keywords.append(keywords)
 
 
 def _parked(api_app: FastAPI, runtime: ChatRuntime, **settings: Any) -> ChatRuntime:

@@ -345,6 +345,7 @@ async def sweep(
                 scratch,
                 BucketEngine(redis),
                 build_cost_ledger_stream(scratch, http),
+                database=database,
                 overage_purchasable=False,
             )
             inference = build_inference_runtime(scratch, database, redis, metering)

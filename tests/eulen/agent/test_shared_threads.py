@@ -37,6 +37,7 @@ import pytest
 from fastapi import FastAPI, status
 from sqlalchemy import func, select
 
+from eulen.accounts.metering import LedgerLine
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 from eulen.agent import jobs as agent_jobs
@@ -807,22 +808,13 @@ async def test_a_title_is_paid_for_by_the_member_whose_turn_caused_it(
     agent: AgentRuntime,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`w_aux` was folded into the member's reservation, so the titling call is recorded
-    against the member and that reservation — never the creator's plan with the member's
-    reservation, which is what reading the thread's owner would do."""
+    """The title is post-turn work of the member's turn, so it is charged to the member's
+    reservation — never to the creator's plan, which is what reading the thread's owner
+    would do (§11.3, §18.6)."""
     runtime = install_chat(api_app, provider_for(non_streamed="Mitosis basics"))
     circle = await _circle(api, identity, subscribe)
     thread_id = await _shared_thread(api, circle)
     assert (await _send(api, thread_id, MEMBER)).status_code == status.HTTP_200_OK
-    recorded: list[dict[str, Any]] = []
-    original = runtime.metered.credits.record_attributed_call
-
-    async def capture(**call: Any) -> None:
-        recorded.append(call)
-        await original(**call)
-
-    monkeypatch.setattr(runtime.metered.credits, "record_attributed_call", capture)
-
     outcome = await chat_jobs.generate_title({chat_jobs.STATE_KEY: runtime}, thread_id)
 
     assert outcome == "titled"
@@ -830,7 +822,12 @@ async def test_a_title_is_paid_for_by_the_member_whose_turn_caused_it(
         reservation = (await session.execute(select(Generation.reservation_id))).scalar_one()
         stored = await session.get(Thread, uuid.UUID(thread_id))
         assert stored is not None and stored.title == "Mitosis basics"
-    assert [(call["user_id"], call["reservation_id"]) for call in recorded] == [
+        titles = (
+            (await session.execute(select(LedgerLine).where(LedgerLine.purpose == "title")))
+            .scalars()
+            .all()
+        )
+    assert [(line.user_id, line.reservation_id) for line in titles] == [
         (circle.member_id, reservation)
     ]
 

@@ -1,16 +1,16 @@
 """Which retrieval rungs file vendor spend, and what they file (§18.9 Groups C and F).
 
-§0.3 puts nothing in front of a provider except the credit service, and until §25.2 could hold
-a vendor call that was only half true: the service metered the *student's* weight and the
-vendor's own invoice reached nothing. Three rungs reach paid providers — web search, the paper
-rung's Firecrawl index, and the academic stack's OpenAlex — and each now files what it bought.
+§0.3 puts nothing in front of a provider except the credit service. Three rungs reach paid
+providers — web search, the paper rung's Firecrawl index, and the academic stack's OpenAlex —
+and each files what it bought: to the student's action it ran for, which is charged it
+exactly, or as Eulen's where there is none.
 
 The rules being pinned are the ones that decide whether the register is a measurement:
 
 * a request the vendor answered is an invoice line, **including one that answered nothing**;
 * a request the pacer refused never reached the vendor and is not one;
 * a provider that bills nothing writes no row, so the register stays a list of costs;
-* and a failed append never costs a student their rung.
+* and a failed record never costs a student their rung.
 """
 
 from __future__ import annotations
@@ -20,8 +20,9 @@ from dataclasses import dataclass, field
 import pytest
 
 from eulen.analytics.vendors import Vendor
-from eulen.knowledge.external.websearch import SearchResult
+from eulen.knowledge.external.websearch import SearchMeter, SearchResult, WebSearchSource
 from eulen.knowledge.models import CapabilityState
+from eulen.knowledge.sources import SourceRequest
 from tests.eulen.knowledge.external.conftest import RecordingCredits
 
 
@@ -58,80 +59,80 @@ class BillingSearch:
 class TestTheWebSearchRung:
     """Brave and Tavily are billed per request, whichever §32.11 selected."""
 
-    async def test_a_discovery_call_the_vendor_answered_is_recorded(self) -> None:
-        from eulen.knowledge.external.websearch import WebSearchSource
-        from tests.eulen.knowledge.external.test_websearch import request, unpaced
+    @staticmethod
+    def _source(provider: BillingSearch) -> WebSearchSource:
+        from tests.eulen.knowledge.external.test_websearch import unpaced
 
-        ledger = RecordingCredits()
-        source = WebSearchSource(
-            provider=BillingSearch(),
+        return WebSearchSource(
+            provider=provider,
             ladder=None,  # type: ignore[arg-type]
             cache=None,  # type: ignore[arg-type]
             database=None,  # type: ignore[arg-type]
             reranker=None,  # type: ignore[arg-type]
-            metering=ledger.as_service(),
+            metering=RecordingCredits().as_service(),
             pacer=unpaced(),
             english_configuration="english",
             arabic_configuration="arabic",
         )
 
-        await source._consult(request(language="ar"), None)
+    async def test_a_discovery_call_the_vendor_answered_is_a_billed_use(self) -> None:
+        """The rung collects what it bought for its own settlement, which charges the
+        student's search exactly that (§18.6)."""
+        from tests.eulen.knowledge.external.test_websearch import request
 
-        (call,) = ledger.vendor_calls
-        assert call.vendor is Vendor.BRAVE
-        assert call.units == 1
+        meter = _meter(request(language="ar"))
+        await self._source(BillingSearch())._consult(meter.request, meter)
+
+        (use,) = meter.uses
+        assert use.vendor is Vendor.BRAVE
+        assert use.units == 1
 
     async def test_an_empty_result_set_is_still_a_billed_request(self) -> None:
         """A search that matched nothing is billed exactly as one that matched ten, so the
-        unit is the request. Short-circuiting before the row would understate the vendor by
+        unit is the request. Short-circuiting before the use would undercharge the vendor by
         every fruitless query — which is the query a student is most likely to repeat."""
-        from eulen.knowledge.external.websearch import WebSearchSource
-        from tests.eulen.knowledge.external.test_websearch import request, unpaced
+        from tests.eulen.knowledge.external.test_websearch import request
 
-        ledger = RecordingCredits()
-        empty = BillingSearch()
-        source = WebSearchSource(
-            provider=empty,
-            ladder=None,  # type: ignore[arg-type]
-            cache=None,  # type: ignore[arg-type]
-            database=None,  # type: ignore[arg-type]
-            reranker=None,  # type: ignore[arg-type]
-            metering=ledger.as_service(),
-            pacer=unpaced(),
-            english_configuration="english",
-            arabic_configuration="arabic",
-        )
-
-        passages = await source._consult(request(language="en"), None)
+        meter = _meter(request(language="en"))
+        passages = await self._source(BillingSearch())._consult(meter.request, meter)
 
         assert passages == ()
-        assert len(ledger.vendor_calls) == 1
+        assert len(meter.uses) == 1
 
-    async def test_a_failed_append_never_costs_the_rung(self) -> None:
-        """§32.44's posture: measuring the cost of work never gates the work. A dropped row
-        is a gap in an aggregate; a raised exception would be an answer a student lost."""
-        from eulen.knowledge.external.websearch import WebSearchSource
-        from tests.eulen.knowledge.external.test_websearch import request, unpaced
+    async def test_a_refused_request_is_not_a_billed_use(self) -> None:
+        """A call that raised never produced an invoice line, so nothing is charged for it."""
+        from tests.eulen.knowledge.external.test_websearch import request
 
-        source = WebSearchSource(
-            provider=BillingSearch(),
-            ladder=None,  # type: ignore[arg-type]
-            cache=None,  # type: ignore[arg-type]
-            database=None,  # type: ignore[arg-type]
-            reranker=None,  # type: ignore[arg-type]
-            metering=RecordingCredits(fails=True).as_service(),
-            pacer=unpaced(),
-            english_configuration="english",
-            arabic_configuration="arabic",
-        )
+        class Refusing(BillingSearch):
+            async def search(
+                self, query: str, *, language: str, limit: int, timeout: float
+            ) -> tuple[SearchResult, ...]:
+                raise ConnectionError("the vendor refused the request")
 
-        assert await source._consult(request(language="ar"), None) == ()
+        meter = _meter(request(language="en"))
+        with pytest.raises(ConnectionError):
+            await self._source(Refusing())._consult(meter.request, meter)
+
+        assert meter.uses == []
+
+
+def _meter(search: SourceRequest) -> SearchMeter:
+    """A search's meter with nothing to hold against: `_consult` only records into it."""
+    return SearchMeter(
+        credits=None,  # type: ignore[arg-type]
+        database=None,  # type: ignore[arg-type]
+        request=search,
+        reservation=None,  # type: ignore[arg-type]
+    )
 
 
 class TestThePaperRung:
-    """Firecrawl bills per request, and this rung makes two kinds of them."""
+    """Firecrawl bills in credits, and its research index bills none — measured at zero
+    across 500 calls (`eval/launch/price_catalog_evidence.json`)."""
 
-    async def test_the_discovery_call_is_recorded(self) -> None:
+    async def test_the_free_research_index_records_no_spend(self) -> None:
+        """Recording a call the vendor did not bill would invent spend in an append-only
+        store; the invoice reconciliation is what would notice if it started to cost."""
         from tests.eulen.knowledge.external.test_papers import StubFirecrawl, request, rung
 
         ledger = RecordingCredits()
@@ -139,7 +140,7 @@ class TestThePaperRung:
 
         await source.search(request())
 
-        assert [call.vendor for call in ledger.vendor_calls] == [Vendor.FIRECRAWL]
+        assert ledger.vendor_calls == []
 
     async def test_a_pacing_refusal_reaches_the_vendor_and_records_nothing(self) -> None:
         """A call Eulen paced itself out of never left the harness, so it has no invoice

@@ -18,17 +18,45 @@ from typing import Any
 import httpx2
 import pytest
 
-from eulen.accounts.ledger import TokenRates, VendorRates
 from eulen.analytics.activity import Activity, ActivityMisattributedError
 from eulen.analytics.tinybird import CostEvent, CostLedgerStream, VendorMeasure
 from eulen.analytics.vendors import Vendor, VendorUnit
+from eulen.pricing import catalog as catalog_module
+from eulen.pricing.meter import Meter
 from tools.spend import DevelopmentSpend, Usage
 
-RATES = TokenRates(
-    input_per_million=Decimal("0.06"),
-    output_per_million=Decimal("0.18"),
-    cached_input_per_million=Decimal("0.015"),
-)
+CHAT_MODEL = "deepseek-ai/DeepSeek-V4-Flash-0731"
+
+_CHAT_ENTRY = f"""
+[[model]]
+provider = "deepinfra"
+model = "{CHAT_MODEL}"
+service_tier = "standard"
+kind = "chat"
+effective_from = "2026-01-01T00:00:00Z"
+input_per_million = "0.06"
+cached_input_per_million = "0.015"
+output_per_million = "0.18"
+source = "test"
+evidence = "test"
+"""
+
+
+def catalog(**per_thousand: str) -> Meter:
+    """A catalog pricing the chat model and exactly the vendors named, per 1,000 units."""
+    vendors = "".join(
+        f"""
+[[vendor]]
+vendor = "{vendor}"
+effective_from = "2026-01-01T00:00:00Z"
+usd_per_1000 = "{rate}"
+source = "test"
+evidence = "test"
+"""
+        for vendor, rate in per_thousand.items()
+    )
+    parsed = catalog_module.parse("schema = 1\n" + _CHAT_ENTRY + vendors)
+    return Meter(parsed, provider="deepinfra", service_tier="standard")
 
 
 class CapturingStream(CostLedgerStream):
@@ -45,9 +73,11 @@ def recorder(
     stream: CostLedgerStream,
     *,
     activity: Activity = Activity.OCR_BAKEOFF,
-    vendor_rates: VendorRates | None = None,
+    meter: Meter | None = None,
 ) -> DevelopmentSpend:
-    return DevelopmentSpend(stream, RATES, activity=activity, vendor_rates=vendor_rates)
+    return DevelopmentSpend(
+        stream, meter if meter is not None else catalog(), activity=activity, model=CHAT_MODEL
+    )
 
 
 class TestRecordingAVendorCall:
@@ -55,7 +85,7 @@ class TestRecordingAVendorCall:
         stream = CapturingStream()
         spend = recorder(
             stream,
-            vendor_rates=VendorRates({Vendor.AZURE_DOCUMENT_INTELLIGENCE: Decimal("10.0")}),
+            meter=catalog(azure_document_intelligence="10"),
         )
 
         await spend.record_vendor(Vendor.AZURE_DOCUMENT_INTELLIGENCE, 1_204)
@@ -64,7 +94,7 @@ class TestRecordingAVendorCall:
         assert row.activity is Activity.OCR_BAKEOFF
         assert isinstance(row.measure, VendorMeasure)
         assert row.measure.unit is VendorUnit.PAGE
-        assert row.real_cost_usd == Decimal("12.0400000000")
+        assert row.real_cost_usd == Decimal("12.04")
         # No student, no reservation, no metered action — what a Group D row structurally is.
         assert (row.user_id, row.reservation_id, row.action) == (None, None, None)
 
@@ -97,7 +127,7 @@ class TestTheRunReport:
         both: pages against the hosted engine, tokens against the one on the inference route."""
         spend = recorder(
             CapturingStream(),
-            vendor_rates=VendorRates({Vendor.AZURE_DOCUMENT_INTELLIGENCE: Decimal("10.0")}),
+            meter=catalog(azure_document_intelligence="10"),
         )
 
         await spend.record_vendor(Vendor.AZURE_DOCUMENT_INTELLIGENCE, 86)
@@ -106,14 +136,15 @@ class TestTheRunReport:
         report = spend.report()
         assert report["calls"] == 1 and report["vendor_calls"] == 1
         assert report["input_tokens"] == 1_000
-        assert report["vendor_cost_usd"] == "0.8600000000"
+        assert Decimal(report["vendor_cost_usd"]) == Decimal("0.86")
         (line,) = report["vendors"]
+        line["real_cost_usd"] = str(Decimal(line["real_cost_usd"]).normalize())
         assert line == {
             "vendor": "azure_document_intelligence",
             "unit": "page",
             "units": 86,
             "calls": 1,
-            "real_cost_usd": "0.8600000000",
+            "real_cost_usd": "0.86",
             "vendor_reported_usd": "0",
         }
 
@@ -148,20 +179,20 @@ class TestTheRunReport:
         spend = recorder(
             CapturingStream(),
             activity=Activity.PAPER_RETRIEVAL_COMPARISON,
-            vendor_rates=VendorRates({Vendor.EXA: Decimal("2.0")}),
+            meter=catalog(exa="2"),
         )
 
         await spend.record_vendor(Vendor.EXA, 1, reported_cost_usd=Decimal("0.0050"))
         await spend.record_vendor(Vendor.EXA, 1)  # no figure from the vendor this time
 
         # $0.0050 reported + one request at $2.00 per 1,000 = $0.0070.
-        assert spend.report()["vendor_cost_usd"] == "0.0070000000"
+        assert Decimal(spend.report()["vendor_cost_usd"]) == Decimal("0.0070")
 
     async def test_a_mixed_run_with_one_unpriced_vendor_declines_the_total(self) -> None:
         spend = recorder(
             CapturingStream(),
             activity=Activity.PAPER_RETRIEVAL_COMPARISON,
-            vendor_rates=VendorRates({Vendor.EXA: Decimal("2.0"), Vendor.FIRECRAWL: None}),
+            meter=catalog(exa="2"),
         )
 
         await spend.record_vendor(Vendor.EXA, 10)
@@ -172,7 +203,11 @@ class TestTheRunReport:
         # The priced line still carries its figure; only the total declines to exist, and
         # the lines are in `Vendor` declaration order so a reader gets a stable report.
         priced = {line["vendor"]: line["real_cost_usd"] for line in report["vendors"]}
-        assert priced == {"firecrawl": None, "exa": "0.0200000000"}
+        assert priced["firecrawl"] is None
+        assert Decimal(priced["exa"]) == Decimal("0.02")
+        assert [line["vendor"] for line in report["vendors"]] == [
+            vendor.value for vendor in Vendor if vendor.value in priced
+        ]
 
     async def test_a_report_is_emitted_whether_or_not_the_sink_was_configured(self) -> None:
         """§32.72's standing obligation: a run against an unconfigured Tinybird still has to
@@ -182,11 +217,11 @@ class TestTheRunReport:
         )
         spend = recorder(
             unconfigured,
-            vendor_rates=VendorRates({Vendor.AZURE_DOCUMENT_INTELLIGENCE: Decimal("10.0")}),
+            meter=catalog(azure_document_intelligence="10"),
         )
 
         await spend.record_vendor(Vendor.AZURE_DOCUMENT_INTELLIGENCE, 86)
 
         report: dict[str, Any] = spend.report()
         assert report["recorded_to_stream"] is False
-        assert report["vendor_cost_usd"] == "0.8600000000"
+        assert Decimal(report["vendor_cost_usd"]) == Decimal("0.86")

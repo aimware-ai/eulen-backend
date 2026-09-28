@@ -40,6 +40,7 @@ from tests.eulen.inference.conftest import (
     ATTACHMENT_BYTE_BUDGET,
     BASE_URL,
     MODEL,
+    OUTPUT_CAPS,
     Recorder,
     build_client,
     chunk_payload,
@@ -261,6 +262,7 @@ async def test_a_stream_that_never_answers_fails_instead_of_running_forever() ->
         stream_deadline_seconds=0.2,
         max_retries=0,
         attachment_byte_budget=ATTACHMENT_BYTE_BUDGET,
+        max_output_tokens=OUTPUT_CAPS,
         http_client=httpx.AsyncClient(transport=_StallingTransport()),
     )
 

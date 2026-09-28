@@ -19,12 +19,13 @@ import httpx2
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts.credits import CreditService
+from eulen.accounts.ledger import Reservation, reservation_for
 from eulen.accounts.models import DEFAULT_LANGUAGE, Language, User
+from eulen.accounts.subscriptions import Subscription
+from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat.models import MessageCitation
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage, StoragePrefix
-from eulen.knowledge.corpus import EmbedManyFn
 from eulen.knowledge.models import CorpusChunk, CorpusDocument
 from eulen.workspace import bibliography, cards, diagrams, exports
 from eulen.workspace.export import (
@@ -38,11 +39,11 @@ from eulen.workspace.export import (
     render_slides_pptx,
 )
 from eulen.workspace.export.message_content import StoredCitation, document_from
+from eulen.workspace.indexing import LibraryIndexer
 from eulen.workspace.ingestion import (
     LibraryIngestErrorReason,
     LibraryIngestor,
     ObjectNotUploadedError,
-    close_upload_reservation,
 )
 from eulen.workspace.models import (
     Document,
@@ -88,11 +89,9 @@ class WorkspaceJobs:
     zotero_client_secret: str | None = None
     mendeley_client_id: str | None = None
     mendeley_client_secret: str | None = None
-    embedding_model: str | None = None
-    embed: EmbedManyFn | None = None
-    credits: CreditService | None = None
-    """Closes a Library upload's reservation. Optional only so the reference-manager and
-    export jobs, which reserve nothing, can be exercised without a metering engine."""
+    indexer: LibraryIndexer | None = None
+    """Embeds and charges a reference-manager import's entries (`eulen.workspace.indexing`),
+    or `None` where nothing may embed them — they are then lexically rankable only."""
 
     diagrams: diagrams.MermaidRenderer | None = None
     """The deployment's Mermaid renderer, for a DOCX, PDF or PPTX export to embed a diagram's
@@ -122,55 +121,72 @@ def _jobs(ctx: dict[str, Any]) -> WorkspaceJobs:
 
 
 async def ingest_library_item(
-    ctx: dict[str, Any], library_item_id: str, reservation_id: str | None = None
+    ctx: dict[str, Any], library_item_id: str, reservation_id: str
 ) -> str:
-    """§16.1's Library upload path — the same shape §7.7 gives an attachment, reservation and
-    all: closed at full weight when the item is ready and returned in full otherwise.
+    """§16.1's Library upload path — the same shape §7.7 gives an attachment, hold and all:
+    topped up before each billed step, charged exactly what was billed when the item is ready
+    and returned in full otherwise.
 
     **An upload still in flight raises, so the worker retries it** (`eulen/worker.py`'s
     `retrying`); **the last attempt does not**, because raising there would abandon the row in
     `processing` and the reservation open. It writes `upload_not_received` and returns the
     credits instead — the durable failure record §24.3 requires.
-
-    `reservation_id` is `None` only for a job enqueued before uploads carried one.
     """
     jobs = _jobs(ctx)
     identifier = uuid.UUID(library_item_id)
+    held = await _held_upload(jobs, identifier, reservation_id)
     try:
-        result = await jobs.ingestor.run(identifier)
+        result = await jobs.ingestor.run(
+            identifier,
+            subscription=held[0] if held is not None else None,
+            reservation=held[1] if held is not None else None,
+        )
     except ObjectNotUploadedError:
         if not _last_attempt(ctx, jobs):
             raise
         result = await jobs.ingestor.abandon(
             identifier, LibraryIngestErrorReason.UPLOAD_NOT_RECEIVED
         )
+    except BaseException:
+        # A defect or a cancelled worker: the run failed on Eulen's side, so the hold goes back
+        # in full (§20.5) and the exception is the worker's to report.
+        await _close_upload(jobs, identifier, reservation_id, succeeded=False)
+        raise
     await _close_upload(
         jobs, identifier, reservation_id, succeeded=result.status is LibraryIngestStatus.READY
     )
     return result.status.value
 
 
+async def _held_upload(
+    jobs: WorkspaceJobs, item_id: uuid.UUID, reservation_id: str
+) -> tuple[Subscription, Reservation] | None:
+    """The upload's open hold and its payer, or `None` where there is none to top up."""
+    async with jobs.database.session() as session:
+        item = await session.get(LibraryItem, item_id)
+        if item is None:
+            return None
+        reservation = await reservation_for(session, uuid.UUID(reservation_id))
+        if reservation is None:
+            return None
+        subscription = await resolve_subscription(session, item.user_id)
+    return subscription, reservation
+
+
 async def _close_upload(
-    jobs: WorkspaceJobs, item_id: uuid.UUID, reservation_id: str | None, *, succeeded: bool
+    jobs: WorkspaceJobs, item_id: uuid.UUID, reservation_id: str, *, succeeded: bool
 ) -> None:
-    if reservation_id is None or jobs.credits is None:
+    """Charge or release the upload's hold (§18.5, §18.6, §29.2) — idempotent through the
+    ledger, so a retried failure handler cannot refund twice."""
+    held = await _held_upload(jobs, item_id, reservation_id)
+    if held is None:
         logger.info(
-            "No reservation to close for this Library upload",
+            "No open reservation to close for this Library upload",
             extra={"library_item_id": str(item_id)},
         )
         return
-    async with jobs.database.session() as session:
-        item = await session.get(LibraryItem, item_id)
-        owner_id = item.user_id if item is not None else None
-    if owner_id is None:
-        return
-    await close_upload_reservation(
-        jobs.database,
-        jobs.credits,
-        user_id=owner_id,
-        reservation_id=uuid.UUID(reservation_id),
-        succeeded=succeeded,
-    )
+    subscription, reservation = held
+    await jobs.ingestor.metering.close(subscription, reservation, succeeded=succeeded)
 
 
 # ------------------------------------------------------------ reference-manager import ---
@@ -276,18 +292,42 @@ async def _import(
     vendor: ReferenceManagerVendor,
     entries: tuple[ImportedEntry, ...],
 ) -> str:
-    async with jobs.database.session() as session:
-        result = await reference_service.import_entries(
-            session,
-            owner_user_id=owner_id,
-            vendor=vendor,
-            entries=entries,
-            max_entries=jobs.reference_manager_import_max_entries,
-            english_configuration=jobs.english_configuration,
-            arabic_configuration=jobs.arabic_configuration,
-            embedding_model=jobs.embedding_model,
-            embed=jobs.embed,
-        )
+    """Write the entries, embedding them as one charged indexing action (§16.1, §18.9).
+
+    The action closes after the import's own transaction: an import whose write failed is
+    released rather than charged for vectors nobody kept (`eulen.workspace.indexing`).
+    """
+    if jobs.indexer is None:
+        async with jobs.database.session() as session:
+            result = await reference_service.import_entries(
+                session,
+                owner_user_id=owner_id,
+                vendor=vendor,
+                entries=entries,
+                max_entries=jobs.reference_manager_import_max_entries,
+                english_configuration=jobs.english_configuration,
+                arabic_configuration=jobs.arabic_configuration,
+            )
+    else:
+        async with jobs.database.session() as session:
+            subscription = await resolve_subscription(session, owner_id)
+            session.expunge_all()
+        # The session closes -- and commits -- before the indexing action does, so the
+        # student is charged only for vectors that were kept.
+        async with (
+            jobs.indexer.charging(subscription) as indexing,
+            jobs.database.session() as session,
+        ):
+            result = await reference_service.import_entries(
+                session,
+                owner_user_id=owner_id,
+                vendor=vendor,
+                entries=entries,
+                max_entries=jobs.reference_manager_import_max_entries,
+                english_configuration=jobs.english_configuration,
+                arabic_configuration=jobs.arabic_configuration,
+                indexing=indexing,
+            )
     logger.info(
         "Reference-manager import completed",
         extra={"import_vendor": vendor.value, "import_count": result.imported},

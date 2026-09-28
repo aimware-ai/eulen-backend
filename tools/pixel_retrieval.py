@@ -57,7 +57,7 @@ import sys
 import time
 import uuid
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -66,6 +66,11 @@ from typing import Any, Final
 
 import httpx
 import numpy as np
+
+from eulen.accounts.ledger import Purpose
+from eulen.analytics.vendors import Vendor
+from eulen.knowledge.corpus import Embedded, EmbedManyFn
+from eulen.pricing.catalog import default_catalog
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent
 
@@ -106,30 +111,6 @@ asked for. Every metric here reads the top ten.
 PRODUCT_PASSAGES: Final = 8
 """`retrieval_top_k`: the passages a turn actually keeps. Reported beside the page metrics
 as the product's own operating point."""
-
-EMBEDDING_PRICE_PER_MILLION: Final = Decimal("0.01")
-"""USD per million input tokens, for both embedding models this run pays for.
-
-DeepInfra's published catalogue rate — `cents_per_input_token` 1e-06 for `BAAI/bge-m3` and
-for the visual encoder alike, read 2026-09-12.
-
-**Deliberately not `INFERENCE_INPUT_PRICE_PER_MILLION`.** That setting carries the *chat*
-model's rate, which is six times this one, and `tools/spend.py` prices every activity with it
-because every activity before this one was chat-shaped work. This run buys nothing but
-embeddings, so pricing it that way would put a figure into §18.9's register overstating this
-activity's real cost by a factor of six — and a register that cannot be trusted on one row
-cannot be trusted on the others. `Purpose` has no embedding member either, so these rows carry
-`chat`; §18.9 groups by `activity`, and both gaps are recorded in
-`eval/launch/pixel_retrieval.json`.
-"""
-
-OCR_PRICE_PER_THOUSAND_PAGES: Final = Decimal("10")
-"""USD per 1,000 pages for `prebuilt-layout` on Document Intelligence's S0 tier — the model
-`azure_ocr.py` calls, at the price its `ANALYSIS_MODEL` docstring records it was chosen at.
-
-Pages read while the account was still on the free F0 tier cost nothing; only pages the ledger
-records as billed during this run are priced.
-"""
 
 KS: Final = (1, 5, 10)
 NDCG_K: Final = 10
@@ -403,28 +384,26 @@ def page_texts(extraction: Any) -> dict[int, str]:
     return {number: "\n".join(parts) for number, parts in texts.items()}
 
 
-def cached_embedder(
-    directory: Path, embed: Callable[[Sequence[str]], Awaitable[tuple[list[float], ...] | None]]
-) -> Callable[[Sequence[str]], Awaitable[tuple[list[float], ...] | None]]:
+def cached_embedder(directory: Path, embed: EmbedManyFn) -> EmbedManyFn:
     """The production embedder, behind a cache keyed by the chunks' own text.
 
     The vectors are the provider's either way; the cache only stops a re-run paying for the
-    same thousands of chunks twice.
+    same thousands of chunks twice. A cached batch made no call, so it reports none.
     """
 
-    async def cached(texts: Sequence[str]) -> tuple[list[float], ...] | None:
+    async def cached(texts: Sequence[str]) -> Embedded:
         digest = hashlib.sha256("\x1f".join(texts).encode("utf-8")).hexdigest()[:24]
         path = _cache(directory, "chunk-vectors", f"{digest}.npy")
         if path.exists():
-            return tuple(row.tolist() for row in np.load(path))
-        vectors = await embed(texts)
-        if vectors is None:
+            return Embedded(vectors=tuple(row.tolist() for row in np.load(path)), calls=())
+        embedded = await embed(texts)
+        if embedded.vectors is None:
             raise RuntimeError(
                 "The text arm could not embed a document; a lexical-only text arm is not the "
                 "shipped pipeline, so the run stops rather than measuring it."
             )
-        np.save(path, np.asarray(vectors, dtype=np.float32))
-        return vectors
+        np.save(path, np.asarray(embedded.vectors, dtype=np.float32))
+        return embedded
 
     return cached
 
@@ -575,13 +554,15 @@ def ocr_usage(directory: Path) -> dict[str, Any]:
         else []
     )
     billed = sum(1 for event in events if event["outcome"] == "billed")
+    # Priced by the catalog's S0 `prebuilt-layout` rate — the one `azure_ocr.py` calls — so
+    # this run's figure and the product's are one arithmetic. Pages read while the account
+    # was on the free F0 tier cost nothing; only pages the ledger records as billed count.
+    price = default_catalog().vendor_price(Vendor.AZURE_DOCUMENT_INTELLIGENCE, datetime.now(UTC))
     return {
         "billed_pages": billed,
         "failed_calls": sum(1 for event in events if event["outcome"] == "failed"),
-        "price_per_thousand_pages_usd": str(OCR_PRICE_PER_THOUSAND_PAGES),
-        "cost_usd": str(
-            (Decimal(billed) * OCR_PRICE_PER_THOUSAND_PAGES / 1000).quantize(Decimal("0.0001"))
-        ),
+        "price_version": price.version,
+        "cost_usd": str(price.cost_usd(billed).quantize(Decimal("0.0001"))),
         "ledger": "cache/ocr-ledger.jsonl",
     }
 
@@ -600,7 +581,7 @@ async def text_rankings(
     from eulen.data.engine import Database
     from eulen.data.objects import ObjectStorage
     from eulen.inference.client import CredentialReference, InferenceClient
-    from eulen.inference.runtime import CREDENTIAL_ENTRY_POINT
+    from eulen.inference.runtime import CREDENTIAL_ENTRY_POINT, output_caps
     from eulen.knowledge import ingest, library, rerank
     from eulen.knowledge.ingestion.batch import BookLibraryIngestor
     from eulen.knowledge.ingestion.manifest import ManifestEntry
@@ -613,11 +594,16 @@ async def text_rankings(
             await response.aread()
             tokens = int(response.json().get("usage", {}).get("prompt_tokens", 0))
             tally.add(tokens)
-            await spend.record(SpendUsage(input_tokens=tokens))
+            await spend.record(
+                SpendUsage(input_tokens=tokens),
+                purpose=Purpose.EMBEDDING,
+                model=settings.embedding_model,
+            )
 
     client = InferenceClient(
         base_url=settings.inference_base_url,
         model=settings.inference_model,
+        max_output_tokens=output_caps(settings),
         credential=CredentialReference(
             entry_point=CREDENTIAL_ENTRY_POINT, read=lambda: settings.inference_api_key
         ),
@@ -674,7 +660,7 @@ async def text_rankings(
         full: dict[str, list[PageKey]] = {}
         product: dict[str, list[PageKey]] = {}
         for query in queries:
-            vector = (await client.embed([query.text], model=settings.embedding_model))[0]
+            vector = (await client.embed([query.text], model=settings.embedding_model)).vectors[0]
             outcome = await rung.search(
                 SourceRequest(
                     query=query.text,
@@ -746,7 +732,11 @@ class VisualClient:
                     self.latencies.append(time.monotonic() - started)
                     tokens = int(body.get("input_tokens", 0))
                     self.tally.add(tokens)
-                    await self.spend.record(SpendUsage(input_tokens=tokens))
+                    await self.spend.record(
+                        SpendUsage(input_tokens=tokens),
+                        purpose=Purpose.EMBEDDING,
+                        model=VISUAL_MODEL,
+                    )
                     return np.asarray(body["embeddings"][0], dtype=np.float32)
                 if response.status_code in (429, 500, 502, 503, 504) and attempt < attempts:
                     await asyncio.sleep(2**attempt)
@@ -907,9 +897,9 @@ async def run(directory: Path) -> tuple[int, dict[str, Any]]:
 
     import httpx2
 
-    from eulen.accounts.ledger import TokenRates
     from eulen.analytics.activity import Activity
     from eulen.analytics.tinybird import build_cost_ledger_stream
+    from eulen.pricing.readiness import meter_for
     from tools.spend import DevelopmentSpend
 
     key = (
@@ -918,16 +908,14 @@ async def run(directory: Path) -> tuple[int, dict[str, Any]]:
         else str(settings.inference_api_key)
     )
     async with httpx2.AsyncClient() as client:
-        # §18.9 Group D, `activity = pixel_retrieval_experiment` (§32.72), priced at the
-        # embedding rate rather than at `tools/spend.py`'s chat-rate default.
+        # §18.9 Group D, `activity = pixel_retrieval_experiment` (§32.72). Every call names
+        # the embedding model it bought, so each is priced at that model's catalogued rate
+        # rather than the chat model's.
         spend = DevelopmentSpend(
             build_cost_ledger_stream(settings, client),
-            TokenRates(
-                input_per_million=EMBEDDING_PRICE_PER_MILLION,
-                output_per_million=Decimal(0),
-                cached_input_per_million=None,
-            ),
+            meter_for(settings, default_catalog()),
             activity=Activity.PIXEL_RETRIEVAL_EXPERIMENT,
+            model=settings.embedding_model,
         )
         pipeline = with_cached_ocr(build_ingestion_runtime(settings, client).pipeline, directory)
         extractions = await asyncio.to_thread(extract, documents, directory, pipeline)
@@ -1027,15 +1015,11 @@ async def run(directory: Path) -> tuple[int, dict[str, Any]]:
             "text_embedding_calls": text_tally.calls,
             "visual_embedding_tokens": visual.tally.tokens,
             "visual_embedding_calls": visual.tally.calls,
-            "price_per_million_usd": str(EMBEDDING_PRICE_PER_MILLION),
             "ledger": spend.report(),
             "ocr": ocr_usage(directory),
             "note": (
-                "Provider-reported tokens, priced at DeepInfra's published embedding rate "
-                "rather than at INFERENCE_INPUT_PRICE_PER_MILLION, which carries the chat "
-                "model's rate. `Purpose` has no embedding member, so the ledger rows carry "
-                "`chat`; §18.9 groups by `activity`. Both gaps are recorded in "
-                "eval/launch/pixel_retrieval.json."
+                "Provider-reported tokens, each priced at its embedding model's catalogued "
+                "rate (eulen/pricing/catalog.toml) and recorded with `purpose = embedding`."
             ),
         },
         "summary": summary,

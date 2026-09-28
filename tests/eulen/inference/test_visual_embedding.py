@@ -104,7 +104,9 @@ async def test_a_page_is_embedded_in_the_document_formulation() -> None:
 
 
 async def test_a_page_without_text_sends_only_its_image_and_a_query_only_text() -> None:
-    route = Route({"embeddings": [[1.0]]})
+    route = Route(
+        {"embeddings": [[1.0]], "input_tokens": 0}, {"embeddings": [[1.0]], "input_tokens": 7}
+    )
     client = _client(route)
 
     await client.embed_document(image=png(), text=None)
@@ -116,11 +118,11 @@ async def test_a_page_without_text_sends_only_its_image_and_a_query_only_text() 
     assert route.bodies[1]["multimodal_inputs"] == [
         {"role": "query", "content": [{"type": "text", "text": "what is mitosis?"}]}
     ]
-    assert query.input_tokens == 0
+    assert query.input_tokens == 7
 
 
 async def test_a_retryable_status_is_retried_and_then_answers() -> None:
-    route = Route(429, 503, {"embeddings": [[0.1]]})
+    route = Route(429, 503, {"embeddings": [[0.1]], "input_tokens": 1})
 
     result = await _client(route).embed_query("q")
 
@@ -156,6 +158,21 @@ async def test_a_timeout_and_a_transport_failure_are_typed() -> None:
 async def test_an_answer_without_an_embedding_violates_the_wire_contract() -> None:
     with pytest.raises(WireContractViolationError):
         await _client(Route({"embeddings": []})).embed_query("q")
+
+
+@pytest.mark.parametrize("reported", [None, -1, "12"], ids=["missing", "negative", "not-an-int"])
+async def test_an_answer_that_cannot_state_its_cost_violates_the_wire_contract(
+    reported: object,
+) -> None:
+    """A billed call whose token count is missing cannot be charged exactly, and charging
+    nothing would make it free by accident (§18.9) — so it is refused, and every caller
+    already degrades on a refused visual call."""
+    answer: dict[str, object] = {"embeddings": [[0.1]]}
+    if reported is not None:
+        answer["input_tokens"] = reported
+
+    with pytest.raises(WireContractViolationError, match="input token count"):
+        await _client(Route(answer)).embed_query("q")
 
 
 async def test_an_unconfigured_client_is_absent_and_refuses_to_call() -> None:

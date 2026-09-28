@@ -20,12 +20,15 @@ from eulen.accounts.credits import refusal_error
 from eulen.accounts.dependencies import ConsumingPrincipalDep, PrincipalDep
 from eulen.accounts.dependencies import runtime_of as accounts_runtime_of
 from eulen.accounts.metering import Action
+from eulen.accounts.storage import require_room
+from eulen.accounts.subscriptions import Subscription
 from eulen.data.objects import StoragePrefix, content_addressed_key
 from eulen.data.redis import BROKER_UNAVAILABLE
+from eulen.knowledge.ingestion.metering import one_page_hold
 from eulen.knowledge.ingestion.registry import by_mime
 from eulen.worker import queue_for
 from eulen.workspace import library
-from eulen.workspace.ingestion import LibraryIngestErrorReason, close_upload_reservation
+from eulen.workspace.ingestion import LibraryIngestErrorReason
 from eulen.workspace.models import LibraryIngestStatus, LibraryItem, LibraryItemKind
 from eulen.workspace.runtime import runtime_of
 
@@ -120,12 +123,25 @@ async def create_upload(
             upload = None if stored else await _upload_for(request, existing)
             return _response(existing, upload=upload)
 
+    async with runtime.database.session() as session:
+        await require_room(
+            session,
+            principal.user_id,
+            digest=digest,
+            size=body.bytes,
+            allowance=accounts.settings.storage_allowance_bytes,
+        )
+
+    # One page's bound, as an attachment holds: the job tops it up to the file's own bound
+    # before anything is billed (`eulen/knowledge/ingestion/metering.py`).
+    now = datetime.now(UTC)
     async with accounts.database.session() as session:
         admission = await accounts.credits.reserve(
             session,
             principal.entitlements.subscription,
             action=Action.ATTACHMENT_PROCESSING,
-            now=datetime.now(UTC),
+            now=now,
+            hold=one_page_hold(accounts.credits, runtime.ingestor.pipeline.ocr_engine_name, now),
         )
     if admission.reservation is None:
         raise refusal_error(admission)
@@ -155,7 +171,7 @@ async def create_upload(
         request,
         item_id=created.id,
         reservation_id=admission.reservation.id,
-        user_id=principal.user_id,
+        subscription=principal.entitlements.subscription,
     )
     if dispatched:
         return created
@@ -190,12 +206,18 @@ async def _upload_for(request: Request, item: LibraryItem) -> dict[str, str] | N
     runtime = runtime_of(request)
     if not runtime.storage.is_configured() or item.storage_key is None or item.mime is None:
         return None
-    url = await runtime.storage.presigned_write_url(item.storage_key, content_type=item.mime)
+    url = await runtime.storage.presigned_write_url(
+        item.storage_key, content_type=item.mime, content_length=item.bytes or 0
+    )
     return {"url": url, "method": "PUT", "content_type": item.mime}
 
 
 async def _enqueue(
-    request: Request, *, item_id: uuid.UUID, reservation_id: uuid.UUID, user_id: uuid.UUID
+    request: Request,
+    *,
+    item_id: uuid.UUID,
+    reservation_id: uuid.UUID,
+    subscription: Subscription,
 ) -> bool:
     """Hand the upload to a worker with the reservation it has to close.
 
@@ -224,13 +246,11 @@ async def _enqueue(
         if item is not None and item.ingest_status is LibraryIngestStatus.PENDING:
             item.ingest_status = LibraryIngestStatus.FAILED
             item.error_reason = LibraryIngestErrorReason.NOT_DISPATCHED
-    await close_upload_reservation(
-        runtime.database,
-        accounts_runtime_of(request).credits,
-        user_id=user_id,
-        reservation_id=reservation_id,
-        succeeded=False,
-    )
+    accounts = accounts_runtime_of(request)
+    async with accounts.database.session() as session:
+        await accounts.credits.release_by_id(
+            session, subscription, reservation_id=reservation_id, at=datetime.now(UTC)
+        )
     return False
 
 
@@ -322,9 +342,33 @@ class PinRequest(BaseModel):
 async def create_pin(
     request: Request, principal: PrincipalDep, body: PinRequest
 ) -> LibraryItemResponse:
+    """Pin one cited passage into the Library (§16.1).
+
+    Pinning is free; the passage's embedding is the student's cost, charged through one
+    indexing action (`eulen.workspace.indexing`). An account that may not consume credits
+    (§6.2) still pins, and its passage is lexically rankable only.
+    """
     runtime = runtime_of(request)
     try:
-        async with runtime.database.session() as session:
+        if not principal.entitlements.may_consume_credits:
+            async with runtime.database.session() as session:
+                item = await library.pin_passage(
+                    session,
+                    principal.user_id,
+                    message_citation_id=body.message_citation_id,
+                    tags=body.tags,
+                    note=body.note,
+                    english_configuration=runtime.ingestor.english_configuration,
+                    arabic_configuration=runtime.ingestor.arabic_configuration,
+                )
+                session.expunge_all()
+            return _response(item)
+        # The session commits before the indexing action closes, so the student is charged
+        # only for a vector that was kept.
+        async with (
+            runtime.indexer.charging(principal.entitlements.subscription) as indexing,
+            runtime.database.session() as session,
+        ):
             item = await library.pin_passage(
                 session,
                 principal.user_id,
@@ -333,6 +377,7 @@ async def create_pin(
                 note=body.note,
                 english_configuration=runtime.ingestor.english_configuration,
                 arabic_configuration=runtime.ingestor.arabic_configuration,
+                indexing=indexing,
             )
             session.expunge_all()
     except library.CitationNotOwnedError as error:

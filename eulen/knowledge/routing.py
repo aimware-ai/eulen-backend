@@ -13,8 +13,8 @@ The response schema itself travels in `response_format`, outside the message arr
 output. **This is the highest-volume model call in the product** — it runs on every turn —
 so the number matters more here than anywhere else in this backend: it is paid once per
 turn, for every student, forever. It runs on the internal reasoning rung (§9.5) because
-classification is not reasoning, it is billed to the triggering turn through `w_aux`
-(§18.3), and a cached classification re-pays none of it (§10.2).
+classification is not reasoning, it is charged exactly to the triggering turn (§18.6),
+and a cached classification re-pays none of it (§10.2).
 
 **KV cache effect:** neutral, by construction. §9.4 rule 1 is that auxiliary calls
 **append, never prepend** — this replays the turn's unchanged system prompt and history and
@@ -400,8 +400,8 @@ class Router:
 
         The call goes through the turn's own `MeteredInference.Turn`, so it passes §20.2's
         admission like every other request and is attributed to the reservation the turn
-        was admitted against — which is what makes `w_aux` a measurement of the router's
-        real cost rather than an assumption about it (§18.3, §32.68). `on_queued` is
+        was admitted against — so the turn is charged the router's real cost, exactly,
+        rather than an allowance for it (§18.6, §32.75). `on_queued` is
         forwarded for the same reason it is on every other admitted call: a turn that waits
         at the router waits, and §20.3's status must reach the client from wherever the
         wait actually happened.

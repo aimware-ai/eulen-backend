@@ -233,6 +233,11 @@ async def test_migrations_apply_to_an_empty_database_and_roll_back(
         "turn_request_kind",
         "turn_request_mode",
         "turn_request_status",
+        # Exact-cost accounting (§18.6, §18.9): what a ledger line measured, who paid it,
+        # and why Eulen absorbed a line it paid.
+        "ledger_line_kind",
+        "ledger_attribution",
+        "absorbed_cause",
     }
     assert after_types == set()
 
@@ -341,6 +346,8 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "study_group_reports",
         # §7.9's turn queue: every submission to a thread, waiting, running or closed.
         "turn_requests",
+        # §18.6's exact charges: one row per cost an action caused, priced and attributed.
+        "ledger_lines",
     }
 
 

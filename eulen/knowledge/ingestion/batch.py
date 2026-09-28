@@ -51,12 +51,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import reference
 from eulen.accounts.credits import CreditService
-from eulen.accounts.ledger import Purpose
+from eulen.accounts.ledger import ModelCall, Purpose
 from eulen.accounts.models import Major, University
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage, StoragePrefix, sha256_digest
 from eulen.knowledge import corpus, lifecycle
-from eulen.knowledge.corpus import EmbedManyFn, PageEmbedFn
+from eulen.knowledge.corpus import EmbedManyFn, PageEmbedded, PageEmbedFn
 from eulen.knowledge.ingestion import manifest as manifest_reader
 from eulen.knowledge.ingestion.manifest import ManifestEntry
 from eulen.knowledge.ingestion.parsers import DocumentParseError, PageImage
@@ -129,10 +129,15 @@ class BatchReport:
     """Pages the confirmed `visual_text` embedder read across the whole run (§33.1 item 5).
 
     **Unlike `ocr_pages`, this is not a vendor unit.** The visual embedder is billed per
-    *token* at `visual_embedding_price_per_million_usd`, on the same route and the same
-    account as every other model call, so its spend belongs to §25.2's token half and this
-    counter is a page tally rather than an invoice quantity. It reconstructs the run's shape,
-    not its bill."""
+    *token* at its catalogued rate (`eulen/pricing/catalog.toml`), on the same account as
+    every other model call, so each page's spend reaches §25.2's stream as a model-call row
+    and this counter is a page tally rather than an invoice quantity. It reconstructs the
+    run's shape, not its bill."""
+
+    paused: bool = False
+    """Whether the run stopped before the end of the manifest because an account it bills
+    reached its daily spend ceiling (`eulen.accounts.fuse`). What it did not reach is
+    ingested by the next run: the pipeline is incremental by content hash."""
 
     outcomes: list[DocumentOutcome] = field(default_factory=list)
 
@@ -156,6 +161,7 @@ class BatchReport:
             "ingest_chunks": self.chunks,
             "ingest_ocr_pages": self.ocr_pages,
             "ingest_visual_pages": self.visual_pages,
+            "ingest_paused": int(self.paused),
         }
 
 
@@ -172,11 +178,12 @@ class BookLibraryIngestor:
     metering: CreditService | None = None
     """The cost ledger this run files its OCR pages against (§18.9 Group C, §25.2).
 
-    Optional because two callers legitimately have no metering to hand — the one-shot
-    `ingest.py` entry point and `tools/pixel_retrieval.py`'s harness — and a run that cannot
-    record still reports its page count in `BatchReport`, which is what it has always done.
-    The scheduled worker passes the real service, so the corpus ingestion that actually
-    spends money is the one that files it.
+    Optional because one caller legitimately has no metering to hand —
+    `tools/pixel_retrieval.py`'s harness, whose spend its own recorder files — and a run that
+    cannot record still reports its page count in `BatchReport`, which is what it has always
+    done. The scheduled worker and the one-shot `ingest.py` entry point pass the real
+    service, so the corpus ingestion that actually spends money is the one that files it —
+    and the one the spend fuse can stop (`paused`).
     """
 
     embedding_model: str | None = None
@@ -204,6 +211,14 @@ class BookLibraryIngestor:
             return report
 
         for entry in entries:
+            if await self._paused():
+                report.paused = True
+                logger.error(
+                    "The book-library run stopped: an account it bills reached its daily "
+                    "spend ceiling; the next run ingests the rest",
+                    extra={"document_id": str(entry.document_id)},
+                )
+                break
             try:
                 report.record(await self._document(entry))
             except Exception:
@@ -223,6 +238,19 @@ class BookLibraryIngestor:
 
         logger.info("Book-library ingestion complete", extra=report.as_log_fields())
         return report
+
+    async def _paused(self) -> bool:
+        """Whether the OCR engine's account or the model provider's has reached its daily
+        spend ceiling (§18.9). Checked before each document, so the run never starts a book
+        it could not finish paying for within the ceiling."""
+        if self.metering is None:
+            return False
+        now = datetime.now(UTC)
+        fuse = self.metering.fuse
+        vendor = BILLED_OCR_ENGINES.get(self.pipeline.ocr_engine_name or "")
+        if vendor is not None and await fuse.closed(vendor.value, now):
+            return True
+        return await fuse.closed(self.metering.spend_account(None), now)
 
     async def _manifest(self) -> tuple[ManifestEntry, ...]:
         if not self.storage.is_configured():
@@ -444,11 +472,29 @@ class BookLibraryIngestor:
         """
         if self.embed is None or self.embedding_model is None or not chunks:
             return
-        vectors = await self.embed(tuple(chunk.text for chunk in chunks))
-        if vectors is None:
+        embedded = await self.embed(tuple(chunk.text for chunk in chunks))
+        await self._record_embeddings(embedded.calls)
+        if embedded.vectors is None:
             return
-        for chunk, vector in zip(chunks, vectors, strict=False):
+        for chunk, vector in zip(chunks, embedded.vectors, strict=False):
             await corpus.add_embedding(session, chunk, model=self.embedding_model, embedding=vector)
+
+    async def _record_embeddings(self, calls: Sequence[ModelCall]) -> None:
+        """File a textbook's embedding calls as Eulen's cost (§18.9 Group C).
+
+        Platform-borne for the reason the OCR pages are: a textbook enters the shared corpus
+        for everyone, so there is no student to charge. Recording never gates the work — a
+        batch run that has already embedded a book does not lose it to an analytics append.
+        """
+        if self.metering is None:
+            return
+        for call in calls:
+            try:
+                await self.metering.record_platform_call(
+                    purpose=Purpose.EMBEDDING, call=call, at=call.occurred_at
+                )
+            except Exception:
+                logger.warning("Embedding spend could not be recorded", exc_info=True)
 
     async def _embed_pages(
         self, session: AsyncSession, document: CorpusDocument, extraction: Extraction
@@ -474,14 +520,18 @@ class BookLibraryIngestor:
         gate = asyncio.Semaphore(self.visual_concurrency)
         embed_page = self.embed_page
 
-        async def embed_one(image: PageImage) -> tuple[int, list[float] | None]:
+        async def embed_one(image: PageImage) -> tuple[int, PageEmbedded]:
             async with gate:
-                vector = await embed_page(image.content, texts.get(image.number) or None)
-                return image.number, vector
+                result = await embed_page(image.content, texts.get(image.number) or None)
+                return image.number, result
 
         results = await asyncio.gather(*(embed_one(image) for image in extraction.page_images))
+        await self._record_embeddings(
+            [result.call for _, result in results if result.call is not None]
+        )
         embedded = 0
-        for number, vector in results:
+        for number, result in results:
+            vector = result.vector
             if vector is None:
                 continue
             await corpus.add_page_embedding(

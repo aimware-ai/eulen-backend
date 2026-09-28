@@ -119,6 +119,7 @@ async def start_deep_research(
             query=body.query,
             confirmed=body.confirmed,
             credit_service=runtime.credits,
+            client=runtime.client,
             settings=runtime.settings,
         )
         run_id = run.id
@@ -228,11 +229,10 @@ async def _release_unstarted(
     """Return the whole of a reservation whose work never started (§18.5)."""
     if reservation_id is None:
         return
-    await runtime.credits.close(
+    await runtime.credits.release_by_id(
         session,
         subscription,
         reservation_id=reservation_id,
-        performed=False,
         at=datetime.now(UTC),
     )
 
@@ -291,6 +291,7 @@ async def start_council(
             subscription=principal.entitlements.subscription,
             question=body.question,
             credit_service=runtime.credits,
+            client=runtime.client,
         )
         session_id = session_row.id
     if not await _dispatch(runtime, RUN_COUNCIL, session_id):

@@ -31,10 +31,12 @@ from arq.worker import Function, Retry, Worker, func
 from config import Environment, get_settings, load_settings
 from config.base import AppSettings, ServiceRole
 from eulen import worker as worker_module
+from eulen.accounts.jobs import sweep_holds
 from eulen.agent.jobs import run_council, run_deep_research
 from eulen.agent.tasks import run_scheduled_task
 from eulen.analytics.jobs import (
     deliver_outbound_events,
+    reconcile_cost_ledger,
     roll_usage_windows,
     run_account_export,
     snapshot_health,
@@ -181,6 +183,10 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
     one keeps a released answer's citation resolvable, and this is what stops the text it
     retains growing without bound. It is the one row on this queue seeded *due in a day*
     rather than immediately — nothing is wrong while it has not run.
+
+    §18.5's hold sweep returns what metered work left open — a settled turn's retention, a
+    hold a dead process stranded — and §25.2's nightly reconciliation compares the cost
+    ledger with its analytical copy.
     """
     assert QUEUE_FUNCTIONS[JobQueue.SCHEDULED] == (
         refresh_disposable_domains,
@@ -193,6 +199,8 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
         roll_usage_windows,
         sweep_superseded_chunks,
         sweep_stalled_turns,
+        sweep_holds,
+        reconcile_cost_ledger,
     )
 
 
@@ -883,6 +891,7 @@ DISPATCHING_MODULES: frozenset[str] = frozenset(
         "eulen/chat/attachment_router.py",
         "eulen/chat/conductor.py",
         "eulen/chat/jobs.py",
+        "eulen/memory/router.py",
         "eulen/scheduler.py",
         "eulen/workspace/export_router.py",
         "eulen/workspace/library_router.py",

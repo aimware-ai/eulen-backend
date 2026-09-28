@@ -225,9 +225,17 @@ class VisualEmbeddingClient:
                         "The visual embedder returned no embedding, so this call cannot "
                         "be used for ranking."
                     )
+                reported = body.get("input_tokens")
+                if not isinstance(reported, int) or reported < 0:
+                    # A billed call whose cost cannot be stated: charging nothing would make it
+                    # free by accident, and every caller already degrades on this (§11.6).
+                    raise WireContractViolationError(
+                        "The visual embedder reported no input token count, so this call "
+                        "cannot be charged (§18.9)."
+                    )
                 return PageEmbeddingResult(
                     vector=tuple(float(value) for value in embeddings[0]),
-                    input_tokens=int(body.get("input_tokens", 0)),
+                    input_tokens=reported,
                 )
 
             last_status, last_body = response.status_code, response.text[:200]

@@ -1,17 +1,18 @@
-"""§18.9's register, and §33.1 item 2's `w_aux` calibration, read from §25.2's ledger.
+"""§18.9's register, a turn's overhead, and cost by depth, read from §25.2's ledger.
 
 ```
 uv run python -m tools.ledger --report register --days 30
-uv run python -m tools.ledger --report w-aux --days 30
-uv run python -m tools.ledger --report depth  --days 30
+uv run python -m tools.ledger --report overhead --days 30
+uv run python -m tools.ledger --report depth    --days 30
 ```
 
-**Two reports over one stream, which is the whole point of §32.72's design.** `register`
+**Three reports over one stream, which is the whole point of §32.72's design.** `register`
 groups the cost-ledger stream by `activity`, so §18.9's inventory of platform-borne and
 development spend reads as a number — every Group D activity summable on its own,
 `product` summable beside them, and the two one `GROUP BY` apart rather than two systems.
-`w-aux` groups the same stream by `purpose` over the reservations real turns opened, which
-is what turns §18.3's assumed 0.4 coefficient into a measurement.
+`overhead` groups the same stream by `purpose` over the reservations real turns opened, which
+says what share of a turn's cost is the work around the answer. `depth` says what a turn
+costs as its conversation grows.
 
 **Neither report invents a figure it could not measure.** An unconfigured or unreachable
 Tinybird produces "unmeasured", never zero: §25.2 exists to convert assumptions into
@@ -26,12 +27,10 @@ spend, so every line carries `unpriced_vendor_units` beside it and the report's 
 against four thousand unpriced pages would be making exactly the claim this whole mechanism
 was built to stop it making.
 
-**`w-aux` returns to the founders rather than being applied.** §33.1 item 2 is explicit:
-"if the measured value moves effective headroom far from §4.8.1's generosity principle,
-that returns to the founders — it becomes a bucket-sizing question, not a coefficient
-question." So this prints the measured coefficient and the gap against the configured
-value, and changes nothing. `CREDIT_WEIGHT_AUXILIARY` stays a configuration value a person
-sets deliberately.
+**Every report measures and applies nothing.** A student is charged exactly what each call
+cost (§18.6), so none of these figures feeds a charge; they are what a founder reads to
+decide whether routing, remembering and titling have grown relative to answering, and
+whether deep conversations are what the capacities were sized for.
 """
 
 from __future__ import annotations
@@ -47,10 +46,10 @@ from typing import Any, Final
 import httpx2
 
 from config import Environment, load_settings
-from eulen.accounts.ledger import AUXILIARY_PURPOSES, baseline_cost
+from eulen.accounts.ledger import AUXILIARY_PURPOSES
 from eulen.analytics.activity import DEVELOPMENT_ACTIVITIES, Activity
 from eulen.analytics.tinybird import VendorTotals, build_cost_ledger_stream
-from tools.spend import rates_from
+from eulen.pricing.units import CREDIT_USD
 
 EXIT_OK: Final = 0
 EXIT_UNMEASURED: Final = 2
@@ -62,8 +61,8 @@ DEFAULT_DAYS: Final = 30
 """How far back a report looks by default.
 
 A month: long enough that a one-off Group D activity run three weeks ago is still in the
-window, and short enough that `w_aux` reflects the traffic mix the product has now rather
-than the mix it had at launch.
+window, and short enough that the overhead reflects the traffic mix the product has now
+rather than the mix it had at launch.
 """
 
 
@@ -166,23 +165,17 @@ def _activity_row(
     }
 
 
-async def w_aux(*, days: int) -> tuple[int, dict[str, Any]]:
-    """§33.1 item 2's first calibration of the auxiliary overhead coefficient (§18.3).
+async def overhead(*, days: int) -> tuple[int, dict[str, Any]]:
+    """What the work around real turns cost, beside the turns' own answers (§32.57).
 
     **Measured, not estimated.** Every auxiliary call carries the triggering turn's
     `reservation_id` (§18.6), so the stream separates what a turn's own generation cost
-    from what the work around it cost. Dividing the auxiliary cost per turn by the cost of
-    one Low-reasoning message — the baseline that *defines* a credit — gives the
-    coefficient in the same unit §18.3 states it in.
-
-    The comparison against the configured value is the finding. §33.1 item 2 routes a
-    large divergence back to the founders as a bucket-sizing question, so this reports the
-    gap and applies nothing.
+    from what the routing, memory and title around it cost — each charged to the student
+    exactly, and this is the share of their charge the answer itself was not.
     """
     settings = load_settings(Environment.LOCAL)
     until = datetime.now(UTC).date()
     since = until - timedelta(days=days)
-    baseline = baseline_cost(rates_from(settings))
 
     async with httpx2.AsyncClient() as http:
         stream = build_cost_ledger_stream(settings, http)
@@ -194,22 +187,18 @@ async def w_aux(*, days: int) -> tuple[int, dict[str, Any]]:
 
     if share is None or share.turns == 0:
         return EXIT_UNMEASURED, {
-            "report": "w-aux",
+            "report": "overhead",
             "since": since.isoformat(),
             "until": until.isoformat(),
             "error": (
-                "No settled turns in the window, or §25.2's stream is unreachable. "
-                "§33.1 item 2 measures this coefficient from real traffic; there is none "
-                "to measure yet."
+                "No settled turns in the window, or §25.2's stream is unreachable. There is "
+                "no traffic to measure yet."
             ),
         }
 
-    configured = Decimal(str(settings.credit_weight_auxiliary))
-    measured = (
-        (share.auxiliary_cost_usd / Decimal(share.turns) / baseline) if baseline > 0 else Decimal(0)
-    )
+    total = share.auxiliary_cost_usd + share.primary_cost_usd
     return EXIT_OK, {
-        "report": "w-aux",
+        "report": "overhead",
         "since": since.isoformat(),
         "until": until.isoformat(),
         "turns": share.turns,
@@ -217,12 +206,16 @@ async def w_aux(*, days: int) -> tuple[int, dict[str, Any]]:
         "auxiliary_calls_per_turn": round(share.auxiliary_calls / share.turns, 3),
         "auxiliary_cost_usd": str(share.auxiliary_cost_usd),
         "primary_cost_usd": str(share.primary_cost_usd),
-        "one_credit_usd": str(baseline),
-        "configured_w_aux": str(configured),
-        "measured_w_aux": str(measured.quantize(Decimal("0.0001"))),
-        # The gap is the finding, and it is reported rather than acted on: §33.1 item 2
-        # sends a large one back to the founders as a bucket-sizing question.
-        "divergence": str((measured - configured).quantize(Decimal("0.0001"))),
+        "auxiliary_share": (
+            str((share.auxiliary_cost_usd / total).quantize(Decimal("0.0001")))
+            if total > 0
+            else None
+        ),
+        "auxiliary_credits_per_turn": str(
+            (share.auxiliary_cost_usd / Decimal(share.turns) / CREDIT_USD).quantize(
+                Decimal("0.001")
+            )
+        ),
         "purposes_counted": sorted(purpose.value for purpose in AUXILIARY_PURPOSES),
     }
 
@@ -230,19 +223,19 @@ async def w_aux(*, days: int) -> tuple[int, dict[str, Any]]:
 async def depth(*, days: int) -> tuple[int, dict[str, Any]]:
     """What a turn costs at each conversation depth, and how often each depth happens.
 
-    **The one dimension §18.3's flat per-turn weight is blind to.** A turn re-transmits
-    the conversation so far, so its cost grows with depth while its charge does not: the
-    modelled crossover sits at depth 7 at the default dial (`eval/economics/REPORT.md`).
-    Whether that matters is a question about the *distribution* of depth, and until this
-    report has traffic to read, the only evidence is external — published in-the-wild
-    telemetry puts the median at 2 and P75 at 4 (`eval/economics/DEPTH_EVIDENCE.md`).
+    **What a deep conversation costs the student.** A turn re-transmits the conversation so
+    far, so its cost — and, charged exactly (§18.6), its charge — grows with depth. Whether
+    the capacities were sized for that is a question about the *distribution* of depth, and
+    until this report has traffic to read, the only evidence is external — published
+    in-the-wild telemetry puts the median at 2 and P75 at 4
+    (`eval/economics/DEPTH_EVIDENCE.md`).
 
     Both halves come out of one aggregate. Cost per turn is the band's own arithmetic; the
     distribution is the band's `turns` read as a survival curve, because a turn recorded at
     depth k *is* a conversation that reached depth k.
 
-    Reports and applies nothing. Whether the weights should carry a depth term is
-    §18.3's question and the founders', and this is the measurement it needs.
+    Reports and applies nothing. Whether the capacities should move is §18.1's question
+    and the founders', and this is the measurement it needs.
     """
     settings = load_settings(Environment.LOCAL)
     until = datetime.now(UTC).date()
@@ -266,7 +259,6 @@ async def depth(*, days: int) -> tuple[int, dict[str, Any]]:
 
     first = next((band.turns for band in bands if band.depth == 1), 0)
     turns = sum(band.turns for band in bands)
-    charged = Decimal(str(settings.credit_cost_usd))
     reached = {str(band.depth): round(band.turns / first, 4) for band in bands} if first else {}
     return EXIT_OK, {
         "report": "depth",
@@ -287,6 +279,9 @@ async def depth(*, days: int) -> tuple[int, dict[str, Any]]:
                 "turns": band.turns,
                 "calls_per_turn": round(band.calls / band.turns, 2) if band.turns else None,
                 "cost_per_turn_usd": str(band.cost_per_turn_usd.quantize(Decimal("0.0000001"))),
+                "credits_per_turn": str(
+                    (band.cost_per_turn_usd / CREDIT_USD).quantize(Decimal("0.001"))
+                ),
                 "cached_share": round(band.cached_share, 4),
                 "input_tokens_per_turn": round(
                     (band.input_tokens + band.cached_input_tokens) / band.turns
@@ -299,15 +294,15 @@ async def depth(*, days: int) -> tuple[int, dict[str, Any]]:
             }
             for band in bands
         ],
-        "credit_cost_usd": str(charged),
+        "credit_usd": str(CREDIT_USD),
     }
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="ledger", description="§18.9's register and §33.1 item 2's w_aux calibration."
+        prog="ledger", description="§18.9's register, a turn's overhead, and cost by depth."
     )
-    parser.add_argument("--report", choices=("register", "w-aux", "depth"), default="register")
+    parser.add_argument("--report", choices=("register", "overhead", "depth"), default="register")
     parser.add_argument("--days", type=int, default=DEFAULT_DAYS)
     return parser
 
@@ -319,7 +314,7 @@ def main(argv: list[str] | None = None) -> int:
     elif arguments.report == "depth":
         status, payload = asyncio.run(depth(days=arguments.days))
     else:
-        status, payload = asyncio.run(w_aux(days=arguments.days))
+        status, payload = asyncio.run(overhead(days=arguments.days))
     print(json.dumps(payload, ensure_ascii=False, indent=2))  # noqa: T201 — this is a CLI
     return status
 

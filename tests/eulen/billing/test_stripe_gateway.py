@@ -192,31 +192,27 @@ def test_idle_has_no_price() -> None:
 # ------------------------------------------------------------- the overage rate ---
 
 
-def test_the_overage_rate_is_derived_from_the_two_decided_values() -> None:
-    """§18.7: 1.4x the safety-margin-inclusive cost per credit. A price written down
-    separately would be a number that can disagree with the two it is the product of."""
+def test_the_overage_rate_is_the_credits_value_at_the_decided_markup() -> None:
+    """§18.7: 1.4x the credit's fixed dollar value. A price written down separately would be
+    a number that can disagree with the two it is the product of."""
     from config import Environment, load_settings
+    from eulen.pricing.units import CREDIT_USD
 
     settings = load_settings(Environment.TEST)
 
     rate = build_overage_rate(settings)
 
-    # Read from the settings rather than restated: the two values are what the assertion is
-    # about, and `credit_cost_usd` moved on 2026-09-22 when the credit was re-pegged to
-    # measured cost. What must hold is that the price is their product and nothing else --
-    # §18.7's "a price written down separately would be a number that can disagree with the
-    # two it is the product of".
-    assert rate.credit_cost_usd == Decimal(str(settings.credit_cost_usd))
+    assert rate.credit_cost_usd == CREDIT_USD
     assert rate.multiplier == Decimal(str(settings.overage_price_multiplier))
-    assert rate.price_per_credit_usd == rate.credit_cost_usd * rate.multiplier
+    assert rate.price_per_credit_usd == Decimal("0.0014")
 
 
 @pytest.mark.parametrize(
     ("amount", "expected"),
     [
-        ("5.00", "13896.609227"),
-        ("2.00", "5558.643690"),
-        ("10.00", "27793.218454"),
+        ("5.00", "3571.428571"),
+        ("2.00", "1428.571428"),
+        ("10.00", "7142.857142"),
     ],
 )
 def test_a_purchase_buys_credits_at_that_rate(amount: str, expected: str) -> None:
@@ -226,7 +222,7 @@ def test_a_purchase_buys_credits_at_that_rate(amount: str, expected: str) -> Non
     agreement with what a student actually paid — changing the pack is a Stripe dashboard
     edit rather than a deploy (§18.7, §19.2).
     """
-    rate = OverageRate(credit_cost_usd=Decimal("0.000257"), multiplier=Decimal("1.4"))
+    rate = OverageRate(credit_cost_usd=Decimal("0.001"), multiplier=Decimal("1.4"))
     assert rate.credits_for(Decimal(amount)) == Decimal(expected)
 
 
@@ -390,33 +386,86 @@ async def test_a_price_with_no_amount_cannot_be_presented(redis: RedisConnection
     assert await built.price(unique_ref()) is None
 
 
-async def test_the_overage_amount_is_read_without_the_cache(redis: RedisConnection) -> None:
-    """A credit grant is money changing hands, so it is computed against the price Stripe
-    charged rather than against one this process cached an hour ago (§18.7)."""
-    built, prices, _, _ = configured(
-        redis, prices=StubPrices(SimpleNamespace(unit_amount=500, currency="usd"))
+class StubIntents:
+    """`client.v1.payment_intents`, answering one recorded intent."""
+
+    def __init__(self, answer: object) -> None:
+        self.answer = answer
+        self.calls: list[tuple[str, Any]] = []
+
+    async def retrieve_async(self, intent: str, params: Any = None) -> Any:
+        self.calls.append((intent, params))
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+def _intent(*, settled: bool = True) -> Any:
+    transaction = (
+        {"id": "txn_1", "object": "balance_transaction", "amount": 1000, "net": 941, "fee": 59}
+        if settled
+        else None
+    )
+    return stripe.PaymentIntent.construct_from(
+        {
+            "id": "pi_1",
+            "object": "payment_intent",
+            "latest_charge": {
+                "id": "ch_1",
+                "object": "charge",
+                "amount": 1000,
+                "balance_transaction": transaction,
+            },
+        },
+        "sk_test_unreachable",
     )
 
-    first = await built.unit_amount_usd("price_overage")
-    second = await built.unit_amount_usd("price_overage")
 
-    assert first == Decimal("5.00")
-    assert second == Decimal("5.00")
-    assert prices.calls == ["price_overage", "price_overage"]
+def _with_intents(built: StripeGateway, intents: StubIntents) -> StripeGateway:
+    client = cast(Any, built._client)
+    client.v1.payment_intents = intents
+    return built
 
 
-async def test_an_overage_price_stripe_will_not_return_grants_nothing(
+async def test_a_settled_charge_reports_the_share_that_reached_eulen(
     redis: RedisConnection,
 ) -> None:
-    """No amount means no divisor, and no divisor must mean no grant rather than a
-    guessed one."""
-    built, _, _, _ = configured(redis, prices=StubPrices(unreachable()))
-    assert await built.unit_amount_usd("price_overage") is None
+    """§18.7: an overage grant is net of Stripe's fee, read from what the charge settled —
+    uncached, because a grant is money changing hands."""
+    built, _, _, _ = configured(redis)
+    intents = StubIntents(_intent())
 
-    priceless, _, _, _ = configured(
-        redis, prices=StubPrices(SimpleNamespace(unit_amount=None, currency="usd"))
+    settled = await _with_intents(built, intents).settled_charge("pi_1")
+
+    assert settled is not None
+    assert settled.charge_id == "ch_1"
+    assert settled.net_ratio == Decimal("0.941")
+    assert intents.calls == [("pi_1", {"expand": ["latest_charge.balance_transaction"]})]
+
+
+async def test_an_unsettled_or_unreadable_charge_grants_nothing_yet(
+    redis: RedisConnection,
+) -> None:
+    """No settlement means no fee, and no fee must mean a retried grant rather than a
+    guessed one."""
+    built, _, _, _ = configured(redis)
+
+    assert (
+        await _with_intents(built, StubIntents(_intent(settled=False))).settled_charge("pi_1")
+        is None
     )
-    assert await priceless.unit_amount_usd("price_overage") is None
+    assert await _with_intents(built, StubIntents(unreachable())).settled_charge("pi_1") is None
+
+
+async def test_a_charges_amount_is_read_for_a_partial_dispute(redis: RedisConnection) -> None:
+    built, _, _, _ = configured(redis)
+    client = cast(Any, built._client)
+    client.v1.charges = StubPrices(SimpleNamespace(amount=1000))
+
+    assert await built.charge_amount_minor("ch_1") == 1000
+
+    client.v1.charges = StubPrices(unreachable())
+    assert await built.charge_amount_minor("ch_1") is None
 
 
 async def test_a_checkout_session_carries_the_plan_and_the_servers_return_urls(

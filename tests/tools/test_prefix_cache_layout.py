@@ -17,8 +17,11 @@ import httpx2
 import pytest
 
 from config.base import AppSettings
+from eulen.pricing.catalog import parse
+from tests.conftest import CATALOGUED_CHAT_MODEL
 from tests.tools.recorded import RecordedWeb, install
 from tools import prefix_cache_layout as layout
+from tools import spend
 
 TOKENS_PER_MESSAGE = 1000
 
@@ -59,9 +62,7 @@ def configured(settings: AppSettings, monkeypatch: pytest.MonkeyPatch) -> AppSet
         update={
             "inference_base_url": "https://inference.recorded/v1",
             "inference_api_key": "recorded",
-            "inference_model": "recorded-model",
-            "inference_input_price_per_million": 0.5,
-            "inference_cached_input_price_per_million": 0.05,
+            "inference_model": CATALOGUED_CHAT_MODEL,
         }
     )
     monkeypatch.setattr(layout, "load_settings", lambda environment: routed)
@@ -111,16 +112,32 @@ def test_an_unconfigured_provider_is_unrunnable(
     assert layout.main([]) == 2
 
 
+FREE_MODEL = """
+schema = 1
+
+[[model]]
+provider = "deepinfra"
+model = "free-model"
+service_tier = "standard"
+kind = "chat"
+effective_from = "2020-01-01T00:00:00Z"
+input_per_million = "0"
+output_per_million = "0"
+source = "the test suite"
+evidence = "none: a test price"
+"""
+
+
 def test_a_free_cache_and_no_cost_divide_nothing(
     configured: AppSettings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    free = configured.model_copy(
-        update={
-            "inference_input_price_per_million": 0.0,
-            "inference_cached_input_price_per_million": None,
-        }
-    )
+    """A model catalogued at zero, with no cached rate: the saving's share has nothing to
+    divide by, and is reported as none rather than raising."""
+    free = configured.model_copy(update={"inference_model": "free-model"})
+    catalog = parse(FREE_MODEL)
     monkeypatch.setattr(layout, "load_settings", lambda environment: free)
+    monkeypatch.setattr(layout, "default_catalog", lambda: catalog)
+    monkeypatch.setattr(spend, "default_catalog", lambda: catalog)
     install(monkeypatch, RecordedWeb(extra={"inference.recorded": PrefixCache().respond}))
 
     assert layout.main(["--turns", "1"]) == 0

@@ -88,15 +88,16 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 
 from eulen.accounts.credits import CreditService
-from eulen.accounts.ledger import Purpose
 from eulen.analytics.vendors import billed_as
 from eulen.data.engine import Database
+from eulen.knowledge.charging import charge_vendor
 from eulen.knowledge.external import candidate_ranking, plans, query
 from eulen.knowledge.external.credibility import CredibilityStore
 from eulen.knowledge.external.fusion import fuse
@@ -108,7 +109,7 @@ from eulen.knowledge.external.providers import AcademicProvider, ProviderError
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import Reranker
-from eulen.knowledge.sources import SourceKind, SourceOutcome, SourceRequest, principal
+from eulen.knowledge.sources import SourceKind, SourceOutcome, SourceRequest
 
 logger = logging.getLogger(__name__)
 
@@ -530,10 +531,10 @@ class AcademicSource:
         whose whole purpose is that it is measured. The understatement is bounded by the
         timeout count the harvest already reports beside it.
 
-        **The measurement, not the charge.** No bucket moves here — §18.3's weights decide
-        what a student pays, and this records what the vendor charged Aimware. The turn's
-        principal travels with the row so §18.9's attribution rule is readable, and a call
-        with no principal is platform-borne, which is what a background or harness call is.
+        **Charged to the action that caused it, at the catalogued price** (§18.6). A turn or
+        Deep Research run pays exactly what its OpenAlex searches cost; a call with no
+        student action behind it — a background sweep, the evaluation harness — is recorded
+        as Eulen's (`eulen.knowledge.charging`).
 
         A provider that bills nothing — arXiv, Crossref, DOAJ, PubMed, Springer — resolves to
         no vendor and writes no row, so the register stays a list of things that cost money.
@@ -541,23 +542,14 @@ class AcademicSource:
         vendor = billed_as(provider_name)
         if vendor is None:
             return
-        try:
-            await self._credits.record_vendor_call(
-                vendor=vendor,
-                units=units,
-                purpose=Purpose.CHAT,
-                at=datetime.now(UTC),
-                user_id=principal(request),
-            )
-        except Exception:
-            # §32.44's posture, shared with every other recording path: measuring the cost
-            # of work never gates the work. A dropped row is a gap in an aggregate; a raised
-            # exception would be a rung a student lost for bookkeeping.
-            logger.warning(
-                "Vendor spend could not be recorded",
-                exc_info=True,
-                extra={"provider_vendor": vendor.value},
-            )
+        await charge_vendor(
+            self._credits,
+            request,
+            vendor=vendor,
+            units=units,
+            at=datetime.now(UTC),
+            step_key=uuid.uuid4().hex,
+        )
 
     async def _rank(
         self, request: SourceRequest, candidates: Sequence[ExternalCandidate]

@@ -147,6 +147,7 @@ def _build_lifespan(
             settings,
             engine,
             stream,
+            database=database,
             # §18.7's block may only offer overage where overage can actually be bought.
             overage_purchasable=gateway.overage_price_id is not None and gateway.can_checkout,
         )
@@ -197,7 +198,7 @@ def _build_lifespan(
             BILLING_STATE_ATTRIBUTE,
             BillingRuntime(
                 gateway=gateway,
-                processor=EventProcessor(gateway, build_overage_rate(settings)),
+                processor=EventProcessor(gateway, build_overage_rate(settings), engine),
                 queue=queue,
             ),
         )
@@ -232,7 +233,7 @@ def _build_lifespan(
             app.state,
             WORKSPACE_STATE_ATTRIBUTE,
             build_workspace_runtime(
-                settings, database, storage, inference, ingestion, redis, queue
+                settings, database, storage, inference, ingestion, redis, queue, metering
             ),
         )
 

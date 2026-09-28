@@ -41,6 +41,7 @@ from eulen.chat.models import (
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
 from eulen.chat.streaming import EventKind
 from eulen.chat.turn import TurnRunner
+from eulen.knowledge.corpus import Embedded
 from eulen.worker import JobQueue
 from tests.conftest import StubIdentityProvider, bearer, unreachable_broker
 from tests.eulen.chat.conftest import InlineQueue, answering, install, paused
@@ -191,8 +192,8 @@ async def test_stop_ends_an_answer_mid_way_and_keeps_what_it_produced(
         assert generation.interrupted_by_user_id is not None
     entry = await _ledger(runtime, generation_id)
     assert entry.status is LedgerStatus.SETTLED
-    assert entry.settled_credits is not None
-    assert Decimal(0) < entry.settled_credits <= entry.estimated_credits
+    assert entry.charged_credits is not None
+    assert Decimal(0) < entry.charged_credits <= entry.held_credits
 
 
 async def test_stop_before_the_first_word_charges_nothing(
@@ -380,11 +381,18 @@ class _LosingPostTurnWork(InlineQueue):
     """A broker that runs turns and is unreachable for everything else."""
 
     async def enqueue_job(
-        self, name: str, *arguments: str, _queue_name: str, _job_id: str | None = None
+        self,
+        name: str,
+        *arguments: str,
+        _queue_name: str,
+        _job_id: str | None = None,
+        **keywords: object,
     ) -> None:
         if name != "run_turn":
             raise ConnectionRefusedError("the post-turn queue is down")
-        await super().enqueue_job(name, *arguments, _queue_name=_queue_name, _job_id=_job_id)
+        await super().enqueue_job(
+            name, *arguments, _queue_name=_queue_name, _job_id=_job_id, **keywords
+        )
 
 
 async def test_losing_post_turn_work_never_fails_a_turn(
@@ -572,8 +580,8 @@ async def test_the_query_vector_reaches_memory_ranking(
         seen.append(kwargs["embedding"])
         return await real_retrieve(*args, **kwargs)
 
-    async def embed(_query: str) -> list[float]:
-        return [0.25] * 1024
+    async def embed(_query: str) -> Embedded:
+        return Embedded(vectors=([0.25] * 1024,), calls=())
 
     monkeypatch.setattr(memory_service, "retrieve", spying)
     thread_id = await _thread(api)
@@ -591,7 +599,7 @@ async def test_an_embedder_that_fails_degrades_ranking_rather_than_the_turn(
     """§11.6: without the vector, memory keeps its keyword and recency arms and retrieval
     its lexical one — degradation, not a failed turn."""
 
-    async def embed(_query: str) -> list[float]:
+    async def embed(_query: str) -> Embedded:
         raise ConnectionError("the embedding route went away")
 
     thread_id = await _thread(api)

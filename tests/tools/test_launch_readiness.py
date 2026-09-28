@@ -14,6 +14,7 @@ what is asserted here is that each tool reaches for the right member.
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -21,9 +22,12 @@ import httpx2
 import pytest
 
 from config import Environment, load_settings
-from eulen.accounts.ledger import TokenRates
 from eulen.analytics.activity import Activity
+from eulen.pricing.catalog import ModelKey, ModelKind, ModelPrice, default_catalog
 from tools import ledger, load_test, prefix_cache, spend
+
+CHAT_MODEL = "deepseek-ai/DeepSeek-V4-Flash-0731"
+"""The catalogued chat model, which every tool's spend is priced as."""
 
 
 class FakeUsage:
@@ -46,7 +50,7 @@ class _Details:
 def test_usage_is_read_from_the_providers_own_block() -> None:
     """§12's standard: "recorded token counts equal the provider's own reported usage".
 
-    `input_tokens` is the **uncached remainder**, because `TokenRates.cost_usd` prices
+    `input_tokens` is the **uncached remainder**, because `ModelPrice.cost_usd` prices
     cached input separately and adding the two would bill the cached portion twice.
     """
     measured = spend.usage_from(FakeUsage(prompt=1_332, completion=64, cached=1_024))
@@ -69,28 +73,42 @@ def test_usage_accumulates_across_calls() -> None:
     assert (total.input_tokens, total.cached_input_tokens, total.output_tokens) == (11, 2, 8)
 
 
-def test_the_rates_come_from_the_one_configuration_surface() -> None:
+async def test_the_recorder_prices_from_the_catalog_the_ledger_uses() -> None:
     """A recorder with its own pricing would eventually disagree with the ledger it is
     meant to be summable against."""
-    settings = load_settings(Environment.TEST)
-    rates = spend.rates_from(settings)
+    settings = load_settings(Environment.TEST).model_copy(update={"inference_model": CHAT_MODEL})
+    recorder = spend.recorder(settings, httpx2.AsyncClient(), Activity.LOAD_TEST)
+    usage = spend.Usage(input_tokens=10_000, cached_input_tokens=2_048, output_tokens=500)
 
-    assert rates.input_per_million == Decimal(str(settings.inference_input_price_per_million))
-    assert rates.cached_input_per_million == Decimal(
-        str(settings.inference_cached_input_price_per_million)
+    await recorder.record(usage)
+
+    price = default_catalog().model_price(
+        ModelKey(provider="deepinfra", model=CHAT_MODEL, service_tier="standard"),
+        datetime.now(UTC),
+    )
+    assert recorder.cost_usd == price.cost_usd(
+        input_tokens=10_000, cached_input_tokens=2_048, output_tokens=500
     )
 
 
-def test_cached_input_is_priced_below_uncached() -> None:
+async def test_a_token_call_with_no_model_to_price_it_as_is_refused() -> None:
+    recorder = spend.recorder(
+        load_settings(Environment.TEST), httpx2.AsyncClient(), Activity.LOAD_TEST
+    )
+    with pytest.raises(ValueError, match="model"):
+        await recorder.record(spend.Usage(input_tokens=1))
+
+
+def test_cached_input_is_catalogued_below_uncached() -> None:
     """§33.1 item 4's pricing half, settled 2026-09-10 from DeepInfra's own API: cached
-    input is billed at $0.015 against $0.06. A configured cached rate at or above the input
-    rate would mean the setting had drifted from what the provider publishes."""
-    settings = load_settings(Environment.TEST)
-
-    assert settings.inference_cached_input_price_per_million is not None
-    assert settings.inference_cached_input_price_per_million < (
-        settings.inference_input_price_per_million
+    input is billed at $0.015 against $0.06."""
+    price = default_catalog().model_price(
+        ModelKey(provider="deepinfra", model=CHAT_MODEL, service_tier="standard"),
+        datetime.now(UTC),
     )
+
+    assert price.cached_input_per_million is not None
+    assert price.cached_input_per_million < price.input_per_million
 
 
 def test_the_run_report_stands_whether_or_not_the_sink_was_reachable() -> None:
@@ -188,11 +206,18 @@ def test_the_cached_share_is_the_multiplier_a_rate_would_apply_to() -> None:
     assert measurement.cached_share == pytest.approx(3_072 / 3_996)
 
 
-def _rates(cached: str | None) -> TokenRates:
-    return TokenRates(
+def _price(cached: str | None) -> ModelPrice:
+    return ModelPrice(
+        key=ModelKey(provider="deepinfra", model="m", service_tier="standard"),
+        kind=ModelKind.CHAT,
+        effective_from=datetime(2026, 1, 1, tzinfo=UTC),
         input_per_million=Decimal("0.06"),
-        output_per_million=Decimal("0.18"),
         cached_input_per_million=None if cached is None else Decimal(cached),
+        output_per_million=Decimal("0.18"),
+        per_million_seconds=None,
+        source="test",
+        evidence="test",
+        version="000000000000",
     )
 
 
@@ -205,7 +230,7 @@ def test_cached_input_is_costed_at_its_own_rate() -> None:
         usage=spend.Usage(input_tokens=1_000_000, cached_input_tokens=1_000_000),
     )
 
-    assert measurement.input_cost_usd(_rates("0.015")) == Decimal("0.075")
+    assert measurement.input_cost_usd(_price("0.015")) == Decimal("0.075")
 
 
 def test_an_unset_cached_rate_bills_at_the_full_input_rate() -> None:
@@ -217,7 +242,7 @@ def test_an_unset_cached_rate_bills_at_the_full_input_rate() -> None:
         usage=spend.Usage(input_tokens=1_000_000, cached_input_tokens=1_000_000),
     )
 
-    assert measurement.input_cost_usd(_rates(None)) == Decimal("0.12")
+    assert measurement.input_cost_usd(_price(None)) == Decimal("0.12")
 
 
 def test_the_council_saving_compares_the_two_layouts_in_money() -> None:
@@ -234,7 +259,7 @@ def test_the_council_saving_compares_the_two_layouts_in_money() -> None:
         usage=spend.Usage(input_tokens=1_000_000, cached_input_tokens=0),
     )
 
-    saving = prefix_cache._council_saving([trailing, prompted], _rates("0.015"))
+    saving = prefix_cache._council_saving([trailing, prompted], _price("0.015"))
 
     assert saving is not None
     assert Decimal(saving["trailing_role_usd"]) == Decimal("0.033")
@@ -247,7 +272,7 @@ def test_no_saving_is_claimed_without_both_layouts() -> None:
         label="council_trailing_role", calls=3, usage=spend.Usage(input_tokens=1)
     )
 
-    assert prefix_cache._council_saving([only_one], _rates("0.015")) is None
+    assert prefix_cache._council_saving([only_one], _price("0.015")) is None
 
 
 def test_the_panelist_roles_differ_so_the_comparison_measures_a_layout() -> None:
@@ -329,19 +354,14 @@ async def test_the_register_reports_no_measurement_rather_than_zero(
     assert "error" in payload
 
 
-async def test_w_aux_is_measured_against_the_same_baseline_the_settle_path_divides_by(
+async def test_the_overhead_is_the_share_of_a_turns_cost_its_answer_was_not(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A calibration that divided by a different baseline would produce a coefficient that
-    never reconciles against the ledger it came from."""
-    settings = load_settings(Environment.TEST)
-    monkeypatch.setattr(ledger, "load_settings", lambda _environment: settings)
-
-    from eulen.accounts.ledger import baseline_cost
-
-    # Ten turns whose auxiliary calls cost exactly four credits in total, where a credit is
-    # the cost of one Low-reasoning message (§18.3) — so the measured coefficient is 0.4.
-    auxiliary = baseline_cost(spend.rates_from(settings)) * Decimal(4)
+    """Every auxiliary call is charged to its turn exactly, so this is a measured share and
+    nothing more: what the routing, memory and title around the answers cost."""
+    monkeypatch.setattr(
+        ledger, "load_settings", lambda _environment: load_settings(Environment.TEST)
+    )
     monkeypatch.setattr(
         ledger,
         "build_cost_ledger_stream",
@@ -350,20 +370,19 @@ async def test_w_aux_is_measured_against_the_same_baseline_the_settle_path_divid
                 {
                     "turns": 10,
                     "auxiliary_calls": 30,
-                    "auxiliary_cost_usd": str(auxiliary),
-                    "primary_cost_usd": "1.0",
+                    "auxiliary_cost_usd": "0.02",
+                    "primary_cost_usd": "0.08",
                 }
             ]
         ),
     )
 
-    status, payload = await ledger.w_aux(days=30)
+    status, payload = await ledger.overhead(days=30)
 
     assert status == ledger.EXIT_OK
-    assert payload["measured_w_aux"] == "0.4000"
+    assert payload["auxiliary_share"] == "0.2000"
     assert payload["auxiliary_calls_per_turn"] == 3.0
-    # Reported, never applied: §33.1 item 2 routes a large gap back to the founders.
-    assert payload["configured_w_aux"] == str(Decimal(str(settings.credit_weight_auxiliary)))
+    assert payload["auxiliary_credits_per_turn"] == "2.000"
     assert set(payload["purposes_counted"]) == {
         "router",
         "memory_lifecycle",
@@ -373,15 +392,14 @@ async def test_w_aux_is_measured_against_the_same_baseline_the_settle_path_divid
     }
 
 
-async def test_w_aux_reports_no_measurement_where_there_is_no_traffic(
+async def test_the_overhead_reports_no_measurement_where_there_is_no_traffic(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """§33.1 item 2 measures from real traffic; there is none to measure yet."""
     monkeypatch.setattr(
         ledger, "load_settings", lambda _environment: load_settings(Environment.TEST)
     )
 
-    status, payload = await ledger.w_aux(days=30)
+    status, payload = await ledger.overhead(days=30)
 
     assert status == ledger.EXIT_UNMEASURED
     assert "error" in payload
@@ -513,7 +531,8 @@ async def test_the_depth_report_reads_the_bands_as_a_survival_curve(
     assert first["input_tokens_per_turn"] == 400
     assert second["calls_per_turn"] == 2.0
     assert second["output_tokens_per_turn"] == 50
-    assert payload["credit_cost_usd"] == str(Decimal(str(settings.credit_cost_usd)))
+    assert payload["credit_usd"] == "0.001"
+    assert first["credits_per_turn"] == "5.000"
 
 
 async def test_bands_that_counted_no_turns_report_no_depth_rather_than_dividing_by_zero(
@@ -541,7 +560,7 @@ async def test_bands_that_counted_no_turns_report_no_depth_rather_than_dividing_
     assert band["output_tokens_per_turn"] is None
 
 
-@pytest.mark.parametrize("report", ["depth", "w-aux"])
+@pytest.mark.parametrize("report", ["depth", "overhead"])
 def test_every_ledger_report_reports_no_measurement_without_a_stream(
     report: str, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -605,7 +624,7 @@ def configured(monkeypatch: pytest.MonkeyPatch, module: Any, *, fails: bool = Fa
     settings = load_settings(Environment.TEST).model_copy(
         update={
             "inference_base_url": "https://provider.example/v1",
-            "inference_model": "a-model",
+            "inference_model": CHAT_MODEL,
             "inference_api_key": "sk-test",
         }
     )
@@ -680,8 +699,9 @@ async def test_the_prefix_cache_run_measures_the_replay_and_both_council_layouts
     assert [message["role"] for message in prepended] == ["system", "user"]
     assert payload["spend"]["activity"] == "prefix_cache_measurement"
     # The response reports tokens, not money, so the run states which pricing it costed
-    # against. §33.1 item 4 established a separate cached rate, which is now configured.
+    # against. §33.1 item 4 established a separate cached rate, which is catalogued.
     assert payload["cached_input_priced_separately"] is True
+    assert payload["price_version"]
     assert payload["council_saving"] is not None
 
 

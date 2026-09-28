@@ -1,0 +1,83 @@
+"""The application refuses to run anything it cannot price (§18.3, §25.5).
+
+A metered product that starts with an unpriced model does one of two things, and both are
+wrong: it charges a student a guessed price, or it serves them for free and leaves the cost
+unrecorded. So pricing is a startup condition rather than a runtime lookup that can fail
+mid-turn: every model the configuration names must have a catalogued price for this
+deployment's provider and tier, or the process refuses to start and says which.
+
+Vendors are different, and deliberately so. An unpriced *vendor* does not stop the product —
+its capability reports `absent` (§32.44) and the student is served without it, which is the
+honest degradation every optional rung already has. A model, by contrast, is the product.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from config.base import AppSettings
+from eulen.pricing.catalog import ModelKind, PriceCatalog, UnpricedModelError
+from eulen.pricing.meter import Meter
+
+
+class UnpricedConfigurationError(RuntimeError):
+    """A configured model has no catalogued price. Names every one, not the first."""
+
+    def __init__(self, problems: list[str]) -> None:
+        self.problems = tuple(problems)
+        super().__init__(
+            "Configured models without a catalogued price in eulen/pricing/catalog.toml: "
+            + "; ".join(problems)
+        )
+
+
+def meter_for(settings: AppSettings, catalog: PriceCatalog) -> Meter:
+    """The deployment's meter: its provider and tier over `catalog`."""
+    return Meter(
+        catalog,
+        provider=settings.inference_provider,
+        service_tier=settings.inference_service_tier,
+    )
+
+
+def configuration_problems(settings: AppSettings, catalog: PriceCatalog, at: datetime) -> list[str]:
+    """Every configured model that `catalog` cannot price at `at`, as readable lines."""
+    meter = meter_for(settings, catalog)
+    expected: list[tuple[str, str | None, ModelKind]] = [
+        ("INFERENCE_MODEL", settings.inference_model, ModelKind.CHAT),
+        ("EMBEDDING_MODEL", settings.embedding_model, ModelKind.EMBEDDING),
+        ("VISUAL_EMBEDDING_MODEL", settings.visual_embedding_model, ModelKind.EMBEDDING),
+        ("TRANSCRIPTION_MODEL", settings.transcription_model, ModelKind.TRANSCRIPTION),
+    ]
+    problems: list[str] = []
+    for variable, model, kind in expected:
+        if model is None:
+            continue
+        try:
+            price = meter.model_price(model, at)
+        except UnpricedModelError:
+            problems.append(
+                f"{variable}={model} ({settings.inference_provider}, "
+                f"{settings.inference_service_tier})"
+            )
+            continue
+        if price.kind is not kind:
+            problems.append(
+                f"{variable}={model} is catalogued as {price.kind.value}, not {kind.value}"
+            )
+    return problems
+
+
+def require_priced(settings: AppSettings, catalog: PriceCatalog, at: datetime) -> None:
+    """Raise `UnpricedConfigurationError` where any configured model is unpriced."""
+    problems = configuration_problems(settings, catalog, at)
+    if problems:
+        raise UnpricedConfigurationError(problems)
+
+
+__all__ = [
+    "UnpricedConfigurationError",
+    "configuration_problems",
+    "meter_for",
+    "require_priced",
+]

@@ -62,12 +62,14 @@ from eulen.accounts.subscriptions import (
     TransitionReason,
     transition,
 )
+from eulen.analytics.vendors import Vendor
 from eulen.data.base import Base
 from eulen.data.engine import Database, normalise_database_url
 from eulen.data.objects import ObjectStorage
 from eulen.data.redis import RedisConnection
 from eulen.main import create_app
 from eulen.observability.health import registry
+from eulen.pricing.catalog import CATALOG_PATH, PriceCatalog, parse
 from eulen.security.turnstile import TurnstileVerifier
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
@@ -502,6 +504,28 @@ def admin_signature(
     return f"t={issued},v1={signed}"
 
 
+CATALOGUED_CHAT_MODEL = "deepseek-ai/DeepSeek-V4-Flash-0731"
+"""The chat model `eulen/pricing/catalog.toml` prices, which the suite's application runs as."""
+
+
+def catalog_pricing(vendor: Vendor, usd_per_1000: str) -> PriceCatalog:
+    """The shipped catalog plus a price for `vendor`.
+
+    For a vendor this deployment has no contract price for yet — Firecrawl — whose charging
+    code must still be exercised: without a price the runtime never calls it (§18.3), so
+    nothing in the suite would reach the paths that charge it.
+    """
+    entry = (
+        "\n[[vendor]]\n"
+        f'vendor = "{vendor.value}"\n'
+        'effective_from = "2020-01-01T00:00:00Z"\n'
+        f'usd_per_1000 = "{usd_per_1000}"\n'
+        'source = "the test suite"\n'
+        'evidence = "none: a test price"\n'
+    )
+    return parse(CATALOG_PATH.read_text(encoding="utf-8") + entry)
+
+
 @pytest.fixture
 def api_settings(postgres_url: str, redis_url: str) -> AppSettings:
     """`test`-profile settings pointed at the real Postgres and the real Redis.
@@ -523,6 +547,10 @@ def api_settings(postgres_url: str, redis_url: str) -> AppSettings:
             "redis_url": redis_url,
             "stripe_webhook_secret": STRIPE_WEBHOOK_SECRET,
             "admin_api_secret": ADMIN_API_SECRET,
+            # The catalogued chat model, as every deployment configures one: a turn's hold
+            # and charge are priced from it (`eulen.pricing`). No route is configured, so
+            # nothing reaches a provider unless a test installs one.
+            "inference_model": CATALOGUED_CHAT_MODEL,
         }
     )
 

@@ -61,15 +61,16 @@ async def _ledger(runtime: WorkspaceRuntime) -> list[CreditLedgerEntry]:
 
 
 async def _charged(runtime: WorkspaceRuntime) -> list[str]:
-    """How each reservation closed: `full` at its weight, `refunded` with nothing charged.
-
-    Processing is not token-priced, so a Library upload's reservation is closed through
-    `release` either way (`CreditService.close`); what differs is `settled_credits`.
-    """
+    """How each hold closed: `settled` at exactly what was billed, or `released` with
+    nothing charged (§18.5, §18.6, §29.2)."""
     closed = []
     for entry in await _ledger(runtime):
-        assert entry.status is LedgerStatus.RELEASED, entry.status
-        closed.append("full" if entry.settled_credits == entry.estimated_credits else "refunded")
+        if entry.status is LedgerStatus.RELEASED:
+            assert entry.charged_credits == 0
+            closed.append("released")
+        else:
+            assert entry.status is LedgerStatus.SETTLED, entry.status
+            closed.append("settled")
     return closed
 
 
@@ -121,7 +122,7 @@ class TestAnUpload:
                 )
             ).scalars()
             assert any("Mitosis" in chunk.text for chunk in chunks)
-        assert await _charged(stored) == ["full"]
+        assert await _charged(stored) == ["settled"]
 
         # The same bytes again: the existing item, already stored, nothing to upload.
         again = await api.post(
@@ -132,7 +133,9 @@ class TestAnUpload:
         assert len(queue.jobs) == 1
 
         # A re-run of a finished job changes nothing.
-        assert await workspace_jobs.ingest_library_item(ctx(jobs), item_id) == "ready"
+        assert (
+            await workspace_jobs.ingest_library_item(ctx(jobs), item_id, reservation_id) == "ready"
+        )
 
     async def test_bytes_that_are_not_what_was_declared_fail_and_refund(
         self,
@@ -162,7 +165,7 @@ class TestAnUpload:
 
         assert status_ == "failed"
         assert (await _item(stored, item_id)).error_reason == "digest_mismatch"
-        assert await _charged(stored) == ["refunded"]
+        assert await _charged(stored) == ["released"]
 
     async def test_an_upload_that_never_arrives_is_failed_on_the_last_attempt(
         self,
@@ -183,7 +186,7 @@ class TestAnUpload:
 
         assert status_ == "failed"
         assert (await _item(stored, item_id)).error_reason == "upload_not_received"
-        assert await _charged(stored) == ["refunded"]
+        assert await _charged(stored) == ["released"]
 
     async def test_an_upload_no_worker_receives_is_failed_and_refunded(
         self,
@@ -200,7 +203,7 @@ class TestAnUpload:
         assert response.status_code == status.HTTP_201_CREATED
         assert (body["ingest_status"], body["error_reason"]) == ("failed", "not_dispatched")
         assert body["upload"] is None
-        assert await _charged(workspace) == ["refunded"]
+        assert await _charged(workspace) == ["released"]
 
     async def test_with_no_queue_at_all_is_failed_too(
         self,

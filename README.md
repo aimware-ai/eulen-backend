@@ -48,10 +48,15 @@ that had to exist before anything called a model (§0.3):
   rolling window, most-restrictive-wins, with check-and-deduct atomic inside a
   Redis Lua script and mirrored to Postgres so a Redis flush degrades to a
   re-read rather than to granted usage.
-- **Reserve-then-settle and the cost ledger** (§18.5, §18.6, §25.2) — credits
-  held before any expensive work, settled against real token counts, with an
-  overrun absorbed rather than charged back and every model call recorded with
-  its `purpose` and its real dollar cost.
+- **Hold-then-charge and the exact-cost ledger** (§18.3, §18.5, §18.6, §25.2) —
+  1 credit is $0.001 of cost; every action holds a refunded prediction before
+  expensive work and is charged exactly what its calls and vendor units cost at
+  the append-only price catalog (`eulen/pricing/catalog.toml`), written line by
+  line to `ledger_lines` with the price version, and reconciled nightly against
+  Tinybird and monthly against every provider's and vendor's invoice. Every paid
+  dependency is catalogued in the unit it bills, every billed read is held just
+  before it runs, and a daily spend fuse per billing account bounds what no
+  student's window pays for (architecture §18.11).
 - **Honest exhaustion** (§18.8) — remaining budget queryable at any time, and a
   hard block that names the window that bound, the exact reset instant and
   whether overage can be bought.
@@ -363,11 +368,12 @@ gates that permit go-live:
   is not buffered.
 - **Launch-readiness instruments** — `tools/load_test.py` for §33.1 item 3,
   `tools/prefix_cache.py` for item 4 including §32.32's Council layout
-  comparison, and `tools/ledger.py` reproducing §18.9's register and measuring
-  `w_aux` from the ledger. Each records its own spend under its own `activity`.
+  comparison, `tools/ledger.py` reproducing §18.9's register and the auxiliary
+  share of a turn, `tools/reconcile_invoice.py` putting the provider's invoice
+  beside the ledger, and `tools/economics_calibration.py` deriving §18.5's hold
+  calibration. Each records its own spend under its own `activity`.
   Items 1, 3 and 4 have been **run**, and their reports are committed under
-  `eval/ocr/` and `eval/launch/`; item 2 waits on a configured analytics sink
-  and real traffic. `OPERATIONS.md` carries the runbook, the measured results
+  `eval/ocr/` and `eval/launch/`; item 2 is superseded by the exact charge. `OPERATIONS.md` carries the runbook, the measured results
   and the secret-rotation procedure.
 
 Alongside the service, the repository holds the decision and specification
@@ -711,8 +717,8 @@ boundary. Synthesized from the five memory research passes in `doc/`.
 
 ### `EULEN_UNIT_ECONOMICS.md`
 
-The unit-economics model: real inference cost per interaction, per-action
-credit weighting, the expected usage distribution, the dual-window credit
+The unit-economics model: real inference cost per interaction, the fixed-dollar
+credit and the exact charge, the expected usage distribution, the dual-window credit
 allowances, the Jordan growth and concurrency model, and the institutional
 volume-discount schedule. Carries the live per-tier 5h/5d credit values and
 points at `economics/` for anything re-derivable.

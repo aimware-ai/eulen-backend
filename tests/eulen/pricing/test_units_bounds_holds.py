@@ -1,0 +1,263 @@
+"""The credit, the hard bounds, and holds (§18.3, §18.5, §18.6).
+
+**The credit is a fixed $0.001.** A charge rounds up to the micro-credit, a grant down, a hold
+up to a whole credit — always in the company's favour, always negligible.
+
+**Every call has a hard bound** — its input estimate inflated by the measured tolerance, plus
+its full output cap — so a stepped action can hold exactly what its next step could cost.
+
+**A hold is the 95th percentile of measured turns at current prices**, so it moves with the
+catalog, and a model with no calibration is held at the sum of its calls' bounds instead.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from decimal import Decimal
+
+import pytest
+
+from config import Environment, load_settings
+from eulen.accounts.models import ReasoningTemperature
+from eulen.inference.reasoning import INTERNAL_EFFORT, WIRE_EFFORT, ReasoningEffort
+from eulen.pricing import bounds, holds
+from eulen.pricing.catalog import ModelKey, ModelKind, ModelPrice, default_catalog
+from eulen.pricing.holds import (
+    CalibrationError,
+    HoldPolicy,
+    TokenShape,
+    calibration_for,
+    calibration_path,
+    parse_calibration,
+    quantile,
+)
+from eulen.pricing.units import (
+    CREDIT_USD,
+    MICRO_CREDIT,
+    charge_credits,
+    grant_credits,
+    hold_credits,
+    usd_of,
+)
+
+NOW = datetime(2026, 10, 1, tzinfo=UTC)
+CHAT = ModelKey(
+    provider="deepinfra", model="deepseek-ai/DeepSeek-V4-Flash-0731", service_tier="standard"
+)
+
+
+def _price(scale: str = "1") -> ModelPrice:
+    """The catalogued chat price, scaled — a price change, for the stress tests."""
+    base = default_catalog().model_price(CHAT, NOW)
+    factor = Decimal(scale)
+    assert base.cached_input_per_million is not None and base.output_per_million is not None
+    return ModelPrice(
+        key=base.key,
+        kind=ModelKind.CHAT,
+        effective_from=base.effective_from,
+        input_per_million=base.input_per_million * factor,
+        cached_input_per_million=base.cached_input_per_million * factor,
+        output_per_million=base.output_per_million * factor,
+        per_million_seconds=None,
+        source="scaled",
+        evidence="scaled",
+        version="scaled000000",
+    )
+
+
+# ------------------------------------------------------------------- the credit ---
+
+
+def test_a_credit_is_a_tenth_of_a_cent() -> None:
+    assert Decimal("0.001") == CREDIT_USD
+    assert usd_of(Decimal(1000)) == Decimal("1.000")
+
+
+def test_a_charge_rounds_up_to_the_micro_credit() -> None:
+    assert charge_credits(Decimal("0.0015")) == Decimal("1.500000")
+    assert charge_credits(Decimal("0.0000000001")) == MICRO_CREDIT
+    assert charge_credits(Decimal(0)) == 0
+    with pytest.raises(ValueError):
+        charge_credits(Decimal("-0.001"))
+
+
+def test_a_grant_rounds_down_and_a_hold_up_to_a_whole_credit() -> None:
+    assert grant_credits(Decimal("1"), price_per_credit_usd=Decimal("3")) == Decimal("0.333333")
+    assert hold_credits(Decimal("0.0021")) == Decimal(3)
+    assert hold_credits(Decimal("0.002")) == Decimal(2)
+    with pytest.raises(ValueError):
+        grant_credits(Decimal(1), price_per_credit_usd=Decimal(0))
+    with pytest.raises(ValueError):
+        hold_credits(Decimal(-1))
+
+
+# ------------------------------------------------------------------- the bounds ---
+
+
+def test_every_wire_effort_has_an_output_cap() -> None:
+    """The bounds and the ladder must name the same efforts, or a call at an uncapped effort
+    could not be bounded — and a stepped action could not hold for it."""
+    settings = load_settings(Environment.TEST)
+    assert set(bounds._CAP_SETTING) == {effort.value for effort in ReasoningEffort}
+    caps = [bounds.output_cap(settings, effort.value) for effort in ReasoningEffort]
+    assert caps == sorted(caps), "a higher effort never has a lower cap"
+    with pytest.raises(ValueError):
+        bounds.output_cap(settings, "none")
+
+
+def test_an_input_estimate_is_inflated_by_the_measured_tolerance() -> None:
+    """1.25 against a measured worst ratio of 1.198 between estimate and provider count."""
+    assert Decimal("1.25") == bounds.INPUT_TOLERANCE
+    assert bounds.input_bound(1000) == 1250
+    assert bounds.input_bound(1) == 2  # rounded up, never down
+    with pytest.raises(ValueError):
+        bounds.input_bound(-1)
+
+
+def test_a_call_bound_is_its_input_bound_plus_its_whole_output_cap() -> None:
+    price = _price()
+    bound = bounds.call_bound_usd(price, estimated_input_tokens=1000, max_output_tokens=16000)
+    assert bound == price.cost_usd(input_tokens=1250, output_tokens=16000)
+
+
+# ------------------------------------------------------------------- the holds ---
+
+
+def test_the_shipped_calibration_loads_for_the_catalogued_model() -> None:
+    calibration = calibration_for(CHAT)
+    assert calibration is not None
+    assert calibration.key == CHAT
+    assert all(len(calibration.turns[dial]) == 108 for dial in ReasoningTemperature)
+    assert len(calibration.post_turn) == 324
+
+
+def test_a_model_without_a_calibration_has_none() -> None:
+    assert calibration_for(ModelKey("deepinfra", "a-later-model", "standard")) is None
+
+
+def test_the_quantile_is_the_nearest_rank() -> None:
+    values = [Decimal(n) for n in range(1, 21)]
+    assert quantile(values, Decimal("0.95")) == Decimal(19)
+    assert quantile(values, Decimal("0.5")) == Decimal(10)
+    assert quantile([Decimal(7)], Decimal("0.95")) == Decimal(7)
+    with pytest.raises(ValueError):
+        quantile([], Decimal("0.5"))
+
+
+def test_a_hold_covers_ninety_five_percent_of_measured_turns() -> None:
+    policy = HoldPolicy(load_settings(Environment.TEST))
+    calibration = calibration_for(CHAT)
+    assert calibration is not None
+    price = _price()
+    for dial in ReasoningTemperature:
+        hold = policy.turn_usd(price, dial, calibration)
+        costs = [shape.cost_usd(price) for shape in calibration.turns[dial]]
+        covered = sum(1 for cost in costs if cost <= hold)
+        assert covered / len(costs) >= 0.95, dial
+
+
+def test_holds_follow_the_price_and_never_the_other_way_round() -> None:
+    """P1: users absorb model-price changes. A price four times higher holds four times
+    as much, from the same measured turns, with no re-measurement."""
+    policy = HoldPolicy(load_settings(Environment.TEST))
+    calibration = calibration_for(CHAT)
+    for scale in ("0.25", "0.5", "2", "4"):
+        for dial in ReasoningTemperature:
+            scaled = policy.turn_usd(_price(scale), dial, calibration)
+            base = policy.turn_usd(_price(), dial, calibration)
+            assert scaled == base * Decimal(scale), (scale, dial)
+
+
+def test_an_uncalibrated_model_is_held_at_its_calls_hard_bounds() -> None:
+    """Larger, refunded all the same, and correct from the first turn."""
+    settings = load_settings(Environment.TEST)
+    policy = HoldPolicy(settings)
+    price = _price()
+    budget = settings.context_budget_tokens
+    for dial in ReasoningTemperature:
+        answer = bounds.call_bound_usd(
+            price,
+            estimated_input_tokens=budget,
+            max_output_tokens=bounds.output_cap(settings, WIRE_EFFORT[dial].value),
+        )
+        auxiliary = bounds.call_bound_usd(
+            price,
+            estimated_input_tokens=budget,
+            max_output_tokens=bounds.output_cap(settings, INTERNAL_EFFORT.value),
+        )
+        expected = answer + auxiliary * holds.TURN_AUXILIARY_CALLS
+        assert policy.turn_usd(price, dial, None) == expected
+        assert policy.turn_usd(price, dial, None) > policy.turn_usd(
+            price, dial, calibration_for(CHAT)
+        )
+
+
+def test_a_retention_covers_the_measured_post_turn_work() -> None:
+    policy = HoldPolicy(load_settings(Environment.TEST))
+    calibration = calibration_for(CHAT)
+    assert calibration is not None
+    price = _price()
+    retention = policy.retention_usd(price, calibration)
+    costs = [shape.cost_usd(price) for shape in calibration.post_turn]
+    assert sum(1 for cost in costs if cost <= retention) / len(costs) >= 0.95
+    assert policy.retention(price) == hold_credits(retention)
+
+
+def test_the_typical_turn_is_the_median_and_below_the_hold() -> None:
+    policy = HoldPolicy(load_settings(Environment.TEST))
+    price = _price()
+    for dial in ReasoningTemperature:
+        typical = policy.typical_turn(price, dial)
+        assert typical is not None
+        assert typical <= policy.turn(price, dial)
+    uncalibrated = _price()
+    object.__setattr__(uncalibrated, "key", ModelKey("deepinfra", "a-later-model", "standard"))
+    assert policy.typical_turn(uncalibrated, ReasoningTemperature.LOW) is None
+
+
+# ------------------------------------------------------ a malformed calibration ---
+
+
+def _record() -> dict[str, object]:
+    return {
+        "schema": 1,
+        "provider": "p",
+        "model": "m",
+        "service_tier": "t",
+        "measured_on": "2026-09-22",
+        "evidence": "e",
+        "turns": {dial.value: [[1, 0, 1]] for dial in ReasoningTemperature},
+        "post_turn": [[1, 0, 1]],
+    }
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"schema": 2},
+        {"model": ""},
+        {"turns": {"low": [[1, 0, 1]]}},
+        {"turns": {dial.value: [[1, 0]] for dial in ReasoningTemperature}},
+        {"turns": {dial.value: [[-1, 0, 1]] for dial in ReasoningTemperature}},
+        {"post_turn": []},
+        {"measured_on": None},
+    ],
+)
+def test_a_malformed_calibration_is_refused_at_load(change: dict[str, object]) -> None:
+    with pytest.raises(CalibrationError):
+        parse_calibration({**_record(), **change})
+
+
+def test_a_shape_is_priced_by_the_model_price() -> None:
+    price = _price()
+    shape = TokenShape(input_tokens=1000, cached_input_tokens=500, output_tokens=200)
+    assert shape.cost_usd(price) == price.cost_usd(
+        input_tokens=1000, cached_input_tokens=500, output_tokens=200
+    )
+
+
+def test_a_calibration_file_is_found_by_its_models_key() -> None:
+    path = calibration_path(CHAT)
+    assert path.name == "deepseek-ai--DeepSeek-V4-Flash-0731.json"
+    assert json.loads(path.read_text(encoding="utf-8"))["model"] == CHAT.model

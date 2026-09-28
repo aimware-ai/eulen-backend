@@ -19,13 +19,16 @@ from datetime import timedelta
 
 import pytest
 
+from eulen.analytics.vendors import Vendor
 from eulen.knowledge.external.boundary import RawResponse
 from eulen.knowledge.external.fetch import (
     AuthenticationWallError,
     BrowserFetcher,
+    BrowserSessionError,
     FetchError,
     FetchLadder,
     FetchPolicy,
+    NoBilledRungs,
     Rung,
     ThrottledError,
     needs_escalation,
@@ -133,6 +136,10 @@ class StubFirecrawl:
     def is_configured(self) -> bool:
         return self.configured
 
+    @property
+    def scrape_credit_bound(self) -> int:
+        return 5
+
     fails: bool = False
 
     async def scrape(self, url: str, *, track_changes: bool = False) -> ScrapedPage | None:
@@ -156,11 +163,33 @@ class StubBrowser:
 
     fails: bool = False
 
-    async def fetch(self, pinned: PinnedUrl) -> RawResponse:
+    session_fails: bool = False
+    """Fails after the session opened — billed regardless."""
+
+    async def fetch(self, pinned: PinnedUrl) -> tuple[RawResponse, int]:
         self.calls.append(pinned.url)
         if self.fails:
             raise TimeoutError("the hosted browser did not answer")
-        return response(self.body, rung=Rung.BROWSER.value)
+        if self.session_fails:
+            raise BrowserSessionError(2)
+        return response(self.body, rung=Rung.BROWSER.value), 1
+
+
+@dataclass
+class RecordingMeter:
+    """A `LadderMeter` that approves or refuses every billed rung, and keeps what it was
+    asked for and told."""
+
+    approves: bool = True
+    asked: list[tuple[Vendor, int]] = field(default_factory=list)
+    used: list[tuple[Vendor, int]] = field(default_factory=list)
+
+    async def approve(self, vendor: Vendor, bound: int) -> bool:
+        self.asked.append((vendor, bound))
+        return self.approves
+
+    def record(self, vendor: Vendor, units: int) -> None:
+        self.used.append((vendor, units))
 
 
 @dataclass
@@ -210,7 +239,7 @@ async def test_the_cheap_rung_answers_and_nothing_above_it_runs() -> None:
     browser = StubBrowser(configured=True)
     walk, _ = ladder(answers=[response(ARTICLE)], firecrawl=firecrawl, browser=browser)
 
-    result = await walk.fetch("https://example.org/p")
+    result = await walk.fetch("https://example.org/p", meter=RecordingMeter())
 
     assert result.rung == Rung.IMPERSONATE.value
     assert firecrawl.calls == []
@@ -223,7 +252,7 @@ async def test_a_challenge_escalates_to_the_hosted_api() -> None:
     firecrawl = StubFirecrawl(page=ScrapedPage(url="https://example.org/p", html=ARTICLE))
     walk, _ = ladder(answers=[response(CHALLENGE)], firecrawl=firecrawl)
 
-    result = await walk.fetch("https://example.org/p")
+    result = await walk.fetch("https://example.org/p", meter=RecordingMeter())
 
     assert result.rung == Rung.FIRECRAWL.value
     assert firecrawl.calls == ["https://example.org/p"]
@@ -236,7 +265,7 @@ async def test_the_browser_rung_is_reached_only_when_the_hosted_api_also_fails()
     browser = StubBrowser(configured=True)
     walk, _ = ladder(answers=[response(SHELL)], firecrawl=firecrawl, browser=browser)
 
-    result = await walk.fetch("https://example.org/p")
+    result = await walk.fetch("https://example.org/p", meter=RecordingMeter())
 
     assert result.rung == Rung.BROWSER.value
     assert browser.calls == ["https://example.org/p"]
@@ -254,7 +283,7 @@ async def test_an_unconfigured_browser_stops_the_ladder_honestly() -> None:
         answers=[response(SHELL)], firecrawl=firecrawl, browser=StubBrowser(configured=False)
     )
 
-    result = await walk.fetch("https://example.org/p")
+    result = await walk.fetch("https://example.org/p", meter=RecordingMeter())
 
     assert result.rung == Rung.FIRECRAWL.value
 
@@ -268,7 +297,7 @@ async def test_an_unconfigured_firecrawl_is_skipped_without_failing() -> None:
         browser=browser,
     )
 
-    result = await walk.fetch("https://example.org/p")
+    result = await walk.fetch("https://example.org/p", meter=RecordingMeter())
 
     assert result.rung == Rung.BROWSER.value
 
@@ -289,7 +318,7 @@ async def test_an_authentication_or_paywall_boundary_stops_the_ladder(status: in
     walk, _ = ladder(answers=[response("", status=status)], firecrawl=firecrawl, browser=browser)
 
     with pytest.raises(AuthenticationWallError):
-        await walk.fetch("https://example.org/p")
+        await walk.fetch("https://example.org/p", meter=RecordingMeter())
 
     assert firecrawl.calls == []
     assert browser.calls == []
@@ -307,7 +336,7 @@ async def test_every_redirect_hop_is_revalidated() -> None:
     walk, _ = ladder(answers=hops)
 
     with pytest.raises(SSRFRejectedError):
-        await walk.fetch("https://example.org/p")
+        await walk.fetch("https://example.org/p", meter=RecordingMeter())
 
 
 async def test_a_relative_redirect_is_resolved_and_followed() -> None:
@@ -319,7 +348,7 @@ async def test_a_relative_redirect_is_resolved_and_followed() -> None:
     ]
     walk, impersonator = ladder(answers=answers)
 
-    result = await walk.fetch("https://example.org/p")
+    result = await walk.fetch("https://example.org/p", meter=RecordingMeter())
 
     assert result.status == 200
     assert [pinned.url for pinned in impersonator.seen] == [
@@ -336,7 +365,7 @@ async def test_a_redirect_loop_is_bounded() -> None:
     )
 
     with pytest.raises(Exception, match="redirected more than"):
-        await walk.fetch("https://example.org/p")
+        await walk.fetch("https://example.org/p", meter=RecordingMeter())
 
 
 # ------------------------------------------------------------------- the throttle ---
@@ -348,7 +377,7 @@ async def test_a_throttled_host_is_not_asked() -> None:
     walk, impersonator = ladder(answers=[response(ARTICLE)], throttle=StubThrottle(allowed=False))
 
     with pytest.raises(ThrottledError):
-        await walk.fetch("https://example.org/p")
+        await walk.fetch("https://example.org/p", meter=RecordingMeter())
 
     assert impersonator.seen == []
 
@@ -363,7 +392,7 @@ async def test_a_429_penalises_the_host_with_its_own_retry_after() -> None:
         firecrawl=firecrawl,
     )
 
-    await walk.fetch("https://example.org/p")
+    await walk.fetch("https://example.org/p", meter=RecordingMeter())
 
     assert throttle.penalised == [("https://example.org/p", "120")]
 
@@ -377,7 +406,7 @@ async def test_a_429_without_retry_after_still_penalises_the_host() -> None:
         throttle=throttle,
     )
 
-    await walk.fetch("https://example.org/p")
+    await walk.fetch("https://example.org/p", meter=RecordingMeter())
 
     assert throttle.penalised == [("https://example.org/p", None)]
 
@@ -395,7 +424,7 @@ async def test_a_hosted_api_that_fails_or_answers_nothing_passes_to_the_browser(
     browser = StubBrowser(configured=True)
     walk, _ = ladder(answers=[response(CHALLENGE)], firecrawl=firecrawl, browser=browser)
 
-    result = await walk.fetch("https://example.org/p")
+    result = await walk.fetch("https://example.org/p", meter=RecordingMeter())
 
     assert firecrawl.calls == ["https://example.org/p"]
     assert result.rung == Rung.BROWSER.value
@@ -408,11 +437,91 @@ async def test_a_failing_browser_leaves_the_best_response_the_ladder_got() -> No
     browser = StubBrowser(configured=True, fails=True)
     walk, _ = ladder(answers=[response(SHELL)], firecrawl=firecrawl, browser=browser)
 
-    result = await walk.fetch("https://example.org/p")
+    result = await walk.fetch("https://example.org/p", meter=RecordingMeter())
 
     assert browser.calls == ["https://example.org/p"]
     assert result.rung == Rung.FIRECRAWL.value
     assert result.body == SHELL
+
+
+# ------------------------------------------------------------ what the rungs cost ---
+
+
+async def test_each_billed_rung_is_approved_before_it_runs_and_reports_what_it_used() -> None:
+    """§18.5: a billed read is held at its bound just before it is made, and §18.6 charges
+    what it consumed — Firecrawl's reported credits, the browser session's minutes."""
+    firecrawl = StubFirecrawl(page=ScrapedPage(url="https://example.org/p", html=SHELL, credits=3))
+    browser = StubBrowser(configured=True)
+    walk, _ = ladder(answers=[response(SHELL)], firecrawl=firecrawl, browser=browser)
+    meter = RecordingMeter()
+
+    await walk.fetch("https://example.org/p", meter=meter)
+
+    assert meter.asked == [(Vendor.FIRECRAWL, 5), (Vendor.HOSTED_BROWSER, 1)]
+    assert meter.used == [(Vendor.FIRECRAWL, 3), (Vendor.HOSTED_BROWSER, 1)]
+
+
+async def test_a_rung_the_meter_refuses_is_never_reached() -> None:
+    """A window that cannot hold a billed read stops the ladder beneath it: nothing is
+    called, nothing consumed, and the best response so far is what the boundary judges."""
+    firecrawl = StubFirecrawl(page=ScrapedPage(url="https://example.org/p", html=ARTICLE))
+    browser = StubBrowser(configured=True)
+    walk, _ = ladder(answers=[response(CHALLENGE)], firecrawl=firecrawl, browser=browser)
+    meter = RecordingMeter(approves=False)
+
+    result = await walk.fetch("https://example.org/p", meter=meter)
+
+    assert firecrawl.calls == []
+    assert browser.calls == []
+    assert meter.used == []
+    assert result.rung == Rung.IMPERSONATE.value
+
+
+async def test_a_scrape_that_returned_no_html_is_still_charged_its_credits() -> None:
+    """Firecrawl bills a document it returned whatever it held; the ladder climbs past it
+    and still reports what it cost."""
+    firecrawl = StubFirecrawl(page=ScrapedPage(url="https://example.org/p", html="", credits=1))
+    walk, _ = ladder(answers=[response(CHALLENGE)], firecrawl=firecrawl)
+    meter = RecordingMeter()
+
+    await walk.fetch("https://example.org/p", meter=meter)
+
+    assert meter.used == [(Vendor.FIRECRAWL, 1)]
+
+
+async def test_a_browser_session_that_failed_after_opening_is_still_charged() -> None:
+    """The hosted browser bills a session from the moment it opens (§18.9)."""
+    browser = StubBrowser(configured=True, session_fails=True)
+    walk, _ = ladder(answers=[response(CHALLENGE)], browser=browser)
+    meter = RecordingMeter()
+
+    result = await walk.fetch("https://example.org/p", meter=meter)
+
+    assert meter.used == [(Vendor.HOSTED_BROWSER, 2)]
+    assert result.rung == Rung.IMPERSONATE.value
+
+
+async def test_billed_reads_on_every_redirect_hop_are_all_reported() -> None:
+    """A redirect re-enters the ladder, and a hop that climbed was billed like any other —
+    reported as it happened, so a walk that ends in a raise has still recorded it."""
+    firecrawl = StubFirecrawl(page=None)
+    hop = response("", status=302, headers={"Location": "https://example.org/next"})
+    walk, _ = ladder(answers=[response(CHALLENGE), hop], firecrawl=firecrawl)
+    meter = RecordingMeter()
+
+    await walk.fetch("https://example.org/p", meter=meter)
+
+    assert meter.asked == [(Vendor.FIRECRAWL, 5)]
+
+
+def test_the_refusing_meter_refuses_everything() -> None:
+    """`NoBilledRungs`, for evaluation harnesses measuring the free ladder."""
+    import asyncio
+
+    meter = NoBilledRungs()
+    assert asyncio.run(meter.approve(Vendor.FIRECRAWL, 1)) is False
+    with pytest.raises(AssertionError):
+        meter.record(Vendor.FIRECRAWL, 1)
 
 
 # ------------------------------------------------------------------- rung 3 wiring ---

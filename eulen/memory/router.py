@@ -26,6 +26,7 @@ from sqlalchemy import select
 
 from eulen.accounts import errors
 from eulen.accounts.dependencies import PrincipalDep, runtime_of
+from eulen.chat.runtime import runtime_of as chat_runtime_of
 from eulen.chat.schemas import MemoryCreate, MemoryPage, MemoryPatch, MemoryResponse
 from eulen.memory import service
 from eulen.memory.models import MemoryCategory, UserMemory
@@ -43,6 +44,23 @@ def _memory(memory: UserMemory) -> MemoryResponse:
         created_at=memory.created_at,
         updated_at=memory.updated_at,
     )
+
+
+async def _embed_later(request: Request, memory_id: uuid.UUID) -> None:
+    """Enqueue the fact's embedding, charged to the student who wrote it (§11.4, §18.9).
+
+    After the write commits, so the job always finds the row. With no broker the fact simply
+    stays rankable on its other two arms (§11.6) — a write is never refused over its vector.
+    """
+    chat = chat_runtime_of(request)
+    if chat.embed is None or chat.queue is None or chat.queue_of is None:
+        return
+    try:
+        await chat.queue.enqueue_job(
+            "embed_memory", str(memory_id), panel=True, _queue_name=chat.queue_of("embed_memory")
+        )
+    except Exception:
+        logger.warning("A fact's embedding could not be enqueued; it ranks without one")
 
 
 async def _owned(request: Request, memory_id: uuid.UUID, user_id: uuid.UUID) -> UserMemory | None:
@@ -98,7 +116,9 @@ async def create_memory(
         # Rendered inside the session: `updated_at` carries an `onupdate`, so it is
         # expired after a flush and reading it on a detached row would raise rather than
         # return the value the database just wrote.
-        return _memory(memory)
+        rendered = _memory(memory)
+    await _embed_later(request, rendered.id)
+    return rendered
 
 
 @router.patch("/memories/{memory_id}", summary="Correct something Eulen remembers")
@@ -117,7 +137,9 @@ async def edit_memory(
         merged = await session.merge(memory)
         await service.edit(session, merged, content=patch.content)
         await session.refresh(merged)
-        return _memory(merged)
+        rendered = _memory(merged)
+    await _embed_later(request, memory_id)
+    return rendered
 
 
 @router.delete(

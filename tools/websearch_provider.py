@@ -91,7 +91,7 @@ from eulen.analytics.activity import Activity
 from eulen.analytics.vendors import billed_as
 from eulen.data.redis import RedisConnection
 from eulen.knowledge.external import boundary
-from eulen.knowledge.external.fetch import BrowserFetcher, FetchLadder
+from eulen.knowledge.external.fetch import BrowserFetcher, FetchLadder, NoBilledRungs
 from eulen.knowledge.external.firecrawl import FirecrawlClient
 from eulen.knowledge.external.guard import normalise_url
 from eulen.knowledge.external.language import letter_count, script_ratio
@@ -343,7 +343,7 @@ class Pipeline:
 
     async def _read(self, url: str) -> Extraction:
         try:
-            response = await self._ladder.fetch(url)
+            response = await self._ladder.fetch(url, meter=NoBilledRungs())
         except Exception as error:  # a refusal is a measurement
             return Extraction(url, False, 0, 0.0, failure=type(error).__name__)
         try:
@@ -517,7 +517,11 @@ async def run(args: argparse.Namespace) -> int:
         host_throttle=build_host_throttle(settings, redis),
         # Rungs 2 and 3 unconfigured on purpose: this run has no Firecrawl key and no browser,
         # and an unconfigured rung is a skipped rung rather than an error (fetch.py:400, :413).
-        firecrawl=FirecrawlClient(None, timeout_seconds=settings.fetch_timeout_seconds),
+        firecrawl=FirecrawlClient(
+            None,
+            timeout_seconds=settings.fetch_timeout_seconds,
+            pdf_max_pages=settings.firecrawl_pdf_max_pages,
+        ),
         browser=BrowserFetcher(None, policy=policy),
     )
     pipeline = Pipeline(

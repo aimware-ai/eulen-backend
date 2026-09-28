@@ -46,6 +46,7 @@ from eulen.inference.reasoning import INTERNAL_EFFORT, LADDER, ReasoningEffort
 from eulen.inference.structured import StructuredOutput
 from eulen.inference.wire import Message
 from tests.conftest import AMBIENT_ENVIRONMENT
+from tests.eulen.inference.conftest import OUTPUT_CAPS
 
 REQUIRED = ("INFERENCE_BASE_URL", "INFERENCE_API_KEY", "INFERENCE_MODEL")
 
@@ -96,6 +97,7 @@ def live_client() -> InferenceClient:
         timeout_seconds=60.0,
         max_retries=1,
         attachment_byte_budget=65_536,
+        max_output_tokens=OUTPUT_CAPS,
     )
 
 

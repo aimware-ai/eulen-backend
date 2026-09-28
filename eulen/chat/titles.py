@@ -6,9 +6,8 @@
 the turn it titles.
 
 **Token effect:** about 45 tokens of instruction and a handful of output, once per thread
-rather than once per turn. It is billed to the triggering turn through `w_aux` (§18.3),
-which is what `credit_weight_auxiliary` already covers — "title generation on a thread's
-first turn" is named there explicitly.
+rather than once per turn. It is charged exactly to the triggering turn, through that
+turn's retention (§18.6).
 
 **KV cache effect:** none. Appended after the unchanged prefix (§9.4, §32.32), so the
 conversation in front of it is read from cache.

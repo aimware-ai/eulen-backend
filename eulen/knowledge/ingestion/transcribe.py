@@ -1,20 +1,22 @@
 """The audio lane: a lecture recording becoming extracted text (§7.6, §7.7, §18.9 Group C).
 
-**No new vendor and no new cost line.** §7.6 accepts audio from day one with a transcription
-route, and nothing upstream provisions a speech vendor — §27's manifest names none, §30.2's
-managed dependencies list none, and §18.9's register carries no transcription row. What
-already exists is an OpenAI-compatible endpoint at `INFERENCE_BASE_URL` whose SDK is already a
-dependency and whose credential is already resolved per request from a reference (§21.1). So
-the transcription route is a model name on the endpoint Eulen already talks to, which is the
-same reasoning §32.70 applied to diagrams: the cheap option is the one that adds no vendor.
+**No new vendor, and a cost charged exactly.** §7.6 accepts audio from day one with a
+transcription route, and nothing upstream provisions a speech vendor. What already exists is
+an OpenAI-compatible endpoint at `INFERENCE_BASE_URL` whose SDK is already a dependency and
+whose credential is already resolved per request from a reference (§21.1). So the
+transcription route is a model name on the endpoint Eulen already talks to — the same
+reasoning §32.70 applied to diagrams.
 
-**A transcription is not a `Purpose` and does not want to be** (§9.4, §32.72). §9.4's enum is
-closed at twelve members classifying *request-path model calls*, every one of which creates a
-`generations` row; transcribing an attachment creates none. The spend is already accounted
-for: attachment processing is a metered student action drawing ≈21.65 credits from the general
-pool (§18.3), and the platform absorbs the difference exactly as it does for the OCR of an
-uploaded scan (§18.9 Group C). Adding an enum member would mean an `ALTER TYPE` for values
-that can never appear in the column.
+**Billed per second of audio, and charged per second of audio** (§18.3, §18.6). The provider
+prices a transcription model by input seconds, so the model has a `transcription` entry in
+`eulen/pricing/catalog.toml`, the upload's hold is topped up to the recording's own duration
+before it is sent (`Pipeline.billing_bound`), and the student is charged the duration the
+provider reports it billed, rounded up to the second. A transcription whose duration is not
+reported is refused rather than served for free.
+
+**A transcription is not a `Purpose`** (§9.4, §32.72). §9.4's enum classifies request-path
+model calls; a transcription's ledger line is its own kind (`LineKind.TRANSCRIPTION`), filed
+under the attachment action that caused it.
 
 **Configuration is not availability** (§32.44). With no transcription model configured, this
 engine reports unavailable, the accepted-type registry stops offering audio, and
@@ -32,6 +34,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import math
 from typing import Final
 
 import httpx
@@ -178,7 +181,10 @@ class TranscriptionEngine:
             response = await client.audio.transcriptions.create(
                 model=self._model or "",
                 file=stream,
-                response_format="text",
+                # `verbose_json` rather than `text`, because only it reports the duration
+                # the provider bills on — measured against the live route, which returns it
+                # as `duration` in seconds (`eval/launch/price_catalog_evidence.json`).
+                response_format="verbose_json",
                 language=subtag if subtag else omit,
             )
         except OpenAIError as error:
@@ -188,13 +194,24 @@ class TranscriptionEngine:
         finally:
             await client.close()
 
-        # `response_format="text"` selects the overload that returns a bare string, which is
-        # what the type checker already knows and why there is no object branch here: a route
-        # that answered with JSON instead would be answering a request it was not asked.
+        # A transcription whose duration is not reported cannot be charged, and a billed call
+        # nobody can charge for is exactly what §18.3 refuses (`eulen.pricing`): refused as a
+        # parse failure, which releases the student's hold, rather than served for free.
+        duration = getattr(response, "duration", None)
+        if not isinstance(duration, (int, float)) or duration < 0:
+            raise DocumentParseError(
+                TRANSCRIPTION_ENGINE, "the provider reported no billable duration"
+            )
         blocks = tuple(
-            ParsedBlock(text=segment, kind=BlockKind.TEXT) for segment in _segments(response)
+            ParsedBlock(text=segment, kind=BlockKind.TEXT) for segment in _segments(response.text)
         )
-        return ParsedDocument(blocks=blocks, engine=TRANSCRIPTION_ENGINE, born_digital=False)
+        return ParsedDocument(
+            blocks=blocks,
+            engine=TRANSCRIPTION_ENGINE,
+            born_digital=False,
+            billed_audio_seconds=math.ceil(duration),
+            billed_model=self._model,
+        )
 
     async def _resolve(self) -> str:
         return self._credential.resolve()

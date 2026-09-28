@@ -36,9 +36,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.base import AppSettings
 from eulen.accounts import errors
-from eulen.accounts.credits import CreditService, refusal_error
+from eulen.accounts.credits import Admission, CreditService, VendorUse, refusal_error
 from eulen.accounts.entitlements import entitlements_for, permits
-from eulen.accounts.ledger import Purpose
+from eulen.accounts.ledger import Purpose, Reservation, Settlement
 from eulen.accounts.metering import Action
 from eulen.accounts.models import Language, ReasoningTemperature, User
 from eulen.accounts.subscriptions import Subscription
@@ -52,6 +52,7 @@ from eulen.agent.models import (
     TaskRunStatus,
     TaskStatus,
 )
+from eulen.analytics.vendors import Vendor
 from eulen.chat import service as chat_service
 from eulen.chat.models import MessageRole, Thread
 from eulen.chat.streaming import NotificationStream
@@ -60,15 +61,20 @@ from eulen.data.scheduling import DueWork
 from eulen.inference.admission import AdmissionController
 from eulen.inference.client import InferenceClient, InferenceError, InferenceRequest
 from eulen.inference.metered import Turn as MeteredTurn
+from eulen.inference.metered import ceiling_bound, request_bound
 from eulen.inference.prompt import region_a
 from eulen.inference.reasoning import effort_for
 from eulen.inference.structured import StructuredOutput
+from eulen.inference.tokens import count_messages
 from eulen.inference.wire import Message as WireMessage
+from eulen.inference.wire import serialise
 from eulen.knowledge import passages, retrieval
 from eulen.knowledge.external.firecrawl import NAME as FIRECRAWL
 from eulen.knowledge.external.firecrawl import FirecrawlClient
 from eulen.knowledge.runtime import KnowledgeRuntime
 from eulen.knowledge.sources import SourceRequest
+from eulen.pricing.bounds import input_bound
+from eulen.pricing.units import hold_credits, usd_of
 from eulen.retention import recap
 from eulen.retention.models import NotificationCategory
 from eulen.retention.notifications import Notifier
@@ -534,6 +540,27 @@ async def _run_monitoring(
     # §32.73: a scheduled check is background work — nobody is watching a turn — so it takes
     # a pacing slot from §14.3's vendor without ever taking the token a turn needs, and it
     # cannot compete with the paper-passages rung that shares the same vendor.
+    if not collaborators.firecrawl.is_configured:
+        return _RunOutcome(
+            surfaced=False,
+            failure_reason="No fetch capability is configured for this deployment.",
+        )
+    # The scrape is the student's own standing instruction at work, so it is charged to them
+    # at its catalogued price (§18.9) — held before it is made, like every other action.
+    scrape = (
+        await _hold(
+            collaborators,
+            subscription,
+            collaborators.credits.vendor_credits(
+                Vendor.FIRECRAWL, collaborators.firecrawl.scrape_credit_bound, datetime.now(UTC)
+            ),
+        )
+    ).reservation
+    if scrape is None:
+        return _RunOutcome(
+            surfaced=False,
+            failure_reason="This check was skipped: the student's window could not hold it.",
+        )
     async with collaborators.knowledge.pacer.reserve(
         FIRECRAWL,
         timeout_seconds=collaborators.settings.fetch_timeout_seconds,
@@ -543,6 +570,7 @@ async def _run_monitoring(
             # §14.3's degraded state, which is not §14.3's *lost target* state: "we did not
             # look" and "the page is gone" are different facts and §14.3 forbids reporting the
             # first as the second.
+            await _close(collaborators, subscription, scrape, turn=None, vendor=())
             return _RunOutcome(
                 surfaced=False,
                 failure_reason=(
@@ -550,9 +578,32 @@ async def _run_monitoring(
                     "skipped rather than run."
                 ),
             )
-        result = await monitoring.check(
-            collaborators.firecrawl, url, known_fingerprint=known_fingerprint
-        )
+        try:
+            result = await monitoring.check(
+                collaborators.firecrawl, url, known_fingerprint=known_fingerprint
+            )
+        except BaseException:
+            await _close(collaborators, subscription, scrape, turn=None, vendor=(), failed=True)
+            raise
+    await _close(
+        collaborators,
+        subscription,
+        scrape,
+        turn=None,
+        vendor=(
+            (
+                VendorUse(
+                    vendor=Vendor.FIRECRAWL,
+                    units=result.credits,
+                    purpose=Purpose.AGENT_TASK,
+                    occurred_at=datetime.now(UTC),
+                    step_key=uuid.uuid4().hex,
+                ),
+            )
+            if result.credits
+            else ()
+        ),
+    )
 
     async with collaborators.database.session() as session:
         task = await session.get(ScheduledTask, task_id)
@@ -596,25 +647,9 @@ async def _summarise_change(
 ) -> str | None:
     """One short model call turning a raw excerpt into §16.4's monitoring digest.
 
-    Platform-cost-free and student-billed like any other agent-task work (§18.9): the
-    call is real work the student's standing instruction caused, so it draws
-    `Action.AGENT_TASK` exactly as a deadline-prep increment does.
+    Charged to the student like any other agent-task work (§18.9): the call is real work
+    the student's standing instruction caused, held at its bound and charged exactly.
     """
-    async with collaborators.database.session() as session:
-        admission = await collaborators.credits.reserve(
-            session, subscription, action=Action.AGENT_TASK, now=datetime.now(UTC)
-        )
-        if admission.reservation is None:
-            return None
-        reservation = admission.reservation
-
-    turn = MeteredTurn(
-        client=collaborators.client,
-        structured=collaborators.structured,
-        admission=collaborators.admission,
-        subscription=subscription,
-        reservation=reservation,
-    )
     request = InferenceRequest(
         messages=(
             region_a(language),
@@ -625,17 +660,25 @@ async def _summarise_change(
         purpose=Purpose.AGENT_TASK,
         effort=effort_for(Purpose.AGENT_TASK, TASK_TEMPERATURE),
     )
+    reservation = (
+        await _hold(
+            collaborators,
+            subscription,
+            request_bound(collaborators.credits, collaborators.client, request, datetime.now(UTC)),
+        )
+    ).reservation
+    if reservation is None:
+        return None
+    turn = _turn(collaborators, subscription, reservation)
     text: str | None = None
+    failed = False
     try:
         completion = await turn.complete(request)
         text = completion.message.content
     except InferenceError:
+        failed = True
         logger.warning("Monitoring digest call failed; surfacing the raw excerpt", exc_info=True)
-
-    async with collaborators.database.session() as session:
-        await collaborators.credits.settle(
-            session, subscription, reservation=reservation, calls=turn.calls, at=datetime.now(UTC)
-        )
+    await _close(collaborators, subscription, reservation, turn=turn, vendor=(), failed=failed)
     return text
 
 
@@ -650,12 +693,43 @@ async def _run_deadline_prep(
     skill_body: str | None,
 ) -> _RunOutcome:
     knowledge = collaborators.knowledge
+    prompt = _with_skill(
+        skill_body, DEADLINE_PREP_INSTRUCTION_TEMPLATE.format(instruction=instruction)
+    )
+    # Held before retrieval, so what the retrieval rungs spend is charged to this task too
+    # (§18.9). The prompt is not assembled yet, so it is bounded by what it can at most
+    # contain: the instruction and `top_k` passages at the chunker's largest.
+    admission = await _hold(
+        collaborators,
+        subscription,
+        ceiling_bound(
+            collaborators.credits,
+            collaborators.client,
+            input_tokens=input_bound(
+                count_messages(
+                    serialise(
+                        (region_a(language), WireMessage.user(prompt)),
+                        attachment_byte_budget=(
+                            collaborators.settings.inference_attachment_byte_budget
+                        ),
+                    )
+                )
+            )
+            + knowledge.top_k * PASSAGE_TOKEN_CEILING,
+            effort=effort_for(Purpose.AGENT_TASK, TASK_TEMPERATURE),
+            at=datetime.now(UTC),
+        ),
+    )
+    if admission.reservation is None:
+        raise refusal_error(admission)
+    reservation = admission.reservation
     request = SourceRequest(
         query=_with_skill(skill_body, instruction),
         language=language.value,
         embedding=None,
         wanted=knowledge.top_k,
         deadline_seconds=knowledge.descent_seconds,
+        reservation_id=reservation.id,
         background=True,
     )
     grounding = await retrieval.descend(
@@ -666,45 +740,25 @@ async def _run_deadline_prep(
         top_k=knowledge.top_k,
     )
     body = passages.block(grounding.passages, grounding.states()) or ""
-    prompt = _with_skill(
-        skill_body, DEADLINE_PREP_INSTRUCTION_TEMPLATE.format(instruction=instruction)
-    )
 
-    async with collaborators.database.session() as session:
-        admission = await collaborators.credits.reserve(
-            session, subscription, action=Action.AGENT_TASK, now=datetime.now(UTC)
-        )
-        if admission.reservation is None:
-            raise refusal_error(admission)
-        reservation = admission.reservation
-
-    turn = MeteredTurn(
-        client=collaborators.client,
-        structured=collaborators.structured,
-        admission=collaborators.admission,
-        subscription=subscription,
-        reservation=reservation,
-    )
+    turn = _turn(collaborators, subscription, reservation)
     request_msg = InferenceRequest(
         messages=(region_a(language), WireMessage.user(f"{body}\n\n{prompt}")),
         purpose=Purpose.AGENT_TASK,
         effort=effort_for(Purpose.AGENT_TASK, TASK_TEMPERATURE),
     )
     text = ""
+    failed = False
     try:
         completion = await turn.complete(request_msg)
         text = completion.message.content
     except InferenceError:
+        failed = True
         logger.warning("Deadline-prep call failed", exc_info=True)
 
-    async with collaborators.database.session() as session:
-        settlement = await collaborators.credits.settle(
-            session,
-            subscription,
-            reservation=reservation,
-            calls=turn.calls,
-            at=datetime.now(UTC),
-        )
+    settlement = await _close(
+        collaborators, subscription, reservation, turn=turn, vendor=(), failed=failed
+    )
 
     result_ref: str | None = None
     if text and thread_id is not None:
@@ -719,8 +773,77 @@ async def _run_deadline_prep(
     return _RunOutcome(
         surfaced=bool(text),
         result_ref=result_ref,
-        credits_settled=settlement.settled_credits if settlement is not None else None,
+        credits_settled=settlement.charged_credits if settlement is not None else None,
     )
+
+
+PASSAGE_TOKEN_CEILING: Final = 1_600
+"""The most tokens one retrieved passage is taken to hold when bounding a prompt that does not
+exist yet — the chunker's largest chunk (`ingestion_chunk_characters` 1,400 plus its 150-
+character overlap) at one token per character, which no script's tokenisation exceeds."""
+
+
+async def _hold(
+    collaborators: TaskCollaborators, subscription: Subscription, amount: Decimal
+) -> Admission:
+    """Hold one agent-task action at `amount`; the admission says whether it was."""
+    async with collaborators.database.session() as session:
+        admission = await collaborators.credits.reserve(
+            session,
+            subscription,
+            action=Action.AGENT_TASK,
+            now=datetime.now(UTC),
+            hold=hold_credits(usd_of(amount)),
+        )
+    return admission
+
+
+def _turn(
+    collaborators: TaskCollaborators, subscription: Subscription, reservation: Reservation
+) -> MeteredTurn:
+    return MeteredTurn(
+        client=collaborators.client,
+        structured=collaborators.structured,
+        admission=collaborators.admission,
+        metering=collaborators.credits,
+        database=collaborators.database,
+        subscription=subscription,
+        reservation=reservation,
+    )
+
+
+async def _close(
+    collaborators: TaskCollaborators,
+    subscription: Subscription,
+    reservation: Reservation,
+    *,
+    turn: MeteredTurn | None,
+    vendor: tuple[VendorUse, ...],
+    failed: bool = False,
+) -> Settlement | None:
+    """Charge an agent-task action exactly, or release it where it failed on Eulen's or
+    the provider's side or did nothing (§18.5, §20.5)."""
+    recorded = turn.recorded if turn is not None else ()
+    performed = (turn is not None and turn.performed) or bool(vendor)
+    async with collaborators.database.session() as session:
+        if performed and not failed:
+            return await collaborators.credits.settle(
+                session,
+                subscription,
+                reservation=turn.reservation if turn is not None else reservation,
+                calls=recorded,
+                vendor=vendor,
+                at=datetime.now(UTC),
+            )
+        await collaborators.credits.release(
+            session,
+            subscription,
+            reservation=turn.reservation if turn is not None else reservation,
+            calls=recorded,
+            vendor=vendor,
+            at=datetime.now(UTC),
+        )
+    return None
 
 
 async def _run_parallel_research(
@@ -732,9 +855,9 @@ async def _run_parallel_research(
     subscription: Subscription,
 ) -> _RunOutcome:
     """A parallel-research task's own occurrence launches one real Deep Research run
-    (§14.1 item 3), attributed to `Action.DEEP_RESEARCH` rather than the lightweight
-    `Action.AGENT_TASK` weight — this is not a second charge for the same shape of
-    work, it is the charge for the shape this task actually performs."""
+    (§14.1 item 3), held and charged as `Action.DEEP_RESEARCH` rather than
+    `Action.AGENT_TASK` — this is not a second charge for the same shape of work, it is the
+    charge for the shape this task actually performs."""
     if thread_id is None:
         return _RunOutcome(surfaced=False, failure_reason="No thread to research into.")
     async with collaborators.database.session() as session:
@@ -746,6 +869,7 @@ async def _run_parallel_research(
             query=instruction,
             confirmed=True,
             credit_service=collaborators.credits,
+            client=collaborators.client,
             settings=collaborators.settings,
         )
         run_id = run.id

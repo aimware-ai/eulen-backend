@@ -65,6 +65,11 @@ class CheckResult:
     failure_reason: str | None = None
     """Why the target was lost, for `TARGET_LOST` (§14.2's `task_runs.failure_reason`)."""
 
+    credits: int = 0
+    """The Firecrawl credits the check's scrape consumed — whatever it found — so the
+    student's task is charged exactly that (§18.9). `0` where Firecrawl returned no document,
+    which it does not bill."""
+
 
 REMOVED_STATUS: str = "removed"
 """Firecrawl's own `changeTracking` verdict for a page it no longer finds (§10.10)."""
@@ -87,15 +92,17 @@ async def check(
         )
 
     scraped = await firecrawl.scrape(url, track_changes=True)
-    if scraped is None:
+    if scraped is None or not scraped.html:
         return CheckResult(
             outcome=CheckOutcome.TARGET_LOST,
             failure_reason="The page could not be fetched.",
+            credits=0 if scraped is None else scraped.credits,
         )
     if scraped.change_status == REMOVED_STATUS:
         return CheckResult(
             outcome=CheckOutcome.TARGET_LOST,
             failure_reason="The watched page reports its content as removed.",
+            credits=scraped.credits,
         )
 
     response = boundary.RawResponse(
@@ -112,22 +119,27 @@ async def check(
         return CheckResult(
             outcome=CheckOutcome.TARGET_LOST,
             failure_reason="The page returned a block or challenge page rather than content.",
+            credits=scraped.credits,
         )
     if document is None or not document.text.strip():
         return CheckResult(
             outcome=CheckOutcome.TARGET_LOST,
             failure_reason="The page no longer extracts to any readable content — it may "
             "have been restyled.",
+            credits=scraped.credits,
         )
 
     fingerprint = document.content_hash
     if known_fingerprint is not None and fingerprint == known_fingerprint:
-        return CheckResult(outcome=CheckOutcome.UNCHANGED, fingerprint=fingerprint)
+        return CheckResult(
+            outcome=CheckOutcome.UNCHANGED, fingerprint=fingerprint, credits=scraped.credits
+        )
 
     return CheckResult(
         outcome=CheckOutcome.CHANGED,
         fingerprint=fingerprint,
         excerpt=document.text[:EXCERPT_CHARACTERS],
+        credits=scraped.credits,
     )
 
 

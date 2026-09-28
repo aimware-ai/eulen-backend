@@ -13,10 +13,10 @@ answered:
 1. **Whether the route *prices* cached input differently.** It cannot be read from a
    completion: the response reports tokens, not money. It is published instead — $0.015/M
    cached against $0.06/M uncached, in the catalogue's `metadata.pricing`
-   (`eval/launch/deepinfra_cached_pricing.json`) — and `INFERENCE_CACHED_INPUT_PRICE_PER_MILLION`
-   carries it, so this run prices each layout's input and reports the saving in dollars.
-   Unset, cached input is billed at the full input rate, which can overstate a cost and
-   never understate one.
+   (`eval/launch/deepinfra_cached_pricing.json`) — and the price catalog carries it
+   (`eulen/pricing/catalog.toml`), so this run prices each layout's input and reports the
+   saving in dollars. A model catalogued with no cached rate is billed at its full input
+   rate, which can overstate a cost and never understate one.
 2. **The Council layout comparison** (§32.32, §13.3). §32.32 makes panelists differ by a
    **trailing role message** rather than by a system prompt, and calls it "the single
    largest cost lever on this surface". That is a claim with a number behind it, and this
@@ -41,20 +41,21 @@ import json
 import sys
 import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Final
 
 import httpx2
 
 from config import Environment, load_settings
-from eulen.accounts.ledger import TokenRates
 from eulen.analytics.activity import Activity
 from eulen.inference.tokens import count_text
+from eulen.pricing.catalog import ModelPrice, default_catalog
+from eulen.pricing.readiness import meter_for
 from tools.spend import (
     CACHE_BLOCK_TOKENS,
     DevelopmentSpend,
     Usage,
-    rates_from,
     recorder,
     usage_from,
 )
@@ -102,25 +103,19 @@ class Measurement:
         total = self.usage.input_tokens + self.usage.cached_input_tokens
         return None if total == 0 else self.usage.cached_input_tokens / total
 
-    def input_cost_usd(self, rates: TokenRates) -> Decimal:
-        """What this layout's *input* cost, cached tokens at their own rate.
+    def input_cost_usd(self, price: ModelPrice) -> Decimal:
+        """What this layout's *input* cost, cached tokens at their own catalogued rate.
 
         Input only, deliberately. The layouts differ in how much of the prompt the route
         can serve from cache and in nothing else; folding output in would dilute the one
         thing being compared with a number that is the same either way.
         """
-        cached_rate = (
-            rates.cached_input_per_million
-            if rates.cached_input_per_million is not None
-            else rates.input_per_million
-        )
-        million = Decimal(1_000_000)
-        return (
-            Decimal(self.usage.input_tokens) * Decimal(str(rates.input_per_million)) / million
-            + Decimal(self.usage.cached_input_tokens) * Decimal(str(cached_rate)) / million
+        return price.cost_usd(
+            input_tokens=self.usage.input_tokens,
+            cached_input_tokens=self.usage.cached_input_tokens,
         )
 
-    def as_json(self, rates: TokenRates | None = None) -> dict[str, Any]:
+    def as_json(self, price: ModelPrice | None = None) -> dict[str, Any]:
         share = self.cached_share
         rendered: dict[str, Any] = {
             "layout": self.label,
@@ -130,8 +125,8 @@ class Measurement:
             "output_tokens": self.usage.output_tokens,
             "cached_share": None if share is None else round(share, 4),
         }
-        if rates is not None:
-            rendered["input_cost_usd"] = str(self.input_cost_usd(rates))
+        if price is not None:
+            rendered["input_cost_usd"] = str(self.input_cost_usd(price))
         return rendered
 
 
@@ -236,11 +231,13 @@ async def run(*, replays: int, panelists: int, prefix_tokens: int) -> tuple[int,
         }
 
     settings = load_settings(Environment.LOCAL)
-    rates = rates_from(settings)
     if settings.inference_base_url is None or settings.inference_model is None:
         return EXIT_UNRUNNABLE, {
             "error": "The inference provider is not configured, so there is nothing to measure."
         }
+    price = meter_for(settings, default_catalog()).model_price(
+        settings.inference_model, datetime.now(UTC)
+    )
 
     from openai import AsyncOpenAI
 
@@ -280,25 +277,24 @@ async def run(*, replays: int, panelists: int, prefix_tokens: int) -> tuple[int,
         "measured_prefix_tokens": count_text(prefixes["replay"]),
         "cold_per_measurement": True,
         "cache_block_tokens": CACHE_BLOCK_TOKENS,
+        "price_version": price.version,
         "input_prices_per_million": {
-            "uncached": str(rates.input_per_million),
+            "uncached": str(price.input_per_million),
             "cached": None
-            if rates.cached_input_per_million is None
-            else str(rates.cached_input_per_million),
+            if price.cached_input_per_million is None
+            else str(price.cached_input_per_million),
         },
-        "measurements": [measurement.as_json(rates) for measurement in measurements],
-        "council_saving": _council_saving(measurements, rates),
+        "measurements": [measurement.as_json(price) for measurement in measurements],
+        "council_saving": _council_saving(measurements, price),
         # Stated rather than computed, because it cannot be computed here: the response
         # reports tokens, not money. §33.1 item 4's remaining question is a *pricing*
-        # question, and the honest output is the measured share plus the current billing
-        # assumption.
-        "cached_input_priced_separately": settings.inference_cached_input_price_per_million
-        is not None,
+        # question, and the honest output is the measured share plus the catalogued rate.
+        "cached_input_priced_separately": price.cached_input_per_million is not None,
         "spend": spend.report(),
     }
 
 
-def _council_saving(measurements: list[Measurement], rates: TokenRates) -> dict[str, Any] | None:
+def _council_saving(measurements: list[Measurement], price: ModelPrice) -> dict[str, Any] | None:
     """§32.32's claim, in money rather than in token counts.
 
     The item this tool answers decides "the size of Council's cost saving", and a cached
@@ -311,8 +307,8 @@ def _council_saving(measurements: list[Measurement], rates: TokenRates) -> dict[
     prompted = by_label.get("council_system_prompt")
     if trailing is None or prompted is None:
         return None
-    trailing_cost = trailing.input_cost_usd(rates)
-    prompted_cost = prompted.input_cost_usd(rates)
+    trailing_cost = trailing.input_cost_usd(price)
+    prompted_cost = prompted.input_cost_usd(price)
     if prompted_cost <= 0:
         return None
     return {

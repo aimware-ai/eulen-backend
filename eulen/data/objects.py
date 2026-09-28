@@ -278,7 +278,7 @@ class ObjectStorage:
         body: bytes = await asyncio.to_thread(response["Body"].read)
         return body
 
-    async def presigned_write_url(self, key: str, *, content_type: str) -> str:
+    async def presigned_write_url(self, key: str, *, content_type: str, content_length: int) -> str:
         """Issue a short-lived signed URL a client may `PUT` one object to (§26.2, §4.3).
 
         **Why an upload does not go through the API.** A 200 MB lecture recording streamed
@@ -294,6 +294,13 @@ class ObjectStorage:
         guarantee — the sniffer is the guarantee — but binding it means the stored object's
         metadata and the row agree.
 
+        **`content_length` is bound into the signature too, and that one is a guarantee.** A
+        `PUT` of any other length fails the signature, so the size the endpoint checked —
+        against the type's cap and the student's storage quota — is the size that lands.
+        Unbound, a client could declare a kilobyte and store gigabytes: every check before
+        the upload would have been made against a number the bucket never enforced, and the
+        storage bill would have been the one thing nothing bounded (§18.9).
+
         **This function performs no ownership check and must never be called before one**, the
         same rule `presigned_read_url` carries: it signs whatever key it is given, and the
         check that this student may write this row belongs to the endpoint, where the identity
@@ -302,7 +309,12 @@ class ObjectStorage:
         return await asyncio.to_thread(
             self.client.generate_presigned_url,
             "put_object",
-            Params={"Bucket": self.bucket, "Key": key, "ContentType": content_type},
+            Params={
+                "Bucket": self.bucket,
+                "Key": key,
+                "ContentType": content_type,
+                "ContentLength": content_length,
+            },
             ExpiresIn=self._presigned_ttl,
         )
 

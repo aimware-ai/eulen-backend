@@ -128,8 +128,9 @@ import asyncio
 import logging
 import re
 import time
+import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Final, Protocol
@@ -139,11 +140,11 @@ import httpx2
 
 from config.base import WebSearchProvider
 from eulen.accounts import subscriptions
-from eulen.accounts.credits import CreditService
-from eulen.accounts.ledger import Purpose
+from eulen.accounts.credits import CreditService, VendorUse
+from eulen.accounts.ledger import Purpose, Reservation
 from eulen.accounts.metering import Action
 from eulen.accounts.models import User
-from eulen.analytics.vendors import billed_as
+from eulen.analytics.vendors import Vendor, billed_as
 from eulen.data.engine import Database
 from eulen.knowledge.external import boundary
 from eulen.knowledge.external.cache import WebCache
@@ -160,6 +161,7 @@ from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReas
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import Reranker
 from eulen.knowledge.sources import SourceKind, SourceOutcome, SourceRequest, principal
+from eulen.pricing.units import hold_credits, usd_of
 
 logger = logging.getLogger(__name__)
 
@@ -364,7 +366,12 @@ class TavilySearch:
             return ()
         payload = await asyncio.wait_for(
             self._resolve().search(
-                query=query.strip(), max_results=limit, language=_primary_subtag(language)
+                query=query.strip(),
+                max_results=limit,
+                language=_primary_subtag(language),
+                # Named rather than left to the server's default: a basic search is one
+                # credit and an advanced one two, and the charge is one (§18.6).
+                search_depth="basic",
             ),
             timeout=timeout,
         )
@@ -556,8 +563,21 @@ class WebSearchSource:
         Eulen calling a vendor — no incident, no legal takedown, no vendor request. This is
         that fact, and it lives in the rung because §32.44 makes availability a source's own
         answer.
+
+        **And a provider Eulen cannot price is not available** (§18.3). A student is charged
+        exactly what their search cost, which needs a catalogued rate for the provider that
+        bills it; without one the rung is `absent` rather than a search nobody can charge
+        for.
         """
-        return self._provider.available() and self._provider.name not in self._disabled
+        return (
+            self._provider.available()
+            and self._provider.name not in self._disabled
+            and self._priced(datetime.now(UTC))
+        )
+
+    def _priced(self, at: datetime) -> bool:
+        vendor = billed_as(self._provider.name)
+        return vendor is None or self._credits.prices_vendor(vendor, at)
 
     async def search(self, request: SourceRequest) -> SourceOutcome:
         """Discover, meter, fetch, extract, rank (§10.9, §18.2, §21.4, §32.73).
@@ -606,7 +626,7 @@ class WebSearchSource:
             return await self._consult_metered(request, started)
 
     async def _consult_metered(self, request: SourceRequest, started: float) -> SourceOutcome:
-        """The credit reservation, the consult, and the settlement (§18.5)."""
+        """The hold, the consult, and the exact charge (§18.5, §18.6)."""
         reservation = await self._reserve(request)
         if reservation is None:
             return SourceOutcome(
@@ -616,10 +636,13 @@ class WebSearchSource:
                 not_checked_reason=NotCheckedReason.QUOTA_EXHAUSTED,
             )
 
+        meter = SearchMeter(
+            credits=self._credits, database=self._database, request=request, reservation=reservation
+        )
         performed = False
         try:
             passages = await asyncio.wait_for(
-                self._consult(request, reservation), timeout=request.deadline_seconds
+                self._consult(request, meter), timeout=request.deadline_seconds
             )
             performed = True
         except TimeoutError:
@@ -636,11 +659,11 @@ class WebSearchSource:
             )
             passages = ()
         finally:
-            # §18.5: a failed call releases its reservation minus work performed, and a call
-            # that never reached a provider performed none. A completed search is settled at
-            # its full weight, because for a non-model action the weight *is* the cost —
-            # there are no tokens to reconcile against (§18.3, §18.6).
-            await self._settle(request, reservation, performed=performed)
+            # §18.6: charged exactly what the search and its reads cost. A search that failed
+            # after reaching the vendor was still billed, and whether the failure was Eulen's
+            # or the provider's, the student is not charged for it (§20.5): it is released,
+            # and what it had cost is recorded as Eulen's.
+            await self._settle(request, meter.reservation, meter.uses, performed=performed)
 
         if not performed:
             return self._outcome(CapabilityState.ERROR, (), started)
@@ -674,23 +697,27 @@ class WebSearchSource:
             enabled = bool(user is not None and user.web_search_enabled)
         return None if enabled else NotCheckedReason.NOT_ENTITLED
 
-    async def _reserve(self, request: SourceRequest) -> Any:
-        """Reserve one web-search call against §18.2's separate pool.
+    async def _reserve(self, request: SourceRequest) -> Reservation | None:
+        """Hold one search against §18.2's separate pool (§18.5).
 
-        Reserved before the work, per §18.5, so the cost is bounded by admission rather than
-        discovered at settle time. A refusal is not an error and does not surface as one: the
-        rung is skipped with `quota_exhausted` and the descent carries on.
+        The hold is the discovery call at the provider's catalogued price and nothing more:
+        every billed read the search goes on to make is held just before it is made
+        (`SearchMeter`), so a window too small for a hosted read still buys the search. A
+        refusal is not an error and does not surface as one: the rung is skipped with
+        `quota_exhausted` and the descent carries on.
         """
         user_id = principal(request)
         if user_id is None:
             return None
+        now = datetime.now(UTC)
         async with self._database.session() as session:
             subscription = await subscriptions.resolve(session, user_id)
             admission = await self._credits.reserve(
                 session,
                 subscription,
                 action=Action.WEB_SEARCH_CALL,
-                now=datetime.now(UTC),
+                now=now,
+                hold=hold_credits(usd_of(self._discovery_credits(now))),
             )
         if admission.reservation is None:
             logger.info(
@@ -699,26 +726,43 @@ class WebSearchSource:
             )
         return admission.reservation
 
-    async def _settle(self, request: SourceRequest, reservation: Any, *, performed: bool) -> None:
-        """Close the reservation out (§18.5, §18.6).
+    def _discovery_credits(self, at: datetime) -> Decimal:
+        """What the discovery call costs, in credits: one request or one basic-search credit
+        at the provider's catalogued price, and nothing where the provider bills nothing."""
+        vendor = billed_as(self._provider.name)
+        return Decimal(0) if vendor is None else self._credits.vendor_credits(vendor, 1, at)
 
-        `performed_credits` is the whole reservation on success and zero on failure. There is
-        no middle value and no token reconciliation, because a web-search call is not a model
-        call: §18.3 gives it a fixed weight, and that weight is what it costs when it happens.
-        """
+    async def _settle(
+        self,
+        request: SourceRequest,
+        reservation: Reservation,
+        uses: Sequence[VendorUse],
+        *,
+        performed: bool,
+    ) -> None:
+        """Charge the search exactly, or release it (§18.5, §18.6)."""
         user_id = principal(request)
         if user_id is None:
             return
         try:
             async with self._database.session() as session:
                 subscription = await subscriptions.resolve(session, user_id)
-                await self._credits.release(
-                    session,
-                    subscription,
-                    reservation=reservation,
-                    performed_credits=reservation.credits if performed else Decimal(0),
-                    at=datetime.now(UTC),
-                )
+                if performed and uses:
+                    await self._credits.settle(
+                        session,
+                        subscription,
+                        reservation=reservation,
+                        vendor=uses,
+                        at=datetime.now(UTC),
+                    )
+                else:
+                    await self._credits.release(
+                        session,
+                        subscription,
+                        reservation=reservation,
+                        vendor=uses,
+                        at=datetime.now(UTC),
+                    )
         except Exception:
             # Metering must not fail a turn that has already run, which is the same posture
             # §25.2's cost stream takes: measuring work is not allowed to gate it.
@@ -728,7 +772,7 @@ class WebSearchSource:
                 extra={"retrieval_source": self.kind.value},
             )
 
-    async def _consult(self, request: SourceRequest, reservation: Any) -> tuple[Passage, ...]:
+    async def _consult(self, request: SourceRequest, meter: SearchMeter) -> tuple[Passage, ...]:
         query = request.hint.strip() if request.hint else request.query
         results = await self._provider.search(
             query,
@@ -736,12 +780,17 @@ class WebSearchSource:
             limit=max(MAX_FETCHES, request.wanted),
             timeout=request.deadline_seconds * DISCOVERY_TIMEOUT_MARGIN,
         )
-        await self._record_vendor_call(request, reservation)
+        # Recorded after the provider returns and before anything is read from the result: a
+        # search that matched nothing is billed exactly as one that matched ten, so the unit
+        # is the request. A call that raised is not recorded — a refusal is not an invoice.
+        vendor = billed_as(self._provider.name)
+        if vendor is not None:
+            meter.record(vendor, 1)
         if not results:
             return ()
 
         now = datetime.now(UTC)
-        documents = await self._read(results[:MAX_FETCHES], now=now)
+        documents = await self._read(results[:MAX_FETCHES], now=now, meter=meter)
         if not documents:
             return ()
 
@@ -770,52 +819,8 @@ class WebSearchSource:
         reranked = await self._reranker.rerank(request.query, passages)
         return tuple(reranked[: max(1, request.wanted)])
 
-    async def _record_vendor_call(self, request: SourceRequest, reservation: Any) -> None:
-        """File the vendor's own invoice line for the discovery call just made (§18.9).
-
-        **After the provider returns, and before anything is read from the result.** A
-        search that matched nothing is billed exactly as one that matched ten, so the unit
-        is the request; short-circuiting on an empty result set before recording would
-        understate the vendor by every fruitless query, which is the query a student is most
-        likely to repeat. A call that raised is not recorded, because a refusal — a `429`, a
-        rejected credential — is not an invoice line, and a call the pacer stopped never
-        reached this method at all.
-
-        **This changes what the register knows and not what the student pays.** §18.3 gives
-        a web-search call a fixed weight and `_settle` charges exactly that; the row written
-        here moves no bucket. It carries the turn's user and reservation so §18.9's
-        attribution rule is visible against the same reservation the weight settled under.
-
-        The vendor is resolved from the provider's own name, which is the pacing table's
-        name, which is the ledger's wire value — one identity, so a join is possible. A
-        provider that bills nothing yields `None` and nothing is recorded.
-        """
-        vendor = billed_as(self._provider.name)
-        if vendor is None:
-            return
-        user_id = principal(request)
-        try:
-            await self._credits.record_vendor_call(
-                vendor=vendor,
-                units=1,
-                purpose=Purpose.CHAT,
-                at=datetime.now(UTC),
-                user_id=user_id,
-                reservation_id=getattr(reservation, "id", None),
-                action=Action.WEB_SEARCH_CALL,
-            )
-        except Exception:
-            # Same posture as `_settle` and as the stream itself (§32.44): measuring a
-            # turn's cost is never allowed to fail the turn. A dropped row costs a gap in an
-            # aggregate; a raised exception here would cost the student their answer.
-            logger.warning(
-                "Web-search vendor spend could not be recorded",
-                exc_info=True,
-                extra={"retrieval_source": self.kind.value, "provider_vendor": vendor.value},
-            )
-
     async def _read(
-        self, results: Sequence[SearchResult], *, now: datetime
+        self, results: Sequence[SearchResult], *, now: datetime, meter: SearchMeter
     ) -> tuple[boundary.ExtractedDocument, ...]:
         """Cache, then ladder, then boundary — for each discovered URL (§10.10, §21.4).
 
@@ -846,7 +851,7 @@ class WebSearchSource:
                 # §10.10: a `removed` page is not served stale and not silently refetched.
                 continue
 
-            document = await self._fetch(result.url)
+            document = await self._fetch(result.url, meter)
             if document is None:
                 continue
             documents.append(document)
@@ -854,7 +859,7 @@ class WebSearchSource:
                 await self._cache.store(session, document, now=now)
         return tuple(documents)
 
-    async def _fetch(self, url: str) -> boundary.ExtractedDocument | None:
+    async def _fetch(self, url: str, meter: SearchMeter) -> boundary.ExtractedDocument | None:
         """One URL, down the ladder and through the choke point.
 
         Every exception class here is a different honest outcome, and none of them is worth
@@ -864,7 +869,7 @@ class WebSearchSource:
         contributes nothing, and the rung continues.
         """
         try:
-            response = await self._ladder.fetch(url)
+            response = await self._ladder.fetch(url, meter=meter)
         except AuthenticationWallError:
             logger.info("A result is behind authentication; not bypassed", extra={"fetch_url": url})
             return None
@@ -892,6 +897,65 @@ class WebSearchSource:
                 },
             )
             return None
+
+
+@dataclass(slots=True)
+class SearchMeter:
+    """One search's hold, grown a billed read at a time, and everything it consumed
+    (§18.5, §18.6) — the `LadderMeter` the fetch ladder asks before each billed rung.
+
+    A read is held at its bound just before it is made — `FirecrawlClient.scrape_credit_bound`
+    credits, `FetchLadder.browser_bound` minutes — by topping up this search's own
+    reservation, and a read the student's web-search window cannot hold is never made: the
+    ladder stops beneath it. What each call consumed is recorded as it happens, so a search
+    that raises halfway is still charged, or released, for exactly what it reached.
+    """
+
+    credits: CreditService
+    database: Database
+    request: SourceRequest
+    reservation: Reservation
+    uses: list[VendorUse] = field(default_factory=list)
+
+    async def approve(self, vendor: Vendor, bound: int) -> bool:
+        user_id = principal(self.request)
+        if user_id is None:  # pragma: no cover — a metered search always has its student
+            return False
+        now = datetime.now(UTC)
+        if await self.credits.fuse.closed(vendor.value, now):
+            logger.info(
+                "A billed rung's account has reached its daily spend ceiling; the ladder "
+                "stops beneath it",
+                extra={"provider_vendor": vendor.value},
+            )
+            return False
+        amount = hold_credits(usd_of(self.credits.vendor_credits(vendor, bound, now)))
+        async with self.database.session() as session:
+            subscription = await subscriptions.resolve(session, user_id)
+            extended = await self.credits.top_up(
+                session, subscription, reservation=self.reservation, amount=amount, now=now
+            )
+        if extended is None:
+            logger.info(
+                "The web-search window cannot hold another billed read; the ladder stops "
+                "beneath it",
+                extra={"provider_vendor": vendor.value},
+            )
+            return False
+        self.reservation = extended
+        return True
+
+    def record(self, vendor: Vendor, units: int) -> None:
+        if units > 0:
+            self.uses.append(
+                VendorUse(
+                    vendor=vendor,
+                    units=units,
+                    purpose=Purpose.CHAT,
+                    occurred_at=datetime.now(UTC),
+                    step_key=uuid.uuid4().hex,
+                )
+            )
 
 
 def build_provider(

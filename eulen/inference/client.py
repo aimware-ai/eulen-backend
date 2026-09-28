@@ -42,7 +42,8 @@ import asyncio
 import logging
 import re
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime
 from enum import StrEnum
 from typing import Any, Final
 
@@ -233,10 +234,25 @@ class Usage:
     about.
     """
 
-    def as_model_call(self, purpose: Purpose) -> ModelCall:
-        """This call's contribution to the ledger (§25.2)."""
+    model_served: str | None = None
+    """The model the provider reports having run (`response.model`), which is what the call
+    is priced by (`eulen.pricing.meter`). `None` where the response did not say."""
+
+    def as_model_call(
+        self,
+        purpose: Purpose,
+        *,
+        model_requested: str,
+        occurred_at: datetime,
+        provider_request_id: str | None = None,
+    ) -> ModelCall:
+        """This call's contribution to the ledger (§25.2), priced at `occurred_at`."""
         return ModelCall(
             purpose=purpose,
+            model_requested=model_requested,
+            model_served=self.model_served,
+            occurred_at=occurred_at,
+            provider_request_id=provider_request_id,
             input_tokens=self.input_tokens,
             cached_input_tokens=self.cached_input_tokens,
             output_tokens=self.output_tokens,
@@ -308,6 +324,24 @@ class Completion:
 
 
 @dataclass(frozen=True, slots=True)
+class Embedding:
+    """One embedding call's vectors, and what it consumed."""
+
+    vectors: tuple[list[float], ...]
+    usage: Usage
+    model_requested: str
+
+    def as_model_call(
+        self, purpose: Purpose, *, occurred_at: datetime, step_key: str | None = None
+    ) -> ModelCall:
+        """This call's ledger contribution: input tokens only, priced at `occurred_at`."""
+        call = self.usage.as_model_call(
+            purpose, model_requested=self.model_requested, occurred_at=occurred_at
+        )
+        return call if step_key is None else replace(call, step_key=step_key)
+
+
+@dataclass(frozen=True, slots=True)
 class ContentDelta:
     """A fragment of the answer."""
 
@@ -360,11 +394,12 @@ class _ToolCallAccumulator:
         return ToolCall(id=self.id, name=self.name, arguments=self.arguments)
 
 
-def usage_from(usage: CompletionUsage | None) -> Usage | None:
+def usage_from(usage: CompletionUsage | None, *, model_served: str | None = None) -> Usage | None:
     """Read §9.3's `usage` block, splitting cached input out of the prompt total.
 
     The reasoning breakdown is read the same defensive way as the cached one: both details
     objects are optional on this route, and both are absent on some real responses.
+    `model_served` is the response's own `model`, carried so the call is priced by what ran.
     """
     if usage is None:
         return None
@@ -377,6 +412,7 @@ def usage_from(usage: CompletionUsage | None) -> Usage | None:
         cached_input_tokens=cached,
         output_tokens=usage.completion_tokens,
         reasoning_tokens=reasoning,
+        model_served=model_served or None,
     )
 
 
@@ -445,6 +481,7 @@ class InferenceClient:
         stream_deadline_seconds: float | None = None,
         max_retries: int,
         attachment_byte_budget: int,
+        max_output_tokens: Mapping[str, int],
         http_client: httpx.AsyncClient | None = None,
     ) -> None:
         """`http_client` is the seam §29.3's recorded fixtures reach this client through.
@@ -461,6 +498,10 @@ class InferenceClient:
         self._timeout = timeout_seconds
         self._attachment_byte_budget = attachment_byte_budget
         self._stream_deadline = stream_deadline_seconds
+        missing = set(ReasoningEffort) - set(max_output_tokens)
+        if missing:
+            raise ValueError(f"No output cap for efforts {sorted(missing)}.")
+        self._max_output_tokens = dict(max_output_tokens)
         self._client: AsyncOpenAI | None = None
         if base_url is not None and model is not None:
             self._client = AsyncOpenAI(
@@ -530,6 +571,10 @@ class InferenceClient:
             # The wire vocabulary is this backend's responsibility, not the SDK's (§9.2).
             "extra_body": {"reasoning_effort": request.effort.value},
             "extra_headers": self.request_headers(request.purpose),
+            # The hard output bound every call carries (§18.5): what makes every call's cost,
+            # and every hold, a number known before the call is made. Reasoning tokens count
+            # against it, because the route reports them inside `completion_tokens`.
+            "max_tokens": self.max_output_tokens(request.effort),
         }
         if request.tools:
             body["tools"] = [tool.as_wire() for tool in request.tools]
@@ -538,6 +583,13 @@ class InferenceClient:
         if request.response_format is not None:
             body["response_format"] = dict(request.response_format)
         return body
+
+    def max_output_tokens(self, effort: str) -> int:
+        """The `max_tokens` a call at wire effort `effort` carries (`eulen.pricing.bounds`)."""
+        try:
+            return self._max_output_tokens[effort]
+        except KeyError:
+            raise ValueError(f"No output cap is configured for wire effort {effort!r}.") from None
 
     def prepare(self, request: InferenceRequest) -> dict[str, Any]:
         """§9.3's ordering: capability, then credential, then payload."""
@@ -559,7 +611,7 @@ class InferenceClient:
         except openai.OpenAIError as error:
             raise translate(error) from error
 
-        usage = usage_from(response.usage)
+        usage = usage_from(response.usage, model_served=response.model)
         if usage is None:
             raise WireContractViolationError(
                 "The provider returned no usage block, so this call cannot be settled "
@@ -603,6 +655,7 @@ class InferenceClient:
         usage: Usage | None = None
         finish_reason: str | None = None
         provider_request_id: str | None = None
+        served: str | None = None
 
         try:
             # §20.5's honest failure needs a bound the transport does not give it. `httpx`
@@ -616,7 +669,8 @@ class InferenceClient:
                 )
                 async for chunk in chunks:
                     provider_request_id = provider_request_id or chunk.id
-                    chunk_usage = usage_from(chunk.usage)
+                    served = served or chunk.model or None
+                    chunk_usage = usage_from(chunk.usage, model_served=chunk.model or served)
                     if chunk_usage is not None:
                         usage = chunk_usage
                     for event in self._consume(chunk, content, reasoning, accumulated):
@@ -686,7 +740,7 @@ class InferenceClient:
                     state.arguments += call.function.arguments
         return events
 
-    async def embed(self, texts: Sequence[str], *, model: str) -> tuple[list[float], ...]:
+    async def embed(self, texts: Sequence[str], *, model: str) -> Embedding:
         """Embed one or more strings (§11.2's secondary ranking arm, §32.14).
 
         On this client rather than in the memory layer, because everything §9.3 requires
@@ -699,10 +753,12 @@ class InferenceClient:
         and the embedding model are two separate configuration values (§30.3), and a
         client that carried one would invite the other to be hardcoded beside it.
 
-        No `usage` requirement here, unlike a chat call. An embedding is not a metered
-        student action — memory work is billed to its triggering turn through `w_aux`
-        (§18.3, §18.9) — so there is no settle to reconcile against and nothing to raise
-        a wire-contract violation over.
+        **The `usage` block is required, exactly as a chat call's is.** An embedding is a
+        billed call like any other — DeepInfra prices it per input token — and it is charged
+        to whatever caused it: the turn whose query it embeds, the upload whose chunks it
+        embeds, the fact a turn remembered (§18.9). Without the provider's count it could not
+        be charged, so a response without one is a contract violation, which every embedding
+        caller already degrades on (§11.6).
         """
         if self._client is None:
             raise InferenceNotConfiguredError
@@ -711,7 +767,21 @@ class InferenceClient:
             response = await self.sdk.embeddings.create(model=model, input=list(texts))
         except openai.OpenAIError as error:
             raise translate(error) from error
-        return tuple(item.embedding for item in response.data)
+        if response.usage is None:
+            raise WireContractViolationError(
+                "The provider returned no usage block for an embedding, so it cannot be "
+                "charged (§18.9)."
+            )
+        return Embedding(
+            vectors=tuple(item.embedding for item in response.data),
+            usage=Usage(
+                input_tokens=response.usage.prompt_tokens,
+                cached_input_tokens=0,
+                output_tokens=0,
+                model_served=response.model or None,
+            ),
+            model_requested=model,
+        )
 
     async def probe(self) -> None:
         """Readiness's provider probe (§25.5, §18.9).
@@ -740,6 +810,7 @@ __all__ = [
     "ContentDelta",
     "CredentialError",
     "CredentialReference",
+    "Embedding",
     "Finished",
     "InferenceClient",
     "InferenceError",

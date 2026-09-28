@@ -99,7 +99,7 @@ def test_the_internal_rung_is_cheaper_than_anything_a_student_can_select() -> No
     """What "reasoning is pure waste on a classifier" buys once `none` is off the table.
 
     A router still costs something; it costs strictly less than any turn a student pays
-    for, which is what keeps `w_aux` small (§18.3, §32.68).
+    for, which keeps its share of every turn's charge small (§18.6).
     """
     order = [member.value for member in ReasoningEffort]
 

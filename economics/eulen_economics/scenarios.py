@@ -190,30 +190,65 @@ def scenario_feature_eligibility(
 
 
 # ---------------------------------------------------------------------------
-# Scenario 5: safety-margin sensitivity sweep
+# Scenario 5: provider-price sensitivity
 # ---------------------------------------------------------------------------
 
 
 @dataclass
-class SafetyMarginSweepScenario:
-    padding_fractions: list[float]
-    tier_capacities_by_padding: dict[float, dict[str, TierBucketCapacities]]
+class PriceSensitivityScenario:
+    """What a provider price change does under a fixed-dollar credit.
+
+    A turn is charged its exact cost, so the price moves how many turns a window buys
+    and never what a window costs: the worst-case monthly cost per tier is the same in
+    every row, and that invariance is the property this sweep exists to show.
+    """
+
+    multipliers: list[float]
+    credits_per_medium_turn: dict[float, float]
+    turns_per_5d_window: dict[float, dict[str, float]]
+    worst_case_monthly_cogs_usd: dict[float, dict[str, float]]
 
 
-def scenario_safety_margin_sweep(
+def scenario_price_sensitivity(
     config: EulenEconomicConfig,
-    padding_fractions: list[float] | None = None,
-) -> SafetyMarginSweepScenario:
-    if not padding_fractions:
-        padding_fractions = [0.0, 0.20, 0.35, 0.50]
-    results = {}
-    for pad in padding_fractions:
-        swept_config = config.model_copy(
-            update={"safety_margin": config.safety_margin.model_copy(update={"padding_fraction": pad})}
+    multipliers: list[float] | None = None,
+) -> PriceSensitivityScenario:
+    if not multipliers:
+        multipliers = [0.25, 0.5, 1.0, 2.0, 4.0]
+    pricing = config.deepinfra_pricing
+    credits: dict[float, float] = {}
+    turns: dict[float, dict[str, float]] = {}
+    worst: dict[float, dict[str, float]] = {}
+    for multiplier in multipliers:
+        cached = pricing.cached_input_price_per_million
+        swept = config.model_copy(
+            update={
+                "deepinfra_pricing": pricing.model_copy(
+                    update={
+                        "input_price_per_million": pricing.input_price_per_million * multiplier,
+                        "output_price_per_million": pricing.output_price_per_million * multiplier,
+                        "cached_input_price_per_million": (
+                            None if cached is None else cached * multiplier
+                        ),
+                    }
+                )
+            }
         )
-        results[pad] = all_tier_capacities(swept_config)
-    return SafetyMarginSweepScenario(
-        padding_fractions=list(padding_fractions), tier_capacities_by_padding=results
+        per_turn = cost_table(swept)["medium_reasoning_message"]["credit_cost"]
+        capacities = all_tier_capacities(swept)
+        credits[multiplier] = per_turn
+        turns[multiplier] = {
+            name: cap.bucket_5d_credits / per_turn for name, cap in capacities.items()
+        }
+        worst[multiplier] = {
+            name: cap.monthly_credit_budget * cap.cost_per_credit_usd
+            for name, cap in capacities.items()
+        }
+    return PriceSensitivityScenario(
+        multipliers=list(multipliers),
+        credits_per_medium_turn=credits,
+        turns_per_5d_window=turns,
+        worst_case_monthly_cogs_usd=worst,
     )
 
 
@@ -414,7 +449,7 @@ class FullScenarioSuite:
     deep_research_on_mach: TierEligibilityScenario
     council_on_mach: TierEligibilityScenario
     council_on_escape: TierEligibilityScenario
-    safety_margin_sweep: SafetyMarginSweepScenario
+    price_sensitivity: PriceSensitivityScenario
     overage_markup_sweep: OverageMarkupScenario
     web_search_cap_sweep: WebSearchCapSweep
     exam_period_concurrency: ConcurrencyScenario
@@ -435,7 +470,7 @@ def run_all_scenarios(config: EulenEconomicConfig | None = None) -> FullScenario
     deep_research_on_mach = scenario_feature_eligibility(cfg, "deep_research", "mach")
     council_on_mach = scenario_feature_eligibility(cfg, "council", "mach")
     council_on_escape = scenario_feature_eligibility(cfg, "council", "escape")
-    safety_margin_sweep = scenario_safety_margin_sweep(cfg)
+    price_sensitivity = scenario_price_sensitivity(cfg)
     overage_markup_sweep = scenario_overage_markup_sweep(cfg)
     web_search_cap_sweep = scenario_web_search_cap_sweep(cfg)
     exam_period_concurrency = scenario_exam_period_concurrency(cfg)
@@ -449,7 +484,7 @@ def run_all_scenarios(config: EulenEconomicConfig | None = None) -> FullScenario
         deep_research_on_mach=deep_research_on_mach,
         council_on_mach=council_on_mach,
         council_on_escape=council_on_escape,
-        safety_margin_sweep=safety_margin_sweep,
+        price_sensitivity=price_sensitivity,
         overage_markup_sweep=overage_markup_sweep,
         web_search_cap_sweep=web_search_cap_sweep,
         exam_period_concurrency=exam_period_concurrency,

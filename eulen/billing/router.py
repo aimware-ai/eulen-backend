@@ -43,6 +43,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 
 from eulen.accounts import errors
+from eulen.accounts.buckets import overage_purchases_blocked
 from eulen.accounts.dependencies import PrincipalDep, runtime_of
 from eulen.accounts.institutions import institution_of, redeem
 from eulen.accounts.subscriptions import (
@@ -225,6 +226,9 @@ async def buy_overage(
     price_id = runtime.gateway.overage_price_id
     if price_id is None or not runtime.gateway.can_checkout:
         raise errors.billing_unavailable()
+    async with runtime_of(request).database.session() as session:
+        if await overage_purchases_blocked(session, principal.user_id):
+            raise errors.overage_unavailable()
 
     subscription = principal.entitlements.subscription
     url = await runtime.gateway.checkout_session(

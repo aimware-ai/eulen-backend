@@ -23,6 +23,8 @@ import pytest
 from fastapi import FastAPI
 from sqlalchemy import select
 
+from eulen.accounts.buckets import BucketEngine
+from eulen.accounts.credits import CreditService
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.agent import tasks
@@ -39,10 +41,12 @@ from eulen.agent.models import (
     TaskStatus,
 )
 from eulen.agent.runtime import AgentRuntime
+from eulen.analytics.vendors import Vendor
 from eulen.chat.models import Message, MessageRole
+from eulen.data.redis import RedisConnection
 from eulen.knowledge.external.firecrawl import FirecrawlClient, ScrapedPage
 from eulen.retention.models import Notification, NotificationCategory
-from tests.conftest import StubIdentityProvider, bearer
+from tests.conftest import StubIdentityProvider, bearer, catalog_pricing
 from tests.eulen.agent.conftest import (
     Provider,
     RecordingQueue,
@@ -73,15 +77,23 @@ class _Firecrawl:
     def is_configured(self) -> bool:
         return True
 
+    @property
+    def scrape_credit_bound(self) -> int:
+        """What a check's hold is sized at: the page and four PDF pages."""
+        return 5
+
     async def scrape(self, url: str, *, track_changes: bool = False) -> ScrapedPage | None:
         self.fetched.append(url)
         return self.page
 
 
 def _collaborators(
-    runtime: AgentRuntime, firecrawl: _Firecrawl | FirecrawlClient | None = None
+    runtime: AgentRuntime,
+    firecrawl: _Firecrawl | FirecrawlClient | None = None,
+    metering: CreditService | None = None,
 ) -> tasks.TaskCollaborators:
-    """Exactly the collaborators `eulen/worker.py` parks under `CONTEXT_TASKS`."""
+    """Exactly the collaborators `eulen/worker.py` parks under `CONTEXT_TASKS` — with a
+    credit service that prices Firecrawl where a test fetches through it (`priced`)."""
     return tasks.TaskCollaborators(
         database=runtime.database,
         client=runtime.client,
@@ -92,7 +104,26 @@ def _collaborators(
         notifications=runtime.notifications,
         notifier=runtime.notifier,
         settings=runtime.settings,
-        credits=runtime.credits,
+        credits=metering if metering is not None else runtime.credits,
+    )
+
+
+@pytest.fixture
+def priced(agent: AgentRuntime, redis: RedisConnection) -> CreditService:
+    """The runtime's credit service, over a catalog that prices Firecrawl.
+
+    A monitoring check is a Firecrawl scrape charged to its student (§18.9), and the shipped
+    catalog carries no Firecrawl price — so in production the runtime never configures the
+    scraper, and a check reports no fetch capability. These tests fetch through a double,
+    which needs the price the production path would have.
+    """
+    return CreditService(
+        agent.settings,
+        BucketEngine(redis),
+        agent.credits.stream,
+        database=agent.database,
+        overage_purchasable=False,
+        catalog=catalog_pricing(Vendor.FIRECRAWL, "1"),
     )
 
 
@@ -219,13 +250,14 @@ async def test_a_target_that_cannot_be_fetched_is_a_degraded_result_then_a_self_
     identity: StubIdentityProvider,
     subscribe: Subscribe,
     agent: AgentRuntime,
+    priced: CreditService,
 ) -> None:
     """§14.3: never "nothing new" for a target that is gone. Each failure reaches the
     student as a degraded result, and after `monitoring_max_consecutive_failures` of them
     the task pauses itself rather than failing forever in silence."""
     user_id = await _student(api, identity, subscribe)
     task_id, _ = await _task(api)
-    collaborators = _collaborators(agent, _Firecrawl(None))
+    collaborators = _collaborators(agent, _Firecrawl(None), priced)
     limit = agent.settings.monitoring_max_consecutive_failures
 
     for attempt in range(1, limit + 1):
@@ -252,7 +284,11 @@ async def test_an_unconfigured_fetch_capability_is_reported_rather_than_read_as_
     await _student(api, identity, subscribe)
     task_id, _ = await _task(api)
 
-    await _run_next(agent, task_id, _collaborators(agent, FirecrawlClient(None, timeout_seconds=5)))
+    await _run_next(
+        agent,
+        task_id,
+        _collaborators(agent, FirecrawlClient(None, timeout_seconds=5, pdf_max_pages=4)),
+    )
 
     [run, _] = await _runs(agent, task_id)
     assert run.failure_reason is not None
@@ -265,12 +301,13 @@ async def test_a_changed_page_is_digested_into_the_thread_and_an_unchanged_one_i
     subscribe: Subscribe,
     agent: AgentRuntime,
     provider: Provider,
+    priced: CreditService,
 ) -> None:
     user_id = await _student(api, identity, subscribe)
     task_id, thread_id = await _task(api)
     provider.say(AGENT_TASK, answer("The midterm has moved to week nine."))
     firecrawl = _Firecrawl(ScrapedPage(url=URL, html=PAGE))
-    collaborators = _collaborators(agent, firecrawl)
+    collaborators = _collaborators(agent, firecrawl, priced)
 
     assert await _run_next(agent, task_id, collaborators) == "ok"
 
@@ -302,6 +339,7 @@ async def test_a_digest_the_provider_could_not_write_surfaces_the_raw_excerpt(
     subscribe: Subscribe,
     agent: AgentRuntime,
     provider: Provider,
+    priced: CreditService,
 ) -> None:
     """The change is the fact, and it is not lost because the phrasing call failed."""
     await _student(api, identity, subscribe)
@@ -309,7 +347,7 @@ async def test_a_digest_the_provider_could_not_write_surfaces_the_raw_excerpt(
     provider.fail(AGENT_TASK)
 
     await _run_next(
-        agent, task_id, _collaborators(agent, _Firecrawl(ScrapedPage(url=URL, html=PAGE)))
+        agent, task_id, _collaborators(agent, _Firecrawl(ScrapedPage(url=URL, html=PAGE)), priced)
     )
 
     [run, _] = await _runs(agent, task_id)
@@ -510,6 +548,7 @@ async def test_a_monitoring_digest_and_a_research_query_carry_the_skill_too(
     subscribe: Subscribe,
     agent: AgentRuntime,
     provider: Provider,
+    priced: CreditService,
 ) -> None:
     user_id = await _student(api, identity, subscribe)
     skill_id = await _skill(agent, user_id, status=SkillStatus.ACTIVE)
@@ -524,7 +563,9 @@ async def test_a_monitoring_digest_and_a_research_query_carry_the_skill_too(
     provider.say(AGENT_TASK, answer("A digest."))
 
     await _run_next(
-        agent, monitoring_id, _collaborators(agent, _Firecrawl(ScrapedPage(url=URL, html=PAGE)))
+        agent,
+        monitoring_id,
+        _collaborators(agent, _Firecrawl(ScrapedPage(url=URL, html=PAGE)), priced),
     )
     await _run_next(agent, research_id, _collaborators(agent))
 

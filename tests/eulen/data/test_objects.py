@@ -342,7 +342,7 @@ async def test_a_presigned_put_uploads_and_a_presigned_get_reads_it_back(
     key = content_addressed_key(StoragePrefix.ATTACHMENT, sha256_digest(data))
     written.append(key)
 
-    url = await storage.presigned_write_url(key, content_type=TEXT_PLAIN)
+    url = await storage.presigned_write_url(key, content_type=TEXT_PLAIN, content_length=len(data))
     async with httpx2.AsyncClient() as http:
         upload = await http.put(url, content=data, headers={"Content-Type": TEXT_PLAIN})
 
@@ -363,11 +363,31 @@ async def test_a_presigned_put_binds_the_content_type_it_was_signed_for(
     data = _unique_bytes()
     key = content_addressed_key(StoragePrefix.ATTACHMENT, sha256_digest(data))
 
-    url = await storage.presigned_write_url(key, content_type=TEXT_PLAIN)
+    url = await storage.presigned_write_url(key, content_type=TEXT_PLAIN, content_length=len(data))
     async with httpx2.AsyncClient() as http:
         response = await http.put(url, content=data, headers={"Content-Type": "application/pdf"})
 
     assert response.status_code >= 400
+    assert not await storage.exists(key)
+
+
+async def test_a_presigned_put_binds_the_length_it_was_signed_for(
+    storage: ObjectStorage, written: list[str]
+) -> None:
+    """The declared size is bound into the signature, and that one is a guarantee: the size
+    the endpoint checked against the type's cap and the student's storage allowance is the
+    size that lands. A client that declared a kilobyte cannot store a gigabyte (§18.9)."""
+    data = _unique_bytes()
+    key = content_addressed_key(StoragePrefix.ATTACHMENT, sha256_digest(data))
+    written.append(key)
+
+    url = await storage.presigned_write_url(key, content_type=TEXT_PLAIN, content_length=len(data))
+    async with httpx2.AsyncClient() as http:
+        larger = await http.put(
+            url, content=data + b"more than was declared", headers={"Content-Type": TEXT_PLAIN}
+        )
+
+    assert larger.status_code >= 400
     assert not await storage.exists(key)
 
 
@@ -380,7 +400,9 @@ async def test_an_unsigned_put_is_refused(storage: ObjectStorage) -> None:
     data = _unique_bytes()
     key = content_addressed_key(StoragePrefix.ATTACHMENT, sha256_digest(data))
 
-    signed = await storage.presigned_write_url(key, content_type=TEXT_PLAIN)
+    signed = await storage.presigned_write_url(
+        key, content_type=TEXT_PLAIN, content_length=len(data)
+    )
     unsigned = urlsplit(signed)._replace(query="").geturl()
 
     async with httpx2.AsyncClient() as http:
