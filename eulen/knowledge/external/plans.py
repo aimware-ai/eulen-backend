@@ -3,8 +3,8 @@
 **Why this is a table rather than a branch.** The rung used to fan out to every available provider
 on every turn, with the same query, regardless of language or of what each provider actually
 indexes. `eval/papers/free-stack-probes.json` shows what that cost: for an Arabic question,
-PMC discarded the query terms and answered with its whole 2.4M-record subset, arXiv had no
-Arabic corpus to search, and Springer's open-access API returned `404` for Arabic input — three
+PMC discarded the query terms and answered with its whole 2.4M-record subset, arXiv answered
+`406`, and Springer's open-access API returned `404` for Arabic input — three
 wasted round trips, and one of them actively harmful, on every Arabic turn.
 
 **Weights are neutral; participation is the lever.** Every `weight` below is `1.0`, because under

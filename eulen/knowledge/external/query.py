@@ -3,18 +3,21 @@
 **Why this module exists.** Until now the request path had no query construction at all.
 `SourceRequest.query` is documented as "the student's turn, as written", and `academic.py`
 handed that sentence to six APIs that expect *terms*. The consequences were measured rather
-than assumed (`eval/papers/free-stack-probes.json`):
+than assumed — in the probe matrix (`eval/papers/free-stack-probes.json`) and in live calls
+made beside it, marked *live* below, whose only committed record is
+`FREE_STACK_RETRIEVAL_FINAL_REPORT.md` §1 as first committed, in `d8c7e0a`:
 
 - OpenAlex treats unseparated words as `AND`, so
   `ما الفرق بين داء السكري من النوع الأول والنوع الثاني` returned **0** results at every
-  filter setting, while a two-term Boolean query over the same question returned thousands.
+  filter setting, while a two-term Boolean query over the same words returned 21,265 (*live*).
 - DOAJ returned `x-total-count: 0` for the same sentence in *both* languages, against 186 for
-  a fielded Boolean over the same words.
-- Crossref's fuzzy `query=` answered a full Arabic question with millions of loosely-matched
-  records, of which roughly one in ten carried an abstract at all.
+  a fielded Boolean over the same words (*live*: the matrix's DOAJ rows are all `403`s, DOAJ
+  having blocked this network by the time it ran).
+- Crossref's fuzzy `query=` answered that question with 8,618 loosely-matched records, three in
+  ten of them kept, and its English form with 5,655,922, one in ten kept.
 - PMC returned **2,419,911** — the exact size of its open-access subset — for an Arabic
-  question, for a nonsense Arabic token, and for an empty term alike. It discards non-Latin
-  input and answers with an arbitrary slice of everything.
+  question, for a nonsense Arabic token (*live*), and for an empty term alike. It discards
+  non-Latin input and answers with an arbitrary slice of everything.
 
 **What this module is not.** It is not a tokenizer for one provider. The vendors differ in
 semantics, ranking and query language, and forcing one rendering on all of them would throw

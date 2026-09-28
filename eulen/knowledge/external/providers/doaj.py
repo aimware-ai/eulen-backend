@@ -111,7 +111,10 @@ class DoajProvider:
         `ما الفرق بين داء السكري من النوع الأول والنوع الثاني` appended with
         `AND bibjson.journal.language:ar` returned `x-total-count: 0`, and so did the English
         sentence `how does the loop of henle concentrate urine` — while a fielded Boolean over
-        the same Arabic words returned 186. `eval/papers/free-stack-probes.json`.
+        the same Arabic words returned 186. Measured live, before DOAJ blocked this
+        network, so every DOAJ row of `eval/papers/free-stack-probes.json` is a `403`; the
+        committed record of these figures is `FREE_STACK_RETRIEVAL_FINAL_REPORT.md` §1 as first
+        committed, in `d8c7e0a`.
 
         **Every operator is written explicitly.** DOAJ's documentation does not state the default
         query operator — the sentence describing it is commented out of the live page — so a
@@ -121,7 +124,8 @@ class DoajProvider:
         **The journal-language filter is gone.** It was appended with `AND` to every Arabic query,
         and it is the *journal's* declared language rather than the article's — this module's own
         docstring records the first article sampled from an Arabic-designated journal being
-        written in Indonesian. It also halved the candidate set (100 against 186, measured), and
+        written in Indonesian. It also halved the candidate set (100 against 186, measured live
+        before DOAJ's block; no committed record of that pair exists beyond this sentence), and
         `language.LanguageVerifier` checks each candidate's own title and abstract afterwards,
         which is the check that actually establishes the article's language.
         """
