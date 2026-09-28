@@ -120,7 +120,6 @@ def rung(
         english_configuration="english",
         arabic_configuration="arabic",
         candidate_limit=candidate_limit,
-        relevance_floor=0.0,
     )
 
 
@@ -269,7 +268,6 @@ async def test_a_pacing_refusal_on_search_is_not_checked_rather_than_empty() -> 
         english_configuration="english",
         arabic_configuration="arabic",
         candidate_limit=20,
-        relevance_floor=0.0,
     )
 
     outcome = await source.search(request())
@@ -547,7 +545,6 @@ async def test_a_refused_read_leaves_the_papers_abstract_standing(
         english_configuration="english",
         arabic_configuration="arabic",
         candidate_limit=20,
-        relevance_floor=0.0,
     )
 
     outcome = await source.search(request())
@@ -586,3 +583,27 @@ def test_a_paper_is_located_by_the_strongest_identifier_it_has() -> None:
     assert "pmc/articles/PMC9" in _locator(CredibilitySignals(external_ids={"pmcid": "PMC9"}))
     assert _locator(CredibilitySignals(external_ids={"arxiv": "2101.1"})).endswith("2101.1")
     assert _locator(CredibilitySignals()) == ""
+
+
+async def test_the_vendors_own_score_travels_with_its_candidates(database: object) -> None:
+    """Firecrawl's ranking survives into the returned passages, and into the shared stage.
+
+    `search_papers` has always returned a `score` and `read_paper` offers none for its passages,
+    so the paper's own figure travels with them. Before this, both kinds of candidate were left
+    at the `0.0` default and the rung's pre-rerank order was a chunk id — the absence of an
+    order rather than a degraded one. It is one vendor's own number and is never combined with
+    another source's (`fusion.py`), so carrying it cannot lift this rung's evidence above
+    another source's for a reason unrelated to relevance.
+    """
+    firecrawl = StubFirecrawl(
+        hits=(
+            hit("p2", doi="10.1000/weak", score=0.12, abstract="A weaker match on the subject."),
+            hit("p1", doi="10.1000/strong", score=0.87, abstract=ABSTRACT),
+        ),
+        reads={"p1": read(passages=(passage("p1"),))},
+    )
+
+    outcome = await rung(firecrawl, database=database).search(request())
+
+    assert outcome.state is CapabilityState.OK
+    assert [item.score for item in outcome.passages] == pytest.approx([0.87, 0.87, 0.12])

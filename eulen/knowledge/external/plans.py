@@ -84,9 +84,15 @@ ENGLISH: Final[tuple[ProviderPlan, ...]] = (
     ProviderPlan("openalex", "en", 1.0, ("strict", "broad"), max_calls=2),
     # Full text over vetted open-access journals, and the credibility stack's positive signal.
     ProviderPlan("doaj", "en", 1.0, ("strict", "broad"), max_calls=2),
-    # Open-access biomedical full text. Narrower corpus, but the strongest licence position and
-    # the only provider whose records arrive with a guaranteed abstract in this stack.
-    ProviderPlan("pubmed", "en", 1.0, ("strict", "relaxed")),
+    # PubMed is deliberately **not asked**: the page's own measurement of its participation is
+    # negative. Under the shipping weights, removing it raises English nDCG@10 by
+    # +0.0861 [+0.0562, +0.1183] (`eval/papers/free-stack-ndcg-contribution.md`, re-derived in
+    # `eval/launch/free_stack_production.json`), because a biomedical corpus answering every
+    # discipline fills page slots with works graded relevant at 0.11, against OpenAlex's 0.35
+    # and Crossref's 0.69. A weight cannot express that — below `w ≈ 0.87` a weight is an
+    # elimination, not a preference — so the participation table is where it is expressed. The
+    # provider module, its tests and its pacing row stay: it is the surface a *measured*
+    # per-query topic route would re-enter through, and no such route exists yet.
     # Metadata only — Crossref indexes titles and references, and its abstracts are sparse
     # enough that roughly one in ten of its rows survives `_as_candidate` at all.
     ProviderPlan("crossref", "en", 1.0, ("strict",)),
@@ -98,7 +104,10 @@ ENGLISH: Final[tuple[ProviderPlan, ...]] = (
     # its own results. Fixed, and it now contributes.
     ProviderPlan("springer", "en", 1.0, ("strict",)),
 )
-"""The English plan: every provider, because every one of them indexes English."""
+"""The English plan: every provider that indexes English, minus PubMed.
+
+Language does not decide participation in English — the page's own measurement does, and PubMed's
+is negative (see the note where its entry would sit)."""
 
 ARABIC: Final[tuple[ProviderPlan, ...]] = (
     # The two surfaces §10.7.1 identified as Arabic-capable, and the only two the probes show
@@ -131,6 +140,24 @@ ARABIC: Final[tuple[ProviderPlan, ...]] = (
 measured worth asking. Arabic is the plan where participation matters most, because the providers
 that cannot index Arabic are not merely weaker there — asked anyway, they return volume that
 displaces the Arabic evidence that works."""
+
+PARKED: Final[tuple[ProviderPlan, ...]] = (
+    # PubMed left the English plan on 2026-09-27 (see the note in `ENGLISH`) and no plan names
+    # it now. Its parameters stay declared so that the surface is *parked* rather than absent:
+    # the provider is still built, registered and tested, and a future per-query topic route
+    # re-enters through this entry. Nothing here is returned by `plans_for` or `select`, so a
+    # parked provider is never consulted, and its absence from a page is a decision rather than
+    # a gap.
+    ProviderPlan("pubmed", "en", 1.0, ("strict", "relaxed")),
+)
+"""Surfaces that are configured and tested but that no plan consults, and the measurement that
+parked each one.
+
+The distinction is the one `test_provider_guards` enforces: every registered provider is either
+named by a plan or parked here, and never neither. A provider that quietly vanished from the
+tables would take its rung ladder, its pacing row and its tests out of the architecture without
+saying so.
+"""
 
 PLANS: Final[MappingProxyType[str, tuple[ProviderPlan, ...]]] = MappingProxyType(
     {"en": ENGLISH, "ar": ARABIC}

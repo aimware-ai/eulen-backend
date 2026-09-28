@@ -66,6 +66,13 @@ def test_the_plan_supplies_the_weights_and_the_rung_budget() -> None:
     assert declared_rungs("en")["crossref"] == 1
     # Without a translation only the two Arabic-capable surfaces are reached.
     assert declared_rungs("ar") == {"openalex": 2, "doaj": 2}
+    # The removal decision, pinned where the plan is: PubMed measured net-negative on the
+    # English page and is no longer consulted (`eval/launch/free_stack_production.json`); its
+    # provider module stays registered for a future, measured topic route. The composition
+    # above still attributes it — `fuse` composes a provider the plan does not name at the
+    # same weight — so the measurement that justified the decision stays reproducible.
+    assert "pubmed" not in weights_for("en")
+    assert "pubmed" not in declared_rungs("en")
 
 
 def _record_lines(records: list[dict[str, object]]) -> str:

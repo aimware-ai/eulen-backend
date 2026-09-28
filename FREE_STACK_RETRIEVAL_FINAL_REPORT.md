@@ -223,11 +223,16 @@ visual_embedding.py`) are unmodified from `HEAD`.
 Expected **P@10 0.357 / nDCG@10 0.787** with translation available, and 0.289 when the router
 supplies no terms — the routing degrades to the Arabic surfaces rather than to nothing.
 
-**English — six providers, unchanged:** `openalex(1.0, strict→broad, 2)` · `doaj` · `pubmed` ·
-`crossref` · `arxiv` · `springer`, each at `strict`, fused.
+**English — five providers:** `openalex(1.0, strict→broad, 2)` · `doaj` · `crossref` · `arxiv` ·
+`springer`, each at `strict`, fused. **PubMed was removed from this plan on 2026-09-27** by the
+measurement below; its provider module, its tests and its pacing row stay registered, because it is
+the surface a measured per-query topic route would re-enter through.
 
 **Cross-cutting:** equal fusion weights of `1.0` and `K = 60` — do not reintroduce differential
-weights below ~0.87, they are eliminations. Reranker **off** by default, candidate bound 40 held for a
+weights below ~0.87, they are eliminations. **The order is the fused order**: relevance is the spine
+and §10.7's credibility signals order only passages whose fused scores are identical
+(`candidate_ranking.py`), so no `[0, 1]` figure is ever added to a `1/60` one and what a student sees
+can be replayed from recorded evidence. Reranker **off** by default, candidate bound 40 held for a
 GPU deployment. Deduplication via the existing canonical identity, unchanged — the providers are
 nearly disjoint (0.0–0.1 corroborated candidates per query), so there is little to dedupe and every
 provider's relevant works are its own. Pacing per §7.
@@ -237,6 +242,17 @@ three were removed because they did not. DOAJ is the one participant kept withou
 measurement, because the honest reading of a Cloudflare challenge is *unmeasured* rather than *zero* —
 and the same reasoning is why arXiv was removed from the Arabic plan only as a consequence of its
 `429`s while remaining in the English plan, where it was measured working before this work began.
+
+**The decision that closed it (2026-09-27).** PubMed's participation was measured through the
+production path (`tools/free_stack_production.py`, `eval/launch/free_stack_production.json`):
+removing it raises English nDCG@10 fixed_depth by **+0.0861 [+0.0562, +0.1183]** under the reference
+tie order and by **+0.0979 [+0.0632, +0.136]** in the worst case over every tie the credibility
+signals could order — the campaign recorded no `source_records`, so that envelope is what the
+evidence supports, and the decision holds across all of it. Precision@10 fixed rises
++0.066 [+0.034, +0.1] and falls under no tie order; all ten disciplines improve, medicine included
+(+0.0786); and 206 distinct relevant works reach a page against 173 with it in. Crossref (−0.1252)
+and OpenAlex (−0.1802) are essential and keep their slots. The topology row the plan carried is
+closed by it, and `plans.py` no longer consults PubMed.
 
 ## 10. Remaining limitations
 
@@ -253,6 +269,11 @@ and the same reasoning is why arXiv was removed from the Arabic plan only as a c
    `MetredInference.Turn`**, and without region A or conversation history. That affects cost
    accounting and style, not the terms produced.
 7. **Per-provider latency is still not captured** — arms are timed, not providers.
+8. **The credibility signals are not in the campaign**, so the tie order production produces cannot be
+   replayed from the record, only bounded. `tools/free_stack_production.py` computes the best and
+   worst order over every exact tie (each tie group sorted by the grade the work was given), and the
+   2026-09-27 topology decision holds across that envelope; a campaign that recorded `source_records`
+   would turn the bound into the order itself.
 
 ## 11. Evidence
 
@@ -268,11 +289,12 @@ and the same reasoning is why arXiv was removed from the Arabic plan only as a c
 | `eval/launch/free_stack_ablation.json` | four-arm attribution |
 | `eval/launch/free_stack_ndcg.json` | nDCG at 5/10/20 |
 | `eval/launch/free_stack_contribution.json` | leave-one-out per provider |
+| `eval/launch/free_stack_production.json` | the production-visible order, its tie envelope, PubMed's attribution and the topology verdicts |
 | `eval/launch/free_stack_translation.json` | translated arm vs current |
 | `eval/launch/free_stack_translation_subsets.json` | the Arabic subset ablation |
 | `eval/launch/free_stack_rerank.json` | reranker quality, latency, resources |
 
-Rebuild: `tools/free_stack_{retrieval,probe,ablation,ndcg,contribution,translation,translation_subsets,rerank_bounded}.py`.
+Rebuild: `tools/free_stack_{retrieval,probe,ablation,ndcg,contribution,production,translation,translation_subsets,rerank_bounded}.py`.
 
 **Notes on three of these, recorded 2026-09-25 while the tools were brought under test.**
 
@@ -291,3 +313,11 @@ Rebuild: `tools/free_stack_{retrieval,probe,ablation,ndcg,contribution,translati
   to reproduce them, and what a re-run under today's inputs gives. The ablation, retrieval,
   translation, translation-subset and Arabic-final records are reproduced byte for byte by
   `tests/tools/test_free_stack_reproduction.py`.
+
+**Note on `free_stack_production.json`, recorded 2026-09-27.** It was written on the worktree
+rather than in GitHub Actions, because the organisation's Actions minutes for September were
+exhausted and every dispatched job was refused before it started (`runner: ""`, no steps). The
+tool is deterministic and network-free — it reads only the committed campaign — and
+`tests/tools/test_free_stack_reproduction.py::test_the_production_order_record_is_reproduced`
+regenerates these bytes; that test, and the record with it, were re-run in CI as soon as the quota
+reset.

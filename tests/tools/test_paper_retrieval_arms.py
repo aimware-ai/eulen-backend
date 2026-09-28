@@ -152,7 +152,6 @@ class TestTheBaselineArm:
         from eulen.knowledge.external.providers.arxiv import ArxivProvider
         from eulen.knowledge.external.providers.crossref import CrossrefProvider
         from eulen.knowledge.external.providers.doaj import DoajProvider
-        from eulen.knowledge.external.providers.pubmed import PubMedProvider
 
         def broken(request: httpx2.Request) -> httpx2.Response:
             raise httpx2.ConnectError("down")
@@ -162,7 +161,6 @@ class TestTheBaselineArm:
             providers = (
                 DoajProvider(client),
                 CrossrefProvider(client, contact_email="research@eulen.test"),
-                PubMedProvider(client, api_key=None, contact_email="research@eulen.test"),
                 ArxivProvider(client),
             )
             found = await comparison.discover_baseline(
@@ -174,7 +172,9 @@ class TestTheBaselineArm:
 
         assert found.works, found.error
         assert found.error == "arxiv: ProviderError"
-        assert found.calls == 4
+        # The plan decides who is asked: the three English surfaces named above, not the four
+        # this fixture used to hand it. PubMed left the plan on 2026-09-27 (§10.7).
+        assert found.calls == 3
         assert [work.rank for work in found.works] == list(range(len(found.works)))
         assert len({work.key for work in found.works}) == len(found.works)
         crossref = next(r for r in web.requests if r.url.host == "api.crossref.org")

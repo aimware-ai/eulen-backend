@@ -14,6 +14,14 @@ position, by contrast, *is* comparable — every provider sorts its own results 
 of relevance, and position is the only claim they all make in the same units. RRF therefore sums
 `weight / (k + rank)` across the providers that returned a work.
 
+**The fused score is an ordinal signal, and nothing may be added to it.** The sum orders works;
+its units are reciprocal ranks, not a relevance scale, and they share no scale with `[0, 1]`
+numbers — the internal corpus rungs' normalised arms, or any calibrated signal such as §10.7's
+credibility figures. `candidate_ranking.rank` therefore composes credibility as a *refinement* of
+this order — it decides ties, which the score genuinely cannot separate — and never as an
+additive term; adding a `[0, 1]` number to a `1/60` one is a unit error that silently makes the
+smaller term dominant.
+
 **Deduplication and fusion are one operation, deliberately.** A work returned by three providers
 is one work that three independent systems agreed on, so the three contributions are summed onto
 one candidate rather than three being kept and counted as three observations. This is the

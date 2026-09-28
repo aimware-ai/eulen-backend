@@ -47,13 +47,14 @@ from eulen.agent.models import (
     StudyGroup,
     StudyGroupInvite,
     StudyGroupMember,
+    StudyGroupReport,
     TaskRun,
 )
 from eulen.analytics.models import AccountExport
 from eulen.analytics.outbox import OutboundEvent
 from eulen.billing.models import OveragePurchase, StripeEvent
 from eulen.chat.attachments import Attachment, MessageAttachment
-from eulen.chat.models import Generation, Message, MessageCitation, Thread
+from eulen.chat.models import Generation, Message, MessageCitation, Thread, TurnRequest
 from eulen.data.base import Base
 from eulen.data.engine import DatabaseNotConfiguredError, normalise_database_url
 from eulen.data.scheduling import DueWork
@@ -134,9 +135,11 @@ MAPPED_MODELS = (
     StudyGroup,
     StudyGroupInvite,
     StudyGroupMember,
+    StudyGroupReport,
     Subscription,
     TaskRun,
     Thread,
+    TurnRequest,
     University,
     User,
     UserIdentity,

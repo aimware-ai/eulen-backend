@@ -50,10 +50,15 @@ class Recorder:
 
 
 def _policy(name: str) -> plans.ProviderPlan:
-    for language in ("en", "ar"):
-        for policy in plans.plans_for(language):
-            if policy.provider == name:
-                return replace(policy, language="en")
+    """The declared parameters for a provider, wherever they are declared.
+
+    A parked surface (`plans.PARKED`) is built, tested and configured but named by no plan, so a
+    guard test cannot reach its policy through the tables alone.
+    """
+    tables = tuple(p for language in ("en", "ar") for p in plans.plans_for(language))
+    for policy in tables + plans.PARKED:
+        if policy.provider == name:
+            return replace(policy, language="en")
     raise AssertionError(f"no plan names {name}")
 
 

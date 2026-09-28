@@ -64,8 +64,15 @@ against today's tree computes other numbers:
   analysis. **Under today's equal weights Part B's English classification changes:** Crossref is
   *essential* (removing it lowers nDCG@10 by −0.1252 [−0.1734, −0.0811]), and PubMed is
   *net-negative* — **removing it raises English nDCG@10 by +0.0861 [+0.0562, +0.1183]**. That is a
-  measurement of the stack as it now ships, not of the one §3 describes, and it bears on the
-  topology decision §6 leaves open; it is reported here rather than acted on.
+  measurement of the stack as it now ships, not of the one §3 describes, and it bore on the
+  topology decision §6 leaves open. **Settled 2026-09-27**, once the composition defect under it
+  was fixed (see §6): re-derived through the production path
+  (`eval/launch/free_stack_production.json`), the rule returns **remove** for PubMed under the
+  reference tie order (+0.0861 [+0.0562, +0.1183]), under the worst case over every tie the
+  credibility signals could order (+0.0979 [+0.0632, +0.136]) and in every one of the ten
+  disciplines — medicine included — while precision@10 fixed rises +0.066 [+0.034, +0.1] and more
+  distinct relevant works reach a page (206 against 173). The English plan no longer consults
+  PubMed (§10.7).
 
 To reproduce these tables exactly, run both tools from a checkout of `3ec6e3e`'s parent with
 `--grades` pointed at `git show 3ec6e3e:eval/papers/free-stack-grades-v1.jsonl` (Part A needs only
@@ -366,12 +373,23 @@ relevance. The tools treat a missing or `-1` grade as zero gain and count it
 5. **Re-weight PubMed and Crossref** after (1): both carry uniquely relevant English works that the
    current ordering almost never shows.
 
+**What changed after this measurement (2026-09-27).** The composition defect underneath proposal 5
+was fixed at the root rather than patched: `candidate_ranking.rank` now orders by relevance and lets
+§10.7's signals order only passages whose fused scores are identical, so the fused order *is* the
+student-visible order and the tables above describe production again. Re-derived through that path
+(`eval/launch/free_stack_production.json`), the English classification returns **remove** for PubMed
+under every tie order and every discipline, and `plans.py` no longer consults it (§10.7).
+Proposals 1 and 2 stand refused: a weight below `w ≈ 0.87` is an elimination rather than a
+preference, and a tie an identifier used to decide is now decided by the credibility signals.
+
 ## 7. Evidence produced
 
 | Artifact | What it holds |
 |---|---|
 | `tools/free_stack_ndcg.py` | nDCG@5/10/20 under three list-length conventions and two gains, the paired intervals, and the shuffle control |
 | `tools/free_stack_contribution.py` | reconstruction from `per_provider`, per-provider contribution, leave-one-out, cost facts, and the classifier |
+| `tools/free_stack_production.py` | the production-visible order: the shipping plan's fused order, the tie envelope, every leave-one-out and the per-provider verdicts, per language |
+| `eval/launch/free_stack_production.json` | that record — shipping metrics, the tie envelope, PubMed's attribution and discipline split, and the verdicts the plan acted on |
 | `eval/launch/free_stack_ndcg.json` | the ranking metrics, per language, per arm, per convention, plus per-query detail |
 | `eval/launch/free_stack_contribution.json` | per-provider contribution, leave-one-out intervals, the classification and its reasons |
 | `tests/eulen/knowledge/external/test_free_stack_ndcg.py` | gain, discount, the three conventions, loader shape, reproducibility |

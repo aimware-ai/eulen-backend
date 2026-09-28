@@ -1,10 +1,31 @@
 {
   "_set": "free-stack-contribution-v1",
-  "_at": "2026-09-19T14:53:07.586220+00:00",
+  "_at": "2026-09-27T15:20:18.621768+00:00",
   "_what": "Per-provider marginal contribution for the free academic stack's `after` arm on the 100 queries of §33.1 item 6: relevant works contributed, uniquely relevant works, share of the fused top ten, and a leave-one-provider-out ablation of precision@10 and nDCG@10, Arabic and English separately.",
   "_source": {
-    "raw": "eval\\papers\\free-stack-raw-v1.jsonl",
-    "grades": "eval\\papers\\free-stack-grades-v1.jsonl",
+    "raw": {
+      "path": "eval/papers/free-stack-raw-v1.jsonl",
+      "sha256": "9497d21a6358138cbb1490c6401b4434c57c2ea88c3cb8324f852ac328457d68",
+      "lines": 201
+    },
+    "grades": {
+      "path": "eval/papers/free-stack-grades-v1.jsonl",
+      "sha256": "041e9abeed90e322fd8e1c38b738375b965946ac891ea8d2d023f3ec047f40e7",
+      "lines": 2964
+    },
+    "weights": {
+      "en": {
+        "openalex": 1.0,
+        "doaj": 1.0,
+        "crossref": 1.0,
+        "arxiv": 1.0,
+        "springer": 1.0
+      },
+      "ar": {
+        "openalex": 1.0,
+        "doaj": 1.0
+      }
+    },
     "relevant_at": 2,
     "depth": 10
   },
@@ -14,22 +35,21 @@
     "weights": {
       "en": {
         "openalex": 1.0,
-        "doaj": 0.9,
-        "pubmed": 0.8,
-        "crossref": 0.7,
-        "arxiv": 0.6,
-        "springer": 0.5
+        "doaj": 1.0,
+        "crossref": 1.0,
+        "arxiv": 1.0,
+        "springer": 1.0
       },
       "ar": {
         "openalex": 1.0,
         "doaj": 1.0
       }
     },
+    "composition": "Every provider the campaign recorded composes through `fuse`, at the shipping weight value (`1.0`). A provider the shipping plan no longer names contributes at `fuse`'s own default, which is the same value — so its contribution is still measurable after a participation decision removes it from the plan.",
     "declared_rungs": {
       "en": {
         "openalex": 2,
         "doaj": 2,
-        "pubmed": 1,
         "crossref": 1,
         "arxiv": 1,
         "springer": 1
@@ -78,29 +98,29 @@
           "queries": 50,
           "queries_whose_order_changed": 0,
           "precision_at_10_returned": {
-            "full": 0.358,
-            "without": 0.358,
+            "full": 0.378,
+            "without": 0.378,
             "difference": 0.0,
             "low": 0.0,
             "high": 0.0
           },
           "precision_at_10_fixed": {
-            "full": 0.326,
-            "without": 0.326,
+            "full": 0.346,
+            "without": 0.346,
             "difference": 0.0,
             "low": 0.0,
             "high": 0.0
           },
           "ndcg_at_10_fixed": {
-            "full": 0.4682,
-            "without": 0.4682,
+            "full": 0.493,
+            "without": 0.493,
             "difference": 0.0,
             "low": 0.0,
             "high": 0.0
           },
           "ndcg_at_10_returned_ideal": {
-            "full": 0.7813,
-            "without": 0.7813,
+            "full": 0.7545,
+            "without": 0.7545,
             "difference": 0.0,
             "low": 0.0,
             "high": 0.0
@@ -119,40 +139,40 @@
         "unique_relevant_contributed": 73,
         "candidate_quality": 0.6852,
         "unique_rate": 0.6759,
-        "top10_slots": 0.36,
-        "top10_share": 0.036,
-        "top10_unique_slots": 0.34,
+        "top10_slots": 1.96,
+        "top10_share": 0.196,
+        "top10_unique_slots": 1.94,
         "share_of_all_relevant": 0.2948,
         "leave_one_out": {
           "queries": 50,
-          "queries_whose_order_changed": 5,
+          "queries_whose_order_changed": 35,
           "precision_at_10_returned": {
-            "full": 0.358,
-            "without": 0.362,
-            "difference": 0.004,
-            "low": -0.016,
-            "high": 0.024
+            "full": 0.378,
+            "without": 0.304,
+            "difference": -0.074,
+            "low": -0.1133,
+            "high": -0.034
           },
           "precision_at_10_fixed": {
-            "full": 0.326,
-            "without": 0.31,
-            "difference": -0.016,
-            "low": -0.038,
-            "high": 0.0
+            "full": 0.346,
+            "without": 0.252,
+            "difference": -0.094,
+            "low": -0.132,
+            "high": -0.058
           },
           "ndcg_at_10_fixed": {
-            "full": 0.4682,
-            "without": 0.4439,
-            "difference": -0.0243,
-            "low": -0.0585,
-            "high": 0.0
+            "full": 0.493,
+            "without": 0.3678,
+            "difference": -0.1252,
+            "low": -0.1734,
+            "high": -0.0811
           },
           "ndcg_at_10_returned_ideal": {
-            "full": 0.7813,
-            "without": 0.7831,
-            "difference": 0.0019,
-            "low": 0.0,
-            "high": 0.0056
+            "full": 0.7545,
+            "without": 0.7425,
+            "difference": -0.012,
+            "low": -0.046,
+            "high": 0.0197
           }
         }
       },
@@ -178,29 +198,29 @@
           "queries": 50,
           "queries_whose_order_changed": 0,
           "precision_at_10_returned": {
-            "full": 0.358,
-            "without": 0.358,
+            "full": 0.378,
+            "without": 0.378,
             "difference": 0.0,
             "low": 0.0,
             "high": 0.0
           },
           "precision_at_10_fixed": {
-            "full": 0.326,
-            "without": 0.326,
+            "full": 0.346,
+            "without": 0.346,
             "difference": 0.0,
             "low": 0.0,
             "high": 0.0
           },
           "ndcg_at_10_fixed": {
-            "full": 0.4682,
-            "without": 0.4682,
+            "full": 0.493,
+            "without": 0.493,
             "difference": 0.0,
             "low": 0.0,
             "high": 0.0
           },
           "ndcg_at_10_returned_ideal": {
-            "full": 0.7813,
-            "without": 0.7813,
+            "full": 0.7545,
+            "without": 0.7545,
             "difference": 0.0,
             "low": 0.0,
             "high": 0.0
@@ -219,40 +239,40 @@
         "unique_relevant_contributed": 154,
         "candidate_quality": 0.3515,
         "unique_rate": 0.3492,
-        "top10_slots": 8.82,
-        "top10_share": 0.882,
-        "top10_unique_slots": 8.8,
+        "top10_slots": 5.0,
+        "top10_share": 0.5,
+        "top10_unique_slots": 4.98,
         "share_of_all_relevant": 0.6175,
         "leave_one_out": {
           "queries": 50,
           "queries_whose_order_changed": 50,
           "precision_at_10_returned": {
-            "full": 0.358,
-            "without": 0.3695,
-            "difference": 0.0115,
-            "low": -0.1078,
-            "high": 0.1327
+            "full": 0.378,
+            "without": 0.3795,
+            "difference": 0.0015,
+            "low": -0.0781,
+            "high": 0.0845
           },
           "precision_at_10_fixed": {
-            "full": 0.326,
-            "without": 0.176,
-            "difference": -0.15,
-            "low": -0.222,
-            "high": -0.082
+            "full": 0.346,
+            "without": 0.186,
+            "difference": -0.16,
+            "low": -0.206,
+            "high": -0.118
           },
           "ndcg_at_10_fixed": {
-            "full": 0.4682,
-            "without": 0.2744,
-            "difference": -0.1938,
-            "low": -0.2851,
-            "high": -0.1045
+            "full": 0.493,
+            "without": 0.3128,
+            "difference": -0.1802,
+            "low": -0.2379,
+            "high": -0.1266
           },
           "ndcg_at_10_returned_ideal": {
-            "full": 0.7813,
-            "without": 0.5867,
-            "difference": -0.1946,
-            "low": -0.3039,
-            "high": -0.0883
+            "full": 0.7545,
+            "without": 0.6528,
+            "difference": -0.1018,
+            "low": -0.191,
+            "high": -0.0222
           }
         }
       },
@@ -261,47 +281,47 @@
         "succeeded_queries": 50,
         "failed_queries": 0,
         "failures_by_type": {},
-        "declared_searches_per_consulted_query": 1,
+        "declared_searches_per_consulted_query": null,
         "positions_contributed": 210,
         "unique_works_contributed": 210,
         "relevant_contributed": 23,
         "unique_relevant_contributed": 23,
         "candidate_quality": 0.1095,
         "unique_rate": 0.1095,
-        "top10_slots": 0.0,
-        "top10_share": 0.0,
-        "top10_unique_slots": 0.0,
+        "top10_slots": 2.22,
+        "top10_share": 0.222,
+        "top10_unique_slots": 2.22,
         "share_of_all_relevant": 0.0916,
         "leave_one_out": {
           "queries": 50,
-          "queries_whose_order_changed": 0,
+          "queries_whose_order_changed": 26,
           "precision_at_10_returned": {
-            "full": 0.358,
-            "without": 0.358,
-            "difference": 0.0,
-            "low": 0.0,
-            "high": 0.0
+            "full": 0.378,
+            "without": 0.444,
+            "difference": 0.066,
+            "low": 0.034,
+            "high": 0.1
           },
           "precision_at_10_fixed": {
-            "full": 0.326,
-            "without": 0.326,
-            "difference": 0.0,
-            "low": 0.0,
-            "high": 0.0
+            "full": 0.346,
+            "without": 0.412,
+            "difference": 0.066,
+            "low": 0.034,
+            "high": 0.1
           },
           "ndcg_at_10_fixed": {
-            "full": 0.4682,
-            "without": 0.4682,
-            "difference": 0.0,
-            "low": 0.0,
-            "high": 0.0
+            "full": 0.493,
+            "without": 0.579,
+            "difference": 0.0861,
+            "low": 0.0562,
+            "high": 0.1183
           },
           "ndcg_at_10_returned_ideal": {
-            "full": 0.7813,
-            "without": 0.7813,
-            "difference": 0.0,
-            "low": 0.0,
-            "high": 0.0
+            "full": 0.7545,
+            "without": 0.8023,
+            "difference": 0.0478,
+            "low": 0.0184,
+            "high": 0.0749
           }
         }
       },
@@ -327,29 +347,29 @@
           "queries": 50,
           "queries_whose_order_changed": 0,
           "precision_at_10_returned": {
-            "full": 0.358,
-            "without": 0.358,
+            "full": 0.378,
+            "without": 0.378,
             "difference": 0.0,
             "low": 0.0,
             "high": 0.0
           },
           "precision_at_10_fixed": {
-            "full": 0.326,
-            "without": 0.326,
+            "full": 0.346,
+            "without": 0.346,
             "difference": 0.0,
             "low": 0.0,
             "high": 0.0
           },
           "ndcg_at_10_fixed": {
-            "full": 0.4682,
-            "without": 0.4682,
+            "full": 0.493,
+            "without": 0.493,
             "difference": 0.0,
             "low": 0.0,
             "high": 0.0
           },
           "ndcg_at_10_returned_ideal": {
-            "full": 0.7813,
-            "without": 0.7813,
+            "full": 0.7545,
+            "without": 0.7545,
             "difference": 0.0,
             "low": 0.0,
             "high": 0.0
@@ -358,24 +378,6 @@
       }
     },
     "ar": {
-      "arxiv": {
-        "consulted_queries": 0,
-        "succeeded_queries": 0,
-        "failed_queries": 0,
-        "failures_by_type": {},
-        "declared_searches_per_consulted_query": 1,
-        "positions_contributed": 0,
-        "unique_works_contributed": 0,
-        "relevant_contributed": 0,
-        "unique_relevant_contributed": 0,
-        "candidate_quality": null,
-        "unique_rate": null,
-        "top10_slots": null,
-        "top10_share": null,
-        "top10_unique_slots": null,
-        "share_of_all_relevant": null,
-        "leave_one_out": null
-      },
       "crossref": {
         "consulted_queries": 0,
         "succeeded_queries": 0,
@@ -430,8 +432,8 @@
             "high": 0.0
           },
           "ndcg_at_10_fixed": {
-            "full": 0.5689,
-            "without": 0.5689,
+            "full": 0.4426,
+            "without": 0.4426,
             "difference": 0.0,
             "low": 0.0,
             "high": 0.0
@@ -479,11 +481,11 @@
             "high": -0.13
           },
           "ndcg_at_10_fixed": {
-            "full": 0.5689,
+            "full": 0.4426,
             "without": 0.0,
-            "difference": -0.5689,
-            "low": -0.6549,
-            "high": -0.4804
+            "difference": -0.4426,
+            "low": -0.5188,
+            "high": -0.3668
           },
           "ndcg_at_10_returned_ideal": {
             "full": 0.7126,
@@ -493,42 +495,6 @@
             "high": -0.619
           }
         }
-      },
-      "pubmed": {
-        "consulted_queries": 0,
-        "succeeded_queries": 0,
-        "failed_queries": 0,
-        "failures_by_type": {},
-        "declared_searches_per_consulted_query": 1,
-        "positions_contributed": 0,
-        "unique_works_contributed": 0,
-        "relevant_contributed": 0,
-        "unique_relevant_contributed": 0,
-        "candidate_quality": null,
-        "unique_rate": null,
-        "top10_slots": null,
-        "top10_share": null,
-        "top10_unique_slots": null,
-        "share_of_all_relevant": null,
-        "leave_one_out": null
-      },
-      "springer": {
-        "consulted_queries": 0,
-        "succeeded_queries": 0,
-        "failed_queries": 0,
-        "failures_by_type": {},
-        "declared_searches_per_consulted_query": 1,
-        "positions_contributed": 0,
-        "unique_works_contributed": 0,
-        "relevant_contributed": 0,
-        "unique_relevant_contributed": 0,
-        "candidate_quality": null,
-        "unique_rate": null,
-        "top10_slots": null,
-        "top10_share": null,
-        "top10_unique_slots": null,
-        "share_of_all_relevant": null,
-        "leave_one_out": null
       }
     }
   },
@@ -539,8 +505,8 @@
         "why": "consulted on 50 queries and failed on all of them ({'ProviderRateLimitedError': 50}), so it added nothing this campaign; whether it is redundant or merely broken is not answerable from this evidence"
       },
       "crossref": {
-        "class": "complementary",
-        "why": "contributed 73 uniquely relevant works; removal's nDCG@10 -0.0243 [-0.0585,+0.0000] includes zero (precision@10 +0.0040)"
+        "class": "essential",
+        "why": "removing it lowers nDCG@10 by -0.1252 [-0.1734,-0.0811] (interval excludes zero)"
       },
       "doaj": {
         "class": "conditional",
@@ -548,11 +514,11 @@
       },
       "openalex": {
         "class": "essential",
-        "why": "removing it lowers nDCG@10 by -0.1938 [-0.2851,-0.1045] (interval excludes zero)"
+        "why": "removing it lowers nDCG@10 by -0.1802 [-0.2379,-0.1266] (interval excludes zero)"
       },
       "pubmed": {
-        "class": "complementary",
-        "why": "contributed 23 uniquely relevant works; removal's nDCG@10 +0.0000 [+0.0000,+0.0000] includes zero (precision@10 +0.0000)"
+        "class": "net-negative",
+        "why": "removing it *raises* nDCG@10 by +0.0861 [+0.0562,+0.1183] (interval excludes zero)"
       },
       "springer": {
         "class": "redundant",
@@ -560,10 +526,6 @@
       }
     },
     "ar": {
-      "arxiv": {
-        "class": "conditional",
-        "why": "never consulted: the plan reaches it only with a translation this campaign did not supply, so it has no evidence either way"
-      },
       "crossref": {
         "class": "conditional",
         "why": "never consulted: the plan reaches it only with a translation this campaign did not supply, so it has no evidence either way"
@@ -574,15 +536,7 @@
       },
       "openalex": {
         "class": "essential",
-        "why": "removing it lowers nDCG@10 by -0.5689 [-0.6549,-0.4804] (interval excludes zero)"
-      },
-      "pubmed": {
-        "class": "conditional",
-        "why": "never consulted: the plan reaches it only with a translation this campaign did not supply, so it has no evidence either way"
-      },
-      "springer": {
-        "class": "conditional",
-        "why": "never consulted: the plan reaches it only with a translation this campaign did not supply, so it has no evidence either way"
+        "why": "removing it lowers nDCG@10 by -0.4426 [-0.5188,-0.3668] (interval excludes zero)"
       }
     }
   },

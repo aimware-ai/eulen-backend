@@ -8,9 +8,9 @@ builds instead is everything that is both free and live:
 | Signal | Source | Effect |
 |---|---|---|
 | Retraction | Crossref / Retraction Watch | **Excluded from grounding entirely** |
-| DOAJ membership | DOAJ | A positive legitimacy boost |
-| Citation count | OpenAlex, Crossref | Re-ranking, log-scaled |
-| Recency | Any provider's year | Re-ranking, recent-favouring |
+| DOAJ membership | DOAJ | A positive legitimacy signal |
+| Citation count | OpenAlex, Crossref | Orders ties, log-scaled |
+| Recency | Any provider's year | Orders ties, recent-favouring |
 
 **Retraction is exclusion, not down-ranking, and that is the decision rather than a strict
 reading of one** (§32.40). Down-ranking still permits a retracted paper to ground a claim —
@@ -30,10 +30,13 @@ checked*, which is not the same fact as "not in DOAJ" — and collapsing them wo
 unreachable DOAJ turn every source in a result set into an apparent non-member, silently
 reordering a student's evidence with nothing in the telemetry to show it happened.
 
-**Adjustments are additive on the same `[0, 1]` scale `ranking.blend` uses**, for the reason
-`silos.py` records: an additive boost moves a candidate a fixed distance regardless of how
-well it already scored, while a multiplicative one amplifies a strong match more than a weak
-one — which turns a credibility signal into a relevance signal.
+**How these compose is the caller's decision, and the external rungs' decision is a refinement
+rather than an addition.** `ranking.blend` folds its own quality signals into a `[0, 1]` score
+because its arms are normalised onto that scale. The external rungs' scores are not on any such
+scale — the academic rung's is a reciprocal-rank sum of about `1/60` — so `candidate_ranking.rank`
+composes these figures as a *refinement of the relevance order*: they decide the order within a
+set of passages the spine cannot separate (identical scores) and never reorder one it can. The
+ceiling below is what keeps any single signal from dominating that comparison.
 
 **Every weight here is small on purpose.** These are signals about a *source*, not about
 whether it answers the question, and a boost large enough to lift an irrelevant
@@ -174,12 +177,14 @@ def excluded(record: SourceRecord | None) -> bool:
 
 
 def adjustment(record: SourceRecord | None, *, now_year: int) -> float:
-    """§10.5's stage-3 credibility adjustment for one candidate (§10.7).
+    """§10.5's stage-3 credibility figure for one candidate (§10.7).
 
-    Additive and bounded by construction: at most `DOAJ_BOOST + CITATION_BOOST_CEILING +
-    RECENCY_BOOST_CEILING`, which is 0.14 against a relevance score already on `[0, 1]`.
-    That ceiling is the design — it can reorder candidates that are close on relevance and
-    cannot lift one that is not relevant at all.
+    Bounded by construction: at most `DOAJ_BOOST + CITATION_BOOST_CEILING +
+    RECENCY_BOOST_CEILING`, which is 0.14. It is a preference between sources of *comparable
+    relevance*, and `candidate_ranking.rank` composes it that way — as the order within a set of
+    passages whose relevance scores are identical, never as a term added to a relevance score.
+    The external rungs' scores share no scale with `[0, 1]` (the academic rung's is a
+    reciprocal-rank sum of about `1/60`), so there is no such thing as adding them.
 
     Returns `0.0` for a source with no record. An unknown source is treated as ordinary
     rather than as suspect: §10.7's signals are *positive* ones, and penalising their absence

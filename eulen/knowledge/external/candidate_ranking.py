@@ -6,7 +6,7 @@ and rung 4 (Firecrawl's paper index, since §33.1 item 6's redesign) both produc
 `ExternalCandidate`s that carry a scheme-prefixed identity and, where a provider said
 something about the work, `CredibilitySignals`. From that point on — verify the declared
 language against the actual text, exclude what Crossref has marked retracted, write the
-corpus, apply §10.7's credibility adjustment, rerank, cut to what was asked for — the two
+corpus, refine by §10.7's credibility signals, rerank, cut to what was asked for — the two
 rungs need to do *the same thing*, for the same reason in each case: a retracted DOI must
 not ground an answer regardless of which vendor happened to surface it, and a candidate
 whose text does not support its declared language must not either. Two independent
@@ -24,7 +24,8 @@ extracted:**
    penalty and a retracted paper must not be able to rank at all.
 3. **Materialise** into `corpus_chunks`, so a passage can be cited and §10.12 can verify
    against the stored text.
-4. **Adjust for credibility** (§10.7) — DOAJ membership, citation count, recency.
+4. **Refine by credibility** (§10.7) — DOAJ membership, citation count and recency order the
+   passages whose relevance scores are identical; they never reorder one the spine separates.
 5. **Rerank** with the cross-encoder, then cut to what was asked for.
 
 **Bounded by the caller, not by this function.** `AcademicSource.search` wraps its call to
@@ -47,8 +48,8 @@ caller changing.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
-from dataclasses import replace
 from datetime import UTC, datetime
 
 from eulen.data.engine import Database
@@ -136,25 +137,39 @@ async def rank(
     if not passages:
         return ()
 
-    # §10.7's credibility adjustment, additive on the same `[0, 1]` scale `ranking.blend`
-    # uses so the two stages compose rather than compete.
+    # §10.7's credibility signals refine the relevance order; they are not a term in it.
+    #
+    # The two rungs' scores do not share a calibrated scale — the academic rung's is a
+    # reciprocal-rank sum of about `1/60` (fusion.py), and the paper rung's is one vendor's own
+    # relevance number — so there is no scale on which a credibility figure could be *added* to
+    # them. The previous additive form did exactly that on the strength of a `[0, 1]` premise
+    # that holds for the internal corpus rungs (`ranking.blend` normalises its arms) and not
+    # for these, which made a signal about the *source* the dominant term of the order.
+    #
+    # What the signals decide instead is the order within a set of passages the relevance spine
+    # cannot separate: identical scores. There the comparison is exactly the question the
+    # signals answer — two equally relevant works, the vetted or better-cited one first — and
+    # the spine's order survives everywhere it expresses a preference. That is also what keeps
+    # the student-visible order a function of the retrieved evidence, and therefore measurable:
+    # an order decided by unrecorded citation counts cannot be replayed from an evaluation's
+    # evidence at all.
+    #
+    # The sort is stable, so passages that tie on *both* keep the order their rung produced:
+    # the fused order's identifier tie-break for rung 3, and the vendor's own ranking (and
+    # passage order) for rung 4's candidates.
     by_document = {
         candidate.canonical_id: records.get(_key_of(candidate) or "") for candidate in admissible
     }
-    adjusted = tuple(
-        replace(
-            passage,
-            score=max(
-                0.0,
-                passage.score
-                + adjustment(
-                    by_document.get(_document_key(passage, admissible)), now_year=now.year
-                ),
-            ),
+    credibility = {
+        passage.chunk_id: adjustment(
+            by_document.get(_document_key(passage, admissible)), now_year=now.year
         )
         for passage in passages
+    }
+    ordered = sorted(
+        passages,
+        key=lambda passage: (-_relevance(passage), -credibility[passage.chunk_id]),
     )
-    ordered = sorted(adjusted, key=lambda passage: (-passage.score, str(passage.chunk_id)))
     # Bound what the cross-encoder is asked to score. Six providers at
     # `retrieval_candidate_limit` each is up to three hundred candidates, and a multilingual
     # cross-encoder scoring three hundred pairs inside half of an eight-second descent budget is
@@ -195,6 +210,20 @@ def _document_key(passage: Passage, candidates: Sequence[ExternalCandidate]) -> 
         if candidate.title.strip() == passage.document_title:
             return candidate.canonical_id
     return ""
+
+
+def _relevance(passage: Passage) -> float:
+    """A passage's relevance score, with a non-finite value read as zero and a negative one
+    clamped to zero.
+
+    `fusion.score_of` states the rule for candidates; this is its passage-side twin, for the
+    same reason: a provider that returned `nan` contributed nothing, and letting the value into
+    the sort would make every comparison against it false and the order nondeterministic. The
+    clamp is what the previous additive form's `max(0.0, ...)` guaranteed and the spine still
+    needs — a negative score is not a preference for a passage.
+    """
+    value = passage.score
+    return max(0.0, value) if math.isfinite(value) else 0.0
 
 
 __all__ = ["rank"]

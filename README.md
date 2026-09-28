@@ -205,11 +205,13 @@ security boundary in front of all of them:
   `playwright` as a **client** against a hosted Chromium over CDP, so rung 3
   exists without a browser binary in the image. Each rung is reached on a
   defined failure signal, never opportunistically.
-- **The academic stack** (§10.7) — OpenAlex, DOAJ, Crossref, PubMed/PMC's
-  open-access subset, arXiv, Springer's free tier and Elicit, fanned out
-  concurrently behind one rung. **JSTOR is excluded outright** and Semantic
-  Scholar is unavailable-until-confirmed, both as absences rather than as
-  configuration. Elicit calls `/search/papers` and `/search/trials` only.
+- **The academic stack** (§10.7) — OpenAlex, DOAJ, Crossref, arXiv and
+  Springer's free tier, fanned out concurrently behind one rung and fused by
+  reciprocal rank. PubMed/PMC's open-access subset stays registered in the stack
+  but is not consulted: its measured English participation is net-negative
+  (§10.7), so the plan excludes it. Credibility signals order only the ties fused
+  relevance cannot separate. **JSTOR is excluded outright** and Semantic Scholar
+  is unavailable-until-confirmed, both as absences rather than as configuration.
 - **Arabic re-verification** (§10.7.1) — both upstream Arabic flags are
   demonstrably noisy, so every candidate from a language-scoped query is checked
   against its own title and abstract. The two false positives §10.7.1 documents

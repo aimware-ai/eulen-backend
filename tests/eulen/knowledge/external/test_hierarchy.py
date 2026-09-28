@@ -145,7 +145,6 @@ def academic(*providers: StubProvider, database: object) -> AcademicSource:
         english_configuration="english",
         arabic_configuration="arabic",
         candidate_limit=20,
-        relevance_floor=0.0,
     )
 
 
@@ -490,7 +489,6 @@ async def test_a_billed_call_whose_spend_cannot_be_recorded_still_grounds(
         english_configuration="english",
         arabic_configuration="arabic",
         candidate_limit=20,
-        relevance_floor=0.0,
     )
 
     outcome = await source.search(request())
@@ -653,7 +651,6 @@ def paper_rung(firecrawl: StubFirecrawl, *, database: object) -> PaperPassageSou
         english_configuration="english",
         arabic_configuration="arabic",
         candidate_limit=20,
-        relevance_floor=0.0,
     )
 
 
@@ -733,3 +730,83 @@ def test_phase_eight_changed_the_reasons_and_not_the_states() -> None:
         "not_checked",
     }
     assert "quota_exhausted" in {reason.value for reason in NotCheckedReason}
+
+
+def _work(doi: str, title: str, *, citation_count: int | None = None) -> ExternalCandidate:
+    """One academic candidate with a known credibility record."""
+    return ExternalCandidate(
+        canonical_id=f"doi:{doi}",
+        title=title,
+        text=SOUND_TEXT,
+        language="en",
+        kind=DocumentKind.PAPER,
+        url=f"https://doi.org/{doi}",
+        signals=CredibilitySignals(doi=doi, year=2024, citation_count=citation_count),
+    )
+
+
+async def test_credibility_orders_what_relevance_ties(database: Database) -> None:
+    """§10.7's composition: the signals decide a tie the relevance spine cannot separate.
+
+    `openalex` and `crossref` each return one work at their rank 1, so the fused scores are
+    identical and only the refinement can choose between them. The identifiers are ordered so
+    that the spine's own tie-break would choose the *other* way: what decides is the citations.
+    """
+    ordinary = _work("10.1000/aaa-ordinary", "An ordinary recent paper")
+    cited = _work("10.1000/zzz-cited", "A heavily cited paper", citation_count=5_000)
+
+    outcome = await academic(
+        StubProvider("openalex", (ordinary,)),
+        StubProvider("crossref", (cited,)),
+        database=database,
+    ).search(request())
+
+    assert outcome.state is CapabilityState.OK
+    assert [passage.document_title for passage in outcome.passages][:2] == [
+        "A heavily cited paper",
+        "An ordinary recent paper",
+    ]
+
+
+async def test_credibility_cannot_reorder_what_relevance_separates(database: Database) -> None:
+    """The other half, and the defect the old additive form had.
+
+    One provider returns two works, so the spine holds its second strictly below its first —
+    `1/61` against `1/60`, a separation of 0.00027 — and the other provider returns nothing.
+    The lower work carries the whole credibility budget and more; none of it may cross the
+    separation, because there is no scale on which `1/60` and a `[0, 1]` figure can be added.
+    """
+    leading = _work("10.1000/leading", "The paper the spine ranks first")
+    trailing = _work("10.1000/trailing", "The paper the spine ranks second", citation_count=500_000)
+
+    outcome = await academic(
+        StubProvider("openalex", (leading, trailing)),
+        database=database,
+    ).search(request())
+
+    titles = [passage.document_title for passage in outcome.passages]
+    assert outcome.state is CapabilityState.OK
+    assert titles.index("The paper the spine ranks first") < titles.index(
+        "The paper the spine ranks second"
+    )
+
+
+async def test_a_tie_on_both_keeps_the_fused_order(database: Database) -> None:
+    """Equal relevance and equal credibility leave the spine's own order standing.
+
+    The sort is stable, and the order entering it is the fused order — so the last refinement
+    is the fused identifier tie-break, not chance.
+    """
+    first = _work("10.1000/aaa-first", "The identifier that sorts first")
+    second = _work("10.1000/bbb-second", "The identifier that sorts second")
+
+    outcome = await academic(
+        StubProvider("openalex", (second,)),
+        StubProvider("crossref", (first,)),
+        database=database,
+    ).search(request())
+
+    assert [passage.document_title for passage in outcome.passages][:2] == [
+        "The identifier that sorts first",
+        "The identifier that sorts second",
+    ]

@@ -28,6 +28,7 @@ from tools import (
     free_stack_contribution,
     free_stack_doaj,
     free_stack_ndcg,
+    free_stack_production,
     free_stack_retrieval,
     free_stack_translation,
     free_stack_translation_subsets,
@@ -139,3 +140,23 @@ def test_a_report_over_an_appendable_input_pins_what_it_read(tool: Any, tmp_path
     assert source["grades"] == fingerprint(tool.GRADES)
     assert source["raw"] == fingerprint(tool.RAW)
     assert source["grades"]["path"] == "eval/papers/free-stack-grades-v1.jsonl"
+
+
+def test_the_production_order_record_is_reproduced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The record the topology decision cites, recomputed from the committed campaign.
+
+    Unlike the two appendable inputs above, this record is a reproduction: the campaign's rows and
+    every grade are frozen, so the tool must produce these bytes. Because its `_method` records the
+    shipping plan, a participation or weight change in `plans.py` fails here until the record is
+    regenerated and the decision re-read.
+    """
+    committed = free_stack_production.OUTPUT
+    stamped = datetime.fromisoformat(json.loads(_committed(committed))["_at"])
+    monkeypatch.setattr(free_stack_production, "now", lambda: stamped)
+    out = tmp_path / committed.name
+
+    assert free_stack_production.main(["report", "--out", str(out)]) == 0
+
+    assert out.read_text(encoding="utf-8") == _committed(committed)

@@ -1,7 +1,8 @@
 """Per-provider contribution and leave-one-out ablation for the free academic stack.
 
-**What this decides.** The fusion weights in `plans.py` are declared structural priors, never
-measured. This module measures what each provider is actually worth: how many relevant works it
+**What this decides.** `plans.py` composes every provider at the same weight — participation,
+not weighting, is the lever that table documents — so what a provider is worth is not a number
+the plan carries. This module measures it: how many relevant works it
 contributed, how many of those no other provider returned at all, how much of the fused top ten
 it filled, and — the number that decides the production topology — what the fused order loses or
 gains when the provider is removed and the order recomputed.
@@ -542,6 +543,12 @@ def analyse(raw: Path, grades_path: Path) -> dict[str, Any]:
                 "bootstrap draws on the difference (without minus full)."
             ),
             "weights": {language: weights_for(language) for language in LANGUAGES},
+            "composition": (
+                "Every provider the campaign recorded composes through `fuse`, at the shipping "
+                "weight value (`1.0`). A provider the shipping plan no longer names contributes "
+                "at `fuse`'s own default, which is the same value — so its contribution is "
+                "still measurable after a participation decision removes it from the plan."
+            ),
             "declared_rungs": {language: declared_rungs(language) for language in LANGUAGES},
             "ungraded": (
                 "A work with no stored grade, or a stored grade of -1, is read as not relevant; "

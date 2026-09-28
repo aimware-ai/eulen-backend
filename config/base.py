@@ -491,7 +491,13 @@ class AppSettings(BaseSettings):
     Without a floor, `empty` becomes unreachable: a vector index answers every query with
     *something*, and a rung that always returns its worst matches would satisfy the
     descent at rung one and never fall through. The floor is what makes "consulted, and
-    genuinely nothing matched" a state the pipeline can reach."""
+    genuinely nothing matched" a state the pipeline can reach.
+
+    **It governs the corpus rungs**, whose lexical and vector arms are normalised onto
+    `[0, 1]`. The external rungs take no floor: the academic rung's spine is a
+    reciprocal-rank sum of about `1/60`, whose units are not a threshold anybody could set,
+    and both external rungs are bounded instead by the provider's own limit and the rung's
+    `wanted` cut."""
 
     retrieval_reranker_model: str | None = None
     """The cross-encoder §10.5's rerank stage runs, through `rerankers`.

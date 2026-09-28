@@ -159,13 +159,16 @@ class PaperSearchHit:
     stripped to its bare value the same way OpenAlex's own identifiers are (§10.7)."""
 
     score: float = 0.0
-    """Firecrawl's own relevance ranking for this hit. Used only to choose *which* hits are
-    worth a `read_paper` call (§10.9) — not carried onto `ExternalCandidate.score`, because
-    no other provider in §10.7's stack sets that field either (every one of them is ranked
-    fresh by the cross-encoder, or by insertion order where none is configured), and a
-    provider whose candidates alone carried a real pre-rerank score would out-rank every
-    other source's evidence whenever the reranker is absent, for a reason that has nothing
-    to do with relevance."""
+    """Firecrawl's own relevance ranking for this hit, carried onto `ExternalCandidate.score`
+    by `papers.py`.
+
+    Used to choose *which* hits are worth a `read_paper` call (§10.9), and — since §33.1 item
+    6's redesign — also to order the rung's own candidates before the shared ranking stage.
+    They are one vendor's numbers, so they are comparable with each other; they never meet
+    another source's. The academic rung's spine is reciprocal-rank fusion over rank positions
+    (§10.7) and `candidate_ranking.rank` composes no scores across sources, so a vendor's own
+    score cannot lift its evidence above another source's for a reason unrelated to relevance.
+    """
 
 
 @dataclass(frozen=True, slots=True)
