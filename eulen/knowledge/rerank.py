@@ -250,7 +250,10 @@ class HostedReranker:
                 break
             await asyncio.sleep(BACKOFF_BASE_SECONDS * (2**attempt))
 
-        raise RuntimeError(
+        # Unreachable in configuration and kept as the loop's only exit: `max_retries` is
+        # non-negative, so the last attempt always breaks or returns above. It exists because
+        # mypy cannot see that from the type, and it names the status an operator would need.
+        raise RuntimeError(  # pragma: no cover — the loop always breaks on its last attempt
             f"The hosted rerank route answered {last_status} after {self.max_retries + 1} attempts."
         )
 

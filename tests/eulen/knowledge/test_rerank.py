@@ -100,6 +100,14 @@ def test_a_configured_route_gets_the_hosted_reranker() -> None:
     assert stage.is_configured
 
 
+def test_a_route_without_a_model_is_the_absent_state() -> None:
+    """A route with no model is the same honest absence as no route at all — there is nothing
+    to name in the URL (§32.44)."""
+    stage = rerank.build(model=None, base_url="https://rerank.example/v1/inference")
+
+    assert isinstance(stage, NoReranker)
+
+
 def test_a_route_without_a_credential_reference_is_refused() -> None:
     """A hosted reranker is built from a credential *reference* over settings, never a key
     literal (§9.3, §21.1), so omitting one is a programming error rather than a silent
@@ -248,6 +256,123 @@ async def test_a_hosted_route_that_answers_a_non_finite_score_is_still_ordered()
     )
 
     assert [entry.document_title for entry in ordered] == ["b", "a"]
+
+
+async def test_a_hosted_route_that_is_not_a_json_object_keeps_the_produced_order() -> None:
+    """A body that is not the documented object is a contract failure, not a reason to rank
+    on a guess."""
+    candidates = [passage("a"), passage("b")]
+
+    ordered = await hosted(lambda _request: httpx2.Response(200, json=[1, 2])).rerank(
+        "q", candidates
+    )
+
+    assert ordered == tuple(candidates)
+
+
+async def test_a_hosted_route_with_an_out_of_range_index_keeps_the_produced_order() -> None:
+    """An indexed result that names a candidate that does not exist cannot be mapped back, so
+    the produced order stands."""
+    payload = {
+        "results": [
+            {"index": 5, "relevance_score": 0.9},
+            {"index": 1, "relevance_score": 0.2},
+        ]
+    }
+    candidates = [passage("a"), passage("b")]
+
+    ordered = await hosted(lambda _request: httpx2.Response(200, json=payload)).rerank(
+        "q", candidates
+    )
+
+    assert ordered == tuple(candidates)
+
+
+async def test_a_hosted_route_with_a_mismatched_result_count_keeps_the_produced_order() -> None:
+    payload = {"results": [{"index": 0, "relevance_score": 0.9}]}
+    candidates = [passage("a"), passage("b")]
+
+    ordered = await hosted(lambda _request: httpx2.Response(200, json=payload)).rerank(
+        "q", candidates
+    )
+
+    assert ordered == tuple(candidates)
+
+
+async def test_a_hosted_route_with_neither_documented_shape_keeps_the_produced_order() -> None:
+    candidates = [passage("a"), passage("b")]
+
+    ordered = await hosted(lambda _request: httpx2.Response(200, json={"unexpected": True})).rerank(
+        "q", candidates
+    )
+
+    assert ordered == tuple(candidates)
+
+
+async def test_closing_a_hosted_reranker_leaves_a_shared_client_usable() -> None:
+    """A pool the caller owns is never closed by the stage that borrowed it."""
+    stage = hosted(lambda _request: httpx2.Response(200, json={"scores": [0.1, 0.9]}))
+
+    await stage.aclose()
+    ordered = await stage.rerank("q", [passage("a"), passage("b")])
+
+    assert [entry.document_title for entry in ordered] == ["b", "a"]
+
+
+async def test_a_hosted_route_with_a_malformed_result_entry_keeps_the_produced_order() -> None:
+    """An indexed result whose entry is not an object cannot be read, so the order stands."""
+    candidates = [passage("a"), passage("b")]
+
+    ordered = await hosted(lambda _request: httpx2.Response(200, json={"results": [1, 2]})).rerank(
+        "q", candidates
+    )
+
+    assert ordered == tuple(candidates)
+
+
+async def test_a_hosted_route_with_a_non_numeric_score_is_still_ordered() -> None:
+    """A non-numeric score reads as zero, so the ordering still uses the numeric ones."""
+    body = '{"scores": ["not-a-number", 0.4]}'
+
+    ordered = await hosted(lambda _request: httpx2.Response(200, text=body)).rerank(
+        "q", [passage("a"), passage("b")]
+    )
+
+    assert [entry.document_title for entry in ordered] == ["b", "a"]
+
+
+async def test_a_hosted_route_with_no_credential_keeps_the_produced_order() -> None:
+    """An unset credential (§32.44) degrades the ordering rather than raising, exactly like
+    every other failure — a missing key must not fail the turn."""
+    stage = HostedReranker(
+        base_url="https://rerank.example/v1/inference",
+        model="a/reranker",
+        credential=CredentialReference(entry_point="RETRIEVAL_RERANKER_API_KEY", read=lambda: None),
+        timeout_seconds=1.0,
+        max_retries=0,
+        http_client=httpx2.AsyncClient(
+            transport=httpx2.MockTransport(
+                lambda _request: httpx2.Response(200, json={"scores": [0.9, 0.1]})
+            )
+        ),
+    )
+    candidates = [passage("a"), passage("b")]
+
+    assert await stage.rerank("q", candidates) == tuple(candidates)
+
+
+async def test_building_a_hosted_reranker_without_a_client_owns_one() -> None:
+    """A deployment without an injected transport builds and owns its own pool — the seam
+    `build` exposes is for §29.3's fixtures, not a requirement."""
+    stage = rerank.build(
+        model="a/reranker",
+        base_url="https://rerank.example/v1/inference",
+        credential=credential(),
+    )
+
+    assert isinstance(stage, HostedReranker)
+    assert stage._owns_client is True
+    await stage.aclose()
 
 
 async def test_an_empty_candidate_set_never_calls_the_route() -> None:
