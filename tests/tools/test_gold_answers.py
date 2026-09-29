@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from config.base import AppSettings
+from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.evaluation.gold import GoldPair
 from tests.tools.product_path import Provider, harness_settings, recorded_route
 from tools import gold_answers
@@ -184,7 +185,7 @@ class TestGeneration:
 
         directory = tmp_path / "gold"
         shutil.copytree(
-            gold_answers.REPOSITORY_ROOT / "eval" / "gold" / "v1",
+            gold_set.default_directory(gold_answers.REPOSITORY_ROOT),
             directory,
             ignore=shutil.ignore_patterns("answers.jsonl", "validation"),
         )

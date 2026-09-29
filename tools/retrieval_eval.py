@@ -17,7 +17,7 @@ set, loaded through the same `corpus.add_chunk` the product writes with — a ha
 inserted rows directly would measure a corpus the product could never produce, and would do
 it silently, because a null `tsvector` matches nothing rather than raising.
 
-**Thresholds live with the gold set, not here** (`eval/gold/v1/manifest.json`). A floor is
+**Thresholds live with the gold set, not here** (`eval/gold/v2/manifest.json`). A floor is
 only meaningful beside the pairs it was measured over, so lowering one is a visible edit to a
 data file in a pull request rather than a constant somebody adjusted until the build went
 green.
@@ -243,7 +243,7 @@ def _parser() -> argparse.ArgumentParser:
         "--gold",
         type=Path,
         default=None,
-        help="The gold-set version directory. Defaults to eval/gold/v1.",
+        help=f"The gold-set version directory. Defaults to eval/gold/{gold_set.CURRENT_VERSION}.",
     )
     parser.add_argument("--k", type=int, default=tier1.DEFAULT_K)
     parser.add_argument(

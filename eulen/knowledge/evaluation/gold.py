@@ -16,11 +16,13 @@ provenance recorded per document. `manifest.json` carries the count and the sour
 gap between what the set is and what §10.13 asks for is a number a reader can see instead
 of an assumption they have to make.
 
-**Versioned by directory, not by a column.** `eval/gold/v1/` is the whole set; a change that
-alters what a metric means is `v2` beside it rather than an edit that makes yesterday's
-score incomparable with today's. Adding pairs to an existing version is fine and expected —
-that is what "grown when a production failure reveals a gap" means — because more coverage
-of the same question is still the same question.
+**Versioned by directory, not by a column.** `eval/gold/` holds one directory per version —
+`v1` kept as the historical record, `v2` current — and a change that alters what a metric
+means is a new directory beside the others rather than an edit that makes yesterday's score
+incomparable with today's. Adding pairs to an existing version is fine and expected — that is
+what "grown when a production failure reveals a gap" means — because more coverage of the
+same question is still the same question. `CURRENT_VERSION` names the one projects and CI
+load by default.
 
 **Relevance is a set of chunk ids, and `supporting_quote` is a span inside one of them.**
 The two answer different metrics and neither substitutes for the other: the ids score
@@ -50,7 +52,16 @@ LANGUAGES: Final[tuple[str, ...]] = (ENGLISH, ARABIC)
 Two, and both required: §10.13 asks for "a per-language split on all of the above" and
 §22.1 makes them equal, so a set that drifted to English-only would satisfy every threshold
 while measuring half the product. `GoldSet.validate` refuses a set with no pairs in one of
-them for exactly that reason.
+them for exactly that reason, and refuses a pair carrying any *other* language — which would
+otherwise be counted in no language at all.
+"""
+
+CURRENT_VERSION: Final = "v2"
+"""The version `default_directory` returns, CI gates on, and every tool loads.
+
+Named rather than inlined so that a version bump is one visible change rather than a string
+repeated at each call site, and so a test can assert the directory that is loaded and the
+`manifest.json` version stamped into a report are the same one.
 """
 
 
@@ -220,6 +231,12 @@ class GoldSet:
           score the wrong layer as correct.
         - **A language with no pairs** turns the per-language split into an aggregate,
           which is precisely what §22.1 makes insufficient.
+        - **A pair carrying a language the harness does not score** is counted in no language
+          at all — it disappears from `counts` and from every per-language metric without a
+          word, which is the shape a mislabel takes when it is *not* an `en`/`ar` typo. (The
+          converse — a pair whose language is a valid `en` or `ar` but whose text is another
+          language — is a semantic defect no structural check can see; it is caught by
+          curation, and `ar-065` is the case that put this note here.)
         - **A duplicate id** in either file makes two rows one row, silently shrinking the
           set.
         """
@@ -247,6 +264,11 @@ class GoldSet:
             if pair.expected_silo not in SiloExpectation.ALL:
                 problems.append(
                     f"pair {pair.id} expects an unrecognised silo {pair.expected_silo!r}"
+                )
+            if pair.language not in LANGUAGES:
+                problems.append(
+                    f"pair {pair.id} carries a language the harness does not score: "
+                    f"{pair.language!r}"
                 )
             if not any(
                 pair.supporting_quote in chunks[chunk_id].text
@@ -345,7 +367,7 @@ def load(directory: Path) -> GoldSet:
 
 def default_directory(root: Path) -> Path:
     """Where the current version of the set lives, relative to the repository root."""
-    return root / "eval" / "gold" / "v1"
+    return root / "eval" / "gold" / CURRENT_VERSION
 
 
 def counts(gold: GoldSet) -> dict[str, int]:
@@ -364,6 +386,7 @@ def relevant_uuids(pair: GoldPair, chunks: Sequence[GoldChunk]) -> frozenset[uui
 __all__ = [
     "ARABIC",
     "CORPUS_FILE",
+    "CURRENT_VERSION",
     "ENGLISH",
     "LANGUAGES",
     "MANIFEST_FILE",

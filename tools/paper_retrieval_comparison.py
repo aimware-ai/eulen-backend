@@ -23,7 +23,7 @@ why `OpenAlexProvider.available()` returns `False` without one. Measuring only a
 would credit a paid vendor with everything OpenAlex already covers; measuring only against
 `B_oa` would hide how much of Eulen's Arabic reach is currently unfunded. Both are reported.
 
-**Why relevance is graded rather than assumed.** `eval/gold/v1` is 212 title-as-query pairs
+**Why relevance is graded rather than assumed.** `eval/gold/v2` is 211 title-as-query pairs
 whose labels are exact by construction — a different question, and the one §10.13's Tier 1
 already answers. A student's question has no label set anywhere, so each unique (query,
 work) pair is graded 0-3 by the production model on the production route, blind to which

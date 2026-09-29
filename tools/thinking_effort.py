@@ -32,7 +32,7 @@ message on the active path — so region C is the production one. A thread per a
 keeps the arms independent; sharing one would put another arm's answers into this arm's
 context.
 
-**The retrieval corpus is `eval/gold/v1`**, loaded into the scratch database the same way
+**The retrieval corpus is `eval/gold/v2`**, loaded into the scratch database the same way
 `tools/gold_answers.py` loads it. Four scenarios are written against documents that are
 really in it, so §10.1.1's descent and §10.12's verification are genuinely on the path for
 those turns rather than simulated. The gold set's Arabic documents are different papers
@@ -571,7 +571,7 @@ async def sweep(
             )
             knowledge = build_knowledge_runtime(scratch, database, redis, metering, http)
             try:
-                gold = gold_set.load(REPOSITORY_ROOT / "eval" / "gold" / "v1")
+                gold = gold_set.load(gold_set.default_directory(REPOSITORY_ROOT))
                 async with database.session() as session:
                     await tier1.load_corpus(session, gold)
                 students = await _students(database, scenarios)

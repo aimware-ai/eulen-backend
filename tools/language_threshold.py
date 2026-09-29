@@ -9,12 +9,12 @@ number somebody once chose:** *"tune the detector's accept threshold against the
 until Arabic false positives from OpenAlex and DOAJ are suppressed without dropping genuine
 Arabic results."* Both halves of that sentence are measurable and both are measured here.
 
-**The labelled corpus is the gold set, because it is the one §33.1 names.**
-`eval/gold/v1/corpus.jsonl` holds 216 real open-access documents with a per-document
-language label and the abstract text each was retrieved with — 106 Arabic and 106 English
-pairs' worth of material. An Arabic document that the detector rejects is a false negative;
-an English document it accepts *as Arabic* is exactly the false positive §10.7.1 documents
-OpenAlex and DOAJ producing.
+**The labelled corpus is the gold set, because it is the one §33.1 names.** It loads whichever
+version is current (`eval/gold/v2/corpus.jsonl`): 215 real open-access documents with a
+per-document language label and the abstract text each was retrieved with — 108 English and
+107 Arabic. An Arabic document that the detector rejects is a false negative; an English
+document it accepts *as Arabic* is exactly the false positive §10.7.1 documents OpenAlex and
+DOAJ producing.
 
 **And the wild is sampled too, because the gold set is clean by construction.** Its Arabic
 half was already verified when the set was built, so a sweep over it alone would measure a
@@ -26,8 +26,11 @@ to survive.
 **Script, not language.** The detector measures the share of *letters* that are Arabic
 script (`language.script_ratio`), which is what §10.3.3 specifies and what actually
 separates the documented failure — English text flagged Arabic. It does not separate Arabic
-from Persian or Urdu, which share the script; §10.7.1 does not ask it to, because that is
-not what the upstream mislabelling produces.
+from Persian or Urdu, which share the script, and the gold set's own history is the proof:
+`ar-065` was a Persian abstract that passed at 0.679 and was carried as Arabic until C2
+removed it. §10.7.1 accepts that limit for the *product*, whose failure mode is English text
+flagged Arabic; the evaluation set cannot lean on the check alone, which is why pairs are
+added by curation.
 
 **A separating threshold is reported as an interval, not a point.** Where the two classes
 are cleanly separable there is a *range* of thresholds with no error, and the honest output

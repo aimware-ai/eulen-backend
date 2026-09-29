@@ -596,7 +596,7 @@ level, not of the route.
 ### The Arabic Tier-2 judge gate — measured, and what the number does and does not say
 
 `tools.retrieval_eval --tier 2` refuses to score Arabic until
-`eval/gold/v1/judge_agreement.json` records an agreement rate, and refuses again below 0.70
+`eval/gold/v2/judge_agreement.json` records an agreement rate, and refuses again below 0.70
 (§32.45). **That file exists and was written from a measurement.**
 
 | | |
@@ -606,7 +606,7 @@ level, not of the route.
 | Sample | 40 grounded Arabic samples, evenly spaced, **four metrics each** |
 | Judge | `deepseek-ai/DeepSeek-V4-Flash-0731` with `BAAI/bge-m3` embeddings |
 | Second rater | **Claude Opus 5, not a person** (founder decision, 2026-09-08) |
-| Raw evidence | `eval/gold/v1/validation/` |
+| Raw evidence | `eval/gold/v2/validation/` |
 
 **How it was measured.** Both raters scored the same judgments from the same sheet, without
 the second rater seeing the judge's scores. Agreement is the proportion placed in the same
@@ -666,11 +666,34 @@ middle** — it had not learned to judge, it had shifted the scale until more sa
 in whichever band the rater used most, and it lost the ability to say "partly relevant"
 doing it. Agreement is reported beside rank correlation precisely so that trade is visible.
 
-**A gold-set defect found on the way, not yet fixed.** `ar-065` is **Persian, not Arabic**
-— it is `بازنمایی عدم قطعیت در رمان دیلمزاد` — and is labelled `ar`. This is the failure
-§10.7.1 predicts: DOAJ reports the *journal's* declared language, not the article's. One
-pair of 106. It is reported rather than edited because changing the set silently would
-invalidate Tier 1's thresholds, which were calibrated over it.
+**A gold-set defect found on the way, now fixed as C2 (2026-09-29).** `ar-065` is **Persian,
+not Arabic** — it is `بازنمایی عدم قطعیت در رمان دیلمزاد` — and was labelled `ar`. This is the
+failure §10.7.1 predicts: DOAJ reports the *journal's* declared language, not the article's,
+and a script check cannot see it because Persian shares the script. One pair of 106.
+
+It is fixed as a **version, not an edit**: `eval/gold/v2/` is `v1` with that one pair removed,
+so `v1`'s thresholds stay reproducible against the set they were measured on and the Arabic
+means are recomputed without a Persian sample in them. Editing `v1` in place would have made
+every recorded number meaningless against the file it named, which is exactly what versioned
+data exists to prevent.
+
+**What moved, measured rather than assumed.** Tier 1's floors are carried over unchanged: they
+sit a wide margin beneath the measured run, and removing one pair of 105 cannot reach one (the
+v2 run is in CI's Tier-1 report). Tier 2's `answer_relevancy` was re-derived over the 211
+surviving answers (`eval/gold/v2/validation/relevancy/population_211.json`): the removed pair
+scored 0.8947, above the Arabic mean, so Arabic moves 0.6632 -> 0.6610 while English holds at
+0.5624 — English is still the worse language, so the floor stays 0.46. The held-out confirmation
+drops the one Persian sample and recomputes to 0.7179 over 39, still above the 0.70 floor. The
+Arabic judge's agreement sample never contained `ar-065`, so its rate is unchanged.
+
+**The split is now 106 English / 105 Arabic.** Removing a defective pair without replacing it
+leaves the set one short of exact parity. No replacement was available — DOAJ was returning
+`502`, the corpus holds no spare Arabic document, and a replacement's Tier-2 answer would need
+the live generation pass — so the set keeps the imbalance and states it, rather than
+reintroducing a non-Arabic sample or dropping a valid English pair to even a bookkeeping total.
+`GoldSet.validate` now refuses a pair whose `language` is not one the harness scores, which is
+the *structural* half of this class of defect; the other half — a valid `en`/`ar` label over
+text in another language — is the curator's to catch, and this is the paragraph that says so.
 
 ### §33.1 item 2 — `w_aux` measured at 2.73, calibrated to 1.2 *(superseded)*
 

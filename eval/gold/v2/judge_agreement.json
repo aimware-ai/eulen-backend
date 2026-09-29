@@ -1,0 +1,20 @@
+{
+  "agreement": {
+    "ar": 0.8688
+  },
+  "per_metric_agreement": {
+    "answer_relevancy": 0.8,
+    "context_precision": 0.95,
+    "context_recall": 0.95,
+    "faithfulness": 0.775
+  },
+  "below_floor_metrics": [],
+  "measured_at": "2026-09-09",
+  "judge_model": "deepseek-ai/DeepSeek-V4-Flash-0731",
+  "evaluator": "Claude Opus 5 (independent evaluator)",
+  "statistic": "three-band judgment agreement",
+  "judgments": 160,
+  "samples": 40,
+  "evidence": "validation/agreement.json",
+  "v2_note": "Unchanged from v1 by C2: the 40 dev, four-metric samples this rate was measured over never contained ar-065, so removing that pair leaves the sample, the judgments and the rate identical. Carried beside v2 because Tier 2 reads the file from the gold directory it scores."
+}
