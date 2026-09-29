@@ -106,11 +106,18 @@ class StubLadder:
     """Whether every read goes through the billed hosted scraper, as the real ladder does on
     a page rung 1 cannot read: approved by the search's meter first, one credit after."""
 
+    hosted_bound: int = 5
+    """The credit bound the hosted rung asks the meter to hold before it reads.
+
+    Parameterised so a test can ask for a bound the window cannot possibly cover, which is
+    the only way to exercise the refusal without draining a real window to an exact sliver.
+    """
+
     async def fetch(self, url: str, *, meter: LadderMeter) -> RawResponse:
         self.fetched.append(url)
         if url in self.raises:
             raise self.raises[url]
-        hosted = self.scrapes_hosted and await meter.approve(Vendor.FIRECRAWL, 5)
+        hosted = self.scrapes_hosted and await meter.approve(Vendor.FIRECRAWL, self.hosted_bound)
         if hosted:
             meter.record(Vendor.FIRECRAWL, 1)
         return RawResponse(
@@ -374,45 +381,36 @@ async def test_a_hosted_read_is_charged_beside_the_search(
 async def test_a_read_the_window_cannot_hold_is_never_billed(
     session: AsyncSession,
     database: Database,
-    api_settings: AppSettings,
-    redis: RedisConnection,
+    metering: CreditService,
     enabled_student: uuid.UUID,
 ) -> None:
-    """§18.5: a billed read is held just before it is made, and a read this window cannot
-    hold is never made — the ladder stops beneath it rather than overspending.
+    """§18.5: a billed read is held just before it is made, and a read whose bound this window
+    cannot cover is never made — the ladder stops beneath it rather than overspending.
 
-    The hosted rung is priced here far above the whole window, so `approve` cannot extend the
+    The hosted rung asks for a bound no window could hold, so `approve` cannot extend the
     search's hold (`top_up` refuses). The read falls back to the free rung and the student is
     charged only for the discovery call that actually happened.
     """
     from eulen.accounts import subscriptions
 
-    priced = CreditService(
-        api_settings,
-        BucketEngine(redis),
-        CostLedgerStream(httpx2.AsyncClient(), api_url=None, token=None, datasource="unused"),
-        database=database,
-        overage_purchasable=False,
-        catalog=catalog_pricing(Vendor.FIRECRAWL, "100000000"),
-    )
     async with database.session() as db:
         subscription = await subscriptions.resolve(db, enabled_student)
-        before = (await priced.usage(db, subscription, datetime.now(UTC))).web_search.remaining_5h
+        before = (await metering.usage(db, subscription, datetime.now(UTC))).web_search.remaining_5h
 
     outcome = await rung(
         database=database,
-        metering=priced,
+        metering=metering,
         provider=StubSearch(results=(SearchResult(url="https://a.test/1"),)),
-        ladder=StubLadder(scrapes_hosted=True),
+        ladder=StubLadder(scrapes_hosted=True, hosted_bound=10**9),
     ).search(request(enabled_student))
 
     async with database.session() as db:
         subscription = await subscriptions.resolve(db, enabled_student)
-        after = (await priced.usage(db, subscription, datetime.now(UTC))).web_search.remaining_5h
+        after = (await metering.usage(db, subscription, datetime.now(UTC))).web_search.remaining_5h
 
     assert outcome.state is CapabilityState.OK
     assert Decimal(str(before)) - Decimal(str(after)) == pytest.approx(
-        priced.vendor_credits(Vendor.BRAVE, 1, datetime.now(UTC)), abs=Decimal("0.01")
+        metering.vendor_credits(Vendor.BRAVE, 1, datetime.now(UTC)), abs=Decimal("0.01")
     )
 
 
