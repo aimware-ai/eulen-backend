@@ -390,7 +390,7 @@ def _columns(connection: Connection, table: str) -> set[str]:
 async def test_the_memory_anchor_migration_leaves_every_stored_fact_as_it_was(
     unmigrated_url: str,
 ) -> None:
-    """0019 (§11.7) is expand-only, and the fact it is expand-only *about* is a stored one.
+    """0020 (§11.7) is expand-only, and the fact it is expand-only *about* is a stored one.
 
     A fact written before anchors existed is upgraded to a fact that depends on nothing — how
     it has always behaved — with its words and status untouched, and a student who never
@@ -414,7 +414,7 @@ async def test_the_memory_anchor_migration_leaves_every_stored_fact_as_it_was(
                 {"id": memory, "user": student},
             )
 
-            await connection.run_sync(_run, "0019")
+            await connection.run_sync(_run, "0020")
             upgraded = (
                 await connection.execute(
                     text(

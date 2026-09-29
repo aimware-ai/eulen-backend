@@ -11,6 +11,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import httpx2
@@ -31,9 +32,11 @@ from eulen.agent.models import (
 )
 from eulen.agent.runtime import AgentRuntime
 from eulen.agent.tasks import RUN_SCHEDULED_TASK
+from eulen.analytics.vendors import Vendor
 from eulen.data.scheduling import DueWork
+from eulen.knowledge.external.firecrawl import FirecrawlClient
 from tests.conftest import StubIdentityProvider, bearer
-from tests.eulen.agent.conftest import open_thread, signed_in
+from tests.eulen.agent.conftest import open_thread, signed_in, signed_in_fresh
 
 Subscribe = Callable[..., Awaitable[Subscription]]
 
@@ -45,7 +48,7 @@ AMMAN = "Asia/Amman"
 async def _escape(
     api: httpx2.AsyncClient, identity: StubIdentityProvider, subscribe: Subscribe
 ) -> uuid.UUID:
-    user_id = await signed_in(api, identity, TOKEN)
+    user_id = await signed_in_fresh(api, identity, TOKEN)
     await subscribe(user_id, Tier.ESCAPE)
     return user_id
 
@@ -106,8 +109,43 @@ async def test_a_task_is_scheduled_with_its_run_and_its_work_sharing_one_id(
     assert work.kind == RUN_SCHEDULED_TASK
     assert work.next_run_at == next_run
 
+    # A run that has not happened has charged nothing yet, and says so as absent, not as zero.
+    assert run["credits_settled"] is None
+
     listed = await api.get("/v1/tasks", headers=bearer(TOKEN))
     assert [entry["id"] for entry in listed.json()] == [task["id"]]
+
+
+async def test_a_monitoring_task_names_what_one_check_costs_when_it_can_run_one(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§18.8: a standing charge names its cost before it is committed. A deployment that cannot
+    run a check has no price to quote, and a task that is not monitoring has none either."""
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    prep = _monitoring(
+        thread_id,
+        kind=TaskKind.DEADLINE_PREP.value,
+        monitoring_target_url=None,
+        deadline_at=(datetime.now(UTC) + timedelta(days=10)).isoformat(),
+    )
+
+    without_fetch = await _create(api, _monitoring(thread_id))
+    monkeypatch.setattr(FirecrawlClient, "is_configured", property(lambda self: True))
+    with_fetch = await _create(api, _monitoring(thread_id))
+    preparation = await _create(api, prep)
+    listed = await api.get("/v1/tasks", headers=bearer(TOKEN))
+
+    assert without_fetch.json()["check_credits"] is None
+    expected = agent.credits.vendor_credits(Vendor.FIRECRAWL, 1, datetime.now(UTC))
+    assert Decimal(with_fetch.json()["check_credits"]) == expected > 0
+    assert preparation.json()["check_credits"] is None
+    by_id = {entry["id"]: entry["check_credits"] for entry in listed.json()}
+    assert by_id[with_fetch.json()["id"]] == with_fetch.json()["check_credits"]
 
 
 @pytest.mark.parametrize(
@@ -185,7 +223,7 @@ async def test_agent_tasks_are_escape_only(
     subscribe: Subscribe,
     agent: AgentRuntime,
 ) -> None:
-    user_id = await signed_in(api, identity, TOKEN)
+    user_id = await signed_in_fresh(api, identity, TOKEN)
     await subscribe(user_id, Tier.MACH)
     thread_id = await open_thread(api, TOKEN)
 

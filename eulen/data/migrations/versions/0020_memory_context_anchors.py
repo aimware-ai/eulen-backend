@@ -1,7 +1,7 @@
 """Anchor a remembered fact to the university and major it was learned under
 
-Revision ID: 0019
-Revises: 0018
+Revision ID: 0020
+Revises: 0019
 Created: 2026-09-29
 
 **Four nullable columns, expand-only** (§30.4). Nothing rewrites a live row, no column is
@@ -49,8 +49,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0019"
-down_revision: str | None = "0018"
+revision: str = "0020"
+down_revision: str | None = "0019"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

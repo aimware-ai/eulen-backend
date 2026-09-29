@@ -22,6 +22,14 @@ yet'"*. A restyled course page is the normal case here, not an edge case.
 
 **Scoped narrowly to monitoring, never wired into Deep Research** (§14.3) — Deep
 Research has no pinned target for a relocation signal to be *about*.
+
+**What a check costs the student is decided by its outcome, here and nowhere else** (§18.9,
+§32.78). A check that *completed* — it read the page and could say what state it was in, which
+is `UNCHANGED` or `CHANGED` — is the service the student set up, so it is charged exactly what
+the scrape cost, silence included: verified silence is the product, and a check that costs
+nothing when nothing changed would be free polling at the five-minute floor. A check that
+could not read its target (`TARGET_LOST`) delivered nothing, so it is never charged; whatever
+the vendor billed for the attempt is Eulen's (§18.9 Group B).
 """
 
 from __future__ import annotations
@@ -50,6 +58,18 @@ class CheckOutcome(StrEnum):
     """The task cannot locate what it is watching (§14.3) — never reported as
     `unchanged`."""
 
+    @property
+    def completed(self) -> bool:
+        """Whether the check read the target and could state its condition (§18.9).
+
+        The whole of the billing rule: a completed check is charged, whatever it found; one
+        that could not read its target is not. Reaching a page that reads the same is a
+        completed check — "nothing new" is an answer — while a blocked, removed, restyled or
+        unreachable page is no answer at all, and charging for it would charge for something
+        the student never received.
+        """
+        return self is not CheckOutcome.TARGET_LOST
+
 
 @dataclass(frozen=True, slots=True)
 class CheckResult:
@@ -66,9 +86,10 @@ class CheckResult:
     """Why the target was lost, for `TARGET_LOST` (§14.2's `task_runs.failure_reason`)."""
 
     credits: int = 0
-    """The Firecrawl credits the check's scrape consumed — whatever it found — so the
-    student's task is charged exactly that (§18.9). `0` where Firecrawl returned no document,
-    which it does not bill."""
+    """The Firecrawl credits the check's scrape consumed, whatever it found — the vendor bills
+    a returned document even when it held a block page or nothing readable. Who bears them is
+    `outcome.completed`'s to say: the student for a completed check, Eulen for a lost target
+    (§18.9). `0` where Firecrawl returned no document, which it does not bill."""
 
 
 REMOVED_STATUS: str = "removed"

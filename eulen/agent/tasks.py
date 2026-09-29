@@ -348,6 +348,15 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
     (`_schedule_run` above), which is what lets this job recover everything it needs
     from a row that is Phase 10's own and was never at risk of being deleted the
     instant the dispatcher enqueued it.
+
+    **A redelivery never does, or charges for, the same work twice** (§14.2: "a dispatcher
+    retry must never double-charge"). The worker retries a job whose closing bookkeeping failed
+    with the run still `running`; an occurrence therefore writes what it did onto its own row in
+    the transaction that closes its charge (`_Record`), and one that finds that record is
+    concluded from it (`_Checkpoint`) instead of being run again. What the record cannot say —
+    whether a change reached the student before a crash — is answered the safe way round: the
+    fingerprint moves in the same transaction as the charge, so an unrecorded change is
+    detected again by the next check rather than lost.
     """
     collaborators = ctx[CONTEXT_TASKS]
     assert isinstance(collaborators, TaskCollaborators)
@@ -364,6 +373,11 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
         # tell which occurrences it may still withdraw (`_drop_pending`).
         run.started_at = datetime.now(UTC)
         occurred = run.scheduled_instant
+        checkpoint = _Checkpoint(
+            credits_settled=run.credits_settled,
+            result_ref=run.result_ref,
+            failure_reason=run.failure_reason,
+        )
         task = await session.get(ScheduledTask, run.task_id)
         if task is None:
             return "missing_task"
@@ -394,84 +408,87 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
             else None
         )
 
-    if not entitled:
-        await _finish_run(
-            collaborators.database,
-            run_id,
-            status=TaskRunStatus.SKIPPED,
-            failure_reason="This account's tier does not currently include agent tasks.",
+    if checkpoint.done:
+        logger.info(
+            "Concluding a redelivered occurrence from its own record",
+            extra={"scheduled_task_id": str(task_id), "task_run_id": str(run_id)},
         )
-        await _advance(
-            collaborators.database,
-            task_id,
-            occurred=occurred,
-            max_monitoring_failures=collaborators.settings.monitoring_max_consecutive_failures,
+        outcome = _RunOutcome(
+            surfaced=checkpoint.result_ref is not None,
+            result_ref=checkpoint.result_ref,
+            credits_settled=checkpoint.credits_settled,
+            failure_reason=checkpoint.failure_reason,
         )
-        return "skipped_dormant"
+    else:
+        if not entitled:
+            await _conclude(
+                collaborators,
+                run_id,
+                task_id,
+                occurred=occurred,
+                status=TaskRunStatus.SKIPPED,
+                failure_reason="This account's tier does not currently include agent tasks.",
+            )
+            return "skipped_dormant"
 
-    try:
-        if kind is TaskKind.RECURRING_MONITORING:
-            outcome = await _run_monitoring(
+        try:
+            if kind is TaskKind.RECURRING_MONITORING:
+                outcome = await _run_monitoring(
+                    collaborators,
+                    run_id=run_id,
+                    task_id=task_id,
+                    url=monitoring_url or "",
+                    known_fingerprint=known_fingerprint,
+                    thread_id=thread_id,
+                    author=user.id,
+                    language=language,
+                    subscription=subscription,
+                    skill_body=skill_body,
+                )
+            elif kind is TaskKind.DEADLINE_PREP:
+                outcome = await _run_deadline_prep(
+                    collaborators,
+                    run_id=run_id,
+                    thread_id=thread_id,
+                    author=user.id,
+                    instruction=instruction,
+                    language=language,
+                    subscription=subscription,
+                    skill_body=skill_body,
+                )
+            else:
+                outcome = await _run_parallel_research(
+                    collaborators,
+                    run_id=run_id,
+                    thread_id=thread_id,
+                    instruction=_with_skill(skill_body, instruction),
+                    user=user,
+                    subscription=subscription,
+                )
+        except Exception:
+            logger.exception("Scheduled task run failed", extra={"scheduled_task_id": str(task_id)})
+            await _conclude(
                 collaborators,
-                task_id=task_id,
-                url=monitoring_url or "",
-                known_fingerprint=known_fingerprint,
-                thread_id=thread_id,
-                author=user.id,
-                language=language,
-                subscription=subscription,
-                skill_body=skill_body,
+                run_id,
+                task_id,
+                occurred=occurred,
+                status=TaskRunStatus.FAILED,
+                failed=True,
+                failure_reason="An internal error stopped this run.",
             )
-        elif kind is TaskKind.DEADLINE_PREP:
-            outcome = await _run_deadline_prep(
-                collaborators,
-                thread_id=thread_id,
-                author=user.id,
-                instruction=instruction,
-                language=language,
-                subscription=subscription,
-                skill_body=skill_body,
-            )
-        else:
-            outcome = await _run_parallel_research(
-                collaborators,
-                thread_id=thread_id,
-                instruction=_with_skill(skill_body, instruction),
-                user=user,
-                subscription=subscription,
-            )
-    except Exception:
-        logger.exception("Scheduled task run failed", extra={"scheduled_task_id": str(task_id)})
-        await _finish_run(
-            collaborators.database,
-            run_id,
-            status=TaskRunStatus.FAILED,
-            failure_reason="An internal error stopped this run.",
-        )
-        await _advance(
-            collaborators.database,
-            task_id,
-            occurred=occurred,
-            max_monitoring_failures=collaborators.settings.monitoring_max_consecutive_failures,
-            failed=True,
-        )
-        return "failed"
+            return "failed"
 
-    await _finish_run(
-        collaborators.database,
+    await _conclude(
+        collaborators,
         run_id,
+        task_id,
+        occurred=occurred,
         status=TaskRunStatus.SUCCEEDED,
+        failed=outcome.failure_reason is not None,
         result_ref=outcome.result_ref,
         surfaced=outcome.surfaced,
         credits_settled=outcome.credits_settled,
         failure_reason=outcome.failure_reason,
-    )
-    await _advance(
-        collaborators.database,
-        task_id,
-        occurred=occurred,
-        max_monitoring_failures=collaborators.settings.monitoring_max_consecutive_failures,
-        failed=outcome.failure_reason is not None,
     )
     if outcome.surfaced or outcome.failure_reason is not None:
         # §14.3's honest failure state reaches the student as a notification of its own
@@ -534,9 +551,51 @@ class _RunOutcome:
     failure_reason: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class _Checkpoint:
+    """What a run's own row already says about work an earlier attempt of it finished.
+
+    §24.3 assumes at-least-once execution, and a job whose closing bookkeeping failed is run
+    again with its run still `running`. Charging is the one thing that must not repeat, so an
+    occurrence records what it did on its own row **in the transaction that settles or releases
+    its charge** (`_Record`): a run that carries a figure or a result has already done its
+    work, and is concluded from the row rather than done, and charged, a second time.
+    """
+
+    credits_settled: Decimal | None = None
+    result_ref: str | None = None
+    failure_reason: str | None = None
+
+    @property
+    def done(self) -> bool:
+        return self.credits_settled is not None or self.result_ref is not None
+
+
+@dataclass(frozen=True, slots=True)
+class _Record:
+    """What an occurrence writes to its own row as its charge closes (`_Checkpoint`).
+
+    `fingerprint` is the task's new monitoring fingerprint, written in the same transaction:
+    "the change was seen" and "the student was charged for seeing it" are one fact, so neither
+    can be true without the other.
+    """
+
+    run_id: uuid.UUID
+    result_ref: str | None = None
+    failure_reason: str | None = None
+    task_id: uuid.UUID | None = None
+    fingerprint: str | None = None
+
+
+def _charged(settlement: Settlement | None) -> Decimal:
+    """What a closed action charged the student: nothing for one that was released."""
+    return settlement.charged_credits if settlement is not None else Decimal(0)
+
+
 async def _run_monitoring(
     collaborators: TaskCollaborators,
     *,
+    run_id: uuid.UUID,
     task_id: uuid.UUID,
     url: str,
     known_fingerprint: str | None,
@@ -546,6 +605,13 @@ async def _run_monitoring(
     subscription: Subscription,
     skill_body: str | None,
 ) -> _RunOutcome:
+    """One check, charged exactly when it completed and its result reached the student.
+
+    §18.9, §32.78: a check that read its page — whether or not it found a change — is the
+    service the student set up and is charged its exact cost, one scrape and, where something
+    changed, the digest that says so; a check that could not read its target is released, and
+    what the vendor billed for the attempt is Eulen's. One action either way, settled last.
+    """
     # §32.73: a scheduled check is background work — nobody is watching a turn — so it takes
     # a pacing slot from §14.3's vendor without ever taking the token a turn needs, and it
     # cannot compete with the paper-passages rung that shares the same vendor.
@@ -554,20 +620,34 @@ async def _run_monitoring(
             surfaced=False,
             failure_reason="No fetch capability is configured for this deployment.",
         )
-    # The scrape is the student's own standing instruction at work, so it is charged to them
-    # at its catalogued price (§18.9) — held before it is made, like every other action.
-    scrape = (
-        await _hold(
-            collaborators,
-            subscription,
-            collaborators.credits.vendor_credits(
-                Vendor.FIRECRAWL, collaborators.firecrawl.scrape_credit_bound, datetime.now(UTC)
+    bound = collaborators.credits.vendor_credits(
+        Vendor.FIRECRAWL, collaborators.firecrawl.scrape_credit_bound, datetime.now(UTC)
+    )
+    # A check that cannot read its page is Eulen's cost, not the student's (§18.9, §32.78), and
+    # that is bounded the way every absorbed cost is: by the student's own absorbed budget. So
+    # it is not run at all where the budget cannot cover one more — a page that never reads
+    # cannot be polled at Eulen's expense however often it is scheduled.
+    async with collaborators.database.session() as session:
+        allowance = await collaborators.credits.absorbed_remaining(
+            session, subscription, datetime.now(UTC)
+        )
+    if allowance < bound:
+        return _RunOutcome(
+            surfaced=False,
+            credits_settled=Decimal(0),
+            failure_reason=(
+                "This check was skipped rather than run: recent work on this account that did "
+                "not complete has used up what Eulen absorbs, and that recovers within days."
             ),
         )
-    ).reservation
+    # A check that completes is the student's own standing instruction at work, so it is
+    # charged to them at its catalogued price (§18.9) — held before it is made, like every
+    # other action.
+    scrape = (await _hold(collaborators, subscription, bound)).reservation
     if scrape is None:
         return _RunOutcome(
             surfaced=False,
+            credits_settled=Decimal(0),
             failure_reason="This check was skipped: the student's window could not hold it.",
         )
     async with collaborators.knowledge.pacer.reserve(
@@ -582,6 +662,7 @@ async def _run_monitoring(
             await _close(collaborators, subscription, scrape, turn=None, vendor=())
             return _RunOutcome(
                 surfaced=False,
+                credits_settled=Decimal(0),
                 failure_reason=(
                     "The monitoring vendor is at Eulen's own ceiling, so this check was "
                     "skipped rather than run."
@@ -594,72 +675,103 @@ async def _run_monitoring(
         except BaseException:
             await _close(collaborators, subscription, scrape, turn=None, vendor=(), failed=True)
             raise
-    await _close(
+    # What the vendor billed for the scrape, whatever it found: a returned document is billed
+    # even when it held a block page, and `_close` decides whose cost that is.
+    use = (
+        (
+            VendorUse(
+                vendor=Vendor.FIRECRAWL,
+                units=result.credits,
+                purpose=Purpose.AGENT_TASK,
+                occurred_at=datetime.now(UTC),
+                step_key=uuid.uuid4().hex,
+            ),
+        )
+        if result.credits
+        else ()
+    )
+
+    if result.outcome is not monitoring.CheckOutcome.CHANGED:
+        # Settled where the check completed (`unchanged`), released where it did not
+        # (`target_lost`): the student is charged exactly when `outcome.completed`.
+        settlement = await _close(
+            collaborators,
+            subscription,
+            scrape,
+            turn=None,
+            vendor=use,
+            failed=not result.outcome.completed,
+            record=_Record(run_id=run_id, failure_reason=result.failure_reason),
+        )
+        return _RunOutcome(
+            surfaced=False,
+            credits_settled=_charged(settlement),
+            failure_reason=result.failure_reason,
+        )
+
+    # A change is put in front of the student before anything is charged, and the digest that
+    # phrases it is charged on the check's own action, topped up by its bound — so a check is
+    # one action, settled once, and a failure anywhere before that releases the whole of it.
+    request = _digest_request(
+        url=url, excerpt=result.excerpt or "", language=language, skill_body=skill_body
+    )
+    turn: MeteredTurn | None = None
+    text: str | None = None
+    message_id: str | None = None
+    try:
+        async with collaborators.database.session() as session:
+            extended = await collaborators.credits.top_up(
+                session,
+                subscription,
+                reservation=scrape,
+                amount=hold_credits(
+                    usd_of(
+                        request_bound(
+                            collaborators.credits, collaborators.client, request, datetime.now(UTC)
+                        )
+                    )
+                ),
+                now=datetime.now(UTC),
+            )
+        if extended is not None:
+            turn = _turn(collaborators, subscription, extended)
+            text = await _phrase(turn, request)
+        if text and thread_id is not None:
+            async with collaborators.database.session() as session:
+                thread = await session.get(Thread, thread_id)
+                if thread is not None:
+                    message = await chat_service.extend(
+                        session, thread, role=MessageRole.ASSISTANT, content=text, author=author
+                    )
+                    message_id = str(message.id)
+    except BaseException:
+        await _close(collaborators, subscription, scrape, turn=turn, vendor=use, failed=True)
+        raise
+    result_ref = message_id or text or result.excerpt
+    # Remembered, checkpointed and charged in one transaction. Remembered earlier, a failure
+    # left the page's new content on record as already seen and the next check read it as
+    # `UNCHANGED` — the change lost, and reported as silence.
+    settlement = await _close(
         collaborators,
         subscription,
         scrape,
-        turn=None,
-        vendor=(
-            (
-                VendorUse(
-                    vendor=Vendor.FIRECRAWL,
-                    units=result.credits,
-                    purpose=Purpose.AGENT_TASK,
-                    occurred_at=datetime.now(UTC),
-                    step_key=uuid.uuid4().hex,
-                ),
-            )
-            if result.credits
-            else ()
+        turn=turn,
+        vendor=use,
+        record=_Record(
+            run_id=run_id,
+            result_ref=result_ref,
+            task_id=task_id,
+            fingerprint=result.fingerprint,
         ),
     )
-
-    async with collaborators.database.session() as session:
-        task = await session.get(ScheduledTask, task_id)
-        if task is not None and result.fingerprint is not None:
-            task.monitoring_fingerprint = result.fingerprint
-            await session.flush()
-
-    if result.outcome is monitoring.CheckOutcome.TARGET_LOST:
-        return _RunOutcome(surfaced=False, failure_reason=result.failure_reason)
-    if result.outcome is monitoring.CheckOutcome.UNCHANGED:
-        return _RunOutcome(surfaced=False)
-
-    digest = await _summarise_change(
-        collaborators,
-        url=url,
-        excerpt=result.excerpt or "",
-        language=language,
-        subscription=subscription,
-        skill_body=skill_body,
-    )
-    result_ref: str | None = None
-    if digest and thread_id is not None:
-        async with collaborators.database.session() as session:
-            thread = await session.get(Thread, thread_id)
-            if thread is not None:
-                message = await chat_service.extend(
-                    session, thread, role=MessageRole.ASSISTANT, content=digest, author=author
-                )
-                result_ref = str(message.id)
-    return _RunOutcome(surfaced=True, result_ref=result_ref or digest or result.excerpt)
+    return _RunOutcome(surfaced=True, result_ref=result_ref, credits_settled=_charged(settlement))
 
 
-async def _summarise_change(
-    collaborators: TaskCollaborators,
-    *,
-    url: str,
-    excerpt: str,
-    language: Language,
-    subscription: Subscription,
-    skill_body: str | None,
-) -> str | None:
-    """One short model call turning a raw excerpt into §16.4's monitoring digest.
-
-    Charged to the student like any other agent-task work (§18.9): the call is real work
-    the student's standing instruction caused, held at its bound and charged exactly.
-    """
-    request = InferenceRequest(
+def _digest_request(
+    *, url: str, excerpt: str, language: Language, skill_body: str | None
+) -> InferenceRequest:
+    """The one short model call that turns a raw excerpt into §16.4's monitoring digest."""
+    return InferenceRequest(
         messages=(
             region_a(language),
             WireMessage.user(
@@ -669,31 +781,23 @@ async def _summarise_change(
         purpose=Purpose.AGENT_TASK,
         effort=effort_for(Purpose.AGENT_TASK, TASK_TEMPERATURE),
     )
-    reservation = (
-        await _hold(
-            collaborators,
-            subscription,
-            request_bound(collaborators.credits, collaborators.client, request, datetime.now(UTC)),
-        )
-    ).reservation
-    if reservation is None:
-        return None
-    turn = _turn(collaborators, subscription, reservation)
-    text: str | None = None
-    failed = False
+
+
+async def _phrase(turn: MeteredTurn, request: InferenceRequest) -> str | None:
+    """The digest, or `None` where the provider could not write it — the raw excerpt is then
+    surfaced instead, because the change is the fact and the phrasing is not."""
     try:
         completion = await turn.complete(request)
-        text = completion.message.content
     except InferenceError:
-        failed = True
         logger.warning("Monitoring digest call failed; surfacing the raw excerpt", exc_info=True)
-    await _close(collaborators, subscription, reservation, turn=turn, vendor=(), failed=failed)
-    return text
+        return None
+    return completion.message.content
 
 
 async def _run_deadline_prep(
     collaborators: TaskCollaborators,
     *,
+    run_id: uuid.UUID,
     thread_id: uuid.UUID | None,
     author: uuid.UUID,
     instruction: str,
@@ -732,57 +836,68 @@ async def _run_deadline_prep(
     if admission.reservation is None:
         raise refusal_error(admission)
     reservation = admission.reservation
-    request = SourceRequest(
-        query=_with_skill(skill_body, instruction),
-        language=language.value,
-        embedding=None,
-        wanted=knowledge.top_k,
-        deadline_seconds=knowledge.descent_seconds,
-        reservation_id=reservation.id,
-        background=True,
-    )
-    grounding = await retrieval.descend(
-        knowledge.registry,
-        request=request,
-        budget=knowledge.budget(),
-        eligible=None,
-        top_k=knowledge.top_k,
-    )
-    body = passages.block(grounding.passages, grounding.states()) or ""
-
-    turn = _turn(collaborators, subscription, reservation)
-    request_msg = InferenceRequest(
-        messages=(region_a(language), WireMessage.user(f"{body}\n\n{prompt}")),
-        purpose=Purpose.AGENT_TASK,
-        effort=effort_for(Purpose.AGENT_TASK, TASK_TEMPERATURE),
-    )
+    turn: MeteredTurn | None = None
     text = ""
     failed = False
+    result_ref: str | None = None
+    # The increment reaches the thread before anything is charged, and a failure anywhere
+    # before that releases the hold rather than stranding it: a student is charged for an
+    # increment they were given, never for one that was lost between the model and the thread.
     try:
-        completion = await turn.complete(request_msg)
-        text = completion.message.content
-    except InferenceError:
-        failed = True
-        logger.warning("Deadline-prep call failed", exc_info=True)
+        request = SourceRequest(
+            query=_with_skill(skill_body, instruction),
+            language=language.value,
+            embedding=None,
+            wanted=knowledge.top_k,
+            deadline_seconds=knowledge.descent_seconds,
+            reservation_id=reservation.id,
+            background=True,
+        )
+        grounding = await retrieval.descend(
+            knowledge.registry,
+            request=request,
+            budget=knowledge.budget(),
+            eligible=None,
+            top_k=knowledge.top_k,
+        )
+        body = passages.block(grounding.passages, grounding.states()) or ""
+
+        turn = _turn(collaborators, subscription, reservation)
+        request_msg = InferenceRequest(
+            messages=(region_a(language), WireMessage.user(f"{body}\n\n{prompt}")),
+            purpose=Purpose.AGENT_TASK,
+            effort=effort_for(Purpose.AGENT_TASK, TASK_TEMPERATURE),
+        )
+        try:
+            completion = await turn.complete(request_msg)
+            text = completion.message.content
+        except InferenceError:
+            failed = True
+            logger.warning("Deadline-prep call failed", exc_info=True)
+
+        if text and thread_id is not None:
+            async with collaborators.database.session() as session:
+                thread = await session.get(Thread, thread_id)
+                if thread is not None:
+                    message = await chat_service.extend(
+                        session, thread, role=MessageRole.ASSISTANT, content=text, author=author
+                    )
+                    result_ref = str(message.id)
+    except BaseException:
+        await _close(collaborators, subscription, reservation, turn=turn, vendor=(), failed=True)
+        raise
 
     settlement = await _close(
-        collaborators, subscription, reservation, turn=turn, vendor=(), failed=failed
+        collaborators,
+        subscription,
+        reservation,
+        turn=turn,
+        vendor=(),
+        failed=failed,
+        record=_Record(run_id=run_id, result_ref=result_ref),
     )
-
-    result_ref: str | None = None
-    if text and thread_id is not None:
-        async with collaborators.database.session() as session:
-            thread = await session.get(Thread, thread_id)
-            if thread is not None:
-                message = await chat_service.extend(
-                    session, thread, role=MessageRole.ASSISTANT, content=text, author=author
-                )
-                result_ref = str(message.id)
-
     return _RunOutcome(
-        surfaced=bool(text),
-        result_ref=result_ref,
-        credits_settled=settlement.charged_credits if settlement is not None else None,
+        surfaced=bool(text), result_ref=result_ref, credits_settled=_charged(settlement)
     )
 
 
@@ -829,14 +944,20 @@ async def _close(
     turn: MeteredTurn | None,
     vendor: tuple[VendorUse, ...],
     failed: bool = False,
+    record: _Record | None = None,
 ) -> Settlement | None:
     """Charge an agent-task action exactly, or release it where it failed on Eulen's or
-    the provider's side or did nothing (§18.5, §20.5)."""
+    the provider's side or did nothing (§18.5, §20.5).
+
+    `record` is written to the occurrence's own row in the same transaction, so the row says
+    the charge was closed if and only if it was (`_Checkpoint`).
+    """
     recorded = turn.recorded if turn is not None else ()
     performed = (turn is not None and turn.performed) or bool(vendor)
+    settlement: Settlement | None = None
     async with collaborators.database.session() as session:
         if performed and not failed:
-            return await collaborators.credits.settle(
+            settlement = await collaborators.credits.settle(
                 session,
                 subscription,
                 reservation=turn.reservation if turn is not None else reservation,
@@ -844,20 +965,39 @@ async def _close(
                 vendor=vendor,
                 at=datetime.now(UTC),
             )
-        await collaborators.credits.release(
-            session,
-            subscription,
-            reservation=turn.reservation if turn is not None else reservation,
-            calls=recorded,
-            vendor=vendor,
-            at=datetime.now(UTC),
-        )
-    return None
+        else:
+            await collaborators.credits.release(
+                session,
+                subscription,
+                reservation=turn.reservation if turn is not None else reservation,
+                calls=recorded,
+                vendor=vendor,
+                at=datetime.now(UTC),
+            )
+        if record is not None:
+            await _checkpoint(session, record, _charged(settlement))
+    return settlement
+
+
+async def _checkpoint(session: AsyncSession, record: _Record, charged: Decimal | None) -> None:
+    """Write what an occurrence did onto its own row (`_Checkpoint`), and — for a monitoring
+    check that put a change in front of the student — remember the page as seen."""
+    run = await session.get(TaskRun, record.run_id)
+    if run is not None:
+        run.credits_settled = charged
+        run.result_ref = record.result_ref
+        run.failure_reason = record.failure_reason
+    if record.task_id is not None:
+        task = await session.get(ScheduledTask, record.task_id)
+        if task is not None:
+            task.monitoring_fingerprint = record.fingerprint
+    await session.flush()
 
 
 async def _run_parallel_research(
     collaborators: TaskCollaborators,
     *,
+    run_id: uuid.UUID,
     thread_id: uuid.UUID | None,
     instruction: str,
     user: User,
@@ -866,11 +1006,16 @@ async def _run_parallel_research(
     """A parallel-research task's own occurrence launches one real Deep Research run
     (§14.1 item 3), held and charged as `Action.DEEP_RESEARCH` rather than
     `Action.AGENT_TASK` — this is not a second charge for the same shape of work, it is the
-    charge for the shape this task actually performs."""
+    charge for the shape this task actually performs.
+
+    The launched run's id is written to the occurrence's row in the transaction that holds its
+    credits, so a redelivered occurrence finds it (`_Checkpoint`) rather than launching, and
+    holding for, a second run.
+    """
     if thread_id is None:
         return _RunOutcome(surfaced=False, failure_reason="No thread to research into.")
     async with collaborators.database.session() as session:
-        run = await deep_research.start(
+        research = await deep_research.start(
             session,
             user=user,
             subscription=subscription,
@@ -881,12 +1026,50 @@ async def _run_parallel_research(
             client=collaborators.client,
             settings=collaborators.settings,
         )
-        run_id = run.id
-    return _RunOutcome(surfaced=True, result_ref=str(run_id))
+        research_id = research.id
+        await _checkpoint(session, _Record(run_id=run_id, result_ref=str(research_id)), None)
+    return _RunOutcome(surfaced=True, result_ref=str(research_id))
+
+
+async def _conclude(
+    collaborators: TaskCollaborators,
+    run_id: uuid.UUID,
+    task_id: uuid.UUID,
+    *,
+    occurred: datetime,
+    status: TaskRunStatus,
+    failed: bool = False,
+    result_ref: str | None = None,
+    surfaced: bool = False,
+    credits_settled: Decimal | None = None,
+    failure_reason: str | None = None,
+) -> None:
+    """Record how an occurrence ended and book the next one, as one transaction.
+
+    Two transactions left a window between them: an occurrence recorded as finished whose
+    next was never booked is `already_handled` on redelivery, and the task simply stopped.
+    """
+    async with collaborators.database.session() as session:
+        await _finish_run(
+            session,
+            run_id,
+            status=status,
+            result_ref=result_ref,
+            surfaced=surfaced,
+            credits_settled=credits_settled,
+            failure_reason=failure_reason,
+        )
+        await _advance(
+            session,
+            task_id,
+            occurred=occurred,
+            max_monitoring_failures=collaborators.settings.monitoring_max_consecutive_failures,
+            failed=failed,
+        )
 
 
 async def _finish_run(
-    database: Database,
+    session: AsyncSession,
     run_id: uuid.UUID,
     *,
     status: TaskRunStatus,
@@ -895,20 +1078,19 @@ async def _finish_run(
     credits_settled: Decimal | None = None,
     failure_reason: str | None = None,
 ) -> None:
-    async with database.session() as session:
-        run = await session.get(TaskRun, run_id)
-        if run is not None:
-            run.status = status
-            run.finished_at = datetime.now(UTC)
-            run.result_ref = result_ref
-            run.surfaced = surfaced
-            run.credits_settled = credits_settled
-            run.failure_reason = failure_reason
-            await session.flush()
+    run = await session.get(TaskRun, run_id)
+    if run is not None:
+        run.status = status
+        run.finished_at = datetime.now(UTC)
+        run.result_ref = result_ref
+        run.surfaced = surfaced
+        run.credits_settled = credits_settled
+        run.failure_reason = failure_reason
+        await session.flush()
 
 
 async def _advance(
-    database: Database,
+    session: AsyncSession,
     task_id: uuid.UUID,
     *,
     occurred: datetime,
@@ -924,32 +1106,31 @@ async def _advance(
     otherwise find that same instant still ahead and re-open it, failing on
     `task_runs`' unique `(task_id, scheduled_instant)`.
     """
-    async with database.session() as session:
-        task = await session.get(ScheduledTask, task_id)
-        if task is None or task.status is not TaskStatus.ACTIVE:
-            return
-        if failed:
-            task.consecutive_failures += 1
-        else:
-            task.consecutive_failures = 0
+    task = await session.get(ScheduledTask, task_id)
+    if task is None or task.status is not TaskStatus.ACTIVE:
+        return
+    if failed:
+        task.consecutive_failures += 1
+    else:
+        task.consecutive_failures = 0
 
-        if (
-            task.kind is TaskKind.RECURRING_MONITORING
-            and task.consecutive_failures >= max_monitoring_failures
-        ):
-            task.status = TaskStatus.PAUSED
-            await session.flush()
-            return
-
-        next_run = _next_for(task, after=max(datetime.now(UTC), occurred))
-        if next_run is None:
-            task.status = TaskStatus.COMPLETED
-            await session.flush()
-            return
-        task.next_run_at = next_run
-        task.last_run_at = datetime.now(UTC)
+    if (
+        task.kind is TaskKind.RECURRING_MONITORING
+        and task.consecutive_failures >= max_monitoring_failures
+    ):
+        task.status = TaskStatus.PAUSED
         await session.flush()
-        await _schedule_run(session, task, at=next_run)
+        return
+
+    next_run = _next_for(task, after=max(datetime.now(UTC), occurred))
+    if next_run is None:
+        task.status = TaskStatus.COMPLETED
+        await session.flush()
+        return
+    task.next_run_at = next_run
+    task.last_run_at = datetime.now(UTC)
+    await session.flush()
+    await _schedule_run(session, task, at=next_run)
 
 
 __all__ = [

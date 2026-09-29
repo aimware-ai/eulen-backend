@@ -75,6 +75,19 @@ async def test_a_page_yielding_no_extractable_text_is_target_lost() -> None:
     assert result.outcome is monitoring.CheckOutcome.TARGET_LOST
 
 
+def test_a_check_is_complete_exactly_when_it_could_state_its_targets_condition() -> None:
+    """§18.9, §32.78: the whole of the billing rule. "Nothing new" is an answer — the page
+    was read and reads the same — so it is a completed check and is charged; a target that
+    could not be read is no answer, so it is not."""
+    outcomes = {outcome: outcome.completed for outcome in monitoring.CheckOutcome}
+
+    assert outcomes == {
+        monitoring.CheckOutcome.UNCHANGED: True,
+        monitoring.CheckOutcome.CHANGED: True,
+        monitoring.CheckOutcome.TARGET_LOST: False,
+    }
+
+
 async def test_identical_content_is_unchanged_and_a_new_fingerprint_is_changed() -> None:
     html = "<html><body><p>" + ("Course policy text. " * 20) + "</p></body></html>"
     fake = _FakeFirecrawl(ScrapedPage(url="https://example.edu/syllabus", html=html))

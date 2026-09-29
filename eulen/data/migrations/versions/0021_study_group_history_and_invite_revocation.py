@@ -1,7 +1,7 @@
 """Study-group history, invite revocation, and the indexes the group limits read
 
-Revision ID: 0019
-Revises: 0018
+Revision ID: 0021
+Revises: 0020
 Created: 2026-09-29
 
 A4's closure (§16.5, §32.55). **Expand-only** (§30.4): one new table with its own enum
@@ -29,8 +29,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0019"
-down_revision: str | None = "0018"
+revision: str = "0021"
+down_revision: str | None = "0020"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
