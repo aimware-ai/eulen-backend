@@ -30,7 +30,10 @@ pytestmark = pytest.mark.usefixtures("answering_api")
 
 @pytest.fixture
 async def student(api: httpx2.AsyncClient, identity: StubIdentityProvider) -> uuid.UUID:
-    identity.issue(TOKEN)
+    # A subject of the test's own: §6.4's per-principal limiter counts in a one-minute Redis
+    # window that outlives the test's database, so a module whose tests each send dozens of
+    # requests as one persona pours them into a single window (`signed_in_fresh`).
+    identity.issue(TOKEN, subject=f"{TOKEN}-{uuid.uuid4().hex}")
     response = await api.get("/v1/me", headers=bearer(TOKEN))
     assert response.status_code == status.HTTP_200_OK
     return uuid.UUID(response.json()["id"])
