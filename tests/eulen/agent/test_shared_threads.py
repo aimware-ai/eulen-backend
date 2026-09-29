@@ -343,13 +343,15 @@ async def test_a_members_exhausted_window_blocks_them_alone(
     owner_before = await _remaining(api, OWNER)
     async with chatting.database.session() as session:
         member_plan = await resolve_subscription(session, circle.member_id)
-        for _ in range(2):  # Mach's 5-hour window is 203 credits.
+        # Mach's 5-hour window is 203 credits and a message holds a whole number of them, so
+        # two holds that sum to the window leave less than one: nothing a turn holds fits.
+        for hold in (Decimal(100), Decimal(103)):
             held = await chatting.metered.credits.reserve(
                 session,
                 member_plan,
                 action=Action.ATTACHMENT_PROCESSING,
                 now=datetime.now(UTC),
-                hold=Decimal(100),
+                hold=hold,
             )
             assert held.reservation is not None
 
@@ -358,7 +360,7 @@ async def test_a_members_exhausted_window_blocks_them_alone(
 
     assert blocked.status_code == status.HTTP_429_TOO_MANY_REQUESTS
     assert _code(blocked) == "window_exhausted"
-    assert Decimal(blocked.json()["error"]["details"]["remaining_5h"]) < Decimal(10)
+    assert Decimal(blocked.json()["error"]["details"]["remaining_5h"]) < Decimal(1)
     assert owner_turn.status_code == status.HTTP_200_OK
     assert await _remaining(api, OWNER) < owner_before
     messages = await _messages(api, thread_id, READER)
