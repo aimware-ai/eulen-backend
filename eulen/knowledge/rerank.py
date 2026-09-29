@@ -1,47 +1,67 @@
 """The cross-encoder rerank stage, behind one protocol (§10.5, §18.9 Group C, §32.44).
 
-**A deliberate "better results at fewer tokens" move** (§10.5). The rerank costs CPU
-milliseconds and removes passages that would otherwise consume context budget without
-earning it — it is one of the few stages in this backend that makes an answer both better
-and cheaper, which is why §10.5 places it after every cheap signal rather than instead of
-one.
+**A deliberate "better results at fewer tokens" move** (§10.5). The rerank removes passages
+that would otherwise consume context budget without earning it — it is one of the few stages
+in this backend that makes an answer both better and cheaper, which is why §10.5 places it
+after every cheap signal rather than instead of one.
 
-**Reranking is CPU, not tokens** (§18.9 Group C). It reaches no provider, spends no
-credits, and is platform-borne — so it takes no `purpose`, opens no reservation, and does
-not pass through §20.2's admission. The register carries it as a real cost that is not a
-token cost, which is exactly what it is.
+**Platform-borne compute, not a student's tokens** (§18.9 Group C). It takes no `purpose`,
+opens no reservation, and is not charged to any student action. It is a real cost that is not
+a token cost of the student's, which is exactly what it is.
 
 **The model is configuration, and its absence is a state rather than a failure** (§32.44).
-`retrieval_reranker_model` unset means the stage does not run and the turn records that it
-did not: the hybrid arms and the silo boost still rank, so an unconfigured reranker
-degrades ordering rather than removing grounding. That is the same "configuration is not
-availability" honesty the provider client, the embedding model and every retrieval source
-already follow — and it is what lets the suite, a fresh checkout and a deployment that has
-not yet downloaded a cross-encoder all run the whole pipeline.
+`:func:`build`` returns a real implementation either way: a configured `retrieval_reranker_model`
+with a `retrieval_reranker_base_url` produces the hosted GPU route below, a model without a
+route produces the local in-process cross-encoder, and a completely unset stage produces
+`NoReranker`. The hybrid arms and the silo boost still rank in every one of those cases, so an
+unconfigured reranker degrades ordering rather than removing grounding — the same
+"configuration is not availability" honesty the provider client, the embedding model and every
+retrieval source already follow.
 
-**Loaded once, lazily, and never on the request path more than once.** `rerankers` resolves
-a model at construction, which for a transformer backend means loading weights. Building
-one per turn would put a model load inside a student's question; building one at import
-would make every process that merely imports this module — a migration, a CLI, the test
-collector — pay for a download it will not use.
+**Two transports, because the hosting model is a deployment choice (§30.3).**
 
-**The call runs off the event loop.** `rerankers` is synchronous and CPU-bound; awaiting it
-inline would block the loop serving every other request in the process for the length of a
-cross-encoder pass over fifty candidates, which on the busiest path in the product is the
-difference between a bounded stage and a stall.
+- `HostedReranker` reaches a GPU-backed rerank route over HTTP. It is the production path: a
+  multilingual cross-encoder on the request host's own CPU measured ~2.4 s per candidate
+  (`eval/launch/free_stack_rerank.json`), against an eight-second descent, so the stage is
+  served where GPU inference is cheap and warm. The route is provider-agnostic — Eulen's own
+  inference account, a self-hosted HuggingFace TEI server, a dedicated or serverless GPU host —
+  because the endpoint is a variable, never a vendored client.
+- `CrossEncoderReranker` runs the model in-process through the `rerankers` library for a
+  deployment that has a transformer runtime on the host and hardware that can finish inside the
+  budget. It is the escape hatch, not the default.
+
+**Every failure path returns the input order.** §10.5 places this stage last precisely because
+everything before it has already ranked: a reranker that raised, timed out, or answered a
+malformed body would turn a quality improvement into an outage on the busiest path in the
+product, for a stage §18.9 classifies as platform compute rather than a capability. The stage
+therefore bounds its own call and degrades rather than letting the rung's deadline turn into an
+`error` — and it never *shrinks* the candidate set (the caller's own `top_k` is what filters),
+so a library or route that dropped candidates cannot silently make the selection smaller.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
-from typing import Any, Protocol
+from dataclasses import dataclass, field, replace
+from typing import Any, Final, Protocol
 
+import httpx2
+
+from eulen.inference.client import CredentialReference
 from eulen.knowledge.passages import Passage
 
 logger = logging.getLogger(__name__)
+
+RETRYABLE_STATUSES: Final = frozenset({429, 500, 502, 503, 504})
+"""Transient rerank statuses worth a retry — `VisualEmbeddingClient`'s own set, because it is
+the same provider account and the same failure modes."""
+
+BACKOFF_BASE_SECONDS: Final = 0.5
+"""Exponential backoff base: attempt *n* waits `0.5 * 2**n`. Small, because the whole call is
+under this module's hard timeout and a retry that outlasts the budget has become a stall."""
 
 
 class Reranker(Protocol):
@@ -80,18 +100,256 @@ class NoReranker:
         return tuple(passages)
 
 
+def _log(
+    *,
+    backend: str,
+    model: str,
+    candidates: int,
+    latency_ms: int,
+    outcome: str,
+    input_tokens: int | None = None,
+) -> None:
+    """One structured line per rerank, for §25.3's latency and cost mirrors.
+
+    Structured rather than prose, and carrying no query and no passage text: §25.1 redacts at
+    the logging boundary, and a rerank log that quoted a student's coursework would be the one
+    place their material left the database. `outcome` distinguishes a real reorder from each
+    way the stage degraded — the quantity an operator needs to tell "the reranker is off" from
+    "the reranker is silently failing every turn".
+    """
+    logger.info(
+        "Rerank stage complete",
+        extra={
+            "reranker_backend": backend,
+            "reranker_model": model,
+            "reranker_candidates": candidates,
+            "reranker_latency_ms": latency_ms,
+            "reranker_outcome": outcome,
+            "reranker_input_tokens": input_tokens,
+        },
+    )
+
+
+@dataclass(slots=True)
+class HostedReranker:
+    """§10.5's rerank stage, served by a GPU-backed rerank route (§10.5, §18.9 Group C).
+
+    The production transport. One instance per process, holding the shared `httpx2.AsyncClient`
+    every other rung's HTTP traffic uses where one is supplied — the same seam
+    `VisualEmbeddingClient` accepts one through, for the same reason: §29.3's recorded-fixture
+    testing needs a transport it can intercept, and a deployment builds and owns its own
+    connection pool otherwise.
+
+    **The request contract is the account's native rerank shape.** A single query is broadcast
+    across the candidate documents — `{"queries": [query], "documents": [text, ...]}` — and the
+    route answers relevance scores in the same order, which the client maps back **by index**
+    rather than by text (two chunks of one page can share a sentence). Responses that carry an
+    explicit `results: [{index, relevance_score}]` list instead are understood too, so a
+    self-hosted TEI or a third-party reranker that speaks that shape works against the same
+    configuration.
+    """
+
+    base_url: str
+    model: str
+    credential: CredentialReference
+    timeout_seconds: float
+    max_retries: int
+    http_client: httpx2.AsyncClient | None = None
+    _owns_client: bool = field(default=False, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.http_client is None:
+            self.http_client = httpx2.AsyncClient(timeout=self.timeout_seconds)
+            self._owns_client = True
+
+    @property
+    def is_configured(self) -> bool:
+        return True
+
+    async def rerank(self, query: str, passages: Sequence[Passage]) -> tuple[Passage, ...]:
+        """Reorder `passages` for `query`, or leave them as they are.
+
+        Every failure path returns the input order. The call is bounded by this object's own
+        timeout so a slow route costs the ordering rather than the rung's whole deadline.
+        """
+        if not passages:
+            return ()
+        started = time.monotonic()
+        try:
+            async with asyncio.timeout(self.timeout_seconds):
+                scores = await self._score(query, passages)
+        except TimeoutError:
+            logger.warning(
+                "Hosted rerank timed out; keeping the produced order",
+                extra={"reranker_model": self.model},
+            )
+            self._record(len(passages), started, "degraded:timeout")
+            return tuple(passages)
+        except Exception:
+            logger.warning(
+                "Hosted rerank failed; keeping the produced order",
+                exc_info=True,
+                extra={"reranker_model": self.model},
+            )
+            self._record(len(passages), started, "degraded:error")
+            return tuple(passages)
+
+        if scores is None:
+            self._record(len(passages), started, "degraded:contract")
+            return tuple(passages)
+        ordered, input_tokens = scores
+        self._record(len(passages), started, "reordered", input_tokens=input_tokens)
+        return ordered
+
+    def _record(
+        self, candidates: int, started: float, outcome: str, *, input_tokens: int | None = None
+    ) -> None:
+        _log(
+            backend="hosted",
+            model=self.model,
+            candidates=candidates,
+            latency_ms=max(0, int((time.monotonic() - started) * 1000)),
+            outcome=outcome,
+            input_tokens=input_tokens,
+        )
+
+    async def _score(
+        self, query: str, passages: Sequence[Passage]
+    ) -> tuple[tuple[Passage, ...], int | None] | None:
+        """The scores, mapped back onto `passages`, or `None` where the body is unusable.
+
+        `None` rather than an exception for a well-formed-HTTP-but-wrong-body response, so the
+        caller records it as a contract failure rather than a transport one.
+        """
+        key = self.credential.resolve()
+        route = f"{self.base_url.rstrip('/')}/{self.model}"
+        body: dict[str, Any] = {
+            "queries": [query],
+            "documents": [passage.text for passage in passages],
+        }
+        assert self.http_client is not None  # narrowed by __post_init__
+
+        last_status: int | None = None
+        for attempt in range(1, self.max_retries + 2):
+            try:
+                response = await self.http_client.post(
+                    route,
+                    headers={"Authorization": f"Bearer {key}"},
+                    json=body,
+                    timeout=self.timeout_seconds,
+                )
+            except httpx2.TimeoutException as error:
+                raise TimeoutError from error
+            except httpx2.HTTPError as error:
+                raise RuntimeError(f"The hosted rerank call failed: {error}") from error
+
+            if response.status_code == 200:
+                return _ordered(response.json(), passages)
+            last_status = response.status_code
+            if response.status_code not in RETRYABLE_STATUSES or attempt == self.max_retries + 1:
+                break
+            await asyncio.sleep(BACKOFF_BASE_SECONDS * (2**attempt))
+
+        # Unreachable in configuration and kept as the loop's only exit: `max_retries` is
+        # non-negative, so the last attempt always breaks or returns above. It exists because
+        # mypy cannot see that from the type, and it names the status an operator would need.
+        raise RuntimeError(  # pragma: no cover — the loop always breaks on its last attempt
+            f"The hosted rerank route answered {last_status} after {self.max_retries + 1} attempts."
+        )
+
+    async def aclose(self) -> None:
+        """Release the connection pool this client opened for itself, if any.
+
+        Never closes a shared client it did not open — the same rule `VisualEmbeddingClient`
+        follows, because closing a pool a caller still owns would break every other user of it.
+        """
+        if self._owns_client and self.http_client is not None:
+            await self.http_client.aclose()
+
+
+def _ordered(
+    payload: Any, passages: Sequence[Passage]
+) -> tuple[tuple[Passage, ...], int | None] | None:
+    """A rerank response body, mapped onto `passages`, or `None` where it is unusable.
+
+    Two shapes are accepted, because the hosting model is configuration: a positional
+    `{"scores": [...]}` aligned to the input documents (the account's own route), and an indexed
+    `{"results": [{"index": i, "relevance_score": s}, ...]}` (Cohere/Jina/TEI). Anything else —
+    a missing list, a count that does not match the candidate set, an out-of-range index — is
+    `None`, which the caller turns into a degradation rather than a guess.
+    """
+    if not isinstance(payload, dict):
+        return None
+    input_tokens = payload.get("input_tokens")
+    tokens = input_tokens if isinstance(input_tokens, int) and input_tokens >= 0 else None
+
+    indexed: list[tuple[int, float]]
+    if isinstance(payload.get("scores"), list):
+        scores = payload["scores"]
+        if len(scores) != len(passages):
+            logger.info(
+                "Hosted rerank returned a different number of scores; keeping the produced order"
+            )
+            return None
+        indexed = [(index, _number(value)) for index, value in enumerate(scores)]
+    elif isinstance(payload.get("results"), list):
+        results = payload["results"]
+        if len(results) != len(passages):
+            logger.info(
+                "Hosted rerank returned a different number of results; keeping the produced order"
+            )
+            return None
+        indexed = []
+        for entry in results:
+            if not isinstance(entry, dict):
+                return None
+            rank = entry.get("index")
+            if not isinstance(rank, int) or not 0 <= rank < len(passages):
+                return None
+            indexed.append((rank, _number(entry.get("relevance_score"))))
+    else:
+        return None
+
+    ordered: list[Passage] = []
+    for index, score in sorted(indexed, key=lambda entry: -entry[1]):
+        ordered.append(replace(passages[index], score=score))
+    return tuple(ordered), tokens
+
+
+def _number(value: object) -> float:
+    """A score, with anything non-numeric read as zero — the same treatment
+    `candidate_ranking._relevance` gives a `nan`, so a route that answered with one cannot make
+    the order depend on an unfalsifiable comparison."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0.0
+    number = float(value)
+    return number if number == number and number not in (float("inf"), float("-inf")) else 0.0
+
+
 class CrossEncoderReranker:
-    """§10.5's rerank stage, through `rerankers`.
+    """§10.5's rerank stage, through `rerankers`, in-process.
 
     One instance per process, holding the loaded model. The library is addressed through
     its own facade rather than a specific backend so the model identifier stays
     configuration (§30.3) — a change from one cross-encoder to another is a variable, not
     a dependency swap.
+
+    **The escape hatch rather than the default.** This path needs a transformer runtime on
+    the request host and, on CPU, the ~2.4 s per candidate the module docstring records; a
+    deployment is better served by pointing `retrieval_reranker_base_url` at a GPU host.
+    It exists because "a model without an endpoint" is a real configuration, not a mistake.
     """
 
-    def __init__(self, model: str, *, model_type: str | None = None) -> None:
+    def __init__(
+        self,
+        model: str,
+        *,
+        model_type: str | None = None,
+        timeout_seconds: float = 5.0,
+    ) -> None:
         self._model = model
         self._model_type = model_type
+        self._timeout = timeout_seconds
         self._ranker: Any | None = None
         self._unavailable = False
 
@@ -131,30 +389,61 @@ class CrossEncoderReranker:
     async def rerank(self, query: str, passages: Sequence[Passage]) -> tuple[Passage, ...]:
         """Reorder `passages` for `query`, or leave them as they are.
 
-        Every failure path returns the input order. §10.5 places this stage last precisely
-        because everything before it has already ranked: a reranker that raised would turn
-        a quality improvement into an outage on the busiest path in the product, for a
-        stage §18.9 classifies as a CPU cost rather than a capability.
+        Every failure path returns the input order — including the deadline below, which
+        exists so a CPU-bound pass that cannot finish inside the budget degrades the ordering
+        instead of consuming the rung's whole allowance and reporting retrieval as an `error`.
         """
         if not passages:
             return ()
         ranker = self._load()
         if ranker is None:
             return tuple(passages)
+        started = time.monotonic()
         try:
-            ordered = await asyncio.to_thread(self._rank, ranker, query, passages)
+            ordered = await asyncio.wait_for(
+                asyncio.to_thread(self._rank, ranker, query, passages),
+                timeout=self._timeout,
+            )
+        except TimeoutError:
+            logger.warning(
+                "Cross-encoder rerank exceeded its budget; keeping the hybrid order",
+                extra={"reranker_model": self._model},
+            )
+            self._record(len(passages), started, "degraded:timeout")
+            return tuple(passages)
         except Exception:
             logger.warning("Cross-encoder rerank failed; keeping the hybrid order", exc_info=True)
+            self._record(len(passages), started, "degraded:error")
             return tuple(passages)
+        if ordered is None:
+            self._record(len(passages), started, "degraded:contract")
+            return tuple(passages)
+        self._record(len(passages), started, "reordered")
         return ordered
 
-    def _rank(self, ranker: Any, query: str, passages: Sequence[Passage]) -> tuple[Passage, ...]:
+    def _record(self, candidates: int, started: float, outcome: str) -> None:
+        _log(
+            backend="local",
+            model=self._model,
+            candidates=candidates,
+            latency_ms=max(0, int((time.monotonic() - started) * 1000)),
+            outcome=outcome,
+        )
+
+    def _rank(
+        self, ranker: Any, query: str, passages: Sequence[Passage]
+    ) -> tuple[Passage, ...] | None:
         """The synchronous library call, run in a worker thread.
 
         `doc_ids` are indices into `passages` rather than chunk ids, because the library
         returns its own result objects and the only thing this code needs back from them is
         *which* candidate each one was. Reading an index is exact; matching on text would
         collide whenever two chunks of one page share a sentence.
+
+        Returns `None` where the library changed the candidate count: a reranker that
+        dropped candidates would silently shrink the selection, and §10.5 asks it to
+        *reorder* top ~50 into top k rather than to filter. The caller's own `top_k` is what
+        filters.
         """
         results = ranker.rank(
             query=query,
@@ -167,27 +456,62 @@ class CrossEncoderReranker:
             score = getattr(result, "score", None)
             passage = passages[index]
             ordered.append(passage if score is None else replace(passage, score=float(score)))
-        if len(ordered) != len(passages):  # pragma: no cover — library contract
-            # A reranker that dropped candidates would silently shrink the selection, and
-            # §10.5 asks it to *reorder* top ~50 into top k rather than to filter. The
-            # caller's own `top_k` is what filters.
+        if len(ordered) != len(passages):
             logger.info(
                 "Cross-encoder returned a different number of candidates; keeping the hybrid order"
             )
-            return tuple(passages)
+            return None
         return tuple(ordered)
 
 
-def build(model: str | None, *, model_type: str | None = None) -> Reranker:
+def build(
+    *,
+    model: str | None,
+    model_type: str | None = None,
+    base_url: str | None = None,
+    credential: CredentialReference | None = None,
+    timeout_seconds: float = 3.0,
+    max_retries: int = 2,
+    http_client: httpx2.AsyncClient | None = None,
+) -> Reranker:
     """The rerank stage this deployment has (§32.44).
 
     Returns a real implementation either way, rather than `None`: the caller's pipeline
     has five stages and a `None` would make one of them an `if` at the call site, which is
     how a stage gets skipped somewhere and not somewhere else.
+
+    Selection is by configuration, in the order that keeps a hosted deployment from silently
+    falling back to CPU inference:
+
+    1. `base_url` **and** `model` **and** `credential` → the hosted GPU route.
+    2. `model` alone → the local in-process cross-encoder through `rerankers`.
+    3. neither → `NoReranker`, the honest absent state.
     """
-    if model is None:
-        return NoReranker()
-    return CrossEncoderReranker(model, model_type=model_type)
+    if base_url is not None and model is not None:
+        if credential is None:
+            raise ValueError(
+                "A hosted reranker needs a credential reference; build it from the settings "
+                "surface rather than holding a key (§9.3, §21.1)."
+            )
+        return HostedReranker(
+            base_url=base_url,
+            model=model,
+            credential=credential,
+            timeout_seconds=timeout_seconds,
+            max_retries=max_retries,
+            http_client=http_client,
+        )
+    if model is not None:
+        return CrossEncoderReranker(model, model_type=model_type, timeout_seconds=timeout_seconds)
+    return NoReranker()
 
 
-__all__ = ["CrossEncoderReranker", "NoReranker", "Reranker", "build"]
+__all__ = [
+    "BACKOFF_BASE_SECONDS",
+    "RETRYABLE_STATUSES",
+    "CrossEncoderReranker",
+    "HostedReranker",
+    "NoReranker",
+    "Reranker",
+    "build",
+]

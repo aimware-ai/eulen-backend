@@ -796,6 +796,42 @@ The original failures were cold DNS/TLS on a session's first calls, compounded b
 Crossref defect that removed a whole provider from the stack. Both are fixed; the latency
 contract a student experiences is intact.
 
+### The rerank stage ships hosted, not in-process (§10.5, C3)
+
+The cross-encoder rerank is **off until an endpoint is configured** — the honest absent state
+(§32.44), not a broken stage — and the production deployment is expected to configure one. The reason
+is measured: a multilingual cross-encoder on the request host's own CPU costs **~2.4 s per candidate**
+(`eval/launch/free_stack_rerank.json`), so the stage is served where GPU inference is warm and cheap
+rather than run in the API process. It is a second route on the inference account, not a second
+provider relationship.
+
+| Variable | Production value | What it does |
+|---|---|---|
+| `RETRIEVAL_RERANKER_BASE_URL` | `https://api.deepinfra.com/v1/inference` | the rerank route *root*; the client posts to `{base}/{model}` |
+| `RETRIEVAL_RERANKER_MODEL` | `Qwen/Qwen3-Reranker-0.6B` | the multilingual reranker; $0.010 / 1M input tokens on that account, the same as the embedders |
+| `RETRIEVAL_RERANKER_API_KEY` | *(unset)* | falls back to `INFERENCE_API_KEY`; set only if the reranker sits on another account |
+| `RETRIEVAL_RERANKER_TIMEOUT_SECONDS` | `3.0` (default) | hard per-call bound; a slower route degrades the ordering, never the rung |
+| `RETRIEVAL_RERANK_CANDIDATES` | `40` (default) | candidates scored at most, cut from the ranked order |
+| `RETRIEVAL_RERANKER_MAX_RETRIES` | `2` (default) | transient (429/5xx) retries before the produced order is kept |
+
+**Setting the model without a base URL runs the model in-process** through `rerankers`, which needs a
+transformer runtime on the host (`transformers`/`torch` are not installed on the `api` image) and, on
+CPU, hardware that can finish inside the budget. Leave both unset for the honest absent stage, or set
+both for the hosted route — a route with no model is the same absent state.
+
+**A failing rerank is never fatal, and never silent.** Every path keeps the ranking in front of it, and
+each call logs `reranker_outcome` (`reordered`, or `degraded:timeout` / `degraded:error` /
+`degraded:contract`) with `reranker_candidates`, `reranker_latency_ms` and `reranker_input_tokens`.
+Watch that distribution to tell "the reranker is off" from "the reranker is failing every turn". A key
+problem is a logged warning naming the model and the variable, never the key. Reranking is
+platform-borne and recorded to no student's action (§18.9 Group C).
+
+**Self-hosted and third-party rerankers use the same variables.** The endpoint is configuration
+(§30.3): point `RETRIEVAL_RERANKER_BASE_URL` at a HuggingFace TEI server, a dedicated or serverless
+GPU host, or a vendor exposing the `{queries, documents} → {scores}` contract (an indexed
+`{results: [{index, relevance_score}]}` response is understood too), and set
+`RETRIEVAL_RERANKER_API_KEY` when that endpoint needs a different credential.
+
 ### The two outbound pacing controls, and what moves them
 
 Both are politeness promises Eulen makes on a third party's behalf, and both are Redis-backed

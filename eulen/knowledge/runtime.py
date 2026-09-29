@@ -239,8 +239,25 @@ def build_knowledge_runtime(
     service is the same one every other metered path uses (§0.3 — nothing reaches a provider
     except through it), and the HTTP client is the process's one shared pool (§27).
     """
+    # §10.5's rerank stage, built once per process. The hosted route is the production path:
+    # a multilingual cross-encoder on the request host's own CPU measured ~2.4 s per candidate
+    # against an eight-second descent (`eval/launch/free_stack_rerank.json`), so the stage is
+    # served where GPU inference is warm and cheap. The credential falls back to the inference
+    # account's own key, making the reranker a second route on one account rather than a second
+    # provider relationship — the same posture `VisualEmbeddingClient` takes. `rerank.build`
+    # returns `NoReranker` when nothing is configured, so the absent case stays a real stage
+    # rather than a branch at each call site (§32.44).
     reranker = rerank.build(
-        settings.retrieval_reranker_model, model_type=settings.retrieval_reranker_type
+        model=settings.retrieval_reranker_model,
+        model_type=settings.retrieval_reranker_type,
+        base_url=settings.retrieval_reranker_base_url,
+        credential=CredentialReference(
+            entry_point="RETRIEVAL_RERANKER_API_KEY",
+            read=lambda: settings.retrieval_reranker_api_key or settings.inference_api_key,
+        ),
+        timeout_seconds=settings.retrieval_reranker_timeout_seconds,
+        max_retries=settings.retrieval_reranker_max_retries,
+        http_client=client,
     )
     verifier = LanguageVerifier(arabic_ratio=settings.arabic_verification_ratio)
     policy = build_fetch_policy(settings)
@@ -309,6 +326,7 @@ def build_knowledge_runtime(
             arabic_configuration=settings.retrieval_text_search_config_ar,
             candidate_limit=settings.retrieval_candidate_limit,
             relevance_floor=settings.retrieval_relevance_floor,
+            rerank_ceiling=settings.retrieval_rerank_candidates,
         )
 
     registry = SourceRegistry()
@@ -327,6 +345,7 @@ def build_knowledge_runtime(
             visual_relevance_floor=settings.retrieval_relevance_floor,
             visual_query_timeout_seconds=settings.visual_embedding_query_timeout_seconds,
             metering=metering,
+            rerank_ceiling=settings.retrieval_rerank_candidates,
         )
     )
     registry.register(corpus_rung(library.personal_material))

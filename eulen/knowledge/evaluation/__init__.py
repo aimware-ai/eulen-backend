@@ -3,7 +3,7 @@
 
 **No retrieval-quality harness existed in any prior Eulen document, and every tuning
 decision in §10.4 and §10.5 is unfalsifiable without one.** Chunk size, the silo boost
-weights, the two arms' weights, whether the reranker earns its CPU, and the outcome of
+weights, the two arms' weights, whether the reranker earns its place, and the outcome of
 §10.3.4's parser bake-off are all numbers somebody picked. The harness is what turns each
 of them into a measurement. It ships; shipping without it and tuning by feel is not an
 available option.

@@ -117,11 +117,37 @@ depth ten cannot change and a set metric at depth ten cannot move. Precision@10 
 for a reorder-only stage; nDCG is the right one and it does improve — English separably, Arabic not
 at this sample size.
 
-**Decision: `retrieval_reranker_model` is now unset by default.** It does beat the UUID ordering it
-was introduced to replace, and it still cannot ship at 25–93 seconds per turn on CPU. Ordering is
-carried by fusion, which is free. `retrieval_rerank_candidates` stays at 40 as the correct bound *if*
-the stage is switched on on hardware that can finish inside the budget — the value is configuration
-precisely so a GPU deployment can enable it without a code change (§30.3).
+**Decision at the time (2026-09-27): `retrieval_reranker_model` was left unset by default.** It does
+beat the UUID ordering it was introduced to replace, and it cannot ship at 25–93 seconds per turn on
+CPU. Ordering is carried by fusion, which is free. `retrieval_rerank_candidates` stayed at 40 as the
+correct bound *if* the stage is switched on on hardware that can finish inside the budget — the value
+is configuration precisely so a GPU deployment can enable it without a code change (§30.3).
+
+**Reversed on 2026-09-29 (the C3 work item).** The latency finding above is a fact about **in-process
+CPU** inference, not about cross-encoders. The stage now ships as a **hosted, GPU-backed rerank route**
+behind the `Reranker` protocol (`eulen/knowledge/rerank.py`'s `HostedReranker`), reached over the same
+provider account the text and visual embedders already use and configured by
+`retrieval_reranker_base_url` + `retrieval_reranker_model` + a credential that falls back to
+`inference_api_key` — a second route on one account, not a second provider relationship, exactly as
+`VisualEmbeddingClient` already does. A warm GPU scores the whole shortlist in tens of milliseconds,
+inside the eight-second descent. The candidate bound is now enforced on the corpus rung as well
+(`ranking.rank`), the call carries its own hard timeout so a slow route degrades the ordering rather
+than the rung, and every failure path keeps the produced order. `rerankers` is retained as the
+in-process alternative for a deployment with a transformer runtime on the host. The measurement that
+drove this is unchanged and stands: the numbers above are what CPU inference costs, and they are why
+the default is hosted rather than local. **(CLOSED — C3.)**
+
+**Options evaluated (2026-09-29), and why each was kept or not.**
+
+| Option | Verdict | Basis |
+|---|---|---|
+| In-process CPU (the original default) | **Rejected** | The measurement above: ~2.4 s/candidate, ~93 s at forty. Independently, the `api` image installs no transformer runtime (`transformers`/`torch` live in the `ingest` group), so the stage could not load on the request path at all. |
+| A smaller or quantised CPU cross-encoder | **Rejected** | Even at a quarter of the size the arithmetic is tens of seconds at forty candidates, and a small multilingual model gives up the Arabic quality that is half the product — a dependency class (`onnxruntime` plus model artifacts on every replica) for a stage fusion already carries. |
+| Self-hosted GPU, dedicated GPU host, serverless GPU | **Accepted as configuration** | All three expose the same rerank contract, so pointing `RETRIEVAL_RERANKER_BASE_URL` at a HuggingFace TEI server, a dedicated GPU box or a serverless GPU endpoint uses the identical client. The one caveat is a serverless cold start: keep the endpoint warm, or the call degrades to the fused order inside its timeout — which is a ranking cost, never an outage. |
+| Hosted rerank route on the existing inference account | **Adopted (default)** | Warm GPU answers in tens of milliseconds; the account is already held and its key already resolved per request (§9.3); the catalogued price is **$0.010 per 1M input tokens**, identical to the embedders; and it is the same native `/v1/inference/{model}` shape the visual embedder already reaches. No new vendor, credential or contract. |
+| A third-party rerank API (Cohere, Jina, Voyage, …) | **Supported, not default** | The same variables reach it when a deployment prefers its own vendor. It is a route, so it is a configuration change rather than a code change (§30.3), and an indexed `results` body is understood as well as the positional one. |
+| A different cross-encoder model | **Configuration** | The identifier is a variable (§30.3); the default is multilingual and any model the configured route serves can be named instead. The one hard constraint is multilingual: an English-only cross-encoder scoring Arabic pairs would score noise — worse than the fused order, because it would look like a ranking. |
+| Removing the stage entirely | **Rejected** | Fusion already carries an order, but the measured English nDCG gain is real and separated (+0.160 [+0.080, +0.239] at ten candidates). With latency no longer binding, there is no reason to give it up. |
 
 ## 3. DOAJ
 
@@ -170,7 +196,9 @@ graded run has yet had it answering. That is a measurement owed, not a block (§
    (§1). **The largest single result in this work.**
 2. **The reranker default could not meet its own budget.** 2.3–2.5 s per candidate against an
    eight-second rung. Default unset (§2). This reverses a change I made earlier on reasoning rather
-   than measurement.
+   than measurement. **Resolved 2026-09-29:** the stage ships as a hosted GPU route, where the
+   latency is tens of milliseconds — the CPU number was never a reason to give up the stage, only a
+   reason not to run it in-process (§2).
 3. **Ungraded works were scored as irrelevant** in the translated arm, overstating its failure by
    0.100. Fixed by a grading step; the failure is real but half as large.
 4. **A sub-agent's rerank grades used a second grader** (`free_stack_rerank`). Grades from two
@@ -256,8 +284,10 @@ the surface a measured per-query topic route would re-enter through.
 weights below ~0.87, they are eliminations. **The order is the fused order**: relevance is the spine
 and §10.7's credibility signals order only passages whose fused scores are identical
 (`candidate_ranking.py`), so no `[0, 1]` figure is ever added to a `1/60` one and what a student sees
-can be replayed from recorded evidence. Reranker **off** by default, candidate bound 40 held for a
-GPU deployment. Deduplication via the existing canonical identity, unchanged — the providers are
+can be replayed from recorded evidence. Reranker **shipped as a hosted GPU route** on 2026-09-29
+(`retrieval_reranker_base_url` + a multilingual model; §2), with the candidate bound now enforced on
+the corpus rung as well as the external ones. Deduplication via the existing canonical identity,
+unchanged — the providers are
 nearly disjoint (0.0–0.1 corroborated candidates per query), so there is little to dedupe and every
 provider's relevant works are its own. Pacing per §7.
 

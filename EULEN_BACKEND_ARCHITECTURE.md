@@ -178,7 +178,7 @@ One-way, push-only, signed. Eulen sends usage and health events to Track A's rec
 | Document parsing (ingestion) | **Docling** presumptive primary, pending the Arabic acceptance gate | [ARCHITECTURE — §32.12; the gate itself is OPEN, §33] |
 | Reference extraction | **Grobid** (separate small JVM service) | [ARCHITECTURE — §32.13] |
 | Embeddings | Provider-served embedding model, dimension ≤ 2000 | [ARCHITECTURE — §32.14] |
-| Reranking | **`rerankers`** (CPU cross-encoder pass) | [EVIDENCE — synthesis §4.3] |
+| Reranking | **hosted GPU rerank route** (`rerankers` retained as the in-process alternative) | [EVIDENCE — synthesis §4.3; ARCHITECTURE — 2026-09-29] |
 | Payments | **Stripe** (sole processor), official `stripe` SDK | [DECIDED — §4.9.4] |
 | Transactional email | **Resend**, behind an internal mail interface | [ARCHITECTURE — §32.15] |
 | CAPTCHA | **Cloudflare Turnstile** | [ARCHITECTURE — §32.16] |
@@ -885,12 +885,12 @@ silo boost                   (university+major > major > global)
         ↓
 credibility adjustment       (§10.7 — academic sources only)
         ↓
-cross-encoder rerank         (`rerankers`, CPU, top ~50 → top k)
+cross-encoder rerank         (hosted GPU route, top ~40 → top k)
         ↓
 capability state recorded    (§10.11)
 ```
 
-The cross-encoder rerank is a deliberate "better results at fewer tokens" move: it costs CPU milliseconds and removes passages that would otherwise consume context budget without earning it. **[EVIDENCE — synthesis §4.3]**
+The cross-encoder rerank is a deliberate "better results at fewer tokens" move: it removes passages that would otherwise consume context budget without earning it. **[EVIDENCE — synthesis §4.3]** It runs as a **hosted, GPU-backed stage** reached over the inference account's native rerank route (`retrieval_reranker_base_url`), not in-process on the request host. A multilingual cross-encoder measured **~2.4 s per candidate on four CPU threads** (`eval/launch/free_stack_rerank.json`) — ~93 s at the forty-candidate bound, against this descent's eight seconds — so an in-process CPU stage would be a cost paid in full and a benefit never collected, because the stage degrades to the pre-rerank order when its rung's deadline expires. A warm GPU scores the whole shortlist in tens of milliseconds. The endpoint is **configuration, never hardcoded** (§30.3), so the hosting model — Eulen's own inference account, a self-hosted GPU host, a dedicated or serverless GPU provider, or a third party — is a deployment choice; the request contract is the account's native `{queries, documents} → {scores}` rerank shape, and the client also understands an indexed `results` shape. Candidates are bounded by `retrieval_rerank_candidates` before the model sees them, the call carries its own hard timeout, and **every failure path keeps the ranking in front of it** (§32.44) — so the stage's availability is never a gate on grounding. **[ARCHITECTURE — 2026-09-29; closing the C3 work item]**
 
 **Arabic-side ranking needs its own validation.** Lexical scoring behaves differently under Arabic morphology, so the BM25 arm uses an Arabic-aware text-search configuration and the whole pipeline is scored separately per language in §10.13's harness. A pipeline validated only in English is not validated for a product where both languages are equal (§22.1). **[DERIVED — §22.1; EVIDENCE — synthesis §2.10]**
 
@@ -1726,7 +1726,7 @@ What remains here is the genuinely complete list of model-related cost Aimware a
 | **Corpus embedding generation** | §10.4, every chunk of the book library | **No** |
 | **Re-OCR and re-embedding after an engine or model change** | §33 items 1 and 12; a real, recurring possibility, not hypothetical | **No** |
 | Grobid reference extraction | §16.4, per academic PDF | **No** (CPU, not tokens) |
-| Cross-encoder reranking | §10.5, every grounded turn | **No** (CPU, not tokens) |
+| Cross-encoder reranking | §10.5, every grounded turn — a hosted GPU rerank route (`retrieval_reranker_base_url`), not in-process CPU | **No** (platform-borne compute, like the query embedding; never charged to the student) |
 
 **Memory operations are deliberately absent from Group C.** Under the attribution rule above they belong to the user's buckets in full — lifecycle judgements, embedding on write, and re-embedding after a panel edit — and are charged exactly, through the turn's retention (turn-triggered) or directly (panel-initiated). They are recorded here only to make their absence legible rather than look like an oversight.
 

@@ -1,30 +1,35 @@
-"""§10.5's cross-encoder stage, and the honest absence of one (§18.9 Group C, §32.44).
+"""§10.5's rerank stage: the hosted GPU route, the local cross-encoder, and the honest
+absence of one (§18.9 Group C, §32.44).
 
 **The stage is a "better results at fewer tokens" move, not a capability.** It reaches no
-provider, spends no credits and is platform-borne CPU — so every failure path here returns
-the input order rather than raising. §10.5 places it last precisely because everything
-before it has already ranked, and a reranker that raised would turn a quality improvement
-into an outage on the busiest path in the product.
+student credit, opens no reservation and is platform-borne compute — so every failure path
+here returns the input order rather than raising. §10.5 places it last precisely because
+everything before it has already ranked, and a reranker that raised would turn a quality
+improvement into an outage on the busiest path in the product.
 
-The library is exercised through a stand-in registered in `sys.modules`. That is not a
-stub of Eulen's own code: `CrossEncoderReranker` is the adapter, and what these tests check
-is the adapter — that it maps results back by index, that it survives a model it cannot
-load, and that it refuses to let a library shrink the candidate set. Running a real
-cross-encoder would download half a gigabyte of weights to assert the same three things.
+The hosted route is exercised through `httpx2.MockTransport` — the same seam every other
+provider test uses (§29.3) — and the `rerankers` library through a stand-in registered in
+`sys.modules`. Neither is a stub of Eulen's own code: the classes under test are the
+adapters, and what these tests check is that they map results back by index, bound their own
+call, and refuse to let a route or a library change the candidate count. Running a real
+cross-encoder would download half a gigabyte of weights to assert the same things.
 """
 
 from __future__ import annotations
 
 import sys
+import time
 import uuid
 from dataclasses import dataclass
 from typing import Any
 
+import httpx2
 import pytest
 
+from eulen.inference.client import CredentialReference
 from eulen.knowledge import rerank
 from eulen.knowledge.passages import Passage
-from eulen.knowledge.rerank import CrossEncoderReranker, NoReranker
+from eulen.knowledge.rerank import CrossEncoderReranker, HostedReranker, NoReranker
 
 
 def passage(label: str, score: float = 0.5) -> Passage:
@@ -36,6 +41,354 @@ def passage(label: str, score: float = 0.5) -> Passage:
         disclosure="course material",
         score=score,
     )
+
+
+def credential() -> CredentialReference:
+    return CredentialReference(entry_point="RETRIEVAL_RERANKER_API_KEY", read=lambda: "k" * 24)
+
+
+def hosted(handler: Any, *, timeout: float = 1.0, retries: int = 0) -> HostedReranker:
+    return HostedReranker(
+        base_url="https://rerank.example/v1/inference",
+        model="a/reranker",
+        credential=credential(),
+        timeout_seconds=timeout,
+        max_retries=retries,
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
+    )
+
+
+# ------------------------------------------------------------------ no model at all ---
+
+
+def test_an_unconfigured_deployment_gets_a_real_stage() -> None:
+    """`build` returns an implementation either way rather than `None`: a `None` would make
+    one of §10.5's five stages an `if` at the call site, which is how a stage gets skipped
+    somewhere and not somewhere else."""
+    stage = rerank.build(model=None)
+
+    assert isinstance(stage, NoReranker)
+    assert not stage.is_configured
+
+
+async def test_the_absent_stage_returns_the_candidates_untouched() -> None:
+    """The four stages in front of it have already produced a real ordering, and a stage
+    that refused would discard their work over a model that is not installed."""
+    candidates = [passage("a"), passage("b")]
+
+    assert await NoReranker().rerank("query", candidates) == tuple(candidates)
+
+
+def test_a_configured_model_gets_the_local_cross_encoder() -> None:
+    """A model with no route is the self-hosted path, not a mistake."""
+    stage = rerank.build(model="some/cross-encoder")
+
+    assert isinstance(stage, CrossEncoderReranker)
+    assert stage.is_configured
+
+
+def test_a_configured_route_gets_the_hosted_reranker() -> None:
+    """A model with a route is the production path — GPU inference where CPU inference could
+    not finish inside the budget (§10.5)."""
+    stage = rerank.build(
+        model="a/reranker",
+        base_url="https://rerank.example/v1/inference",
+        credential=credential(),
+    )
+
+    assert isinstance(stage, HostedReranker)
+    assert stage.is_configured
+
+
+def test_a_route_without_a_model_is_the_absent_state() -> None:
+    """A route with no model is the same honest absence as no route at all — there is nothing
+    to name in the URL (§32.44)."""
+    stage = rerank.build(model=None, base_url="https://rerank.example/v1/inference")
+
+    assert isinstance(stage, NoReranker)
+
+
+def test_a_route_without_a_credential_reference_is_refused() -> None:
+    """A hosted reranker is built from a credential *reference* over settings, never a key
+    literal (§9.3, §21.1), so omitting one is a programming error rather than a silent
+    credential-less route."""
+    with pytest.raises(ValueError):
+        rerank.build(model="a/reranker", base_url="https://rerank.example/v1/inference")
+
+
+# --------------------------------------------------------------- the hosted route ---
+
+
+async def test_the_hosted_stage_reorders_by_the_returned_scores() -> None:
+    """Results are mapped back **by index**, not by text: matching on text would collide
+    whenever two chunks of one page share a sentence."""
+    sent: dict[str, Any] = {}
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        sent["url"] = str(request.url)
+        return httpx2.Response(200, json={"scores": [0.1, 0.9]})
+
+    first, second = passage("first"), passage("second")
+    ordered = await hosted(respond).rerank("query", [first, second])
+
+    assert [entry.document_title for entry in ordered] == ["second", "first"]
+    assert sent["url"] == "https://rerank.example/v1/inference/a/reranker"
+
+
+async def test_the_hosted_stage_sends_one_query_and_the_candidates_in_order() -> None:
+    import json
+
+    seen: dict[str, Any] = {}
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        seen.update(json.loads(request.content))
+        return httpx2.Response(200, json={"scores": [0.5, 0.5]})
+
+    await hosted(respond).rerank("the question", [passage("a"), passage("b")])
+
+    assert seen == {"queries": ["the question"], "documents": ["a body", "b body"]}
+
+
+async def test_the_hosted_stage_understands_an_indexed_result_shape() -> None:
+    """A self-hosted TEI or a third-party reranker may answer an indexed results list instead
+    of positional scores; the route is configuration, so both are understood."""
+    payload = {
+        "results": [{"index": 0, "relevance_score": 0.2}, {"index": 1, "relevance_score": 0.8}]
+    }
+
+    ordered = await hosted(lambda _request: httpx2.Response(200, json=payload)).rerank(
+        "query", [passage("a"), passage("b")]
+    )
+
+    assert [entry.document_title for entry in ordered] == ["b", "a"]
+
+
+async def test_the_hosted_stage_carries_the_returned_scores_back() -> None:
+    """So §8.4's priority-4 truncation drops the lowest-*reranked* passage rather than the
+    lowest-scoring one from a stage that has been superseded."""
+    ordered = await hosted(
+        lambda _request: httpx2.Response(200, json={"scores": [0.25, 0.75]})
+    ).rerank("query", [passage("a"), passage("b")])
+
+    assert ordered[0].score == 0.75
+    assert ordered[1].score == 0.25
+
+
+async def test_a_hosted_route_that_refuses_keeps_the_produced_order() -> None:
+    """A 5xx is a provider failure, not the turn's: the ordering degrades to what the four
+    stages in front of it produced."""
+    attempts = 0
+
+    def failing(_request: httpx2.Request) -> httpx2.Response:
+        nonlocal attempts
+        attempts += 1
+        return httpx2.Response(503, text="unavailable")
+
+    candidates = [passage("a"), passage("b")]
+
+    assert await hosted(failing).rerank("q", candidates) == tuple(candidates)
+    assert attempts == 1
+
+
+async def test_a_hosted_route_is_retried_on_a_transient_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A transient status is worth one retry; the backoff is neutralised so the test measures
+    the retry policy rather than the clock."""
+    monkeypatch.setattr(rerank, "BACKOFF_BASE_SECONDS", 0.0)
+    statuses = iter([503, 200])
+
+    def flaky(_request: httpx2.Request) -> httpx2.Response:
+        status = next(statuses)
+        if status == 200:
+            return httpx2.Response(200, json={"scores": [0.9, 0.1]})
+        return httpx2.Response(status, text="try again")
+
+    ordered = await hosted(flaky, retries=1).rerank("q", [passage("a"), passage("b")])
+
+    assert [entry.document_title for entry in ordered] == ["a", "b"]
+
+
+async def test_a_hosted_route_with_a_mismatched_score_count_keeps_the_produced_order() -> None:
+    """A route that returned fewer scores than candidates must not shrink the selection:
+    §10.5 asks the stage to *reorder*, and the caller's own `top_k` is what filters."""
+    candidates = [passage("a"), passage("b"), passage("c")]
+
+    ordered = await hosted(lambda _request: httpx2.Response(200, json={"scores": [0.9]})).rerank(
+        "q", candidates
+    )
+
+    assert ordered == tuple(candidates)
+
+
+async def test_a_hosted_route_that_is_unreachable_keeps_the_produced_order() -> None:
+    """A transport failure is the same fact as a 5xx from the student's side: the ordering
+    degrades rather than the retrieval failing."""
+
+    def unreachable(_request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ConnectError("no route to host")
+
+    candidates = [passage("a"), passage("b")]
+
+    assert await hosted(unreachable).rerank("q", candidates) == tuple(candidates)
+
+
+async def test_a_hosted_call_that_times_out_keeps_the_produced_order() -> None:
+    """The stage bounds its own call, so a slow route costs the ordering rather than the
+    rung's whole deadline — which would report retrieval as an `error`."""
+
+    def slow(_request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.TimeoutException("too slow")
+
+    candidates = [passage("a"), passage("b")]
+
+    assert await hosted(slow).rerank("q", candidates) == tuple(candidates)
+
+
+async def test_a_hosted_route_that_answers_a_non_finite_score_is_still_ordered() -> None:
+    """A `nan` reads as zero, so the order cannot depend on an unfalsifiable comparison.
+    Sent as raw text because `JSON` proper cannot carry it, which is exactly the kind of
+    body a route may still emit."""
+    body = '{"scores": [NaN, 0.4]}'
+
+    ordered = await hosted(lambda _request: httpx2.Response(200, text=body)).rerank(
+        "q", [passage("a"), passage("b")]
+    )
+
+    assert [entry.document_title for entry in ordered] == ["b", "a"]
+
+
+async def test_a_hosted_route_that_is_not_a_json_object_keeps_the_produced_order() -> None:
+    """A body that is not the documented object is a contract failure, not a reason to rank
+    on a guess."""
+    candidates = [passage("a"), passage("b")]
+
+    ordered = await hosted(lambda _request: httpx2.Response(200, json=[1, 2])).rerank(
+        "q", candidates
+    )
+
+    assert ordered == tuple(candidates)
+
+
+async def test_a_hosted_route_with_an_out_of_range_index_keeps_the_produced_order() -> None:
+    """An indexed result that names a candidate that does not exist cannot be mapped back, so
+    the produced order stands."""
+    payload = {
+        "results": [
+            {"index": 5, "relevance_score": 0.9},
+            {"index": 1, "relevance_score": 0.2},
+        ]
+    }
+    candidates = [passage("a"), passage("b")]
+
+    ordered = await hosted(lambda _request: httpx2.Response(200, json=payload)).rerank(
+        "q", candidates
+    )
+
+    assert ordered == tuple(candidates)
+
+
+async def test_a_hosted_route_with_a_mismatched_result_count_keeps_the_produced_order() -> None:
+    payload = {"results": [{"index": 0, "relevance_score": 0.9}]}
+    candidates = [passage("a"), passage("b")]
+
+    ordered = await hosted(lambda _request: httpx2.Response(200, json=payload)).rerank(
+        "q", candidates
+    )
+
+    assert ordered == tuple(candidates)
+
+
+async def test_a_hosted_route_with_neither_documented_shape_keeps_the_produced_order() -> None:
+    candidates = [passage("a"), passage("b")]
+
+    ordered = await hosted(lambda _request: httpx2.Response(200, json={"unexpected": True})).rerank(
+        "q", candidates
+    )
+
+    assert ordered == tuple(candidates)
+
+
+async def test_closing_a_hosted_reranker_leaves_a_shared_client_usable() -> None:
+    """A pool the caller owns is never closed by the stage that borrowed it."""
+    stage = hosted(lambda _request: httpx2.Response(200, json={"scores": [0.1, 0.9]}))
+
+    await stage.aclose()
+    ordered = await stage.rerank("q", [passage("a"), passage("b")])
+
+    assert [entry.document_title for entry in ordered] == ["b", "a"]
+
+
+async def test_a_hosted_route_with_a_malformed_result_entry_keeps_the_produced_order() -> None:
+    """An indexed result whose entry is not an object cannot be read, so the order stands."""
+    candidates = [passage("a"), passage("b")]
+
+    ordered = await hosted(lambda _request: httpx2.Response(200, json={"results": [1, 2]})).rerank(
+        "q", candidates
+    )
+
+    assert ordered == tuple(candidates)
+
+
+async def test_a_hosted_route_with_a_non_numeric_score_is_still_ordered() -> None:
+    """A non-numeric score reads as zero, so the ordering still uses the numeric ones."""
+    body = '{"scores": ["not-a-number", 0.4]}'
+
+    ordered = await hosted(lambda _request: httpx2.Response(200, text=body)).rerank(
+        "q", [passage("a"), passage("b")]
+    )
+
+    assert [entry.document_title for entry in ordered] == ["b", "a"]
+
+
+async def test_a_hosted_route_with_no_credential_keeps_the_produced_order() -> None:
+    """An unset credential (§32.44) degrades the ordering rather than raising, exactly like
+    every other failure — a missing key must not fail the turn."""
+    stage = HostedReranker(
+        base_url="https://rerank.example/v1/inference",
+        model="a/reranker",
+        credential=CredentialReference(entry_point="RETRIEVAL_RERANKER_API_KEY", read=lambda: None),
+        timeout_seconds=1.0,
+        max_retries=0,
+        http_client=httpx2.AsyncClient(
+            transport=httpx2.MockTransport(
+                lambda _request: httpx2.Response(200, json={"scores": [0.9, 0.1]})
+            )
+        ),
+    )
+    candidates = [passage("a"), passage("b")]
+
+    assert await stage.rerank("q", candidates) == tuple(candidates)
+
+
+async def test_building_a_hosted_reranker_without_a_client_owns_one() -> None:
+    """A deployment without an injected transport builds and owns its own pool — the seam
+    `build` exposes is for §29.3's fixtures, not a requirement."""
+    stage = rerank.build(
+        model="a/reranker",
+        base_url="https://rerank.example/v1/inference",
+        credential=credential(),
+    )
+
+    assert isinstance(stage, HostedReranker)
+    assert stage._owns_client is True
+    await stage.aclose()
+
+
+async def test_an_empty_candidate_set_never_calls_the_route() -> None:
+    """A rung that found nothing must not spend a provider call to reorder nothing."""
+    called = False
+
+    def respond(_request: httpx2.Request) -> httpx2.Response:  # pragma: no cover
+        nonlocal called
+        called = True
+        return httpx2.Response(200, json={"scores": []})
+
+    assert await hosted(respond).rerank("q", []) == ()
+    assert not called
+
+
+# ----------------------------------------------------------------- with a model ---
 
 
 @dataclass
@@ -52,11 +405,14 @@ class _Results:
 class _Ranker:
     """A `rerankers` model that reverses its input, or misbehaves on demand."""
 
-    def __init__(self, *, drops: bool = False, raises: bool = False) -> None:
+    def __init__(self, *, drops: bool = False, raises: bool = False, delay: float = 0.0) -> None:
         self.drops = drops
         self.raises = raises
+        self.delay = delay
 
     def rank(self, *, query: str, docs: list[str], doc_ids: list[int]) -> _Results:
+        if self.delay:
+            time.sleep(self.delay)
         if self.raises:
             raise RuntimeError("the cross-encoder failed")
         ordered = list(reversed(doc_ids))
@@ -77,42 +433,9 @@ def _install(monkeypatch: pytest.MonkeyPatch, factory: Any) -> None:
     monkeypatch.setitem(sys.modules, "rerankers", module)
 
 
-# ------------------------------------------------------------------ no model at all ---
-
-
-def test_an_unconfigured_deployment_gets_a_real_stage() -> None:
-    """`build` returns an implementation either way rather than `None`: a `None` would make
-    one of §10.5's five stages an `if` at the call site, which is how a stage gets skipped
-    somewhere and not somewhere else."""
-    stage = rerank.build(None)
-
-    assert isinstance(stage, NoReranker)
-    assert not stage.is_configured
-
-
-async def test_the_absent_stage_returns_the_candidates_untouched() -> None:
-    """The four stages in front of it have already produced a real ordering, and a stage
-    that refused would discard their work over a model that is not installed."""
-    candidates = [passage("a"), passage("b")]
-
-    assert await NoReranker().rerank("query", candidates) == tuple(candidates)
-
-
-def test_a_configured_model_gets_the_cross_encoder() -> None:
-    stage = rerank.build("some/cross-encoder")
-
-    assert isinstance(stage, CrossEncoderReranker)
-    assert stage.is_configured
-
-
-# ----------------------------------------------------------------- with a model ---
-
-
 async def test_the_stage_reorders_by_the_librarys_result_order(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Results are mapped back by **index**, not by text: matching on text would collide
-    whenever two chunks of one page share a sentence."""
     _install(monkeypatch, lambda model, **_: _Ranker())
     first, second = passage("first"), passage("second")
 
@@ -124,8 +447,6 @@ async def test_the_stage_reorders_by_the_librarys_result_order(
 async def test_the_stage_carries_the_librarys_scores_back(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """So §8.4's priority-4 truncation drops the lowest-*reranked* passage rather than the
-    lowest-scoring one from a stage that has been superseded."""
     _install(monkeypatch, lambda model, **_: _Ranker())
 
     ordered = await CrossEncoderReranker("m").rerank("query", [passage("a"), passage("b")])
@@ -195,6 +516,19 @@ async def test_a_library_that_drops_candidates_is_not_allowed_to_shrink_the_set(
     candidates = [passage("a"), passage("b"), passage("c")]
 
     assert await CrossEncoderReranker("m").rerank("q", candidates) == tuple(candidates)
+
+
+async def test_a_cross_encoder_that_exceeds_its_budget_keeps_the_hybrid_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A CPU pass that cannot finish inside the stage's own bound degrades the ordering
+    rather than letting the rung's deadline turn the retrieval into an `error`."""
+    _install(monkeypatch, lambda model, **_: _Ranker(delay=1.0))
+    candidates = [passage("a"), passage("b")]
+
+    ordered = await CrossEncoderReranker("m", timeout_seconds=0.05).rerank("q", candidates)
+
+    assert ordered == tuple(candidates)
 
 
 async def test_an_empty_candidate_set_never_loads_a_model(
