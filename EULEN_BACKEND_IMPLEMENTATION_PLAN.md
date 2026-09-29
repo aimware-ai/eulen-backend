@@ -531,7 +531,7 @@ Every section of `EULEN_BACKEND_ARCHITECTURE.md` maps to at least one phase. Thi
 | 33.2/4 Memory on university/major change | **6** | Ships the reversible interim (supersede) |
 | ~~33.2/5 Bucket capacities if `w_aux` is high~~ | **Closed 2026-09-27** | Capacities re-decided against an exact worst case of half the tier's price |
 | 33.2/6 Study-group attribution and permissions | **10** | Ships this document's answer; overturnable |
-| 33.2/7 No-result monitoring run billing | **10** | Ships billed; one line to change |
+| ~~33.2/7 No-result monitoring run billing~~ | **Closed 2026-09-29** | A check that completed is charged, silence included; one that could not read its target is released and is Eulen's, bounded by the absorbed budget (§14.3, §18.9, §32.77) |
 | ~~33.2/8 Per-tier web-search caps~~ | **Closed 2026-09-27** | Idle 13/45, Mach 34/112, Escape 83/270 credits, inside the worst-case bound |
 | ~~33.2/9 `economics/` models one pool~~ | **Closed** | `economics/` models the web-search pool as its own buckets |
 
