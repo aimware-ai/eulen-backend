@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Final
 
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.copy import context_changed
@@ -236,11 +236,20 @@ async def apply_profile_edit(session: AsyncSession, user: User, edit: ProfileEdi
     concrete meaning of "optional and non-blocking": a student who sets only a residence
     is in exactly as valid a state as one who set everything, and the absence of a step
     order here is what §32.24 means by there being no state machine.
+
+    **A change of university or major writes nothing to memory** (§11.7). What a fact
+    depends on is recorded when it is learned and compared with the profile when it is read,
+    so this edit only has to leave the profile true. It does two things for that design: it
+    treats an edit that reaches the entity already held — the same institution under another
+    spelling — as no change at all, and it stamps `context_changed_at` when the ids really
+    move, so the extraction job can tell a turn written before the move from one written
+    after it.
     """
     resolver = ReferenceResolver(session)
     arabic = user.preferred_language is Language.AR
     changed_university: str | None = None
     changed_major: str | None = None
+    held_university, held_major = user.university_id, user.major_id
 
     if edit.role is not UNSET:
         user.role = edit.role if isinstance(edit.role, Role) else None
@@ -250,26 +259,38 @@ async def apply_profile_edit(session: AsyncSession, user: User, edit: ProfileEdi
         user.residence = edit.residence if isinstance(edit.residence, str) else None
 
     if edit.university is not UNSET:
-        previous = user.university_id
         if isinstance(edit.university, str):
             resolved = await resolver.resolve(University, edit.university)
-            user.university_id = resolved.id
-            if resolved.id != previous:
+            if not await resolver.same(University, held_university, resolved):
+                user.university_id = resolved.id
                 changed_university = display_name(resolved, arabic)
         else:
             user.university_id = None
 
     if edit.major is not UNSET:
-        previous = user.major_id
         if isinstance(edit.major, str):
             resolved_major = await resolver.resolve(Major, edit.major)
-            user.major_id = resolved_major.id
-            if resolved_major.id != previous:
+            if not await resolver.same(Major, held_major, resolved_major):
+                user.major_id = resolved_major.id
                 changed_major = display_name(resolved_major, arabic)
         else:
             user.major_id = None
 
     await session.flush()
+    if user.university_id != held_university or user.major_id != held_major:
+        # The database's own clock, because the instant is compared with
+        # `messages.created_at`, which the database stamps: two clocks that can disagree by
+        # a second would misfile a fact from a turn sent just before the change.
+        await session.execute(
+            update(User).where(User.id == user.id).values(context_changed_at=func.now())
+        )
+        logger.info(
+            "Student context changed",
+            extra={
+                "university_changed": user.university_id != held_university,
+                "major_changed": user.major_id != held_major,
+            },
+        )
     return ProfileUpdate(
         user=user,
         context_signal=context_changed(

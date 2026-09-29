@@ -16,16 +16,25 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from sqlalchemy import select
 
-from eulen.accounts.models import User
+from eulen.accounts.models import Major, University, User
+from eulen.accounts.service import ProfileEdit, apply_profile_edit
 from eulen.chat import service as chat_service
 from eulen.chat.models import MessageRole
 from eulen.data.engine import Database
 from eulen.memory import lifecycle, service
-from eulen.memory.models import EMBEDDING_DIMENSIONS, MemoryCategory, MemoryStatus, UserMemory
+from eulen.memory.models import (
+    EMBEDDING_DIMENSIONS,
+    MemoryAnchor,
+    MemoryCategory,
+    MemoryStatus,
+    StudentContext,
+    UserMemory,
+)
 
 pytestmark = pytest.mark.usefixtures("database")
 
@@ -45,6 +54,7 @@ async def _add(
     content: str,
     category: MemoryCategory = MemoryCategory.PREFERENCE,
     embedding: list[float] | None = None,
+    anchored_to: StudentContext | None = None,
 ) -> UserMemory:
     async with database.session() as session:
         memory = await service.add(
@@ -54,9 +64,54 @@ async def _add(
             category=category,
             source_turn_id=None,
             embedding=embedding,
+            anchored_to=anchored_to,
         )
         session.expunge(memory)
         return memory
+
+
+async def _university(database: Database, name: str) -> uuid.UUID:
+    """A reference entity, as `ReferenceResolver` would have made it."""
+    async with database.session() as session:
+        entity = University(match_key=name.casefold(), canonical_name_en=name)
+        session.add(entity)
+        await session.flush()
+        return entity.id
+
+
+async def _major(database: Database, name: str) -> uuid.UUID:
+    async with database.session() as session:
+        entity = Major(match_key=name.casefold(), canonical_name_en=name)
+        session.add(entity)
+        await session.flush()
+        return entity.id
+
+
+async def _studies(
+    database: Database,
+    student: uuid.UUID,
+    *,
+    university: uuid.UUID | None = None,
+    major: uuid.UUID | None = None,
+) -> None:
+    """Put the student's profile where the test needs it (both axes, so `None` clears one)."""
+    async with database.session() as session:
+        user = await session.get(User, student)
+        assert user is not None
+        user.university_id = university
+        user.major_id = major
+
+
+async def _contents(database: Database, student: uuid.UUID, *, query: str = "") -> list[str]:
+    """What a turn would be shown for this student, by content and sorted.
+
+    Sorted because these tests are about *which* facts apply, and the order among equally
+    relevant facts is recency (§11.5) — a property `test_recency_breaks_a_tie_toward_the_newer_fact`
+    owns.
+    """
+    async with database.session() as session:
+        ranked = await service.retrieve(session, student, query=query, top_k=50)
+    return sorted(entry.content for entry in ranked)
 
 
 # ------------------------------------------------------------ precedence (§8.5, §29.2) ---
@@ -242,35 +297,341 @@ async def test_a_system_supersession_keeps_the_row(database: Database, student: 
         retained = await session.get(UserMemory, memory.id)
         assert retained is not None
         assert retained.status is MemoryStatus.SUPERSEDED
-        assert await service.active(session, student) == []
+        assert await service.held(session, student) == []
 
 
-async def test_a_context_change_supersedes_rather_than_deleting_or_blending(
+# ------------------------------------- the context a fact was learned under (§11.7) ---
+
+
+async def test_a_change_of_university_sets_a_fact_aside_and_changing_back_restores_it(
     database: Database, student: uuid.UUID
 ) -> None:
-    """§11.7's interim behaviour, and §32.46's reason for choosing it.
+    """§11.7: the turn is shown what applies to the student *now*, and nothing is written
+    when they move — so moving back is the whole of the undo."""
+    just = await _university(database, "JUST")
+    yarmouk = await _university(database, "Yarmouk University")
+    await _studies(database, student, university=just)
+    await _add(
+        database, student, "the library at JUST closes at ten", anchored_to=StudentContext(just)
+    )
+    await _add(database, student, "prefers worked examples")
+    everything = ["prefers worked examples", "the library at JUST closes at ten"]
 
-    The most reversible option: either eventual answer stays implementable from a
-    preserved row, while deleting would foreclose both.
-    """
-    await _add(database, student, "studying at Yarmouk University", MemoryCategory.PROFILE_FACT)
-    await _add(database, student, "prefers short answers", MemoryCategory.PREFERENCE)
+    assert await _contents(database, student) == everything
+
+    await _studies(database, student, university=yarmouk)
+    assert await _contents(database, student) == ["prefers worked examples"]
+
+    await _studies(database, student, university=just)
+    assert await _contents(database, student) == everything
+
+
+async def test_a_major_fact_survives_a_change_of_university_and_a_programme_fact_does_not(
+    database: Database, student: uuid.UUID
+) -> None:
+    """The two axes are independent: a transfer keeps the field of study, a change of major
+    keeps the campus, and a fact about the programme itself needs both to be unchanged."""
+    just = await _university(database, "JUST")
+    yarmouk = await _university(database, "Yarmouk University")
+    mechanical = await _major(database, "Mechanical Engineering")
+    physics = await _major(database, "Physics")
+    await _studies(database, student, university=just, major=mechanical)
+    await _add(
+        database, student, "finds statics hard", anchored_to=StudentContext(major_id=mechanical)
+    )
+    await _add(database, student, "the library closes at ten", anchored_to=StudentContext(just))
+    await _add(
+        database,
+        student,
+        "takes statics with Dr Ahmad",
+        anchored_to=StudentContext(just, mechanical),
+    )
+
+    await _studies(database, student, university=yarmouk, major=mechanical)
+    assert await _contents(database, student) == ["finds statics hard"]
+
+    await _studies(database, student, university=just, major=physics)
+    assert await _contents(database, student) == ["the library closes at ten"]
+
+    await _studies(database, student, university=yarmouk, major=physics)
+    assert await _contents(database, student) == []
+
+
+async def test_clearing_the_university_sets_its_facts_aside_and_leaves_the_rest(
+    database: Database, student: uuid.UUID
+) -> None:
+    """A student who removes their university from the profile is not "at" it any more, and
+    a fact that depends on it is not applied to an unknown."""
+    just = await _university(database, "JUST")
+    await _studies(database, student, university=just)
+    await _add(database, student, "the library closes at ten", anchored_to=StudentContext(just))
+    await _add(database, student, "lives in Irbid")
+
+    await _studies(database, student, university=None)
+
+    assert await _contents(database, student) == ["lives in Irbid"]
+
+
+async def test_the_panel_read_lists_a_fact_that_is_set_aside_and_says_so(
+    database: Database, student: uuid.UUID
+) -> None:
+    """§4.6: what Eulen holds, the student can see, correct and delete — applied or not."""
+    just = await _university(database, "JUST")
+    yarmouk = await _university(database, "Yarmouk University")
+    await _studies(database, student, university=yarmouk)
+    await _add(database, student, "the library closes at ten", anchored_to=StudentContext(just))
+    await _add(database, student, "lives in Irbid")
 
     async with database.session() as session:
-        superseded = await service.supersede_stale_profile_facts(
-            session, student, previous_value="Yarmouk"
+        entries = await service.held(session, student)
+        applied = await service.applicable_now(session, student)
+
+    assert {entry.memory.content: entry.applies_now for entry in entries} == {
+        "the library closes at ten": False,
+        "lives in Irbid": True,
+    }
+    assert [memory.content for memory in applied] == ["lives in Irbid"]
+
+
+async def test_a_fact_from_another_context_does_not_take_a_selection_slot(
+    database: Database, student: uuid.UUID
+) -> None:
+    """§11.5's cap is on what is *applied*: a student who changed major does not lose their
+    top-k places to the old major's coursework, however well it matches the question."""
+    mechanical = await _major(database, "Mechanical Engineering")
+    physics = await _major(database, "Physics")
+    await _studies(database, student, major=physics)
+    for index in range(3):
+        await _add(
+            database,
+            student,
+            f"statics beam bending moment note {index}",
+            anchored_to=StudentContext(major_id=mechanical),
+        )
+    await _add(database, student, "prefers short answers")
+
+    async with database.session() as session:
+        ranked = await service.retrieve(
+            session, student, query="statics beam bending moment note", top_k=1
         )
 
-    assert len(superseded) == 1
+    assert [entry.content for entry in ranked] == ["prefers short answers"]
+
+
+async def test_a_change_of_university_or_major_writes_nothing_to_memory(
+    database: Database, student: uuid.UUID
+) -> None:
+    """§11.7's central property, asserted on the rows: after a real profile edit every fact
+    is byte-for-byte what it was — status, anchors, text and `updated_at` — and the only
+    thing that differs is that `held` no longer applies the ones from the old context."""
+    just = await _university(database, "JUST")
+    await _studies(database, student, university=just)
+    await _add(database, student, "the library closes at ten", anchored_to=StudentContext(just))
+    await _add(database, student, "lives in Irbid")
+
+    async def snapshot() -> list[tuple[Any, ...]]:
+        async with database.session() as session:
+            found = await session.execute(
+                select(
+                    UserMemory.id,
+                    UserMemory.content,
+                    UserMemory.status,
+                    UserMemory.university_id,
+                    UserMemory.major_id,
+                    UserMemory.updated_at,
+                ).order_by(UserMemory.content)
+            )
+            return [tuple(row) for row in found.all()]
+
+    before = await snapshot()
+
     async with database.session() as session:
-        remaining = await service.active(session, student)
-        all_rows = (
-            (await session.execute(select(UserMemory).where(UserMemory.user_id == student)))
-            .scalars()
-            .all()
+        user = await session.get(User, student)
+        assert user is not None
+        update = await apply_profile_edit(
+            session, user, ProfileEdit(university="Yarmouk University")
         )
-    assert [memory.content for memory in remaining] == ["prefers short answers"]
-    assert len(all_rows) == 2, "nothing was deleted"
+        assert update.context_signal is not None
+
+    assert await snapshot() == before
+    assert await _contents(database, student) == ["lives in Irbid"]
+
+
+# ------------------------------------- what the judge files and revises (§11.3, §11.7) ---
+
+
+async def test_a_fact_the_judge_ties_to_the_university_is_filed_under_the_students_own(
+    database: Database, student: uuid.UUID
+) -> None:
+    just = await _university(database, "JUST")
+    mechanical = await _major(database, "Mechanical Engineering")
+    context = StudentContext(just, mechanical)
+
+    async def filed(anchor: MemoryAnchor | None) -> UserMemory:
+        async with database.session() as session:
+            outcome = await lifecycle.apply(
+                session,
+                student,
+                lifecycle.MemoryJudgement(
+                    action=lifecycle.MemoryAction.ADD,
+                    content=f"a fact about {anchor}",
+                    category=MemoryCategory.PROFILE_FACT,
+                    anchor=anchor,
+                ),
+                source_turn_id=uuid.uuid4(),
+                existing=(),
+                context=context,
+            )
+            assert outcome.memory is not None
+            session.expunge(outcome.memory)
+            return outcome.memory
+
+    assert MemoryAnchor.of(*_ids(await filed(None))) is MemoryAnchor.GENERAL
+    assert MemoryAnchor.of(*_ids(await filed(MemoryAnchor.GENERAL))) is MemoryAnchor.GENERAL
+    assert (await filed(MemoryAnchor.UNIVERSITY)).university_id == just
+    assert (await filed(MemoryAnchor.MAJOR)).major_id == mechanical
+    both = await filed(MemoryAnchor.UNIVERSITY_AND_MAJOR)
+    assert (both.university_id, both.major_id) == (just, mechanical)
+
+
+def _ids(memory: UserMemory) -> tuple[uuid.UUID | None, uuid.UUID | None]:
+    return memory.university_id, memory.major_id
+
+
+async def test_a_fact_tied_to_a_university_the_profile_lacks_is_not_tied_to_a_guess(
+    database: Database, student: uuid.UUID
+) -> None:
+    """The profile is optional (§5.4). A student who never named a university still has
+    facts worth remembering, and none of them can honestly depend on one."""
+    async with database.session() as session:
+        outcome = await lifecycle.apply(
+            session,
+            student,
+            lifecycle.MemoryJudgement(
+                action=lifecycle.MemoryAction.ADD,
+                content="the library closes at ten",
+                anchor=MemoryAnchor.UNIVERSITY,
+            ),
+            source_turn_id=uuid.uuid4(),
+            existing=(),
+            context=StudentContext(),
+        )
+
+    assert outcome.memory is not None
+    assert _ids(outcome.memory) == (None, None)
+
+
+async def test_an_update_keeps_what_the_fact_depended_on_unless_the_judge_says_otherwise(
+    database: Database, student: uuid.UUID
+) -> None:
+    just = await _university(database, "JUST")
+    context = StudentContext(university_id=just)
+    original = await _add(
+        database, student, "the library closes at ten", anchored_to=StudentContext(just)
+    )
+
+    async def revise(anchor: MemoryAnchor | None) -> UserMemory:
+        async with database.session() as session:
+            stored = await session.get(UserMemory, original.id)
+            assert stored is not None
+            outcome = await lifecycle.apply(
+                session,
+                student,
+                lifecycle.MemoryJudgement(
+                    action=lifecycle.MemoryAction.UPDATE,
+                    content="the library closes at eleven",
+                    target_id=original.id,
+                    anchor=anchor,
+                ),
+                source_turn_id=uuid.uuid4(),
+                existing=(stored,),
+                context=context,
+            )
+            assert outcome.memory is not None
+            session.expunge(outcome.memory)
+            return outcome.memory
+
+    assert (await revise(None)).university_id == just
+    assert (await revise(MemoryAnchor.GENERAL)).university_id is None
+    assert (await revise(MemoryAnchor.UNIVERSITY)).university_id == just
+
+
+async def test_the_judges_revision_is_logged_as_the_systems_and_a_panel_edit_as_the_students(
+    database: Database, student: uuid.UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§4.6: the log tells the two actors apart. A revision the judge made used to be filed
+    under the student, which is exactly the confusion the distinction exists to prevent."""
+    logged: list[dict[str, Any]] = []
+
+    async def record(**event: Any) -> None:
+        logged.append(event)
+
+    monkeypatch.setattr(service, "record_memory_event", record)
+    memory = await _add(database, student, "prefers examples")
+    logged.clear()
+
+    async with database.session() as session:
+        stored = await session.get(UserMemory, memory.id)
+        assert stored is not None
+        await lifecycle.apply(
+            session,
+            student,
+            lifecycle.MemoryJudgement(
+                action=lifecycle.MemoryAction.UPDATE,
+                content="prefers diagrams",
+                target_id=memory.id,
+            ),
+            source_turn_id=uuid.uuid4(),
+            existing=(stored,),
+            context=StudentContext(),
+        )
+        await service.edit(session, stored, content="prefers proofs")
+
+    assert [(event["action"], event["actor"]) for event in logged] == [
+        ("edited", service.ACTOR_SYSTEM),
+        ("edited", service.ACTOR_STUDENT),
+    ]
+
+
+async def test_changing_only_what_a_fact_depends_on_keeps_its_words_and_its_embedding(
+    database: Database, student: uuid.UUID
+) -> None:
+    """The words did not change, so the vector that describes them is still right."""
+    just = await _university(database, "JUST")
+    memory = await _add(
+        database, student, "the library closes at ten", embedding=[0.5] * EMBEDDING_DIMENSIONS
+    )
+
+    async with database.session() as session:
+        stored = await session.get(UserMemory, memory.id)
+        assert stored is not None
+        await service.edit(session, stored, anchored_to=StudentContext(just))
+
+    async with database.session() as session:
+        edited = await session.get(UserMemory, memory.id)
+        assert edited is not None
+        assert edited.content == "the library closes at ten"
+        assert edited.embedding is not None
+        assert edited.university_id == just
+
+
+async def test_an_edit_can_make_a_fact_depend_on_nothing(
+    database: Database, student: uuid.UUID
+) -> None:
+    """`StudentContext()` is a whole answer, not an absent one: how a fact set aside by a
+    move is brought back for good."""
+    just = await _university(database, "JUST")
+    memory = await _add(database, student, "lives in Irbid", anchored_to=StudentContext(just))
+
+    async with database.session() as session:
+        stored = await session.get(UserMemory, memory.id)
+        assert stored is not None
+        await service.edit(session, stored, anchored_to=StudentContext())
+
+    async with database.session() as session:
+        edited = await session.get(UserMemory, memory.id)
+        assert edited is not None
+        assert _ids(edited) == (None, None)
 
 
 async def test_an_edit_clears_the_embedding_so_it_cannot_describe_stale_words(
@@ -404,6 +765,7 @@ async def test_the_judge_can_only_act_on_facts_that_exist(
             ),
             source_turn_id=uuid.uuid4(),
             existing=(),
+            context=StudentContext(),
         )
 
     assert outcome.action is lifecycle.MemoryAction.NOOP
@@ -424,6 +786,7 @@ async def test_the_judges_delete_supersedes_rather_than_deleting(
             lifecycle.MemoryJudgement(action=lifecycle.MemoryAction.DELETE, target_id=memory.id),
             source_turn_id=uuid.uuid4(),
             existing=(stored,),
+            context=StudentContext(),
         )
 
     assert outcome.action is lifecycle.MemoryAction.DELETE
@@ -434,35 +797,83 @@ async def test_the_judges_delete_supersedes_rather_than_deleting(
 
 
 async def test_an_add_at_the_ceiling_supersedes_the_least_recent(
-    database: Database, student: uuid.UUID
+    database: Database, student: uuid.UUID, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """§11.5's per-user ceiling: losing the least-recently-relevant fact, not refusing.
 
     Superseded rather than deleted, because this is a system-initiated resolution.
+
+    **`existing` is what the job really passes — the judge's comparison set, capped at
+    `COMPARISON_LIMIT` — not the whole store.** The ceiling used to be tested against that
+    list's length, which can never reach a ceiling of two hundred: the guard never fired in
+    production, and this test hid it by handing `apply` every row.
     """
-    existing = [await _add(database, student, f"fact {index}") for index in range(3)]
+    monkeypatch.setattr(service, "PER_USER_CEILING", lifecycle.COMPARISON_LIMIT + 5)
+    for index in range(service.PER_USER_CEILING):
+        await _add(database, student, f"fact {index}")
 
     async with database.session() as session:
-        rows = [await session.get(UserMemory, memory.id) for memory in existing]
-        assert all(row is not None for row in rows)
-        original_ceiling = service.PER_USER_CEILING
-        try:
-            service.PER_USER_CEILING = 3  # type: ignore[misc]
-            outcome = await lifecycle.apply(
-                session,
-                student,
-                lifecycle.MemoryJudgement(
-                    action=lifecycle.MemoryAction.ADD,
-                    content="a new fact",
-                    category=MemoryCategory.PREFERENCE,
-                ),
-                source_turn_id=uuid.uuid4(),
-                existing=[row for row in rows if row is not None],
-            )
-        finally:
-            service.PER_USER_CEILING = original_ceiling  # type: ignore[misc]
+        shown = lifecycle.comparison_set(await service.applicable_now(session, student))
+        assert len(shown) < service.PER_USER_CEILING, "the judge sees only part of the store"
+        outcome = await lifecycle.apply(
+            session,
+            student,
+            lifecycle.MemoryJudgement(
+                action=lifecycle.MemoryAction.ADD,
+                content="a new fact",
+                category=MemoryCategory.PREFERENCE,
+            ),
+            source_turn_id=uuid.uuid4(),
+            existing=shown,
+            context=StudentContext(),
+        )
 
     assert outcome.action is lifecycle.MemoryAction.ADD
     async with database.session() as session:
-        active = await service.active(session, student)
-    assert len(active) == 3, "the ceiling held"
+        stored = await service.held(session, student)
+        superseded = (
+            (
+                await session.execute(
+                    select(UserMemory).where(UserMemory.status == MemoryStatus.SUPERSEDED)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert len(stored) == service.PER_USER_CEILING, "the ceiling held"
+    assert [memory.content for memory in superseded] == ["fact 0"], "the oldest made room"
+
+
+async def test_below_the_ceiling_nothing_makes_room(database: Database, student: uuid.UUID) -> None:
+    await _add(database, student, "a single fact")
+
+    async with database.session() as session:
+        assert await service.make_room(session, student) is None
+        assert len(await service.held(session, student)) == 1
+
+
+async def test_a_fact_from_another_context_makes_room_before_one_that_applies(
+    database: Database, student: uuid.UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fact that costs least to lose is the one the student is not benefiting from — even
+    when it is newer than one that applies. It is also *counted*: a student who changed major
+    twice must not hold three ceilings' worth of rows."""
+    monkeypatch.setattr(service, "PER_USER_CEILING", 3)
+    mechanical = await _major(database, "Mechanical Engineering")
+    physics = await _major(database, "Physics")
+    await _studies(database, student, major=physics)
+    await _add(database, student, "applies, oldest")
+    await _add(database, student, "applies, newer")
+    await _add(
+        database,
+        student,
+        "from another context, newest",
+        anchored_to=StudentContext(major_id=mechanical),
+    )
+
+    async with database.session() as session:
+        victim = await service.make_room(session, student)
+
+    assert victim is not None
+    assert victim.content == "from another context, newest"
+    assert victim.status is MemoryStatus.SUPERSEDED

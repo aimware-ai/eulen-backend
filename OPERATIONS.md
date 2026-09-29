@@ -221,6 +221,17 @@ ratio at gate time and what is live is the routing rate. Per-language *retrieval
 are `recall@k` and `nDCG@k` against the gold set, which only the Tier 1 harness computes;
 the live counterpart is the citation-verification rate split by language.
 
+**Memory follows the profile (§11.7), and three `info` log lines say how often** — none is a
+threshold, none carries a fact's text, and none needs action on its own:
+`Facts from another context withheld from a turn` (with `withheld_count` and `stored_count`)
+is how often the filter bites; `Student context changed` (with `university_changed`,
+`major_changed`) is a profile edit that really moved the student; and `Memory extraction
+skipped; the student's context changed since the turn` / `Memory extraction dropped; the
+student's context changed mid-call` are a post-turn job declining to file a fact under the
+wrong context. A student who reports "it still talks about my old
+programme" is a memory row whose `university_id`/`major_id` is null — read it in the
+panel (`depends_on: general`); the student can tie it there, or delete it.
+
 ---
 
 ## 5. Incident procedures
@@ -919,6 +930,13 @@ uv run alembic downgrade -1        # development only
 
 A rollback is a deploy of the previous image, not a database operation. The schema the new
 version added is one the old version ignores.
+
+**0019 (memory anchors, §11.7)** adds `user_memories.university_id`, `user_memories.major_id`
+and `users.context_changed_at`, all nullable, and backfills nothing: a fact written before it
+depends on nothing, exactly as it always behaved, and no anchor is inferred from text. The
+previous version ignores the columns, so rolling the image back leaves facts that are
+anchored applying in every context again. `alembic downgrade` drops the columns and keeps
+every row.
 
 **0018 (the exact-cost ledger)** adds `ledger_lines` and nullable columns only; the held and
 charged credit columns keep their physical names. Rows written before it carry a null

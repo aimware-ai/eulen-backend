@@ -247,7 +247,7 @@ Established in Phase 1, and every later phase extends rather than re-litigates t
 - **The safety-preservation property test** (§8.4, §29.2): no input — however long a history, however many passages — can produce an assembled context missing region-A content. If region A plus the current turn will not fit, the request fails explicitly rather than silently shipping a truncated safety layer.
 - **The user-specific prompt** (§8.3): deterministically assembled from profile plus ranked memory, **never a model call** (§32.30).
 - **Compaction** (§8.6): auxiliary, appending, `purpose`-tagged, charged exactly to the triggering turn, and **merge-never-copy-forward** so summaries of summaries cannot degrade an indefinitely retained thread (§32.31).
-- **The memory layer** (§11), built here because it is one of region B's contents: `user_memories` exactly as `EULEN_MEMORY_ARCHITECTURE.md` §2.1 specifies; the **LLM-mediated ADD/UPDATE/DELETE/NOOP lifecycle run asynchronously off the response path**, idempotent per `source_turn_id`; **panel CRUD where a user delete is a real `DELETE`** and a system supersession sets `status='superseded'`; bounded top-k hybrid retrieval, **never bulk injection**; **precedence enforced deterministically at the point memory is applied** via the `category` field; graceful read degradation — a memory-store timeout degrades the turn to "answer without memory," never fails it.
+- **The memory layer** (§11), built here because it is one of region B's contents: `user_memories` exactly as `EULEN_MEMORY_ARCHITECTURE.md` §2.1 specifies; the **LLM-mediated ADD/UPDATE/DELETE/NOOP lifecycle run asynchronously off the response path**, idempotent per `source_turn_id`; **panel CRUD where a user delete is a real `DELETE`** and a system supersession sets `status='superseded'`; bounded top-k hybrid retrieval, **never bulk injection**; **precedence enforced deterministically at the point memory is applied** via the `category` field; graceful read degradation — a memory-store timeout degrades the turn to "answer without memory," never fails it. **Each fact records the university and major it depends on, and applies only while the student's profile still names them** (§11.7): the judge classifies the dependency, the application decides at read time, the panel lists every stored fact with `applies_now` and lets the student re-tie it, and a profile change writes nothing to memory.
 - **The memory write path as a security boundary** (§11.8): externally fetched content is **never** a memory-extraction candidate; only the student's own authored turns are.
 - Title generation, `purpose`-tagged and charged exactly to the turn's retention.
 
@@ -261,6 +261,7 @@ Established in Phase 1, and every later phase extends rather than re-litigates t
 - Deleted messages do not appear in assembled context.
 - Compaction merges rather than copies forward, asserted over repeated compactions.
 - Memory precedence: a `safety_sensitive` row cannot override a guardrail.
+- **Memory follows the profile** (§11.7): a fact tied to a university or major is not shown to a turn once the profile names another, is still listed in the panel, and applies again on return; a profile change writes nothing to `user_memories`; the judge sees only the facts that apply now; a turn written before a change of context is declined (`tests/eulen/memory/test_context.py`, `test_memory.py`, `tests/eulen/chat/test_jobs.py`, `test_routes.py`).
 
 ---
 
@@ -528,7 +529,7 @@ Every section of `EULEN_BACKEND_ARCHITECTURE.md` maps to at least one phase. Thi
 | ~~33.2/1 Elicit licensing~~ | **Closed 2026-09-18; dead code removed** | Elicit removed as a dependency and as a candidate by founder decision. The dead provider module, its setting, its pacing row and every directly related reference are deleted. Item 2 is closed too: Deep Research is charged the exact cost of its calls |
 | ~~33.2/2 Mach Deep Research allowance~~ | **Closed 2026-09-27** | One run per rolling 5 days, by founder decision; a run is metered step by step, so Mach's window can start one |
 | 33.2/3 Arabic specialist index | — | Licensing conversation; the free path works |
-| 33.2/4 Memory on university/major change | **6** | Ships the reversible interim (supersede) |
+| ~~33.2/4 Memory on university/major change~~ | **Closed 2026-09-29** | Facts are anchored to the university and major they were learned under (migration 0019); whether one applies is computed from the profile at read time, so a change writes nothing and changing back restores (§11.7, §32.46). The interim it replaces was never wired to the profile edit |
 | ~~33.2/5 Bucket capacities if `w_aux` is high~~ | **Closed 2026-09-27** | Capacities re-decided against an exact worst case of half the tier's price |
 | 33.2/6 Study-group attribution and permissions | **10** | Ships this document's answer; overturnable |
 | 33.2/7 No-result monitoring run billing | **10** | Ships billed; one line to change |

@@ -321,6 +321,101 @@ async def test_resubmitting_the_same_university_emits_no_signal(
     assert response.json()["signals"] == []
 
 
+async def _placement(session: AsyncSession) -> tuple[Any, Any]:
+    """The student's `(university_id, context_changed_at)`, read fresh."""
+    row = (await session.execute(select(User.university_id, User.context_changed_at))).one()
+    return row.university_id, row.context_changed_at
+
+
+async def test_a_change_of_university_or_major_is_stamped(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
+) -> None:
+    """§11.7: the memory extraction job compares this instant with a message's own, to tell
+    a turn written before the move from one written after it. Set by the database's clock,
+    the one `messages.created_at` is stamped by."""
+    await _signed_in(api, identity)
+    assert (await _placement(session))[1] is None, "a student who never moved has no instant"
+
+    await api.patch("/v1/me/profile", headers=bearer("token"), json={"university": "JUST"})
+    first = (await _placement(session))[1]
+    assert first is not None
+
+    await api.patch(
+        "/v1/me/profile", headers=bearer("token"), json={"major": "Mechanical Engineering"}
+    )
+    second = (await _placement(session))[1]
+    assert second is not None
+    assert second > first, "each move is its own instant"
+
+
+async def test_clearing_the_university_is_a_change_too(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
+) -> None:
+    """A student who removes their university is no longer at it, and facts that depend on
+    it stop applying — so the extraction job must know the profile moved."""
+    await _signed_in(api, identity)
+    await api.patch("/v1/me/profile", headers=bearer("token"), json={"university": "JUST"})
+    set_at = (await _placement(session))[1]
+
+    await api.patch("/v1/me/profile", headers=bearer("token"), json={"university": None})
+
+    university_id, cleared_at = await _placement(session)
+    assert university_id is None
+    assert cleared_at is not None
+    assert set_at is not None
+    assert cleared_at > set_at
+
+
+async def test_an_edit_that_moves_nothing_leaves_the_instant_alone(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
+) -> None:
+    """Otherwise every unrelated edit, or a client resending the whole form, would make the
+    extraction job decline turns that were written under the context still in force."""
+    await _signed_in(api, identity)
+    await api.patch("/v1/me/profile", headers=bearer("token"), json={"display_name": "Layla"})
+    assert (await _placement(session))[1] is None
+
+    await api.patch("/v1/me/profile", headers=bearer("token"), json={"university": "JUST"})
+    stamped = (await _placement(session))[1]
+
+    await api.patch(
+        "/v1/me/profile",
+        headers=bearer("token"),
+        json={"university": "JUST", "display_name": "Layla K."},
+    )
+
+    assert (await _placement(session))[1] == stamped
+
+
+async def test_the_same_institution_under_another_name_is_not_a_change(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
+) -> None:
+    """Curation folds an uncurated row into a canonical one by aliasing its key (`reference.py`),
+    and a student keeps the id they had. Re-saving what they typed a year ago then reaches the
+    curated row — and reading that as a move to a new university would announce a change that
+    did not happen and set aside everything their memory ties to the old one (§11.7)."""
+    await _signed_in(api, identity)
+    await api.patch("/v1/me/profile", headers=bearer("token"), json={"university": "JUST"})
+    held, stamped = await _placement(session)
+    session.add(
+        University(
+            match_key="jordan university of science and technology",
+            canonical_name_en="Jordan University of Science and Technology",
+            aliases=["just"],
+            curated=True,
+        )
+    )
+    await session.commit()
+
+    for spelling in ("JUST", "Jordan University of Science and Technology"):
+        response = await api.patch(
+            "/v1/me/profile", headers=bearer("token"), json={"university": spelling}
+        )
+
+        assert response.json()["signals"] == [], spelling
+        assert await _placement(session) == (held, stamped), spelling
+
+
 async def test_the_signal_is_emitted_in_the_students_language(
     api: httpx2.AsyncClient, identity: StubIdentityProvider
 ) -> None:

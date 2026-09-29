@@ -375,6 +375,75 @@ async def test_the_migrations_describe_the_models(unmigrated_url: str) -> None:
         await engine.dispose()
 
 
+def _columns(connection: Connection, table: str) -> set[str]:
+    result = connection.execute(
+        text("SELECT column_name FROM information_schema.columns WHERE table_name = :table"),
+        {"table": table},
+    )
+    return {str(row[0]) for row in result}
+
+
+async def test_the_memory_anchor_migration_leaves_every_stored_fact_as_it_was(
+    unmigrated_url: str,
+) -> None:
+    """0019 (§11.7) is expand-only, and the fact it is expand-only *about* is a stored one.
+
+    A fact written before anchors existed is upgraded to a fact that depends on nothing — how
+    it has always behaved — with its words and status untouched, and a student who never
+    moved has no instant to compare. The rollback drops the columns and keeps the row: the
+    alternative, discarding a student's facts to undo a schema change, is not a rollback.
+    """
+    engine = create_async_engine(unmigrated_url)
+    student, memory = uuid.uuid4(), uuid.uuid4()
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(_run, "0018")
+            await connection.execute(
+                text("INSERT INTO users (id, email) VALUES (:id, 'a@example.edu.jo')"),
+                {"id": student},
+            )
+            await connection.execute(
+                text(
+                    "INSERT INTO user_memories (id, user_id, content, category, status) "
+                    "VALUES (:id, :user, 'studies physics', 'profile_fact', 'active')"
+                ),
+                {"id": memory, "user": student},
+            )
+
+            await connection.run_sync(_run, "0019")
+            upgraded = (
+                await connection.execute(
+                    text(
+                        "SELECT content, status, university_id, major_id "
+                        "FROM user_memories WHERE id = :id"
+                    ),
+                    {"id": memory},
+                )
+            ).one()
+            moved_at = (
+                await connection.execute(
+                    text("SELECT context_changed_at FROM users WHERE id = :id"), {"id": student}
+                )
+            ).scalar_one()
+
+            await connection.run_sync(_run, "0018", downgrade=True)
+            memory_columns = await connection.run_sync(_columns, "user_memories")
+            user_columns = await connection.run_sync(_columns, "users")
+            kept = (
+                await connection.execute(
+                    text("SELECT content FROM user_memories WHERE id = :id"), {"id": memory}
+                )
+            ).scalar_one()
+    finally:
+        await engine.dispose()
+
+    assert tuple(upgraded) == ("studies physics", "active", None, None)
+    assert moved_at is None
+    assert not {"university_id", "major_id"} & memory_columns
+    assert "context_changed_at" not in user_columns
+    assert kept == "studies physics"
+
+
 async def test_the_first_migration_creates_pgvector_itself(unmigrated_url: str) -> None:
     """§32.67 says the same migrations run against any managed Postgres offering pgvector.
 

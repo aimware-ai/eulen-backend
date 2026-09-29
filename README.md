@@ -127,6 +127,9 @@ ungrounded, because retrieval arrived in Phase 7:
   student's delete is a real `DELETE` and a system supersession is not, precedence
   enforced deterministically where memory is applied, and graceful degradation: a
   memory-store failure answers the turn without memory rather than failing it.
+  Every fact records the university and major it depends on and applies only while the
+  student's profile still names them (§11.7): a change of either sets the old
+  context's facts aside without writing to them, and changing back restores them.
 - **The memory write path as a security boundary** (§11.8) — only the student's own
   authored turns are extraction candidates; an assistant turn or a tool result
   never is.

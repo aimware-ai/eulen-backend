@@ -14,35 +14,102 @@ this router.
 **The panel is first-person and visible by design** (`EULEN_UX_BLUEPRINT.md` §6.6). What
 these routes return is the same text the model is shown, so a student reading their panel
 is reading what Eulen actually knows rather than a rendering of it.
+
+**The panel lists every fact Eulen still holds, including those set aside** (§11.7). A fact
+that depends on a university or major the student has left is not shown to the model, but it
+is stored, so it is listed — marked `applies_now: false` and naming what it depends on — and
+can be corrected, re-tied or deleted like any other. A panel that hid it would make "what
+Eulen remembers" untrue in exactly the case where a student is most likely to ask.
 """
 
 from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Sequence
 
 from fastapi import APIRouter, Request, Response, status
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
 from eulen.accounts.dependencies import PrincipalDep, runtime_of
+from eulen.accounts.models import Language, Major, University, User
+from eulen.accounts.reference import Entity, display_name
 from eulen.chat.runtime import runtime_of as chat_runtime_of
 from eulen.chat.schemas import MemoryCreate, MemoryPage, MemoryPatch, MemoryResponse
 from eulen.memory import service
-from eulen.memory.models import MemoryCategory, UserMemory
+from eulen.memory.models import MemoryAnchor, MemoryCategory, StudentContext, UserMemory
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1", tags=["memory"])
 
 
-def _memory(memory: UserMemory) -> MemoryResponse:
-    return MemoryResponse(
-        id=memory.id,
-        content=memory.content,
-        category=memory.category.value,
-        created_at=memory.created_at,
-        updated_at=memory.updated_at,
+async def _names(
+    session: AsyncSession, entity: type[Entity], ids: set[uuid.UUID], arabic: bool
+) -> dict[uuid.UUID, str]:
+    """The reference entities' names in the reader's language, keyed by id."""
+    if not ids:
+        return {}
+    found = await session.execute(select(entity).where(entity.id.in_(ids)))
+    return {row.id: display_name(row, arabic) for row in found.scalars().all()}
+
+
+async def _render(
+    session: AsyncSession, entries: Sequence[service.Held], *, arabic: bool
+) -> tuple[MemoryResponse, ...]:
+    """Facts as the panel renders them, with what each depends on named once for all of them.
+
+    The one place a `MemoryResponse` is built, so a fact reads the same from `GET`, `POST`
+    and `PATCH`: what it depends on, and whether the student's present context applies it.
+    """
+    universities = await _names(
+        session,
+        University,
+        {e.memory.university_id for e in entries if e.memory.university_id is not None},
+        arabic,
+    )
+    majors = await _names(
+        session,
+        Major,
+        {e.memory.major_id for e in entries if e.memory.major_id is not None},
+        arabic,
+    )
+    return tuple(
+        MemoryResponse(
+            id=entry.memory.id,
+            content=entry.memory.content,
+            category=entry.memory.category.value,
+            created_at=entry.memory.created_at,
+            updated_at=entry.memory.updated_at,
+            depends_on=MemoryAnchor.of(entry.memory.university_id, entry.memory.major_id),
+            university=(
+                universities.get(entry.memory.university_id)
+                if entry.memory.university_id is not None
+                else None
+            ),
+            major=majors.get(entry.memory.major_id) if entry.memory.major_id is not None else None,
+            applies_now=entry.applies_now,
+        )
+        for entry in entries
+    )
+
+
+def _unmet(anchor: MemoryAnchor, context: StudentContext) -> errors.ApiError | None:
+    """A refusal where the student asked for a dependency their profile cannot supply.
+
+    A fact tied to a university the profile does not name would be tied to nothing while
+    claiming to be tied to something, and would apply everywhere. The route says so instead:
+    the same 422 every request that is well-formed and does not cohere gets
+    (`errors.invalid_scope`), with the reason where a client reads facts rather than prose.
+    """
+    missing = service.unmet(anchor, context)
+    if not missing:
+        return None
+    return errors.invalid_scope(
+        "This fact depends on the student's " + " and ".join(missing) + ", which the profile "
+        "does not name yet."
     )
 
 
@@ -84,14 +151,18 @@ async def _owned(request: Request, memory_id: uuid.UUID, user_id: uuid.UUID) -> 
 async def list_memories(request: Request, principal: PrincipalDep) -> MemoryPage:
     """The panel's whole read (§11.4).
 
-    Active facts only. A superseded row is retained for the audit trail — "why does it
-    think I'm still in my old major" (§11.3) — and is not something Eulen still believes,
-    so showing it in a panel titled "what I remember" would be showing the wrong thing.
+    Every active fact, each marked with whether it applies to the student now (§11.7). A
+    superseded row is retained for the audit trail — "why does it think I'm still in my old
+    major" (§11.3) — and is not something Eulen still believes, so showing it in a panel
+    titled "what I remember" would be showing the wrong thing. A fact set aside because the
+    student moved is different: Eulen still holds it, so it is listed.
     """
+    arabic = principal.user.preferred_language is Language.AR
     async with runtime_of(request).database.session() as session:
-        memories = await service.active(session, principal.user_id)
+        entries = await service.held(session, principal.user_id)
+        memories = await _render(session, entries, arabic=arabic)
         session.expunge_all()
-    return MemoryPage(memories=tuple(_memory(memory) for memory in memories))
+    return MemoryPage(memories=memories)
 
 
 @router.post("/memories", summary="Tell Eulen something", status_code=status.HTTP_201_CREATED)
@@ -104,19 +175,35 @@ async def create_memory(
     `safety_sensitive` is the one value with a precedence implication, and a client that
     could choose it could file its own facts under it. `source_turn_id` is null, which is
     §11.2's provenance saying truthfully that no turn produced this — the student did.
+
+    What it depends on is theirs to say (§11.7): `general` unless the body names a university
+    or major, which is tied to the one their profile holds now.
     """
+    arabic = principal.user.preferred_language is Language.AR
     async with runtime_of(request).database.session() as session:
+        student = await session.get(User, principal.user_id)
+        if student is None:  # pragma: no cover — the principal is an account
+            raise errors.not_found()
+        context = service.context_of(student)
+        refusal = _unmet(body.depends_on, context)
+        if refusal is not None:
+            raise refusal
         memory = await service.add(
             session,
             principal.user_id,
             content=body.content,
             category=MemoryCategory.PREFERENCE,
             source_turn_id=None,
+            anchored_to=service.tie(body.depends_on, context),
         )
         # Rendered inside the session: `updated_at` carries an `onupdate`, so it is
         # expired after a flush and reading it on a detached row would raise rather than
         # return the value the database just wrote.
-        rendered = _memory(memory)
+        [rendered] = await _render(
+            session,
+            [service.Held(memory=memory, applies_now=service.holds(memory, context))],
+            arabic=arabic,
+        )
     await _embed_later(request, rendered.id)
     return rendered
 
@@ -125,20 +212,38 @@ async def create_memory(
 async def edit_memory(
     request: Request, principal: PrincipalDep, memory_id: uuid.UUID, patch: MemoryPatch
 ) -> MemoryResponse:
-    """Change a fact's text (§11.4).
+    """Change a fact's text, what it depends on, or both (§11.4, §11.7).
 
-    The embedding is cleared and recomputed asynchronously; the row stays readable and
-    rankable on its other arms in the interim (§11.4, §11.5).
+    A new text clears the embedding and recomputes it asynchronously; the row stays readable
+    and rankable on its other arms in the interim (§11.4, §11.5). Changing only what it
+    depends on leaves the embedding, because the words are the same — and is how a fact set
+    aside by a move is brought back (`general`) or re-tied to where the student is now.
     """
     memory = await _owned(request, memory_id, principal.user_id)
     if memory is None:
         raise errors.not_found()
+    arabic = principal.user.preferred_language is Language.AR
     async with runtime_of(request).database.session() as session:
+        student = await session.get(User, principal.user_id)
+        if student is None:  # pragma: no cover — the principal is an account
+            raise errors.not_found()
+        context = service.context_of(student)
+        anchored_to: StudentContext | None = None
+        if patch.depends_on is not None:
+            refusal = _unmet(patch.depends_on, context)
+            if refusal is not None:
+                raise refusal
+            anchored_to = service.tie(patch.depends_on, context)
         merged = await session.merge(memory)
-        await service.edit(session, merged, content=patch.content)
+        await service.edit(session, merged, content=patch.content, anchored_to=anchored_to)
         await session.refresh(merged)
-        rendered = _memory(merged)
-    await _embed_later(request, memory_id)
+        [rendered] = await _render(
+            session,
+            [service.Held(memory=merged, applies_now=service.holds(merged, context))],
+            arabic=arabic,
+        )
+    if patch.content is not None:
+        await _embed_later(request, memory_id)
     return rendered
 
 

@@ -38,13 +38,22 @@ from eulen.accounts.metering import (
     LedgerLine,
     LedgerStatus,
 )
+from eulen.accounts.models import University, User
 from eulen.chat import jobs
 from eulen.chat.models import Message as MessageRow
 from eulen.chat.models import MessageRole, Thread
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
 from eulen.knowledge.corpus import Embedded
+from eulen.memory import lifecycle
+from eulen.memory import service as memory_service
 from eulen.memory.lifecycle import MemoryAction
-from eulen.memory.models import EMBEDDING_DIMENSIONS, MemoryStatus, UserMemory
+from eulen.memory.models import (
+    EMBEDDING_DIMENSIONS,
+    MemoryCategory,
+    MemoryStatus,
+    StudentContext,
+    UserMemory,
+)
 from eulen.worker import JobQueue
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.chat.conftest import install
@@ -263,6 +272,182 @@ async def test_a_provider_failure_costs_a_fact_and_nothing_else(
     _, message_id = await _turn(api, identity, "I'm studying biology")
 
     assert await jobs.extract_memory(_ctx(runtime), str(message_id)) == "failed"
+
+
+# ------------------------------------------ the context a fact is learned in (§11.7) ---
+
+
+async def _set_profile(api: httpx2.AsyncClient, **fields: str) -> None:
+    response = await api.patch("/v1/me/profile", json=fields, headers=bearer(TOKEN))
+    assert response.status_code == status.HTTP_200_OK, response.text
+
+
+async def _account(runtime: ChatRuntime) -> User:
+    async with runtime.database.session() as session:
+        return (await session.execute(select(User))).scalars().one()
+
+
+def _capturing(non_streamed: str, seen: list[str]) -> Callable[[httpx.Request], httpx.Response]:
+    """`_transport`, recording the last message of every non-streamed call.
+
+    The last message is where §9.4 puts an auxiliary call's instruction, so this is the text
+    the memory judge was actually asked with.
+    """
+    inner = _transport(non_streamed)
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        body: dict[str, Any] = json.loads(request.content)
+        if not body.get("stream"):
+            seen.append(str(body["messages"][-1]["content"]))
+        return inner(request)
+
+    return respond
+
+
+async def test_a_fact_that_depends_on_the_university_is_filed_under_the_students_own(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """§11.7, end to end: the judge says what the fact depends on, and the job turns that
+    into the ids the profile holds when the turn is learned from — not a name, which two
+    students spell differently."""
+    runtime = install(
+        api_app,
+        _transport(
+            _judgement(
+                MemoryAction.ADD,
+                content="The library closes at ten",
+                category="profile_fact",
+                anchor="university",
+            )
+        ),
+    )
+    await _sign_in(api, identity)
+    await _set_profile(api, university="JUST", major="Mechanical Engineering")
+    _, message_id = await _turn(api, identity, "the library here closes at ten")
+
+    assert await jobs.extract_memory(_ctx(runtime), str(message_id)) == MemoryAction.ADD.value
+
+    account = await _account(runtime)
+    async with runtime.database.session() as session:
+        [stored] = (await session.execute(select(UserMemory))).scalars().all()
+    assert stored.university_id == account.university_id is not None
+    assert stored.major_id is None, "it depends on the university and nothing else"
+
+
+async def test_the_judge_is_shown_the_profile_and_only_the_facts_that_apply(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """A fact from a context the student has left must not be a row the judge can name.
+
+    Shown one, it could `update` it with what the student now says, rewriting the old
+    context's record with the new context's truth and leaving the new fact filed where it
+    will never apply. The profile is shown so it can tell that a remembered fact no longer
+    matches it.
+    """
+    seen: list[str] = []
+    runtime = install(api_app, _capturing(_judgement(MemoryAction.NOOP), seen))
+    await _sign_in(api, identity)
+    await _set_profile(api, university="JUST")
+    account = await _account(runtime)
+    async with runtime.database.session() as session:
+        elsewhere = University(match_key="yarmouk", canonical_name_en="Yarmouk University")
+        session.add(elsewhere)
+        await session.flush()
+        await memory_service.add(
+            session,
+            account.id,
+            content="Takes statics with Dr Ahmad",
+            category=MemoryCategory.PROFILE_FACT,
+            source_turn_id=None,
+            anchored_to=StudentContext(university_id=elsewhere.id),
+        )
+        await memory_service.add(
+            session,
+            account.id,
+            content="Prefers worked examples",
+            category=MemoryCategory.PREFERENCE,
+            source_turn_id=None,
+        )
+    _, message_id = await _turn(api, identity, "hello")
+
+    await jobs.extract_memory(_ctx(runtime), str(message_id))
+
+    [asked] = [text for text in seen if lifecycle.EXTRACTION_INSTRUCTION in text]
+    assert "University: JUST. Major: not set." in asked
+    assert "Prefers worked examples" in asked
+    assert "Takes statics with Dr Ahmad" not in asked
+
+
+async def test_a_turn_written_before_a_change_of_context_teaches_nothing(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """The job reads the profile as it stands when it runs, so a message sent before the
+    student changed university would have its facts filed under the new one. It is declined
+    before anything is spent, and the claim keeps it declined."""
+    runtime = install(api_app, _transport(_judgement(MemoryAction.ADD, content="Takes statics")))
+    _, message_id = await _turn(api, identity, "I take statics with Dr Ahmad")
+    await _set_profile(api, university="Yarmouk University")
+
+    assert await jobs.extract_memory(_ctx(runtime), str(message_id)) == "context_changed"
+    assert await jobs.extract_memory(_ctx(runtime), str(message_id)) == "already_extracted"
+
+    async with runtime.database.session() as session:
+        assert await session.scalar(select(func.count()).select_from(UserMemory)) == 0
+        judged = await session.scalar(
+            select(func.count())
+            .select_from(LedgerLine)
+            .where(LedgerLine.purpose == Purpose.MEMORY_LIFECYCLE.value)
+        )
+    assert judged == 0, "nothing was spent on a turn whose facts could not be filed"
+
+
+async def test_a_turn_written_after_a_change_of_context_is_learned_from(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """The guard is about ordering, not about students who have ever moved."""
+    runtime = install(api_app, _transport(_judgement(MemoryAction.ADD, content="Takes statics")))
+    await _sign_in(api, identity)
+    await _set_profile(api, university="Yarmouk University")
+    _, message_id = await _turn(api, identity, "I take statics with Dr Ahmad")
+
+    assert await jobs.extract_memory(_ctx(runtime), str(message_id)) == MemoryAction.ADD.value
+
+
+async def test_an_answer_the_judge_gave_while_the_student_changed_context_is_dropped(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The window `stale_turn` cannot see: the profile moves while the model call is in
+    flight. The judge decided against the context the student has just left, so none of it
+    is applied — but the call happened, and is charged like any other work the turn caused."""
+    runtime = install(api_app, _transport(_judgement(MemoryAction.ADD, content="Takes statics")))
+    await _sign_in(api, identity)
+    await _set_profile(api, university="JUST")
+    _, message_id = await _turn(api, identity, "I take statics with Dr Ahmad")
+
+    real = memory_service.context_of
+    reads: list[StudentContext] = []
+
+    def moving(user: User) -> StudentContext:
+        context = real(user)
+        reads.append(context)
+        # The first read is the job's own; every later one finds the student elsewhere.
+        return context if len(reads) == 1 else replace(context, university_id=uuid.uuid4())
+
+    monkeypatch.setattr(memory_service, "context_of", moving)
+
+    assert await jobs.extract_memory(_ctx(runtime), str(message_id)) == "context_changed"
+
+    async with runtime.database.session() as session:
+        assert await session.scalar(select(func.count()).select_from(UserMemory)) == 0
+        judged = await session.scalar(
+            select(func.count())
+            .select_from(LedgerLine)
+            .where(LedgerLine.purpose == Purpose.MEMORY_LIFECYCLE.value)
+        )
+    assert judged == 1, "the call was made, so it is charged"
 
 
 async def test_a_stored_fact_is_queued_for_its_embedding(

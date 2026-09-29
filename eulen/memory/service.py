@@ -8,6 +8,15 @@ only**, preserving the audit trail for exactly the question a student might late
 ("why does it think I'm still in my old major"). The two are separate functions rather
 than one with a flag, because a flag is how the wrong one gets called.
 
+**A fact applies only in the context it was learned under** (§11.7). Each carries the
+university and major it depends on, and `holds` decides from the student's profile *as it
+stands when the fact is read* whether it applies now. Nothing is written when the profile
+changes — a fact from another context is simply not applied, is still listed in the panel
+with what it depends on, and applies again if the student returns to that context. Every
+read that feeds the model (`applicable_now`, and through it `retrieve` and the extraction
+judge's comparison set) goes through that one predicate, so no path can show the model a
+fact from a context the student has left.
+
 **Retrieval is a capped top-k selection, never bulk injection** (§11.5). The cap is a
 property of the selection, not a consequence of the budget running out — which is what
 lets memory compete correctly inside §8.1's one shared window instead of crowding it.
@@ -56,8 +65,15 @@ from sqlalchemy import delete as sql_delete
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts.models import User
 from eulen.analytics.streams import record_memory_event
-from eulen.memory.models import MemoryCategory, MemoryStatus, UserMemory
+from eulen.memory.models import (
+    MemoryAnchor,
+    MemoryCategory,
+    MemoryStatus,
+    StudentContext,
+    UserMemory,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -141,9 +157,10 @@ PER_USER_CEILING: Final = 200
 
 Delegated engineering, and a real bound rather than a formality: memory is retained
 indefinitely (§4.6) and a store that grew without limit would make ranking slower every
-term for the students who use Eulen most. At the ceiling the lifecycle supersedes the
-oldest rather than refusing to learn — losing the least-recently-relevant fact is the
-honest failure mode, and superseding rather than deleting keeps §11.3's audit trail.
+term for the students who use Eulen most. At the ceiling the lifecycle supersedes one fact
+(`make_room`) rather than refusing to learn — losing the fact that costs least is the
+honest failure mode, and superseding rather than deleting keeps §11.3's audit trail. The
+count is everything stored, including facts from a context the student has left.
 """
 
 
@@ -217,18 +234,92 @@ def applicable(memory: UserMemory) -> bool:
     return memory.category is not MemoryCategory.SAFETY_SENSITIVE
 
 
-async def active(session: AsyncSession, user_id: uuid.UUID) -> list[UserMemory]:
-    """Every fact currently held about a student (§11.4).
+def context_of(user: User) -> StudentContext:
+    """Where a student is studying now: the two profile ids their facts are anchored to."""
+    return StudentContext(university_id=user.university_id, major_id=user.major_id)
 
-    The panel's whole read, and §11.4 says so: `SELECT ... WHERE user_id = ? AND status =
-    'active'`, rendered as a list. No framework mediates it.
+
+def tie(anchor: MemoryAnchor, context: StudentContext) -> StudentContext:
+    """The part of the student's present context a fact of this kind depends on (§11.7).
+
+    An axis the anchor does not name is null — "does not depend on it" — and an axis it names
+    is the student's current id on it, which is null if their profile names none. That last
+    case is not silently accepted where a student asked for it (`unmet`), and is accepted
+    where the extraction judge did: a fact learned while the profile names no university
+    cannot be tied to one, and is not tied to a guess.
+    """
+    return StudentContext(
+        university_id=context.university_id if anchor.ties_university else None,
+        major_id=context.major_id if anchor.ties_major else None,
+    )
+
+
+def unmet(anchor: MemoryAnchor, context: StudentContext) -> tuple[str, ...]:
+    """The axes `anchor` depends on that the student's profile does not name yet."""
+    missing: list[str] = []
+    if anchor.ties_university and context.university_id is None:
+        missing.append("university")
+    if anchor.ties_major and context.major_id is None:
+        missing.append("major")
+    return tuple(missing)
+
+
+def holds(memory: UserMemory, context: StudentContext) -> bool:
+    """Whether a fact applies to a student in `context` (§11.7).
+
+    **The single definition of "the context it was learned under".** A null anchor depends
+    on nothing and applies everywhere; a set anchor applies only where the student's profile
+    names that same entity — so a student with no university on file is not "at" any
+    university, and a fact tied to one waits until they name it again. Ids compared, never
+    names: see `UserMemory.university_id`.
+    """
+    if memory.university_id is not None and memory.university_id != context.university_id:
+        return False
+    return memory.major_id is None or memory.major_id == context.major_id
+
+
+@dataclass(frozen=True, slots=True)
+class Held:
+    """One stored fact, and whether it applies to the student now (§11.7)."""
+
+    memory: UserMemory
+    applies_now: bool
+
+
+async def held(session: AsyncSession, user_id: uuid.UUID) -> list[Held]:
+    """Every fact a student has stored, each marked with whether it applies to them now.
+
+    The panel's whole read (§11.4): `SELECT ... WHERE user_id = ? AND status = 'active'`,
+    rendered as a list. No framework mediates it. **Not filtered by context**, because the
+    panel is "what Eulen remembers" (`EULEN_UX_BLUEPRINT.md` §6.6), and a fact that is held
+    but not applied is still held — the student must be able to see it, correct it and
+    delete it (§4.6). The profile is read in the same statement as the facts, so the mark
+    and the facts can never come from two different moments.
     """
     found = await session.execute(
-        select(UserMemory)
+        select(UserMemory, User.university_id, User.major_id)
+        .join(User, User.id == UserMemory.user_id)
         .where(UserMemory.user_id == user_id, UserMemory.status == MemoryStatus.ACTIVE)
         .order_by(UserMemory.updated_at.desc())
     )
-    return list(found.scalars().all())
+    return [
+        Held(
+            memory=memory,
+            applies_now=holds(memory, StudentContext(university_id=university, major_id=major)),
+        )
+        for memory, university, major in found.all()
+    ]
+
+
+async def applicable_now(session: AsyncSession, user_id: uuid.UUID) -> list[UserMemory]:
+    """The facts that hold in the student's present context, most recently updated first.
+
+    What the model may be shown, and what the extraction judge compares a new statement
+    against. The judge must not see a fact from another context: shown one, it could
+    `update` it with what the student now says, rewriting the old context's record with the
+    new context's truth and leaving the new fact filed where it will never apply.
+    """
+    return [entry.memory for entry in await held(session, user_id) if entry.applies_now]
 
 
 async def retrieve(
@@ -251,9 +342,22 @@ async def retrieve(
     That is not tidiness: region B's bytes change when this selection changes, and a
     selection that reshuffled equal-scoring facts would invalidate the prefix cache on
     turns where nothing had actually changed (§8.2).
+
+    **Facts from another context never enter the ranking** (§11.7), so they cannot take one
+    of the `top_k` places from a fact that applies — a student who changed major does not
+    lose selection slots to their old major's coursework. They are counted in the log, not
+    in the selection: how often the filter bites is worth knowing, and what it withheld is
+    not worth writing down.
     """
     moment = now if now is not None else datetime.now(UTC)
-    rows = [memory for memory in await active(session, user_id) if applicable(memory)]
+    entries = await held(session, user_id)
+    rows = [entry.memory for entry in entries if entry.applies_now and applicable(entry.memory)]
+    withheld = sum(1 for entry in entries if not entry.applies_now)
+    if withheld:
+        logger.info(
+            "Facts from another context withheld from a turn",
+            extra={"withheld_count": withheld, "stored_count": len(entries)},
+        )
 
     ranked: list[RankedMemory] = []
     for memory in rows:
@@ -279,19 +383,26 @@ async def add(
     category: MemoryCategory,
     source_turn_id: uuid.UUID | None,
     embedding: Sequence[float] | None = None,
+    anchored_to: StudentContext | None = None,
 ) -> UserMemory:
     """Record one new fact.
 
     `embedding` is optional because §11.4 makes re-embedding asynchronous: a fact is
     written the moment it is known and ranked on the other two arms until its vector
     catches up.
+
+    `anchored_to` is the part of the student's context the fact depends on (`tie`); absent,
+    the fact depends on nothing and applies everywhere (§11.7).
     """
+    anchors = anchored_to if anchored_to is not None else StudentContext()
     memory = UserMemory(
         user_id=user_id,
         content=content,
         category=category,
         source_turn_id=source_turn_id,
         status=MemoryStatus.ACTIVE,
+        university_id=anchors.university_id,
+        major_id=anchors.major_id,
         embedding=list(embedding) if embedding is not None else None,
     )
     session.add(memory)
@@ -300,18 +411,38 @@ async def add(
     return memory
 
 
-async def edit(session: AsyncSession, memory: UserMemory, *, content: str) -> UserMemory:
-    """Change a fact's text (§11.4).
+async def edit(
+    session: AsyncSession,
+    memory: UserMemory,
+    *,
+    content: str | None = None,
+    anchored_to: StudentContext | None = None,
+    actor: str = ACTOR_STUDENT,
+) -> UserMemory:
+    """Change a fact's text, the context it depends on, or both (§11.4, §11.7).
 
-    The embedding is cleared rather than kept, because it now describes different words.
-    §11.4 says the row "remains readable and rankable with its previous embedding in the
-    interim", and this is the honest reading of that: rankable on the arms that are still
-    true, rather than on a vector that points at the sentence the student just replaced.
+    Changing the text clears the embedding rather than keeping it, because it now describes
+    different words. §11.4 says the row "remains readable and rankable with its previous
+    embedding in the interim", and this is the honest reading of that: rankable on the arms
+    that are still true, rather than on a vector that points at the sentence the student
+    just replaced. Changing only the anchors leaves it: the words are the same.
+
+    `anchored_to` replaces both anchors together — including with none, which is how a
+    fact stops depending on anything — so a caller names the whole dependency rather than
+    one axis of it. Absent, the anchors are left as they are.
+
+    `actor` is who made the change, for the event log (§4.6): the student in the panel, or
+    the system when the extraction judge revises a fact. Defaulting to the student is the
+    panel's case; a judge that forgot to say otherwise would file its revisions as theirs.
     """
-    memory.content = content
-    memory.embedding = None
+    if content is not None:
+        memory.content = content
+        memory.embedding = None
+    if anchored_to is not None:
+        memory.university_id = anchored_to.university_id
+        memory.major_id = anchored_to.major_id
     await session.flush()
-    await _log(memory, action="edited", actor=ACTOR_STUDENT)
+    await _log(memory, action="edited", actor=actor)
     return memory
 
 
@@ -328,12 +459,12 @@ async def delete(session: AsyncSession, memory: UserMemory) -> None:
 
 
 async def supersede(session: AsyncSession, memory: UserMemory) -> UserMemory:
-    """A system-initiated staleness resolution (§11.3, §32.46).
+    """A system-initiated staleness resolution (§11.3).
 
     **Not an exception to the hard-delete rule — a different operation with a different
-    actor.** The row stays so the audit trail survives, which is what §11.7's interim
-    behaviour on a university or major change depends on: superseding preserves both
-    eventual answers, while deleting would foreclose them.
+    actor.** The row stays so the audit trail survives. It means the fact *stopped being
+    true*; a fact that is true but belongs to a context the student has left is not
+    superseded at all (§11.7) — it is not applied, and applies again if they return.
     """
     memory.status = MemoryStatus.SUPERSEDED
     await session.flush()
@@ -350,29 +481,23 @@ async def apply_embedding(
     return memory
 
 
-async def supersede_stale_profile_facts(
-    session: AsyncSession, user_id: uuid.UUID, *, previous_value: str
-) -> tuple[UserMemory, ...]:
-    """§11.7's interim behaviour on a university or major change (§32.46).
+async def make_room(session: AsyncSession, user_id: uuid.UUID) -> UserMemory | None:
+    """Supersede one fact if the student already holds `PER_USER_CEILING` (§11.5).
 
-    Rows whose `category = 'profile_fact'` and whose content references the previous
-    value are **marked superseded, not deleted and not blended**. §11.7 is explicit that
-    the mechanics here are open and that this is the most reversible interim: supersession
-    is already the system-initiated primitive, so this introduces no new mechanism, and
-    either eventual answer — blend into the new context, or keep the old distinguishable
-    — remains implementable from a preserved row. Deleting would foreclose both.
+    **Counts everything stored, applied or not.** A fact from another context still occupies
+    a row and still costs the ranking pass, so leaving it out of the count would let a
+    student who changed major twice hold three times the ceiling.
+
+    **Loses a fact that is not applied before one that is**, then the least recently updated
+    (ties on id, so the choice is reproducible). The fact that costs least to lose is the
+    one the student is not currently benefiting from; it is superseded rather than deleted,
+    so the audit trail survives (§11.3).
     """
-    needle = previous_value.casefold().strip()
-    if not needle:
-        return ()
-
-    superseded: list[UserMemory] = []
-    for memory in await active(session, user_id):
-        if memory.category is MemoryCategory.PROFILE_FACT and needle in memory.content.casefold():
-            superseded.append(await supersede(session, memory))
-    if superseded:
-        logger.info(
-            "Profile facts superseded after a context change",
-            extra={"superseded_count": len(superseded)},
-        )
-    return tuple(superseded)
+    entries = await held(session, user_id)
+    if len(entries) < PER_USER_CEILING:
+        return None
+    victim = min(
+        entries,
+        key=lambda entry: (entry.applies_now, entry.memory.updated_at, str(entry.memory.id)),
+    )
+    return await supersede(session, victim.memory)

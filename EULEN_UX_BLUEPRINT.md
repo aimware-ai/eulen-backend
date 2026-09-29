@@ -428,10 +428,17 @@ it conversationally, in character —
 — rather than the retrieval scope simply following the new value with no signal.
 This is consistent with treating Eulen as a character who notices things about the
 student (`EULEN_VOICE.md` §1), not a settings form that happens to affect answers
-downstream. What happens to memory entries anchored to the old university/major
-(blended with the new context, or kept distinguishable) is left as a
-`[BEST-JUDGMENT]` implementation detail — the founder decision fixed the *tone* of
-the moment, not the memory-retention mechanics underneath it.
+downstream. The founder decision fixed the *tone* of the moment, not the
+memory-retention mechanics underneath it, which were left as a `[BEST-JUDGMENT]`
+implementation detail. **Resolved 2026-09-29 (`EULEN_BACKEND_ARCHITECTURE.md` §11.7):
+kept distinguishable, never blended.** What Eulen remembers about a student is tied to
+the university and major it was learned under. When they move, what belongs to the
+place they left simply stops being used — nothing is deleted, rewritten or merged —
+and it comes back if they return. In the memory panel (§6.6) those entries stay
+listed, marked as not currently in use and saying what they were about, so the
+student can see them, delete them, or say "this is still true of me" and free them. A
+fact about the past ("I did two years of engineering first") is never tied to
+anything and always stays.
 
 ---
 
@@ -573,6 +580,11 @@ first person, editable and deletable individually, never as an opaque blob. This
 also the primary vehicle for the "attentiveness, not jokes" warmth `EULEN_VOICE.md`
 §1 commits to — memory is where Eulen's personality actually gets to show it's
 paying attention.
+
+The panel lists everything Eulen still holds, including entries set aside because the
+student changed university or major (§5.10) — shown as not currently in use, with what
+they depend on. An entry the student writes themselves can be tied to their university,
+their major, or both, or left to apply everywhere; the default is everywhere.
 
 ### 6.7 Explicit per-turn retrieval scope control
 
@@ -1299,7 +1311,7 @@ doesn't mistake "this document didn't mention it" for "this document decided it"
 | Attachment type allowlist, literal list | `AIMWARE_CONCEPT.md` §4.7.6 — resolved 2026-08-20: ownership delegated to the implementation team; the literal list itself is still pending | Fixes only the UX consequence (§6.4) — no rejected-type failure state to design around |
 | Eulen's own visual identity (color, type, component system) | Not addressed in any governing document yet | Out of this blueprint's scope entirely — this is product/UX, not visual design; a separate workstream, the way `AIMWARE_VISUAL.md` was for Track A |
 | Study-group permission model, invite mechanism, usage-window pooling | §7.7 | Fixes tier gate and scope only; mechanics are implementation-phase |
-| University/major-change memory handling (blend vs. archive) | §5.10 | Fixes the *tone* of the moment; the memory-retention mechanic underneath is unresolved |
+| ~~University/major-change memory handling (blend vs. archive)~~ | §5.10 | **Resolved 2026-09-29** — kept distinguishable, never blended; `EULEN_BACKEND_ARCHITECTURE.md` §11.7, §32.46 |
 | Alternate-modality outputs (podcast-style audio summaries, generated diagrams/visuals) | `EULEN_BLUEPRINT_AUDIT.md` item 14 | §13.1's output taxonomy specifies text, document, spreadsheet, slide, and flashcard/quiz artifacts only — no audio or generated-visual output type is defined, and none is ruled out |
 
 ---

@@ -35,9 +35,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.accounts.credits import Recorded
 from eulen.accounts.ledger import Purpose, TurnDimensions
 from eulen.accounts.metering import Action
-from eulen.accounts.models import User
+from eulen.accounts.models import Language, User
 from eulen.accounts.pricing.bounds import input_bound
 from eulen.accounts.pricing.units import hold_credits
+from eulen.accounts.service import load_reference_names
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat import conductor, service, titles
 from eulen.chat.models import Generation, MessageRole, Thread
@@ -111,6 +112,11 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
     poisoning path between students. The judge is replayed the message's own lineage
     rather than the thread's active path, so "the student's most recent message" is this
     one even after somebody has forked the thread above it.
+
+    **A fact is filed under the university and major the student is in when it is learned**
+    (§11.7), so the job refuses to learn across a change of either: a turn written before
+    `users.context_changed_at` is declined before anything is spent, and an answer the judge
+    gave while the student changed context is dropped rather than applied.
     """
     runtime = _runtime(ctx)
     turn_id = uuid.UUID(message_id)
@@ -129,12 +135,24 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
             return "already_extracted"
 
     async with runtime.database.session() as session:
-        existing = lifecycle.comparison_set(await memory_service.active(session, user_id))
+        student = await session.get(User, user_id)
+        if student is None:  # pragma: no cover — a message's author is an account
+            return "missing"
+        if lifecycle.stale_turn(message, student.context_changed_at):
+            # Written under a university or major the profile no longer names (§11.7): its
+            # facts cannot be anchored to a context truthfully, so none are taken. Declined
+            # before anything is spent, and the claim above keeps it declined.
+            logger.info("Memory extraction skipped; the student's context changed since the turn")
+            return "context_changed"
+        existing = lifecycle.comparison_set(await memory_service.applicable_now(session, user_id))
         path = await service.lineage(session, message)
         subscription = await resolve_subscription(session, user_id)
         reservation_id = await _reservation_for(session, turn_id)
-        student = await session.get(User, user_id)
-        language = student.preferred_language.value if student is not None else None
+        language = student.preferred_language.value
+        context = memory_service.context_of(student)
+        university, major = await load_reference_names(
+            session, student, arabic=student.preferred_language is Language.AR
+        )
         session.expunge_all()
 
     if reservation_id is None:
@@ -148,7 +166,13 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
     request = InferenceRequest(
         messages=(
             *wire_history(path),
-            WireMessage.user(lifecycle.instruction_message(existing)),
+            WireMessage.user(
+                lifecycle.instruction_message(
+                    existing,
+                    university=university[1] if university is not None else None,
+                    major=major[1] if major is not None else None,
+                )
+            ),
         ),
         purpose=Purpose.MEMORY_LIFECYCLE,
         effort=effort_for(Purpose.MEMORY_LIFECYCLE, None),
@@ -167,8 +191,21 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
         return "failed"
 
     async with runtime.database.session() as session:
+        current = await session.get(User, user_id)
+        if current is None or memory_service.context_of(current) != context:
+            # The student changed university or major while the judge was answering. What it
+            # decided was decided against the context they have just left, so none of it is
+            # applied — the same reasoning as `stale_turn`, for the window the call itself
+            # opens. The call was made and is charged: it was work the turn caused (§18.9).
+            logger.info("Memory extraction dropped; the student's context changed mid-call")
+            return "context_changed"
         outcome = await lifecycle.apply(
-            session, user_id, result.value, source_turn_id=turn_id, existing=existing
+            session,
+            user_id,
+            result.value,
+            source_turn_id=turn_id,
+            existing=existing,
+            context=context,
         )
         stored_id = outcome.memory.id if outcome.memory is not None else None
 
