@@ -290,6 +290,23 @@ async def test_a_rung_with_nothing_available_is_unavailable_rather_than_broken(
     assert not source.available()
 
 
+async def test_a_rung_whose_providers_are_all_unplanned_asked_nobody() -> None:
+    """A provider that is available but named by no plan for this language is never asked.
+
+    `plans.select` narrows the usable set to the language's plan, so a rung whose only
+    usable provider is parked reaches `_harvest`'s empty-plan return: `pubmed` is built in
+    every deployment (`eulen/knowledge/runtime.py:215`) and named by no plan
+    (`plans.py:144-152`). Nothing was asked of anybody, so the rung is `EMPTY`. No database
+    is needed here — the plan is empty before any provider, passage or row is reached.
+    """
+    source = academic(StubProvider("pubmed"), database=object())
+
+    outcome = await source.search(request())
+
+    assert outcome.state is CapabilityState.EMPTY
+    assert outcome.passages == ()
+
+
 async def test_the_unavailable_rung_is_recorded_rather_than_silently_absent() -> None:
     """**The verification item's second clause: the response must not misrepresent what
     answered.**

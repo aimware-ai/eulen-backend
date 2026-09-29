@@ -24,7 +24,7 @@ import pytest
 
 from config.base import AppSettings
 from eulen.knowledge.external.boundary import RawResponse
-from eulen.knowledge.external.fetch import FetchLadder
+from eulen.knowledge.external.fetch import FetchLadder, ThrottledError
 from eulen.knowledge.external.websearch import SearchResult
 from tests.tools.recorded import RecordedWeb, install
 from tools import websearch_provider as harness
@@ -370,6 +370,25 @@ def test_a_page_too_short_to_judge_is_an_abstention_not_a_verdict() -> None:
     assert cell.abstained == 1
     assert cell.matched == []
     assert cell.yielded == [1]
+
+
+async def test_a_throttled_host_is_counted_rather_than_merely_skipped() -> None:
+    """`Pipeline.read_all` paces each host, yet a host can still refuse. The harness reports
+    that refusal as `throttled_after_pacing` — the number §33.1 item 7 reads to argue the
+    shared ladder was fair to both providers — so it is a measured fact, not a silent skip.
+    """
+
+    class ThrottlingLadder:
+        async def fetch(self, url: str, *, meter: object) -> RawResponse:
+            raise ThrottledError("host is cooling")
+
+    ladder = ThrottlingLadder()
+    pipeline = harness.Pipeline(ladder, concurrency=1, host_rpm=60_000)  # type: ignore[arg-type]
+
+    await pipeline.read_all(["https://throttled.example/1"])
+
+    assert pipeline.throttled == 1
+    assert pipeline.cache["https://throttled.example/1"].failure == "ThrottledError"
 
 
 def test_the_statistics_handle_their_edges() -> None:

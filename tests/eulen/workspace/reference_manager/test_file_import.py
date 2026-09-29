@@ -116,6 +116,15 @@ def test_malformed_ris_is_refused_rather_than_silently_producing_nothing() -> No
         file_import.parse_ris(b"not a ris file at all \x00\x01")
 
 
+def test_a_ris_file_the_parser_itself_cannot_read_is_refused_by_the_boundary() -> None:
+    """`rispy` can raise from *inside* its own parser on a truncated record — a hostile or
+    simply broken upload. The boundary must translate any such failure into its own refusal
+    rather than let a third-party exception escape as a five-hundred (§16.1, §32.53), which
+    is a different path from a file that parses cleanly into no entries."""
+    with pytest.raises(file_import.UnrecognisedReferenceFileError, match="not a readable RIS file"):
+        file_import.parse_ris(b"TY  - JOUR\nTI  - x\nER  - \nTY\n")
+
+
 def test_malformed_endnote_xml_is_refused() -> None:
     with pytest.raises(file_import.UnrecognisedReferenceFileError):
         file_import.parse_endnote_xml(b"<not><valid")

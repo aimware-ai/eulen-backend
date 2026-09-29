@@ -301,7 +301,7 @@ class AcademicSource:
             return self._outcome(CapabilityState.EMPTY, (), started)
 
         remaining = request.deadline_seconds - (time.monotonic() - started)
-        if remaining <= 0:
+        if remaining <= 0:  # pragma: no cover — the fan-out is bounded at half the budget (:116)
             logger.warning(
                 "The academic fan-out used the rung's whole budget; nothing was ranked",
                 extra={"retrieval_source": self.kind.value},
