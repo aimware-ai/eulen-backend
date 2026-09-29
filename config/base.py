@@ -1226,19 +1226,28 @@ class AppSettings(BaseSettings):
     Arabic. §33.1 item 8 is the standing instruction to tune this against §10.13's gold set,
     which is why it is a variable rather than a literal.
 
-    **Tuned 2026-09-10, and 0.25 stands** (`tools/language_threshold.py`,
-    `eval/launch/language_threshold.json`). Over the gold set's 216 labelled documents the
-    lowest genuine Arabic record scores 0.679 and the highest non-Arabic one scores **0.0**
-    -- not low, absent -- so every threshold in [0.01, 0.67] makes no error, and 0.25 makes
-    none: no false positive, no false negative. It sits 0.43 below the nearest genuine Arabic
-    record and 0.25 above the nearest impostor. Moving it to the interval's midpoint would buy
-    margin on the side with no pressure at all and spend it on the side that has some.
+    **Tuned 2026-09-10 over v1, and 0.25 stands** (`tools/language_threshold.py`,
+    `eval/launch/language_threshold.json`). Over v1's 216 labelled documents the lowest
+    genuine Arabic record scored 0.679 and the highest non-Arabic one scored **0.0** -- not
+    low, absent -- so every threshold in [0.01, 0.67] made no error, and 0.25 makes none: no
+    false positive, no false negative. It sits 0.43 below the nearest genuine Arabic record
+    and 0.25 above the nearest impostor. Moving it to the interval's midpoint would buy margin
+    on the side with no pressure at all and spend it on the side that has some.
+
+    **The record that bounded that interval from above was `ar-065`, and it was Persian.** The
+    0.679 "lowest genuine Arabic record" was the mislabelled pair the gold set has since
+    removed (C2): the one document that reached the check's limit did so by being the wrong
+    language, not by being a hard Arabic sample. Removing it widens the clean interval rather
+    than narrowing it, so 0.25 stands; the measurement stays recorded against v1, the set it
+    was taken over.
 
     **The wild is the reason the check exists, and it was measured too.** Of 150 records
     drawn live from DOAJ's Arabic-designated journals, **59 -- 39.3% -- are not Arabic**, and
     0.25 drops every one. §10.7.1 previously rested this on one anecdote ("the first sampled
     article was Indonesian"); it is now a rate. The check does not separate Arabic from
-    Persian, which shares the script, and §10.7.1 does not ask it to."""
+    Persian, which shares the script -- `ar-065` is that limit inside the gold set itself --
+    and §10.7.1 does not ask it to, because the product's failure mode is English text
+    flagged Arabic."""
 
     # ----------------------------------------------------- ingestion (§10.3) — P9 ---
 

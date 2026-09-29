@@ -176,12 +176,13 @@ Phase 7 added grounding, and the citation promise stopped being a prompt:
   `context_precision` and `context_recall`, nightly and per release candidate,
   refusing to score Arabic until the judge's agreement is recorded and refusing
   to run at all if it cannot produce every metric. Both tiers gate on floors in
-  `eval/gold/v1/manifest.json`, and a **missing** floor is a breach rather than
+  `eval/gold/v2/manifest.json`, and a **missing** floor is a breach rather than
   a pass, so a gate cannot go green by ceasing to measure. The versioned gold
-  set in `eval/gold/v1` holds 212 pairs over 216 real open-access documents,
-  half English and half Arabic, with the answers Tier 2 judges, the Arabic
-  judge's agreement rate and its raw evidence committed beside them;
-  `eval/gold/README.md` states plainly what the set is not yet.
+  set in `eval/gold/v2` holds 211 pairs over 215 real open-access documents,
+  balanced English and Arabic (106/105), with the answers Tier 2 judges, the
+  Arabic judge's agreement rate and its raw evidence committed beside them;
+  `eval/gold/v1` is kept as the historical record. `eval/gold/README.md` states
+  plainly what the set is not yet, and why `v2` is a version rather than an edit.
 
 Phase 8 filled the three rungs beneath the internal ones, and put a single
 security boundary in front of all of them:
@@ -669,10 +670,11 @@ prefix-cache reuse; and `tools/retrieval_eval.py`, §10.13's two-tier retrieval
 evaluation harness, whose Tier 1 gates every merge.
 
 `eval/` holds the versioned gold set that harness scores against —
-`eval/gold/v1/` with its manifest, its corpus, its labelled pairs and its
-thresholds. Data rather than code, and versioned by directory: a change that
-alters what a metric *means* is `v2` beside it rather than an edit that makes
-yesterday's score incomparable with today's.
+`eval/gold/v2/` with its manifest, its corpus, its labelled pairs and its
+thresholds, and `eval/gold/v1/` beside it as the historical record. Data rather
+than code, and versioned by directory: a change that alters what a metric
+*means* is a new version directory beside the others rather than an edit that
+makes yesterday's score incomparable with today's.
 
 ### `EULEN_UX_BLUEPRINT.md`
 

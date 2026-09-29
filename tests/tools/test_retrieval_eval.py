@@ -306,8 +306,13 @@ def _repository_root() -> Path:
 
 
 def test_the_default_gold_directory_is_the_committed_one() -> None:
-    assert gold_set.default_directory(_repository_root()).name == "v1"
-    assert (gold_set.default_directory(_repository_root()) / gold_set.PAIRS_FILE).exists()
+    directory = gold_set.default_directory(_repository_root())
+
+    assert directory.name == gold_set.CURRENT_VERSION
+    assert (directory / gold_set.PAIRS_FILE).exists()
+    # The directory the harness loads and the version its manifest stamps are the same one, so
+    # a bump that moved the default without the data (or the reverse) cannot pass silently.
+    assert gold_set.load(directory).manifest.version == directory.name
 
 
 def test_the_parser_accepts_only_the_two_tiers() -> None:

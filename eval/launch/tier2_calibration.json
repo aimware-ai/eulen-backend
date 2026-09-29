@@ -71,6 +71,6 @@
     "en.faithfulness has no configured tier2_faithfulness floor"
   ],
   "superseded": {
-    "answer_relevancy": "The answer_relevancy figures in this run predate §32.45's Arabic calibration (2026-09-10) and are kept only as the historical record of the run the other three floors were derived from. The current population measurement is eval/gold/v1/validation/relevancy/population_212.json."
+    "answer_relevancy": "The answer_relevancy figures in this run predate §32.45's Arabic calibration (2026-09-10) and are kept only as the historical record of the run the other three floors were derived from. The current population measurement is eval/gold/v2/validation/relevancy/population_211.json (v2 drops the mislabelled Persian pair ar-065; the v1 figure is eval/gold/v1/validation/relevancy/population_212.json)."
   }
 }

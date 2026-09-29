@@ -49,16 +49,23 @@ def test_the_gold_set_loads_and_validates(loaded: GoldSet) -> None:
     """`load` validates on the way out, so this failing means the committed set is one the
     harness cannot score honestly — every check it runs corresponds to a way the *number*
     could be wrong rather than the data merely being untidy."""
-    assert loaded.manifest.version == "v1"
+    assert loaded.manifest.version == gold_set.CURRENT_VERSION
     assert loaded.pairs
 
 
 def test_the_set_is_half_english_and_half_arabic(loaded: GoldSet) -> None:
-    """§10.13's requirement, and §22.1's reason for it."""
+    """§10.13's requirement, and §22.1's reason for it.
+
+    Balanced to within one pair rather than exactly equal. v2 removed the one pair (`ar-065`)
+    that had been counted as Arabic but is Persian (C2), and restoring an exact split would
+    mean either fabricating a replacement or discarding a valid English pair. Both languages
+    are still measured at full weight and neither may fall below 100, which is the drift this
+    assertion exists to catch: a set that had slid to one language would break both bounds.
+    """
     counts = gold_set.counts(loaded)
 
-    assert counts["en"] == counts["ar"]
-    assert counts["en"] >= 100
+    assert abs(counts["en"] - counts["ar"]) <= 1
+    assert min(counts["en"], counts["ar"]) >= 100
 
 
 def test_the_set_is_at_the_size_section_ten_thirteen_asks_for(loaded: GoldSet) -> None:
@@ -111,7 +118,7 @@ def test_the_set_documents_what_it_is_not_yet() -> None:
     where a reader will find it, rather than left as an assumption."""
     readme = (GOLD.parent / "README.md").read_text(encoding="utf-8")
 
-    assert "What v1 is not yet" in readme
+    assert "What this set is not yet" in readme
     assert "title-as-query" in readme.replace("Title-as-query", "title-as-query")
 
 
@@ -233,6 +240,38 @@ def test_an_unrecognised_silo_expectation_is_refused() -> None:
                     id="ar-1",
                     query="q",
                     language="ar",
+                    relevant_chunk_ids=("c1",),
+                    supporting_quote="separates",
+                ),
+            )
+        ).validate()
+
+
+def test_a_pair_in_a_language_the_harness_does_not_score_is_refused() -> None:
+    """It would be counted in no language at all — absent from `counts` and from every
+    per-language metric — which is how a mislabelled pair goes unnoticed rather than reported.
+    The label it carries is the one thing a structural check *can* see."""
+    with pytest.raises(GoldSetError):
+        _minimal(
+            pairs=(
+                GoldPair(
+                    id="en-1",
+                    query="q",
+                    language="en",
+                    relevant_chunk_ids=("c1",),
+                    supporting_quote="separates",
+                ),
+                GoldPair(
+                    id="ar-1",
+                    query="q",
+                    language="ar",
+                    relevant_chunk_ids=("c1",),
+                    supporting_quote="separates",
+                ),
+                GoldPair(
+                    id="fa-1",
+                    query="q",
+                    language="fa",
                     relevant_chunk_ids=("c1",),
                     supporting_quote="separates",
                 ),

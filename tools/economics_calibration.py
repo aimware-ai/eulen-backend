@@ -266,7 +266,7 @@ async def measure(
                     None,
                 )
                 try:
-                    gold = gold_set.load(REPOSITORY_ROOT / "eval" / "gold" / "v1")
+                    gold = gold_set.load(gold_set.default_directory(REPOSITORY_ROOT))
                     async with database.session() as session:
                         await tier1.load_corpus(session, gold)
                     # One account per (scope, language, dial): `dial` is part of the key

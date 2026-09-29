@@ -25,8 +25,8 @@ three instruments. A sub-agent that received a paraphrase would be measuring som
 
 **A stratified subsample, and why that is enough.** §12b fixes it at 24 items per arm, 12
 per language per arm. A third rater over a subsample is what establishes inter-judge
-reliability and what the robustness gate needs; `eval/gold/v1/validation/` settled the
-Arabic judge gate the same way, with a second rater over 40 of 212 samples.
+reliability and what the robustness gate needs; the gold set's own `validation/` settled the
+Arabic judge gate the same way, with a second rater over 40 of its samples.
 """
 
 from __future__ import annotations

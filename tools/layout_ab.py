@@ -351,7 +351,7 @@ async def sweep(
             inference = build_inference_runtime(scratch, database, redis, metering)
             knowledge = build_knowledge_runtime(scratch, database, redis, metering, http)
             try:
-                gold = gold_set.load(REPOSITORY_ROOT / "eval" / "gold" / "v1")
+                gold = gold_set.load(gold_set.default_directory(REPOSITORY_ROOT))
                 async with database.session() as session:
                     await tier1.load_corpus(session, gold)
                 students = await thinking_effort._students(database, scenarios)

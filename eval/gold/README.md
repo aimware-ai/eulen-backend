@@ -1,10 +1,17 @@
 # The retrieval gold set (§10.13, §32.45)
 
-This directory holds the versioned evaluation set §10.13 requires. `v1` is the current
-version; a change that alters what a metric *means* becomes `v2` beside it rather than an
-edit that makes yesterday's score incomparable with today's. Adding pairs to an existing
-version is expected — that is what "grown when a production failure reveals a gap the set
-did not cover" means.
+This directory holds the versioned evaluation set §10.13 requires. `v2` is the current
+version; `v1` is kept beside it as the historical record. A change that alters what a metric
+*means* becomes a new version directory rather than an edit that makes yesterday's score
+incomparable with today's. Adding pairs to an existing version is expected — that is what
+"grown when a production failure reveals a gap the set did not cover" means.
+
+`v2` differs from `v1` by one pair. `ar-065` — a study of the novel *Dilmazad* — is **Persian,
+not Arabic**, and DOAJ's journal-level language filter had declared its journal Arabic. It was
+counted as one of `v1`'s 106 Arabic pairs, so every Arabic per-language mean and the Tier-2
+`answer_relevancy` population were measured with a Persian sample in them. Removing it is what
+makes `v2` a new version rather than an edit to `v1`: it moves the Arabic means and the
+thresholds that were calibrated over them, and `v1`'s numbers stay reproducible against `v1`.
 
 Run it with:
 
@@ -24,25 +31,44 @@ uv run python -m tools.retrieval_eval --tier 2     # nightly and per release can
 | `answers.jsonl` | Answers produced by a real generation pass, for Tier 2 to judge. Written by `tools.gold_answers`. **Committed**, because the published agreement rate cannot be recomputed without the samples it was measured over |
 | `validation/` | The Arabic judge validation's raw evidence — both raters' per-judgment scores, the sheet they scored, the brief they scored against, the agreement arithmetic, and how the answers were generated |
 
-## What v1 is
+## Versions
 
-- **216 real open-access documents**, retrieved from DOAJ — the source §10.7.1 verified by
-  live call. Every document records its DOI or journal in `source` and its terms in
-  `licence`. Nothing here is generated: the text is what the journals published.
-- **212 pairs, 106 English and 106 Arabic.** §22.1 makes the two languages equal, so the
-  split is even by construction and `GoldSet.validate` refuses a set that has drifted to
-  one of them.
-- **Arabic verified locally, not trusted upstream.** §10.7.1 records that DOAJ's
-  article-level language filter is the *journal's* declared language rather than the
-  article's, and that the first sampled article from an Arabic-designated journal was
-  written in Indonesian. Every Arabic document here was kept only after its own abstract
-  passed a script check — the same mitigation §10.7.1 makes mandatory in the product,
-  applied to the evaluation corpus that measures it.
+| Version | Set | Relationship |
+|---|---|---|
+| `v1` | 212 pairs (106 English / 106 Arabic), 216 documents | Historical. Holds `ar-065`, the Persian pair that was mislabelled Arabic. |
+| `v2` | 211 pairs (106 English / 105 Arabic), 215 documents | **Current.** `v1` with `ar-065` removed (C2). |
+
+**The split is balanced to within one pair, not exactly equal.** §22.1 makes the two languages
+equal in the product, and §10.13 asks for a set that is "half English and half Arabic"; both
+still hold for 106 against 105, and both languages are measured at full weight. Restoring an
+exact 106/106 would have meant either fabricating a replacement pair or discarding a valid
+English pair, so the set keeps the imbalance the removal created and states it here. The
+alternative — leave the Persian pair in and keep the count even — would keep a non-Arabic
+sample inside every Arabic mean, which is the defect, not the fix.
+
+## What v2 is
+
+- **211 real query/relevant-chunk pairs over 215 real open-access documents**, retrieved from
+  DOAJ — the source §10.7.1 verified by live call. Every document records its DOI or journal
+  in `source` and its terms in `licence`. Nothing here is generated: the text is what the
+  journals published.
+- **106 English and 105 Arabic.** §22.1 makes the two languages equal, so the split is balanced
+  by construction and `GoldSet.validate` refuses a set that has drifted to one of them.
+- **Arabic verified locally, not trusted upstream.** §10.7.1 records that DOAJ's article-level
+  language filter is the *journal's* declared language rather than the article's, and that the
+  first sampled article from an Arabic-designated journal was written in Indonesian. Every
+  Arabic document here was kept only after its own abstract passed a script check — the same
+  mitigation §10.7.1 makes mandatory in the product, applied to the evaluation corpus that
+  measures it.
+- **That check separates script, not language, and `ar-065` is the limit it reached.** Persian
+  and Arabic share the script, so a genuine Persian abstract passes a script check, and `ar-065`
+  did. Catching it needed a reader, not a rule: it is why a new pair is added by curation and
+  why this note exists rather than a detector.
 - **A handful of documents carry `licence_cleared: false`** and are referenced by no pair.
-  They are indexed and must never be returned (§10.3.1), which is the licence gate
-  exercised against the real query rather than against a double.
+  They are indexed and must never be returned (§10.3.1), which is the licence gate exercised
+  against the real query rather than against a double.
 
-## What v1 is not yet, stated plainly
+## What this set is not yet, stated plainly
 
 Three gaps, each recorded here rather than left for a reader to discover:
 
@@ -73,5 +99,7 @@ Append one line to `pairs.jsonl`:
 ```
 
 `GoldSet.validate` refuses a pair whose chunks do not exist, whose supporting quote is not
-in one of them, or whose silo expectation it does not recognise — each of which would
-otherwise make a *number* wrong rather than merely the data untidy.
+in one of them, whose silo expectation it does not recognise, or whose `language` is not one
+the harness scores — each of which would otherwise make a *number* wrong rather than merely
+the data untidy. It cannot see that a pair labelled `ar` is written in another language that
+shares the script; that one is the curator's, and `ar-065` is the pair that proves it.
