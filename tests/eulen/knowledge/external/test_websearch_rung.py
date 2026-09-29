@@ -371,6 +371,51 @@ async def test_a_hosted_read_is_charged_beside_the_search(
     assert Decimal(str(before)) - Decimal(str(after)) == pytest.approx(charged, abs=Decimal("0.01"))
 
 
+async def test_a_read_the_window_cannot_hold_is_never_billed(
+    session: AsyncSession,
+    database: Database,
+    api_settings: AppSettings,
+    redis: RedisConnection,
+    enabled_student: uuid.UUID,
+) -> None:
+    """§18.5: a billed read is held just before it is made, and a read this window cannot
+    hold is never made — the ladder stops beneath it rather than overspending.
+
+    The hosted rung is priced here far above the whole window, so `approve` cannot extend the
+    search's hold (`top_up` refuses). The read falls back to the free rung and the student is
+    charged only for the discovery call that actually happened.
+    """
+    from eulen.accounts import subscriptions
+
+    priced = CreditService(
+        api_settings,
+        BucketEngine(redis),
+        CostLedgerStream(httpx2.AsyncClient(), api_url=None, token=None, datasource="unused"),
+        database=database,
+        overage_purchasable=False,
+        catalog=catalog_pricing(Vendor.FIRECRAWL, "100000000"),
+    )
+    async with database.session() as db:
+        subscription = await subscriptions.resolve(db, enabled_student)
+        before = (await priced.usage(db, subscription, datetime.now(UTC))).web_search.remaining_5h
+
+    outcome = await rung(
+        database=database,
+        metering=priced,
+        provider=StubSearch(results=(SearchResult(url="https://a.test/1"),)),
+        ladder=StubLadder(scrapes_hosted=True),
+    ).search(request(enabled_student))
+
+    async with database.session() as db:
+        subscription = await subscriptions.resolve(db, enabled_student)
+        after = (await priced.usage(db, subscription, datetime.now(UTC))).web_search.remaining_5h
+
+    assert outcome.state is CapabilityState.OK
+    assert Decimal(str(before)) - Decimal(str(after)) == pytest.approx(
+        priced.vendor_credits(Vendor.BRAVE, 1, datetime.now(UTC)), abs=Decimal("0.01")
+    )
+
+
 async def test_a_spent_quota_skips_the_rung_without_failing_the_turn(
     session: AsyncSession,
     database: Database,
@@ -704,7 +749,7 @@ async def test_a_settlement_that_fails_never_fails_a_search_that_ran(
     async def unreachable(*_args: object, **_kwargs: object) -> None:
         raise ConnectionError("the bucket store went away")
 
-    monkeypatch.setattr(metering, "release", unreachable)
+    monkeypatch.setattr(metering, "settle", unreachable)
     provider = StubSearch(results=(SearchResult(url="https://a.test/1", title="A page"),))
 
     outcome = await rung(

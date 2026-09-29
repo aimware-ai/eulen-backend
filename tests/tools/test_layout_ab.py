@@ -9,12 +9,14 @@ passage block moved back in front of the history — the same messages, one perm
 from __future__ import annotations
 
 import json
+import uuid
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from config.base import AppSettings
+from eulen.data.engine import Database
 from eulen.knowledge.passages import GROUNDING_OPEN
 from tests.tools.product_path import Provider, harness_settings, recorded_route
 from tools import layout_ab
@@ -228,3 +230,12 @@ def test_a_dimension_no_pair_scored_reports_only_the_per_judge_split() -> None:
 
     assert set(robustness) == {"per_judge"}
     assert all(entry["n_paired"] == 0 for entry in robustness["per_judge"].values())
+
+
+async def test_a_generation_that_no_longer_exists_has_no_citation_metrics(
+    database: Database,
+) -> None:
+    """A run record can outlive the generation it names — retention prunes the row, and a
+    re-analysis replays an older campaign. There is then nothing to read, and the metric is
+    empty rather than an error: a missing turn is not a failed one."""
+    assert await layout_ab._citation_metrics(database, uuid.uuid4(), ()) == {}

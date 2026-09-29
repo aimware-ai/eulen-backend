@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
@@ -39,7 +41,13 @@ from eulen.knowledge.external.credibility import CredibilitySignals, Credibility
 from eulen.knowledge.external.language import LanguageVerifier
 from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.external.models import SourceRecord
-from eulen.knowledge.external.pacing import POLICIES, ProviderPacer, ProviderPolicy
+from eulen.knowledge.external.pacing import (
+    POLICIES,
+    PacingDecision,
+    PacingRefusal,
+    ProviderPacer,
+    ProviderPolicy,
+)
 from eulen.knowledge.external.papers import PaperPassageSource
 from eulen.knowledge.external.plans import ProviderPlan
 from eulen.knowledge.external.query import QueryPlan
@@ -134,10 +142,14 @@ def stub_pacer(*providers: StubProvider) -> ProviderPacer:
     )
 
 
-def academic(*providers: StubProvider, database: object) -> AcademicSource:
+def academic(
+    *providers: StubProvider,
+    database: object,
+    pacer: ProviderPacer | None = None,
+) -> AcademicSource:
     return AcademicSource(
         providers=list(providers),
-        pacer=stub_pacer(*providers),
+        pacer=pacer if pacer is not None else stub_pacer(*providers),
         database=database,  # type: ignore[arg-type]
         metering=RecordingCredits().as_service(),
         reranker=NoReranker(),
@@ -146,6 +158,31 @@ def academic(*providers: StubProvider, database: object) -> AcademicSource:
         arabic_configuration="arabic",
         candidate_limit=20,
     )
+
+
+class RefusingPacer:
+    """§32.73's gate, refusing the vendors handed to it without touching Redis.
+
+    Duck-typed against the one method the rung calls — `reserve` — rather than a real
+    `ProviderPacer`, because forcing a genuine refusal needs an exhausted rate-limit state in
+    the broker, which is a fact about Redis rather than about this rung's response to being
+    refused. The same double rung 4's pacing test uses (`test_papers`).
+    """
+
+    def __init__(self, *refused: str) -> None:
+        self._refused = frozenset(refused)
+
+    def reserve(self, vendor: str, **_kwargs: object) -> object:
+        allowed = vendor not in self._refused
+
+        @asynccontextmanager
+        async def _gate() -> AsyncIterator[PacingDecision]:
+            yield PacingDecision(
+                allowed=allowed,
+                refusal=None if allowed else PacingRefusal.RATE,
+            )
+
+        return _gate()
 
 
 def request(**overrides: object) -> SourceRequest:
@@ -296,15 +333,73 @@ async def test_a_rung_whose_providers_are_all_unplanned_asked_nobody() -> None:
     `plans.select` narrows the usable set to the language's plan, so a rung whose only
     usable provider is parked reaches `_harvest`'s empty-plan return: `pubmed` is built in
     every deployment (`eulen/knowledge/runtime.py:215`) and named by no plan
-    (`plans.py:144-152`). Nothing was asked of anybody, so the rung is `EMPTY`. No database
-    is needed here — the plan is empty before any provider, passage or row is reached.
+    (`plans.py:144-152`). **Nothing was asked of anybody, so the rung is
+    `not_checked`/`no_provider_selected`, never `empty`** — claiming the literature had
+    nothing would be a false statement about the student's coursework (§10.11). No database
+    is needed: the plan is empty before any provider, passage or row is reached.
     """
     source = academic(StubProvider("pubmed"), database=object())
 
     outcome = await source.search(request())
 
-    assert outcome.state is CapabilityState.EMPTY
+    assert outcome.state is CapabilityState.NOT_CHECKED
+    assert outcome.not_checked_reason is NotCheckedReason.NO_PROVIDER_SELECTED
     assert outcome.passages == ()
+
+
+async def test_a_rung_with_no_usable_provider_asked_nobody() -> None:
+    """The same truth one line earlier: no provider is enabled at all.
+
+    The descent skips an unavailable rung before calling it (`available()` is `False`), so
+    this is reached by a direct caller — the evaluation harness, a fixture. The honest
+    state is the same one: nobody was asked, so `not_checked`, not `empty`.
+    """
+    source = academic(database=object())
+
+    outcome = await source.search(request())
+
+    assert outcome.state is CapabilityState.NOT_CHECKED
+    assert outcome.not_checked_reason is NotCheckedReason.NO_PROVIDER_SELECTED
+
+
+async def test_an_entirely_paced_out_fan_out_is_rate_limited() -> None:
+    """§32.73's gate refusing every planned provider is "Eulen chose not to look".
+
+    That is `not_checked`/`rate_limited` — not `empty`, which would claim the literature had
+    nothing, and not `error`, which would blame a vendor nobody asked.
+    """
+    source = academic(
+        StubProvider("arxiv"),
+        database=object(),
+        pacer=RefusingPacer("arxiv"),  # type: ignore[arg-type]
+    )
+
+    outcome = await source.search(request())
+
+    assert outcome.state is CapabilityState.NOT_CHECKED
+    assert outcome.not_checked_reason is NotCheckedReason.RATE_LIMITED
+
+
+async def test_a_paced_out_provider_costs_only_its_own_results(database: object) -> None:
+    """One refused provider among several is a skipped source, not the rung's failure.
+
+    The provider that was paced out contributes nothing and is recorded as its own
+    `paced_out` outcome; the provider beside it still answers and still grounds the turn
+    (§10.1.1's tolerance for a missing source, one level below the hierarchy).
+    """
+    refused = StubProvider("arxiv")
+    source = academic(
+        refused,
+        StubProvider("doaj", candidates=(candidate(SOUND_DOI, "A replication", SOUND_TEXT),)),
+        database=database,
+        pacer=RefusingPacer("arxiv"),  # type: ignore[arg-type]
+    )
+
+    outcome = await source.search(request())
+
+    assert outcome.state is CapabilityState.OK
+    assert outcome.passages
+    assert refused.calls == []
 
 
 async def test_the_unavailable_rung_is_recorded_rather_than_silently_absent() -> None:

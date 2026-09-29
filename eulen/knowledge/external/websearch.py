@@ -814,7 +814,7 @@ class WebSearchSource:
                 arabic_configuration=self._arabic,
                 now=now,
             )
-        if not passages:
+        if not passages:  # pragma: no cover — boundary.extract guarantees non-blank text
             return ()
         reranked = await self._reranker.rerank(request.query, passages)
         return tuple(reranked[: max(1, request.wanted)])
