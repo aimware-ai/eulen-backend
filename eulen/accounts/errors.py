@@ -53,6 +53,8 @@ from eulen.accounts.copy import (
     READ_ONLY,
     STEER_NOT_PERMITTED,
     STORAGE_FULL,
+    STUDY_GROUP_FULL,
+    STUDY_GROUP_LIMIT,
     TOO_MANY_ACTIONS,
     TURN_ALREADY_STARTED,
     UNAUTHENTICATED,
@@ -171,6 +173,14 @@ class ErrorCode(StrEnum):
     STEER_NOT_PERMITTED = "steer_not_permitted"
     """§7.9: Stop or Steer aimed at another participant's running turn in a group whose
     owner has not allowed it. Distinct from `not_entitled`: no plan changes it."""
+
+    STUDY_GROUP_FULL = "study_group_full"
+    """§16.5: the group has every seat it may — members plus invites still open — and the
+    owner asked for another invite. Distinct from `not_entitled`: no plan changes it."""
+
+    STUDY_GROUP_LIMIT = "study_group_limit"
+    """§16.5: the account owns as many live groups as one account may and asked to create
+    another. Distinct from `not_entitled`: the plan includes groups, the count is the limit."""
 
     TURN_ALREADY_STARTED = "turn_already_started"
     """§7.9: an edit or a withdrawal of a queued message that is no longer waiting — it
@@ -606,6 +616,16 @@ def steer_not_permitted() -> ApiError:
     return ApiError(
         ErrorCode.STEER_NOT_PERMITTED, status.HTTP_403_FORBIDDEN, copy=STEER_NOT_PERMITTED
     )
+
+
+def study_group_full() -> ApiError:
+    """§16.5's group size. `409`: the group's state refuses it, not the student's plan."""
+    return ApiError(ErrorCode.STUDY_GROUP_FULL, status.HTTP_409_CONFLICT, copy=STUDY_GROUP_FULL)
+
+
+def study_group_limit() -> ApiError:
+    """§16.5's cap on the groups one account owns. `409`, for `study_group_full`'s reason."""
+    return ApiError(ErrorCode.STUDY_GROUP_LIMIT, status.HTTP_409_CONFLICT, copy=STUDY_GROUP_LIMIT)
 
 
 def turn_already_started() -> ApiError:

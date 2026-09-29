@@ -532,6 +532,8 @@ class StudyGroup(Base):
         ForeignKeyConstraint(
             ["owner_user_id"], ["users.id"], name="fk_study_groups_owner_user_id_users"
         ),
+        # How many live groups an owner holds (`study_group_max_owned`).
+        Index("ix_study_groups_owner_user_id", "owner_user_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -608,6 +610,8 @@ class StudyGroupInvite(Base):
             ["redeemed_by"], ["users.id"], name="fk_study_group_invites_redeemed_by_users"
         ),
         UniqueConstraint("token_hash", name="uq_study_group_invites_token_hash"),
+        # A group's seats: its members plus its invites still waiting to be redeemed.
+        Index("ix_study_group_invites_group_id", "group_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -630,6 +634,11 @@ class StudyGroupInvite(Base):
 
     redeemed_at: Mapped[datetime | None] = mapped_column(default=None)
     redeemed_by: Mapped[uuid.UUID | None] = mapped_column(default=None)
+
+    revoked_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the owner withdrew this invite before anyone redeemed it, or null. A revoked
+    invite is a row like any other (§4.6) — it stops redeeming and stops holding a seat
+    (`study_groups.create_invite`), and the record that it was issued stays."""
 
 
 class ReportResolution(StrEnum):
@@ -698,6 +707,81 @@ class StudyGroupReport(Base):
     """Both null while the report is open; both set, together, when the owner closes it."""
 
 
+class StudyGroupEventKind(StrEnum):
+    """What happened to a group (§16.5): the changes to who is in it and what is shared
+    into it. Nothing here is a notification (§17.4's six categories are decided)."""
+
+    CREATED = "created"
+    INVITED = "invited"
+    INVITE_REVOKED = "invite_revoked"
+    JOINED = "joined"
+    LEFT = "left"
+    REMOVED = "removed"
+    THREAD_SHARED = "thread_shared"
+    THREAD_UNSHARED = "thread_unshared"
+    DELETED = "deleted"
+
+
+class StudyGroupEvent(Base):
+    """One entry in a group's append-only history (§16.5).
+
+    **Why a log and not the membership row.** A member who leaves or is removed has their
+    `study_group_members` row deleted — access is decided by that row's presence, in
+    queries in two packages, and a row that stayed behind flagged "ended" would be one more
+    predicate every one of them must remember. What is lost with the row is *who was in the
+    group, when, and who took them out*, which is exactly what an abuse investigation asks
+    (§25.4) and what a report's `reported_user_id` cannot answer alone. This table keeps it,
+    written in the same transaction as the change, so the history and the state never
+    disagree.
+
+    Never updated, never deleted. Leaving a group by deleting the account (`§4.6`) and an
+    owner's deletion of the group are events like the rest.
+    """
+
+    __tablename__ = "study_group_events"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["group_id"], ["study_groups.id"], name="fk_study_group_events_group_id_study_groups"
+        ),
+        ForeignKeyConstraint(
+            ["actor_user_id"], ["users.id"], name="fk_study_group_events_actor_user_id_users"
+        ),
+        ForeignKeyConstraint(
+            ["subject_user_id"], ["users.id"], name="fk_study_group_events_subject_user_id_users"
+        ),
+        ForeignKeyConstraint(
+            ["thread_id"], ["threads.id"], name="fk_study_group_events_thread_id_threads"
+        ),
+        # A group's history, oldest first.
+        Index("ix_study_group_events_group_id_created_at", "group_id", "created_at"),
+        # One account's part in any group — what the platform export reads.
+        Index("ix_study_group_events_actor_user_id", "actor_user_id"),
+        Index("ix_study_group_events_subject_user_id", "subject_user_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    group_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    kind: Mapped[StudyGroupEventKind] = mapped_column(
+        _enum(StudyGroupEventKind, "study_group_event_kind"), nullable=False
+    )
+
+    actor_user_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    """Who did it. Equal to `subject_user_id` for a member who joined or left."""
+
+    subject_user_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """Whom it was done to — the member who joined, left or was removed — or null where it
+    concerned no one in particular (an invite issued, the group created or deleted)."""
+
+    thread_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The thread a share or unshare concerned."""
+
+    role: Mapped[GroupRole | None] = mapped_column(
+        _enum(GroupRole, "study_group_role"), default=None
+    )
+    """The role an invite offered or a member joined at."""
+
+
 __all__ = [
     "CouncilSession",
     "CouncilStage",
@@ -716,6 +800,8 @@ __all__ = [
     "SkillPublicationStatus",
     "SkillStatus",
     "StudyGroup",
+    "StudyGroupEvent",
+    "StudyGroupEventKind",
     "StudyGroupInvite",
     "StudyGroupMember",
     "StudyGroupReport",

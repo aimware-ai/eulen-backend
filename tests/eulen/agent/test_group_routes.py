@@ -24,7 +24,13 @@ from sqlalchemy import select
 
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
-from eulen.agent.models import GroupRole, StudyGroup, StudyGroupInvite
+from eulen.agent.models import (
+    GroupRole,
+    StudyGroup,
+    StudyGroupEvent,
+    StudyGroupEventKind,
+    StudyGroupInvite,
+)
 from eulen.agent.runtime import AgentRuntime
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.agent.conftest import signed_in_fresh
@@ -519,6 +525,50 @@ async def test_only_the_owner_deletes_the_group(
 
     assert response.status_code == status.HTTP_403_FORBIDDEN
     assert response.json()["error"]["code"] == "not_group_owner"
+
+
+async def test_deleting_an_account_takes_it_out_of_its_groups(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """§4.6 and §16.5, through the real `DELETE /v1/me`. A member's account leaves the group
+    as a member does; the owner's ends it, because ownership has no succession and a group
+    nobody can moderate is the state the owner's inability to leave exists to prevent."""
+    owner_id = await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
+    group_id = await _group(api)
+    outstanding = await _invite(api, group_id)
+    joiner_id = await _on(api, identity, subscribe, JOINER, Tier.MACH)
+    assert (await _join(api, await _invite(api, group_id))).status_code == status.HTTP_200_OK
+    await _on(api, identity, subscribe, "group-late", Tier.MACH)
+
+    left = await api.delete("/v1/me", headers=bearer(JOINER))
+
+    assert left.status_code == status.HTTP_204_NO_CONTENT
+    members = await api.get(f"/v1/study-groups/{group_id}/members", headers=bearer(OWNER))
+    assert [member["user_id"] for member in members.json()] == [str(owner_id)]
+
+    ended = await api.delete("/v1/me", headers=bearer(OWNER))
+
+    assert ended.status_code == status.HTTP_204_NO_CONTENT
+    assert (
+        await _join(api, outstanding, who="group-late")
+    ).status_code == status.HTTP_404_NOT_FOUND
+    async with agent.database.session() as session:
+        stored = await session.get(StudyGroup, uuid.UUID(group_id))
+        assert stored is not None and stored.deleted_at is not None
+        history = (
+            await session.execute(
+                select(StudyGroupEvent.kind, StudyGroupEvent.actor_user_id).where(
+                    StudyGroupEvent.group_id == stored.id
+                )
+            )
+        ).all()
+    assert {(row.kind, row.actor_user_id) for row in history} >= {
+        (StudyGroupEventKind.LEFT, joiner_id),
+        (StudyGroupEventKind.DELETED, owner_id),
+    }
 
 
 # ---------------------------------------------------------------------- settings ---

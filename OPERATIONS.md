@@ -920,6 +920,13 @@ uv run alembic downgrade -1        # development only
 A rollback is a deploy of the previous image, not a database operation. The schema the new
 version added is one the old version ignores.
 
+**0019 (study-group history and invite revocation)** adds `study_group_events`, a nullable
+`study_group_invites.revoked_at` and two indexes. Rolling back leaves the history written but
+unread. Two limits ship with it, `STUDY_GROUP_MAX_OWNED` (10 live groups per account) and
+`STUDY_GROUP_MAX_MEMBERS` (50 seats per group, members plus open invites); both are read at
+request time, so changing one is a restart and never a migration, and lowering one refuses new
+groups and invites without touching any group that already exceeds it.
+
 **0018 (the exact-cost ledger)** adds `ledger_lines` and nullable columns only; the held and
 charged credit columns keep their physical names. Rows written before it carry a null
 `credit_usd` — they were charged in peg-era credits — and no balance is converted. Rolling

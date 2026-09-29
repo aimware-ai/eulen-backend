@@ -224,6 +224,7 @@ async def delete_me(request: Request, principal: PrincipalDep) -> Response:
     """
     async with runtime_of(request).database.session() as session:
         merged = await session.merge(principal.user)
-        await soft_delete(session, merged, datetime.now(UTC))
+        aftermath = await soft_delete(session, merged, datetime.now(UTC))
+    await aftermath()
 
     return Response(status_code=status.HTTP_204_NO_CONTENT)

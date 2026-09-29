@@ -1424,6 +1424,22 @@ class AppSettings(BaseSettings):
     single-use, expiring signed token is the decided mechanism (§32.55); this is the
     expiry window, which no upstream document fixes a number for."""
 
+    study_group_max_members: int = Field(default=50, gt=1)
+    """The most seats one study group has — its members, the owner included, plus its
+    invites still waiting to be redeemed (§16.5, §32.55).
+
+    Fifty is the number of participants a shared turn's conversation block names
+    (`MAX_LISTED_PARTICIPANTS`), so no participant of a group at its limit is ever left
+    out of what the model is told. A study group is a handful of students; the bound exists
+    because nothing else stops one account minting invites without end, and because every
+    turn in a shared thread reads the whole roster."""
+
+    study_group_max_owned: int = Field(default=10, gt=0)
+    """How many live study groups one account may own at once (§16.5, §32.55).
+
+    A student studies a term's courses, a handful at most, and can delete a group they no
+    longer use. The bound is on what one account can create, not on what it can join."""
+
     # ------------------------------------------------ the turn queue, Steer, Stop (§7.9) ---
 
     turn_queue_max_pending_per_author: int = Field(default=5, gt=0)

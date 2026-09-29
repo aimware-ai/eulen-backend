@@ -20,7 +20,7 @@ from typing import Any
 
 import httpx2
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, status
 from sqlalchemy import select
 
 from eulen.accounts.buckets import BucketEngine
@@ -239,6 +239,32 @@ async def test_a_dormant_owner_gets_a_skipped_run_and_the_schedule_keeps_ticking
     assert first.failure_reason is not None and "tier" in first.failure_reason
     assert second.status is TaskRunStatus.RUNNING
     assert (await _task_row(agent, task_id)).status is TaskStatus.ACTIVE
+    assert provider.requests == []
+
+
+async def test_a_deleted_account_gets_a_skipped_run_and_its_task_ends(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """§4.6 hides a deleted account from Eulen's future responses. A run nobody can read
+    would still spend the account's own windows, and — before this — would have gone on
+    doing so at every occurrence. The run is skipped, says why, and nothing follows it."""
+    await _student(api, identity, subscribe)
+    task_id, _ = await _task(api)
+    assert (
+        await api.delete("/v1/me", headers=bearer(TOKEN))
+    ).status_code == status.HTTP_204_NO_CONTENT
+
+    outcome = await _run_next(agent, task_id, _collaborators(agent, _Firecrawl(None)))
+
+    assert outcome == "skipped_deleted"
+    [run] = await _runs(agent, task_id)
+    assert run.status is TaskRunStatus.SKIPPED
+    assert run.failure_reason == "This account was deleted."
+    assert (await _task_row(agent, task_id)).status is TaskStatus.CANCELLED
     assert provider.requests == []
 
 

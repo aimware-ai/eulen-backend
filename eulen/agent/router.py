@@ -54,6 +54,7 @@ from eulen.agent.schemas import (
     InviteRequest,
     InviteResponse,
     MemberResponse,
+    OpenInviteResponse,
     PublicationDecisionRequest,
     RedeemInviteRequest,
     ReportRequest,
@@ -790,6 +791,7 @@ async def create_group(
             owner=principal.user,
             subscription=principal.entitlements.subscription,
             name=body.name,
+            max_owned=runtime.settings.study_group_max_owned,
         )
         return _group_response(
             study_groups.GroupListing(group=group, role=GroupRole.OWNER, open_reports=0)
@@ -890,6 +892,7 @@ async def create_invite(
                 subscription=principal.entitlements.subscription,
                 role=body.role,
                 ttl_hours=runtime.settings.study_group_invite_ttl_hours,
+                max_members=runtime.settings.study_group_max_members,
             )
         except study_groups.NotGroupOwnerError as error:
             raise errors.not_group_owner() from error
@@ -898,6 +901,56 @@ async def create_invite(
             # request is well-typed and cannot be honoured — a validation refusal, not a 500.
             raise errors.invalid_scope(str(error)) from error
         return InviteResponse(token=token, expires_at=expires_at)
+
+
+@router.get("/study-groups/{group_id}/invites", summary="A group's open invites (owner)")
+async def list_invites(
+    request: Request, principal: PrincipalDep, group_id: uuid.UUID
+) -> list[OpenInviteResponse]:
+    """The invites still able to admit someone — the seats the owner has spoken for. The
+    token is never here: it was shown once, when the invite was created."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        group = await _group_of(session, group_id, principal)
+        try:
+            invites = await study_groups.open_invites(
+                session, group, requesting_user_id=principal.user_id
+            )
+        except study_groups.NotGroupOwnerError as error:
+            raise errors.not_group_owner() from error
+        return [
+            OpenInviteResponse(
+                id=invite.id,
+                role=invite.role,
+                created_at=invite.created_at,
+                expires_at=invite.expires_at,
+            )
+            for invite in invites
+        ]
+
+
+@router.delete(
+    "/study-groups/{group_id}/invites/{invite_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Revoke an invite (owner)",
+)
+async def revoke_invite(
+    request: Request, principal: ConsumingPrincipalDep, group_id: uuid.UUID, invite_id: uuid.UUID
+) -> None:
+    """Withdraw an invite nobody has redeemed, so it stops working now rather than at its
+    expiry and stops holding a seat. Idempotent. An invite already redeemed cannot be
+    withdrawn: removing the member it admitted is the remedy."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        group = await _group_of(session, group_id, principal)
+        try:
+            await study_groups.revoke_invite(
+                session, group, invite_id, requesting_user_id=principal.user_id
+            )
+        except study_groups.NotGroupOwnerError as error:
+            raise errors.not_group_owner() from error
+        except study_groups.GroupConflictError as error:
+            raise errors.invalid_scope(str(error)) from error
 
 
 @router.post("/study-groups/join", summary="Redeem an invite")

@@ -370,6 +370,15 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
         user = await session.get(User, task.user_id)
         if user is None:
             return "missing_user"
+        if user.deleted_at is not None:
+            # A deleted account is hidden from Eulen's future responses (§4.6), and a run
+            # nobody can read would still spend the account's own windows. The task ends
+            # with it, as it would had the student cancelled it, and nothing follows.
+            task.status = TaskStatus.CANCELLED
+            run.status = TaskRunStatus.SKIPPED
+            run.finished_at = datetime.now(UTC)
+            run.failure_reason = "This account was deleted."
+            return "skipped_deleted"
         subscription = await resolve_subscription(session, task.user_id)
         entitled = permits(entitlements_for(subscription), Action.AGENT_TASK)
         task_id = task.id

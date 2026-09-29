@@ -37,9 +37,10 @@ import pytest
 from fastapi import FastAPI, status
 from sqlalchemy import func, select
 
-from eulen.accounts.metering import LedgerLine
+from eulen.accounts.metering import Action, CreditLedgerEntry, LedgerLine
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
+from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.agent import jobs as agent_jobs
 from eulen.agent.models import DeepResearchRun, DeepResearchStatus, GroupRole
 from eulen.agent.runtime import AgentRuntime
@@ -300,6 +301,68 @@ async def test_a_contributors_turn_is_theirs_and_draws_on_their_own_window(
     async with chatting.database.session() as session:
         payers = (await session.execute(select(Generation.user_id))).scalars().all()
     assert payers == [circle.member_id]
+
+
+async def test_every_cost_of_a_shared_turn_lands_on_the_participant_who_asked(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """A4's ratified rule, proved on the ledger rather than on a balance: the hold, the
+    charge and every line the turn's calls priced — the answer and the title it caused —
+    belong to the one who asked. Nothing is booked to the thread's creator, the group's
+    owner or a reader, in either ledger table."""
+    runtime = install_chat(api_app, provider_for(non_streamed="Mitosis basics"))
+    circle = await _circle(api, identity, subscribe)
+    thread_id = await _shared_thread(api, circle)
+
+    assert (await _send(api, thread_id, MEMBER)).status_code == status.HTTP_200_OK
+    outcome = await chat_jobs.generate_title({chat_jobs.STATE_KEY: runtime}, thread_id)
+
+    assert outcome == "titled"
+    async with runtime.database.session() as session:
+        entries = (await session.execute(select(CreditLedgerEntry.user_id))).scalars().all()
+        lines = (await session.execute(select(LedgerLine.user_id))).scalars().all()
+    assert entries and set(entries) == {circle.member_id}
+    assert lines and set(lines) == {circle.member_id}
+
+
+async def test_a_members_exhausted_window_blocks_them_alone(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    chatting: ChatRuntime,
+) -> None:
+    """No pooling means no cross-subsidy in either direction. A member whose window is spent
+    is refused by their own window — a typed block naming it — and the owner's turn in the
+    same thread is unaffected; the refusal drew nothing from the owner or the group."""
+    circle = await _circle(api, identity, subscribe)
+    thread_id = await _shared_thread(api, circle)
+    owner_before = await _remaining(api, OWNER)
+    async with chatting.database.session() as session:
+        member_plan = await resolve_subscription(session, circle.member_id)
+        for _ in range(2):  # Mach's 5-hour window is 203 credits.
+            held = await chatting.metered.credits.reserve(
+                session,
+                member_plan,
+                action=Action.ATTACHMENT_PROCESSING,
+                now=datetime.now(UTC),
+                hold=Decimal(100),
+            )
+            assert held.reservation is not None
+
+    blocked = await _send(api, thread_id, MEMBER)
+    owner_turn = await _send(api, thread_id, OWNER)
+
+    assert blocked.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+    assert _code(blocked) == "window_exhausted"
+    assert Decimal(blocked.json()["error"]["details"]["remaining_5h"]) < Decimal(10)
+    assert owner_turn.status_code == status.HTTP_200_OK
+    assert await _remaining(api, OWNER) < owner_before
+    messages = await _messages(api, thread_id, READER)
+    assert {message["author_user_id"] for message in messages} == {str(circle.owner_id)}
 
 
 async def test_turns_from_different_members_extend_one_conversation(
@@ -938,6 +1001,37 @@ async def test_a_members_deep_research_lands_in_the_shared_thread_as_theirs(
             headers=bearer(token),
         )
         assert exported.status_code == status.HTTP_202_ACCEPTED, (token, exported.text)
+
+
+async def test_a_mach_members_allowance_is_theirs_in_an_escape_owners_thread(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    researching: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """The acting participant's entitlements govern, never the thread's owner's. Mach's one
+    Deep Research run per rolling five days is the member's in the owner's Escape thread —
+    a second is refused — while the owner, on Escape's full allowance, is not limited by it."""
+    install_chat(api_app, provider_for())
+    circle = await _circle(api, identity, subscribe)
+    await _book(researching)
+    shared = await _shared_thread(api, circle)
+
+    first = await _research(api, researching, provider, shared, MEMBER)
+    second = await api.post(
+        f"/v1/threads/{shared}/deep-research",
+        json={"query": "How does mitosis separate chromosomes?", "confirmed": True},
+        headers=bearer(MEMBER),
+    )
+    owners = await _research(api, researching, provider, shared, OWNER)
+
+    assert first.status is DeepResearchStatus.COMPLETED
+    assert second.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+    assert _code(second) == "deep_research_allowance_exhausted"
+    assert owners.status is DeepResearchStatus.COMPLETED
+    assert (first.user_id, owners.user_id) == (circle.member_id, circle.owner_id)
 
 
 # --------------------------------------------------------- whose conversation it is ---
