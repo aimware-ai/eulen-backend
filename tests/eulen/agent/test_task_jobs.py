@@ -16,6 +16,7 @@ import json
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import httpx2
@@ -26,6 +27,14 @@ from sqlalchemy import select
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
 from eulen.accounts.ledger import Purpose
+from eulen.accounts.metering import (
+    AbsorbedCause,
+    Action,
+    Attribution,
+    CreditLedgerEntry,
+    LedgerLine,
+    LedgerStatus,
+)
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.agent import tasks
 from eulen.agent.models import (
@@ -129,6 +138,52 @@ def priced(agent: AgentRuntime, redis: RedisConnection) -> CreditService:
 
 def _ctx(collaborators: tasks.TaskCollaborators) -> dict[str, object]:
     return {tasks.CONTEXT_TASKS: collaborators}
+
+
+def _scrape_credits(metering: CreditService, units: int = 1) -> Decimal:
+    """What `units` of Firecrawl cost a student — one credit is the page itself."""
+    return metering.vendor_credits(Vendor.FIRECRAWL, units, datetime.now(UTC))
+
+
+async def _actions(runtime: AgentRuntime, user_id: uuid.UUID) -> list[CreditLedgerEntry]:
+    """Every agent-task action the student's ledger holds, oldest first."""
+    async with runtime.database.session() as session:
+        found = await session.execute(
+            select(CreditLedgerEntry)
+            .where(
+                CreditLedgerEntry.user_id == user_id, CreditLedgerEntry.action == Action.AGENT_TASK
+            )
+            .order_by(CreditLedgerEntry.created_at)
+        )
+        rows = list(found.scalars().all())
+        session.expunge_all()
+        return rows
+
+
+async def _lines(runtime: AgentRuntime, reservation_id: uuid.UUID) -> list[LedgerLine]:
+    async with runtime.database.session() as session:
+        found = await session.execute(
+            select(LedgerLine).where(LedgerLine.reservation_id == reservation_id)
+        )
+        rows = list(found.scalars().all())
+        session.expunge_all()
+        return rows
+
+
+def _fail_once(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """Make `tasks.<name>` raise the first time it is called and behave after that — a
+    database that went away for one statement, which is how a job's closing bookkeeping fails
+    and the worker's `retrying` runs the same occurrence again."""
+    real = getattr(tasks, name)
+    state = {"failed": False}
+
+    async def flaky(*args: Any, **kwargs: Any) -> Any:
+        if not state["failed"]:
+            state["failed"] = True
+            raise ConnectionError("the database went away")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(tasks, name, flaky)
 
 
 @pytest.fixture
@@ -316,7 +371,7 @@ async def test_a_changed_page_is_digested_into_the_thread_and_an_unchanged_one_i
     [changed, _] = await _runs(agent, task_id)
     assert changed.surfaced is True
     assert changed.result_ref == str(digest.id)
-    assert changed.credits_settled is None
+    assert changed.credits_settled is not None and changed.credits_settled > 0
     assert (await _task_row(agent, task_id)).monitoring_fingerprint is not None
     [request] = provider.bodies(AGENT_TASK)
     assert URL in request["messages"][-1]["content"]
@@ -610,3 +665,362 @@ async def test_a_skill_switched_off_after_the_task_was_made_is_simply_not_applie
 
     [request] = provider.bodies(AGENT_TASK)
     assert "revision sheet" not in json.dumps(request)
+
+
+# ---------------------------------------------------------------------- what a check costs ---
+#
+# §18.9, §32.77: a check that read its page is charged exactly, silence included; one that could
+# not read it is never charged, and what the vendor billed for the attempt is Eulen's.
+
+
+async def test_a_check_that_finds_nothing_new_is_charged_exactly_one_scrape(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+    priced: CreditService,
+) -> None:
+    """Verified silence is the service: it costs the scrape and nothing else — no model call,
+    no markup, no minimum — and the run's own row and the ledger say the same thing."""
+    user_id = await _student(api, identity, subscribe)
+    task_id, _ = await _task(api)
+    provider.say(AGENT_TASK, answer("The midterm has moved to week nine."))
+    collaborators = _collaborators(agent, _Firecrawl(ScrapedPage(url=URL, html=PAGE)), priced)
+    await _run_next(agent, task_id, collaborators)
+
+    assert await _run_next(agent, task_id, collaborators) == "ok"
+
+    scrape = _scrape_credits(priced)
+    [baseline, silent] = await _actions(agent, user_id)
+    [first, quiet, _] = await _runs(agent, task_id)
+    assert quiet.surfaced is False and quiet.failure_reason is None
+    assert quiet.credits_settled == scrape == silent.charged_credits
+    assert silent.status is LedgerStatus.SETTLED
+    [line] = await _lines(agent, silent.reservation_id)
+    assert line.attribution is Attribution.STUDENT and line.cause is None
+    assert len(provider.bodies(AGENT_TASK)) == 1
+    # The first check found the page for the first time and phrased what it found. That is one
+    # action — the scrape and the digest, charged together — and its figure is the run's.
+    assert len(await _lines(agent, baseline.reservation_id)) == 2
+    assert first.credits_settled == baseline.charged_credits
+
+
+@pytest.mark.parametrize(
+    ("page", "reason"),
+    [
+        pytest.param(
+            ScrapedPage(url=URL, html="", credits=1),
+            "could not be fetched",
+            id="a document with nothing in it",
+        ),
+        pytest.param(
+            ScrapedPage(url=URL, html=PAGE, change_status="removed"),
+            "reports its content as removed",
+            id="a page the vendor reports removed",
+        ),
+        pytest.param(
+            ScrapedPage(url=URL, html="<html><body>Access denied</body></html>", status=403),
+            "block or challenge",
+            id="a block page",
+        ),
+        pytest.param(
+            ScrapedPage(url=URL, html="<html><body></body></html>"),
+            "no longer extracts",
+            id="a page restyled to nothing readable",
+        ),
+    ],
+)
+async def test_a_check_that_could_not_read_its_page_is_never_charged(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    priced: CreditService,
+    page: ScrapedPage,
+    reason: str,
+) -> None:
+    """The vendor billed for the document it returned, and the student received nothing for
+    it: the hold is released whole, and the vendor's charge is recorded as Eulen's."""
+    user_id = await _student(api, identity, subscribe)
+    task_id, _ = await _task(api)
+
+    assert await _run_next(agent, task_id, _collaborators(agent, _Firecrawl(page), priced)) == "ok"
+
+    [run, _] = await _runs(agent, task_id)
+    assert run.failure_reason is not None and reason in run.failure_reason
+    assert run.surfaced is False
+    assert run.credits_settled == 0
+    assert (await _task_row(agent, task_id)).monitoring_fingerprint is None
+    [entry] = await _actions(agent, user_id)
+    assert entry.status is LedgerStatus.RELEASED
+    assert entry.charged_credits == 0
+    [line] = await _lines(agent, entry.reservation_id)
+    assert line.attribution is Attribution.PLATFORM
+    assert line.cause is AbsorbedCause.FAILED_ACTION
+    assert line.credits == _scrape_credits(priced, page.credits)
+
+
+async def test_a_check_is_not_run_once_the_absorbed_budget_cannot_cover_it(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    redis: RedisConnection,
+) -> None:
+    """A check that cannot read its page is Eulen's cost, bounded by the student's own
+    absorbed budget — so a page that never reads cannot be polled at Eulen's expense."""
+    user_id = await _student(api, identity, subscribe)
+    task_id, _ = await _task(api)
+    exhausted = CreditService(
+        agent.settings.model_copy(update={"absorbed_budget_fraction": 0.0}),
+        BucketEngine(redis),
+        agent.credits.stream,
+        database=agent.database,
+        overage_purchasable=False,
+        catalog=catalog_pricing(Vendor.FIRECRAWL, "1"),
+    )
+    firecrawl = _Firecrawl(ScrapedPage(url=URL, html=PAGE))
+
+    assert await _run_next(agent, task_id, _collaborators(agent, firecrawl, exhausted)) == "ok"
+
+    [run, _] = await _runs(agent, task_id)
+    assert run.failure_reason is not None and "skipped rather than run" in run.failure_reason
+    assert run.credits_settled == 0
+    assert firecrawl.fetched == []
+    assert await _actions(agent, user_id) == []
+
+
+async def test_a_change_that_could_not_be_delivered_is_neither_remembered_nor_charged(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+    priced: CreditService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Remembered before it was delivered, a change lost to a failure read as `unchanged` on
+    the next check — reported as silence. Nothing is remembered or charged until the student
+    has it, so the next check finds it again and delivers it."""
+    user_id = await _student(api, identity, subscribe)
+    task_id, thread_id = await _task(api)
+    provider.say(AGENT_TASK, answer("The midterm has moved to week nine."))
+    collaborators = _collaborators(agent, _Firecrawl(ScrapedPage(url=URL, html=PAGE)), priced)
+    real = tasks.chat_service.extend
+
+    async def unavailable(*args: Any, **kwargs: Any) -> Any:
+        raise ConnectionError("the database went away")
+
+    monkeypatch.setattr(tasks.chat_service, "extend", unavailable)
+    assert await _run_next(agent, task_id, collaborators) == "failed"
+
+    [failed, _] = await _runs(agent, task_id)
+    assert failed.status is TaskRunStatus.FAILED
+    assert (await _task_row(agent, task_id)).monitoring_fingerprint is None
+    [released] = await _actions(agent, user_id)
+    assert released.status is LedgerStatus.RELEASED and released.charged_credits == 0
+    assert all(
+        line.attribution is Attribution.PLATFORM
+        for line in await _lines(agent, released.reservation_id)
+    )
+
+    monkeypatch.setattr(tasks.chat_service, "extend", real)
+    # The task is still active, and the next occurrence finds the change again.
+    assert await _run_next(agent, task_id, collaborators) == "ok"
+    [message] = await _thread_messages(agent, thread_id)
+    assert message.content == "The midterm has moved to week nine."
+    [_, delivered, _] = await _runs(agent, task_id)
+    assert delivered.surfaced is True
+    assert (await _task_row(agent, task_id)).monitoring_fingerprint is not None
+
+
+# ------------------------------------------------------------------------- redelivery ---
+#
+# §14.2: "a dispatcher retry must never double-charge". The worker runs a job again when its
+# closing bookkeeping failed, with the run still `running`; an occurrence that had already done
+# its work, and been charged for it, must be concluded from its own record.
+
+
+@pytest.mark.parametrize("step", ["_conclude", "_finish_run", "_advance"])
+async def test_a_redelivered_check_is_concluded_from_its_record_and_charged_once(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+    priced: CreditService,
+    monkeypatch: pytest.MonkeyPatch,
+    step: str,
+) -> None:
+    user_id = await _student(api, identity, subscribe)
+    task_id, thread_id = await _task(api)
+    provider.say(AGENT_TASK, answer("The midterm has moved to week nine."))
+    firecrawl = _Firecrawl(ScrapedPage(url=URL, html=PAGE))
+    collaborators = _collaborators(agent, firecrawl, priced)
+    _fail_once(monkeypatch, step)
+    run_id = await _pending_run(agent, task_id)
+
+    with pytest.raises(ConnectionError):
+        await tasks.run_scheduled_task(_ctx(collaborators), str(run_id))
+
+    # Nothing was concluded, so the worker runs the job again — and the run still says how the
+    # occurrence ended, in the transaction that charged for it.
+    [interrupted] = await _runs(agent, task_id)
+    assert interrupted.status is TaskRunStatus.RUNNING
+    assert interrupted.credits_settled is not None and interrupted.credits_settled > 0
+
+    assert await tasks.run_scheduled_task(_ctx(collaborators), str(run_id)) == "ok"
+
+    [run, following] = await _runs(agent, task_id)
+    [digest] = await _thread_messages(agent, thread_id)
+    [action] = await _actions(agent, user_id)
+    assert firecrawl.fetched == [URL]
+    assert len(provider.bodies(AGENT_TASK)) == 1
+    assert run.status is TaskRunStatus.SUCCEEDED
+    assert run.surfaced is True and run.result_ref == str(digest.id)
+    assert run.credits_settled == action.charged_credits
+    assert action.status is LedgerStatus.SETTLED
+    # The schedule goes on: the next occurrence was booked with the occurrence's own conclusion.
+    assert following.status is TaskRunStatus.RUNNING
+    assert (await _task_row(agent, task_id)).status is TaskStatus.ACTIVE
+    assert len(await _notifications(agent, user_id)) == 1
+
+
+async def test_a_failed_conclusion_leaves_no_half_finished_occurrence(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    priced: CreditService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Recording an occurrence as finished and booking the next were two transactions, and a
+    failure between them left a run that redelivery called `already_handled` and a task with no
+    next occurrence — one that simply stopped."""
+    await _student(api, identity, subscribe)
+    task_id, _ = await _task(api)
+    collaborators = _collaborators(
+        agent, _Firecrawl(ScrapedPage(url=URL, html="<html><body></body></html>")), priced
+    )
+    _fail_once(monkeypatch, "_advance")
+    run_id = await _pending_run(agent, task_id)
+
+    with pytest.raises(ConnectionError):
+        await tasks.run_scheduled_task(_ctx(collaborators), str(run_id))
+
+    [still_running] = await _runs(agent, task_id)
+    assert still_running.status is TaskRunStatus.RUNNING
+    assert await tasks.run_scheduled_task(_ctx(collaborators), str(run_id)) == "ok"
+    [done, following] = await _runs(agent, task_id)
+    assert done.status is TaskRunStatus.SUCCEEDED
+    assert done.failure_reason is not None
+    assert following.status is TaskRunStatus.RUNNING
+    assert (await _task_row(agent, task_id)).consecutive_failures == 1
+
+
+async def test_a_redelivered_deadline_prep_is_charged_and_delivered_once(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user_id = await _student(api, identity, subscribe)
+    task_id, thread_id = await _task(
+        api,
+        kind=TaskKind.DEADLINE_PREP.value,
+        instruction="my statistics final",
+        rrule="FREQ=DAILY;BYHOUR=18;BYMINUTE=0",
+        monitoring_target_url=None,
+        deadline_at=(datetime.now(UTC) + timedelta(days=10)).isoformat(),
+    )
+    provider.say(AGENT_TASK, answer("Tonight: five practice questions on hypothesis tests."))
+    collaborators = _collaborators(agent)
+    _fail_once(monkeypatch, "_conclude")
+    run_id = await _pending_run(agent, task_id)
+
+    with pytest.raises(ConnectionError):
+        await tasks.run_scheduled_task(_ctx(collaborators), str(run_id))
+    assert await tasks.run_scheduled_task(_ctx(collaborators), str(run_id)) == "ok"
+
+    [run, _] = await _runs(agent, task_id)
+    [message] = await _thread_messages(agent, thread_id)
+    [action] = await _actions(agent, user_id)
+    assert len(provider.bodies(AGENT_TASK)) == 1
+    assert run.result_ref == str(message.id) and run.surfaced is True
+    assert run.credits_settled == action.charged_credits
+    assert action.status is LedgerStatus.SETTLED
+
+
+async def test_a_deadline_prep_increment_lost_before_delivery_is_not_charged(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Charged before it was delivered, an increment lost between the model and the thread
+    cost a student credits for nothing."""
+    user_id = await _student(api, identity, subscribe)
+    task_id, thread_id = await _task(
+        api,
+        kind=TaskKind.DEADLINE_PREP.value,
+        instruction="my statistics final",
+        rrule="FREQ=DAILY;BYHOUR=18;BYMINUTE=0",
+        monitoring_target_url=None,
+        deadline_at=(datetime.now(UTC) + timedelta(days=10)).isoformat(),
+    )
+    provider.say(AGENT_TASK, answer("Tonight: five practice questions on hypothesis tests."))
+
+    async def unavailable(*args: Any, **kwargs: Any) -> Any:
+        raise ConnectionError("the database went away")
+
+    monkeypatch.setattr(tasks.chat_service, "extend", unavailable)
+
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "failed"
+
+    [run, _] = await _runs(agent, task_id)
+    [action] = await _actions(agent, user_id)
+    assert run.status is TaskRunStatus.FAILED
+    assert action.status is LedgerStatus.RELEASED and action.charged_credits == 0
+    assert await _thread_messages(agent, thread_id) == []
+
+
+async def test_a_redelivered_parallel_research_occurrence_launches_one_run(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A second launch would hold, and charge for, a second Deep Research run."""
+    await _student(api, identity, subscribe)
+    task_id, thread_id = await _task(
+        api,
+        kind=TaskKind.PARALLEL_RESEARCH.value,
+        instruction="Compare three theories of motivation",
+        monitoring_target_url=None,
+    )
+    collaborators = _collaborators(agent)
+    _fail_once(monkeypatch, "_conclude")
+    run_id = await _pending_run(agent, task_id)
+
+    with pytest.raises(ConnectionError):
+        await tasks.run_scheduled_task(_ctx(collaborators), str(run_id))
+    assert await tasks.run_scheduled_task(_ctx(collaborators), str(run_id)) == "ok"
+
+    [run, _] = await _runs(agent, task_id)
+    async with agent.database.session() as session:
+        launched = (
+            (
+                await session.execute(
+                    select(DeepResearchRun).where(DeepResearchRun.thread_id == thread_id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert [str(research.id) for research in launched] == [run.result_ref]

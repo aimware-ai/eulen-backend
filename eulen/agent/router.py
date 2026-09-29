@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Annotated
 
 from fastapi import APIRouter, Query, Request, status
@@ -42,6 +43,7 @@ from eulen.agent.models import (
     SkillPublicationStatus,
     StudyGroup,
     StudyGroupMember,
+    TaskKind,
     TaskRun,
 )
 from eulen.agent.runtime import AgentRuntime, runtime_of
@@ -68,6 +70,7 @@ from eulen.agent.schemas import (
     TaskResponse,
     TaskRunResponse,
 )
+from eulen.analytics.vendors import Vendor
 from eulen.billing.admin import SignedRequest
 from eulen.chat import conductor
 from eulen.chat import service as chat_service
@@ -409,7 +412,7 @@ async def create_task(
             )
         except tasks.TaskValidationError as error:
             raise errors.invalid_scope(str(error)) from error
-        return _task_response(task)
+        return _task_response(runtime, task)
 
 
 @router.get("/tasks", summary="List standing agent tasks")
@@ -421,7 +424,7 @@ async def list_tasks(request: Request, principal: PrincipalDep) -> list[TaskResp
             .where(ScheduledTask.user_id == principal.user_id)
             .order_by(ScheduledTask.created_at.desc())
         )
-        return [_task_response(task) for task in found.scalars().all()]
+        return [_task_response(runtime, task) for task in found.scalars().all()]
 
 
 @router.patch("/tasks/{task_id}", summary="Pause, resume, or cancel a task")
@@ -442,7 +445,7 @@ async def patch_task(
             await tasks.resume(session, task, now=datetime.now(UTC))
         else:
             await tasks.cancel(session, task)
-        return _task_response(task)
+        return _task_response(runtime, task)
 
 
 @router.delete("/tasks/{task_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Cancel a task")
@@ -481,12 +484,29 @@ async def list_task_runs(
                 result_ref=run.result_ref,
                 surfaced=run.surfaced,
                 failure_reason=run.failure_reason,
+                credits_settled=run.credits_settled,
             )
             for run in found.scalars().all()
         ]
 
 
-def _task_response(task: ScheduledTask) -> TaskResponse:
+def _check_credits(runtime: AgentRuntime, task: ScheduledTask) -> Decimal | None:
+    """What one check of a monitoring task costs, or `None` where nothing can be promised.
+
+    A task whose deployment has no fetch capability, or no catalogued price for it, cannot run
+    a check at all (`tasks._run_monitoring`), so quoting a price for it would be inventing one.
+    """
+    now = datetime.now(UTC)
+    if (
+        task.kind is not TaskKind.RECURRING_MONITORING
+        or not runtime.firecrawl.is_configured
+        or not runtime.credits.prices_vendor(Vendor.FIRECRAWL, now)
+    ):
+        return None
+    return runtime.credits.vendor_credits(Vendor.FIRECRAWL, 1, now)
+
+
+def _task_response(runtime: AgentRuntime, task: ScheduledTask) -> TaskResponse:
     return TaskResponse(
         id=task.id,
         kind=task.kind,
@@ -498,6 +518,7 @@ def _task_response(task: ScheduledTask) -> TaskResponse:
         next_run_at=task.next_run_at,
         deadline_at=task.deadline_at,
         consecutive_failures=task.consecutive_failures,
+        check_credits=_check_credits(runtime, task),
     )
 
 

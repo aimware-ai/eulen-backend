@@ -395,12 +395,21 @@ class TaskRun(Base):
     read from."""
 
     credits_settled: Mapped[Decimal | None] = mapped_column(_credits(), default=None)
+    """What the student was charged for this run, in credits (§18.9).
+
+    A recurring-monitoring run always records a figure: what its check cost when it
+    completed — a check that found nothing new included, because verified silence is the
+    service (§32.77) — and `0` for one that could not read its target or was skipped. Null
+    where no figure was recorded: a run skipped for dormancy or stopped by an internal error,
+    and a parallel-research run, which is charged as the Deep Research run it launches."""
 
     failure_reason: Mapped[str | None] = mapped_column(default=None)
-    """Why this run could not locate its target or otherwise degraded (§14.3). Never
-    left null for a run that found nothing — "nothing new" and "could not check" are
-    different facts, and §14.3 forbids reporting the first when the truth is the
-    second."""
+    """Why this run could not locate its target or otherwise degraded (§14.3), or null.
+
+    Set for every run that did not complete its check, so a run with a reason is never
+    read as "nothing new" — the two are different facts, and §14.3 forbids reporting the
+    first when the truth is the second. Null with `surfaced` false is a completed check
+    that found nothing, which is charged."""
 
 
 # --------------------------------------------------------------------------- Skills ---

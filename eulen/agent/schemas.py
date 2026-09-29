@@ -115,6 +115,12 @@ class TaskResponse(BaseModel):
     next_run_at: datetime
     deadline_at: datetime | None
     consecutive_failures: int
+    check_credits: Decimal | None
+    """What one check of an ordinary page costs a student, in credits — set for a monitoring
+    task whose fetch capability is available and priced, and null otherwise (§18.8: a standing
+    charge names its cost before it is committed). A PDF costs this much again for every page
+    read, up to the deployment's cap. Charged only when a check completes, and a check that
+    finds nothing new completes."""
 
 
 class TaskRunResponse(BaseModel):
@@ -128,6 +134,9 @@ class TaskRunResponse(BaseModel):
     result_ref: str | None
     surfaced: bool
     failure_reason: str | None
+    credits_settled: Decimal | None
+    """What this run charged the student, in credits — `0` for a check that could not read its
+    page and for one that was skipped, so a run that cost nothing says so."""
 
 
 # --------------------------------------------------------------------------- skills ---
