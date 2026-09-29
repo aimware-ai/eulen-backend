@@ -10,10 +10,12 @@ reachable at all.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 
 import pytest
 
 from eulen.knowledge import ranking
+from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import NoReranker
 from eulen.knowledge.silos import (
     GLOBAL_BOOST,
@@ -236,6 +238,41 @@ async def test_top_k_cuts_after_the_rerank() -> None:
         floor=0.0,
     )
 
+    assert len(ranked) == 8
+
+
+class _RecordingReranker:
+    """A reranker that records how many candidates it was handed and reorders nothing."""
+
+    def __init__(self) -> None:
+        self.seen = 0
+
+    @property
+    def is_configured(self) -> bool:
+        return True
+
+    async def rerank(self, query: str, passages: Sequence[Passage]) -> tuple[Passage, ...]:
+        self.seen = len(passages)
+        return tuple(passages)
+
+
+async def test_the_rerank_ceiling_bounds_what_the_model_is_asked_to_score() -> None:
+    """The stage that costs the most per candidate is the one given a bounded, ordered prefix
+    rather than the whole merge; the cut is taken from the blended order, so what is discarded
+    is what the ranking already put lowest (§10.5)."""
+    recording = _RecordingReranker()
+    ranked = await ranking.rank(
+        [candidate(lexical=1.0 - index / 80) for index in range(40)],
+        query="anything",
+        silo=Silo(),
+        reranker=recording,
+        disclosure="course material",
+        top_k=8,
+        floor=0.0,
+        rerank_ceiling=12,
+    )
+
+    assert recording.seen == 12
     assert len(ranked) == 8
 
 

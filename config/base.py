@@ -541,50 +541,96 @@ class AppSettings(BaseSettings):
     `wanted` cut."""
 
     retrieval_reranker_model: str | None = None
-    """The cross-encoder §10.5's rerank stage runs, through `rerankers`.
+    """The cross-encoder §10.5's rerank stage runs, or absent (§32.44).
 
-    **Unset, because it was measured and could not ship.** The stage had no default and no value
-    configured in this deployment, so it did not run — and the ordering it was supposed to improve
-    was, in its absence, `(-credibility_boost, str(chunk_id))`, which is credibility followed by a
-    UUID. A student's results arrived in UUID order, which is the absence of a ranking rather than a
-    degraded one. This model does beat that ordering, and measured on four CPU threads with no GPU
-    it costs **2.3–2.5 seconds per candidate** (`eval/launch/free_stack_rerank.json`): about 25 s
-    for a single page of ten, and **~93 s at the forty candidates this file configures**, against
-    the academic rung's eight-second descent budget. `rerank.py` degrades to the pre-rerank order on
-    timeout, so the cost would be paid in full and the benefit never collected.
+    **Unset means no rerank endpoint is configured, and the stage does not run** — the same
+    "configuration is not availability" state every optional collaborator in this file keeps.
+    The four stages in front of it have already produced a real ordering — the two hybrid
+    arms, the silo boost and §10.7's credibility refinement — so an absent reranker degrades
+    ordering rather than removing grounding, and the turn records that it did not run.
 
-    Ordering is therefore carried by fusion, which is free and rank-fair. Set this to a model
-    identifier on hardware with a GPU, where the arithmetic is different; it stays configuration
-    rather than a constant precisely so that can be done without a code change (§30.3).
+    **It was disabled for a measured reason, and that reason no longer binds.** A multilingual
+    cross-encoder on the request host's own CPU costs about **2 400 ms per candidate**
+    (`eval/launch/free_stack_rerank.json`): ~25 s at ten candidates and **~93 s at this file's
+    forty**, against the eight-second descent the rung runs inside — a cost paid in full and a
+    benefit never collected, because `rerank.py` degrades to the pre-rerank order when the rung
+    times out. The stage therefore ships as a **hosted, GPU-backed rerank route**
+    (`retrieval_reranker_base_url`) on the same provider account the text and visual embedders
+    already use, reached over that account's native `/v1/inference/{model}` rerank contract
+    exactly as `VisualEmbeddingClient` reaches its own: a second route on one account, not a
+    second provider relationship. A warm GPU scores the whole shortlist in tens of milliseconds,
+    well inside the budget.
 
-    **When it is set, use `BAAI/bge-reranker-v2-m3`.** It is preferred over the library's English
-    defaults (`mixedbread-ai/mxbai-rerank-base-v1`) because Arabic is half this product's traffic:
-    an English-only cross-encoder scoring Arabic pairs would score noise, which is worse than the
-    UUID order it replaced because it would look like a ranking. It is an XLM-RoBERTa model and is
-    trained across both languages this rung serves.
+    **When it is set, use a multilingual reranker.** `Qwen/Qwen3-Reranker-0.6B` is served on that
+    account at the same $0.01 per million input tokens the embedders cost, and the Qwen3 reranker
+    family is trained across the languages this rung serves. An English-only cross-encoder scoring
+    Arabic pairs would score noise, which is worse than the fused order it replaced because it
+    would look like a ranking.
 
-    Absent means the stage does not run and the turn records that it did not, so an unconfigured
-    reranker degrades ordering rather than removing grounding. Reranking is CPU rather than tokens
-    and is platform-borne either way (§18.9 Group C)."""
+    Reranking is platform-borne compute rather than a student's token cost (§18.9 Group C): it
+    takes no `purpose`, opens no reservation, and is not charged to any student action."""
+
+    retrieval_reranker_base_url: str | None = None
+    """The hosted reranker's own route root, or absent (§9.1, §30.3).
+
+    **The endpoint is configuration, never hardcoded** — the rule `inference_base_url` and
+    `visual_embedding_base_url` already follow. The client posts to
+    `{base_url}/{retrieval_reranker_model}`, so this is the route *root*: the inference account's
+    `https://api.deepinfra.com/v1/inference`, a self-hosted HuggingFace TEI server, a dedicated or
+    serverless GPU host, or any endpoint exposing the same
+    `{"queries": [...], "documents": [...]} -> {"scores": [...]}` contract. Because the route is a
+    variable, the hosting model — Eulen's own inference account, a self-hosted GPU, or a third-party
+    reranker — is a deployment choice rather than a code change (§30.3).
+
+    Absent, together with `retrieval_reranker_model`, means the stage does not run. A route with no
+    model is the same state, because there is nothing to name in the URL."""
+
+    retrieval_reranker_api_key: str | None = None
+    """The credential for `retrieval_reranker_base_url`, falling back to `inference_api_key`.
+
+    **A separate variable with a documented fallback, because the reranker may sit on a different
+    account than generation.** The intended deployment points it at the same account the embedders
+    use, where `inference_api_key` is already the right credential and this stays unset; a
+    deployment that routes reranking to its own GPU host or a third-party reranker sets only this.
+    Resolved per request from a reference rather than read as a literal (§9.3, §21.1), and named in
+    an error only as its variable name."""
+
+    retrieval_reranker_timeout_seconds: float = Field(default=3.0, gt=0.0)
+    """How long one hosted rerank call may take before the stage keeps the produced order.
+
+    **A hard per-call budget, deliberately short relative to the eight-second descent.** The
+    reranker runs inside one rung's own timeout, so a slow endpoint must degrade the *ordering* —
+    which `rerank.py` already does on every failure path — rather than consume the rung's deadline
+    and turn a quality stage into a retrieval `error`. Three seconds leaves the fan-out and the
+    remaining rungs their share; a warm GPU answers the whole shortlist in tens of milliseconds, so
+    this is a ceiling rather than a target."""
+
+    retrieval_reranker_max_retries: int = Field(default=2, ge=0)
+    """Retries on a transient rerank failure (429, 500, 502, 503, 504) before the stage keeps the
+    produced order — the same retryable set and posture `VisualEmbeddingClient` uses, because it is
+    the same provider account and the same failure modes, and a rerank that fails must cost the
+    ordering rather than the answer (§10.5)."""
 
     retrieval_rerank_candidates: int = Field(default=40, gt=0)
-    """How many candidates the cross-encoder is asked to score, at most.
+    """How many candidates the rerank stage is asked to score, at most (§10.5).
 
-    Six providers at `retrieval_candidate_limit` each is up to three hundred candidates, inside the
-    half of an eight-second descent budget left after the fan-out. The list it cuts from is the
-    *fused* one, so what is discarded is what the fusion already ranked lowest, and without a bound
-    the stage that costs the most per candidate is the stage given the least bounded input.
-
-    **Forty is a bound the model cannot hold to, which is why the reranker is unset rather than this
-    changed.** At the measured 2.3–2.5 s per candidate (`eval/launch/free_stack_rerank.json`) this
-    is ~93 s. It stays at forty because it is the right bound *if* the stage is switched on where it
-    can finish inside the budget, and it is inert while `retrieval_reranker_model` is unset. A
-    deployment that enables the reranker on CPU should lower this rather than raise it: ten
-    candidates is already ~25 s."""
+    The bound that stops the stage costing the most per candidate from being the one given the
+    least bounded input. The list it cuts from is the *ranked* one — the corpus rung's blended
+    order, the external rungs' fused order — so what is discarded is what the ranking already put
+    lowest, and forty is comfortably inside what one hosted rerank call answers. Applied by both
+    callers: `ranking.rank` for the corpus rungs and `candidate_ranking.rank` for the external
+    ones, and inert while no endpoint is configured."""
 
     retrieval_reranker_type: str | None = None
-    """Which `rerankers` backend loads `retrieval_reranker_model`, where the library
-    cannot infer it from the identifier alone. Absent lets the library choose."""
+    """Which `rerankers` backend loads `retrieval_reranker_model` on the **local** CPU path.
+
+    Consulted only when `retrieval_reranker_base_url` is unset and a model is configured:
+    `rerank.build` then constructs the in-process `CrossEncoderReranker` through the `rerankers`
+    library, which needs a transformer runtime on the request host and, per the measurement above,
+    hardware that can finish inside the budget. A deployment with a GPU host that would rather run
+    the model itself points `retrieval_reranker_base_url` at it instead; this is the escape hatch
+    for one with no separate endpoint. Absent lets the library infer the backend from the
+    identifier."""
 
     # ------------------------------------------- book-library visual ranking (§10.5) ---
     # §33.1 item 5: confirmed on an independent corpus

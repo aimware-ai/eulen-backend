@@ -391,6 +391,7 @@ async def rank(
     disclosure: str,
     top_k: int,
     floor: float,
+    rerank_ceiling: int = 0,
 ) -> tuple[Passage, ...]:
     """Stages 2 through 4, and the relevance floor beneath them (§10.5, §10.11).
 
@@ -398,18 +399,27 @@ async def rank(
     The floor exists so that `empty` is reachable at all — a vector index answers every
     query with *something*, and a rung that always returned its worst matches would satisfy
     §10.1.1's descent at the first rung and never fall through. Applying it first also keeps
-    the cross-encoder's input to material that is plausibly relevant, which is where its CPU
-    is worth spending.
+    the cross-encoder's input to material that is plausibly relevant, which is where its
+    compute is worth spending.
 
-    The reranker sees at most whatever survived the floor and returns it reordered; `top_k`
-    then cuts. That is §10.5's "top ~50 → top k", with the candidate limit set by the
-    caller's query and the cut set here.
+    **`rerank_ceiling` bounds what the reranker is asked to score, before the model sees it**
+    (§10.5). Two arms at `retrieval_candidate_limit` each is up to a hundred merged
+    candidates, and the stage that costs the most per candidate must not be the one given the
+    least bounded input. The cut is taken from the *blended* order, so what is discarded is
+    what the ranking already put lowest; zero means unbounded, which is the right default for
+    a caller whose candidate set is small by construction. The external rungs carry the same
+    bound through `candidate_ranking.rank`.
+
+    The reranker sees at most the shortlist and returns it reordered; `top_k` then cuts. That
+    is §10.5's "top ~50 → top k", with the candidate limit set by the caller's query and the
+    cut set here.
     """
     scored = [entry for entry in blend(candidates, silo=silo) if entry[1] >= floor]
     if not scored:
         return ()
     passages = [as_passage(candidate, score, disclosure=disclosure) for candidate, score in scored]
-    reordered = await reranker.rerank(query, passages)
+    shortlist = passages[: max(1, rerank_ceiling)] if rerank_ceiling else passages
+    reordered = await reranker.rerank(query, shortlist)
     return tuple(reordered[:top_k])
 
 

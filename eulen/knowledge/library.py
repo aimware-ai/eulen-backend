@@ -97,6 +97,7 @@ class CorpusSource:
         candidate_limit: int,
         relevance_floor: float,
         owned: bool,
+        rerank_ceiling: int = 0,
     ) -> None:
         self._kind = kind
         self._document_kinds = tuple(document_kinds)
@@ -107,6 +108,7 @@ class CorpusSource:
         self._arabic = arabic_configuration
         self._candidate_limit = candidate_limit
         self._floor = relevance_floor
+        self._rerank_ceiling = rerank_ceiling
         self._owned = owned
 
     @property
@@ -201,6 +203,7 @@ class CorpusSource:
                 disclosure=self._kind.disclosure,
                 top_k=request.wanted,
                 floor=self._floor,
+                rerank_ceiling=self._rerank_ceiling,
             )
             if passages:
                 return passages, False
@@ -340,6 +343,7 @@ def book_library(
     arabic_configuration: str,
     candidate_limit: int,
     relevance_floor: float,
+    rerank_ceiling: int = 0,
 ) -> CorpusSource:
     """Rung 1: the book library's three silos, as one index (§10.5, §32.39)."""
     return CorpusSource(
@@ -352,6 +356,7 @@ def book_library(
         arabic_configuration=arabic_configuration,
         candidate_limit=candidate_limit,
         relevance_floor=relevance_floor,
+        rerank_ceiling=rerank_ceiling,
         owned=False,
     )
 
@@ -540,6 +545,7 @@ def personal_material(
     arabic_configuration: str,
     candidate_limit: int,
     relevance_floor: float,
+    rerank_ceiling: int = 0,
 ) -> CorpusSource:
     """Rung 2: the student's own uploads and Library items (§16.1, §32.21).
 
@@ -557,6 +563,7 @@ def personal_material(
         arabic_configuration=arabic_configuration,
         candidate_limit=candidate_limit,
         relevance_floor=relevance_floor,
+        rerank_ceiling=rerank_ceiling,
         owned=True,
     )
 
@@ -576,6 +583,7 @@ def book_library_visual(
     visual_relevance_floor: float,
     visual_query_timeout_seconds: float,
     metering: CreditService,
+    rerank_ceiling: int = 0,
 ) -> VisualPageSource:
     """Rung 1, wrapped in the confirmed `visual_text` ranking (§33.1 item 5).
 
@@ -597,6 +605,7 @@ def book_library_visual(
             arabic_configuration=arabic_configuration,
             candidate_limit=candidate_limit,
             relevance_floor=relevance_floor,
+            rerank_ceiling=rerank_ceiling,
         ),
         database=database,
         embedder=embedder,

@@ -647,8 +647,13 @@ async def text_rankings(
 
         rung = library.book_library(
             database=database,
+            # The text baseline's own pipeline, unchanged. It deliberately does not reach the
+            # hosted rerank route the shipped pipeline may configure (§33.1 item 5's confirmatory
+            # pre-registration: "do not silently substitute a materially different retrieval
+            # method"), so it builds only the local/absent forms of the stage.
             reranker=rerank.build(
-                settings.retrieval_reranker_model, model_type=settings.retrieval_reranker_type
+                model=settings.retrieval_reranker_model,
+                model_type=settings.retrieval_reranker_type,
             ),
             embedding_model=settings.embedding_model,
             english_configuration=settings.retrieval_text_search_config_en,
