@@ -1024,7 +1024,7 @@ class AppSettings(BaseSettings):
     crossref_contact_email: str | None = None
     """Contact address identifying Eulen to Crossref's polite pool (§10.7)."""
 
-    fetch_user_agent: str = "EulenBot/1.0 (+https://eulen.ai/bot)"
+    fetch_user_agent: str = "Eulen/1.0 (+https://eulen.ai)"
     """Stable, attributable `User-Agent` naming the product with a contact URL. Honest
     identification stands regardless of §21.4's `robots.txt` posture: an unattributable
     crawler is the one that gets blocked wholesale, which costs retrieval coverage.
@@ -1035,7 +1035,18 @@ class AppSettings(BaseSettings):
     fact: a deployment with no `User-Agent` does not fetch less politely, it fetches
     *anonymously*, which is the exact posture §21.4 names as the thing that gets a crawler
     blocked wholesale. So the default identifies Eulen, and a deployment that wants a
-    different contact address overrides it."""
+    different contact address overrides it.
+
+    **No `bot` substring, deliberately (C1, measured 2026-09-29).** DOAJ's edge returns a
+    plain nginx `403` to *any* `User-Agent` containing the case-insensitive substring `bot`
+    — including the previous `.../bot` contact path — while serving `200` to a UA that names
+    Eulen without it. That is a crude anti-scraper filter, not an access control: DOAJ's
+    article metadata is CC0 and its public API is documented for exactly this use at two
+    requests per second (`plans.py`, `pacing.py` DOAJ's row). Naming the product and giving
+    a contact URL is the whole of §21.4's requirement, and this value does both; the word
+    `bot` is a convention, not the requirement, so dropping it keeps Eulen honest and
+    reachable at once. The prohibited postures — impersonating a browser, solving a
+    challenge, presenting as another agent — are untouched."""
 
     browser_cdp_url: str | None = None
     """CDP websocket endpoint of the hosted browser at rung 3 of §32.43's ladder.

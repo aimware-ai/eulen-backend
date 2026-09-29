@@ -168,12 +168,13 @@ class ProviderRateLimitedError(ProviderError):
 RATE_LIMIT_STATUSES: Final[frozenset[int]] = frozenset({406, 429})
 """Statuses that mean "slow down" rather than "you may not" — see `raise_for_status`.
 
-`403` is deliberately *not* here even though DOAJ answers its rate limit with one, because a
-`403` is genuinely ambiguous: it is also what a revoked key produces, and treating every one as
-a rate limit would remove the immediate cooldown that makes a revoked credential cheap to
-notice. DOAJ's case is handled where it belongs — by pacing that provider to its published
-two requests per second so the `403` is never provoked — and the distinction is recorded here
-so the next reader does not re-derive it.
+`403` is deliberately *not* here. It is genuinely ambiguous — it is what a revoked key produces,
+and it is what a UA-based edge filter produces (C1, 2026-09-29: DOAJ answers any `User-Agent`
+containing the substring `bot` with one) — and neither is something Eulen obeys by waiting.
+Treating every `403` as a rate limit would remove the immediate cooldown that makes a revoked
+credential cheap to notice, so `403` belongs on the rejection side: an identity or configuration
+fact whose remedy is a fix, not a wait. The distinction is recorded here so the next reader does
+not re-derive it.
 """
 
 

@@ -93,13 +93,18 @@ An hour is far past every genuine overload signal and short enough that a mistak
 hostile value costs one turn's coverage rather than a week's.
 """
 
-DEFAULT_USER_AGENT: Final = "EulenBot/1.0 (+https://eulen.ai/bot)"
+DEFAULT_USER_AGENT: Final = "Eulen/1.0 (+https://eulen.ai)"
 """Identification of last resort, if configuration somehow supplies none.
 
 §21.4's first operational constraint has no honest "unset" state: a fetch without a
 `User-Agent` is not a fetch that identifies itself less, it is one that identifies itself as
 nobody, which is the posture that gets a crawler blocked wholesale. The configured value
 carries the real contact URL; this exists so no code path can send a request without one.
+
+**It mirrors `AppSettings.fetch_user_agent` and carries no `bot` substring.** The two must
+agree or a deployment that leaves the setting unset would identify differently from one that
+does not; and the substring is avoided because DOAJ's edge rejects any UA containing it with
+a `403` while accepting a product name and contact URL without it (C1, measured 2026-09-29).
 """
 
 

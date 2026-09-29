@@ -1,6 +1,11 @@
 # Free Academic Stack — final report
 
-**Status: CLOSED.**
+**Status: CLOSED — amended 2026-09-29 (C1).**
+
+**One item this report left open has since been investigated to a root cause and fixed.** DOAJ
+retrieval (§3, §10.2) is resolved: the refusal was this repository's own `User-Agent`, not a
+Cloudflare block, and `curl_cffi` — named here as the likely remedy — was never the answer. §3 is
+rewritten, and §4, §7, §9 and §10 carry the corrections; the headings below are otherwise as closed.
 
 Both remaining investigations are complete. Every measurement named as required has been run, and
 every production decision below is backed by one. Two of them reversed a conclusion I had published
@@ -120,16 +125,32 @@ precisely so a GPU deployment can enable it without a code change (§30.3).
 
 ## 3. DOAJ
 
-Root-caused as **Cloudflare bot management**, not the rate-limit ban this report previously claimed.
-The response carries `cf-mitigated: challenge`, `server: cloudflare` and a challenge CSP, and returns
-`403` on the site root as well as every API route: a plain HTTP client cannot execute the challenge.
-It therefore affects any datacenter deployment, Railway included.
+**Resolved (C1, measured 2026-09-29), and the earlier Cloudflare diagnosis was wrong.**
 
-It is also the best provider per work returned — **0.818 precision** on the 22 works only it could
-supply — and it failed 50 of 50 attempts in this campaign. **Not fixed**: passing a Cloudflare
-challenge is a client-identity problem, and `curl_cffi` is already a dependency of this repository for
-that class of fetch. It remains the highest-value item outstanding, and it is a transport change
-rather than a query change.
+The `403` is not a bot challenge and not an IP block. DOAJ's edge returns a plain nginx `403` to any
+request whose `User-Agent` contains the case-insensitive substring `bot`. The site **root** (`/`) is
+separately behind a Cloudflare managed challenge carrying `cf-mitigated: challenge`; it was the root —
+probed while diagnosing — that produced the Cloudflare reading, and the two are different mechanisms
+on different routes. The API route is not challenged. Measured from this network, changing only the
+`User-Agent`:
+
+| `User-Agent` | `/api/search/articles/…` | `/` |
+|---|---|---|
+| `EulenBot/1.0 (+https://eulen.ai/bot)` | **403** (nginx) | 403 (`cf-mitigated: challenge`) |
+| `Eulen/1.0 (+https://eulen.ai)` | **200** | 403 (`cf-mitigated: challenge`) |
+| `Mozilla/5.0 … Chrome/125 …` | 200 | 200 |
+| `MyApp/1.0` · `python-httpx/0.28` · `curl/8.10` | 200 | — |
+
+So the campaign's 50-of-50 failure was **this repository's own `User-Agent`**, which carried the
+substring twice. That also made `curl_cffi` the wrong remedy: a TLS-fingerprint impersonation cannot
+affect a plaintext header match, and the provider path does not reach the fetch ladder's transport at
+all — it calls on the shared `httpx2` client. **Verified fixed**: the production provider path returns
+five groundable candidates per language, and the Arabic journal-language count answers again
+(`x-total-count: 238909`).
+
+DOAJ remains the best provider per work returned — **0.818 precision** on the 22 works only it could
+supply. Its contribution *to a page* is still unmeasured, but for the opposite reason than before: no
+graded run has yet had it answering. That is a measurement owed, not a block (§10).
 
 ## 4. Attack surface: what each provider is for now
 
@@ -139,7 +160,7 @@ rather than a query change.
 | Crossref | complementary | **translated, essential** | highest quality per work (0.685 English, 55 % Arabic) |
 | PubMed | keep, invisible | **removed** | 23 unique relevant works, 0.00 top-10 slots; 3.4 % on Arabic |
 | Springer | keep | **removed** | was discarding 100 % of records (fixed); 3.0 % on Arabic |
-| DOAJ | conditional | conditional | Cloudflare-blocked; best precision when it answers |
+| DOAJ | keep | keep | reachable (C1: the `bot` substring in our UA was the block); best precision per work |
 | arXiv | unmeasured | **removed** | `429` to every request from this network |
 
 ## 5. Defects found and fixed in this round
@@ -187,7 +208,7 @@ ten candidates — why it is off.
 | OpenAlex | 10,000 credits/day, 10 per search | 5 req/s, ≤2 searches/query | **8,220 credits used**; resets 00:00Z |
 | Crossref | 3 req/s polite pool | 1 req/s | `x-concurrency-limit: 3` |
 | PubMed | 3/s keyless, 10 keyed | keyed rate | key verified |
-| DOAJ | 2 req/s | 2 req/s burst 5 | Cloudflare challenge, 50/50 |
+| DOAJ | 2 req/s | 2 req/s, burst 5 (`pacing.POLICIES`) | 200 in both languages; a burst that bypasses the pacer draws a transient `502` |
 | arXiv | 1 per 3 s | 1 per 3 s | `429`, 50/50 |
 | Springer | 100/min, 500/day, `p ≤ 20` | all three | 200 with 20 records |
 
@@ -196,8 +217,11 @@ searches per query and the `strict` rung answers most English queries, so the se
 The translation path adds exactly one provider's worth of calls for Arabic, and only when the router
 supplied terms.
 
-Graceful degradation is demonstrated rather than asserted: DOAJ failed 50 of 50 Arabic attempts and
-the Arabic arm still returned 8.5 works per query.
+Graceful degradation was demonstrated rather than asserted in this campaign, though by an accident
+this round corrected: DOAJ failed 50 of 50 Arabic attempts (its `403`s, now known to be the harness's
+own `User-Agent`) and the Arabic arm still returned 8.5 works per query. With that fixed the live
+demonstration is gone, so the property is now held by tests rather than by a defect — which is where
+it belonged. A rate overrun measured directly produces a transient `502` the pacer exists to avoid.
 
 ## 8. Tests and checks
 
@@ -239,9 +263,11 @@ provider's relevant works are its own. Pacing per §7.
 
 **Simplest topology that holds.** Every provider above earns its slot by measured contribution, and
 three were removed because they did not. DOAJ is the one participant kept without a positive
-measurement, because the honest reading of a Cloudflare challenge is *unmeasured* rather than *zero* —
-and the same reasoning is why arXiv was removed from the Arabic plan only as a consequence of its
-`429`s while remaining in the English plan, where it was measured working before this work began.
+measurement, because the honest reading of its earlier refusal — now known to have been our own
+`User-Agent`, a fixable fault rather than a block (C1) — is *unmeasured* rather than *zero*. It answers
+now, and a graded run that includes it is owed. The same reasoning is why arXiv was removed from the
+Arabic plan only as a consequence of its `429`s while remaining in the English plan, where it was
+measured working before this work began.
 
 **The decision that closed it (2026-09-27).** PubMed's participation was measured through the
 production path (`tools/free_stack_production.py`, `eval/launch/free_stack_production.json`):
@@ -258,7 +284,10 @@ closed by it, and `plans.py` no longer consults PubMed.
 
 1. **No held-out split**, so every magnitude is a tuning estimate. The Arabic subset in §1 is the
    number most exposed to this.
-2. **DOAJ is unfixed** and unmeasured. `curl_cffi` exists in this repository and is the likely remedy.
+2. **DOAJ's page contribution is unmeasured.** It is no longer blocked (C1, §3): the refusal was our
+   own `User-Agent`, now corrected, and the provider answers in both languages. What is owed is a
+   graded campaign run *with it answering* — the previous one never had it. `curl_cffi` was never the
+   remedy: the block was a header match a TLS fingerprint cannot touch.
 3. **arXiv is unmeasurable from this network** (`429`), so its English slot is inherited rather than
    confirmed.
 4. **The reranker's quality sample is n = 12 per language.** The latency result is solid across

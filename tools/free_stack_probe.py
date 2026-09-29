@@ -463,9 +463,7 @@ async def run(limit: int, wanted: frozenset[str]) -> int:
     probes: list[ProviderProbe] = []
     credit_total = 0
 
-    async with clients.web(
-        headers={"User-Agent": "EulenBot/1.0 (+https://eulen.ai/bot)"}
-    ) as client:
+    async with clients.web(headers={"User-Agent": settings.fetch_user_agent}) as client:
         for row in queries:
             produced, used = await probe_query(
                 client,

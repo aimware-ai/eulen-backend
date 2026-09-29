@@ -113,7 +113,7 @@ def pinned(port: int, path: str = "/") -> PinnedUrl:
 
 def policy(**overrides: object) -> FetchPolicy:
     fields: dict[str, object] = {
-        "user_agent": "EulenBot/1.0 (+https://eulen.ai/bot)",
+        "user_agent": "Eulen/1.0 (+https://eulen.ai)",
         "timeout_seconds": 10.0,
         "max_bytes": 1_000_000,
     }
@@ -157,7 +157,7 @@ async def test_the_request_carries_eulens_identity(origin: int) -> None:
         server.shutdown()
         server.server_close()
 
-    assert seen and "EulenBot" in seen[0]
+    assert seen and "Eulen" in seen[0]
 
 
 async def test_the_byte_cap_bounds_what_is_read(origin: int) -> None:

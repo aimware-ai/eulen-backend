@@ -40,7 +40,7 @@ from eulen.knowledge.sources import SourceKind, SourceOutcome, SourceRequest
 from tests.eulen.knowledge.external.conftest import RecordingCredits
 
 POLICY = FetchPolicy(
-    user_agent="EulenBot/1.0 (+https://eulen.ai/bot)", timeout_seconds=5.0, max_bytes=1_000_000
+    user_agent="Eulen/1.0 (+https://eulen.ai)", timeout_seconds=5.0, max_bytes=1_000_000
 )
 
 Handler = Callable[[httpx2.Request], httpx2.Response]
@@ -167,7 +167,7 @@ async def test_brave_sends_its_subscription_token_and_eulens_identity() -> None:
     )
 
     assert seen["x-subscription-token"] == "token-abc"
-    assert "EulenBot" in seen["user-agent"]
+    assert "Eulen" in seen["user-agent"]
 
 
 async def test_a_brave_http_error_is_typed_and_carries_no_body() -> None:

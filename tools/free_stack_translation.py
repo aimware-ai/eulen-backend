@@ -249,7 +249,7 @@ async def translated_arm() -> int:
 
     rows: list[dict[str, Any]] = []
     async with clients.web(
-        headers={"User-Agent": "EulenBot/1.0 (+https://eulen.ai/bot)"}, timeout=60.0
+        headers={"User-Agent": settings.fetch_user_agent}, timeout=60.0
     ) as client:
         built: dict[str, Any] = {
             "openalex": None,
