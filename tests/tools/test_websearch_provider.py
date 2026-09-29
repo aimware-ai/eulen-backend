@@ -24,7 +24,7 @@ import pytest
 
 from config.base import AppSettings
 from eulen.knowledge.external.boundary import RawResponse
-from eulen.knowledge.external.fetch import FetchLadder
+from eulen.knowledge.external.fetch import FetchLadder, ThrottledError
 from eulen.knowledge.external.websearch import SearchResult
 from tests.tools.recorded import RecordedWeb, install
 from tools import websearch_provider as harness
@@ -360,6 +360,57 @@ def test_two_providers_are_contrasted_per_language_and_arm() -> None:
     assert contrasts["ar|A_as_integrated"]["mcnemar_rung_yield"]["only_a"] == 1
 
 
+def test_a_cell_that_was_never_measured_has_no_contrast() -> None:
+    """A comparison needs both sides present.
+
+    `build_report` omits a `(provider, arm, language)` cell that was never measured rather
+    than contrasting it against `None` — for the provider-versus-provider contrasts and the
+    arm-versus-arm contrasts alike. A halted run produces exactly such a gap.
+    """
+    discoveries = [
+        harness.Discovery(p, arm, lang, f"{lang}-01", (), 1.0)
+        for p in ("brave", "tavily")
+        for arm in harness.ARMS
+        for lang in ("ar", "en")
+    ]
+    cells = {
+        f"{d.provider}|{d.arm}|{d.language}": harness.Cell(
+            yielded=[1 if d.provider == "brave" else 0], reachable=[1], latencies=[1.0]
+        )
+        for d in discoveries
+    }
+    del cells["tavily|A_as_integrated|ar"]  # a cell the run never reached
+    pipeline = harness.Pipeline(object(), concurrency=1, host_rpm=60)  # type: ignore[arg-type]
+    budget = harness.Budget(limit=0)
+    args = argparse.Namespace(fetch_concurrency=1, attempts=1, discovery_timeout=1.0, call_budget=0)
+
+    async def build() -> dict[str, Any]:
+        async with httpx2.AsyncClient() as http:
+            from config import Environment, load_settings
+            from eulen.analytics.activity import Activity
+
+            spend = recorder(load_settings(Environment.TEST), http, Activity.WEB_SEARCH_EVALUATION)
+            return harness.build_report(
+                cells,
+                discoveries,
+                pipeline,
+                [],
+                started=datetime.now(UTC),
+                budget=budget,
+                spend=spend,
+                provider_rps=1.0,
+                args=args,
+            )
+
+    report = asyncio.run(build())
+
+    assert "ar|A_as_integrated" not in report["summary"]["provider_contrasts"]
+    assert "tavily|ar" not in report["summary"]["arm_contrasts"]
+    # The complete cells still contrast, so the omission is the gap and not the loop.
+    assert "ar|B_language_hinted" in report["summary"]["provider_contrasts"]
+    assert "brave|ar" in report["summary"]["arm_contrasts"]
+
+
 def test_a_page_too_short_to_judge_is_an_abstention_not_a_verdict() -> None:
     pipeline = harness.Pipeline(object(), concurrency=1, host_rpm=60)  # type: ignore[arg-type]
     pipeline.cache["https://a.example/"] = harness.Extraction("https://a.example/", True, 12, 1.0)
@@ -370,6 +421,25 @@ def test_a_page_too_short_to_judge_is_an_abstention_not_a_verdict() -> None:
     assert cell.abstained == 1
     assert cell.matched == []
     assert cell.yielded == [1]
+
+
+async def test_a_throttled_host_is_counted_rather_than_merely_skipped() -> None:
+    """`Pipeline.read_all` paces each host, yet a host can still refuse. The harness reports
+    that refusal as `throttled_after_pacing` — the number §33.1 item 7 reads to argue the
+    shared ladder was fair to both providers — so it is a measured fact, not a silent skip.
+    """
+
+    class ThrottlingLadder:
+        async def fetch(self, url: str, *, meter: object) -> RawResponse:
+            raise ThrottledError("host is cooling")
+
+    ladder = ThrottlingLadder()
+    pipeline = harness.Pipeline(ladder, concurrency=1, host_rpm=60_000)  # type: ignore[arg-type]
+
+    await pipeline.read_all(["https://throttled.example/1"])
+
+    assert pipeline.throttled == 1
+    assert pipeline.cache["https://throttled.example/1"].failure == "ThrottledError"
 
 
 def test_the_statistics_handle_their_edges() -> None:

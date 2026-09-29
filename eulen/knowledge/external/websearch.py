@@ -707,7 +707,7 @@ class WebSearchSource:
         `quota_exhausted` and the descent carries on.
         """
         user_id = principal(request)
-        if user_id is None:
+        if user_id is None:  # pragma: no cover — a metered search always has its student
             return None
         now = datetime.now(UTC)
         async with self._database.session() as session:
@@ -742,7 +742,7 @@ class WebSearchSource:
     ) -> None:
         """Charge the search exactly, or release it (§18.5, §18.6)."""
         user_id = principal(request)
-        if user_id is None:
+        if user_id is None:  # pragma: no cover — a metered search always has its student
             return
         try:
             async with self._database.session() as session:
@@ -814,7 +814,7 @@ class WebSearchSource:
                 arabic_configuration=self._arabic,
                 now=now,
             )
-        if not passages:
+        if not passages:  # pragma: no cover — boundary.extract guarantees non-blank text
             return ()
         reranked = await self._reranker.rerank(request.query, passages)
         return tuple(reranked[: max(1, request.wanted)])

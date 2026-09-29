@@ -1028,7 +1028,7 @@ Every source therefore returns an explicit state, recorded on `retrieval_events`
 | `empty` | Consulted, genuinely nothing matched |
 | `absent` | The scope does not exist (no silo for this university/major) |
 | `error` | The source failed or timed out |
-| `not_checked` | Deliberately not consulted this turn (e.g. web search disabled, or the router did not select it) |
+| `not_checked` | Deliberately not consulted this turn (e.g. web search disabled, the router did not select it, or a rung's own provider plan selected nobody — `no_provider_selected`, never `empty`) |
 
 The generation layer receives these states and the response distinguishes them. **`error` must never be presented as `empty`** — telling a student "I couldn't find this in your course material" when OpenAlex timed out is a false statement about their coursework. The exact copy for each state is `EULEN_VOICE.md`'s to specify; the distinction is this backend's to preserve.
 

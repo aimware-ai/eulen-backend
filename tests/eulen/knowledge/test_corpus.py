@@ -380,6 +380,60 @@ async def test_every_outcome_becomes_a_row(session: AsyncSession) -> None:
     assert {row.rung for row in stored} == {1, 3}
 
 
+async def test_the_no_provider_selected_reason_is_storable(session: AsyncSession) -> None:
+    """`no_provider_selected` is a member of the Postgres enum, not only of the Python one.
+
+    The value is added by migration 0019, and a write the database's type rejected would
+    surface only in production unless something round-trips it here (§10.11, §32.44).
+    """
+    from eulen.accounts.models import User
+    from eulen.chat.models import Generation, GenerationStatus, Message, MessageRole, Thread
+
+    user = User(email=f"no-provider-{uuid.uuid4().hex}@example.edu.jo")
+    session.add(user)
+    await session.flush()
+    thread = Thread(user_id=user.id)
+    session.add(thread)
+    await session.flush()
+    message = Message(
+        thread_id=thread.id,
+        role=MessageRole.ASSISTANT,
+        content="",
+        branch_root_id=uuid.uuid4(),
+        sequence=0,
+    )
+    session.add(message)
+    await session.flush()
+    generation = Generation(
+        user_id=user.id,
+        message_id=message.id,
+        status=GenerationStatus.COMPLETE,
+        purpose="chat",
+        reasoning_effort="high",
+    )
+    session.add(generation)
+    await session.flush()
+
+    await events.record(
+        session,
+        generation.id,
+        Consultation(
+            outcomes=(
+                SourceOutcome(
+                    source=SourceKind.ACADEMIC,
+                    rung=3,
+                    state=CapabilityState.NOT_CHECKED,
+                    not_checked_reason=NotCheckedReason.NO_PROVIDER_SELECTED,
+                ),
+            )
+        ),
+    )
+
+    stored = (await session.execute(select(RetrievalEvent))).scalars().one()
+    assert stored.state is CapabilityState.NOT_CHECKED
+    assert stored.not_checked_reason is NotCheckedReason.NO_PROVIDER_SELECTED
+
+
 async def test_an_ungrounded_turn_writes_nothing(session: AsyncSession) -> None:
     assert await events.record(session, uuid.uuid4(), Consultation()) == 0
 

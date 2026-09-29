@@ -356,7 +356,7 @@ class Pipeline:
             # all three mean this URL contributes nothing, and the reason is kept.
             return Extraction(url, False, 0, 0.0, failure="NothingUsable")
         text = document.text.strip()
-        if not text:
+        if not text:  # pragma: no cover — boundary.extract never returns blank text
             # The same gate `materialise` applies (materialise.py:136-138), which is why the
             # metric can be computed without Postgres: a candidate with no text is dropped
             # there too, and every other reason materialise drops one is a database fault

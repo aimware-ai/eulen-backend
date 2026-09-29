@@ -203,6 +203,22 @@ class NotCheckedReason(StrEnum):
     ROUTER_DID_NOT_SELECT = "router_did_not_select"
     """§10.2's classification did not name this source for this turn."""
 
+    NO_PROVIDER_SELECTED = "no_provider_selected"
+    """The rung's own plan selected no provider to ask.
+
+    **Distinct from `router_did_not_select`, one level down.** That reason is §10.2's
+    source-level classifier declining to name the rung at all; this is a rung that *was*
+    named and consulted, whose own plan then found no provider applicable to the turn.
+    Every provider in the deployment was inapplicable to the turn's language and none was
+    reachable through translation (`external/plans.select`), so nothing was asked of
+    anybody. The academic stack is the only rung with an internal plan, so it is the only
+    one that can report this.
+
+    Recorded as `not_checked`, never `empty`, for the same reason `rate_limited` is. No
+    provider was queried, so reporting "the literature had nothing" would be §10.11's false
+    statement about a student's coursework rather than a vague one.
+    """
+
     SOURCE_UNAVAILABLE = "source_unavailable"
     """The source is not available in this deployment — unconfigured, contractually
     absent, or its health state says so (§10.1.1, §0.5). A skipped rung,

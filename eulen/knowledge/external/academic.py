@@ -80,7 +80,10 @@ OpenAlex key that has not been provisioned and a provider an operator
 has disabled are all the same thing here: fewer providers answered. The rung reports `empty`
 when they all answered with nothing and `error` only when every provider that was consulted
 failed — because "the literature has nothing on this" and "we could not reach the literature"
-are different statements about a student's coursework (§10.11, §32.44).
+are different statements about a student's coursework (§10.11, §32.44). And when the plan
+selects no provider at all — none is applicable to the turn's language and none was reachable
+through translation — the rung reports `not_checked`/`no_provider_selected`, because a rung
+that asked nobody must not claim the literature was searched and came back bare.
 """
 
 from __future__ import annotations
@@ -204,6 +207,20 @@ class _Harvest:
         """
         return self.asked == 0 and self.paced_out > 0
 
+    @property
+    def nothing_planned(self) -> bool:
+        """Whether the rung's own plan selected no provider to ask.
+
+        Its own outcome, and not a shade of `nothing_asked`: nothing was learned about the
+        literature here either, but not because Eulen declined a vendor — no provider in the
+        deployment was applicable to the turn's language and none was reachable through
+        translation, so the plan was empty before a call could be planned (`plans.select`).
+        Recorded as `not_checked`/`no_provider_selected`, never `empty`: reporting "the
+        literature had nothing" for a rung that asked nobody is the §10.11 false statement
+        this rung exists to avoid.
+        """
+        return self.asked == 0 and self.paced_out == 0
+
 
 class AcademicSource:
     """§10.1.1's rung 3, over §10.7's provider stack.
@@ -297,11 +314,21 @@ class AcademicSource:
                 started,
                 reason=NotCheckedReason.RATE_LIMITED,
             )
+        if harvest.nothing_planned:
+            # No provider was asked, because the plan selected none for this turn. Not
+            # `empty`: nothing was learned about the literature, so claiming it had nothing
+            # would be a false statement about the student's coursework (§10.11).
+            return self._outcome(
+                CapabilityState.NOT_CHECKED,
+                (),
+                started,
+                reason=NotCheckedReason.NO_PROVIDER_SELECTED,
+            )
         if not harvest.candidates:
             return self._outcome(CapabilityState.EMPTY, (), started)
 
         remaining = request.deadline_seconds - (time.monotonic() - started)
-        if remaining <= 0:
+        if remaining <= 0:  # pragma: no cover — the fan-out is bounded at half the budget (:116)
             logger.warning(
                 "The academic fan-out used the rung's whole budget; nothing was ranked",
                 extra={"retrieval_source": self.kind.value},
@@ -431,6 +458,9 @@ class AcademicSource:
         recorded as a failure: nothing was asked of it, which is `_Disposition`'s
         `NOT_CHECKED`/`RATE_LIMITED` distinction applied to routing rather than to pacing. The
         outcome list simply has no entry for it, and the log line reports who was asked.
+
+        When that leaves the list empty, no provider was asked at all and the rung reports
+        `not_checked`/`no_provider_selected` — an empty plan is not an empty literature.
         """
         return plans.select(
             language,

@@ -116,9 +116,37 @@ def test_malformed_ris_is_refused_rather_than_silently_producing_nothing() -> No
         file_import.parse_ris(b"not a ris file at all \x00\x01")
 
 
+def test_a_ris_file_the_parser_itself_cannot_read_is_refused_by_the_boundary() -> None:
+    """`rispy` can raise from *inside* its own parser on a truncated record — a hostile or
+    simply broken upload. The boundary must translate any such failure into its own refusal
+    rather than let a third-party exception escape as a five-hundred (§16.1, §32.53), which
+    is a different path from a file that parses cleanly into no entries."""
+    with pytest.raises(file_import.UnrecognisedReferenceFileError, match="not a readable RIS file"):
+        file_import.parse_ris(b"TY  - JOUR\nTI  - x\nER  - \nTY\n")
+
+
 def test_malformed_endnote_xml_is_refused() -> None:
     with pytest.raises(file_import.UnrecognisedReferenceFileError):
         file_import.parse_endnote_xml(b"<not><valid")
+
+
+def test_an_endnote_record_with_a_blank_author_imports_the_others() -> None:
+    """An empty `<author>` element is no author, exactly as an empty RIS `AU  -` line is not
+    one: the record imports with the authors it actually has rather than a nameless entry."""
+    xml = (
+        b'<?xml version="1.0"?><xml><records><record>'
+        b"<rec-number>1</rec-number>"
+        b"<contributors><authors>"
+        b"<author><style>Kuhn, Thomas S.</style></author>"
+        b"<author><style></style></author>"
+        b"</authors></contributors>"
+        b"<titles><title><style>A title</style></title></titles>"
+        b"</record></records></xml>"
+    )
+
+    [entry] = file_import.parse_endnote_xml(xml)
+
+    assert [author.literal for author in entry.authors] == ["Kuhn, Thomas S."]
 
 
 def test_a_ris_export_with_a_byte_order_mark_is_read() -> None:

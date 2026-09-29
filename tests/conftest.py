@@ -510,11 +510,14 @@ runs as."""
 
 
 def catalog_pricing(vendor: Vendor, usd_per_1000: str) -> PriceCatalog:
-    """The shipped catalog plus a price for `vendor`.
+    """The shipped catalog plus a `[[vendor]]` block for `vendor`.
 
-    For a vendor this deployment has no contract price for yet — Firecrawl — whose charging
-    code must still be exercised: without a price the runtime never calls it (§18.3), so
-    nothing in the suite would reach the paths that charge it.
+    A price can only be *introduced*, never overridden: the catalog resolves a vendor by the
+    latest `effective_from` at or before the instant being priced, and this block is dated
+    2020-01-01, so a vendor the shipped file already prices keeps the shipped price. It was
+    written for Firecrawl when that vendor had no contract price and its charging code still
+    had to be reachable (§18.3); Firecrawl has been priced in the shipped catalog since
+    2026-09-27, so passing it here is now inert.
     """
     entry = (
         "\n[[vendor]]\n"
