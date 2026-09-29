@@ -678,13 +678,18 @@ every recorded number meaningless against the file it named, which is exactly wh
 data exists to prevent.
 
 **What moved, measured rather than assumed.** Tier 1's floors are carried over unchanged: they
-sit a wide margin beneath the measured run, and removing one pair of 105 cannot reach one (the
-v2 run is in CI's Tier-1 report). Tier 2's `answer_relevancy` was re-derived over the 211
-surviving answers (`eval/gold/v2/validation/relevancy/population_211.json`): the removed pair
-scored 0.8947, above the Arabic mean, so Arabic moves 0.6632 -> 0.6610 while English holds at
-0.5624 — English is still the worse language, so the floor stays 0.46. The held-out confirmation
-drops the one Persian sample and recomputes to 0.7179 over 39, still above the 0.70 floor. The
-Arabic judge's agreement sample never contained `ar-065`, so its rate is unchanged.
+sit a wide margin beneath the measured run, and removing one pair cannot reach one. v2's first
+complete run (CI, 2026-09-29) is en recall 0.972 / ndcg 0.781 / silo 1.000 / citation 0.972 and
+ar recall 0.924 / ndcg 0.721 / silo 0.933 / citation 0.924, no breaches — the tightest floor is
+ar silo, 0.933 against 0.88. The Arabic recall and citation figures *rose* from v1's 0.915
+because the removed pair's labelled chunk was never retrieved, so it was a zero leaving the
+mean; silo fell a hair (0.934 -> 0.933) because that pair had been silo-correct. Tier 2's
+`answer_relevancy` was re-derived over the 211 surviving answers
+(`eval/gold/v2/validation/relevancy/population_211.json`): the removed pair scored 0.8947,
+above the Arabic mean, so Arabic moves 0.6632 -> 0.6610 while English holds at 0.5624 —
+English is still the worse language, so the floor stays 0.46. The held-out confirmation drops
+the one Persian sample and recomputes to 0.7179 over 39, still above the 0.70 floor. The Arabic
+judge's agreement sample never contained `ar-065`, so its rate is unchanged.
 
 **The split is now 106 English / 105 Arabic.** Removing a defective pair without replacing it
 leaves the set one short of exact parity. No replacement was available — DOAJ was returning
