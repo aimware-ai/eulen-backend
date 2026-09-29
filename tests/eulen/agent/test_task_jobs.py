@@ -63,7 +63,7 @@ from tests.eulen.agent.conftest import (
     answer,
     install,
     open_thread,
-    signed_in,
+    signed_in_fresh,
 )
 
 Subscribe = Callable[..., Awaitable[Subscription]]
@@ -197,7 +197,7 @@ def agent(
 async def _student(
     api: httpx2.AsyncClient, identity: StubIdentityProvider, subscribe: Subscribe
 ) -> uuid.UUID:
-    user_id = await signed_in(api, identity, TOKEN)
+    user_id = await signed_in_fresh(api, identity, TOKEN)
     await subscribe(user_id, Tier.ESCAPE)
     return user_id
 

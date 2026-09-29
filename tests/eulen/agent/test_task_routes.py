@@ -36,7 +36,7 @@ from eulen.analytics.vendors import Vendor
 from eulen.data.scheduling import DueWork
 from eulen.knowledge.external.firecrawl import FirecrawlClient
 from tests.conftest import StubIdentityProvider, bearer
-from tests.eulen.agent.conftest import open_thread, signed_in
+from tests.eulen.agent.conftest import open_thread, signed_in, signed_in_fresh
 
 Subscribe = Callable[..., Awaitable[Subscription]]
 
@@ -48,7 +48,7 @@ AMMAN = "Asia/Amman"
 async def _escape(
     api: httpx2.AsyncClient, identity: StubIdentityProvider, subscribe: Subscribe
 ) -> uuid.UUID:
-    user_id = await signed_in(api, identity, TOKEN)
+    user_id = await signed_in_fresh(api, identity, TOKEN)
     await subscribe(user_id, Tier.ESCAPE)
     return user_id
 
@@ -223,7 +223,7 @@ async def test_agent_tasks_are_escape_only(
     subscribe: Subscribe,
     agent: AgentRuntime,
 ) -> None:
-    user_id = await signed_in(api, identity, TOKEN)
+    user_id = await signed_in_fresh(api, identity, TOKEN)
     await subscribe(user_id, Tier.MACH)
     thread_id = await open_thread(api, TOKEN)
 
