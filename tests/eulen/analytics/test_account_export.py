@@ -27,6 +27,14 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import User
+from eulen.agent.models import (
+    GroupRole,
+    StudyGroup,
+    StudyGroupEvent,
+    StudyGroupEventKind,
+    StudyGroupInvite,
+    StudyGroupMember,
+)
 from eulen.analytics import account_export
 from eulen.analytics.models import AccountExportStatus
 from eulen.chat.models import (
@@ -66,6 +74,11 @@ EXPECTED_TABLES = {
     "credit_ledger",
     "ledger_lines",
     "notifications",
+    "study_groups",
+    "study_group_members",
+    "study_group_invites",
+    "study_group_reports",
+    "study_group_events",
 }
 """§25.4's own list, restated as the assertion it is.
 
@@ -73,7 +86,7 @@ EXPECTED_TABLES = {
 `turn_requests` (every submission, including those withdrawn or refused), `generations`,
 `message_citations`, `user_memories` including superseded rows,
 `library_items`, `documents` with revisions, `scheduled_tasks` and runs, `credit_ledger`
-with its `ledger_lines`, `notifications`."
+with its `ledger_lines`, `notifications`, and the account's part in its study groups."
 """
 
 
@@ -258,6 +271,60 @@ async def test_what_the_subject_queued_is_theirs_even_if_it_never_became_a_messa
     assert [row["content"] for row in rows(files["turn_requests.jsonl"])] == [
         "Withdrawn before its turn"
     ]
+
+
+async def test_the_subjects_part_in_a_study_group_is_exported_and_nobody_elses(
+    session: AsyncSession,
+) -> None:
+    """§16.5: an abuse investigation needs to know who was in a group, who invited and who
+    removed them — and a departed member's row is gone, so the history is where that lives.
+    Another member's membership is theirs, and an invite's token hash is never exported."""
+    subject_id = await seed(session)
+    other = User(email="other@example.edu.jo", email_verified_at=datetime.now(UTC))
+    stranger = User(email="stranger@example.edu.jo", email_verified_at=datetime.now(UTC))
+    session.add_all([other, stranger])
+    await session.flush()
+    kept = StudyGroup(owner_user_id=other.id, name="The other's group")
+    left = StudyGroup(owner_user_id=other.id, name="One the subject left")
+    unrelated = StudyGroup(owner_user_id=stranger.id, name="Nothing to do with them")
+    session.add_all([kept, left, unrelated])
+    await session.flush()
+    session.add_all(
+        [
+            StudyGroupMember(group_id=kept.id, user_id=other.id, role=GroupRole.OWNER),
+            StudyGroupMember(group_id=kept.id, user_id=subject_id, role=GroupRole.READER),
+            StudyGroupInvite(
+                group_id=kept.id,
+                token_hash="a" * 64,
+                role=GroupRole.READER,
+                created_by=other.id,
+                expires_at=datetime.now(UTC) + timedelta(days=1),
+                redeemed_by=subject_id,
+                redeemed_at=datetime.now(UTC),
+            ),
+            StudyGroupEvent(
+                group_id=left.id,
+                kind=StudyGroupEventKind.REMOVED,
+                actor_user_id=other.id,
+                subject_user_id=subject_id,
+            ),
+            StudyGroupEvent(
+                group_id=unrelated.id, kind=StudyGroupEventKind.CREATED, actor_user_id=stranger.id
+            ),
+        ]
+    )
+    await session.commit()
+
+    files = entries((await account_export.assemble(session, subject_id)).as_zip())
+
+    assert {row["name"] for row in rows(files["study_groups.jsonl"])} == {
+        "The other's group",
+        "One the subject left",
+    }
+    assert [row["user_id"] for row in rows(files["study_group_members.jsonl"])] == [str(subject_id)]
+    [invite] = rows(files["study_group_invites.jsonl"])
+    assert invite["token_hash"] == REDACTED
+    assert [row["kind"] for row in rows(files["study_group_events.jsonl"])] == ["removed"]
 
 
 async def test_the_manifest_references_object_keys_rather_than_inlining_objects(

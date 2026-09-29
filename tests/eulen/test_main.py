@@ -96,6 +96,7 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/study-groups",
         "/v1/study-groups/{group_id}",
         "/v1/study-groups/{group_id}/invites",
+        "/v1/study-groups/{group_id}/invites/{invite_id}",
         "/v1/study-groups/join",
         "/v1/study-groups/{group_id}/members",
         "/v1/study-groups/{group_id}/members/{user_id}",

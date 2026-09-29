@@ -392,6 +392,31 @@ NOT_GROUP_OWNER: Final = LocalisedText(
 """§16.5's owner permission — invite, remove, delete, read reports — asked for by another
 member. States who can, and nothing about plans: no upgrade makes a member an owner."""
 
+STUDY_GROUP_FULL: Final = LocalisedText(
+    en=(
+        "This group already has as many members and open invites as it can hold. "
+        "Remove a member or withdraw an invite to make room."
+    ),
+    ar=(
+        "بلغت هذه المجموعة أقصى عدد من الأعضاء والدعوات المفتوحة. "
+        "أزل عضوًا أو ألغِ دعوة لإفساح المجال."
+    ),
+)
+"""§16.5's group size, reached when its owner asks for one more invite. Says what makes room,
+and nothing about plans: no upgrade changes it."""
+
+STUDY_GROUP_LIMIT: Final = LocalisedText(
+    en=(
+        "You already own as many study groups as one account can. "
+        "Delete one you no longer use to create another."
+    ),
+    ar=(
+        "تملك بالفعل أقصى عدد من مجموعات الدراسة يمكن لحساب واحد امتلاكه. "
+        "احذف مجموعة لم تعد تستخدمها لإنشاء مجموعة أخرى."
+    ),
+)
+"""§16.5's cap on the groups one account owns, reached when it asks to create another."""
+
 QUEUE_FULL: Final = LocalisedText(
     en=(
         "This conversation already has as many messages waiting as it can hold. "

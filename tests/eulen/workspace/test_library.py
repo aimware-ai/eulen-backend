@@ -211,6 +211,7 @@ async def _group_reading(session: AsyncSession, owner: User, member: User) -> uu
             user_id=owner.id, tier=Tier.ESCAPE, status=SubscriptionStatus.ACTIVE
         ),
         name="Algorithms",
+        max_owned=10,
     )
     session.add(StudyGroupMember(group_id=group.id, user_id=member.id, role=GroupRole.READER))
     await session.flush()

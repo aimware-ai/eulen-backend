@@ -1006,7 +1006,14 @@ uv run alembic downgrade -1        # development only
 A rollback is a deploy of the previous image, not a database operation. The schema the new
 version added is one the old version ignores.
 
-**0019 (memory anchors and the ceiling's ownership marker, §11.7, §32.77)** adds
+**0021 (study-group history and invite revocation)** adds `study_group_events`, a nullable
+`study_group_invites.revoked_at` and two indexes. Rolling back leaves the history written but
+unread. Two limits ship with it, `STUDY_GROUP_MAX_OWNED` (10 live groups per account) and
+`STUDY_GROUP_MAX_MEMBERS` (50 seats per group, members plus open invites); both are read at
+request time, so changing one is a restart and never a migration, and lowering one refuses new
+groups and invites without touching any group that already exceeds it.
+
+**0020 (memory anchors and the ceiling's ownership marker, §11.7, §32.77)** adds
 `user_memories.university_id`, `user_memories.major_id`, `user_memories.edited_by_student_at`
 and `users.context_changed_at`, all nullable, and backfills nothing: a fact written before it
 depends on nothing, exactly as it always behaved, and no anchor is inferred from text. The

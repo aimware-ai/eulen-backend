@@ -7,16 +7,27 @@ currently act is computed live from their own subscription at the point of use,
 exactly as every other dormant capability in this backend is, so a downgrade or
 re-upgrade never requires a write here.
 
-**Usage attribution has no pooling** (§16.5): a participant's turns already draw
-against their own windows and their own entitlements, because `chat/turn.py` meters
-every request against the *acting* principal's own subscription regardless of whose
-thread it is — this module adds no metering of its own, it only decides who may reach
-a thread at all (`eulen/chat/service.py::thread_for_participant`).
+**Usage attribution has no pooling** (§16.5, ratified by A4, §32.55): a participant's
+turns already draw against their own windows and their own entitlements, because
+`chat/conductor.py` reserves every turn against the *acting* participant's own
+subscription regardless of whose thread it is — this module adds no metering of its own,
+it only decides who may reach a thread at all
+(`eulen/chat/service.py::thread_for_participant`).
+
+**A group is bounded, and its history is kept.** An account owns at most
+`study_group_max_owned` live groups, and a group's seats — its members plus the invites
+still waiting to be redeemed — never exceed `study_group_max_members`; both are counted
+under a lock, so two requests at once cannot both take the last one. Every change to who is
+in a group and what is shared into it writes a `StudyGroupEvent` in the same transaction,
+because a departing member's row is deleted and the fact that they were ever there must
+not go with it.
 
 **Invites are single-use, expiring, and signed by hash — never an open link** (§16.5).
 The same `hashlib.sha256`-of-token pattern §19.6's activation keys use: a leaked
 database row must not be a leaked invite, and a token is bound to the group and the
-role it admits at the moment it is redeemed, not before.
+role it admits at the moment it is redeemed, not before. Redeeming takes the group's row
+lock and re-reads the invite under it, so one invite admits one student however many
+requests carry it at once; an owner may withdraw an invite that has not been redeemed.
 
 **A shared thread is one of a participant's own threads, shared through a group.** Its
 creator — a `contributor` or the `owner` — decides to share it, and may unshare it again;
@@ -43,10 +54,11 @@ from __future__ import annotations
 import hashlib
 import secrets
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, select, update
+from sqlalchemy import ColumnElement, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -60,6 +72,8 @@ from eulen.agent.models import (
     GroupRole,
     ReportResolution,
     StudyGroup,
+    StudyGroupEvent,
+    StudyGroupEventKind,
     StudyGroupInvite,
     StudyGroupMember,
     StudyGroupReport,
@@ -67,6 +81,8 @@ from eulen.agent.models import (
 from eulen.chat import conductor
 from eulen.chat import service as chat_service
 from eulen.chat.models import Message, Thread
+from eulen.chat.streaming import ThreadActivity
+from eulen.data.engine import Database
 
 TOKEN_BYTES: int = 32
 """Entropy of a raw invite token, before hashing — matching §19.6's activation-key
@@ -102,19 +118,64 @@ def _now(now: datetime | None) -> datetime:
     return now if now is not None else datetime.now(UTC)
 
 
+def _record(
+    session: AsyncSession,
+    group_id: uuid.UUID,
+    kind: StudyGroupEventKind,
+    *,
+    actor: uuid.UUID,
+    subject: uuid.UUID | None = None,
+    thread_id: uuid.UUID | None = None,
+    role: GroupRole | None = None,
+) -> None:
+    """Add one entry to the group's history, in the transaction that made the change.
+
+    Flushed by the caller with the change itself, so the history and the state can never
+    disagree: a change that rolls back takes its entry with it.
+    """
+    session.add(
+        StudyGroupEvent(
+            group_id=group_id,
+            kind=kind,
+            actor_user_id=actor,
+            subject_user_id=subject,
+            thread_id=thread_id,
+            role=role,
+        )
+    )
+
+
 async def create_group(
-    session: AsyncSession, *, owner: User, subscription: Subscription, name: str
+    session: AsyncSession,
+    *,
+    owner: User,
+    subscription: Subscription,
+    name: str,
+    max_owned: int,
 ) -> StudyGroup:
     """An Escape student creates a group (§16.5). "Who can create one: only an Escape
     student" is founder-decided and carries no dormancy exception — a paused Escape
     subscriber cannot open a new one until they resume, exactly as any other
-    Escape-only capability behaves."""
+    Escape-only capability behaves.
+
+    An account owns at most `max_owned` live groups. The owner's row is locked while they
+    are counted, so two creations at once cannot both take the last place.
+    """
     if entitlements_for(subscription).study_groups is False:
         raise errors.not_entitled()
+    await session.execute(select(User.id).where(User.id == owner.id).with_for_update())
+    owned = await session.scalar(
+        select(func.count())
+        .select_from(StudyGroup)
+        .where(StudyGroup.owner_user_id == owner.id, StudyGroup.deleted_at.is_(None))
+    )
+    if (owned or 0) >= max_owned:
+        raise errors.study_group_limit()
     group = StudyGroup(owner_user_id=owner.id, name=name)
     session.add(group)
     await session.flush()
     session.add(StudyGroupMember(group_id=group.id, user_id=owner.id, role=GroupRole.OWNER))
+    _record(session, group.id, StudyGroupEventKind.CREATED, actor=owner.id)
     await session.flush()
     return group
 
@@ -190,10 +251,15 @@ async def create_invite(
     subscription: Subscription,
     role: GroupRole,
     ttl_hours: int,
+    max_members: int,
     now: datetime | None = None,
 ) -> tuple[str, datetime]:
     """A single-use, expiring invite token — returned once, stored only as a hash
     (§16.5, §19.6's pattern). Returns `(token, expires_at)`.
+
+    An invite holds a seat until it is redeemed, revoked or lapses: the group's members
+    plus its open invites never exceed `max_members`, counted under the group's lock, so a
+    redemption can never find the group full and two invites cannot take one seat.
 
     Never `owner`: ownership has no succession mechanism (`StudyGroup`'s own
     docstring), so an invite can only ever admit a contributor or a reader.
@@ -209,7 +275,12 @@ async def create_invite(
     if role is GroupRole.OWNER:
         raise InviteInvalidError("An invite cannot grant ownership.")
 
-    expires_at = _now(now) + timedelta(hours=ttl_hours)
+    moment = _now(now)
+    await _locked(session, group)
+    if await _seats(session, group.id, moment) >= max_members:
+        raise errors.study_group_full()
+
+    expires_at = moment + timedelta(hours=ttl_hours)
     token = secrets.token_urlsafe(TOKEN_BYTES)
     session.add(
         StudyGroupInvite(
@@ -220,8 +291,95 @@ async def create_invite(
             expires_at=expires_at,
         )
     )
+    _record(session, group.id, StudyGroupEventKind.INVITED, actor=requesting_user_id, role=role)
     await session.flush()
     return token, expires_at
+
+
+def _open(moment: datetime) -> tuple[ColumnElement[bool], ...]:
+    """What makes an invite still able to admit someone at `moment`."""
+    return (
+        StudyGroupInvite.redeemed_at.is_(None),
+        StudyGroupInvite.revoked_at.is_(None),
+        StudyGroupInvite.expires_at > moment,
+    )
+
+
+async def _seats(session: AsyncSession, group_id: uuid.UUID, moment: datetime) -> int:
+    """How many seats a group has spoken for: its members and its open invites."""
+    members = await session.scalar(
+        select(func.count())
+        .select_from(StudyGroupMember)
+        .where(StudyGroupMember.group_id == group_id)
+    )
+    invites = await session.scalar(
+        select(func.count())
+        .select_from(StudyGroupInvite)
+        .where(StudyGroupInvite.group_id == group_id, *_open(moment))
+    )
+    return (members or 0) + (invites or 0)
+
+
+async def open_invites(
+    session: AsyncSession,
+    group: StudyGroup,
+    *,
+    requesting_user_id: uuid.UUID,
+    now: datetime | None = None,
+) -> list[StudyGroupInvite]:
+    """The invites still able to admit someone, newest first — the owner's alone to read.
+
+    The token itself is never here: it was returned once and is stored only as a hash. What
+    the owner needs is to see which seats are spoken for and to withdraw one.
+    """
+    if group.owner_user_id != requesting_user_id:
+        raise NotGroupOwnerError
+    found = await session.execute(
+        select(StudyGroupInvite)
+        .where(StudyGroupInvite.group_id == group.id, *_open(_now(now)))
+        .order_by(StudyGroupInvite.created_at.desc(), StudyGroupInvite.id)
+    )
+    return list(found.scalars().all())
+
+
+async def revoke_invite(
+    session: AsyncSession,
+    group: StudyGroup,
+    invite_id: uuid.UUID,
+    *,
+    requesting_user_id: uuid.UUID,
+    now: datetime | None = None,
+) -> None:
+    """The owner withdraws an invite that has not been redeemed, so a token sent to the
+    wrong person or left in a chat stops working now rather than at its expiry.
+
+    Idempotent: an invite already revoked stays as it is. One already redeemed cannot be
+    withdrawn — its student is a member, and removing them is the remedy.
+    """
+    if group.owner_user_id != requesting_user_id:
+        raise NotGroupOwnerError
+    await _locked(session, group)
+    found = await session.execute(
+        select(StudyGroupInvite).where(
+            StudyGroupInvite.id == invite_id, StudyGroupInvite.group_id == group.id
+        )
+    )
+    invite = found.scalars().first()
+    if invite is None:
+        raise errors.not_found()
+    if invite.redeemed_at is not None:
+        raise GroupConflictError("This invite was already used; remove the member instead.")
+    if invite.revoked_at is not None:
+        return
+    invite.revoked_at = _now(now)
+    _record(
+        session,
+        group.id,
+        StudyGroupEventKind.INVITE_REVOKED,
+        actor=requesting_user_id,
+        role=invite.role,
+    )
+    await session.flush()
 
 
 async def redeem_invite(
@@ -240,7 +398,14 @@ async def redeem_invite(
     gate, Escape only, and reading it here refused every Mach student the founder
     decision admits (§32.55).
 
-    An invite into a group its owner has since deleted is as invalid as an expired one.
+    An invite into a group its owner has since deleted is as invalid as an expired one, and
+    so is one the owner revoked.
+
+    **Single-use is decided under the group's lock.** The invite is found, the group is
+    locked, and the invite is read again: two requests carrying one token both find it
+    unredeemed the first time, and only one of them finds it so the second. The same lock
+    orders this against a removal, a revocation and a deletion of the group, and against
+    the same student redeeming two invites at once.
     """
     moment = _now(now)
     if not entitlements_for(subscription).study_group_membership:
@@ -250,18 +415,35 @@ async def redeem_invite(
         select(StudyGroupInvite).where(StudyGroupInvite.token_hash == _hash(token))
     )
     invite = found.scalars().first()
-    if invite is None or invite.redeemed_at is not None or invite.expires_at <= moment:
+    if invite is None:
         raise InviteInvalidError("This invite is not valid.")
-    if await live_group(session, invite.group_id) is None:
+    group = await live_group(session, invite.group_id)
+    if group is None:
         raise InviteInvalidError("This invite is not valid.")
 
-    if await membership(session, invite.group_id, user.id) is not None:
+    await _locked(session, group)
+    await session.refresh(invite)
+    if (
+        invite.redeemed_at is not None
+        or invite.revoked_at is not None
+        or invite.expires_at <= moment
+    ):
+        raise InviteInvalidError("This invite is not valid.")
+    if await membership(session, group.id, user.id) is not None:
         raise InviteInvalidError("Already a member of this group.")
 
     invite.redeemed_at = moment
     invite.redeemed_by = user.id
-    member = StudyGroupMember(group_id=invite.group_id, user_id=user.id, role=invite.role)
+    member = StudyGroupMember(group_id=group.id, user_id=user.id, role=invite.role)
     session.add(member)
+    _record(
+        session,
+        group.id,
+        StudyGroupEventKind.JOINED,
+        actor=user.id,
+        subject=user.id,
+        role=invite.role,
+    )
     await session.flush()
     return member
 
@@ -314,6 +496,13 @@ async def remove_member(
             await _depart(session, thread, {target_user_id}, moment)
         affected.append(thread.id)
     await session.delete(member)
+    _record(
+        session,
+        group.id,
+        StudyGroupEventKind.LEFT if leaving else StudyGroupEventKind.REMOVED,
+        actor=requesting_user_id,
+        subject=target_user_id,
+    )
     await chat_service.unshare_group(session, group.id, created_by=target_user_id)
     if not leaving:
         await session.execute(
@@ -356,9 +545,78 @@ async def delete_group(
         await _depart(session, thread, everyone - {thread.user_id}, moment)
         affected.append(thread.id)
     group.deleted_at = moment
+    _record(session, group.id, StudyGroupEventKind.DELETED, actor=requesting_user_id)
     await chat_service.unshare_group(session, group.id)
     await session.flush()
     return affected
+
+
+async def leave_all(
+    session: AsyncSession, user_id: uuid.UUID, now: datetime | None = None
+) -> list[uuid.UUID]:
+    """What deleting an account does to its groups (§4.6, §16.5): it leaves every group it
+    is in, and the groups it owns are deleted. Returns the threads it touched.
+
+    Ownership has no succession, so a group whose owner is gone would be one nobody can
+    moderate: its reports would never be read, its invites never withdrawn. That is the
+    reason the owner cannot leave (`remove_member`), and deleting the account is the same
+    exit by another door — so it takes the owner's way out, `delete_group`, and every
+    member keeps their copy of what they took part in. A member's account leaves the way a
+    member does: their shared threads become private, everyone else's copy is kept.
+
+    A deleted account is otherwise only hidden (§4.6), and hidden is not gone from a group:
+    left where it was, it would go on holding a seat and, for the creator of a shared thread,
+    keep that thread in front of everyone who shares it. Called in the transaction that
+    marks the account deleted, so the two happen together or not at all.
+    """
+    moment = _now(now)
+    affected: list[uuid.UUID] = []
+    owned = await session.execute(
+        select(StudyGroup)
+        .where(StudyGroup.owner_user_id == user_id, StudyGroup.deleted_at.is_(None))
+        .order_by(StudyGroup.created_at, StudyGroup.id)
+    )
+    for group in owned.scalars().all():
+        affected += await delete_group(session, group, requesting_user_id=user_id, now=moment)
+    joined = await session.execute(
+        select(StudyGroup)
+        .join(StudyGroupMember, StudyGroupMember.group_id == StudyGroup.id)
+        .where(
+            StudyGroupMember.user_id == user_id,
+            StudyGroupMember.role != GroupRole.OWNER,
+            StudyGroup.deleted_at.is_(None),
+        )
+        .order_by(StudyGroup.created_at, StudyGroup.id)
+    )
+    for group in joined.scalars().all():
+        affected += await remove_member(
+            session, group, requesting_user_id=user_id, target_user_id=user_id, now=moment
+        )
+    return affected
+
+
+def departure(
+    database: Database, activity: ThreadActivity
+) -> Callable[[AsyncSession, uuid.UUID, datetime], Awaitable[Callable[[], Awaitable[None]]]]:
+    """The account-deletion hook this package registers (`eulen.accounts.service`).
+
+    It leaves the groups inside the deletion's own transaction, and hands back what must
+    follow the commit: telling everyone watching a touched thread that its queue changed
+    (§7.9). After the commit, so no watcher hears of a change that then rolled back.
+    """
+
+    async def leave(
+        session: AsyncSession, user_id: uuid.UUID, at: datetime
+    ) -> Callable[[], Awaitable[None]]:
+        affected = await leave_all(session, user_id, at)
+
+        async def publish() -> None:
+            for thread_id in affected:
+                await conductor.publish_turns(database, activity, thread_id)
+
+        return publish
+
+    return leave
 
 
 async def _locked(session: AsyncSession, group: StudyGroup) -> None:
@@ -467,7 +725,12 @@ async def share_thread(
         return thread
     if thread.shared_thread_id is not None:
         raise GroupConflictError("This thread is already shared through another group.")
-    return await chat_service.share(session, thread, group.id)
+    shared = await chat_service.share(session, thread, group.id)
+    _record(
+        session, group.id, StudyGroupEventKind.THREAD_SHARED, actor=user_id, thread_id=thread.id
+    )
+    await session.flush()
+    return shared
 
 
 async def unshare_thread(
@@ -493,7 +756,12 @@ async def unshare_thread(
     await _depart(
         session, thread, await _member_ids(session, group.id) - {thread.user_id}, _now(now)
     )
-    return await chat_service.unshare(session, thread)
+    unshared = await chat_service.unshare(session, thread)
+    _record(
+        session, group.id, StudyGroupEventKind.THREAD_UNSHARED, actor=user_id, thread_id=thread.id
+    )
+    await session.flush()
+    return unshared
 
 
 # ------------------------------------------------------------------------- reports ---
@@ -607,15 +875,19 @@ __all__ = [
     "create_group",
     "create_invite",
     "delete_group",
+    "departure",
     "dismiss_report",
     "groups_of",
+    "leave_all",
     "live_group",
     "members_of",
     "membership",
+    "open_invites",
     "redeem_invite",
     "remove_member",
     "report",
     "reports_of",
+    "revoke_invite",
     "set_steering",
     "share_thread",
     "unshare_thread",

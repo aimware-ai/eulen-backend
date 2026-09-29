@@ -626,14 +626,14 @@ queue.
 Elevated usage multiplier and priority queue, higher attachment/web-search caps,
 *limited* deep-research escalation access, the spreadsheet and slide sub-editors in
 Writer (full document/spreadsheet/slide throughput), agent-created skills,
-Low/Medium/High reasoning, basic Dashboard.
+Low/Medium/High reasoning, basic Dashboard, and joining a study group by invite (§7.7).
 
 ### 7.3 Escape adds
 
 Highest usage multiplier and priority, *full* deep-research access, agent
 multi-tasking and scheduled tasks (§7.4), user-created and shareable skills, full
-Dashboard, prioritized compute, **Council** (§7.6), and study-group/shared threads
-(§7.7).
+Dashboard, prioritized compute, **Council** (§7.6), and creating study groups with
+shared threads (§7.7).
 
 ### 7.4 Agent tasks — concrete specification
 
@@ -765,11 +765,14 @@ behavior (studying together) that no competitor researched is built around.
 At minimum, this requires: a thread shared among more than one student account,
 visible permissions (who can post, who can only read), and a moderation posture for
 shared content — none of which exists anywhere else in this blueprint's
-single-user-by-default design. `[BEST-JUDGMENT — deferred]`: the concrete
-permission model, invite mechanism, and whether a shared thread draws against one
-participant's usage window or is split/pooled are implementation-phase design
-questions, not resolved here. Tier gate: Escape, consistent with Council and agent
-tasks as the other Escape-exclusive, higher-complexity features.
+single-user-by-default design. **Resolved in the backend architecture (§16.5, §32.55),
+and no longer open:** permissions are owner, contributor and reader; joining is by a
+single-use, expiring invite; and **every participant's turns draw against their own usage
+window — a shared thread is never split or pooled**, so a student is only ever blocked by
+their own limit, which they can see. Tier gate, by founder decision of 2026-08-21: **Escape
+creates a group; Mach and Escape join one by invite; Idle is excluded** — the "Escape-only,
+consistent with Council and agent tasks" gate this paragraph first fixed was widened for
+membership, so that a group is reachable without every member paying for Escape.
 
 ---
 
@@ -936,7 +939,7 @@ tier-comparison view described above.
 | Reasoning range | Low/Medium | Low/Medium/High | Low/Medium/High, prioritized |
 | Skills | Platform-provided | + agent-created | + user-created, shareable |
 | Council (§7.6) | Not included | Not included | Included |
-| Study groups (§7.7) | Not included | Not included | Included |
+| Study groups (§7.7) | Not included | Join by invite | Create, and join by invite |
 | Weekly study recap (§11.4) | Not included | Included | Included, with agent-task highlights |
 
 Deep research escalation (§6.3) covers both entry points identically — the
@@ -1318,7 +1321,7 @@ doesn't mistake "this document didn't mention it" for "this document decided it"
 |---|---|---|
 | Attachment type allowlist, literal list | `AIMWARE_CONCEPT.md` §4.7.6 — resolved 2026-08-20: ownership delegated to the implementation team; the literal list itself is still pending | Fixes only the UX consequence (§6.4) — no rejected-type failure state to design around |
 | Eulen's own visual identity (color, type, component system) | Not addressed in any governing document yet | Out of this blueprint's scope entirely — this is product/UX, not visual design; a separate workstream, the way `AIMWARE_VISUAL.md` was for Track A |
-| Study-group permission model, invite mechanism, usage-window pooling | §7.7 | Fixes tier gate and scope only; mechanics are implementation-phase |
+| ~~Study-group permission model, invite mechanism, usage-window pooling~~ | §7.7 | **Resolved** — backend architecture §16.5 and §32.55 (A4, closed 2026-09-29): per-participant usage, never pooled; owner/contributor/reader; single-use expiring invites |
 | ~~University/major-change memory handling (blend vs. archive)~~ | §5.10 | **Resolved 2026-09-29** — kept distinguishable, never blended; `EULEN_BACKEND_ARCHITECTURE.md` §11.7, §32.46 |
 | Alternate-modality outputs (podcast-style audio summaries, generated diagrams/visuals) | `EULEN_BLUEPRINT_AUDIT.md` item 14 | §13.1's output taxonomy specifies text, document, spreadsheet, slide, and flashcard/quiz artifacts only — no audio or generated-visual output type is defined, and none is ruled out |
 

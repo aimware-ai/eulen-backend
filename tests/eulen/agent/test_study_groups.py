@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -27,7 +28,14 @@ from eulen.accounts.ledger import Purpose
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 from eulen.agent import study_groups
-from eulen.agent.models import GroupRole, StudyGroup, StudyGroupMember
+from eulen.agent.models import (
+    GroupRole,
+    StudyGroup,
+    StudyGroupEvent,
+    StudyGroupEventKind,
+    StudyGroupInvite,
+    StudyGroupMember,
+)
 from eulen.chat import conductor
 from eulen.chat import service as chat_service
 from eulen.chat.models import (
@@ -63,7 +71,7 @@ async def _shared(session: AsyncSession) -> tuple[User, Thread, uuid.UUID]:
     """An Escape owner, their group, and a thread of theirs shared into it."""
     owner = await _user(session)
     group = await study_groups.create_group(
-        session, owner=owner, subscription=_plan(owner, Tier.ESCAPE), name="Anatomy"
+        session, owner=owner, subscription=_plan(owner, Tier.ESCAPE), name="Anatomy", max_owned=10
     )
     thread = Thread(user_id=owner.id, shared_thread_id=group.id)
     session.add(thread)
@@ -216,6 +224,7 @@ async def test_an_invite_expires_at_the_instant_it_says(session: AsyncSession) -
         subscription=_plan(owner, Tier.ESCAPE),
         role=GroupRole.READER,
         ttl_hours=48,
+        max_members=50,
         now=issued,
     )
     assert expires_at == issued + timedelta(hours=48)
@@ -627,3 +636,357 @@ async def test_paid_work_is_delivered_where_its_payer_can_still_read_it(
     assert [row.content for row in await chat_service.active_path(session, fresh.id)] == [
         "Report C"
     ]
+
+
+# ---------------------------------------------------------- invites, seats and limits ---
+
+
+def _escape(user_id: uuid.UUID) -> Subscription:
+    return Subscription(user_id=user_id, tier=Tier.ESCAPE, status=SubscriptionStatus.ACTIVE)
+
+
+def _mach(user_id: uuid.UUID) -> Subscription:
+    return Subscription(user_id=user_id, tier=Tier.MACH, status=SubscriptionStatus.ACTIVE)
+
+
+async def _invited(
+    database: Database,
+    group_id: uuid.UUID,
+    owner_id: uuid.UUID,
+    *,
+    role: GroupRole = GroupRole.CONTRIBUTOR,
+) -> str:
+    async with database.session() as session:
+        group = await session.get(StudyGroup, group_id)
+        assert group is not None
+        token, _ = await study_groups.create_invite(
+            session,
+            group,
+            requesting_user_id=owner_id,
+            subscription=_escape(owner_id),
+            role=role,
+            ttl_hours=48,
+            max_members=50,
+        )
+        return token
+
+
+async def _members_of(database: Database, group_id: uuid.UUID) -> set[uuid.UUID]:
+    async with database.session() as session:
+        found = await session.execute(
+            select(StudyGroupMember.user_id).where(StudyGroupMember.group_id == group_id)
+        )
+        return set(found.scalars().all())
+
+
+async def test_one_invite_admits_one_student_however_many_redeem_it_at_once(
+    database: Database,
+) -> None:
+    """Single-use is a promise about the invite, not about a request. Both redeemers read
+    the invite as unredeemed; under the group's lock the second reads it again after the
+    first has committed, and is refused."""
+    async with database.session() as session:
+        owner, _, group_id = await _shared(session)
+        first, second = await _user(session), await _user(session)
+        owner_id, first_id, second_id = owner.id, first.id, second.id
+    token = await _invited(database, group_id, owner_id)
+
+    async def second_redeemer() -> bool:
+        async with database.session() as session:
+            user = await session.get(User, second_id)
+            assert user is not None
+            try:
+                await study_groups.redeem_invite(
+                    session, token=token, user=user, subscription=_mach(second_id)
+                )
+            except study_groups.InviteInvalidError:
+                return False
+            return True
+
+    async with database.session() as holding:
+        user = await holding.get(User, first_id)
+        assert user is not None
+        await study_groups.redeem_invite(
+            holding, token=token, user=user, subscription=_mach(first_id)
+        )
+        racing = asyncio.create_task(second_redeemer())
+        await until_waiting_on_a_lock(database)
+
+    assert await racing is False
+    assert await _members_of(database, group_id) == {owner_id, first_id}
+
+
+async def test_one_student_redeeming_two_invites_at_once_joins_once(database: Database) -> None:
+    """Two invites for one student, redeemed together, must not reach the unique
+    constraint and fail as a server error: the second is told the invite does not work."""
+    async with database.session() as session:
+        owner, _, group_id = await _shared(session)
+        joiner = await _user(session)
+        owner_id, joiner_id = owner.id, joiner.id
+    first_token = await _invited(database, group_id, owner_id)
+    second_token = await _invited(database, group_id, owner_id)
+
+    async def redeem_again() -> str:
+        async with database.session() as session:
+            user = await session.get(User, joiner_id)
+            assert user is not None
+            try:
+                await study_groups.redeem_invite(
+                    session, token=second_token, user=user, subscription=_mach(joiner_id)
+                )
+            except study_groups.InviteInvalidError as refused:
+                return str(refused)
+            return "joined"
+
+    async with database.session() as holding:
+        user = await holding.get(User, joiner_id)
+        assert user is not None
+        await study_groups.redeem_invite(
+            holding, token=first_token, user=user, subscription=_mach(joiner_id)
+        )
+        racing = asyncio.create_task(redeem_again())
+        await until_waiting_on_a_lock(database)
+
+    assert await racing == "Already a member of this group."
+    assert await _members_of(database, group_id) == {owner_id, joiner_id}
+
+
+async def test_a_group_holds_no_more_seats_than_it_is_allowed(session: AsyncSession) -> None:
+    """A seat is a member or an invite still able to admit one: an invite holds its seat
+    until it is redeemed, revoked or lapses, so a redemption never finds the group full."""
+    owner, _, group_id = await _shared(session)
+    group = await session.get(StudyGroup, group_id)
+    assert group is not None
+    issued = datetime(2026, 9, 1, 12, 0, tzinfo=UTC)
+
+    async def invite(at: datetime) -> str:
+        token, _ = await study_groups.create_invite(
+            session,
+            group,
+            requesting_user_id=owner.id,
+            subscription=_plan(owner, Tier.ESCAPE),
+            role=GroupRole.CONTRIBUTOR,
+            ttl_hours=24,
+            max_members=3,
+            now=at,
+        )
+        return token
+
+    first = await invite(issued)  # the owner and one invite: two of three
+    await invite(issued)  # three of three
+    with pytest.raises(ApiError) as full:
+        await invite(issued)
+    assert full.value.code is ErrorCode.STUDY_GROUP_FULL
+
+    joiner = await _user(session)
+    await study_groups.redeem_invite(
+        session, token=first, user=joiner, subscription=_mach(joiner.id), now=issued
+    )
+    with pytest.raises(ApiError) as still_full:
+        await invite(issued)
+    assert still_full.value.code is ErrorCode.STUDY_GROUP_FULL
+
+    # The other invite lapses a day later, and the seat it held is free again.
+    await invite(issued + timedelta(hours=25))
+
+
+async def test_a_revoked_invite_stops_redeeming_and_gives_its_seat_back(
+    session: AsyncSession,
+) -> None:
+    owner, _, group_id = await _shared(session)
+    group = await session.get(StudyGroup, group_id)
+    assert group is not None
+    member = await _member(session, group_id, GroupRole.CONTRIBUTOR)
+    joiner = await _user(session)
+
+    async def invite(max_members: int) -> str:
+        token, _ = await study_groups.create_invite(
+            session,
+            group,
+            requesting_user_id=owner.id,
+            subscription=_plan(owner, Tier.ESCAPE),
+            role=GroupRole.READER,
+            ttl_hours=24,
+            max_members=max_members,
+        )
+        return token
+
+    token = await invite(3)
+    with pytest.raises(ApiError):
+        await invite(3)
+    [open_one] = await study_groups.open_invites(session, group, requesting_user_id=owner.id)
+    assert open_one.role is GroupRole.READER
+
+    with pytest.raises(study_groups.NotGroupOwnerError):
+        await study_groups.revoke_invite(session, group, open_one.id, requesting_user_id=member.id)
+    await study_groups.revoke_invite(session, group, open_one.id, requesting_user_id=owner.id)
+    revoked_at = open_one.revoked_at
+    assert revoked_at is not None
+    await study_groups.revoke_invite(session, group, open_one.id, requesting_user_id=owner.id)
+    assert open_one.revoked_at == revoked_at
+
+    assert await study_groups.open_invites(session, group, requesting_user_id=owner.id) == []
+    with pytest.raises(study_groups.InviteInvalidError):
+        await study_groups.redeem_invite(
+            session, token=token, user=joiner, subscription=_mach(joiner.id)
+        )
+    redeemable = await invite(3)
+    await study_groups.redeem_invite(
+        session, token=redeemable, user=joiner, subscription=_mach(joiner.id)
+    )
+    used = (
+        await session.execute(
+            select(StudyGroupInvite).where(StudyGroupInvite.redeemed_by == joiner.id)
+        )
+    ).scalar_one()
+    with pytest.raises(study_groups.GroupConflictError):
+        await study_groups.revoke_invite(session, group, used.id, requesting_user_id=owner.id)
+    with pytest.raises(ApiError) as unknown:
+        await study_groups.revoke_invite(session, group, uuid.uuid4(), requesting_user_id=owner.id)
+    assert unknown.value.code is ErrorCode.NOT_FOUND
+
+
+async def test_an_account_owns_no_more_live_groups_than_the_limit(session: AsyncSession) -> None:
+    owner = await _user(session)
+    other = await _user(session)
+
+    async def create(who: User, name: str) -> StudyGroup:
+        return await study_groups.create_group(
+            session, owner=who, subscription=_plan(who, Tier.ESCAPE), name=name, max_owned=2
+        )
+
+    first = await create(owner, "A")
+    await create(owner, "B")
+    with pytest.raises(ApiError) as over:
+        await create(owner, "C")
+    assert over.value.code is ErrorCode.STUDY_GROUP_LIMIT
+
+    await create(other, "Somebody else's")
+    await study_groups.delete_group(session, first, requesting_user_id=owner.id)
+    await create(owner, "C")
+
+
+async def test_every_change_to_who_is_in_a_group_is_recorded(session: AsyncSession) -> None:
+    """A leaving member's row is deleted, so the history is the only record that they were
+    ever there, who invited them, and who took them out."""
+    owner, _, group_id = await _shared(session)
+    group = await session.get(StudyGroup, group_id)
+    assert group is not None
+    member, guest = await _user(session), await _user(session)
+
+    async def invite(role: GroupRole = GroupRole.CONTRIBUTOR) -> str:
+        token, _ = await study_groups.create_invite(
+            session,
+            group,
+            requesting_user_id=owner.id,
+            subscription=_plan(owner, Tier.ESCAPE),
+            role=role,
+            ttl_hours=24,
+            max_members=50,
+        )
+        return token
+
+    await study_groups.redeem_invite(
+        session, token=await invite(), user=member, subscription=_mach(member.id)
+    )
+    theirs = Thread(user_id=member.id)
+    session.add(theirs)
+    await session.flush()
+    await study_groups.share_thread(session, group, theirs, user_id=member.id)
+    await study_groups.share_thread(session, group, theirs, user_id=member.id)  # no change
+    await study_groups.unshare_thread(session, group, theirs, user_id=member.id)
+    await invite()
+    [unused] = await study_groups.open_invites(session, group, requesting_user_id=owner.id)
+    await study_groups.revoke_invite(session, group, unused.id, requesting_user_id=owner.id)
+    await study_groups.remove_member(
+        session, group, requesting_user_id=owner.id, target_user_id=member.id
+    )
+    await study_groups.redeem_invite(
+        session, token=await invite(GroupRole.READER), user=guest, subscription=_mach(guest.id)
+    )
+    await study_groups.remove_member(
+        session, group, requesting_user_id=guest.id, target_user_id=guest.id
+    )
+    await study_groups.delete_group(session, group, requesting_user_id=owner.id)
+    await study_groups.delete_group(session, group, requesting_user_id=owner.id)  # no change
+    await session.flush()
+
+    found = (
+        (await session.execute(select(StudyGroupEvent).where(StudyGroupEvent.group_id == group_id)))
+        .scalars()
+        .all()
+    )
+    kind = StudyGroupEventKind
+    assert Counter((row.kind, row.actor_user_id, row.subject_user_id) for row in found) == {
+        (kind.CREATED, owner.id, None): 1,
+        (kind.INVITED, owner.id, None): 3,
+        (kind.INVITE_REVOKED, owner.id, None): 1,
+        (kind.JOINED, member.id, member.id): 1,
+        (kind.JOINED, guest.id, guest.id): 1,
+        (kind.THREAD_SHARED, member.id, None): 1,
+        (kind.THREAD_UNSHARED, member.id, None): 1,
+        (kind.REMOVED, owner.id, member.id): 1,
+        (kind.LEFT, guest.id, guest.id): 1,
+        (kind.DELETED, owner.id, None): 1,
+    }
+    assert {row.thread_id for row in found if row.kind.name.startswith("THREAD")} == {theirs.id}
+    assert {row.role for row in found if row.kind is kind.JOINED} == {
+        GroupRole.CONTRIBUTOR,
+        GroupRole.READER,
+    }
+
+
+# ----------------------------------------------------------- an account that is deleted ---
+
+
+async def test_deleting_an_account_leaves_its_groups_and_ends_those_it_owns(
+    session: AsyncSession,
+) -> None:
+    """Ownership has no succession, so a group whose owner deleted their account would be
+    one nobody can moderate. It goes as if the owner had deleted it, and everyone who took
+    part in it keeps their copy; a member's account leaves as a member does."""
+    leaver = await _user(session)
+    friend = await _user(session)
+
+    owned = await study_groups.create_group(
+        session, owner=leaver, subscription=_plan(leaver, Tier.ESCAPE), name="Mine", max_owned=10
+    )
+    session.add(StudyGroupMember(group_id=owned.id, user_id=friend.id, role=GroupRole.CONTRIBUTOR))
+    mine = Thread(user_id=leaver.id, shared_thread_id=owned.id)
+    session.add(mine)
+    await session.flush()
+    asked = await chat_service.append(
+        session, mine, role=MessageRole.USER, content="Question", parent=None, author=friend.id
+    )
+
+    joined = await study_groups.create_group(
+        session, owner=friend, subscription=_plan(friend, Tier.ESCAPE), name="Theirs", max_owned=10
+    )
+    session.add(StudyGroupMember(group_id=joined.id, user_id=leaver.id, role=GroupRole.CONTRIBUTOR))
+    theirs = Thread(user_id=leaver.id, shared_thread_id=joined.id)
+    session.add(theirs)
+    await session.flush()
+
+    affected = await study_groups.leave_all(session, leaver.id)
+
+    assert set(affected) == {mine.id, theirs.id}
+    assert owned.deleted_at is not None
+    assert joined.deleted_at is None
+    assert await study_groups.membership(session, joined.id, leaver.id) is None
+    await session.refresh(theirs)
+    assert theirs.shared_thread_id is None
+    copies = (
+        (await session.execute(select(Thread).where(Thread.snapshot_of_thread_id == mine.id)))
+        .scalars()
+        .all()
+    )
+    [kept] = [copy for copy in copies if copy.user_id == friend.id]
+    assert [row.content for row in await chat_service.active_path(session, kept.id)] == [
+        asked.content
+    ]
+    events = (await session.execute(select(StudyGroupEvent))).scalars().all()
+    assert {(row.group_id, row.kind, row.actor_user_id) for row in events} >= {
+        (owned.id, StudyGroupEventKind.DELETED, leaver.id),
+        (joined.id, StudyGroupEventKind.LEFT, leaver.id),
+    }
+    assert await study_groups.leave_all(session, leaver.id) == []

@@ -56,6 +56,8 @@ from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
 from eulen.accounts.errors import ApiError, handle_api_error
 from eulen.accounts.identity import LAUNCH_PROVIDER, OidcIdentityProvider
 from eulen.accounts.institution_admin import router as institution_router
+from eulen.accounts.service import register_departure
+from eulen.agent import study_groups
 from eulen.agent.router import internal_router as agent_internal_router
 from eulen.agent.router import router as agent_router
 from eulen.agent.runtime import STATE_ATTRIBUTE as AGENT_STATE_ATTRIBUTE
@@ -213,6 +215,12 @@ def _build_lifespan(
         # than stream events a closed laptop deletes.
         notifier = build_notifier(database, NotificationStream(redis), build_mailer(settings, http))
 
+        # §4.6 and §16.5: deleting an account leaves its study groups, and `accounts`
+        # cannot import the package that owns them, so the departure is registered here,
+        # where both exist. Registered with the process's own database and the chat layer's
+        # activity stream, which is what tells a thread's watchers its queue changed.
+        register_departure(study_groups.departure(database, chat.activity))
+
         # §12–§16.5, built after chat because Deep Research writes into a thread the
         # same way an ordinary turn does, and shares its reattachment mechanism (§7.5).
         setattr(
@@ -285,6 +293,7 @@ def _build_lifespan(
             # Unregistered before the HTTP client it holds is closed, so nothing can
             # append to a stream over a client that is going away.
             register_streams(None)
+            register_departure(None)
             await chat.hub.close()
             if queue is not None:
                 await queue.aclose()

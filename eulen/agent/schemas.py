@@ -172,7 +172,7 @@ class PublicationDecisionRequest(BaseModel):
 class StudyGroupRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    name: str = Field(min_length=1, max_length=200)
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 
 
 class StudyGroupResponse(BaseModel):
@@ -215,6 +215,18 @@ class InviteResponse(BaseModel):
     """Plaintext, returned once — the invite row stores only its hash (§16.5, §19.6's
     pattern)."""
 
+    expires_at: datetime
+
+
+class OpenInviteResponse(BaseModel):
+    """One invite still able to admit someone (§16.5): a seat the owner has spoken for.
+    Never the token, which was shown once and is stored only as a hash."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: uuid.UUID
+    role: GroupRole
+    created_at: datetime
     expires_at: datetime
 
 
@@ -271,6 +283,7 @@ __all__ = [
     "InviteRequest",
     "InviteResponse",
     "MemberResponse",
+    "OpenInviteResponse",
     "PublicationDecisionRequest",
     "RedeemInviteRequest",
     "ReportRequest",

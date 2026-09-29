@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Final
@@ -340,18 +341,51 @@ async def apply_preference_edit(
     return user
 
 
-async def soft_delete(session: AsyncSession, user: User, now: datetime) -> None:
-    """§4.6's account soft delete. Idempotent.
+Aftermath = Callable[[], Awaitable[None]]
+"""What a departure needs done once the deletion has committed."""
+
+AccountDeparture = Callable[[AsyncSession, uuid.UUID, datetime], Awaitable[Aftermath]]
+"""What a package that depends on `accounts` does when an account is deleted: work done in
+the deletion's own transaction, and the `Aftermath` to run after it commits."""
+
+_departure: AccountDeparture | None = None
+
+
+def register_departure(departure: AccountDeparture | None) -> None:
+    """Make `departure` the process's account-deletion hook. `None` unregisters it.
+
+    `accounts` is the layer every other package depends on, so it cannot import the one
+    that owns study groups; the same reason `analytics.streams` is a registration rather
+    than a parameter on every write path that reaches it. Registered once, where the
+    application is assembled (`eulen/main.py`).
+    """
+    global _departure
+    _departure = departure
+
+
+async def _nothing() -> None:
+    return None
+
+
+async def soft_delete(session: AsyncSession, user: User, now: datetime) -> Aftermath:
+    """§4.6's account soft delete. Idempotent. Returns what to run once it has committed.
 
     Idempotent because a second `DELETE /v1/me` must not move the instant: `deleted_at`
     records when the student asked, and a retry — a flaky connection, a double-tapped
     button — is the same request, not a second decision.
+
+    **The deletion and the account's departure from its study groups are one transaction**
+    (`AccountDeparture`): an account marked deleted that still held a group's seat, or a
+    group whose owner was deleted and which nobody could any longer moderate, is a state a
+    failure between the two writes would otherwise leave behind.
     """
     if user.deleted_at is not None:
-        return
+        return _nothing
     user.deleted_at = now
     await session.flush()
+    aftermath = await _departure(session, user.id, now) if _departure is not None else _nothing
     logger.info("Account soft-deleted", extra={"user_id": str(user.id)})
+    return aftermath
 
 
 async def load_reference_names(

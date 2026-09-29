@@ -14,7 +14,10 @@ which is a different capability that already exists.
 before they became messages (§7.9) — `generations`, `message_citations`, `user_memories`
 **including superseded rows**,
 `library_items`, `documents` with revisions, `scheduled_tasks` and runs, `credit_ledger`
-with every `ledger_lines` row that priced it, `notifications` — plus a **manifest of
+with every `ledger_lines` row that priced it, `notifications`, and the account's part in
+every study group (§16.5) — the groups it owns or was ever in, its own memberships, the
+invites it issued or redeemed, the reports it filed or was the subject of, and the group
+history entries it took part in — plus a **manifest of
 object-storage keys rather than the objects themselves**. The archive references a 200 MB
 lecture recording; it does not contain one.
 
@@ -66,7 +69,15 @@ from sqlalchemy.inspection import inspect
 
 from eulen.accounts.metering import CreditLedgerEntry, LedgerLine
 from eulen.accounts.models import User
-from eulen.agent.models import ScheduledTask, TaskRun
+from eulen.agent.models import (
+    ScheduledTask,
+    StudyGroup,
+    StudyGroupEvent,
+    StudyGroupInvite,
+    StudyGroupMember,
+    StudyGroupReport,
+    TaskRun,
+)
 from eulen.analytics.models import AccountExport, AccountExportStatus
 from eulen.chat.attachments import Attachment
 from eulen.chat.models import Generation, Message, MessageCitation, Thread, TurnRequest
@@ -231,6 +242,24 @@ async def assemble(session: AsyncSession, subject_user_id: uuid.UUID) -> Archive
         select(ScheduledTask.id).where(ScheduledTask.user_id == subject_user_id).scalar_subquery()
     )
 
+    # A group the account owns, is in, or ever was in — a departed member's row is gone, and
+    # what remains of their time there is the history (`StudyGroupEvent`). Only the
+    # subject's own rows of each group table: other members' words and memberships are
+    # theirs, and stay out, as they do for messages.
+    took_part = or_(
+        StudyGroupEvent.actor_user_id == subject_user_id,
+        StudyGroupEvent.subject_user_id == subject_user_id,
+    )
+    groups = select(StudyGroup).where(
+        or_(
+            StudyGroup.owner_user_id == subject_user_id,
+            StudyGroup.id.in_(
+                select(StudyGroupMember.group_id).where(StudyGroupMember.user_id == subject_user_id)
+            ),
+            StudyGroup.id.in_(select(StudyGroupEvent.group_id).where(took_part)),
+        )
+    )
+
     tables = (
         TableExtract(name="users", rows=(row_of(subject),)),
         await _extract(session, "threads", threads),
@@ -287,6 +316,43 @@ async def assemble(session: AsyncSession, subject_user_id: uuid.UUID) -> Archive
             session,
             "notifications",
             select(Notification).where(Notification.user_id == subject_user_id),
+        ),
+        await _extract(session, "study_groups", groups.order_by(StudyGroup.created_at)),
+        await _extract(
+            session,
+            "study_group_members",
+            select(StudyGroupMember)
+            .where(StudyGroupMember.user_id == subject_user_id)
+            .order_by(StudyGroupMember.created_at),
+        ),
+        await _extract(
+            session,
+            "study_group_invites",
+            select(StudyGroupInvite)
+            .where(
+                or_(
+                    StudyGroupInvite.created_by == subject_user_id,
+                    StudyGroupInvite.redeemed_by == subject_user_id,
+                )
+            )
+            .order_by(StudyGroupInvite.created_at),
+        ),
+        await _extract(
+            session,
+            "study_group_reports",
+            select(StudyGroupReport)
+            .where(
+                or_(
+                    StudyGroupReport.reporter_user_id == subject_user_id,
+                    StudyGroupReport.reported_user_id == subject_user_id,
+                )
+            )
+            .order_by(StudyGroupReport.created_at),
+        ),
+        await _extract(
+            session,
+            "study_group_events",
+            select(StudyGroupEvent).where(took_part).order_by(StudyGroupEvent.created_at),
         ),
     )
 
