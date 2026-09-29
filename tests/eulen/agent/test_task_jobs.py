@@ -51,6 +51,7 @@ from eulen.agent.models import (
 )
 from eulen.agent.runtime import AgentRuntime
 from eulen.analytics.vendors import Vendor
+from eulen.chat import service as chat_service
 from eulen.chat.models import Message, MessageRole
 from eulen.data.redis import RedisConnection
 from eulen.knowledge.external.firecrawl import FirecrawlClient, ScrapedPage
@@ -807,12 +808,12 @@ async def test_a_change_that_could_not_be_delivered_is_neither_remembered_nor_ch
     task_id, thread_id = await _task(api)
     provider.say(AGENT_TASK, answer("The midterm has moved to week nine."))
     collaborators = _collaborators(agent, _Firecrawl(ScrapedPage(url=URL, html=PAGE)), priced)
-    real = tasks.chat_service.extend
+    real = chat_service.extend
 
     async def unavailable(*args: Any, **kwargs: Any) -> Any:
         raise ConnectionError("the database went away")
 
-    monkeypatch.setattr(tasks.chat_service, "extend", unavailable)
+    monkeypatch.setattr(chat_service, "extend", unavailable)
     assert await _run_next(agent, task_id, collaborators) == "failed"
 
     [failed, _] = await _runs(agent, task_id)
@@ -825,7 +826,7 @@ async def test_a_change_that_could_not_be_delivered_is_neither_remembered_nor_ch
         for line in await _lines(agent, released.reservation_id)
     )
 
-    monkeypatch.setattr(tasks.chat_service, "extend", real)
+    monkeypatch.setattr(chat_service, "extend", real)
     # The task is still active, and the next occurrence finds the change again.
     assert await _run_next(agent, task_id, collaborators) == "ok"
     [message] = await _thread_messages(agent, thread_id)
@@ -978,7 +979,7 @@ async def test_a_deadline_prep_increment_lost_before_delivery_is_not_charged(
     async def unavailable(*args: Any, **kwargs: Any) -> Any:
         raise ConnectionError("the database went away")
 
-    monkeypatch.setattr(tasks.chat_service, "extend", unavailable)
+    monkeypatch.setattr(chat_service, "extend", unavailable)
 
     assert await _run_next(agent, task_id, _collaborators(agent)) == "failed"
 
