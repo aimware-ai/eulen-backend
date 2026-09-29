@@ -55,14 +55,17 @@ async def _add(
     category: MemoryCategory = MemoryCategory.PREFERENCE,
     embedding: list[float] | None = None,
     anchored_to: StudentContext | None = None,
+    learned_from: uuid.UUID | None = None,
 ) -> UserMemory:
+    """A stored fact: the student's own entry, or — with `learned_from` — one Eulen inferred
+    from that turn, which is the only kind the ceiling ever lets it give up (§32.77)."""
     async with database.session() as session:
         memory = await service.add(
             session,
             student,
             content=content,
             category=category,
-            source_turn_id=None,
+            source_turn_id=learned_from,
             embedding=embedding,
             anchored_to=anchored_to,
         )
@@ -810,7 +813,7 @@ async def test_an_add_at_the_ceiling_supersedes_the_least_recent(
     """
     monkeypatch.setattr(service, "PER_USER_CEILING", lifecycle.COMPARISON_LIMIT + 5)
     for index in range(service.PER_USER_CEILING):
-        await _add(database, student, f"fact {index}")
+        await _add(database, student, f"fact {index}", learned_from=uuid.uuid4())
 
     async with database.session() as session:
         shown = lifecycle.comparison_set(await service.applicable_now(session, student))
@@ -862,13 +865,14 @@ async def test_a_fact_from_another_context_makes_room_before_one_that_applies(
     mechanical = await _major(database, "Mechanical Engineering")
     physics = await _major(database, "Physics")
     await _studies(database, student, major=physics)
-    await _add(database, student, "applies, oldest")
-    await _add(database, student, "applies, newer")
+    await _add(database, student, "applies, oldest", learned_from=uuid.uuid4())
+    await _add(database, student, "applies, newer", learned_from=uuid.uuid4())
     await _add(
         database,
         student,
         "from another context, newest",
         anchored_to=StudentContext(major_id=mechanical),
+        learned_from=uuid.uuid4(),
     )
 
     async with database.session() as session:

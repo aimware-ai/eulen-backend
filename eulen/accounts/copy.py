@@ -508,6 +508,21 @@ Says what happened and the one remedy the student controls, and nothing about pl
 allowance is the same on every tier, so there is nothing to buy. The number is in `details`
 for a client to render, for the reason `ATTACHMENT_TOO_LARGE` gives."""
 
+MEMORY_FULL: Final = LocalisedText(
+    en=(
+        "I'm holding as much as I can about you. Delete something you no longer need and "
+        "I'll make room for this."
+    ),
+    ar="أحتفظ بأقصى ما أستطيع عنك. احذف ما لم تعد بحاجة إليه وسأفسح المجال لهذا.",
+)
+"""A fact the student wrote, refused because they already hold as many as memory allows
+(`eulen.memory.service.PER_USER_CEILING`, §11.5).
+
+Says what happened and the one remedy the student controls, and nothing about plans: the
+ceiling is the same on every tier, so there is nothing to buy. It does not say Eulen would
+forget something else instead — it will not: a student's own entry is refused, never paid
+for by giving up another (§32.77). The numbers are in `details` for a client to render."""
+
 ATTACHMENT_TOO_LARGE: Final = LocalisedText(
     en="That file is larger than I can take. The size limit is in the upload panel.",
     ar="هذا الملف أكبر مما أستطيع استقباله. الحد الأقصى للحجم موجود في لوحة الرفع.",

@@ -15,7 +15,11 @@ order of 650 tokens on a turn that fires. It runs on the internal reasoning rung
 because judgement here is classification, not reasoning, and it is charged exactly to the
 triggering turn's retention (§18.6) rather than metered as a student-visible action. The
 instruction grew by what teaches the judge to say what a fact depends on (§11.7); the
-answer it returns grows by one word.
+answer it returns grows by one word. Its answer schema also states a fact's length bound
+(`MAX_FACT_LENGTH`, about ten tokens), the bound the panel always had (§11.5). **The
+ceiling adds nothing to the prompt:** the application, not the model, decides what happens
+at `PER_USER_CEILING` (`service.make_room`), so the judge is never asked to reason about
+capacity and a full store changes what `apply` does with an `add`, not what is asked.
 
 **KV cache effect:** none, and that is the point of the shape. §9.4's rule is that
 auxiliary calls **append, never prepend** — this replays the turn's unchanged system
@@ -68,7 +72,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.chat.models import Message as MessageRow
 from eulen.chat.models import MessageRole
 from eulen.memory import service
-from eulen.memory.models import MemoryAnchor, MemoryCategory, StudentContext, UserMemory
+from eulen.memory.models import (
+    MAX_FACT_LENGTH,
+    MemoryAnchor,
+    MemoryCategory,
+    StudentContext,
+    UserMemory,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -153,7 +163,11 @@ class MemoryJudgement(BaseModel):
     action: MemoryAction
     content: str | None = Field(
         default=None,
-        description="The fact, in plain language, for add and update. Null otherwise.",
+        max_length=MAX_FACT_LENGTH,
+        description=(
+            f"The fact, in plain language and at most {MAX_FACT_LENGTH} characters, for add "
+            "and update. Null otherwise."
+        ),
     )
     category: MemoryCategory | None = Field(
         default=None, description="Which kind of fact this is, for add and update."
@@ -299,17 +313,27 @@ async def apply(
     by_id = {memory.id: memory for memory in existing}
 
     if judgement.action is MemoryAction.ADD and judgement.content:
-        # At the ceiling, one fact makes room. Superseded rather than deleted, because this
-        # is a system-initiated resolution (§11.3).
+        # At the ceiling, one fact the system wrote and the student never touched makes room,
+        # superseded rather than deleted because this is a system-initiated resolution
+        # (§11.3). When there is none, `add` refuses and the judge learns nothing this turn:
+        # a student's own entries, and anything they corrected, are never given up for an
+        # inference (§32.77).
         await service.make_room(session, user_id)
-        memory = await service.add(
-            session,
-            user_id,
-            content=judgement.content,
-            category=judgement.category or MemoryCategory.PROFILE_FACT,
-            source_turn_id=source_turn_id,
-            anchored_to=service.tie(judgement.anchor or MemoryAnchor.GENERAL, context),
-        )
+        try:
+            memory = await service.add(
+                session,
+                user_id,
+                content=judgement.content,
+                category=judgement.category or MemoryCategory.PROFILE_FACT,
+                source_turn_id=source_turn_id,
+                anchored_to=service.tie(judgement.anchor or MemoryAnchor.GENERAL, context),
+            )
+        except service.MemoryFullError as full:
+            logger.info(
+                "Memory is full of facts the student owns; nothing was learned",
+                extra={"stored_count": full.stored, "limit": full.limit},
+            )
+            return Outcome(action=MemoryAction.NOOP)
         return Outcome(action=MemoryAction.ADD, memory=memory)
 
     if judgement.action is MemoryAction.UPDATE and judgement.content:

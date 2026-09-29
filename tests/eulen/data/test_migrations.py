@@ -414,7 +414,7 @@ async def test_the_memory_anchor_migration_leaves_every_stored_fact_as_it_was(
             upgraded = (
                 await connection.execute(
                     text(
-                        "SELECT content, status, university_id, major_id "
+                        "SELECT content, status, university_id, major_id, edited_by_student_at "
                         "FROM user_memories WHERE id = :id"
                     ),
                     {"id": memory},
@@ -437,9 +437,9 @@ async def test_the_memory_anchor_migration_leaves_every_stored_fact_as_it_was(
     finally:
         await engine.dispose()
 
-    assert tuple(upgraded) == ("studies physics", "active", None, None)
+    assert tuple(upgraded) == ("studies physics", "active", None, None, None)
     assert moved_at is None
-    assert not {"university_id", "major_id"} & memory_columns
+    assert not {"university_id", "major_id", "edited_by_student_at"} & memory_columns
     assert "context_changed_at" not in user_columns
     assert kept == "studies physics"
 

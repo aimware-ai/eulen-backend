@@ -232,6 +232,17 @@ wrong context. A student who reports "it still talks about my old
 programme" is a memory row whose `university_id`/`major_id` is null — read it in the
 panel (`depends_on: general`); the student can tie it there, or delete it.
 
+**The memory ceiling (§11.5, §32.77) has one more `info` line and one API error.** `Memory is
+full of facts the student owns; nothing was learned` (`stored_count`, `limit`) is the
+extraction judge declining because every stored fact is the student's own or one they
+corrected — a student at 200 who wrote or edited them all. `409 memory_full` on
+`POST /v1/memories` is the same student being refused; its `details` carry `limit` and
+`stored`. Neither is an incident: the ceiling is the same on every plan, nothing is lost, and
+the remedy is the student deleting an entry. A student who reports "it stopped remembering
+new things" is this — count their entries in the panel. The ceiling is `PER_USER_CEILING` in
+`eulen/memory/service.py`, a code constant rather than a setting: raising it is a decision
+about ranking cost per turn, not a tuning knob.
+
 ---
 
 ## 5. Incident procedures
@@ -931,7 +942,8 @@ uv run alembic downgrade -1        # development only
 A rollback is a deploy of the previous image, not a database operation. The schema the new
 version added is one the old version ignores.
 
-**0019 (memory anchors, §11.7)** adds `user_memories.university_id`, `user_memories.major_id`
+**0019 (memory anchors and the ceiling's ownership marker, §11.7, §32.77)** adds
+`user_memories.university_id`, `user_memories.major_id`, `user_memories.edited_by_student_at`
 and `users.context_changed_at`, all nullable, and backfills nothing: a fact written before it
 depends on nothing, exactly as it always behaved, and no anchor is inferred from text. The
 previous version ignores the columns, so rolling the image back leaves facts that are

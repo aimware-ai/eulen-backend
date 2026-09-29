@@ -36,7 +36,7 @@ from eulen.chat.models import (
     TurnRequestStatus,
 )
 from eulen.knowledge.scope import ScopeKind
-from eulen.memory.models import MemoryAnchor
+from eulen.memory.models import MAX_FACT_LENGTH, MemoryAnchor
 from eulen.workspace.diagrams import InlineDiagram
 
 TurnText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -413,7 +413,9 @@ class MemoryCreate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    content: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    content: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_FACT_LENGTH)
+    ]
     depends_on: MemoryAnchor = MemoryAnchor.GENERAL
 
 
@@ -430,7 +432,9 @@ class MemoryPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     content: (
-        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+        Annotated[
+            str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_FACT_LENGTH)
+        ]
         | None
     ) = None
     depends_on: MemoryAnchor | None = None

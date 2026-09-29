@@ -178,6 +178,11 @@ async def create_memory(
 
     What it depends on is theirs to say (§11.7): `general` unless the body names a university
     or major, which is tied to the one their profile holds now.
+
+    **At `PER_USER_CEILING` it is refused, `409 memory_full`** (§11.5, §32.77). The student
+    asked for this fact; making room would mean quietly superseding another, which leaves the
+    panel — so a fact they may have wanted would be gone to satisfy a request they did not
+    know had a price. They can delete any fact, applied or set aside, and ask again.
     """
     arabic = principal.user.preferred_language is Language.AR
     async with runtime_of(request).database.session() as session:
@@ -188,14 +193,19 @@ async def create_memory(
         refusal = _unmet(body.depends_on, context)
         if refusal is not None:
             raise refusal
-        memory = await service.add(
-            session,
-            principal.user_id,
-            content=body.content,
-            category=MemoryCategory.PREFERENCE,
-            source_turn_id=None,
-            anchored_to=service.tie(body.depends_on, context),
-        )
+        try:
+            memory = await service.add(
+                session,
+                principal.user_id,
+                content=body.content,
+                category=MemoryCategory.PREFERENCE,
+                source_turn_id=None,
+                anchored_to=service.tie(body.depends_on, context),
+            )
+        except service.MemoryFullError as full:
+            # Refused, never paid for by giving up another fact (§32.77): the student asked
+            # for this one, and the panel shows them everything they could delete instead.
+            raise errors.memory_full(limit=full.limit, stored=full.stored) from full
         # Rendered inside the session: `updated_at` carries an `onupdate`, so it is
         # expired after a flush and reading it on a detached row would raise rather than
         # return the value the database just wrote.

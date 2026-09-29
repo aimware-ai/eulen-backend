@@ -586,6 +586,14 @@ student changed university or major (§5.10) — shown as not currently in use, 
 they depend on. An entry the student writes themselves can be tied to their university,
 their major, or both, or left to apply everywhere; the default is everywhere.
 
+Memory is bounded (200 entries, the same on every plan, never something to buy). When
+the panel is full, a new entry the student writes is **declined, honestly**, with the
+reason and the one thing that fixes it — delete an entry, applied or set aside, and add
+this one — rather than Eulen quietly forgetting something else to make room. Eulen's
+own inferences are the only thing it will ever give up for space, and never an entry the
+student wrote or corrected; if the panel holds only those, Eulen simply stops adding new
+inferences until the student makes room.
+
 ### 6.7 Explicit per-turn retrieval scope control
 
 Per the founder's decision, added on top of the invisible-by-default scoping

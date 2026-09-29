@@ -130,6 +130,9 @@ ungrounded, because retrieval arrived in Phase 7:
   Every fact records the university and major it depends on and applies only while the
   student's profile still names them (§11.7): a change of either sets the old
   context's facts aside without writing to them, and changing back restores them.
+  The per-user ceiling is enforced at the one write, under the student's lock: a
+  student's own entry is refused at it (`409 memory_full`), and Eulen's inference
+  makes room only from facts it wrote and the student never touched (§11.5, §32.77).
 - **The memory write path as a security boundary** (§11.8) — only the student's own
   authored turns are extraction candidates; an assistant turn or a tool result
   never is.

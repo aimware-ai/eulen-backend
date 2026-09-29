@@ -17,9 +17,12 @@ import pytest
 from fastapi import FastAPI, status
 from sqlalchemy import select
 
+from eulen.accounts.copy import MEMORY_FULL
 from eulen.chat.models import Generation, GenerationStatus, Message, MessageRole
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
 from eulen.chat.streaming import EventKind
+from eulen.memory import service as memory_service
+from eulen.memory.models import MAX_FACT_LENGTH
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.chat.conftest import ANSWER, answering, failing, install
 
@@ -661,6 +664,80 @@ async def test_re_tying_a_fact_to_a_context_the_profile_lacks_is_refused(
 
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
     assert (await _panel(api))["x"]["depends_on"] == "general", "and nothing changed"
+
+
+# --------------------------------------------- the memory ceiling, from the panel ---
+
+
+async def test_an_entry_past_the_ceiling_is_refused_and_the_student_can_make_room(
+    api: httpx2.AsyncClient, student: uuid.UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§11.5, §32.77: the student asked for this fact, so it is refused rather than paid for
+    by quietly giving up another. The refusal carries the numbers and the one remedy they
+    control, and deleting a fact is enough to try again — no allowance is carried over."""
+    monkeypatch.setattr(memory_service, "PER_USER_CEILING", 2)
+    created = {}
+    for content in ("first", "second"):
+        response = await api.post("/v1/memories", json={"content": content}, headers=bearer(TOKEN))
+        assert response.status_code == status.HTTP_201_CREATED
+        created[content] = response.json()["id"]
+
+    refused = await api.post("/v1/memories", json={"content": "third"}, headers=bearer(TOKEN))
+
+    assert refused.status_code == status.HTTP_409_CONFLICT
+    error = refused.json()["error"]
+    assert error["code"] == "memory_full"
+    assert error["details"] == {"limit": 2, "stored": 2}
+    assert error["message"] == MEMORY_FULL.en
+    assert set(await _panel(api)) == {"first", "second"}, "nothing was written or given up"
+
+    removed = await api.delete(f"/v1/memories/{created['first']}", headers=bearer(TOKEN))
+    assert removed.status_code == status.HTTP_204_NO_CONTENT
+    retried = await api.post("/v1/memories", json={"content": "third"}, headers=bearer(TOKEN))
+    assert retried.status_code == status.HTTP_201_CREATED
+    assert set(await _panel(api)) == {"second", "third"}
+
+
+async def test_the_ceiling_refusal_is_in_the_students_language(
+    api: httpx2.AsyncClient, student: uuid.UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§22.1: no English-only error path, including this one."""
+    monkeypatch.setattr(memory_service, "PER_USER_CEILING", 1)
+    await api.post("/v1/memories", json={"content": "first"}, headers=bearer(TOKEN))
+    await api.patch("/v1/me/preferences", json={"preferred_language": "ar"}, headers=bearer(TOKEN))
+
+    refused = await api.post("/v1/memories", json={"content": "second"}, headers=bearer(TOKEN))
+
+    assert refused.status_code == status.HTTP_409_CONFLICT
+    assert refused.json()["error"]["message"] == MEMORY_FULL.ar
+
+
+async def test_editing_a_fact_never_meets_the_ceiling(
+    api: httpx2.AsyncClient, student: uuid.UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An edit changes a row, it does not add one: a full store is still fully editable."""
+    monkeypatch.setattr(memory_service, "PER_USER_CEILING", 1)
+    created = await api.post("/v1/memories", json={"content": "first"}, headers=bearer(TOKEN))
+
+    edited = await api.patch(
+        f"/v1/memories/{created.json()['id']}",
+        json={"content": "first, corrected"},
+        headers=bearer(TOKEN),
+    )
+
+    assert edited.status_code == status.HTTP_200_OK
+    assert edited.json()["content"] == "first, corrected"
+
+
+async def test_a_fact_longer_than_the_bound_is_refused_before_it_is_stored(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    response = await api.post(
+        "/v1/memories", json={"content": "x" * (MAX_FACT_LENGTH + 1)}, headers=bearer(TOKEN)
+    )
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert await _panel(api) == {}
 
 
 # ------------------------------------------------------------------------ events ---

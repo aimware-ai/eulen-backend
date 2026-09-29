@@ -72,6 +72,8 @@ user_memories
   status          enum            -- 'active' | 'superseded'
   university_id   uuid, nullable  -- the university this fact depends on; null = none
   major_id        uuid, nullable  -- the major this fact depends on; null = none
+  edited_by_student_at timestamptz, nullable
+                                  -- when the student last corrected or re-tied it
   embedding       vector(N)       -- pgvector, generated from `content`; secondary
                                    -- index only, never the primary record of truth
   created_at      timestamptz
@@ -84,7 +86,11 @@ student's facts when they change university or major. A fact applies only while 
 student's profile still names the university and major it depends on — computed when it is
 read, so a change writes nothing and changing back restores everything. Null on an axis
 means the fact does not depend on it, so every fact written before the columns existed,
-and every preference, behaves exactly as this document describes.*
+and every preference, behaves exactly as this document describes.
+`edited_by_student_at` was added the same day with the per-user ceiling's resolution
+(`EULEN_BACKEND_ARCHITECTURE.md` §11.5, §32.77): the ceiling is enforced where a fact is
+written, refuses a student's own entry, and lets the extraction judge give up only a fact
+the system wrote and the student never touched.*
 
 Supabase already ships pgvector natively — this requires zero new database
 technology, no new deployment target, no new service to operate. This is the

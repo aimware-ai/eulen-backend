@@ -450,6 +450,38 @@ async def test_an_answer_the_judge_gave_while_the_student_changed_context_is_dro
     assert judged == 1, "the call was made, so it is charged"
 
 
+async def test_a_full_store_of_the_students_own_facts_teaches_the_judge_nothing(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§11.5, §32.77 through the job: at the ceiling the judge may give up only an inference
+    the student never touched. Here the one stored fact is the student's own, so the judge's
+    `add` is declined — the turn is answered, the call is charged, and nothing is lost."""
+    runtime = install(api_app, _transport(_judgement(MemoryAction.ADD, content="Studies biology")))
+    await _sign_in(api, identity)
+    account = await _account(runtime)
+    async with runtime.database.session() as session:
+        await memory_service.add(
+            session,
+            account.id,
+            content="Prefers worked examples",
+            category=MemoryCategory.PREFERENCE,
+            source_turn_id=None,
+        )
+    _, message_id = await _turn(api, identity, "I'm studying biology")
+    monkeypatch.setattr(memory_service, "PER_USER_CEILING", 1)
+
+    assert await jobs.extract_memory(_ctx(runtime), str(message_id)) == MemoryAction.NOOP.value
+
+    async with runtime.database.session() as session:
+        stored = (await session.execute(select(UserMemory))).scalars().all()
+    assert [(row.content, row.status) for row in stored] == [
+        ("Prefers worked examples", MemoryStatus.ACTIVE)
+    ]
+
+
 async def test_a_stored_fact_is_queued_for_its_embedding(
     api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
 ) -> None:

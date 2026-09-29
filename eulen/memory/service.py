@@ -62,9 +62,10 @@ from datetime import UTC, datetime, timedelta
 from typing import Final
 
 from sqlalchemy import delete as sql_delete
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts.ledger import lock_account
 from eulen.accounts.models import User
 from eulen.analytics.streams import record_memory_event
 from eulen.memory.models import (
@@ -153,15 +154,49 @@ Thursday's exam" should not outrank them in November.
 """
 
 PER_USER_CEILING: Final = 200
-"""The most active facts one student may accumulate (§11.5).
+"""The most active facts one student may hold (§11.5).
 
 Delegated engineering, and a real bound rather than a formality: memory is retained
 indefinitely (§4.6) and a store that grew without limit would make ranking slower every
-term for the students who use Eulen most. At the ceiling the lifecycle supersedes one fact
-(`make_room`) rather than refusing to learn — losing the fact that costs least is the
-honest failure mode, and superseding rather than deleting keeps §11.3's audit trail. The
-count is everything stored, including facts from a context the student has left.
+term for the students who use Eulen most. **Enforced in `add`, the one place a fact is
+written, under the student's lock** — so it holds for every writer and every interleaving of
+them, and the count is everything stored, including facts from a context the student has
+left (§11.7).
+
+**What happens at the ceiling depends on who is writing, and the difference is the design**
+(§32.77). A student's own entry is *refused* (`MemoryFullError`): they asked for it, the
+panel shows them every fact they could delete to make room, and quietly superseding one —
+which removes it from the panel — would destroy something they may have wanted in order to
+keep something they asked for. Eulen's own inference *makes room* (`make_room`), because
+losing a fact it guessed at is the honest failure mode of a store that must stay bounded —
+but only from facts the system wrote and the student never touched (`evictable`), and it
+declines to learn when there are none.
 """
+
+
+class MemoryFullError(Exception):
+    """A fact could not be stored because the student already holds `PER_USER_CEILING` (§11.5).
+
+    Raised by `add` and by nothing else, before anything is written. Carries the numbers so a
+    refusal can say how full the store is rather than only that it is.
+    """
+
+    def __init__(self, *, limit: int, stored: int) -> None:
+        self.limit = limit
+        self.stored = stored
+        super().__init__(f"{stored} facts are stored against a ceiling of {limit}.")
+
+
+def evictable(memory: UserMemory) -> bool:
+    """Whether the extraction judge may supersede this fact to make room (§32.77).
+
+    Only a fact the system wrote (`source_turn_id` names the turn) **and** the student never
+    corrected or re-tied (`edited_by_student_at` is null). Everything else is the student's:
+    their own entries have no source turn, and an inferred fact they took the trouble to
+    change has told Eulen it matters. A deliberate conjunction, not a preference order — a
+    student-authored fact is not merely last to go, it never goes.
+    """
+    return memory.source_turn_id is not None and memory.edited_by_student_at is None
 
 
 @dataclass(frozen=True, slots=True)
@@ -393,7 +428,23 @@ async def add(
 
     `anchored_to` is the part of the student's context the fact depends on (`tie`); absent,
     the fact depends on nothing and applies everywhere (§11.7).
+
+    **The one place a fact is written, and therefore the one place the ceiling is enforced**
+    (§11.5, §32.77). It takes the student's lock, counts what they hold and raises
+    `MemoryFullError` at `PER_USER_CEILING` before anything is inserted. The lock is held to
+    the end of the caller's transaction, so two writers cannot both see room for one more:
+    the count and the insert are one decision per student. Nothing else constructs a
+    `UserMemory` (`tests/eulen/memory/test_ceiling.py` holds that as a property of the
+    source), so no route, job or future writer can bypass it by not knowing it exists.
     """
+    await lock_account(session, user_id)
+    stored = await session.scalar(
+        select(func.count())
+        .select_from(UserMemory)
+        .where(UserMemory.user_id == user_id, UserMemory.status == MemoryStatus.ACTIVE)
+    )
+    if (stored or 0) >= PER_USER_CEILING:
+        raise MemoryFullError(limit=PER_USER_CEILING, stored=stored or 0)
     anchors = anchored_to if anchored_to is not None else StudentContext()
     memory = UserMemory(
         user_id=user_id,
@@ -434,7 +485,13 @@ async def edit(
     `actor` is who made the change, for the event log (§4.6): the student in the panel, or
     the system when the extraction judge revises a fact. Defaulting to the student is the
     panel's case; a judge that forgot to say otherwise would file its revisions as theirs.
+
+    **A student's edit marks the fact theirs** (`edited_by_student_at`): whatever it says and
+    wherever it came from, it is no longer something Eulen may give up to make room
+    (`evictable`). The judge's own revisions leave the mark alone.
     """
+    if actor == ACTOR_STUDENT:
+        memory.edited_by_student_at = datetime.now(UTC)
     if content is not None:
         memory.content = content
         memory.embedding = None
@@ -482,22 +539,37 @@ async def apply_embedding(
 
 
 async def make_room(session: AsyncSession, user_id: uuid.UUID) -> UserMemory | None:
-    """Supersede one fact if the student already holds `PER_USER_CEILING` (§11.5).
+    """Supersede one fact if the student already holds `PER_USER_CEILING`, for the extraction
+    judge to learn into (§11.5, §32.77). Returns the fact given up, or `None`.
+
+    **Only the judge calls this, and it is the only way a fact is ever given up for room.**
+    A student's own entry is refused at the ceiling instead (`add`); nothing here runs for it.
+
+    **Only a fact the system wrote and the student never touched is a candidate**
+    (`evictable`). When there is none, it returns `None` with the store still full, and the
+    `add` that follows raises `MemoryFullError` — the judge then declines to learn, and
+    nothing a student wrote or corrected is given up.
 
     **Counts everything stored, applied or not.** A fact from another context still occupies
     a row and still costs the ranking pass, so leaving it out of the count would let a
-    student who changed major twice hold three times the ceiling.
+    student who changed major twice hold three times the ceiling. Among candidates it gives
+    up one that is not applied before one that is, then the least recently updated (ties on
+    id, so the choice is reproducible): the fact that costs least to lose is the one the
+    student is not currently benefiting from. Superseded rather than deleted, so the audit
+    trail survives (§11.3).
 
-    **Loses a fact that is not applied before one that is**, then the least recently updated
-    (ties on id, so the choice is reproducible). The fact that costs least to lose is the
-    one the student is not currently benefiting from; it is superseded rather than deleted,
-    so the audit trail survives (§11.3).
+    Takes the student's lock, as `add` does, so the count it reads is the one `add` will act
+    on.
     """
+    await lock_account(session, user_id)
     entries = await held(session, user_id)
     if len(entries) < PER_USER_CEILING:
         return None
+    candidates = [entry for entry in entries if evictable(entry.memory)]
+    if not candidates:
+        return None
     victim = min(
-        entries,
+        candidates,
         key=lambda entry: (entry.applies_now, entry.memory.updated_at, str(entry.memory.id)),
     )
     return await supersede(session, victim.memory)

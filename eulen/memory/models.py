@@ -53,6 +53,13 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from eulen.data.base import Base, UserScopedMixin
 
+MAX_FACT_LENGTH: Final = 500
+"""The most characters one remembered fact may hold, whoever wrote it (§11.5).
+
+The panel has always capped a student's own entry at this; the extraction judge's did not,
+so the per-user ceiling bounded how many facts there could be and nothing bounded how large.
+One constant for both keeps the bound a property of the store rather than of a route."""
+
 EMBEDDING_DIMENSIONS: Final = 1024
 """The dimensionality of `user_memories.embedding` (§11.2's `vector(N)`, §32.14).
 
@@ -243,6 +250,21 @@ class UserMemory(Base, UserScopedMixin):
 
     Foreign keys with no cascade: a reference entity is never deleted (§4.2), and a fact
     whose anchor silently became null would turn a specific fact into a universal one.
+    """
+
+    edited_by_student_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the student last corrected this fact or changed what it depends on, or null if
+    they never have (§11.5).
+
+    What makes a fact the student has touched theirs. A fact they wrote has no
+    `source_turn_id`; a fact Eulen learned and they then rewrote, or freed from a context
+    they had left, has one and this. Together they draw the line the ceiling honours: when
+    the store is full the extraction judge may supersede a fact **only if the system wrote
+    it and the student never touched it** (`service.evictable`). A student's own words, and
+    anything they took the trouble to correct, are never given up to make room for something
+    Eulen inferred.
+
+    Set by the student's edits only — the judge revising its own fact leaves it null.
     """
 
     embedding: Mapped[list[float] | None] = mapped_column(
