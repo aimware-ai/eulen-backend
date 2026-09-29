@@ -56,13 +56,16 @@ dependencies = [
     "json-repair>=0.63",
     "pgvector>=0.5.0",
     "tiktoken>=0.14.0",
-    # Retrieval (§10.5, §27). The cross-encoder rerank stage — "top ~50 → top k" — behind
+    # Retrieval (§10.5, §27). The cross-encoder rerank stage — "top ~40 → top k" — behind
     # one library so the model identifier stays a configuration value rather than a
-    # dependency choice (§30.3). The base package is small; a transformer backend and its
-    # weights are a deployment concern, and an absent one is a stage that does not run
-    # rather than a retrieval layer that does not work (§32.44). Reranking is CPU rather
-    # than tokens and is platform-borne either way (§18.9 Group C). Licence: Apache-2.0
-    # (§28's standing check).
+    # dependency choice (§30.3). **The production stage is a hosted GPU route**
+    # (`eulen/knowledge/rerank.py`'s `HostedReranker`), because in-process CPU inference
+    # measured ~2.4 s per candidate against an eight-second descent; `rerankers` is the
+    # in-process alternative for a deployment with a transformer runtime on the host. The
+    # base package is small; a transformer backend and its weights are a deployment concern,
+    # and an absent one is a stage that does not run rather than a retrieval layer that does
+    # not work (§32.44). Reranking is platform-borne compute and is not charged to any
+    # student (§18.9 Group C). Licence: Apache-2.0 (§28's standing check).
     "rerankers>=0.10",
     # External retrieval (§10.7-§10.10, §21.4, §27, §32.43) -- Phase 8's four, in the
     # order §32.43's fetch ladder reaches them.

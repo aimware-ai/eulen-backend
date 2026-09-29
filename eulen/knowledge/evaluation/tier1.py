@@ -19,9 +19,10 @@ non-deterministic gets re-run until it passes — which is a gate that has stopp
 **Determinism is bought by running the lexical arm alone**, which is the pipeline's
 zero-inference half. See `evaluation/__init__.py`: the embedding-dependent measurement is
 real, is not skipped, and runs on Tier 2's schedule where inference is already budgeted.
-The reranker is likewise off by default here — a cross-encoder is CPU rather than tokens,
-but it is a model whose weights a CI job would have to download, and a gate that downloads
-half a gigabyte before it can answer is a gate somebody removes.
+**The reranker is likewise off here, and by construction rather than by configuration**: this
+harness runs the lexical arm alone, and the shipped rerank stage is a hosted route (§10.5)
+that a deterministic, zero-inference gate must not call — nor one whose weights a CI job
+would have to download. Its quality is scored where inference is already budgeted, not here.
 
 **A pair that retrieves nothing scores zero rather than being skipped.** The one failure an
 evaluation harness must not have is a number that goes *up* as coverage decays, and

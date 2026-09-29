@@ -8,7 +8,7 @@ silo boost                   (university+major > major > global)
         ↓
 credibility adjustment       (§10.7 — academic sources only)
         ↓
-cross-encoder rerank         (`rerankers`, CPU, top ~50 → top k)
+cross-encoder rerank         (hosted GPU route, top ~40 → top k)
         ↓
 capability state recorded    (§10.11)
 ```
