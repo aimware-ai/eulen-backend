@@ -221,6 +221,28 @@ ratio at gate time and what is live is the routing rate. Per-language *retrieval
 are `recall@k` and `nDCG@k` against the gold set, which only the Tier 1 harness computes;
 the live counterpart is the citation-verification rate split by language.
 
+**Memory follows the profile (§11.7), and three `info` log lines say how often** — none is a
+threshold, none carries a fact's text, and none needs action on its own:
+`Facts from another context withheld from a turn` (with `withheld_count` and `stored_count`)
+is how often the filter bites; `Student context changed` (with `university_changed`,
+`major_changed`) is a profile edit that really moved the student; and `Memory extraction
+skipped; the student's context changed since the turn` / `Memory extraction dropped; the
+student's context changed mid-call` are a post-turn job declining to file a fact under the
+wrong context. A student who reports "it still talks about my old
+programme" is a memory row whose `university_id`/`major_id` is null — read it in the
+panel (`depends_on: general`); the student can tie it there, or delete it.
+
+**The memory ceiling (§11.5, §32.77) has one more `info` line and one API error.** `Memory is
+full of facts the student owns; nothing was learned` (`stored_count`, `limit`) is the
+extraction judge declining because every stored fact is the student's own or one they
+corrected — a student at 200 who wrote or edited them all. `409 memory_full` on
+`POST /v1/memories` is the same student being refused; its `details` carry `limit` and
+`stored`. Neither is an incident: the ceiling is the same on every plan, nothing is lost, and
+the remedy is the student deleting an entry. A student who reports "it stopped remembering
+new things" is this — count their entries in the panel. The ceiling is `PER_USER_CEILING` in
+`eulen/memory/service.py`, a code constant rather than a setting: raising it is a decision
+about ranking cost per turn, not a tuning knob.
+
 ---
 
 ## 5. Incident procedures
@@ -983,6 +1005,14 @@ uv run alembic downgrade -1        # development only
 
 A rollback is a deploy of the previous image, not a database operation. The schema the new
 version added is one the old version ignores.
+
+**0019 (memory anchors and the ceiling's ownership marker, §11.7, §32.77)** adds
+`user_memories.university_id`, `user_memories.major_id`, `user_memories.edited_by_student_at`
+and `users.context_changed_at`, all nullable, and backfills nothing: a fact written before it
+depends on nothing, exactly as it always behaved, and no anchor is inferred from text. The
+previous version ignores the columns, so rolling the image back leaves facts that are
+anchored applying in every context again. `alembic downgrade` drops the columns and keeps
+every row.
 
 **0018 (the exact-cost ledger)** adds `ledger_lines` and nullable columns only; the held and
 charged credit columns keep their physical names. Rows written before it carry a null

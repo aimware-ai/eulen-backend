@@ -4,14 +4,22 @@
 ## Model Experience
 
 **Model-visible text:** `EXTRACTION_INSTRUCTION` below, appended as one trailing user
-message to the turn's own unchanged prefix, plus the candidate facts already held about
-the student so the judge can compare rather than guess.
+message to the turn's own unchanged prefix, plus the student's university and major as
+their profile names them (`render_profile`) and the facts already held about them that
+apply in that context, each with what it depends on, so the judge can compare rather than
+guess.
 
-**Token effect:** roughly 200 tokens of instruction plus the existing facts it is asked
-to compare against — bounded by `COMPARISON_LIMIT`, so on the order of 350 tokens on a
-turn that fires. It runs on the internal reasoning rung (§9.5) because judgement here is
-classification, not reasoning, and it is charged exactly to the triggering turn's
-retention (§18.6) rather than metered as a student-visible action.
+**Token effect:** roughly 450 tokens of instruction, about 25 for the profile, plus the
+existing facts it is asked to compare against — bounded by `COMPARISON_LIMIT`, so on the
+order of 650 tokens on a turn that fires. It runs on the internal reasoning rung (§9.5)
+because judgement here is classification, not reasoning, and it is charged exactly to the
+triggering turn's retention (§18.6) rather than metered as a student-visible action. The
+instruction grew by what teaches the judge to say what a fact depends on (§11.7); the
+answer it returns grows by one word. Its answer schema also states a fact's length bound
+(`MAX_FACT_LENGTH`, about ten tokens), the bound the panel always had (§11.5). **The
+ceiling adds nothing to the prompt:** the application, not the model, decides what happens
+at `PER_USER_CEILING` (`service.make_room`), so the judge is never asked to reason about
+capacity and a full store changes what `apply` does with an `add`, not what is asked.
 
 **KV cache effect:** none, and that is the point of the shape. §9.4's rule is that
 auxiliary calls **append, never prepend** — this replays the turn's unchanged system
@@ -33,6 +41,14 @@ reach the extractor even by a caller's mistake.
 on `messages.memory_extracted_at`, so an at-least-once retry (§24.3) finds nothing to
 claim and does nothing. A NOOP is recorded as decisively as an ADD — without that, the
 cheapest possible outcome would be the one that re-ran forever.
+
+**A fact is filed under the context it was learned in** (§11.7). The judge says what each
+fact depends on — nothing, the university, the major, or both — and `apply` turns that
+into the student's ids as their profile stands. It sees only the facts that apply in that
+context (`service.applicable_now`), so a new statement can never revise a record that
+belongs to a context the student has left. And it never sees a turn written before the
+student's last change of university or major (`stale_turn`): the profile the job reads is
+no longer the one the message was written under, so its facts cannot be anchored honestly.
 
 **Never blocking the response** (§11.3, §11.6). Nothing here runs inside a turn; the job
 is enqueued after the answer has been streamed, and a failure costs a fact rather than an
@@ -56,7 +72,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.chat.models import Message as MessageRow
 from eulen.chat.models import MessageRole
 from eulen.memory import service
-from eulen.memory.models import MemoryCategory, UserMemory
+from eulen.memory.models import (
+    MAX_FACT_LENGTH,
+    MemoryAnchor,
+    MemoryCategory,
+    StudentContext,
+    UserMemory,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -72,14 +94,27 @@ recently updated — the facts most likely to be the ones a new statement revise
 EXTRACTION_INSTRUCTION: Final = (
     "Consider only what the student said in their most recent message. Decide whether it "
     "contains a durable fact worth remembering about them — something that would still "
-    "be useful weeks from now, such as what they study, how they prefer answers, or what "
+    "be useful weeks from now, such as how they prefer answers, how they study, or what "
     "they are working toward. Passing details, the content of their question, and "
     "anything you inferred rather than were told are not durable facts.\n\n"
+    "Their university and major are kept in their profile, shown above, and the student "
+    "manages them there. Never remember either as a fact. If a remembered fact states "
+    "where or what they study and no longer matches the profile, it is out of date: mark "
+    "it superseded.\n\n"
     "Compare any such fact against what is already remembered, listed above. Then choose "
     "exactly one action: add a new fact, update an existing one that is now wrong or "
     "incomplete, mark an existing one superseded because it no longer holds, or do "
     "nothing. Doing nothing is the right answer most of the time.\n\n"
-    "Write any fact in plain language, in one sentence, as a statement about the student."
+    "For any fact you add or update, say what it depends on. Say general if it would be "
+    "just as true wherever and whatever they study: how they like answers shaped, how they "
+    "study, where they live, what they did before. Say university if it is about their "
+    "university itself: its campus, its rules, its staff. Say major if it is about their "
+    "field of study. Say university_and_major if it is about their programme there: its "
+    "courses, its instructors, its coursework. A fact that depends on where or what they "
+    "study is set aside while they study something else and returns if they come back, so "
+    "when you are unsure, say what it depends on rather than general.\n\n"
+    "Write any fact in plain language, in one sentence, as a statement about the student. "
+    "A fact about their past is written in the past tense and is general."
 )
 """§11.3's judgement, as the instruction that produces it.
 
@@ -89,6 +124,19 @@ of a question as a fact about the person who asked it. "Doing nothing is the rig
 most of the time" is there for the same reason: an extractor rewarded for finding
 something finds something on every turn, and a store that grows on every turn is the one
 §11.5's ceiling exists to bound.
+
+**Three sentences were added for §11.7, each closing a way a change of university or major
+used to go wrong.** *The profile owns university and major*: an extractor asked to remember
+"what they study" wrote "Studying Mechanical Engineering at JUST", a second copy of what
+the profile already says, which diverged the day the profile changed. The same paragraph
+tells it to retire such a copy if one exists — a row written before this rule, or typed
+into the panel — so a contradiction is repaired by the next turn instead of left to
+contaminate answers. *Say what it depends on*: the one classification that lets the
+application, not the model, decide later whether a fact still applies. It is asked for in
+the student's words about where and what they study, and told which way to err — an
+over-tied fact is set aside and returns, an under-tied one goes stale silently. *The past
+is general*: "they studied engineering for two years before transferring" is true whatever
+they study now, and is exactly what a student would want remembered across a change.
 """
 
 
@@ -115,7 +163,11 @@ class MemoryJudgement(BaseModel):
     action: MemoryAction
     content: str | None = Field(
         default=None,
-        description="The fact, in plain language, for add and update. Null otherwise.",
+        max_length=MAX_FACT_LENGTH,
+        description=(
+            f"The fact, in plain language and at most {MAX_FACT_LENGTH} characters, for add "
+            "and update. Null otherwise."
+        ),
     )
     category: MemoryCategory | None = Field(
         default=None, description="Which kind of fact this is, for add and update."
@@ -123,6 +175,13 @@ class MemoryJudgement(BaseModel):
     target_id: uuid.UUID | None = Field(
         default=None,
         description="Which existing fact update or delete applies to. Null otherwise.",
+    )
+    anchor: MemoryAnchor | None = Field(
+        default=None,
+        description=(
+            "What the fact depends on, for add and update: general, university, major or "
+            "university_and_major. Null otherwise."
+        ),
     )
 
 
@@ -158,6 +217,22 @@ def candidate_from(message: MessageRow) -> str | None:
     return content or None
 
 
+def stale_turn(message: MessageRow, context_changed_at: datetime | None) -> bool:
+    """Whether the student's university or major changed after this message was written.
+
+    Such a message was written under a context the profile no longer names, and the job that
+    reads it reads the profile as it stands now. Anchoring what it learns to that profile
+    would file a fact about the old programme under the new one, where it would be applied
+    to every answer; anchoring it to nothing would apply it everywhere. Neither is true, and
+    the honest outcome is to decline: a durable fact is one the student will say again, and a
+    wrongly filed one is applied until they notice (§11.7).
+
+    Compared on the instants alone: `context_changed_at` is set by the same transaction that
+    changes the ids, so a message stored before it is a message the change postdates.
+    """
+    return context_changed_at is not None and message.created_at < context_changed_at
+
+
 async def claim(session: AsyncSession, message_id: uuid.UUID, at: datetime) -> bool:
     """Claim a turn for extraction, or report that it was already claimed (§11.3).
 
@@ -184,15 +259,32 @@ def comparison_set(memories: Sequence[UserMemory]) -> tuple[UserMemory, ...]:
     return tuple(memories[:COMPARISON_LIMIT])
 
 
+def render_profile(university: str | None, major: str | None) -> str:
+    """The student's university and major as their profile names them, for the judge.
+
+    Stated even when absent, because "not set" is information: it tells the judge there is
+    nothing to compare a remembered fact against and nothing a new fact could be tied to.
+    """
+    return (
+        "Their profile (kept by the student, not by you): "
+        f"University: {university or 'not set'}. Major: {major or 'not set'}."
+    )
+
+
 def render_comparison(memories: Sequence[UserMemory]) -> str:
     """The existing facts, as the judge reads them.
 
     Each carries its id, because `update` and `delete` name one and a judge that could
-    not address a fact could only ever add.
+    not address a fact could only ever add — and what it depends on, so an update can keep
+    or change that deliberately rather than by not knowing it was there.
     """
     if not memories:
         return "Nothing is remembered about this student yet."
-    lines = [f"- ({memory.id}) [{memory.category.value}] {memory.content}" for memory in memories]
+    lines = [
+        f"- ({memory.id}) [{memory.category.value}; "
+        f"{MemoryAnchor.of(memory.university_id, memory.major_id).value}] {memory.content}"
+        for memory in memories
+    ]
     return "Already remembered about this student:\n" + "\n".join(lines)
 
 
@@ -203,6 +295,7 @@ async def apply(
     *,
     source_turn_id: uuid.UUID,
     existing: Sequence[UserMemory],
+    context: StudentContext,
 ) -> Outcome:
     """Carry out one judgement (§11.3).
 
@@ -210,21 +303,37 @@ async def apply(
     A model that named a fact belonging to another student, or one that has since been
     deleted, is a model whose answer is discarded — the row set is the authority and the
     judgement is a proposal about it.
+
+    `existing` is the facts that apply to the student now (`service.applicable_now`), so a
+    fact from another context is not a row the judge can name. `context` is the student's
+    present university and major: a fact the judge says depends on either is tied to the
+    student's id for it (`service.tie`), and a fact it says depends on nothing — or on
+    something the profile does not name — is tied to nothing (§11.7).
     """
     by_id = {memory.id: memory for memory in existing}
 
     if judgement.action is MemoryAction.ADD and judgement.content:
-        if len(existing) >= service.PER_USER_CEILING:
-            # At the ceiling, the least recently relevant fact makes room. Superseded
-            # rather than deleted, because this is a system-initiated resolution (§11.3).
-            await service.supersede(session, existing[-1])
-        memory = await service.add(
-            session,
-            user_id,
-            content=judgement.content,
-            category=judgement.category or MemoryCategory.PROFILE_FACT,
-            source_turn_id=source_turn_id,
-        )
+        # At the ceiling, one fact the system wrote and the student never touched makes room,
+        # superseded rather than deleted because this is a system-initiated resolution
+        # (§11.3). When there is none, `add` refuses and the judge learns nothing this turn:
+        # a student's own entries, and anything they corrected, are never given up for an
+        # inference (§32.77).
+        await service.make_room(session, user_id)
+        try:
+            memory = await service.add(
+                session,
+                user_id,
+                content=judgement.content,
+                category=judgement.category or MemoryCategory.PROFILE_FACT,
+                source_turn_id=source_turn_id,
+                anchored_to=service.tie(judgement.anchor or MemoryAnchor.GENERAL, context),
+            )
+        except service.MemoryFullError as full:
+            logger.info(
+                "Memory is full of facts the student owns; nothing was learned",
+                extra={"stored_count": full.stored, "limit": full.limit},
+            )
+            return Outcome(action=MemoryAction.NOOP)
         return Outcome(action=MemoryAction.ADD, memory=memory)
 
     if judgement.action is MemoryAction.UPDATE and judgement.content:
@@ -234,7 +343,17 @@ async def apply(
             return Outcome(action=MemoryAction.NOOP)
         return Outcome(
             action=MemoryAction.UPDATE,
-            memory=await service.edit(session, target, content=judgement.content),
+            memory=await service.edit(
+                session,
+                target,
+                content=judgement.content,
+                # Absent, the fact keeps what it depended on; a judge that says otherwise
+                # is re-filing it under the context the student is in now.
+                anchored_to=(
+                    service.tie(judgement.anchor, context) if judgement.anchor is not None else None
+                ),
+                actor=service.ACTOR_SYSTEM,
+            ),
         )
 
     if judgement.action is MemoryAction.DELETE:
@@ -248,14 +367,20 @@ async def apply(
     return Outcome(action=MemoryAction.NOOP)
 
 
-def instruction_message(memories: Sequence[UserMemory]) -> str:
+def instruction_message(
+    memories: Sequence[UserMemory], *, university: str | None, major: str | None
+) -> str:
     """The single trailing user message the judge is asked with (§9.4, §32.32).
 
     One message, appended. The turn's own system prompt and history are replayed
     unchanged in front of it, which is what keeps the prefix cached — see this module's
-    `Model Experience` block.
+    `Model Experience` block. The profile and the facts precede the instruction, which is
+    the order its "shown above" refers to.
     """
-    return f"{render_comparison(memories)}\n\n{EXTRACTION_INSTRUCTION}"
+    return (
+        f"{render_profile(university, major)}\n\n"
+        f"{render_comparison(memories)}\n\n{EXTRACTION_INSTRUCTION}"
+    )
 
 
 def now() -> datetime:

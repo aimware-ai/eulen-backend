@@ -218,7 +218,7 @@ Tables are grouped by the functional area that owns them. One package owns each 
 
 | Table | Purpose | Notable columns |
 |---|---|---|
-| `users` | One row per account. **`id` is an Eulen-owned UUID, never the identity provider's subject** (§32.67) | `id`, `email`, `email_verified_at`, `institutional_email_detected bool`, `role enum('student','teacher') null`, `display_name null`, `residence null`, `university_id null`, `major_id null`, `preferred_language enum('en','ar')`, `reasoning_default`, `council_reasoning_default`, `web_search_enabled bool`, `timezone null`, `deleted_at null` |
+| `users` | One row per account. **`id` is an Eulen-owned UUID, never the identity provider's subject** (§32.67) | `id`, `email`, `email_verified_at`, `institutional_email_detected bool`, `role enum('student','teacher') null`, `display_name null`, `residence null`, `university_id null`, `major_id null`, `context_changed_at timestamptz null` (when `university_id` or `major_id` last changed to a different entity; read only by the memory extraction job, §11.7), `preferred_language enum('en','ar')`, `reasoning_default`, `council_reasoning_default`, `web_search_enabled bool`, `timezone null`, `deleted_at null` |
 | `user_identities` | Maps an external identity onto a Eulen account; one account may hold several | `user_id`, `provider`, `provider_subject`, `linked_at` — unique on `(provider, provider_subject)` |
 | `universities`, `majors` | Normalised reference entities; free-text onboarding input resolves to one, or is stored unresolved | `id`, `canonical_name_en`, `canonical_name_ar`, `country`, `aliases text[]` |
 | `subscriptions` | Current plan state | `user_id`, `tier enum('idle','mach','escape')`, `billing_interval enum('month','year') null`, `status enum('active','past_due','paused','institutional')`, `stripe_customer_id null`, `stripe_subscription_id null`, `institution_seat_id null`, `current_period_end null` |
@@ -374,12 +374,12 @@ Onboarding is **contextual, not a wizard** (`EULEN_UX_BLUEPRINT.md` §5.3). The 
 
 ### 5.6 Changing university or major mid-use
 
-An ordinary profile update, with two backend consequences:
+An ordinary profile update, with three backend consequences:
 
 1. **Retrieval scope follows immediately** — the next turn's silo selection uses the new value; the profile/entitlement cache is invalidated on write, so nothing stale survives the change.
 2. **Eulen acknowledges the change conversationally** (`EULEN_UX_BLUEPRINT.md` §5.10). The backend emits a `profile.context_changed` signal the client renders in-thread. It is **not** a model-generated turn — generating one would spend a student's credits on a settings edit — so the copy is fixed and voice-reviewed rather than model-authored. **[DECIDED — the tone; ARCHITECTURE — §32.25 for the non-generative mechanism]**
 
-**What happens to memory entries anchored to the old university/major is `[OPEN]`** — explicitly left unresolved by `EULEN_UX_BLUEPRINT.md` §5.10 and §14, and not resolved here. §11.7 states the interim behaviour the implementation ships with, and why it is reversible under either eventual answer.
+3. **Memory follows the profile, and nothing is written to it.** `EULEN_UX_BLUEPRINT.md` §5.10 fixed the tone of this moment and left what happens to memory entries tied to the old university or major as a `[BEST-JUDGMENT]` mechanic. **Resolved 2026-09-29 (§11.7, §32.46):** each fact records the university and major it depends on, and whether it applies is computed from the profile at the moment it is read — so a change sets aside exactly the facts that belong to the context the student has left, deletes and rewrites nothing, and is undone by changing back. The edit stamps `users.context_changed_at`, which the memory extraction job reads to avoid filing a fact under a context it was not learned in. **[ARCHITECTURE — §32.46; `EULEN_UX_BLUEPRINT.md` §5.10]**
 
 ---
 
@@ -1101,13 +1101,18 @@ user_memories
   category        enum            -- 'preference' | 'profile_fact' | 'safety_sensitive'
   source_turn_id  uuid, nullable  -- provenance
   status          enum            -- 'active' | 'superseded'
+  university_id   uuid, nullable  -- the university this fact depends on; null = none (§11.7)
+  major_id        uuid, nullable  -- the major this fact depends on; null = none (§11.7)
+  edited_by_student_at timestamptz, nullable
+                                  -- when the student last corrected or re-tied it; with
+                                  -- `source_turn_id`, what makes a fact theirs (§11.5)
   embedding       vector(N)       -- pgvector, from `content`; secondary ranking only,
                                   -- never the primary record of truth
   created_at      timestamptz
   updated_at      timestamptz
 ```
 
-**[DECIDED — `EULEN_MEMORY_ARCHITECTURE.md` §2.1]**
+**[DECIDED — `EULEN_MEMORY_ARCHITECTURE.md` §2.1; the two anchor columns ARCHITECTURE — §32.46, migration 0019]**
 
 The embedding lives on the row here (unlike corpus chunks, §4.2, which separate it) because memory rows are few per user and are read as whole rows by the panel; splitting would add a join to the panel's simplest query for no benefit.
 
@@ -1116,8 +1121,10 @@ The embedding lives on the row here (unlike corpus chunks, §4.2, which separate
 After a turn completes — **never blocking the response** — an LLM call (`purpose = memory_lifecycle`, on the internal reasoning rung — §9.5) compares any candidate new fact against existing similar memories and chooses **ADD / UPDATE / DELETE / NOOP**. **[DECIDED — `EULEN_MEMORY_ARCHITECTURE.md` §2.3]**
 
 - A **user-initiated** delete from the panel is always a real, immediate `DELETE`.
-- A **system-initiated** staleness resolution sets `status = 'superseded'`, preserving an audit trail for exactly the question a student might later raise ("why does it think I'm still in my old major").
+- A **system-initiated** staleness resolution sets `status = 'superseded'`, preserving an audit trail for exactly the question a student might later raise ("why does it think I'm still in my old major"). It means the fact **stopped being true**. A fact that is true but belongs to a university or major the student has left is not superseded — it is set aside by its anchors (§11.7).
 - The lifecycle job is idempotent per `source_turn_id`, so a retried job cannot duplicate a fact.
+- The judge says what each fact it adds or revises **depends on** — nothing, the university, the major, or both — and compares a new statement only against the facts that apply in the student's present context (§11.7).
+- At `PER_USER_CEILING` the judge may supersede one fact to make room — only one the system wrote and the student never touched, preferring one set aside by a change of context, then the least recently updated — and learns nothing when there is none. A student's own entry is never given up for it (§11.5, §32.77).
 
 ### 11.4 The panel
 
@@ -1125,11 +1132,15 @@ After a turn completes — **never blocking the response** — an LLM call (`pur
 
 An edit re-embeds asynchronously; the row remains readable and rankable with its previous embedding in the interim.
 
+The panel lists **every active fact Eulen holds, applied or not**, each marked `applies_now` and naming what it depends on (`depends_on`, `university`, `major`). A fact set aside because the student moved (§11.7) is still stored, so it is still theirs to see, correct, re-tie or hard-delete. A student writing a fact says what it depends on (`depends_on`, `general` unless stated); naming a university or major the profile does not hold is refused with the request-shape `invalid_scope` (§26.3) rather than filed under nothing. Changing only what a fact depends on leaves its text and embedding alone. **A full panel refuses a new entry** (`409 memory_full`, §11.5) rather than making room by giving up another fact: the student can delete any fact, applied or set aside, and ask again.
+
 ### 11.5 Retrieval
 
 Per turn, memory retrieval is a **capped top-k selection** using hybrid keyword+vector ranking weighted by recency and relevance — **never "inject everything stored about this student."** This is what lets memory compete correctly inside the one shared, dynamically budgeted context window. **[DECIDED — `EULEN_MEMORY_ARCHITECTURE.md` §2.5]**
 
 The cap, the exact ranking weights, the embedding model and its dimensionality, the per-user stored-fact ceiling, and the extraction-prompt design are all **implementation-phase engineering**, explicitly not product decisions — tuned against §10.13's harness rather than fixed here. **[DECIDED as open engineering — `EULEN_MEMORY_ARCHITECTURE.md` §3]**
+
+**The ceiling is a bound on what a student holds, enforced at the write.** `PER_USER_CEILING` (200) counts every stored active fact — applied or set aside (§11.7) — and is checked in `memory.service.add`, the one function that writes a fact, under the student's lock (`accounts.ledger.lock_account`), so no route, job or interleaving of them can exceed it. What happens at the ceiling depends on who is writing, and the difference is the design: **a student's own entry is refused** (`409 memory_full`, with `limit` and `stored` in `details`, copy in both languages, never an upgrade prompt), because superseding a fact removes it from the panel and would destroy something the student may have wanted to satisfy a request they did not know had a price; **Eulen's own inference makes room** by superseding one fact — but only a fact the system wrote and the student never corrected or re-tied (`source_turn_id` set, `edited_by_student_at` null), one set aside by a change of context before one that applies, then the least recently updated — and **learns nothing when there is none**. Deleting a fact frees exactly one place; editing never meets the ceiling. A fact's text is bounded at 500 characters, whoever wrote it, so the ceiling bounds size as well as number. **[ARCHITECTURE — §32.77]**
 
 ### 11.6 Reliability
 
@@ -1137,11 +1148,31 @@ Writes happen after the turn, off the critical path. On the read side, **a memor
 
 Memory events (created/edited/superseded/deleted) stream to Tinybird as an append-only log; Tinybird is **never** the live store the panel reads and writes. **[DECIDED — `EULEN_MEMORY_ARCHITECTURE.md` §2.8]**
 
-### 11.7 University/major change — interim behaviour
+### 11.7 University/major change — memory follows the profile
 
-`EULEN_UX_BLUEPRINT.md` §5.10 fixes the *tone* of this moment and explicitly leaves the memory mechanics `[BEST-JUDGMENT]` and unresolved (§14). **[OPEN]**
+`EULEN_UX_BLUEPRINT.md` §5.10 fixed the *tone* of this moment and left the memory mechanics a `[BEST-JUDGMENT]` detail (§14). **Resolved 2026-09-29, at the instruction to close the item; the design below is the architecture's answer, marked so and overturnable, and it supersedes the interim this section used to describe.** **[ARCHITECTURE — §32.46]**
 
-The implementation ships with the **most reversible** interim behaviour: on a university or major change, memory rows whose `category = 'profile_fact'` and whose content references the previous value are **marked `superseded`, not deleted, and not blended**. Supersession is already the system-initiated primitive (§11.3), so this introduces no new mechanism, and either eventual answer — blend into the new context, or keep the old context distinguishable — remains fully implementable from a preserved row. Choosing to *delete* would foreclose both. This interim behaviour is recorded as an implementation detail, not as a resolution of the open item. **[ARCHITECTURE — §32.46]**
+**The rule: a fact applies only in the academic context it was learned under, and whether it does is computed from the profile at the moment it is read.** Each `user_memories` row carries the `university_id` and `major_id` it depends on — either, both, or neither (null on an axis means "does not depend on it"). A turn is shown a fact only if every axis the fact names equals the student's *current* id on that axis (`memory.service.holds`); a student with no university on file is not "at" any university, so a fact that depends on one waits until they name it. **A change of university or major writes nothing to memory.** Facts from the context the student left are not shown to the model, are still listed in the panel (§11.4), and apply again if the student returns — changing back is the whole of the undo, and a mistaken edit costs nothing. Nothing is deleted, superseded or blended: blending would invent a fact the student never stated, and `superseded` means a fact *stopped being true*, which a fact about last year's coursework did not.
+
+**Why not the interim this replaces.** It marked `profile_fact` rows superseded when their text contained the previous value, and it was never wired to the profile edit at all. Even wired it would have been unsound: a substring cannot see a fact that never names the old value ("my Statics instructor is Dr Ahmad"); it cannot match "JUST" to a fact written in Arabic, or in another spelling; a supersession is irreversible, so switching back restored nothing; and it left memory holding a second, divergent copy of what the profile already says.
+
+| Question | Answer |
+|---|---|
+| Where is the dependency recorded? | At write time, from the student's profile as it stands. The judge (§11.3) says what each fact depends on — `general`, `university`, `major`, or `university_and_major` — and the application, not the model, turns that into ids. The answer is a classification, not a memory decision: it is applied deterministically afterwards, like §8.5's precedence. |
+| Historical versus current | A fact about the past ("studied engineering for two years before transferring") is written in the past tense and depends on nothing, so it survives every change — exactly what a student would want remembered. |
+| Who owns university and major? | The profile. The judge is told never to remember either as a fact, and to retire a remembered fact that states where or what they study and no longer matches the profile (a row written before this rule, or typed into the panel), so a contradiction is repaired on the next turn rather than left to contaminate answers. |
+| Which axis does a change touch? | Only its own. A transfer keeps `major` facts; a change of major keeps `university` facts; a fact about the programme itself (`university_and_major`) needs both unchanged. |
+| The judge, after a move | It is shown only the facts that apply now, so a new statement can never revise a record that belongs to a context the student has left. |
+| A turn written before a move | The job reads the profile as it stands when it runs, so a message sent before `users.context_changed_at` would have its facts filed under the wrong context. It is declined before anything is spent; an answer the judge gave while the profile moved is dropped (and charged — the call happened). |
+| The same institution, spelled differently | Not a move. Curation aliases an uncurated row into a canonical one and a student keeps their id (§4.2); an edit that resolves to an alias of the entity already held changes nothing, emits no acknowledgement, and leaves the id — and every anchor — alone. |
+| The profile names no university when a fact is learned | The fact is not tied to one; it depends on nothing rather than on a guess. |
+| The student's own facts | Theirs to say: `depends_on` on write and on edit, `general` by default. Naming a dependency the profile cannot supply is refused (`invalid_scope`), never filed under nothing. The panel re-ties or frees any set-aside fact (§11.4). |
+| Rows that predate anchors | Null anchors: they behave exactly as they always did. None is guessed from text — the migration (0019) is expand-only and backfills nothing — and the panel can tie any of them. |
+| The ceiling | `PER_USER_CEILING` counts every stored fact, applied or set aside; a student's own entry is refused at it, and the judge may give up only an untouched inference, preferring one that is set aside (§11.5, §32.77). |
+| Privacy | A set-aside fact is stored, so the student can see and hard-delete it (§4.6) and the platform export includes it (§25.4). |
+| Cache | Region B changes when the selection changes; a change of profile changes its profile line in the same turn, so no extra invalidation exists. |
+
+Shared threads inject no memory (§16.5.1), so they are unaffected. **[ARCHITECTURE — §32.46]**
 
 ### 11.8 The write path is a security boundary
 
@@ -2244,7 +2275,7 @@ A versioned REST + SSE API under `/v1`, OpenAPI-documented by FastAPI's own sche
 | Generations | `GET /v1/generations/{id}/stream` (reattach and follow live, `Last-Event-ID`), `POST /v1/generations/{id}/cancel` (Stop, §7.9) |
 | Deep Research | `POST /v1/threads/{id}/deep-research`, `GET /v1/deep-research/{id}` |
 | Council | `POST /v1/council/sessions`, `GET /v1/council/sessions/{id}` |
-| Memory | `GET/POST /v1/memories`, `PATCH/DELETE /v1/memories/{id}` |
+| Memory | `GET/POST /v1/memories`, `PATCH/DELETE /v1/memories/{id}` — every fact carries `depends_on`, `university`, `major` and `applies_now` (§11.7) |
 | Library | `GET/POST /v1/library`, `POST /v1/library/import/{vendor}`, `DELETE /v1/library/{id}` |
 | Attachments | `POST /v1/attachments` (presigned upload), `GET /v1/attachments/{id}` |
 | Writer | `GET/POST /v1/documents`, `GET/PATCH /v1/documents/{id}`, `GET /v1/documents/{id}/revisions` |
@@ -2468,7 +2499,7 @@ Every architectural decision this document makes or carries, in one place. **Bas
 | 36 | Academic sources | Free/open-access only at MVP; **OpenAlex added**; JSTOR excluded outright; Semantic Scholar flagged | DECIDED blueprint §12.7 / EVIDENCE §10.7.1 |
 | 37 | Credibility | DOAJ positive signal, Crossref/Retraction Watch exclusion, citation/recency re-ranking | DECIDED blueprint §12.7 / ARCHITECTURE §32.40 |
 | 38 | Memory layer | Structured-primary, vector-secondary, on Supabase; bespoke, no framework | DECIDED memory arch |
-| 39 | Memory on context change | Supersede, do not delete or blend (interim, reversible) | ARCHITECTURE §32.46 |
+| 39 | Memory on context change | **Each fact records the university and major it depends on; whether it applies is computed from the profile at read time. A change writes nothing; changing back restores; nothing is deleted, superseded or blended.** Resolved 2026-09-29 | ARCHITECTURE §32.46 |
 | 40 | Memory write path | Security boundary; external content never a memory candidate | DECIDED memory arch §2.7 |
 | 41 | Deep Research stop condition | Statistical (`0.4·coverage + 0.3·consistency + 0.3·saturation`), calibrated per language; hard batch and credit ceilings | ARCHITECTURE §32.47 |
 | 42 | Council | 4 takes + cross-review + synthesis; Escape-only; own reasoning dial; same credit pool | DECIDED blueprint §7.6 |
@@ -2521,6 +2552,7 @@ Every architectural decision this document makes or carries, in one place. **Bas
 | 89 | Company-borne cost protection | Every paid dependency catalogued in its own billing unit; billed reads held step by step; a daily spend fuse per billing account; signed upload lengths | DECIDED 2026-09-27 / §18.11, §32.76 |
 | 90 | Storage allowance | 5 GB of uploads per account, across chat and Library, counted once per distinct file; the same on every plan; never an upgrade prompt | DECIDED founder 2026-09-28 / §18.11 |
 | 91 | Firecrawl's catalogued price | The extra-credit rate of the verified plan; until verified, Hobby's $5.00 per 1,000, the highest of any self-serve plan | DECIDED 2026-09-28 / §18.11 |
+| 92 | Memory ceiling | Enforced at the one write, under the student's lock. A student's own entry is **refused** (`409 memory_full`); Eulen's inference makes room only from facts the system wrote and the student never touched, else learns nothing. Size bounded too | ARCHITECTURE §32.77 / §11.5 |
 
 ---
 
@@ -2806,11 +2838,13 @@ Each record states the decision, the constraint that determines it, the alternat
 **Obligation.** The Arabic judge configuration is validated against human-scored samples and its agreement rate published before any Arabic Tier-2 number is treated as evidence.
 **Governs.** §10.13, §29.2.
 
-### 32.46 Memory on context change — supersede, interim
-**Decision.** On a university/major change, matching `profile_fact` rows are marked `superseded`, not deleted and not blended.
-**Constraint.** The upstream decision fixes only the tone of the moment and leaves the memory mechanics explicitly open. Supersession is already the system-initiated primitive, introduces no new mechanism, and keeps both eventual answers implementable. Deleting would foreclose both.
-**Status.** An interim implementation detail, not a resolution of the open item.
-**Governs.** §11.7, §33.
+### 32.46 Memory on context change — facts are anchored to the context they were learned under
+**Decision.** `user_memories` gains `university_id` and `major_id`; a fact applies only while every axis it names equals the student's current profile id on that axis. Applicability is computed at read time and nothing is written when the profile changes. The extraction judge classifies what each fact depends on (`general`, `university`, `major`, `university_and_major`), sees only the facts that apply now, is told the profile owns university and major, and writes the past as `general`. The memory panel lists every stored fact with `applies_now` and lets the student say, and change, what a fact depends on. `users.context_changed_at` lets the extraction job decline a turn written before a move.
+**Constraint.** The upstream decision fixed the tone and left the mechanics to implementation. What the mechanics must satisfy: obsolete context must not reach an answer; nothing a student said may be lost or rewritten by a settings edit; a mistaken edit must be undoable by undoing it; the student must be able to see and delete everything stored; and the answer must not depend on a model call at the moment of the change, which has no turn to charge (§18.9).
+**Alternatives ruled out.** (a) *Supersede matching rows on change* — the interim: a substring cannot see a fact that does not name the old value or match across scripts and spellings, it was never wired to the profile edit, and a supersession cannot be undone. (b) *A model call at the change that reclassifies every fact* — non-deterministic, costs a call with no turn to attribute it to, and still mutates rows irreversibly. (c) *Delete on change* — destroys what the student told Eulen and forecloses the return. (d) *Blend into the new context* — invents a fact the student never stated. (e) *Compare fact text with the profile at read time* — string matching, again. (f) *A context-version counter on the profile* — a second source of truth beside the ids that already scope retrieval (§10.5).
+**Consequences.** The rule is one predicate (`memory.service.holds`) that every read feeding the model goes through, so no path shows a fact from a context the student has left. It uses the same two ids `Silo` scopes retrieval by, so memory and grounded retrieval follow the profile by one mechanism. It is expand-only (migration 0019) and backfills nothing: existing facts depend on nothing, as they always behaved. A fact learned while the profile names no university depends on nothing rather than on a guess. Two defects found on the way were fixed with it: the per-user ceiling was tested against a list capped at twenty and so could never fire (its full resolution, including what happens at the ceiling for the panel, is §32.77), and the judge's revisions were logged as the student's.
+**Status.** Decided 2026-09-29 and overturnable, like §16.5's answers; the storage is reversible (drop the columns and every fact depends on nothing).
+**Governs.** §5.6, §11.2–§11.7, §26.2.
 
 ### 32.47 Deep Research stop condition
 **Decision.** A statistical confidence signal from term statistics alone, calibrated per language, with hard batch and credit ceilings.
@@ -3076,6 +3110,13 @@ rather than leaving it to whichever phase notices.
 **Accepted consequence.** A tripped account degrades what it serves for the rest of the day, for every student; ceilings must be raised as the paying cohort grows, and `OPERATIONS.md` §7 says when.
 **Governs.** §16.4.1, §18.9, §18.11, §25.2, §25.3, §32.73.
 
+### 32.77 The memory ceiling is enforced at the write, refuses a student, and never gives up what a student owns
+**Decision.** `PER_USER_CEILING` (200 stored active facts, applied or set aside) is enforced in `memory.service.add` — the one function that writes a fact — under the student's per-account lock, so the count and the insert are one decision per student. At the ceiling: **a student's own entry (`POST /v1/memories`) is refused, `409 memory_full`, carrying `limit` and `stored`, and nothing is written or given up.** **Eulen's own inference (the extraction judge) may make room, but only by superseding a fact the system wrote and the student never touched** (`source_turn_id` set and `edited_by_student_at` null), preferring one set aside by a change of context (§11.7), then the least recently updated; with no such fact it learns nothing that turn. A student's edit or re-tie marks a fact theirs. A fact's text is bounded (`MAX_FACT_LENGTH`, 500) whoever wrote it. **[ARCHITECTURE — 2026-09-29]**
+**Constraint.** The ceiling existed only in the judge's path — tested against a list capped at twenty, so it never fired — and the panel wrote past it without knowing it was there. What a bound on a student's own data must satisfy: it cannot be bypassed by any writer or interleaving; it cannot destroy something the student asked Eulen to keep to satisfy a request they did not know had a price; a superseded fact leaves the panel, so "superseded" is destruction from the student's point of view; and the student must always have a remedy they control.
+**Ruled out.** (a) *Evict for the panel too* — the student asked for this fact, and quietly superseding another to place it removes a fact they may have wanted from the only surface they can see. (b) *Evict the least recently used fact of any kind for the judge* — the judge's guess would outrank a student's own words on age alone. (c) *Never evict; the judge learns nothing at the ceiling* — an active student would stop being learned about at exactly the point Eulen knows them best, when an untouched inference is the cheapest thing in the store to lose. (d) *Check in each route and job* — three writers and a fourth added later; `tests/eulen/memory/test_ceiling.py` holds that nothing but `add` constructs a memory as a property of the source. (e) *A database trigger or check constraint* — application logic in the database, ruled out by §32.67; the row lock on the student (`accounts.ledger.lock_account`, the mutex admissions already use) is portable Postgres. (f) *A count column on `users`* — a second source of truth to keep in step with the rows it counts. (g) *Counting only facts that apply* — a fact from a context the student left is still a row, stored and theirs (§11.7).
+**Consequences.** Superseded facts do not count, so a student's remedy is real (a hard delete frees exactly one place) and the audit trail of facts the system gave up is retained under §4.17's indefinite retention: what is bounded is what the student holds, not what history keeps. The same ceiling on every tier, so never an upgrade prompt. Editing never meets the ceiling (it changes a row, it does not add one). The judge's prompt is unchanged: the application decides what a full store means, so the model is never asked to reason about capacity. `users` is locked for the length of a memory write's transaction, exactly as an admission locks it; no memory write takes another lock, so the pair cannot deadlock.
+**Governs.** §11.3–§11.5, §26.3.
+
 ## 33. Open Items
 
 The founder decision round of **2026-08-21** closed nine of the sixteen items this register previously carried, and changed the character of the rest. What remains divides into two kinds, and conflating them is how an open item stops being tracked:
@@ -3108,7 +3149,7 @@ The founder decision round of **2026-08-21** closed nine of the sixteen items th
 | 1 | ~~**Elicit's actual licensing terms and cost for an embedded, multi-user product**~~ | **CLOSED by founder decision, 2026-09-18 — Elicit is removed as a dependency and as a candidate.** Elicit never answered the Enterprise-plan enquiry; its remaining commercial plans do not meet Eulen's production requirements and there is no usable free API plan. The question is therefore moot rather than open: there is no contract to establish. **The pre-re-peg Deep Research weight loses its basis with it** — that number was `$49/month ÷ an assumed 100 calls/month`, the seat it amortised is not being bought, and the weight was re-pegged to **≈663** on 2026-09-22, then removed on 2026-09-27 | Nothing. It previously blocked item 2 | **Closed, and the bookkeeping is done**: the `ElicitProvider` module, its `elicit_api_key` setting, its `pacing.POLICIES` row and every directly related reference, test and stale doc mention were removed in a dedicated dead-code cleanup. Item 2 is closed too: Deep Research is charged its exact calls (§12.5) |
 | 2 | ~~**Numeric "limited" Deep Research allowance on Mach**~~ | **CLOSED by founder decision, 2026-09-27 — one run per rolling 5 days** (§12.4) | Nothing | Enforced by `deep_research_mach_run_cap_per_5d`; a run is charged its exact cost against Mach's windows besides |
 | 3 | **Arabic-*specialist* index access** | **Narrowed, not closed** (§10.7.1). The free path exists and is in MVP — DOAJ and OpenAlex, both verified by live call 2026-08-21. What remains unreachable is e-Marefa, Shamaa and Arcif, all subscription or negotiated with no public API found | Nothing today. Arabic academic grounding works through the free path with local language verification | A licensing conversation, if depth of Arabic coverage ever justifies one. Same class as Scopus/IEEE/ScienceDirect |
-| 4 | **Memory handling on university/major change** | Tone decided upstream, mechanics deliberately left open (`EULEN_UX_BLUEPRINT.md` §5.10, §14) | Nothing — §11.7 ships the reversible interim (supersede, neither delete nor blend) | A product decision; either eventual answer is implementable from a preserved row |
+| 4 | ~~**Memory handling on university/major change**~~ | **CLOSED 2026-09-29.** Facts are anchored to the university and major they were learned under; whether one applies is computed from the profile at read time, so a change writes nothing and changing back restores (§11.7, §32.46) | Nothing | — |
 | 5 | ~~**Bucket capacities, if `w_aux` measures high**~~ | **CLOSED by founder decision, 2026-09-27.** The capacities are re-decided against an exact worst-case bound (§18.1) and `w_aux` is superseded | Nothing | — |
 | 6 | **Study-group usage attribution and permission model** | Resolved **here** (§16.5, §32.55) after being deferred by `EULEN_UX_BLUEPRINT.md` §7.7. Creation tier, membership tier and invite model are now founder-decided; these two are not | Nothing | Listed so it reads as answered-by-this-document rather than assumed. Overturnable |
 | 8 | ~~**Per-tier web-search caps**~~ | **CLOSED by founder decision, 2026-09-27** — Idle 13 / 45, Mach 34 / 112, Escape 83 / 270 credits (§18.1, §18.2), inside the worst-case bound | Nothing | — |

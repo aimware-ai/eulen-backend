@@ -70,11 +70,27 @@ user_memories
                                    -- the precedence field — see §2.4
   source_turn_id  uuid, nullable  -- provenance: which conversation turn produced this
   status          enum            -- 'active' | 'superseded'
+  university_id   uuid, nullable  -- the university this fact depends on; null = none
+  major_id        uuid, nullable  -- the major this fact depends on; null = none
+  edited_by_student_at timestamptz, nullable
+                                  -- when the student last corrected or re-tied it
   embedding       vector(N)       -- pgvector, generated from `content`; secondary
                                    -- index only, never the primary record of truth
   created_at      timestamptz
   updated_at      timestamptz
 ```
+
+*`university_id` and `major_id` were added on 2026-09-29 (`EULEN_BACKEND_ARCHITECTURE.md`
+§11.7, §32.46), resolving the one thing this document did not settle: what happens to a
+student's facts when they change university or major. A fact applies only while the
+student's profile still names the university and major it depends on — computed when it is
+read, so a change writes nothing and changing back restores everything. Null on an axis
+means the fact does not depend on it, so every fact written before the columns existed,
+and every preference, behaves exactly as this document describes.
+`edited_by_student_at` was added the same day with the per-user ceiling's resolution
+(`EULEN_BACKEND_ARCHITECTURE.md` §11.5, §32.77): the ceiling is enforced where a fact is
+written, refuses a student's own entry, and lets the extraction judge give up only a fact
+the system wrote and the student never touched.*
 
 Supabase already ships pgvector natively — this requires zero new database
 technology, no new deployment target, no new service to operate. This is the
@@ -108,7 +124,10 @@ regardless of this internal lifecycle. A **system-initiated** staleness
 resolution marks the old row `status = 'superseded'` rather than deleting it —
 preserving an audit trail for exactly the kind of question a student might later
 raise ("why does it think I'm still in my old major") — the same instinct this
-codebase already applies to legal-page version history.
+codebase already applies to legal-page version history. `superseded` means the
+fact stopped being true; a fact that is still true but belongs to a university
+or major the student has since left is not superseded, it is simply not applied
+(§2.1's anchors).
 
 ### 2.4 Precedence: the gap every evaluated system shares, and how Eulen closes it
 

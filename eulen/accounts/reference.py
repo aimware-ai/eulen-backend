@@ -29,6 +29,7 @@ from __future__ import annotations
 import logging
 import re
 import unicodedata
+import uuid
 from typing import Final, TypeVar
 
 from sqlalchemy import or_, select
@@ -129,6 +130,30 @@ class ReferenceResolver:
             .limit(1)
         )
         return found.scalars().first()
+
+    async def same(
+        self, entity: type[Entity], previous_id: uuid.UUID | None, resolved: Entity
+    ) -> bool:
+        """Whether `resolved` is the entity a student already holds, however it is spelled.
+
+        Two rows can be one institution: curation folds an uncurated row into a canonical
+        one by adding its `match_key` to the canonical row's aliases, and a student keeps
+        the id they had (module docstring). So an edit that resolves to a different id is
+        not always a change — re-saving the spelling they typed a year ago now reaches the
+        curated row, and reading that as a move to a new university would announce a
+        change that did not happen and set aside everything tied to the old one (§11.7).
+
+        Same when the ids match, or when either row's key is an alias of the other's. No
+        fuzzy matching, for the reason the module docstring gives.
+        """
+        if previous_id is None:
+            return False
+        if previous_id == resolved.id:
+            return True
+        previous = await self._session.get(entity, previous_id)
+        if previous is None:  # pragma: no cover — a held id is a real foreign key
+            return False
+        return previous.match_key in resolved.aliases or resolved.match_key in previous.aliases
 
     async def resolve(self, entity: type[Entity], value: str) -> Entity:
         """Return the entity `value` names, creating an uncurated row if none matches.

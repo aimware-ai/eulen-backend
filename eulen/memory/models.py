@@ -27,11 +27,22 @@ a real `DELETE` — never a soft flag. A *system*-initiated staleness resolution
 might later raise ("why does it think I'm still in my old major"). That is not an
 exception to the hard-delete rule; it is a different operation with a different actor, and
 the enum exists to keep them distinguishable.
+
+**A third state that is neither: a fact that holds, but not here** (§11.7, §32.46). A fact
+about a student's Statics section is true of them for as long as they study that, and
+false to apply to them once they study something else — without ever having been wrong.
+So it is not superseded (nothing about it stopped being true) and not deleted (it is still
+theirs, and they may come back). Each fact instead carries the university and major it was
+learned under, and whether it applies is computed from the student's profile at the moment
+it is read (`service.holds`), the way dormancy is everywhere else in this backend (§32.58).
+A change of university or major therefore writes nothing to this table, and changing back
+restores exactly what was there.
 """
 
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from typing import Final
@@ -41,6 +52,13 @@ from sqlalchemy import Enum, ForeignKeyConstraint, Index, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from eulen.data.base import Base, UserScopedMixin
+
+MAX_FACT_LENGTH: Final = 500
+"""The most characters one remembered fact may hold, whoever wrote it (§11.5).
+
+The panel has always capped a student's own entry at this; the extraction judge's did not,
+so the per-user ceiling bounded how many facts there could be and nothing bounded how large.
+One constant for both keeps the bound a property of the store rather than of a route."""
 
 EMBEDDING_DIMENSIONS: Final = 1024
 """The dimensionality of `user_memories.embedding` (§11.2's `vector(N)`, §32.14).
@@ -75,8 +93,9 @@ class MemoryCategory(StrEnum):
     on. Outranks default behaviour and nothing else (§8.5)."""
 
     PROFILE_FACT = "profile_fact"
-    """Something true about the student. What §11.7's interim behaviour supersedes on a
-    university or major change, rather than deleting or blending (§32.46)."""
+    """Something true about the student — a habit, a strength, where they live, what they
+    did before. Their university and major are not this: the profile holds those, and
+    memory never restates them (§11.7)."""
 
     SAFETY_SENSITIVE = "safety_sensitive"
     """A fact adjacent to a guardrail. **Never acted on where it would conflict with
@@ -90,6 +109,64 @@ class MemoryStatus(StrEnum):
     ACTIVE = "active"
     SUPERSEDED = "superseded"
     """Set by the system, never by the student, and never in place of their delete."""
+
+
+class MemoryAnchor(StrEnum):
+    """What a fact depends on: the academic context it was learned under (§11.7).
+
+    Four values, because a student's context has two independent axes and a fact can depend
+    on either, both or neither. It is a *vocabulary*, not a stored column: what is stored is
+    the pair of ids (`UserMemory.university_id`, `major_id`), and `of` derives this from them,
+    so the two can never disagree. Its values are the words the extraction judge is asked
+    for and the panel API accepts.
+    """
+
+    GENERAL = "general"
+    """True wherever and whatever the student studies — how they like answers shaped, how
+    they study, where they live, what they did before. Applies in every context."""
+
+    UNIVERSITY = "university"
+    """About their university itself — its campus, rules, staff. Applies while they are
+    at that university, whatever they study there."""
+
+    MAJOR = "major"
+    """About their field of study. Applies while they study that major, wherever."""
+
+    UNIVERSITY_AND_MAJOR = "university_and_major"
+    """About their programme at that university — its courses, instructors, coursework.
+    Applies only while both are unchanged."""
+
+    @property
+    def ties_university(self) -> bool:
+        return self in (MemoryAnchor.UNIVERSITY, MemoryAnchor.UNIVERSITY_AND_MAJOR)
+
+    @property
+    def ties_major(self) -> bool:
+        return self in (MemoryAnchor.MAJOR, MemoryAnchor.UNIVERSITY_AND_MAJOR)
+
+    @staticmethod
+    def of(university_id: uuid.UUID | None, major_id: uuid.UUID | None) -> MemoryAnchor:
+        """The anchor a stored pair of ids expresses."""
+        if university_id is not None and major_id is not None:
+            return MemoryAnchor.UNIVERSITY_AND_MAJOR
+        if university_id is not None:
+            return MemoryAnchor.UNIVERSITY
+        if major_id is not None:
+            return MemoryAnchor.MAJOR
+        return MemoryAnchor.GENERAL
+
+
+@dataclass(frozen=True, slots=True)
+class StudentContext:
+    """Where a student is studying now: the two profile ids a fact can be anchored to.
+
+    The same two ids `Silo` scopes retrieval by (§10.5), so memory and grounded retrieval
+    follow the profile by one mechanism and cannot disagree about which context is current.
+    Either may be absent — every profile field is independently optional (§5.4).
+    """
+
+    university_id: uuid.UUID | None = None
+    major_id: uuid.UUID | None = None
 
 
 def _enum(python_type: type[StrEnum], name: str) -> Enum:
@@ -108,6 +185,12 @@ class UserMemory(Base, UserScopedMixin):
     __tablename__ = "user_memories"
     __table_args__ = (
         ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_user_memories_user_id_users"),
+        ForeignKeyConstraint(
+            ["university_id"],
+            ["universities.id"],
+            name="fk_user_memories_university_id_universities",
+        ),
+        ForeignKeyConstraint(["major_id"], ["majors.id"], name="fk_user_memories_major_id_majors"),
         # The panel and the per-turn retrieval both read "this student's active facts",
         # which is the only query shape this table has (§11.4, §11.5).
         Index("ix_user_memories_user_id_status", "user_id", "status"),
@@ -145,6 +228,44 @@ class UserMemory(Base, UserScopedMixin):
     status: Mapped[MemoryStatus] = mapped_column(
         _enum(MemoryStatus, "memory_status"), nullable=False
     )
+
+    university_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    major_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The university and the major this fact is anchored to, or null for neither (§11.7).
+
+    **Null means "does not depend on it", never "unknown".** A fact anchored to a university
+    applies only while the student's profile names that same university; a null axis
+    applies whatever the profile says, so a row with both null — every row written before
+    anchors existed, every preference — behaves exactly as it always did.
+
+    **Ids, not names**, for the reason `Silo` holds ids: a name is spelled three ways in two
+    scripts, and `ReferenceResolver` exists so that all of them reach one row. Comparing ids
+    is what makes "Jordan University of Science and Technology" and "جامعة العلوم والتكنولوجيا
+    الأردنية" the same context without this module knowing either.
+
+    **Written once, from the profile as it stands when the fact is learned or the student
+    says otherwise** — never rewritten when the profile changes. That is the property that
+    makes a change of university or major a read-side event only: nothing here is mutated,
+    so changing back restores exactly what was there, and a mistaken edit costs nothing.
+
+    Foreign keys with no cascade: a reference entity is never deleted (§4.2), and a fact
+    whose anchor silently became null would turn a specific fact into a universal one.
+    """
+
+    edited_by_student_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the student last corrected this fact or changed what it depends on, or null if
+    they never have (§11.5).
+
+    What makes a fact the student has touched theirs. A fact they wrote has no
+    `source_turn_id`; a fact Eulen learned and they then rewrote, or freed from a context
+    they had left, has one and this. Together they draw the line the ceiling honours: when
+    the store is full the extraction judge may supersede a fact **only if the system wrote
+    it and the student never touched it** (`service.evictable`). A student's own words, and
+    anything they took the trouble to correct, are never given up to make room for something
+    Eulen inferred.
+
+    Set by the student's edits only — the judge revising its own fact leaves it null.
+    """
 
     embedding: Mapped[list[float] | None] = mapped_column(
         Vector(EMBEDDING_DIMENSIONS), default=None

@@ -25,7 +25,7 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from eulen.chat.models import (
     GenerationStatus,
@@ -36,6 +36,7 @@ from eulen.chat.models import (
     TurnRequestStatus,
 )
 from eulen.knowledge.scope import ScopeKind
+from eulen.memory.models import MAX_FACT_LENGTH, MemoryAnchor
 from eulen.workspace.diagrams import InlineDiagram
 
 TurnText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -371,7 +372,17 @@ class GenerationResponse(BaseModel):
 
 
 class MemoryResponse(BaseModel):
-    """One remembered fact, as the panel renders it (§11.4)."""
+    """One remembered fact, as the panel renders it (§11.4, §11.7).
+
+    **The panel lists every fact Eulen still holds, and says which of them it is using.**
+    `applies_now` is false for a fact that depends on a university or major the student is
+    no longer in: it is kept, it is theirs to correct or delete, and it applies again if they
+    return — but it is not shown to the model while they are elsewhere. `depends_on` says
+    what it depends on and `university` and `major` name those, in the student's language, so
+    a client can group such facts and say "from when you were at …" without a second call.
+    All three describe the fact; none is a setting the client may write except through
+    `MemoryCreate` and `MemoryPatch`'s `depends_on`.
+    """
 
     model_config = ConfigDict(frozen=True)
 
@@ -380,6 +391,10 @@ class MemoryResponse(BaseModel):
     category: str
     created_at: datetime
     updated_at: datetime
+    depends_on: MemoryAnchor
+    university: str | None
+    major: str | None
+    applies_now: bool
 
 
 class MemoryCreate(BaseModel):
@@ -389,19 +404,46 @@ class MemoryCreate(BaseModel):
     a client that could set it could file a fact as `safety_sensitive`, which is the one
     value with a precedence implication. A student's own entry is a `preference` — what
     they are telling Eulen is what they want it to know.
+
+    `depends_on` is what the student says the fact depends on (§11.7), `general` unless they
+    say otherwise: Eulen decides this for facts it learns from a conversation, and the
+    student decides it for facts they write. Naming a university or major the profile does
+    not yet hold is refused rather than filed under nothing.
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    content: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    content: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_FACT_LENGTH)
+    ]
+    depends_on: MemoryAnchor = MemoryAnchor.GENERAL
 
 
 class MemoryPatch(BaseModel):
-    """`PATCH /v1/memories/{id}` — editing a fact's text (§11.4)."""
+    """`PATCH /v1/memories/{id}` — editing a fact's text, what it depends on, or both.
+
+    `depends_on` re-files the fact under the student's present university and major (or
+    under neither): a fact that no longer applies because they moved, but is still true of
+    them, is brought back with `general` or re-tied to where they are now. At least one field
+    is required, because an edit that changes nothing is a request that misunderstood the
+    route.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
-    content: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    content: (
+        Annotated[
+            str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_FACT_LENGTH)
+        ]
+        | None
+    ) = None
+    depends_on: MemoryAnchor | None = None
+
+    @model_validator(mode="after")
+    def _names_something_to_change(self) -> MemoryPatch:
+        if self.content is None and self.depends_on is None:
+            raise ValueError("A memory edit changes its text, what it depends on, or both.")
+        return self
 
 
 class MemoryPage(BaseModel):

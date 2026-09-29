@@ -17,9 +17,12 @@ import pytest
 from fastapi import FastAPI, status
 from sqlalchemy import select
 
+from eulen.accounts.copy import MEMORY_FULL
 from eulen.chat.models import Generation, GenerationStatus, Message, MessageRole
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
 from eulen.chat.streaming import EventKind
+from eulen.memory import service as memory_service
+from eulen.memory.models import MAX_FACT_LENGTH
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.chat.conftest import ANSWER, answering, failing, install
 
@@ -30,7 +33,10 @@ pytestmark = pytest.mark.usefixtures("answering_api")
 
 @pytest.fixture
 async def student(api: httpx2.AsyncClient, identity: StubIdentityProvider) -> uuid.UUID:
-    identity.issue(TOKEN)
+    # A subject of the test's own: §6.4's per-principal limiter counts in a one-minute Redis
+    # window that outlives the test's database, so a module whose tests each send dozens of
+    # requests as one persona pours them into a single window (`signed_in_fresh`).
+    identity.issue(TOKEN, subject=f"{TOKEN}-{uuid.uuid4().hex}")
     response = await api.get("/v1/me", headers=bearer(TOKEN))
     assert response.status_code == status.HTTP_200_OK
     return uuid.UUID(response.json()["id"])
@@ -494,6 +500,244 @@ async def test_another_students_memory_is_not_reachable(
     response = await api.delete(f"/v1/memories/{created.json()['id']}", headers=bearer("intruder"))
 
     assert response.status_code == status.HTTP_404_NOT_FOUND
+
+
+# ------------------------------- the memory panel and the context it follows (§11.7) ---
+
+
+async def _profile(api: httpx2.AsyncClient, **fields: str) -> None:
+    response = await api.patch("/v1/me/profile", json=fields, headers=bearer(TOKEN))
+    assert response.status_code == status.HTTP_200_OK, response.text
+
+
+async def _panel(api: httpx2.AsyncClient) -> dict[str, dict[str, Any]]:
+    listed = await api.get("/v1/memories", headers=bearer(TOKEN))
+    assert listed.status_code == status.HTTP_200_OK
+    return {row["content"]: row for row in listed.json()["memories"]}
+
+
+async def test_a_fact_written_for_the_students_university_is_set_aside_when_they_move(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """§11.7 from the student's side: nothing they wrote is lost or rewritten, the panel says
+    which facts Eulen is not using and why, and moving back is enough to bring them back."""
+    await _profile(api, university="JUST")
+    created = await api.post(
+        "/v1/memories",
+        json={"content": "The library closes at ten", "depends_on": "university"},
+        headers=bearer(TOKEN),
+    )
+    assert created.status_code == status.HTTP_201_CREATED
+    assert created.json()["depends_on"] == "university"
+    assert created.json()["university"] == "JUST"
+    assert created.json()["major"] is None
+    assert created.json()["applies_now"] is True
+
+    await _profile(api, university="Yarmouk University")
+    moved = (await _panel(api))["The library closes at ten"]
+    assert moved["applies_now"] is False, "held, and not applied"
+    assert moved["university"] == "JUST", "and it says what it depends on"
+
+    await _profile(api, university="JUST")
+    assert (await _panel(api))["The library closes at ten"]["applies_now"] is True
+
+
+async def test_a_fact_that_depends_on_nothing_applies_wherever_the_student_is(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    created = await api.post(
+        "/v1/memories", json={"content": "I live in Irbid"}, headers=bearer(TOKEN)
+    )
+    assert created.json()["depends_on"] == "general"
+
+    await _profile(api, university="Yarmouk University", major="Physics")
+
+    assert (await _panel(api))["I live in Irbid"]["applies_now"] is True
+
+
+async def test_a_fact_cannot_depend_on_a_university_the_profile_does_not_name(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """Filed anyway, it would claim to depend on something while depending on nothing, and
+    be applied to every answer. Refused with the request-shape error, and nothing stored."""
+    response = await api.post(
+        "/v1/memories",
+        json={"content": "The library closes at ten", "depends_on": "university"},
+        headers=bearer(TOKEN),
+    )
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert response.json()["error"]["code"] == "invalid_scope"
+    assert await _panel(api) == {}
+
+
+async def test_a_fact_can_only_depend_on_a_word_that_exists(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    response = await api.post(
+        "/v1/memories",
+        json={"content": "x", "depends_on": "campus"},
+        headers=bearer(TOKEN),
+    )
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+async def test_a_fact_set_aside_by_a_move_can_be_brought_back_or_re_tied(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """The student's remedy for a fact that is still true of them: say so, from the panel.
+    `general` frees it from the context it was learned in; naming the university re-ties it
+    to the one they are at now."""
+    await _profile(api, university="JUST")
+    freed = await api.post(
+        "/v1/memories",
+        json={"content": "I study best at night", "depends_on": "university"},
+        headers=bearer(TOKEN),
+    )
+    retied = await api.post(
+        "/v1/memories",
+        json={"content": "Office hours are on Sundays", "depends_on": "university"},
+        headers=bearer(TOKEN),
+    )
+    await _profile(api, university="Yarmouk University")
+    assert (await _panel(api))["I study best at night"]["applies_now"] is False
+
+    brought_back = await api.patch(
+        f"/v1/memories/{freed.json()['id']}",
+        json={"depends_on": "general"},
+        headers=bearer(TOKEN),
+    )
+    moved_with_them = await api.patch(
+        f"/v1/memories/{retied.json()['id']}",
+        json={"depends_on": "university"},
+        headers=bearer(TOKEN),
+    )
+
+    assert brought_back.json()["depends_on"] == "general"
+    assert brought_back.json()["university"] is None
+    assert brought_back.json()["applies_now"] is True
+    assert brought_back.json()["content"] == "I study best at night", "the words are untouched"
+    assert moved_with_them.json()["university"] == "Yarmouk University"
+    assert moved_with_them.json()["applies_now"] is True
+
+
+async def test_a_fact_set_aside_by_a_move_can_still_be_deleted(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """§4.6: a real delete, for a fact that is not being applied as much as for one that is.
+    A stored fact the student could not reach would not be theirs."""
+    await _profile(api, university="JUST")
+    created = await api.post(
+        "/v1/memories",
+        json={"content": "The library closes at ten", "depends_on": "university"},
+        headers=bearer(TOKEN),
+    )
+    await _profile(api, university="Yarmouk University")
+
+    removed = await api.delete(f"/v1/memories/{created.json()['id']}", headers=bearer(TOKEN))
+
+    assert removed.status_code == status.HTTP_204_NO_CONTENT
+    assert await _panel(api) == {}
+
+
+async def test_an_edit_must_change_something(api: httpx2.AsyncClient, student: uuid.UUID) -> None:
+    created = await api.post("/v1/memories", json={"content": "x"}, headers=bearer(TOKEN))
+
+    response = await api.patch(
+        f"/v1/memories/{created.json()['id']}", json={}, headers=bearer(TOKEN)
+    )
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+async def test_re_tying_a_fact_to_a_context_the_profile_lacks_is_refused(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    created = await api.post("/v1/memories", json={"content": "x"}, headers=bearer(TOKEN))
+
+    response = await api.patch(
+        f"/v1/memories/{created.json()['id']}",
+        json={"depends_on": "major"},
+        headers=bearer(TOKEN),
+    )
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert (await _panel(api))["x"]["depends_on"] == "general", "and nothing changed"
+
+
+# --------------------------------------------- the memory ceiling, from the panel ---
+
+
+async def test_an_entry_past_the_ceiling_is_refused_and_the_student_can_make_room(
+    api: httpx2.AsyncClient, student: uuid.UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§11.5, §32.77: the student asked for this fact, so it is refused rather than paid for
+    by quietly giving up another. The refusal carries the numbers and the one remedy they
+    control, and deleting a fact is enough to try again — no allowance is carried over."""
+    monkeypatch.setattr(memory_service, "PER_USER_CEILING", 2)
+    created = {}
+    for content in ("first", "second"):
+        response = await api.post("/v1/memories", json={"content": content}, headers=bearer(TOKEN))
+        assert response.status_code == status.HTTP_201_CREATED
+        created[content] = response.json()["id"]
+
+    refused = await api.post("/v1/memories", json={"content": "third"}, headers=bearer(TOKEN))
+
+    assert refused.status_code == status.HTTP_409_CONFLICT
+    error = refused.json()["error"]
+    assert error["code"] == "memory_full"
+    assert error["details"] == {"limit": 2, "stored": 2}
+    assert error["message"] == MEMORY_FULL.en
+    assert set(await _panel(api)) == {"first", "second"}, "nothing was written or given up"
+
+    removed = await api.delete(f"/v1/memories/{created['first']}", headers=bearer(TOKEN))
+    assert removed.status_code == status.HTTP_204_NO_CONTENT
+    retried = await api.post("/v1/memories", json={"content": "third"}, headers=bearer(TOKEN))
+    assert retried.status_code == status.HTTP_201_CREATED
+    assert set(await _panel(api)) == {"second", "third"}
+
+
+async def test_the_ceiling_refusal_is_in_the_students_language(
+    api: httpx2.AsyncClient, student: uuid.UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§22.1: no English-only error path, including this one."""
+    monkeypatch.setattr(memory_service, "PER_USER_CEILING", 1)
+    await api.post("/v1/memories", json={"content": "first"}, headers=bearer(TOKEN))
+    await api.patch("/v1/me/preferences", json={"preferred_language": "ar"}, headers=bearer(TOKEN))
+
+    refused = await api.post("/v1/memories", json={"content": "second"}, headers=bearer(TOKEN))
+
+    assert refused.status_code == status.HTTP_409_CONFLICT
+    assert refused.json()["error"]["message"] == MEMORY_FULL.ar
+
+
+async def test_editing_a_fact_never_meets_the_ceiling(
+    api: httpx2.AsyncClient, student: uuid.UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An edit changes a row, it does not add one: a full store is still fully editable."""
+    monkeypatch.setattr(memory_service, "PER_USER_CEILING", 1)
+    created = await api.post("/v1/memories", json={"content": "first"}, headers=bearer(TOKEN))
+
+    edited = await api.patch(
+        f"/v1/memories/{created.json()['id']}",
+        json={"content": "first, corrected"},
+        headers=bearer(TOKEN),
+    )
+
+    assert edited.status_code == status.HTTP_200_OK
+    assert edited.json()["content"] == "first, corrected"
+
+
+async def test_a_fact_longer_than_the_bound_is_refused_before_it_is_stored(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    response = await api.post(
+        "/v1/memories", json={"content": "x" * (MAX_FACT_LENGTH + 1)}, headers=bearer(TOKEN)
+    )
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert await _panel(api) == {}
 
 
 # ------------------------------------------------------------------------ events ---

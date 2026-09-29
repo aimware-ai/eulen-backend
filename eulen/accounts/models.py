@@ -281,6 +281,22 @@ class User(Base):
         default=None,
     )
 
+    context_changed_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When `university_id` or `major_id` last changed to a different entity, or null if it
+    never has (§11.7).
+
+    Written by `service.apply_profile_edit` and read by exactly one thing: the memory
+    extraction job. That job runs after a turn and reads the profile as it stands when it
+    runs, so a student who changes university between sending a message and the job picking
+    it up would have a fact from the old context anchored to the new one. A message that
+    predates this instant was written under a context the profile no longer names, and its
+    facts cannot be anchored truthfully — so the job declines them (`lifecycle.stale_turn`).
+
+    Set on any change of either id, including setting one for the first time and clearing
+    one; an edit that resolves to the entity already held is not a change and leaves it
+    alone.
+    """
+
     preferred_language: Mapped[Language] = mapped_column(
         _enum(Language, "user_language"),
         server_default=text(f"'{DEFAULT_LANGUAGE.value}'"),

@@ -42,6 +42,7 @@ from eulen.accounts.copy import (
     EMAIL_UNVERIFIED,
     EXCEEDS_WINDOW,
     EXCEEDS_WINDOW_WITH_OVERAGE,
+    MEMORY_FULL,
     NO_BILLING_ACCOUNT,
     NOT_EDITABLE,
     NOT_ENTITLED,
@@ -215,6 +216,14 @@ class ErrorCode(StrEnum):
     founder, 2026-08-21]**, so this never means "you have uploaded too much" and never becomes
     an upgrade prompt. Caps are published by `GET /v1/capabilities/attachments`, so a client
     that read it cannot produce this."""
+
+    MEMORY_FULL = "memory_full"
+    """A fact the student wrote, refused at the per-user memory ceiling (§11.5, §32.77).
+
+    Carries `limit` and `stored` in `details`. Distinct from `storage_full`, which is bytes
+    of uploads, and from `window_exhausted`: nothing resets on its own, and the remedy is the
+    student's — delete a fact, which the panel lists whether or not Eulen is using it. The
+    same ceiling on every tier, so never an upgrade prompt."""
 
     CONFIRMATION_REQUIRED = "confirmation_required"
     """§12.2's server-enforced Deep Research precondition: the request did not carry
@@ -680,6 +689,20 @@ def storage_full(*, allowance_bytes: int, stored_bytes: int) -> ApiError:
         status.HTTP_413_CONTENT_TOO_LARGE,
         copy=STORAGE_FULL,
         details={"allowance_bytes": allowance_bytes, "stored_bytes": stored_bytes},
+    )
+
+
+def memory_full(*, limit: int, stored: int) -> ApiError:
+    """A fact the student wrote, refused because they already hold `limit` of them.
+
+    `409`: the request is well-formed and the store's state refuses it, like `queue_full`.
+    Nothing was written, and nothing else was given up to make room — the copy's remedy is
+    the student's to take."""
+    return ApiError(
+        ErrorCode.MEMORY_FULL,
+        status.HTTP_409_CONFLICT,
+        copy=MEMORY_FULL,
+        details={"limit": limit, "stored": stored},
     )
 
 
