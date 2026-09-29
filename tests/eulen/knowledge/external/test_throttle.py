@@ -19,6 +19,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from config.base import AppSettings
 from eulen.data.redis import RedisConnection
 from eulen.knowledge.external.throttle import (
     DEFAULT_USER_AGENT,
@@ -247,10 +248,28 @@ async def test_a_url_with_no_host_is_refused() -> None:
 def test_the_user_agent_names_the_product_and_a_contact_url() -> None:
     """§21.4's first operational constraint. An unattributable crawler is the one that gets
     blocked wholesale, which costs Eulen retrieval coverage."""
-    headers = identifying_headers("EulenBot/1.0 (+https://eulen.ai/bot)")
+    headers = identifying_headers("Eulen/1.0 (+https://eulen.ai)")
 
-    assert "EulenBot" in headers["User-Agent"]
+    assert "Eulen" in headers["User-Agent"]
     assert "https://" in headers["User-Agent"]
+
+
+def test_the_identity_avoids_the_substring_doajs_edge_rejects() -> None:
+    """**C1's root cause, held as a regression guard** (measured 2026-09-29).
+
+    DOAJ's edge answers a plain `403` to any `User-Agent` carrying the case-insensitive
+    substring `bot` — the previous identity contained it twice, which turned into fifty
+    refused calls per campaign arm and was misread as a network block. Both the configured
+    default and this module's fallback must keep naming Eulen *and* stay clear of it: a
+    later edit that reintroduces the substring is a silent, total loss of the one *positive*
+    legitimacy signal in the credibility stack (`credibility.py`'s `DOAJ_BOOST`).
+    """
+    configured = str(AppSettings.model_fields["fetch_user_agent"].default)
+
+    for user_agent in (configured, DEFAULT_USER_AGENT):
+        assert "bot" not in user_agent.casefold()
+        assert "Eulen" in user_agent
+        assert "https://" in user_agent
 
 
 def test_a_blank_user_agent_falls_back_to_an_identifying_one() -> None:

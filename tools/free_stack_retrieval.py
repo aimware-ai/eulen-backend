@@ -475,7 +475,7 @@ async def discover(limit: int) -> int:
     rows: list[Discovery] = []
 
     async with clients.web(
-        headers={"User-Agent": "EulenBot/1.0 (+https://eulen.ai/bot)"}, timeout=60.0
+        headers={"User-Agent": settings.fetch_user_agent}, timeout=60.0
     ) as client:
         providers = (
             OpenAlexProvider(

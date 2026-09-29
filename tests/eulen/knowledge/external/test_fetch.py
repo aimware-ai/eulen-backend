@@ -45,7 +45,7 @@ CHALLENGE = (
 SHELL = "<html><body><div id='root'></div><script>" + ("x=1;" * 3000) + "</script></body></html>"
 
 POLICY = FetchPolicy(
-    user_agent="EulenBot/1.0 (+https://eulen.ai/bot)",
+    user_agent="Eulen/1.0 (+https://eulen.ai)",
     timeout_seconds=5.0,
     max_bytes=1_000_000,
 )
@@ -571,7 +571,7 @@ def test_the_fetch_policy_carries_honest_identification() -> None:
     without a `User-Agent` identifies itself as nobody."""
     headers = POLICY.headers
 
-    assert "EulenBot" in headers["User-Agent"]
+    assert "Eulen" in headers["User-Agent"]
     assert "eulen.ai" in headers["User-Agent"]
 
 

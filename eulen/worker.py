@@ -514,7 +514,11 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     settings = worker_settings()
     ctx[CONTEXT_SETTINGS] = settings
     ctx[CONTEXT_DATABASE] = Database(settings)
-    ctx[CONTEXT_HTTP] = httpx2.AsyncClient()
+    # §21.4's honest identification, on the one client every outbound call shares — the same
+    # reason and value as `eulen/main.py`. A worker reaches the academic providers too, so a
+    # client that identified as nobody here would 403 against DOAJ's edge exactly as a bare
+    # `httpx2` client does in the API process.
+    ctx[CONTEXT_HTTP] = httpx2.AsyncClient(headers={"User-Agent": settings.fetch_user_agent})
 
     redis = RedisConnection(settings)
     ctx[_CONTEXT_REDIS] = redis

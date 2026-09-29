@@ -337,6 +337,14 @@ with a persistent rate-limit block than with a credential fault. The classificat
 the resulting behaviour — an auth-fault cooldown for something that is not one — is worth revisiting
 now that the evidence is 100 identical `403`s.
 
+> **Correction, 2026-09-29 (C1).** The second sentence of §4.5 is wrong, and it was wrong when
+> written. DOAJ's `403` is neither a rate limit nor a credential fault: its edge returns it to any
+> `User-Agent` carrying the case-insensitive substring `bot`, and this campaign's client sent
+> `EulenBot/1.0 (+https://eulen.ai/bot)`. With the identity corrected the API answers `200` in both
+> languages (verified live). So the *classification* — `403` as a rejection, on the rejection side of
+> `RATE_LIMIT_STATUSES` — was right all along; what needed fixing was the request, not the router.
+> See the DOAJ section of `FREE_STACK_RETRIEVAL_FINAL_REPORT.md`.
+
 **4.6 — A measurement assumption that had to be corrected, not assumed.** The original campaign
 pooled only each arm's top-ten for grading, so a work a provider ranked inside its own ten but that
 fusion pushed below the cutoff was never graded. The re-run's `grade()` pools `per_provider` too, and
@@ -351,7 +359,10 @@ relevance. The tools treat a missing or `-1` grade as zero gain and count it
 
 - **Whether fusion helps Arabic.** It cannot be tested until a second Arabic surface answers.
 - **DOAJ's and arXiv's real contribution.** Both failed on every consulted query. Their value is
-  *unmeasured*, not zero, and no classification removes them on this evidence.
+  *unmeasured*, not zero, and no classification removes them on this evidence. (DOAJ's failure was
+  an artifact of the harness's `User-Agent`, not the provider — see the correction in §4.5 — so its
+  contribution remains unmeasured for the opposite reason: it now answers and was never in a run
+  that graded its works; arXiv's `429` is a separate, still-open matter.)
 - **Per-provider latency.** Only an arm-level concurrent figure exists in the evidence.
 - **OpenAlex's exact credit consumption.** The billed-search counter is not recorded; the figures
   are bounded by the plan's declared rungs.
@@ -374,6 +385,8 @@ relevance. The tools treat a missing or `-1` grade as zero gain and count it
 4. **Treat DOAJ's `403` as a rate-limit signal** or otherwise distinguish a persistent block from a
    credential fault, since it recurs across runs and silently removes an entire language's second
    surface.
+   *Superseded 2026-09-29 (C1): the recurrence was this harness's own `User-Agent`, not a block. Do
+   not reclassify the status — fix the identity.*
 5. **Re-weight PubMed and Crossref** after (1): both carry uniquely relevant English works that the
    current ordering almost never shows.
 

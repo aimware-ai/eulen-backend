@@ -3,8 +3,8 @@
 **Two distinct jobs in one API, and conflating them would break both.**
 
 1. **A search source.** `bibjson.journal.language:ar` on the articles endpoint returns
-   **227,968 articles**, verified by live call — the second of the two free Arabic surfaces
-   §10.7.1 found.
+   **238,909 articles**, verified by live call on 2026-09-29 (was 227,968 on 2026-08-21; the
+   index has grown) — the second of the two free Arabic surfaces §10.7.1 found.
 2. **The credibility stack's only positive legitimacy signal** (§10.7). DOAJ vets a journal's
    editorial process, licensing and transparency before listing it, which makes membership
    the one signal in this stack that rests on somebody having actually looked. Everything
@@ -12,17 +12,22 @@
 
 **Free, no API key, 2 requests/second with a burst of five** (§10.7.1, verified 2026-08-21).
 
-**Eulen does not pace this call, and this module says so rather than implying otherwise.**
-The easy reading — that §21.4's per-host throttle covers everything Eulen sends — is not what
-the code does: that throttle lives inside `FetchLadder` and paces the *pages Eulen reads*,
-while a provider API call leaves on the shared `httpx2` client unpaced. So the published rate
-is DOAJ's to enforce, and a refusal arrives as a `ProviderError` that `academic.py` absorbs as
-one failed provider rather than as a failed turn. What holds Eulen under the limit today is
-call volume — the rung asks each provider once per grounded turn — and that is a property of
-the workload rather than a guard. Recorded here because a later reader tuning concurrency
-should know which of the two they are relying on. The alternative, a per-provider limiter,
-needs a rate per vendor rather than one number for all seven, which is why it is a decision
-rather than a line.
+**Eulen paces this call, through `pacing.py`'s DOAJ row rather than through anything here.**
+That row quotes the same published figure — two requests per second, burst five — and the
+academic rung reserves against it before `DoajProvider.search` is entered (`academic.py`), so
+the two requests one query can make draw on one budget shared across replicas. `throttle.py`'s
+per-host limiter is a different control over a different object: it paces the *pages*
+`FetchLadder` reads. (An earlier version of this paragraph said the API call left the shared
+`httpx2` client unpaced and that only call volume held Eulen under the limit. That predates
+§32.73's pacer and stopped being true when it landed; measuring C1's rate behaviour on
+2026-09-29 confirmed the pacer is the guard — bypassing it produces a transient `502`, which the
+pace avoids provoking.)
+
+**The one refusal that looked permanent was this repository's own `User-Agent`** (C1, measured
+2026-09-29). DOAJ's edge answers a plain `403` to any UA containing the case-insensitive
+substring `bot`, which is an identity problem with an identity fix, not a block and not a rate
+limit. The identity Eulen sends no longer carries the substring (`config.fetch_user_agent`), and
+both languages retrieve again — verified live, five groundable candidates per language.
 
 **Its article-level language filter is the *journal's* declared language, not the
 article's** (§10.7.1). The journal-level signal is reliable; the article-level one is a
@@ -68,10 +73,16 @@ RATE_PER_SECOND: Final = 2.0
 """DOAJ's documented rate limit, quoted from its API FAQ.
 
 "a rate limit of two requests per second on all API routes", with bursts of "up to five requests
-per user ... queued by the system". Recorded here because this module is where the limit is
-about to be *enforced* rather than merely hoped for: an unpaced probe run against this endpoint
-earned a `403` on every subsequent request, which is also why `403` is treated as a rate-limit
-signal by `providers.raise_for_status`.
+per user ... queued by the system". Kept here as the vendor fact this module is about; the
+*enforcement* is `pacing.py`'s DOAJ row, which the academic rung consults before it calls this
+provider.
+
+**The `403`s this module's verification first met were not this limit** (C1, measured
+2026-09-29). They were DOAJ's edge rejecting any `User-Agent` containing the substring `bot`,
+which is a different mechanism with a different remedy — and, deliberately, not a rate-limit
+signal: `raise_for_status` classifies `403` as a rejection. Overrunning the rate limit itself
+was measured to produce a transient `502` that clears unaided, which is what the pacer exists to
+avoid provoking.
 """
 
 
@@ -111,10 +122,10 @@ class DoajProvider:
         `ما الفرق بين داء السكري من النوع الأول والنوع الثاني` appended with
         `AND bibjson.journal.language:ar` returned `x-total-count: 0`, and so did the English
         sentence `how does the loop of henle concentrate urine` — while a fielded Boolean over
-        the same Arabic words returned 186. Measured live, before DOAJ blocked this
-        network, so every DOAJ row of `eval/papers/free-stack-probes.json` is a `403`; the
-        committed record of these figures is `FREE_STACK_RETRIEVAL_FINAL_REPORT.md` §1 as first
-        committed, in `d8c7e0a`.
+        the same Arabic words returned 186. Measured live; the committed record of these figures
+        is `FREE_STACK_RETRIEVAL_FINAL_REPORT.md` §1 as first committed, in `d8c7e0a`. (Every
+        DOAJ row of `eval/papers/free-stack-probes.json` is a `403` for a different reason — the
+        probe's `User-Agent` carried the substring `bot`, which DOAJ's edge rejects. See C1.)
 
         **Every operator is written explicitly.** DOAJ's documentation does not state the default
         query operator — the sentence describing it is commented out of the live page — so a

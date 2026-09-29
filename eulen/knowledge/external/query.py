@@ -11,8 +11,9 @@ made beside it, marked *live* below, whose only committed record is
   `ما الفرق بين داء السكري من النوع الأول والنوع الثاني` returned **0** results at every
   filter setting, while a two-term Boolean query over the same words returned 21,265 (*live*).
 - DOAJ returned `x-total-count: 0` for the same sentence in *both* languages, against 186 for
-  a fielded Boolean over the same words (*live*: the matrix's DOAJ rows are all `403`s, DOAJ
-  having blocked this network by the time it ran).
+  a fielded Boolean over the same words (*live*). The matrix's own DOAJ rows are all `403`s for
+  a different, later-understood reason — the probe's `User-Agent` contained the substring
+  `bot`, which DOAJ's edge rejects (C1, 2026-09-29) — and not because the network was blocked.
 - Crossref's fuzzy `query=` answered that question with 8,618 loosely-matched records, three in
   ten of them kept, and its English form with 5,655,922, one in ten kept.
 - PMC returned **2,419,911** — the exact size of its open-access subset — for an Arabic

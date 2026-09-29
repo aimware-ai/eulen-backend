@@ -139,7 +139,12 @@ def _build_lifespan(
         storage = ObjectStorage(settings)
         register_dependencies(settings, database, redis, storage)
 
-        http = httpx2.AsyncClient()
+        # §21.4's honest identification, on the one client every outbound call shares. Without
+        # it the client sends `python-httpx2`'s own default, which identifies Eulen as nobody —
+        # the posture §21.4 names as the one that gets a crawler blocked wholesale. It is also
+        # what lets the academic providers (OpenAlex, DOAJ, Crossref, PubMed, arXiv, Springer)
+        # be reached through `build_academic_providers`, which hands each of them this client.
+        http = httpx2.AsyncClient(headers={"User-Agent": settings.fetch_user_agent})
         gateway = build_stripe_gateway(settings, redis)
         stream = build_cost_ledger_stream(settings, http)
         engine = BucketEngine(redis)

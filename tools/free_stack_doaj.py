@@ -76,6 +76,7 @@ from eulen.knowledge.external.providers.doaj import ARTICLES_ENDPOINT, DoajProvi
 from eulen.knowledge.external.providers.doaj import NAME as DOAJ
 from eulen.knowledge.external.providers.doaj import _expression as doaj_expression
 from eulen.knowledge.external.query import Rung, build
+from eulen.knowledge.external.throttle import DEFAULT_USER_AGENT
 from eulen.knowledge.models import DocumentKind
 from tools import clients
 from tools.free_stack_retrieval import LIMIT, to_works
@@ -137,18 +138,28 @@ SEED: Final = 20260919
 """The pre-registered bootstrap size and seed — the same ones `tools/free_stack_retrieval.py`
 reports under, so a difference computed here is the same quantity as one computed there."""
 
-DOAJ_ARABIC_JOURNAL_POPULATION: Final = 234_853
-"""Articles DOAJ reports under `bibjson.journal.language:ar`, as the brief for this work cites it.
+DOAJ_ARABIC_JOURNAL_POPULATION: Final = 238_909
+"""Articles DOAJ reports under `bibjson.journal.language:ar`, re-measured live on 2026-09-29.
 
-**Recorded as a claim with provenance rather than as a measurement, because it could not be
-re-measured.** `eulen/knowledge/external/providers/doaj.py` carries a *different* figure from
-its own verification (227,968), and DOAJ is refusing every request, so neither number can be
-re-checked here. The disagreement is reported rather than averaged: the two are a verification
-apart, and reconciling them needs a live `x-total-count` this session could not obtain.
+**The earlier disagreement is closed, and its cause was eight weeks of indexing plus a
+transport this repository had mis-diagnosed.** Two figures were on record — 227,968 (`doaj.py`'s
+own verification, 2026-08-21) and 234,853 (the brief) — and neither could be re-checked while
+DOAJ appeared to refuse every request. The refusal was C1: this harness's `User-Agent` carried
+the substring `bot`, which DOAJ's edge answers with a `403`. With that corrected the query
+answers `200` and `x-total-count: 238909`, above both, which is what eight weeks of growth looks
+like.
 """
 
 HTTP_TIMEOUT: Final = 30.0
-USER_AGENT: Final = "EulenBot/1.0 (+https://eulen.ai/bot)"
+USER_AGENT: Final = DEFAULT_USER_AGENT
+"""The identity this harness sends, read from the one constant production's default mirrors.
+
+**It is not written out here, and that is the correction C1 needed.** The harness previously
+hard-coded a `User-Agent` containing the substring `bot`, which DOAJ's edge answers with a
+`403` — so the campaign recorded `ProviderRejectedError` on every DOAJ call and the failure
+was misdiagnosed as a network block rather than as this file's own header. Reading the shared
+constant means the harness cannot drift from what the product sends again.
+"""
 
 
 # --------------------------------------------------------------------------------------
@@ -1002,12 +1013,13 @@ def proportion_interval(marks: list[int]) -> dict[str, float]:
 class Captured:
     """A DOAJ response obtained by some other client, with where it came from.
 
-    **Why a second vantage is evidence and not a workaround.** This machine's egress is refused
-    by the `/api/` namespace; a client that is not refused answers the identical question. The
-    pair of readings is what separates "DOAJ is refusing us" from "DOAJ is refusing everything",
-    and neither reading alone can. The captured responses are recorded so the comparison is a
-    document rather than a recollection, and they are labelled with the client that made them
-    because a `200` from elsewhere is not evidence that *this* process can reach DOAJ.
+    **Why a second vantage is evidence and not a workaround.** During the C1 investigation this
+    machine was refused by the `/api/` namespace while another client was not, and comparing the
+    two readings is what identified the cause: the refusal tracked the request's `User-Agent` (any
+    value containing the substring `bot`) rather than this machine's egress. The captured
+    responses are recorded so that comparison is a document rather than a recollection, labelled
+    with the client that made them — and the finding is now reproduced in-process, since the
+    identity this harness sends no longer carries the rejected substring.
     """
 
     label: str
