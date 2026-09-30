@@ -666,4 +666,4 @@ def test_a_report_carries_an_interval_and_a_count_beside_every_mean(image: Path)
     assert engine["counts"]["en"]["typeset"] == 1
     intervals = engine["intervals"]["ar"]["handwritten"]
     assert set(intervals) == {"reading_order", "text_fidelity", "table_structure"}
-    assert intervals["text_fidelity"] == [1.0, 1.0]
+    assert intervals["text_fidelity"] == (1.0, 1.0)

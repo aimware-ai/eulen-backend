@@ -49,11 +49,15 @@ def _page(
         draw.rectangle((width // 10, top, width - width // 10, top + bar_height), fill=ink)
     if blur:
         image = image.filter(ImageFilter.GaussianBlur(blur))
-    exif = Image.Exif()
+    # `exif` is passed only when one was asked for: handing Pillow `exif=None` sets an encoder
+    # field it then tries to measure, which raises from inside the JPEG plugin.
+    save: dict[str, Any] = {"format": fmt, "quality": quality}
     if orientation is not None:
+        exif = Image.Exif()
         exif[0x0112] = orientation
+        save["exif"] = exif
     buffer = io.BytesIO()
-    image.convert("RGB").save(buffer, format=fmt, quality=quality, exif=exif or None)
+    image.convert("RGB").save(buffer, **save)
     return buffer.getvalue()
 
 
@@ -95,8 +99,13 @@ def test_a_page_below_the_resolution_floor_is_a_retry() -> None:
 
 def test_a_blurred_page_is_a_retry() -> None:
     """Blur is the defect a resolution check cannot see: a large out-of-focus capture passes
-    every size floor and reads as nothing."""
-    assessment = capture.assess(_accepted_page(blur=max(2.0, capture.MINIMUM_SHARPNESS / 100)))
+    every size floor and reads as nothing.
+
+    The radius is heavy on purpose — the measured collapse is at a Gaussian radius of 2 on a
+    ~790 px page, and this fixture is a quarter that size, so a light blur would leave edge
+    energy the standard is right not to refuse.
+    """
+    assessment = capture.assess(_accepted_page(blur=12.0))
 
     assert assessment.verdict is capture.Verdict.RETRY
     assert any("sharpness" in reason for reason in assessment.reasons)

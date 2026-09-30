@@ -168,8 +168,13 @@ class _StubEngine:
 
 
 def _case(tmp_path: Path) -> tuple[str, str, Path]:
+    """One base page large enough to carry the resolution axis's deepest level.
+
+    Small pages are skipped there by design, so a tiny fixture would score `n = 0` on that axis
+    and read as a missing measurement rather than the sweep's own skip rule.
+    """
     path = tmp_path / "page.png"
-    path.write_bytes(png(width=200, height=120))
+    path.write_bytes(png(width=800, height=600))
     return ("ar-1", TRUTH, path)
 
 
