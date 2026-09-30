@@ -140,6 +140,18 @@ class ProviderPolicy:
     immediately; Eulen's own failures have to repeat, so one flaky second on the network
     cannot remove a source from the stack."""
 
+    rate_limit_penalty_seconds: float | None = None
+    """The cooldown applied to a `429` that states no wait, where it differs from `penalty_seconds`.
+
+    `None` is every row but one: a `429` means "slow down", and sixty seconds of silence is the
+    honest answer. It is a number of its own for the vendor whose `429` was measured not to mean
+    that — Semantic Scholar's gateway refuses a quarter to a half of requests whatever their
+    spacing, 25 seconds apart as much as one (`FREE_STACK_CORE_S2_PREREGISTRATION.md` §3) — where a
+    minute of silence after each would remove the source from most turns to punish a rate it
+    never exceeded. A `Retry-After` the vendor *does* state is still obeyed in full, and a rejected
+    credential (`401`/`403`) still takes `penalty_seconds`: only the unexplained refusal is short.
+    """
+
     keyed_rate_per_second: float | None = None
     """The vendor's documented rate *when authenticated*, where it differs from the anonymous one.
 
@@ -150,6 +162,19 @@ class ProviderPolicy:
     own `X-RateLimit-Limit`. `None` means the vendor documents one rate for all callers, which
     is every other row here.
     """
+
+    def retry_delay_seconds(self, *, authenticated: bool) -> float:
+        """How long after a refusal that stated no wait the gate can admit the same vendor again.
+
+        The longer of the cooldown that refusal earned and one token's refill, so a caller that
+        retries after this long finds the gate open rather than refused for want of a token.
+        """
+        cooldown = (
+            self.rate_limit_penalty_seconds
+            if self.rate_limit_penalty_seconds is not None
+            else self.penalty_seconds
+        )
+        return max(cooldown, 1.0 / self.rate_for(authenticated=authenticated))
 
     def rate_for(self, *, authenticated: bool) -> float:
         """The documented rate that applies to a caller.
@@ -221,6 +246,37 @@ POLICIES: Final[Mapping[str, ProviderPolicy]] = {
     # a turn's token.
     "crossref": ProviderPolicy(
         vendor="crossref", rate_per_second=EULEN_DEFAULT_REQUESTS_PER_SECOND, burst=2
+    ),
+    # CORE publishes no rate in its v3 specification. Its responses carry `X-RateLimit-Limit: 500`
+    # with a `Remaining` that falls under concurrency (500 -> 498 across ten parallel requests) and
+    # recovers within seconds, and twenty sequential plus twenty parallel searches were all answered
+    # `200` (2026-09-30): a window far looser than this. So the vendor's figure is not taken from
+    # that header, whose window is unstated, and the ceiling is §21.4's norm. Burst 2 is the
+    # `crossref` derivation: a turn's token and one the background path may spend. A search is one
+    # request per rung and a consultation walks at most two, so a call is bounded by the same
+    # `max_calls` ceiling as OpenAlex's.
+    "core": ProviderPolicy(
+        vendor="core", rate_per_second=EULEN_DEFAULT_REQUESTS_PER_SECOND, burst=2
+    ),
+    # "The introductory rate limit for an API key is 1 RPS on all endpoints" (the product page,
+    # 2026-09-30): cumulative across endpoints, so one row for every request to the host and one
+    # HTTP request per token (`semanticscholar.py` makes exactly one per search). Burst 1 because
+    # any more admits two requests inside one second, which is the limit. The rate is 1/1.1 rather
+    # than 1: the vendor counts in its clock and Eulen spaces in a broker's, and a request that
+    # arrives 50 ms early is a violation of a figure that is already a floor. `interactive_reserve`
+    # is 0 because one token cannot be shared with a background caller that may never spend it.
+    #
+    # The `429` penalty is the refill interval, not a minute: measured 2026-09-30, the gateway
+    # refuses 27-50 % of keyed requests whatever their spacing (down to one every 25 s), from a
+    # mobile address and a datacenter alike, so the refusal carries no information about Eulen's
+    # rate and cooling down for a minute would only convert the vendor's load-shedding into the
+    # source's absence. A rejected key (`403`) still takes the full `penalty_seconds`.
+    "semanticscholar": ProviderPolicy(
+        vendor="semanticscholar",
+        rate_per_second=1.0 / 1.1,
+        burst=1,
+        interactive_reserve=0,
+        rate_limit_penalty_seconds=1.1,
     ),
     # 50 req/s published on the Search tier. A tenth of it, because the pair is sized against
     # Tavily's *unstated* limit and headroom on a call that happens once per turn is free.
@@ -302,6 +358,9 @@ class _Report(StrEnum):
     SUCCESS = "success"
     FAILURE = "failure"
     SIGNAL = "signal"
+    REJECTED = "rejected"
+    """A `401`/`403`. Recorded to the broker as a `signal`; kept apart here so its cooldown is
+    `penalty_seconds` even where a bare `429` earns a shorter one."""
     CANCELLED = "cancelled"
 
 
@@ -592,7 +651,7 @@ class ProviderPacer:
             retry_after = error.retry_after
             raise
         except ProviderRejectedError:
-            outcome = _Report.SIGNAL
+            outcome = _Report.REJECTED
             raise
         except ProviderError:
             outcome = _Report.FAILURE
@@ -671,14 +730,19 @@ class ProviderPacer:
             return
 
         penalty = policy.penalty_seconds
-        if outcome is _Report.SIGNAL and retry_after is not None:
-            delay = retry_after_delay(retry_after)
-            if delay is not None:
-                # The header is an instruction: obey it rather than the default, and cap it
-                # so a hostile or mistaken value costs one turn's coverage, not a week's
-                # (throttle.MAX_COOLDOWN).
-                penalty = delay.total_seconds()
+        if outcome is _Report.SIGNAL:
+            if policy.rate_limit_penalty_seconds is not None:
+                penalty = policy.rate_limit_penalty_seconds
+            if retry_after is not None:
+                delay = retry_after_delay(retry_after)
+                if delay is not None:
+                    # The header is an instruction: obey it rather than the default, and cap it
+                    # so a hostile or mistaken value costs one turn's coverage, not a week's
+                    # (throttle.MAX_COOLDOWN).
+                    penalty = delay.total_seconds()
         penalty = min(penalty, MAX_COOLDOWN.total_seconds())
+        # The broker knows two verdicts on a vendor's behaviour; a rejection is the second kind.
+        kind = _Report.SIGNAL if outcome is _Report.REJECTED else outcome
 
         try:
             await self._recorder()(
@@ -686,7 +750,7 @@ class ProviderPacer:
                 args=[
                     int(penalty * 1000),
                     policy.failure_threshold,
-                    outcome.value,
+                    kind.value,
                     1 if policy.single_flight else 0,
                 ],
             )

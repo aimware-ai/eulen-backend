@@ -193,3 +193,72 @@ def test_the_check_command_prints_the_report(capsys: pytest.CaptureFixture[str])
     printed = json.loads(capsys.readouterr().out)
     assert printed["held_out"] == 200
     assert printed["digest"] == split.frozen_digest()
+
+
+# --------------------------------------------------------------- the confirmation set (v3) ---
+
+
+def test_the_committed_confirmation_set_satisfies_every_rule_against_both_earlier_sets() -> None:
+    report = split.check_confirmation()
+
+    assert report.held_out == 200
+    assert report.tuning == 300, "the tuning set and the held-out set are both 'earlier'"
+    assert all(count == split.PER_CELL for count in report.cells.values())
+    assert len(report.cells) == len(split.LANGUAGES) * len(split.DISCIPLINES)
+    assert report.max_similarity < split.MAX_SIMILARITY
+
+
+def test_the_confirmation_pin_matches_the_committed_content() -> None:
+    assert split.frozen_digest(split.CONFIRM_FREEZE) == split.digest(split.load(split.CONFIRM))
+
+
+def test_the_confirmation_set_shares_no_id_or_question_with_either_earlier_set() -> None:
+    earlier = [*split.load(split.TUNING), *split.load(split.HELD_OUT)]
+    confirm = split.load(split.CONFIRM)
+
+    assert not {q.id for q in earlier} & {q.id for q in confirm}
+    assert not {split.normalise(q.text) for q in earlier} & {
+        split.normalise(q.text) for q in confirm
+    }
+
+
+def test_a_confirmation_query_that_copies_a_held_out_one_is_refused() -> None:
+    """The held-out set was read to choose the plan, so it is 'earlier' for v3 as much as v1 is."""
+    held_out = [query("h-1", "how does the loop of henle concentrate urine")]
+    confirm = full_cells("c")
+    confirm[0] = query("c-copy", "how does the loop of henle concentrates urine")
+
+    with pytest.raises(SplitError, match="similar"):
+        split.verify_confirmation(held_out, confirm)
+
+
+def test_the_queries_of_a_split_name_reads_its_own_file() -> None:
+    assert split.queries_of("tuning") == split.load(split.TUNING)
+    assert split.queries_of("heldout") == split.load(split.HELD_OUT)
+    assert split.queries_of("confirm") == split.load(split.CONFIRM)
+    with pytest.raises(KeyError):
+        split.queries_of("nonsense")
+
+
+def test_the_confirmation_freeze_is_written_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pin = tmp_path / "queries-v3.freeze.json"
+    monkeypatch.setattr(split, "CONFIRM_FREEZE", pin)
+
+    assert split.main(["freeze-confirmation"]) == 0
+    assert json.loads(pin.read_text(encoding="utf-8"))["content_sha256"] == split.digest(
+        split.load(split.CONFIRM)
+    )
+    assert split.main(["freeze-confirmation"]) == 1
+    assert "not re-frozen" in capsys.readouterr().out
+
+
+def test_the_confirmation_check_command_prints_the_report(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert split.main(["check-confirmation"]) == 0
+
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["confirm"] == 200
+    assert printed["digest"] == split.frozen_digest(split.CONFIRM_FREEZE)

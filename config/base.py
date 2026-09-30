@@ -1047,9 +1047,9 @@ class AppSettings(BaseSettings):
     has to be something configuration can decide.
 
     Names are §32.73's vendor keys: `arxiv`, `doaj`, `pubmed`, `openalex`, `springer`,
-    `crossref`, `brave`, `tavily`, `firecrawl`. An unrecognised name is a boot
-    failure rather than a no-op, because a deployment that believed it had stopped calling a
-    vendor would otherwise still be calling it (§30.3). Supplied as a JSON array, e.g.
+    `crossref`, `core`, `semanticscholar`, `brave`, `tavily`, `firecrawl`. An unrecognised name is
+    a boot failure rather than a no-op, because a deployment that believed it had stopped calling
+    a vendor would otherwise still be calling it (§30.3). Supplied as a JSON array, e.g.
     `["arxiv"]`; the empty default disables nothing.
 
     What a disabled vendor reports depends on who owns it. Rung 4 and rung 5 have one vendor
@@ -1073,6 +1073,17 @@ class AppSettings(BaseSettings):
     you choose rather than a wall: 10 000 Arabic turns a day is about $26 (set this to 26 000), and
     the spend fuse (`SPEND_CEILINGS_USD`) still bounds the day. Raise it with the load, not after
     `academic_paced_out` starts naming `openalex-en`."""
+
+    core_api_key: str | None = None
+    """CORE credential (`https://core.ac.uk/services/api`). Sent as a bearer header, never in a URL.
+    Unset means the provider is unavailable, like OpenAlex's: an unkeyed deployment agreed no terms
+    (`eulen/knowledge/external/providers/core.py`)."""
+
+    semantic_scholar_api_key: str | None = None
+    """Semantic Scholar Academic Graph credential. Sent as `x-api-key` (case-sensitive). The key's
+    rate is one request a second across every endpoint, enforced fleet-wide by
+    `pacing.POLICIES["semanticscholar"]`; the anonymous pool was measured refusing nine requests in
+    ten, so unset means unavailable (`eulen/knowledge/external/providers/semanticscholar.py`)."""
 
     springer_nature_api_key: str | None = None
     """Springer Nature free-tier credential (§10.7)."""

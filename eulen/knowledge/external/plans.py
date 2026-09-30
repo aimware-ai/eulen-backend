@@ -47,6 +47,15 @@ deadline is 8 seconds shared across the providers.
 """
 
 
+MAX_ATTEMPTS_CEILING: Final = 3
+"""Tries the rung may make at one provider within one consultation, including the first.
+
+Three, because the provider's share of the rung is half of an 8-second descent and a retry has to
+wait out the vendor's pacing interval (about a second) and then make a call that can itself take
+one to two seconds; a fourth try cannot finish inside the share.
+"""
+
+
 @dataclass(frozen=True, slots=True)
 class ProviderPlan:
     """One provider's instructions for one language."""
@@ -68,6 +77,19 @@ class ProviderPlan:
 
     max_calls: int = 1
 
+    attempts: int = 1
+    """How many times the rung tries this provider when it is refused with a rate limit that states
+    no wait (`ProviderRateLimitedError` without `retry_after`), the first try included.
+
+    **One for every provider but one.** A `429` from a vendor whose limit Eulen honours means "you
+    are too fast", and trying again at once would answer it with the thing it complained about.
+    Semantic Scholar's gateway refuses a quarter to a half of requests whatever their spacing
+    (`FREE_STACK_CORE_S2_PREREGISTRATION.md` §3), so for it a refusal means "try again" and one
+    attempt is a coin flip. Each attempt re-enters the pacing gate (`AcademicSource._fetch`), so
+    retries are paid for out of the same cumulative rate as first tries — they never hide behind one
+    reservation. A vendor that *states* a wait is obeyed, not retried.
+    """
+
     @property
     def source(self) -> str:
         """The provider asked in one language: what fusion, logs and outcomes are keyed by.
@@ -85,6 +107,11 @@ class ProviderPlan:
         if not 1 <= self.max_calls <= MAX_CALLS_CEILING:
             raise ValueError(
                 f"{self.provider!r} asks for {self.max_calls} calls, outside 1..{MAX_CALLS_CEILING}"
+            )
+        if not 1 <= self.attempts <= MAX_ATTEMPTS_CEILING:
+            raise ValueError(
+                f"{self.provider!r} asks for {self.attempts} attempts, "
+                f"outside 1..{MAX_ATTEMPTS_CEILING}"
             )
 
 
@@ -124,9 +151,20 @@ PARKED: Final[tuple[ProviderPlan, ...]] = (
     # Springer: a daily allowance of 400 calls, which at any real load takes part in a few per cent
     # of turns; where it did take part its contribution was not positive.
     ProviderPlan("springer", "en", 1.0, ("strict",)),
+    # CORE: a candidate, not yet decided (`FREE_STACK_CORE_S2_PREREGISTRATION.md`). A conjunction
+    # over title and abstract, then a disjunction. Twenty results a search
+    # (`core.PAGE_SIZE_MAXIMUM`): its latency is per result, and two rungs must fit the provider's
+    # four-second share.
+    ProviderPlan("core", "en", 1.0, ("strict", "broad"), max_calls=2),
+    # Semantic Scholar: one request over the leading words of the question, because its limit is one
+    # request a second across everything (`pacing.POLICIES`) and its search is a conjunction that
+    # empties on a full sentence. Up to three tries, because its `429` is load-shedding.
+    ProviderPlan("semanticscholar", "en", 1.0, ("relaxed", "strict"), attempts=3),
 )
 """Surfaces that are configured and tested but that no plan consults, and the measurement that
-parked each one.
+parked each one. (CORE and Semantic Scholar are parked only in the sense that no plan names them
+yet: they were added to be measured, and the row is here so that they are built, paced and tested
+before the campaign asks them.)
 
 The distinction is the one `test_provider_guards` enforces: every registered provider is either
 named by a plan or parked here, and never neither. A provider that quietly vanished from the tables
@@ -213,6 +251,7 @@ def select(
 
 
 __all__ = [
+    "MAX_ATTEMPTS_CEILING",
     "MAX_CALLS_CEILING",
     "NATIVE",
     "PARKED",

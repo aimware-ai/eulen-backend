@@ -94,7 +94,7 @@ import logging
 import time
 import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 
@@ -109,7 +109,11 @@ from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.external.pacing import PacingRefusal, ProviderPacer
 from eulen.knowledge.external.plans import ProviderPlan
-from eulen.knowledge.external.providers import AcademicProvider, ProviderError
+from eulen.knowledge.external.providers import (
+    AcademicProvider,
+    ProviderError,
+    ProviderRateLimitedError,
+)
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import Reranker
@@ -159,6 +163,12 @@ class _ProviderOutcome:
     wait_ms: int | None = None
     call_ms: int | None = None
     refusal: PacingRefusal | None = None
+    attempts: int = 1
+    """How many times the gate admitted a call to this provider for this consultation. One for every
+    provider whose plan allows one (`ProviderPlan.attempts`); a retried provider's `call_ms` and
+    `wait_ms` are the sums over its attempts, and the pacing interval Eulen slept between them is
+    part of `wait_ms`."""
+
     failure: str | None = None
     """The exception class that took a `FAILED` provider out — never its message, which can carry
     a response body (§21.1). `ProviderRateLimitedError` and `ProviderRejectedError` are what
@@ -176,6 +186,7 @@ class _Timing:
 
     wait_ms: int | None = None
     call_ms: int | None = None
+    attempts: int = 0
 
 
 class _ProviderTimeoutError(ProviderError):
@@ -438,6 +449,11 @@ class AcademicSource:
                     for outcome in harvest.outcomes
                     if outcome.wait_ms is not None
                 },
+                "academic_attempts": {
+                    outcome.source: outcome.attempts
+                    for outcome in harvest.outcomes
+                    if outcome.attempts > 1
+                },
                 "academic_failures": {
                     outcome.source: outcome.failure
                     for outcome in harvest.outcomes
@@ -551,6 +567,7 @@ class AcademicSource:
                 disposition=_Disposition.TIMED_OUT,
                 wait_ms=timing.wait_ms,
                 call_ms=timing.call_ms,
+                attempts=max(1, timing.attempts),
             )
         except Exception as error:
             logger.info(
@@ -563,6 +580,7 @@ class AcademicSource:
                 disposition=_Disposition.FAILED,
                 wait_ms=timing.wait_ms,
                 call_ms=timing.call_ms,
+                attempts=max(1, timing.attempts),
                 failure=type(error).__name__,
             )
 
@@ -575,7 +593,58 @@ class AcademicSource:
         budget: float,
         timing: _Timing | None = None,
     ) -> tuple[tuple[ExternalCandidate, ...], _ProviderOutcome]:
+        """Consult one provider, trying again after a rate limit that states no wait.
+
+        **A retry is a new reservation, never a second request under the first.** Each attempt
+        passes the pacing gate on its own, so a retried provider spends the fleet's cumulative rate
+        exactly as a first try does (Semantic Scholar's is "1 RPS on all endpoints"), and a gate
+        that refuses the retry — another turn took the token — ends the consultation with the
+        error that caused it, not with `paced_out`: the vendor *was* asked, and said no.
+
+        Only a `ProviderRateLimitedError` with **no** `Retry-After` is retried, and only while the
+        policy allows another attempt and the provider's share still has room for the wait and the
+        call. A vendor that states how long to leave it alone is obeyed (the pacer has already
+        cooled it down for that long), and every other failure — a rejected key, a timeout, a
+        transport error — ends the consultation as it always did.
+        """
         timing = timing if timing is not None else _Timing()
+        started = time.monotonic()
+        authenticated = provider.name in self._authenticated
+        refused: ProviderRateLimitedError | None = None
+        for attempt in range(1, policy.attempts + 1):
+            timing.attempts = attempt
+            remaining = budget - (time.monotonic() - started)
+            try:
+                candidates, outcome = await self._attempt(
+                    provider, plan, policy, request, remaining, timing
+                )
+            except ProviderRateLimitedError as error:
+                if attempt == policy.attempts or error.retry_after is not None:
+                    raise
+                delay = self._pacer.policy(provider.name).retry_delay_seconds(
+                    authenticated=authenticated
+                )
+                if budget - (time.monotonic() - started) <= delay:
+                    raise
+                timing.wait_ms = (timing.wait_ms or 0) + int(delay * 1000)
+                await asyncio.sleep(delay)
+                refused = error
+                continue
+            if refused is not None and outcome.disposition is _Disposition.PACED_OUT:
+                raise refused
+            return candidates, replace(outcome, attempts=attempt)
+        raise AssertionError("a plan allows at least one attempt")  # pragma: no cover
+
+    async def _attempt(
+        self,
+        provider: AcademicProvider,
+        plan: query.QueryPlan,
+        policy: ProviderPlan,
+        request: SourceRequest,
+        budget: float,
+        timing: _Timing,
+    ) -> tuple[tuple[ExternalCandidate, ...], _ProviderOutcome]:
+        """One pass through the gate and, if admitted, one call."""
         started = time.monotonic()
         async with self._pacer.reserve(
             provider.name,
@@ -583,7 +652,7 @@ class AcademicSource:
             background=request.background,
             authenticated=provider.name in self._authenticated,
         ) as decision:
-            timing.wait_ms = _elapsed(started)
+            timing.wait_ms = (timing.wait_ms or 0) + _elapsed(started)
             if not decision.allowed:
                 return (), _ProviderOutcome(
                     source=policy.source,
@@ -612,7 +681,7 @@ class AcademicSource:
                 # Closed before the spend write below, so `call_ms` is the vendor's time and
                 # nothing of Eulen's — and set on the exception paths too, because a provider
                 # that took four seconds to fail is a slow vendor as much as one that answered.
-                timing.call_ms = _elapsed(called)
+                timing.call_ms = (timing.call_ms or 0) + _elapsed(called)
             await self._record_vendor_call(provider.name, request)
             return candidates, _ProviderOutcome(
                 source=policy.source,

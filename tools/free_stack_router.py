@@ -99,9 +99,7 @@ async def measure(split_: data.Split, *, network: str, per_language: int, resume
         network=network,
         settings=settings,
         inputs={
-            "queries": split.digest(
-                split.load(split.TUNING if split_ is data.Split.TUNING else split.HELD_OUT)
-            ),
+            "queries": split.digest(split.queries_of(split_.value)),
             "router_instruction": provenance.digest_text(routing.ROUTING_INSTRUCTION),
             "escalation_clause": provenance.digest_text(routing.ESCALATION_CLAUSE),
         },

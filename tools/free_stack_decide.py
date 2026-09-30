@@ -162,7 +162,6 @@ def load_evidence(split_: data.Split) -> Evidence:
         for e in data.load_events(data.runs_path())
         if e.get("stage") == "discover" and e.get("split") == split_.value
     ]
-    source = split.TUNING if split_ is data.Split.TUNING else split.HELD_OUT
     ranked: dict[tuple[str, str, str], dict[str, Any]] = {}
     for event in data.load_events(data.lattice_ranked_path(split_)):
         if event.get("kind") == "ranked":
@@ -172,7 +171,7 @@ def load_evidence(split_: data.Split) -> Evidence:
         calls=calls,
         events=events,
         grades=Grades(data.load_all_grades(split_)),
-        queries={q.id: q for q in split.load(source)},
+        queries={q.id: q for q in split.queries_of(split_.value)},
         now_year=max(years) if years else 0,
         shipped={
             str(e["query_id"]): e

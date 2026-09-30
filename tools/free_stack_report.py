@@ -222,9 +222,8 @@ class Corpus:
             for e in data.load_events(data.ranked_path(split_))
             if e.get("kind") == "ranked"
         }
-        source = split.TUNING if split_ is data.Split.TUNING else split.HELD_OUT
-        self.queries = {q.id: q for q in split.load(source)}
-        self.query_digest = split.digest(split.load(source))
+        self.queries = {q.id: q for q in split.queries_of(split_.value)}
+        self.query_digest = split.digest(split.queries_of(split_.value))
         years = [int(r["now_year"]) for r in self.runs if r.get("stage") == "discover"]
         self.now_year = max(years) if years else now().year
         self.arms = {

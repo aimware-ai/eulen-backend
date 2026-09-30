@@ -162,7 +162,7 @@ def load_decisions(split_: data.Split) -> dict[str, Decision]:
 
 def load_queries(split_: data.Split, *, per_language: int = 0) -> list[split.Query]:
     """The split's questions; `per_language` takes the first N of each language (a smoke run)."""
-    rows = split.load(split.TUNING if split_ is data.Split.TUNING else split.HELD_OUT)
+    rows = split.queries_of(split_.value)
     if not per_language:
         return list(rows)
     kept: list[split.Query] = []
@@ -697,9 +697,7 @@ async def discover(
             network=network,
             settings=settings,
             inputs={
-                "queries": split.digest(
-                    split.load(split.TUNING if split_ is data.Split.TUNING else split.HELD_OUT)
-                ),
+                "queries": split.digest(split.queries_of(split_.value)),
                 "router": provenance.input_digest(data.router_path(split_))
                 if data.router_path(split_).exists()
                 else "absent",

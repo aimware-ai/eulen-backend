@@ -372,6 +372,8 @@ HOST_PROVIDER: Final[Mapping[str, str]] = {
     "eutils.ncbi.nlm.nih.gov": "pubmed",
     "export.arxiv.org": "arxiv",
     "api.springernature.com": "springer",
+    "api.core.ac.uk": "core",
+    "api.semanticscholar.org": "semanticscholar",
 }
 """Which provider a host belongs to — how a shared capture is divided among concurrent providers."""
 

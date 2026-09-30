@@ -85,6 +85,10 @@ class Grades:
         """The query's graded relevances — the ideal every nDCG is normalised by."""
         return [grade for grade in self._by_query.get(query_id, {}).values() if grade >= 0]
 
+    def graded(self, query_id: str) -> dict[str, int]:
+        """Every graded work of a query and its grade; an ungraded pair is absent, not zero."""
+        return {key: mark for key, mark in self._by_query.get(query_id, {}).items() if mark >= 0}
+
     def ungraded(self, query_id: str) -> set[str]:
         return {key for key, grade in self._by_query.get(query_id, {}).items() if grade < 0}
 

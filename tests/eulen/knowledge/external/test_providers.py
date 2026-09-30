@@ -6,9 +6,10 @@ response shape becomes a candidate*, and a live call would test a third party's 
 instead. The response fixtures are the real shapes each API documents — OpenAlex's inverted
 abstract index, Crossref's `update-to` array, PMC's JATS XML, arXiv's Atom.
 
-**Three exclusions are asserted as absences**, because §10.7 states them as decisions rather
-than as defaults: there is no JSTOR module, no Semantic Scholar module, and no Elicit module
-— removed as a dependency and a candidate by founder decision, 2026-09-18 (§10.8).
+**Two exclusions are asserted as absences**, because §10.7 states them as decisions rather
+than as defaults: there is no JSTOR module and no Elicit module — removed as a dependency and a
+candidate by founder decision, 2026-09-18 (§10.8). Semantic Scholar was a third until a key was
+issued (C4 close-out); what survives of that entry is the rule that no ranking signal depends on it.
 """
 
 from __future__ import annotations
@@ -1041,8 +1042,11 @@ def test_no_jstor_module_exists() -> None:
 
 
 def test_no_ranking_signal_depends_on_semantic_scholar() -> None:
-    """**Unavailable-until-confirmed** (§10.7): it has stated it is not currently approving
-    new third-party API keys, so no ranking signal may hard-depend on it."""
+    """**No ranking signal may depend on Semantic Scholar** (§10.7). It was flagged
+    unavailable-until-confirmed because it had stopped approving new keys; a key has since been
+    issued and it is a provider like the others, but the rule stands because its gateway refuses a
+    quarter to a half of requests (`FREE_STACK_CORE_S2_PREREGISTRATION.md` §3): a signal only it
+    supplied would be absent on a large share of turns."""
     from pathlib import Path
 
     from eulen.knowledge.external import providers
@@ -1054,8 +1058,9 @@ def test_no_ranking_signal_depends_on_semantic_scholar() -> None:
         .read_text(encoding="utf-8")
     )
 
-    assert "semantic_scholar" not in modules
+    assert "semanticscholar" in modules
     assert "semanticscholar" not in source.lower()
+    assert "semantic_scholar" not in source.lower()
 
 
 def test_no_elicit_module_exists() -> None:

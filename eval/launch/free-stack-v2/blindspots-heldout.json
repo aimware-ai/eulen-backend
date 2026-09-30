@@ -1,0 +1,210 @@
+{
+  "_set": "free-stack-blindspots",
+  "split": "heldout",
+  "configuration": "A4",
+  "relevant_at": 2,
+  "struggling_below_ndcg": 0.3,
+  "languages": {
+    "en": {
+      "questions": 100,
+      "mean_ndcg_of_the_plan": 0.5388,
+      "relevant_works": 2471,
+      "relevant_found_by_some_source": 1751,
+      "relevant_found_by_the_plans_sources": 1395,
+      "relevant_on_the_plans_page": 605,
+      "relevant_by_text_language": {
+        "ar": 8,
+        "en": 1743
+      },
+      "relevant_found_per_source": {
+        "arxiv-en": 73,
+        "crossref-en": 545,
+        "doaj-en": 190,
+        "openalex-en": 874,
+        "pubmed-en": 65,
+        "springer-en": 90
+      },
+      "relevant_arabic_found_per_source": {
+        "crossref-en": 5,
+        "doaj-en": 1,
+        "openalex-en": 2
+      },
+      "relevant_found_only_outside_the_plan_per_source": {
+        "arxiv-en": 68,
+        "doaj-en": 163,
+        "pubmed-en": 56,
+        "springer-en": 76
+      },
+      "headroom_ndcg": {
+        "page_of_the_plan": 0.5388,
+        "ceiling_of_the_plans_sources": 0.8647,
+        "ceiling_of_every_recorded_source": 0.896
+      },
+      "the_plans_slots_by_text_language": {
+        "page": {
+          "ar": {
+            "works": 6,
+            "relevant": 5,
+            "relevant_rate": 0.8333
+          },
+          "en": {
+            "works": 970,
+            "relevant": 600,
+            "relevant_rate": 0.6186
+          }
+        },
+        "shortlist": {
+          "ar": {
+            "works": 10,
+            "relevant": 7,
+            "relevant_rate": 0.7
+          },
+          "en": {
+            "works": 2339,
+            "relevant": 1368,
+            "relevant_rate": 0.5849
+          },
+          "ru": {
+            "works": 1,
+            "relevant": 0,
+            "relevant_rate": 0.0
+          },
+          "unknown": {
+            "works": 1166,
+            "relevant": 0,
+            "relevant_rate": 0.0
+          }
+        }
+      },
+      "relevant_in_the_reranker_shortlist": 1375,
+      "struggling_questions": 5,
+      "struggling_causes": {
+        "partial": 4,
+        "ranking_blind_spot": 1
+      },
+      "struggling_by_discipline": {
+        "business_economics": 1,
+        "engineering_cs": 1,
+        "humanities_islamic": 1,
+        "medicine_health": 2
+      },
+      "mean_ndcg_by_discipline": {
+        "agriculture_environment": 0.5771,
+        "business_economics": 0.5215,
+        "education": 0.5606,
+        "engineering_cs": 0.5399,
+        "humanities_islamic": 0.4961,
+        "law": 0.5534,
+        "mathematics_statistics": 0.4889,
+        "medicine_health": 0.4457,
+        "natural_sciences": 0.5778,
+        "social_sciences": 0.6267
+      },
+      "without_english_terms": {
+        "questions": 14,
+        "mean_ndcg": 0.5022
+      }
+    },
+    "ar": {
+      "questions": 100,
+      "mean_ndcg_of_the_plan": 0.437,
+      "relevant_works": 2172,
+      "relevant_found_by_some_source": 1955,
+      "relevant_found_by_the_plans_sources": 1619,
+      "relevant_on_the_plans_page": 445,
+      "relevant_by_text_language": {
+        "ar": 697,
+        "en": 1258
+      },
+      "relevant_found_per_source": {
+        "arxiv-en": 33,
+        "crossref-en": 453,
+        "doaj-ar": 121,
+        "doaj-en": 115,
+        "openalex-ar": 657,
+        "openalex-en": 529,
+        "pubmed-en": 47,
+        "springer-en": 82
+      },
+      "relevant_arabic_found_per_source": {
+        "crossref-en": 4,
+        "doaj-ar": 119,
+        "openalex-ar": 619
+      },
+      "relevant_found_only_outside_the_plan_per_source": {
+        "arxiv-en": 32,
+        "doaj-ar": 77,
+        "doaj-en": 107,
+        "pubmed-en": 45,
+        "springer-en": 78
+      },
+      "headroom_ndcg": {
+        "page_of_the_plan": 0.437,
+        "ceiling_of_the_plans_sources": 0.8889,
+        "ceiling_of_every_recorded_source": 0.9377
+      },
+      "the_plans_slots_by_text_language": {
+        "page": {
+          "ar": {
+            "works": 331,
+            "relevant": 127,
+            "relevant_rate": 0.3837
+          },
+          "en": {
+            "works": 637,
+            "relevant": 318,
+            "relevant_rate": 0.4992
+          }
+        },
+        "shortlist": {
+          "ar": {
+            "works": 1303,
+            "relevant": 463,
+            "relevant_rate": 0.3553
+          },
+          "en": {
+            "works": 1954,
+            "relevant": 857,
+            "relevant_rate": 0.4386
+          },
+          "unknown": {
+            "works": 588,
+            "relevant": 0,
+            "relevant_rate": 0.0
+          }
+        }
+      },
+      "relevant_in_the_reranker_shortlist": 1320,
+      "struggling_questions": 22,
+      "struggling_causes": {
+        "partial": 18,
+        "ranking_blind_spot": 2,
+        "source_blind_spot": 2
+      },
+      "struggling_by_discipline": {
+        "business_economics": 3,
+        "engineering_cs": 5,
+        "humanities_islamic": 3,
+        "medicine_health": 3,
+        "natural_sciences": 3,
+        "social_sciences": 5
+      },
+      "mean_ndcg_by_discipline": {
+        "agriculture_environment": 0.5253,
+        "business_economics": 0.4518,
+        "education": 0.4885,
+        "engineering_cs": 0.3518,
+        "humanities_islamic": 0.4018,
+        "law": 0.4288,
+        "mathematics_statistics": 0.5391,
+        "medicine_health": 0.4098,
+        "natural_sciences": 0.3858,
+        "social_sciences": 0.3873
+      },
+      "without_english_terms": {
+        "questions": 13,
+        "mean_ndcg": 0.3783
+      }
+    }
+  }
+}

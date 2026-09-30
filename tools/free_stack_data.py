@@ -78,6 +78,7 @@ class Split(StrEnum):
 
     TUNING = "tuning"
     HELD_OUT = "heldout"
+    CONFIRM = "confirm"
 
 
 def calls_path(split: Split) -> Path:

@@ -15,7 +15,9 @@ import pytest
 from eulen.knowledge.external import plans, query
 from eulen.knowledge.external.plans import NATIVE, PARKED, PRIMARY, ProviderPlan, select
 
-EVERYTHING = frozenset({"openalex", "crossref", "doaj", "pubmed", "arxiv", "springer"})
+EVERYTHING = frozenset(
+    {"openalex", "crossref", "doaj", "pubmed", "arxiv", "springer", "core", "semanticscholar"}
+)
 
 
 def names(policies: tuple[ProviderPlan, ...]) -> list[str]:
@@ -108,7 +110,7 @@ def test_the_shipping_providers_are_the_ones_the_evidence_supports() -> None:
     one with the fewest providers. Changing this set is a decision with a measurement behind it."""
     assert names(PRIMARY) == ["openalex", "crossref"]
     assert names(NATIVE) == ["openalex"]
-    assert {"doaj", "pubmed", "arxiv", "springer"} == set(names(PARKED))
+    assert {"doaj", "pubmed", "arxiv", "springer", "core", "semanticscholar"} == set(names(PARKED))
 
 
 def test_every_weight_is_neutral() -> None:

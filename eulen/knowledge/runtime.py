@@ -60,10 +60,12 @@ from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.external.papers import PaperPassageSource
 from eulen.knowledge.external.providers import AcademicProvider
 from eulen.knowledge.external.providers.arxiv import ArxivProvider
+from eulen.knowledge.external.providers.core import CoreProvider
 from eulen.knowledge.external.providers.crossref import CrossrefProvider
 from eulen.knowledge.external.providers.doaj import DoajProvider
 from eulen.knowledge.external.providers.openalex import OpenAlexProvider
 from eulen.knowledge.external.providers.pubmed import PubMedProvider
+from eulen.knowledge.external.providers.semanticscholar import SemanticScholarProvider
 from eulen.knowledge.external.providers.springer import SpringerProvider
 from eulen.knowledge.external.throttle import HostThrottle
 from eulen.knowledge.rerank import Reranker
@@ -192,6 +194,10 @@ def authenticated_providers(settings: AppSettings) -> frozenset[str]:
         authenticated.add("pubmed")
     if settings.springer_nature_api_key:
         authenticated.add("springer")
+    if settings.core_api_key:
+        authenticated.add("core")
+    if settings.semantic_scholar_api_key:
+        authenticated.add("semanticscholar")
     return frozenset(authenticated)
 
 
@@ -202,8 +208,8 @@ def build_academic_providers(
 
     **The order decides nothing** — `AcademicSource` fans out concurrently and *fuses* — so
     this reads as an inventory rather than as a ranking. Every entry is free or free-tier;
-    JSTOR is excluded outright by §10.7 and has no module, and Semantic Scholar is
-    unavailable-until-confirmed with no ranking signal depending on it.
+    JSTOR is excluded outright by §10.7 and has no module. Semantic Scholar has one since a key
+    was issued (C4 close-out), and keeps the rule that no ranking signal depends on it.
 
     **Every identified client carries the same contact address.** OpenAlex's polite pool,
     Crossref's polite pool and NCBI's required `email` are the same idea — §21.4's rule that an
@@ -228,6 +234,8 @@ def build_academic_providers(
         ),
         ArxivProvider(client),
         SpringerProvider(client, api_key=settings.springer_nature_api_key),
+        CoreProvider(client, api_key=settings.core_api_key),
+        SemanticScholarProvider(client, api_key=settings.semantic_scholar_api_key),
     )
 
 

@@ -53,6 +53,8 @@ from tools.paths import REPOSITORY_ROOT, recorded
 TUNING: Final = REPOSITORY_ROOT / "eval/websearch/queries-v1.json"
 HELD_OUT: Final = REPOSITORY_ROOT / "eval/websearch/queries-v2.json"
 FREEZE: Final = REPOSITORY_ROOT / "eval/websearch/queries-v2.freeze.json"
+CONFIRM: Final = REPOSITORY_ROOT / "eval/websearch/queries-v3.json"
+CONFIRM_FREEZE: Final = REPOSITORY_ROOT / "eval/websearch/queries-v3.freeze.json"
 
 LANGUAGES: Final[tuple[str, ...]] = ("en", "ar")
 DISCIPLINES: Final[tuple[str, ...]] = (
@@ -143,6 +145,17 @@ def load(path: Path) -> tuple[Query, ...]:
     )
 
 
+def queries_of(name: str) -> tuple[Query, ...]:
+    """The questions of the split a campaign names (`tuning`, `heldout` or `confirm`).
+
+    `confirm` is the sealed confirmation set (v3): authored after the held-out set's results had
+    been read and before any provider was asked any of its questions, so that a retrieval plan
+    chosen by reading v2 can be tested on questions that plan has never seen.
+    """
+    paths = {"tuning": TUNING, "heldout": HELD_OUT, "confirm": CONFIRM}
+    return load(paths[name])
+
+
 def normalise(text: str) -> str:
     """A question as the similarity check reads it.
 
@@ -229,6 +242,33 @@ def verify(tuning: Sequence[Query], held_out: Sequence[Query]) -> SplitReport:
     )
 
 
+def verify_confirmation(earlier: Sequence[Query], confirm: Sequence[Query]) -> SplitReport:
+    """Every rule that makes `confirm` a confirmation set, against *both* earlier sets.
+
+    The same rules as `verify` — stratification, shapes, no duplicate id or text, no question
+    within `MAX_SIMILARITY` of an earlier one — with `earlier` being the tuning set and the
+    held-out set together, because the held-out set was read to choose the plan v3 tests.
+    """
+    return verify(earlier, confirm)
+
+
+def confirmation_record(report: SplitReport) -> dict[str, Any]:
+    """The pin written to `CONFIRM_FREEZE`."""
+    return {
+        "set": "websearch-queries-v3-confirmation",
+        "file": recorded(CONFIRM),
+        "queries": report.held_out,
+        "content_sha256": report.digest,
+        "per_cell": PER_CELL,
+        "max_similarity_to_earlier_sets": report.max_similarity,
+        "note": (
+            "The digest is over the canonical JSON of (id, language, discipline, shape, text) "
+            "for every query, in file order. It changes if any question is edited, added, removed "
+            "or reordered. A change after this pin is a new confirmation set, never an edit."
+        ),
+    }
+
+
 def freeze_record(report: SplitReport) -> dict[str, Any]:
     """The pin written to `FREEZE`."""
     return {
@@ -263,12 +303,53 @@ def check() -> SplitReport:
     return report
 
 
+def check_confirmation() -> SplitReport:
+    """`verify_confirmation` over the committed sets, and the v3 freeze pin against its content."""
+    report = verify_confirmation((*load(TUNING), *load(HELD_OUT)), load(CONFIRM))
+    pinned = frozen_digest(CONFIRM_FREEZE)
+    if pinned != report.digest:
+        raise SplitError(
+            f"queries-v3.json no longer matches its freeze pin ({report.digest} != {pinned}); "
+            "a confirmation set is not edited after it is frozen"
+        )
+    return report
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("check", help="verify the split and the freeze pin")
     sub.add_parser("freeze", help="pin the held-out set (once, before any measurement)")
+    sub.add_parser("check-confirmation", help="verify the v3 confirmation set and its pin")
+    sub.add_parser("freeze-confirmation", help="pin the v3 set (once, before any measurement)")
     arguments = parser.parse_args(argv)
+
+    if arguments.command == "freeze-confirmation":
+        if CONFIRM_FREEZE.exists():
+            print(f"{recorded(CONFIRM_FREEZE)} exists; a frozen set is not re-frozen")  # noqa: T201 — CLI
+            return 1
+        report = verify_confirmation((*load(TUNING), *load(HELD_OUT)), load(CONFIRM))
+        CONFIRM_FREEZE.write_text(
+            json.dumps(confirmation_record(report), ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        print(f"froze {report.held_out} queries: {report.digest}")  # noqa: T201 — this is a CLI
+        return 0
+
+    if arguments.command == "check-confirmation":
+        report = check_confirmation()
+        print(  # noqa: T201 — this is a CLI
+            json.dumps(
+                {
+                    "confirm": report.held_out,
+                    "max_similarity": report.max_similarity,
+                    "most_similar": report.most_similar,
+                    "digest": report.digest,
+                },
+                indent=2,
+            )
+        )
+        return 0
 
     if arguments.command == "freeze":
         if FREEZE.exists():
