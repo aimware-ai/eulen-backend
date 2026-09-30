@@ -284,7 +284,7 @@ def test_only_candidates_with_their_text_back_are_ranked_and_the_rest_are_counte
         abstract = "A real abstract of the work."
         url = "https://example.org/a"
 
-    production = {
+    production: dict[str, tuple[data.WorkRef, ...]] = {
         "openalex": (work("has-text", 0, canonical="doi:1"), work("no-text", 1, canonical="doi:2"))
     }
 

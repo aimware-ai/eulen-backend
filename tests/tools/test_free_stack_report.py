@@ -171,11 +171,11 @@ def build(
             ).order(PLANNED[language], WEIGHTS)
             baseline = [item.key for item in production][:40]
             # English: the reranker puts the relevant works first. Arabic: it buries them.
-            ordered = sorted(
-                baseline,
-                key=lambda key, q=query_id: built.grades[(q, key)],
-                reverse=language == "en",
-            )
+
+            def by_grade(key: str, q: str = query_id) -> int:
+                return built.grades[(q, key)]
+
+            ordered = sorted(baseline, key=by_grade, reverse=language == "en")
             built.ranked.append(
                 {
                     "kind": "ranked",
