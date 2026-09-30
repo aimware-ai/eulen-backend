@@ -812,9 +812,8 @@ def english_guard(
     together = [q for q in scored if all(q in found for found in shown.values())]
     reranked: dict[str, Any] = {"measured": False}
     if len(together) >= 2:
-        pages = shown
-        mine = [float(evidence.grades.score(q, pages[chosen][q]).get(PRIMARY)) for q in together]
-        theirs = [float(evidence.grades.score(q, pages["A3"][q]).get(PRIMARY)) for q in together]
+        mine = [float(evidence.grades.score(q, shown[chosen][q]).get(PRIMARY)) for q in together]
+        theirs = [float(evidence.grades.score(q, shown["A3"][q]).get(PRIMARY)) for q in together]
         reranked = {
             "measured": True,
             "queries": len(together),
