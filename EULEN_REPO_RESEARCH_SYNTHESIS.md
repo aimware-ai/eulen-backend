@@ -886,6 +886,20 @@ specification, not a criticism of work already done.
     retrieval pipeline and a pixel-space alternative** — the choice currently
     exists by default, not by documented comparison (§2.13).
 
+**Status, added 2026-09-30.** Items 1, 2 and 5 have since been addressed by the
+backend architecture, and this note exists for the same reason §6's status column
+does: the list above is a record of what this research found at the time, and a
+later reader should not mistake it for the current state. §10.3.2 specifies the
+born-digital/scanned branch, §10.3.3 the three quality gates (confidence with its
+own precision/recall, the repetition detector, the script check), §10.3.4 the
+engine-agnostic parser protocol and its Arabic acceptance gate, and §10.4 the
+mandatory `(document_id, page, bbox)` on every paginated chunk. **That gate has
+since run**: `eval/ocr/acceptance-v1` scores fourteen engines over 120
+capture-labelled cases, Azure AI Document Intelligence is the engine it selected,
+and `eulen/knowledge/ingestion/capture.py` is the measured capture-quality standard
+that §33.1 item 1 calls the irreversible variable (`eval/ocr/README.md`,
+`doc/ARABIC_OCR_CORPUS_SOURCING.md`).
+
 ---
 
 ## 6. Open items this research touches but does not resolve
