@@ -914,12 +914,50 @@ def grader_digest() -> str:
     return provenance.digest_text(GRADE_PROMPT)
 
 
-async def grade(split_: data.Split, *, network: str, concurrency: int) -> int:
+def needed_pairs(split_: data.Split, languages: frozenset[str]) -> set[tuple[str, str]]:
+    """The `(query, work)` pairs a score on the language-agnostic family reads, for these languages.
+
+    Every configuration's fused top ten and every reranked top ten the ranking stage recorded — and
+    nothing else. The pool files hold more (the held-out round's whole pool, including the shortlist
+    beneath each page), and grading what no score reads is spend without a decision behind it.
+    """
+    year = discovery_year(split_)
+    configs = lattice.everything()
+    pairs: set[tuple[str, str]] = set()
+    calls = data.load_calls(data.calls_path(split_))
+    for query_id, record in calls.items():
+        if record.language in languages:
+            pairs.update(
+                (query_id, key) for key in lattice.keys_on_pages(record, configs, now_year=year)
+            )
+    for event in data.load_events(data.lattice_ranked_path(split_)):
+        if event.get("kind") == "ranked" and str(event["language"]) in languages:
+            pairs.update(
+                (str(event["query_id"]), key) for key in list(event["reranked"])[: data.PAGE]
+            )
+    return pairs
+
+
+async def grade(
+    split_: data.Split,
+    *,
+    network: str,
+    concurrency: int,
+    languages: frozenset[str] | None = None,
+) -> int:
+    """Grade the pooled pairs that have no grade, blind, with the held-out round's grader.
+
+    `languages` restricts grading to the pairs `needed_pairs` names for those question languages;
+    without it every pooled pair is graded, which is what the held-out round did.
+    """
     settings = load_settings(Environment.LOCAL)
     if not settings.inference_api_key:
         print("unrunnable: INFERENCE_API_KEY is not set, so there is no grader")  # noqa: T201
         return 2
     works = load_works(split_)
+    needed = needed_pairs(split_, languages) if languages is not None else None
+    if needed is not None:
+        works = {pair: work for pair, work in works.items() if pair in needed}
     queries = {row.id: row for row in load_queries(split_)}
     # A pair the grader could not grade is recorded as -1 and is regraded, not skipped: -1 is
     # missing evidence, and the latest line for a pair is the one that counts.
@@ -988,7 +1026,10 @@ async def grade(split_: data.Split, *, network: str, concurrency: int) -> int:
         for start in range(0, len(tasks), max(1, concurrency) * 8):
             await asyncio.gather(*tasks[start : start + max(1, concurrency) * 8])
             print(f"graded {graded} pairs", flush=True)  # noqa: T201 — this is a CLI
-    ungraded = sum(1 for value in data.load_grades(data.grades_path(split_)).values() if value < 0)
+    final = data.load_grades(data.grades_path(split_))
+    ungraded = sum(
+        1 for pair, value in final.items() if value < 0 and (needed is None or pair in needed)
+    )
     print(json.dumps({"graded": graded, "still_ungraded": ungraded, **spend.report()}))  # noqa: T201
     return 0 if ungraded == 0 else 1
 
@@ -1034,6 +1075,11 @@ def main(argv: list[str] | None = None) -> int:
     grade_command = sub.add_parser("grade", help="grade the pool, blind")
     common(grade_command)
     grade_command.add_argument("--concurrency", type=int, default=4)
+    grade_command.add_argument(
+        "--languages",
+        choices=["ar", "en", "both"],
+        help="grade only the pairs the language-agnostic family reads, for these questions",
+    )
 
     arguments = parser.parse_args(argv)
     if arguments.command == "gate":
@@ -1060,7 +1106,19 @@ def main(argv: list[str] | None = None) -> int:
                 "reranked": "-reranked",
             }[arguments.stage],
         )
-    return asyncio.run(grade(chosen, network=arguments.network, concurrency=arguments.concurrency))
+    languages = (
+        None
+        if arguments.languages is None
+        else frozenset({"ar", "en"} if arguments.languages == "both" else {arguments.languages})
+    )
+    return asyncio.run(
+        grade(
+            chosen,
+            network=arguments.network,
+            concurrency=arguments.concurrency,
+            languages=languages,
+        )
+    )
 
 
 if __name__ == "__main__":
@@ -1084,6 +1142,7 @@ __all__ = [
     "load_scratch",
     "load_works",
     "measurement_policies",
+    "needed_pairs",
     "pending",
     "pool",
     "refs_of",
