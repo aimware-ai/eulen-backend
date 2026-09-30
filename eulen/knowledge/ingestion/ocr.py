@@ -359,8 +359,18 @@ def single_image(data: bytes) -> PageImage:
     render must see the same pixels. A HEIC that reached the engine as HEIC and a student's
     highlight drawn over a PNG of it would be two images with two coordinate spaces, and the
     rectangle would land in the wrong place by whatever the two decoders disagreed about.
+
+    **Orientation is applied, and metadata is dropped.** A phone capture carries its rotation
+    in EXIF, and §7.6 accepts phone captures: read without transposing, an `Orientation=6`
+    photograph reaches the engine sideways and OCR returns either nothing or confident nonsense
+    — a capture-quality failure produced by the ingestion path rather than by the capture. The
+    transpose is the one transform that is lossless and unambiguous, so it is applied here
+    (`capture.py` records the orientation tag it read). The image is then rebuilt from pixels
+    rather than saved from the decoded object, so a capture's EXIF — including a phone's GPS
+    and device model — never travels on the PNG that leaves the process for a hosted engine
+    (§21.1, and the data-minimisation decision this phase records).
     """
-    from PIL import Image, UnidentifiedImageError
+    from PIL import Image, ImageOps, UnidentifiedImageError
 
     unreadable = (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError)
     try:
@@ -375,7 +385,10 @@ def single_image(data: bytes) -> PageImage:
     if opened.width * opened.height > MAXIMUM_RENDER_PIXELS:
         raise PageRenderError("the image is larger than any page")
     try:
-        image = opened.convert("RGB")
+        upright = ImageOps.exif_transpose(opened).convert("RGB")
+        # A fresh image, so no `info` (EXIF, GPS, device) survives onto the bytes uploaded.
+        image = Image.new("RGB", upright.size)
+        image.paste(upright)
     except unreadable as error:
         raise PageRenderError(f"the image could not be decoded ({type(error).__name__})") from (
             error

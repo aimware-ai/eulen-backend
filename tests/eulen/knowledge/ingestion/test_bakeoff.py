@@ -24,9 +24,11 @@ from eulen.knowledge.ingestion.bakeoff import (
     ACTIVITY,
     DEFAULT_GROUNDING_LIMIT,
     DEFAULT_HANDWRITING_FLOOR,
+    Capture,
     Case,
     CaseSet,
     Modality,
+    bootstrap_interval,
     edit_distance,
     ground_truth,
     normalise,
@@ -515,3 +517,153 @@ def test_text_without_rectangles_scores_zero_geometry_rather_than_none(assets: P
     assert report.engines[0].mean("text_fidelity") == pytest.approx(1.0)
     assert report.engines[0].grounded("valid") == pytest.approx(0.0)
     assert report.engines[0].grounded("localisation") == pytest.approx(0.0)
+
+
+# ------------------------------------------------------------------ capture label ---
+
+
+def _captured(
+    identifier: str, language: str, modality: Modality, source: Path, *, capture: Capture
+) -> Case:
+    return Case(
+        identifier=identifier,
+        language=language,
+        modality=modality,
+        source=source,
+        truth=TRUTH,
+        capture=capture,
+    )
+
+
+class SizedEngine(StubEngine):
+    """An engine that answers only for a page of a given width.
+
+    A double for the engine rather than the harness, so a per-capture difference can be produced
+    without pretending to measure recognition: the native-digital pages are `truth_width` and the
+    scanned ones are not, so an engine perfect on one and blank on the other is exactly the shape
+    §10.3.2 is about — reproduction versus recognition.
+    """
+
+    def __init__(self, name: str, answer: str, *, truth_width: int) -> None:
+        super().__init__(name, answer)
+        self._truth_width = truth_width
+
+    def recognise(
+        self, images: Sequence[PageImage], *, language: str | None = None
+    ) -> ParsedDocument:
+        self.calls += 1
+        body = self._answer if images[0].width == self._truth_width else ""
+        return ParsedDocument(
+            pages=(ParsedPage(number=1, blocks=(ParsedBlock(text=body),)),),
+            engine=self._name,
+        )
+
+
+def test_a_set_that_says_nothing_labels_its_cases_as_scans(image: Path) -> None:
+    """The default is the conservative direction: a scan scored as born-digital would hide a
+    capture artefact inside the easier number, while the reverse only makes the scan figure
+    strict."""
+    case = Case(identifier="x", language="ar", modality=Modality.TYPESET, source=image, truth=TRUTH)
+
+    assert case.capture is Capture.SCAN
+
+
+def test_capture_is_part_of_the_fingerprint(image: Path) -> None:
+    """The same page read as a scan and as a birth-digital file are different questions, and a
+    report that could not tell them apart could not be tied to the right one."""
+    scanned = CaseSet(
+        cases=(_captured("ar-1", "ar", Modality.TYPESET, image, capture=Capture.SCAN),)
+    )
+    digital = CaseSet(
+        cases=(_captured("ar-1", "ar", Modality.TYPESET, image, capture=Capture.NATIVE_DIGITAL),)
+    )
+
+    assert scanned.fingerprint() != digital.fingerprint()
+
+
+def test_every_case_carries_its_capture_through_to_the_score(image: Path) -> None:
+    case_set = CaseSet(
+        cases=(
+            _captured("ar-h", "ar", Modality.HANDWRITTEN, image, capture=Capture.SCAN),
+            _captured("en-h", "en", Modality.HANDWRITTEN, image, capture=Capture.SCAN),
+            _captured("ar-t", "ar", Modality.TYPESET, image, capture=Capture.NATIVE_DIGITAL),
+            _captured("en-t", "en", Modality.TYPESET, image, capture=Capture.NATIVE_DIGITAL),
+        )
+    )
+
+    report = run([StubEngine("perfect", TRUTH)], case_set)
+
+    assert {score.capture for score in report.engines[0].scores} == {
+        Capture.SCAN,
+        Capture.NATIVE_DIGITAL,
+    }
+    by_capture = report.as_json()["engines"][0]["by_capture"]
+    assert set(by_capture) == {"scan", "native-digital"}
+    assert by_capture["scan"]["n"] == 2
+    assert by_capture["native-digital"]["n"] == 2
+
+
+def test_the_report_never_averages_a_scan_into_a_born_digital_page(assets: Path) -> None:
+    """The property §10.3.2 turns on: a mean over both is how an engine that reproduces a text
+    layer reads as one that reads paper."""
+    digital = assets / "digital.png"
+    scanned = assets / "scanned.png"
+    digital.write_bytes(png(width=300, height=120))
+    scanned.write_bytes(png(width=150, height=120))
+    case_set = CaseSet(
+        cases=(
+            _captured("ar-d", "ar", Modality.TYPESET, digital, capture=Capture.NATIVE_DIGITAL),
+            _captured("en-d", "en", Modality.TYPESET, digital, capture=Capture.NATIVE_DIGITAL),
+            _captured("ar-s", "ar", Modality.HANDWRITTEN, scanned, capture=Capture.SCAN),
+            _captured("en-s", "en", Modality.HANDWRITTEN, scanned, capture=Capture.SCAN),
+        )
+    )
+    engine = SizedEngine("digital-only", TRUTH, truth_width=300)
+
+    by_capture = run([engine], case_set).as_json()["engines"][0]["by_capture"]
+
+    assert by_capture["native-digital"]["text_fidelity"]["ar"]["mean"] == pytest.approx(1.0)
+    assert by_capture["scan"]["text_fidelity"]["ar"]["mean"] == pytest.approx(0.0)
+
+
+# ---------------------------------------------------------------------- intervals ---
+
+
+def test_an_interval_over_nothing_is_absent_rather_than_zero() -> None:
+    """`None` and a degenerate interval are different answers: one means nobody scored, the
+    other that one page was scored — the same distinction `grounded` keeps."""
+    assert bootstrap_interval([]) is None
+
+
+def test_a_constant_sample_brackets_its_own_value() -> None:
+    assert bootstrap_interval([0.5, 0.5, 0.5, 0.5]) == (0.5, 0.5)
+
+
+def test_the_interval_contains_the_mean_and_lies_in_range() -> None:
+    values = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]
+
+    low, high = bootstrap_interval(values) or (0.0, 0.0)
+
+    assert low <= sum(values) / len(values) <= high
+    assert 0.0 <= low <= high <= 1.0
+
+
+def test_the_interval_is_reproducible_byte_for_byte() -> None:
+    """A fixed seed, so a re-run of the same set reproduces the same interval — an interval that
+    moved on every run would be a second source of noise beside the one it measures."""
+    values = [0.31, 0.44, 0.52, 0.68, 0.7, 0.91]
+
+    assert bootstrap_interval(values) == bootstrap_interval(values)
+
+
+def test_a_report_carries_an_interval_and_a_count_beside_every_mean(image: Path) -> None:
+    """A mean over a few dozen pages is a point estimate, and the report has to say how wide it
+    is before anybody reads a 0.005 gap as capability."""
+    document = run([StubEngine("perfect", TRUTH)], _perfect_set(image)).as_json()
+    engine = document["engines"][0]
+
+    assert engine["counts"]["ar"]["handwritten"] == 1
+    assert engine["counts"]["en"]["typeset"] == 1
+    intervals = engine["intervals"]["ar"]["handwritten"]
+    assert set(intervals) == {"reading_order", "text_fidelity", "table_structure"}
+    assert intervals["text_fidelity"] == [1.0, 1.0]

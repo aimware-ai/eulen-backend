@@ -1282,7 +1282,15 @@ class AppSettings(BaseSettings):
     Unset removes the image, handwriting and scanned-PDF routes from the accepted-type
     registry entirely (§7.6, §32.44) -- the composer stops offering them rather than a
     student discovering the gap on upload. So does an engine whose own configuration is
-    absent, which is why the two values below are not deployment blockers."""
+    absent, which is why the two values below are not deployment blockers.
+
+    **Capture quality is the other half of this decision, and it is not configuration.**
+    §33.1 item 1 calls scan capture quality the irreversible variable of the book-library
+    programme; the standard is `eulen/knowledge/ingestion/capture.py`, applied locally before
+    any hosted call, with its thresholds read off measured degradation curves
+    (`eval/ocr/capture-quality-v1/report.json`). It is a module constant rather than a setting
+    for the reason `ANALYSIS_MODEL` is: a floor re-chosen at deploy time would be a floor no run
+    measured. Where it applies operationally is `OPERATIONS.md` §7."""
 
     ingestion_ocr_endpoint: str | None = None
     """The OCR service's base URL, where the configured engine is a hosted one.

@@ -1,0 +1,377 @@
+{
+  "activity": "ocr_bakeoff",
+  "engine": "azure-document-intelligence",
+  "case_set": "acceptance-v1",
+  "fingerprint": "acbb1da851e1db3f749db34e2253da4953310051bfca08695ad3f20aa446f2e5",
+  "started_at": "2026-09-30T01:43:18.763560+00:00",
+  "fidelity_floor": 0.75,
+  "base_cases": [
+    "ar-digital-003",
+    "ar-digital-009",
+    "ar-digital-002"
+  ],
+  "axes": {
+    "resolution": {
+      "unit": "long-edge-px",
+      "points": [
+        {
+          "level": 700,
+          "mean": 0.981,
+          "n": 3,
+          "failures": 0,
+          "interval": [
+            0.9769,
+            0.9857
+          ],
+          "metrics": {
+            "contrast": 0.1313,
+            "sharpness": 3632.95033,
+            "bytes_per_pixel": 0.35865,
+            "dark_fraction": 0.00192,
+            "long_edge": 700.0
+          }
+        },
+        {
+          "level": 500,
+          "mean": 0.9709,
+          "n": 3,
+          "failures": 0,
+          "interval": [
+            0.9669,
+            0.9766
+          ],
+          "metrics": {
+            "contrast": 0.11983,
+            "sharpness": 4065.64506,
+            "bytes_per_pixel": 0.44487,
+            "dark_fraction": 0.00024,
+            "long_edge": 500.0
+          }
+        },
+        {
+          "level": 350,
+          "mean": 0.9212,
+          "n": 3,
+          "failures": 0,
+          "interval": [
+            0.8893,
+            0.9373
+          ],
+          "metrics": {
+            "contrast": 0.10526,
+            "sharpness": 4287.4456,
+            "bytes_per_pixel": 0.52499,
+            "dark_fraction": 0.0,
+            "long_edge": 350.0
+          }
+        },
+        {
+          "level": 250,
+          "mean": 0.6432,
+          "n": 3,
+          "failures": 0,
+          "interval": [
+            0.363,
+            0.8198
+          ],
+          "metrics": {
+            "contrast": 0.0937,
+            "sharpness": 4409.87603,
+            "bytes_per_pixel": 0.59117,
+            "dark_fraction": 0.0,
+            "long_edge": 250.0
+          }
+        }
+      ]
+    },
+    "compression": {
+      "unit": "jpeg-quality",
+      "points": [
+        {
+          "level": 95,
+          "mean": 0.9827,
+          "n": 3,
+          "failures": 0,
+          "interval": [
+            0.9747,
+            0.9917
+          ],
+          "metrics": {
+            "contrast": 0.1392,
+            "sharpness": 3560.03972,
+            "bytes_per_pixel": 0.24454,
+            "dark_fraction": 0.00943,
+            "long_edge": 792.0
+          }
+        },
+        {
+          "level": 20,
+          "mean": 0.9666,
+          "n": 3,
+          "failures": 0,
+          "interval": [
+            0.9607,
+            0.9776
+          ],
+          "metrics": {
+            "contrast": 0.13298,
+            "sharpness": 3445.85453,
+            "bytes_per_pixel": 0.05722,
+            "dark_fraction": 0.00566,
+            "long_edge": 792.0
+          }
+        },
+        {
+          "level": 5,
+          "mean": 0.8782,
+          "n": 3,
+          "failures": 0,
+          "interval": [
+            0.7663,
+            0.9552
+          ],
+          "metrics": {
+            "contrast": 0.12549,
+            "sharpness": 3294.31259,
+            "bytes_per_pixel": 0.03423,
+            "dark_fraction": 0.00447,
+            "long_edge": 792.0
+          }
+        },
+        {
+          "level": 1,
+          "mean": 0.6776,
+          "n": 3,
+          "failures": 0,
+          "interval": [
+            0.4043,
+            0.8859
+          ],
+          "metrics": {
+            "contrast": 0.13236,
+            "sharpness": 3427.96533,
+            "bytes_per_pixel": 0.02954,
+            "dark_fraction": 0.00445,
+            "long_edge": 792.0
+          }
+        }
+      ]
+    },
+    "skew": {
+      "unit": "degrees",
+      "points": [
+        {
+          "level": 0.0,
+          "mean": 0.9842,
+          "n": 3,
+          "failures": 0,
+          "interval": [
+            0.9791,
+            0.9917
+          ],
+          "metrics": {
+            "contrast": 0.13965,
+            "sharpness": 3601.47242,
+            "bytes_per_pixel": 0.10646,
+            "dark_fraction": 0.00966,
+            "long_edge": 792.0
+          }
+        },
+        {
+          "level": 10.0,
+          "mean": 0.9807,
+          "n": 3,
+          "failures": 0,
+          "interval": [
+            0.978,
+            0.9837
+          ],
+          "metrics": {
+            "contrast": 0.11874,
+            "sharpness": 2614.77753,
+            "bytes_per_pixel": 0.23968,
+            "dark_fraction": 0.00392,
+            "long_edge": 888.0
+          }
+        }
+      ]
+    },
+    "contrast": {
+      "unit": "factor",
+      "points": [
+        {
+          "level": 1.0,
+          "mean": 0.9842,
+          "n": 3,
+          "failures": 0,
+          "interval": [
+            0.9791,
+            0.9917
+          ],
+          "metrics": {
+            "contrast": 0.13965,
+            "sharpness": 3601.47242,
+            "bytes_per_pixel": 0.10646,
+            "dark_fraction": 0.00966,
+            "long_edge": 792.0
+          }
+        },
+        {
+          "level": 0.2,
+          "mean": 0.9816,
+          "n": 3,
+          "failures": 0,
+          "interval": [
+            0.9736,
+            0.9907
+          ],
+          "metrics": {
+            "contrast": 0.02799,
+            "sharpness": 819.90183,
+            "bytes_per_pixel": 0.11928,
+            "dark_fraction": 0.0,
+            "long_edge": 792.0
+          }
+        },
+        {
+          "level": 0.05,
+          "mean": 0.9347,
+          "n": 3,
+          "failures": 0,
+          "interval": [
+            0.8625,
+            0.9745
+          ],
+          "metrics": {
+            "contrast": 0.00714,
+            "sharpness": 379.84894,
+            "bytes_per_pixel": 0.09718,
+            "dark_fraction": 0.0,
+            "long_edge": 792.0
+          }
+        }
+      ]
+    },
+    "blur": {
+      "unit": "gaussian-radius-px",
+      "points": [
+        {
+          "level": 0.0,
+          "mean": 0.9842,
+          "n": 3,
+          "failures": 0,
+          "interval": [
+            0.9791,
+            0.9917
+          ],
+          "metrics": {
+            "contrast": 0.13965,
+            "sharpness": 3601.47242,
+            "bytes_per_pixel": 0.10646,
+            "dark_fraction": 0.00966,
+            "long_edge": 792.0
+          }
+        },
+        {
+          "level": 1.0,
+          "mean": 0.9751,
+          "n": 3,
+          "failures": 0,
+          "interval": [
+            0.97,
+            0.9827
+          ],
+          "metrics": {
+            "contrast": 0.0921,
+            "sharpness": 866.06507,
+            "bytes_per_pixel": 0.31465,
+            "dark_fraction": 0.0,
+            "long_edge": 792.0
+          }
+        },
+        {
+          "level": 2.0,
+          "mean": 0.8823,
+          "n": 3,
+          "failures": 0,
+          "interval": [
+            0.8014,
+            0.9399
+          ],
+          "metrics": {
+            "contrast": 0.07224,
+            "sharpness": 390.85129,
+            "bytes_per_pixel": 0.29463,
+            "dark_fraction": 0.0,
+            "long_edge": 792.0
+          }
+        },
+        {
+          "level": 3.0,
+          "mean": 0.3731,
+          "n": 3,
+          "failures": 0,
+          "interval": [
+            0.0486,
+            0.5988
+          ],
+          "metrics": {
+            "contrast": 0.06237,
+            "sharpness": 376.43447,
+            "bytes_per_pixel": 0.25515,
+            "dark_fraction": 0.0,
+            "long_edge": 792.0
+          }
+        }
+      ]
+    },
+    "shadow": {
+      "unit": "brightness-factor",
+      "points": [
+        {
+          "level": 1.0,
+          "mean": 0.9842,
+          "n": 3,
+          "failures": 0,
+          "interval": [
+            0.9791,
+            0.9917
+          ],
+          "metrics": {
+            "contrast": 0.13965,
+            "sharpness": 3601.47242,
+            "bytes_per_pixel": 0.10646,
+            "dark_fraction": 0.00966,
+            "long_edge": 792.0
+          }
+        },
+        {
+          "level": 0.2,
+          "mean": 0.981,
+          "n": 3,
+          "failures": 0,
+          "interval": [
+            0.9758,
+            0.9876
+          ],
+          "metrics": {
+            "contrast": 0.02811,
+            "sharpness": 490.73403,
+            "bytes_per_pixel": 0.12011,
+            "dark_fraction": 0.02064,
+            "long_edge": 792.0
+          }
+        }
+      ]
+    }
+  },
+  "thresholds": {
+    "fidelity_floor": 0.75,
+    "minimum_long_edge_pixels": 350,
+    "minimum_bytes_per_pixel": 0.03423,
+    "minimum_contrast": 0.00714,
+    "minimum_sharpness": 390.85129,
+    "maximum_skew_degrees": 10.0,
+    "maximum_dark_fraction": 0.02064
+  }
+}

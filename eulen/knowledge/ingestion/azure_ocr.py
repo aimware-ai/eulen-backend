@@ -49,6 +49,19 @@ endpoint, or an image that did not install the `ingest` group all report unavail
 discovering the gap after an upload. That is also why no operational value here is a
 deployment blocker: an unconfigured Eulen is an Eulen with no OCR route, which is a coherent
 deployment and always has been.
+
+**Data minimisation is enforced here, not promised.** Hosted OCR is approved on one condition:
+only the minimum content and metadata technically necessary to execute each OCR operation may
+leave the system. What this engine sends is the page's own pixels and nothing else —
+`_request` builds the one body, there is no filename, no document title, no student identifier,
+no locale hint and no page range on it, and the bytes carry no EXIF because `ocr.single_image`
+rebuilds every uploaded image from its pixels (a phone capture's GPS and device model are
+document metadata the OCR operation does not need). Azure's own HTTP logging is silenced at the
+client boundary so request metadata does not enter Eulen's logs, and a failure carries a status
+code rather than the provider's prose (§21.1). The bytes leave once per page and are never
+retained by Eulen beyond `page/` (§4.3); the service's own retention is its 24-hour analyze
+window, and sending content inline rather than a blob URL is what keeps Azure's copy to that
+window rather than to a stored object.
 """
 
 from __future__ import annotations
@@ -278,6 +291,15 @@ class AzureDocumentIntelligenceEngine:
 
         resolved = self._credential.resolve()
         if self._client is None or self._key is None:
+            # Data minimisation at the client boundary: azure-core's HTTP logging policy writes
+            # request URLs and headers at INFO, so the endpoint — and, on a future SDK, more —
+            # would enter Eulen's logs beside the student's page. Silenced here rather than by
+            # a global logging change, because it is this client's traffic that must stay out
+            # of Eulen's logs. Failures still surface as exceptions carrying a status code and
+            # no provider prose (§21.1).
+            logging.getLogger("azure.core.pipeline.policies.http_logging_policy").setLevel(
+                logging.WARNING
+            )
             logger.info("Building a Document Intelligence client")
             self._key = AzureKeyCredential(resolved)
             self._client = DocumentIntelligenceClient(
@@ -361,6 +383,22 @@ class AzureDocumentIntelligenceEngine:
             warnings=tuple(dict.fromkeys(warnings)),
         )
 
+    def _request(self, image: PageImage) -> Any:
+        """The one body this engine ever sends: a page's own pixels.
+
+        **Data minimisation, in one place so it can be read.** The hosted-OCR decision is
+        conditional on sending only what the operation needs, and what it needs is the image and
+        the pinned model. There is deliberately no filename, no document title, no student or
+        document identifier, no `locale` hint, no page range and no URL — a URL would move the
+        page into the provider's storage rather than into the scope of one analysis. A change
+        that wanted to add any of those has to come here and say so, and
+        `tests/eulen/knowledge/ingestion/test_azure_ocr.py` asserts that what is sent is exactly
+        the page's bytes.
+        """
+        from azure.ai.documentintelligence.models import AnalyzeDocumentRequest
+
+        return AnalyzeDocumentRequest(bytes_source=image.content)
+
     def _submit(self, image: PageImage, deadline: float) -> Any:
         """Start one page's analysis, waiting out throttling only while the deadline allows.
 
@@ -370,16 +408,12 @@ class AzureDocumentIntelligenceEngine:
         than `timeout_seconds`, whatever the service asks for. Any other refusal propagates to
         `recognise`, which reports it the same way it always has.
         """
-        from azure.ai.documentintelligence.models import AnalyzeDocumentRequest
         from azure.core.exceptions import HttpResponseError
 
         attempt = 0
         while True:
             try:
-                return self._session().begin_analyze_document(
-                    ANALYSIS_MODEL,
-                    AnalyzeDocumentRequest(bytes_source=image.content),
-                )
+                return self._session().begin_analyze_document(ANALYSIS_MODEL, self._request(image))
             except HttpResponseError as error:
                 status = getattr(error, "status_code", None)
                 if status not in RETRYABLE_STATUSES:

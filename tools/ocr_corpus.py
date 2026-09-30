@@ -36,11 +36,27 @@ from the scanning operation and does not exist (plan §0.5). `historicalbooks` i
 real substitute: genuine scans of genuine Arabic books, at page scale, with the artefacts a
 scanner produces. It is a substitute, and the report says so rather than letting a reader
 assume otherwise.
+
+**Sourcing follows `doc/ARABIC_OCR_CORPUS_SOURCING.md`, the Arcif/e-Marefa investigation.**
+Its conclusion is that e-Marefa's full text is subscription-only with no programmatic route,
+so it cannot be lawfully reproduced into a measurement corpus and is excluded; Arcif supplies
+the *frame* — which Arabic academic journals and disciplines are canonical — without being a
+content source itself. The buckets below are the lawfully-accessible Arabic material that
+fills those disciplines: KITAB-Bench's own collections, whose upstream items are Arabic books
+and journals. Nothing here is fetched from a subscription database.
+
+**Every case carries its `capture` — `native-digital` or `scan` — and its pixel `sha256`.** The
+capture is provenance, set by the bucket rather than inferred from an image, and the report
+never averages across it: a scan and a born-digital page are different questions (§10.3.2) and
+a single mean over both is how a reader concludes an engine that reproduces a text layer can
+read paper. The digest ties a scored row to the exact bytes, one layer below the case-set
+fingerprint.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -52,6 +68,12 @@ from pathlib import Path
 from typing import Any, Final
 
 CASES_FILE: Final = "cases.json"
+
+SOURCING_FILE: Final = "doc/ARABIC_OCR_CORPUS_SOURCING.md"
+"""Where the corpus's sourcing decision is written down — the Arcif/e-Marefa investigation and
+the lawful-access conclusion it reached. Recorded in `cases.json` so a reader of a case set can
+find the reasoning without searching, and so a future bucket change is measured against it."""
+
 
 EXIT_OK: Final = 0
 EXIT_UNRUNNABLE: Final = 2
@@ -87,6 +109,16 @@ class Bucket:
     count: int
     licence: str
     note: str
+    capture: str = "scan"
+    """How this bucket's pages reached the engine: `native-digital` or `scan`.
+
+    **Provenance rather than a guess from pixels**, and it is what the report's `by_capture`
+    breakdown reads. A bucket whose rows carry a text layer is born-digital; one scanned from
+    paper carries the scanner's artefacts. The value is a bucket property because that is the
+    most specific true statement available — a single source that mixes both (the English
+    document set publishes digital pages and phone captures under one label) has to choose, and
+    says so in its `note` rather than letting the split read as exact when it is dominant.
+    """
     image_column: str = "image"
     split: str = "train"
     rows_format: str = "markdown"
@@ -113,6 +145,7 @@ BUCKETS: Final[tuple[Bucket, ...]] = (
         count=12,
         licence="KITAB-Bench (ACL 2025); Hindawi books are CC-BY upstream",
         note="Born-digital Arabic book pages at 612x792 — the cleanest Arabic typeset case.",
+        capture="native-digital",
     ),
     Bucket(
         name="ar-scanned",
@@ -126,6 +159,31 @@ BUCKETS: Final[tuple[Bucket, ...]] = (
         "scanning operation's output, which does not exist yet (plan §0.5).",
     ),
     Bucket(
+        name="ar-print",
+        dataset="ahmedheakl/arocrbench_arabicocr",
+        language="ar",
+        modality="typeset",
+        truth_column="text",
+        count=12,
+        licence="KITAB-Bench (ACL 2025)",
+        note="Arabic print from a second collection, at region rather than page scale — the "
+        "typography and scan-quality spread that a single book source cannot supply. Real "
+        "paper, so `scan`.",
+    ),
+    Bucket(
+        name="ar-history",
+        dataset="ahmedheakl/arocrbench_historyar",
+        language="ar",
+        modality="typeset",
+        truth_column="text",
+        count=10,
+        licence="KITAB-Bench (ACL 2025)",
+        note="Historical Arabic print — Arcif's Humanities/History discipline, and the typeface "
+        "and line-density variation the book buckets do not carry. (Its sibling "
+        "`arocrbench_adab` was tried and dropped: its rows are line crops shorter than the "
+        "corpus's minimum truth, so it filled zero cases rather than a thin one.)",
+    ),
+    Bucket(
         name="ar-tables",
         dataset="ahmedheakl/arocrbench_tables",
         language="ar",
@@ -137,6 +195,7 @@ BUCKETS: Final[tuple[Bucket, ...]] = (
         note="Arabic financial and data tables rendered at 1200x800, with the cell values "
         "published as structured records — so §33.1's table measure counts recovered cells "
         "rather than scoring a page that merely happens to contain one.",
+        capture="native-digital",
     ),
     Bucket(
         name="ar-handwritten",
@@ -150,6 +209,18 @@ BUCKETS: Final[tuple[Bucket, ...]] = (
         "carries the risk.",
     ),
     Bucket(
+        name="ar-handwritten-paragraph",
+        dataset="ahmedheakl/arocrbench_khattparagraph",
+        language="ar",
+        modality="handwritten",
+        truth_column="answer",
+        count=12,
+        licence="KITAB-Bench (ACL 2025)",
+        note="KHATT paragraphs rather than lines — the paragraph granularity a student's "
+        "scanned notes actually arrive at, and the one whose upstream ground truth was "
+        "corrected on 2026-08-10 (the dataset card records it).",
+    ),
+    Bucket(
         name="en-typeset",
         dataset="getomni-ai/ocr-benchmark",
         split="test",
@@ -160,7 +231,9 @@ BUCKETS: Final[tuple[Bucket, ...]] = (
         licence="getomni-ai OCR benchmark, public",
         keep=lambda row: _format_of(row) != "TABLE",
         note="Real English documents — letters, forms, reports, including photographed "
-        "captures — with Markdown ground truth. The control for the typeset lane.",
+        "captures — with Markdown ground truth. The control for the typeset lane. **Mixed "
+        "provenance**: it publishes digital pages and phone captures under one label, so its "
+        "capture is labelled `scan`, the harder of the two.",
     ),
     Bucket(
         name="en-tables",
@@ -380,7 +453,12 @@ def _fill(
                     "id": identifier,
                     "language": bucket.language,
                     "modality": bucket.modality,
+                    "capture": bucket.capture,
                     "source": f"pages/{path.name}",
+                    # The digest of the exact pixels this case scored, so a table can be tied
+                    # to the bytes that produced it — the reproducibility §10.3.4 asks a
+                    # report to carry, one layer below the case-set fingerprint.
+                    "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                     "truth": truth,
                 }
                 if bucket.modality == "table":
@@ -427,6 +505,7 @@ def build(destination: Path, *, buckets: tuple[Bucket, ...] = BUCKETS) -> dict[s
                 "licence": bucket.licence,
                 "requested": bucket.count,
                 "taken": taken,
+                "capture": bucket.capture,
                 "note": bucket.note,
                 **({"error": failure} if failure else {}),
             }
@@ -436,6 +515,7 @@ def build(destination: Path, *, buckets: tuple[Bucket, ...] = BUCKETS) -> dict[s
 
     document = {
         "name": destination.name,
+        "sourcing": SOURCING_FILE,
         "provenance": provenance,
         "cases": cases,
     }

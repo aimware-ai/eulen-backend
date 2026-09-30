@@ -52,6 +52,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
+from random import Random
 from typing import Any, Final
 
 from eulen.knowledge.ingestion.ocr import render_pages, single_image
@@ -101,6 +102,42 @@ class Modality(StrEnum):
     own benchmark put Docling at 0.887 against its 0.489."""
 
 
+class Capture(StrEnum):
+    """How a page reached the engine, because a scan and a born-digital file are not the same
+    measurement.
+
+    **§10.3.2's branch is a cost model, and this is the same distinction applied to the
+    corpus.** A born-digital page carries its own text layer and is a test of reproduction; a
+    genuine scan carries the scanner's own artefacts — skew, bleed-through, a paper tint, a
+    capture resolution — and is a test of recognition, which is the capability Eulen sells when
+    it accepts a photographed page (§7.6). A mean over both is the number that lets an engine
+    that only reproduces a text layer look like one that reads paper, so the report never
+    aggregates across `Capture` and the corpus labels every case.
+
+    **The label is provenance, never a guess from pixels.** A bucket's capture is set by where
+    its rows came from — a scanned book collection, a rendered digital source, a phone capture —
+    and travels into `cases.json` with the case. Inferring it from an image would make the one
+    variable the comparison turns on a classifier's opinion about itself.
+    """
+
+    NATIVE_DIGITAL = "native-digital"
+    """A page that exists as a digital document: a rendered PDF page, an exported slide, a
+    text-layer page that was rasterised for scoring. No capture artefacts by construction."""
+
+    SCAN = "scan"
+    """A page photographed or scanned from paper. §10.3.2's branch exists because this is a
+    different question from a text layer, and §33.1 item 1's iPhone captures live here."""
+
+
+METRICS: Final = ("reading_order", "text_fidelity", "table_structure")
+"""The three scores §33.1 item 1 names, in the order every table prints them.
+
+One tuple rather than three literals scattered through the report, so a summary, its counts
+and its intervals are always keyed by the same names and a fourth measure cannot appear in one
+and be missing from another.
+"""
+
+
 @dataclass(frozen=True, slots=True)
 class Case:
     """One page of the acceptance set, and what it should read as."""
@@ -124,6 +161,17 @@ class Case:
 
     truth_rows: tuple[tuple[str, ...], ...] = ()
     """The table's cells, row by row, for a `TABLE` case. Empty for every other modality."""
+
+    capture: Capture = Capture.SCAN
+    """How this page reached the engine.
+
+    Defaulted to `SCAN` rather than to `NATIVE_DIGITAL`, because the default is what a case set
+    that says nothing gets and the two directions are not equally costly: mislabelling a scan as
+    born-digital would let capture artefacts be scored as if they were a text layer and hidden
+    inside the easier number, while mislabelling a born-digital page as a scan only makes an
+    engine's scan figure conservative. The loader reads the real value from `cases.json`; the
+    default is the safe answer for a set old enough not to carry one.
+    """
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,15 +230,15 @@ class CaseSet:
     def fingerprint(self) -> str:
         """A digest of what was scored, so a number can be tied to the set that produced it.
 
-        Over the case identifiers, languages, modalities and truths — not over the files —
-        because what makes two runs comparable is that they asked the same questions, and a
-        re-scan of the same page at a different resolution is the same question.
+        Over the case identifiers, languages, modalities, captures and truths — not over the
+        files — because what makes two runs comparable is that they asked the same questions,
+        and a re-scan of the same page at a different resolution is the same question.
         """
         digest = hashlib.sha256()
         for case in sorted(self.cases, key=lambda entry: entry.identifier):
             digest.update(
                 f"{case.identifier}\x1f{case.language}\x1f{case.modality.value}\x1f"
-                f"{case.page}\x1f{case.truth}".encode()
+                f"{case.capture.value}\x1f{case.page}\x1f{case.truth}".encode()
             )
         return digest.hexdigest()
 
@@ -208,6 +256,47 @@ def normalise(text: str) -> str:
 
 def _tokens(text: str) -> list[str]:
     return normalise(text).split()
+
+
+BOOTSTRAP_RESAMPLES: Final = 2_000
+BOOTSTRAP_SEED: Final = 20_240_930
+"""A percentile bootstrap, seeded so a report is reproducible byte for byte (§10.3.4).
+
+**A mean over a few dozen pages is a point estimate, and at this corpus size the interval
+around it is wider than most of the differences between engines.** Reporting the mean alone
+would invite a reader to treat 0.005 as a gap when the sampling interval is 0.05, which is the
+opposite of the reproducibility §10.3.4 asks a report to carry. Two thousand resamples is the
+standard floor for a stable 95% percentile interval, and the seed is fixed rather than drawn so
+that a re-run of the same set reproduces the same interval — an interval that moved on every
+run would be a second source of noise beside the one it is measuring.
+"""
+
+
+def bootstrap_interval(
+    values: Sequence[float],
+    *,
+    seed: int = BOOTSTRAP_SEED,
+    resamples: int = BOOTSTRAP_RESAMPLES,
+    confidence: float = 0.95,
+) -> tuple[float, float] | None:
+    """The percentile-bootstrap interval of a mean, or `None` where nothing was scored.
+
+    `None` rather than a degenerate interval for an empty sample, for the reason `grounded`
+    gives: an interval around no observations would publish a precision nobody has. A sample of
+    one produces the single value as both ends, which is honest — one page does not estimate a
+    population — and the report carries `n` beside every interval so a reader can see that.
+    """
+    if not values:
+        return None
+    rng = Random(seed)
+    size = len(values)
+    means = sorted(
+        sum(values[rng.randrange(size)] for _ in range(size)) / size for _ in range(resamples)
+    )
+    tail = (1.0 - confidence) / 2.0
+    low = means[min(resamples - 1, max(0, int(tail * resamples)))]
+    high = means[min(resamples - 1, max(0, int((1.0 - tail) * resamples) - 1))]
+    return round(low, 4), round(high, 4)
 
 
 def edit_distance(left: Sequence[str], right: Sequence[str]) -> int:
@@ -535,6 +624,7 @@ class CaseScore:
     case: str
     language: str
     modality: Modality
+    capture: Capture
     reading_order: float
     text_fidelity: float
     table_structure: float
@@ -607,14 +697,28 @@ class EngineReport:
         return self.cost_usd / self.pages if self.pages else 0.0
 
     def by(
-        self, *, language: str | None = None, modality: Modality | None = None
+        self,
+        *,
+        language: str | None = None,
+        modality: Modality | None = None,
+        capture: Capture | None = None,
     ) -> tuple[CaseScore, ...]:
         return tuple(
             score
             for score in self.scores
             if (language is None or score.language.split("-")[0].casefold() == language)
             and (modality is None or score.modality is modality)
+            and (capture is None or score.capture is capture)
         )
+
+    def interval(self, metric: str, **selector: Any) -> tuple[float, float] | None:
+        """The bootstrap interval of one metric's mean over a slice (§10.3.4).
+
+        Beside `mean` rather than instead of it: the mean is what the ledger and the table
+        read, and the interval is what says how much of a difference between two engines at
+        this corpus size is sampling rather than capability.
+        """
+        return bootstrap_interval([float(getattr(score, metric)) for score in self.by(**selector)])
 
     def mean(self, metric: str, **selector: Any) -> float:
         """One metric's mean over a slice. Zero for an empty slice, never `None`.
@@ -719,20 +823,98 @@ class RunReport:
                                 metric: round(
                                     report.mean(metric, language=language, modality=modality), 4
                                 )
-                                for metric in (
-                                    "reading_order",
-                                    "text_fidelity",
-                                    "table_structure",
-                                )
+                                for metric in METRICS
                             }
                             for modality in Modality
                         }
                         for language in ("ar", "en")
                     },
+                    "counts": {
+                        language: {
+                            modality.value: len(report.by(language=language, modality=modality))
+                            for modality in Modality
+                        }
+                        for language in ("ar", "en")
+                    },
+                    "intervals": {
+                        language: {
+                            modality.value: {
+                                metric: report.interval(
+                                    metric, language=language, modality=modality
+                                )
+                                for metric in METRICS
+                            }
+                            for modality in Modality
+                        }
+                        for language in ("ar", "en")
+                    },
+                    "by_capture": {
+                        capture.value: {
+                            "n": len(report.by(capture=capture)),
+                            "text_fidelity": {
+                                language: {
+                                    "mean": round(
+                                        report.mean(
+                                            "text_fidelity", language=language, capture=capture
+                                        ),
+                                        4,
+                                    ),
+                                    "n": len(report.by(language=language, capture=capture)),
+                                    "interval": report.interval(
+                                        "text_fidelity", language=language, capture=capture
+                                    ),
+                                }
+                                for language in ("ar", "en")
+                            },
+                            # Capture crossed with modality, because capture alone is confounded
+                            # by it: the born-digital cases here are typeset and table pages
+                            # while the scans include handwriting, so a capture-only mean would
+                            # compare a reproduction task against a recognition task and read
+                            # the difference as a capture effect. This is the apples-to-apples
+                            # cell — Arabic typeset exists under both captures.
+                            "by_modality": {
+                                modality.value: {
+                                    language: {
+                                        "mean": round(
+                                            report.mean(
+                                                "text_fidelity",
+                                                language=language,
+                                                modality=modality,
+                                                capture=capture,
+                                            ),
+                                            4,
+                                        ),
+                                        "n": len(
+                                            report.by(
+                                                language=language,
+                                                modality=modality,
+                                                capture=capture,
+                                            )
+                                        ),
+                                        "interval": report.interval(
+                                            "text_fidelity",
+                                            language=language,
+                                            modality=modality,
+                                            capture=capture,
+                                        ),
+                                    }
+                                    for language in ("ar", "en")
+                                    if report.by(
+                                        language=language, modality=modality, capture=capture
+                                    )
+                                }
+                                for modality in Modality
+                                if report.by(modality=modality, capture=capture)
+                            },
+                        }
+                        for capture in Capture
+                        if report.by(capture=capture)
+                    },
                     "scores": [
                         {
                             **asdict(score),
                             "modality": score.modality.value,
+                            "capture": score.capture.value,
                             "grounding": (
                                 asdict(score.grounding) if score.grounding is not None else None
                             ),
@@ -866,6 +1048,7 @@ def score_case(
         case=case.identifier,
         language=case.language,
         modality=case.modality,
+        capture=case.capture,
         reading_order=0.0 if failed else reading_order(produced, truth),
         text_fidelity=0.0 if failed else text_fidelity(produced, truth),
         table_structure=(
@@ -949,14 +1132,19 @@ def run(
 
 __all__ = [
     "ACTIVITY",
+    "BOOTSTRAP_RESAMPLES",
+    "BOOTSTRAP_SEED",
     "DEFAULT_GROUNDING_LIMIT",
     "DEFAULT_HANDWRITING_FLOOR",
+    "METRICS",
+    "Capture",
     "Case",
     "CaseScore",
     "CaseSet",
     "EngineReport",
     "Modality",
     "RunReport",
+    "bootstrap_interval",
     "edit_distance",
     "ground_truth",
     "normalise",
