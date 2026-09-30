@@ -370,7 +370,7 @@ with no configured price is reported as **unpriced units**, never as zero: `regi
 |---|---|---|
 | 33.1/3 — 256K load test | `uv run python -m tools.load_test --concurrency 2 4 8 16 --prompt-tokens 24000` | §20.2's semaphore size, and whether 256K is practical. **Measured 2026-09-09** — `eval/launch/load_test.json` |
 | 33.1/4 — prefix cache | `uv run python -m tools.prefix_cache --replays 4 --panelists 3` | **Measured 2026-09-10** — `eval/launch/prefix_cache.json`. Council's trailing-role layout caches **62.4%** of input; a per-panelist system prompt caches **0%**. Cached input is priced at **$0.015/M against $0.06/M** (`eval/launch/deepinfra_cached_pricing.json`), so the trailing-role layout cuts a fan-out's input cost by **46.8%** |
-| Holds — calibration | `uv run --env-file .env python -m tools.economics_calibration measure --split all --concurrency 6 --directory <outside the repository>`, then `... derive --directory <the same>` | §18.5's hold records: each served model's measured per-turn token shapes, written to `eulen/accounts/pricing/calibration/<provider>/<tier>/<model>.json`. `measure` leaves `measure.json` beside the evidence, and `derive` names the served model from that file alone. Tokens, never dollars — a price change moves every hold with no re-run |
+| Holds — calibration | `gh workflow run ci.yml --ref <branch> -f calibrate=true -f tests=<a short selection>` (see *Re-measuring*) | §18.5's hold records: each served model's measured per-turn token shapes, written to `eulen/accounts/pricing/calibration/<provider>/<tier>/<model>.json` from `eval/economics/holds/`. `measure` leaves `measure.json` beside the evidence — the served model, the commit and the configuration it ran with — and `derive` names the served model from that file alone. Tokens, never dollars — a price change moves every hold with no re-run |
 | Holds — staleness | `uv run python -m tools.economics_calibration derive --check` (the suite runs it) | Re-derives **every** committed record from the evidence the record names; exit 1 where one differs or is filed under the wrong served model, 2 where one has no evidence to derive from. `--directory <the same>` instead checks one measurement against the record for the model it names — what to run before committing a fresh one |
 | Auxiliary share, from traffic | `uv run python -m tools.ledger --report overhead --days 30` | What the router, the memory judge and the title cost per turn beside the answer, from Tinybird — a share, not a coefficient: they are charged exactly (§18.6) |
 | The invoice | `uv run python -m tools.reconcile_invoice --month 2026-10 --invoice deepseek-ai/DeepSeek-V4-Flash-0731=412.07 --tolerance 0.02` | The provider's invoice beside what Eulen priced, per model; exit 0 agreed, 1 diverged, 2 unmeasured |
@@ -577,13 +577,20 @@ a browser session a crashed process left open. Below it, usually a free allowanc
    See `EULEN_UNIT_ECONOMICS.md` §5.1 and §5.1.1. **Falsifier: if real conversion lands
    below 5%, Idle's ceiling should fall to $0.50.**
 
-**Re-measuring** — the same two commands now write §18.5's hold calibration records rather than
-weights (§7's table above):
+**Re-measuring** — in CI, where the provider credential is, and never by hand: dispatch the
+workflow with `calibrate` on, on a branch of its own (a second dispatch on the same ref cancels
+the first, and this one runs for hours):
 
 ```
-uv run --env-file .env python -m tools.economics_calibration measure     --split all --concurrency 6 --directory <outside the repository>
-uv run --env-file .env python -m tools.economics_calibration derive --directory <the same>
+gh workflow run ci.yml --ref <branch> -f calibrate=true -f tests="tests/eulen/accounts/pricing"
+gh run download <run> --name hold-calibration
 ```
+
+The `calibrate` job runs `measure` into `eval/economics/holds/`, `derive` into
+`eulen/accounts/pricing/calibration/`, and `derive --check` over every record. The commit that
+records a re-measurement carries the downloaded files unchanged. It needs the repository secrets
+`INFERENCE_API_KEY` and `WEB_SEARCH_API_KEY`; every other setting it runs with is in the job. The
+same commands run locally with `--env-file .env` and `--directory <outside the repository>`.
 
 **A record belongs to a served model, and a served model is `INFERENCE_PROVIDER` ×
 `INFERENCE_MODEL` × `INFERENCE_SERVICE_TIER`** — the key of the price catalog. One record per key

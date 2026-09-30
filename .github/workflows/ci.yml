@@ -67,6 +67,14 @@ on:
         required: false
         default: ""
         type: string
+      calibrate:
+        description: >-
+          Also re-measure §18.5's hold calibration against the live provider and upload the
+          evidence and the record it derives. Spends provider credit (about a dollar) and
+          runs for hours, so it is never implied by a push or by a named test selection.
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -282,6 +290,95 @@ jobs:
         with:
           name: coverage
           path: coverage.xml
+          if-no-files-found: error
+
+  # §18.5's hold calibration, on an explicit dispatch only (`calibrate`). It is the one job that
+  # reaches the live provider, so it spends money and takes hours, and it never runs because a
+  # push or a test selection happened to. Like the evidence job it is the tool that writes the
+  # bytes, in the environment the gate runs in, and the commit that records them carries the
+  # uploaded files as they came — `measure` into `eval/economics/holds/`, `derive` into
+  # `eulen/accounts/pricing/calibration/`, and `derive --check` over every record, so a
+  # measurement that does not reproduce its own record fails here rather than in a commit.
+  #
+  # The served model is the catalogued one the deployment names — `INFERENCE_PROVIDER` and
+  # `INFERENCE_SERVICE_TIER` are left to their defaults, deepinfra and standard — and the
+  # retrieval models are the ones it configures. Only credentials are secrets; everything else
+  # is here, in the open, where a change to it is a change to a reviewed file.
+  calibrate:
+    name: Hold calibration
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.calibrate }}
+    needs: type-check
+    runs-on: namespace-profile-eulen
+    timeout-minutes: 300
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: eulen
+          POSTGRES_PASSWORD: eulen
+          POSTGRES_DB: eulen
+          POSTGRES_INITDB_ARGS: "--locale-provider=builtin --builtin-locale=C.UTF-8"
+        options: >-
+          --health-cmd "pg_isready -U eulen"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+        ports:
+          - 5432:5432
+
+      redis:
+        image: redis:8-alpine
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+        ports:
+          - 6379:6379
+
+    env:
+      DATABASE_URL: postgresql://eulen:eulen@127.0.0.1:5432/eulen
+      REDIS_URL: redis://127.0.0.1:6379
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen --all-groups
+
+      - name: Measure
+        env:
+          INFERENCE_BASE_URL: https://api.deepinfra.com/v1/openai
+          INFERENCE_MODEL: deepseek-ai/DeepSeek-V4-Flash-0731
+          INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
+          EMBEDDING_MODEL: BAAI/bge-m3
+          VISUAL_EMBEDDING_MODEL: nvidia/llama-nemotron-embed-vl-1b-v2
+          VISUAL_EMBEDDING_BASE_URL: https://api.deepinfra.com/v1/inference
+          RETRIEVAL_RERANKER_BASE_URL: https://api.deepinfra.com/v1/inference
+          RETRIEVAL_RERANKER_MODEL: Qwen/Qwen3-Reranker-0.6B
+          WEB_SEARCH_PROVIDER: brave
+          WEB_SEARCH_API_KEY: ${{ secrets.WEB_SEARCH_API_KEY }}
+        run: uv run --frozen python -m tools.economics_calibration measure --split all --concurrency 6
+
+      - name: Derive
+        run: uv run --frozen python -m tools.economics_calibration derive
+
+      - name: Check every record against its evidence
+        run: uv run --frozen python -m tools.economics_calibration derive --check
+
+      - uses: actions/upload-artifact@v6
+        if: ${{ !cancelled() }}
+        with:
+          name: hold-calibration
+          path: |
+            eval/economics/holds/
+            eulen/accounts/pricing/calibration/
           if-no-files-found: error
 
   # Evidence, on dispatch only. The evaluation records a decision cites are produced by the

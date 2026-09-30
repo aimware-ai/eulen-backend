@@ -43,6 +43,7 @@ import argparse
 import asyncio
 import json
 import random
+import subprocess
 import sys
 import uuid
 from collections import defaultdict
@@ -81,6 +82,7 @@ from eulen.chat.streaming import EventKind
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
 from eulen.data.redis import RedisConnection
+from eulen.inference.reasoning import INTERNAL_EFFORT, WIRE_EFFORT
 from eulen.inference.runtime import build_inference_runtime
 from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.evaluation import tier1
@@ -91,7 +93,10 @@ from tools.collector import COLLECTOR_TOKEN, Collector
 from tools.scratch import ScratchDatabase
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent
-DIRECTORY: Final = REPOSITORY_ROOT / "eval" / "economics"
+DIRECTORY: Final = REPOSITORY_ROOT / "eval" / "economics" / "holds"
+"""Where the measurement the shipped record derives from lives. `eval/economics/` itself holds
+the credit-model measurement (`REPORT.md`) that the holds replaced, which stays as it was
+cited; a re-measurement replaces the files here, and the superseded ones are in history."""
 
 EXIT_OK: Final = 0
 EXIT_INCOMPLETE: Final = 1
@@ -200,6 +205,48 @@ async def _run_unit(
     return index, None
 
 
+def _revision() -> dict[str, Any]:
+    """The commit a measurement ran from, and whether the tree differed from it.
+
+    Read before the run writes anything into the tree, so the evidence's own files are not
+    what makes it `dirty`. `None` where git cannot say, which a reader must not mistake for
+    a clean tree.
+    """
+
+    def git(*arguments: str) -> str:
+        return subprocess.run(
+            ["git", *arguments],
+            cwd=REPOSITORY_ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+
+    try:
+        return {"commit": git("rev-parse", "HEAD"), "dirty": bool(git("status", "--porcelain"))}
+    except (OSError, subprocess.CalledProcessError):
+        return {"commit": None, "dirty": None}
+
+
+def _configuration(settings: Any) -> dict[str, Any]:
+    """What besides the served model decides how many tokens a turn spends: the context
+    budget, every output bound, the dial's ladder onto the wire and the retrieval models."""
+    return {
+        "context_budget_tokens": settings.context_budget_tokens,
+        "output_bounds": {
+            effort: getattr(settings, f"inference_max_output_tokens_{effort}")
+            for effort in ("low", "medium", "high", "max")
+        },
+        "ladder": {
+            "internal": INTERNAL_EFFORT.value,
+            **{dial.value: effort.value for dial, effort in WIRE_EFFORT.items()},
+        },
+        "embedding_model": settings.embedding_model,
+        "visual_embedding_model": settings.visual_embedding_model,
+        "retrieval_reranker_model": settings.retrieval_reranker_model,
+    }
+
+
 async def measure(
     *,
     dials: tuple[ReasoningTemperature, ...],
@@ -238,6 +285,7 @@ async def measure(
     if limit is not None:
         units = units[:limit]
 
+    revision = _revision()
     by_id = {s["id"]: s for s in scenarios}
     scratch_database = ScratchDatabase(base.database_url, prefix="eulen_calibration")
     failures: list[str] = []
@@ -364,6 +412,8 @@ async def measure(
         "provider": settings.inference_provider,
         "service_tier": settings.inference_service_tier,
         "model": settings.inference_model,
+        "revision": revision,
+        "configuration": _configuration(settings),
         "failures": failures,
     }
     return (EXIT_INCOMPLETE if failures else EXIT_OK), payload
@@ -629,7 +679,8 @@ def _parser() -> argparse.ArgumentParser:
         "--directory",
         type=Path,
         default=None,
-        help="The measurement to derive from. Defaults to eval/economics/, except with --check.",
+        help="The measurement to derive from. Defaults to eval/economics/holds/, "
+        "except with --check.",
     )
     derived.add_argument(
         "--check",
@@ -643,7 +694,7 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         default=DIRECTORY,
         help="Where to write calls.jsonl, turns.jsonl and measure.json. Defaults to "
-        "eval/economics/. "
+        "eval/economics/holds/. "
         "Point it outside the repository when the working tree is on a syncing filesystem: "
         "an untracked file there can be rewritten under a long run, and unlike a tracked "
         "one nothing would detect it.",

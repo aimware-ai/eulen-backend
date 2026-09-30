@@ -1,6 +1,6 @@
 """The hold calibration, re-derived from the committed evidence byte for byte (§18.5).
 
-`derive` turns `eval/economics/`'s measured turns into the record the product's holds read
+`derive` turns `eval/economics/holds/`'s measured turns into the record the product's holds read
 (`eulen/accounts/pricing/calibration/...`). The record holds tokens, never dollars, so it must come
 out of the evidence identically whatever this machine configures — and every shipped file must
 be exactly what its own evidence yields, which `derive --check` states and this suite enforces.
@@ -12,15 +12,18 @@ shipping turn path with a recorded provider.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from config.base import AppSettings
+from eulen.accounts.models import ReasoningTemperature
 from eulen.accounts.pricing import holds
 from eulen.accounts.pricing.catalog import ModelKey
 from eulen.accounts.pricing.holds import calibration_path, committed_records, parse_calibration
+from eulen.inference.reasoning import INTERNAL_EFFORT, WIRE_EFFORT
 from tools import economics_calibration as calibration
 
 SHIPPED = calibration_path(
@@ -290,7 +293,7 @@ def test_check_covers_every_record_not_only_the_default_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """§25.2: `derive --check` re-derives every committed record. Two served models, two
-    evidence directories — a check that read only `eval/economics/` would never see the
+    evidence directories — a check that read only `eval/economics/holds/` would never see the
     second record go stale."""
     _repository(tmp_path, monkeypatch, "model-a", "model-b")
 
@@ -456,6 +459,16 @@ def test_measure_writes_the_record_derive_reads_beside_its_evidence(
         model=str(settings.inference_model),
         service_tier=settings.inference_service_tier,
     )
+    # What the measurement ran from and with, so a record is attributable to more than a name.
+    assert measured["configuration"]["context_budget_tokens"] == settings.context_budget_tokens
+    assert measured["configuration"]["ladder"]["internal"] == INTERNAL_EFFORT.value
+    assert measured["configuration"]["ladder"]["low"] == WIRE_EFFORT[ReasoningTemperature.LOW].value
+    assert measured["configuration"]["output_bounds"]["low"] == (
+        settings.inference_max_output_tokens_low
+    )
+    commit = measured["revision"]["commit"]
+    assert commit is None or re.fullmatch(r"[0-9a-f]{40}", commit)
+    assert isinstance(measured["revision"]["dirty"], bool | None)
     # One dial was measured, so there is no record to derive — and it says that, rather
     # than that the measurement names no served model.
     code, payload, _ = calibration.derive(tmp_path)
