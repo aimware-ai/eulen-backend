@@ -202,6 +202,13 @@ class Corpus:
             if record.cells("after") or record.cells("before")
         }
         self.incomplete = self.grades.incomplete()
+        self.producing = {
+            str(e["run"])
+            for e in data.load_events(data.calls_path(split_))
+            if e.get("kind") == "call"
+        }
+        """The runs whose calls are in the calls file — an attempt aborted before it wrote one
+        left only its header in the log, and is not part of what the report describes."""
 
     def discovered(self, language: str) -> list[str]:
         """Every query the sweep asked, whether or not its pool was fully graded."""
@@ -857,7 +864,9 @@ def analysis_set(corpus: Corpus) -> dict[str, Any]:
 
 def provenance(corpus: Corpus) -> dict[str, Any]:
     """The fingerprints of every input and the runs that produced them."""
-    discover = [r for r in corpus.runs if r.get("stage") == "discover"]
+    discover = [
+        r for r in corpus.runs if r.get("stage") == "discover" and r["run"] in corpus.producing
+    ]
     digests = sorted({str(r["retrieval_code_sha256"]) for r in discover})
     commits = sorted({str((r.get("git") or {}).get("commit")) for r in discover})
     files = {

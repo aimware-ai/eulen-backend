@@ -1,6 +1,8 @@
 # Free Academic Stack — final report
 
-**Status: CLOSED — amended 2026-09-29 (C1).**
+**Status: CLOSED — amended 2026-09-29 (C1) and 2026-09-30 (C4).**
+
+**C4 (2026-09-30) ran the held-out round this report said did not exist — see §12 — and it does not reproduce the Arabic result below.** On 96 held-out Arabic queries the production plan scored nDCG@10 0.285 against 0.431 for the stack it replaced (−0.146 [−0.221, −0.069], *contradicted*), and DOAJ's contribution is negative in both languages. Every figure in §1–§11 is unchanged and is a tuning-set figure; a founder decision on the Arabic plan is open (§12.7).
 
 **One item this report left open has since been investigated to a root cause and fixed.** DOAJ
 retrieval (§3, §10.2) is resolved: the refusal was this repository's own `User-Agent`, not a
@@ -220,7 +222,7 @@ the nulls are preserved: Arabic reranker quality (+0.064 [−0.007, +0.145]), Ar
 all-four translated arm (−0.075 [−0.142, +0.001]), and English nDCG@20 (+0.077 [−0.019, +0.176]).
 
 **No held-out split** — a founder decision recorded in the pre-registration. Every number is a tuning
-number. The compensations: the implementation was frozen before each graded run, the ablation's `L0`
+number. *(C4, 2026-09-30: a held-out split now exists and was run — §12.)* The compensations: the implementation was frozen before each graded run, the ablation's `L0`
 reproduces the recorded `before` arm on 100/100 queries, the weight fix was justified algebraically
 before its effect was measured, and the Arabic subset's direction was argued from per-provider
 relevance rates before the subset ablation ran. The one place a magnitude should be treated as soft
@@ -313,26 +315,36 @@ closed by it, and `plans.py` no longer consults PubMed.
 ## 10. Remaining limitations
 
 1. **No held-out split**, so every magnitude is a tuning estimate. The Arabic subset in §1 is the
-   number most exposed to this.
+   number most exposed to this. *(C4: built and run; Arabic 96 of 100 queries scored, English 21 of
+   100 — §12.1. The Arabic magnitude did not hold: §12.2.)*
 2. **DOAJ's page contribution is unmeasured.** It is no longer blocked (C1, §3): the refusal was our
    own `User-Agent`, now corrected, and the provider answers in both languages. What is owed is a
    graded campaign run *with it answering* — the previous one never had it. `curl_cffi` was never the
-   remedy: the block was a header match a TLS fingerprint cannot touch.
+   remedy: the block was a header match a TLS fingerprint cannot touch. *(C4: measured on the held-out
+   set — negative in both languages, −0.157 Arabic and −0.112 English — §12.2.)*
 3. **arXiv is unmeasurable from this network** (`429`), so its English slot is inherited rather than
-   confirmed.
+   confirmed. *(C4: reachable — measured on 386 of 386 asked cells; English contribution +0.015
+   [+0.0002, +0.031] on 21 queries — §12.3.)*
 4. **The reranker's quality sample is n = 12 per language.** The latency result is solid across
-   candidate counts; the Arabic nDCG interval does not resolve at this size.
+   candidate counts; the Arabic nDCG interval does not resolve at this size. *(C4: the shipping model
+   and shortlist measured at n = 96 Arabic / 21 English: +0.282 [+0.242, +0.323] and +0.350 [+0.272,
+   +0.431] — §12.2.)*
 5. **Springer's fix is not in the measured numbers** — the campaign preceded it; its live behaviour is
-   verified (kept 0 of 10 → 10 of 10) but its contribution to a page is unquantified.
+   verified (kept 0 of 10 → 10 of 10) but its contribution to a page is unquantified. *(C4:
+   quantified — English −0.014 [−0.031, +0.002], Arabic extra −0.038 [−0.053, −0.023]; and its
+   no-hit `404` was found to be recorded as an outage and fixed — §12.3, §12.4.)*
 6. **The router's term extraction was measured through its instruction and schema, not through
    `MetredInference.Turn`**, and without region A or conversation history. That affects cost
-   accounting and style, not the terms produced.
-7. **Per-provider latency is still not captured** — arms are timed, not providers.
+   accounting and style, not the terms produced. *(C4: measured inside the turn, 300 decisions —
+   §12.5. The terms it produces do differ from the ad hoc prompt's: Jaccard 0.435 — §12.6.)*
+7. **Per-provider latency is still not captured** — arms are timed, not providers. *(C4: captured and
+   logged in production; per-provider p50/p90 in §12.3.)*
 8. **The credibility signals are not in the campaign**, so the tie order production produces cannot be
    replayed from the record, only bounded. `tools/free_stack_production.py` computes the best and
    worst order over every exact tie (each tie group sorted by the grade the work was given), and the
    2026-09-27 topology decision holds across that envelope; a campaign that recorded `source_records`
-   would turn the bound into the order itself.
+   would turn the bound into the order itself. *(C4: recorded on every work and the order replayed
+   exactly — §12.3.)*
 
 ## 11. Evidence
 
@@ -352,6 +364,11 @@ closed by it, and `plans.py` no longer consults PubMed.
 | `eval/launch/free_stack_translation.json` | translated arm vs current |
 | `eval/launch/free_stack_translation_subsets.json` | the Arabic subset ablation |
 | `eval/launch/free_stack_rerank.json` | reranker quality, latency, resources |
+| `eval/papers/FREE_STACK_HELDOUT_PREREGISTRATION.md` | the held-out round's design, contrasts, rules and deviations D1–D8 (C4) |
+| `eval/websearch/queries-v2.json`, `queries-v2.freeze.json` | the 200 frozen held-out queries and their pin (C4) |
+| `eval/papers/free-stack-v2/*.jsonl`, `works-heldout.jsonl.gz` | every held-out call, grade, router decision and ranked order; `aborted/` keeps the discarded first sweep (C4) |
+| `eval/papers/free-stack-v2/MANIFEST.json` | fingerprints of the v1 and v2 evidence; CI fails if a file changes unseen (C4) |
+| `eval/launch/free-stack-v2/heldout.json`, `tuning.json` | the regenerable held-out report and the tuning-split router report (C4) |
 
 Rebuild: `tools/free_stack_{retrieval,probe,ablation,ndcg,contribution,production,translation,translation_subsets,rerank_bounded}.py`.
 
@@ -380,3 +397,117 @@ tool is deterministic and network-free — it reads only the committed campaign 
 `tests/tools/test_free_stack_reproduction.py::test_the_production_order_record_is_reproduced`
 regenerates these bytes; that test, and the record with it, were re-run in CI as soon as the quota
 reset.
+
+## 12. C4 — the held-out round (2026-09-30)
+
+**What this adds.** Sections 1–11 are tuning-set evidence. C4 built the held-out round §6 said did not
+exist, made the campaign observable (per-call HTTP record, per-provider latency, credibility signals,
+the router measured inside its turn), and ran it. **It does not reproduce the tuning result for the
+Arabic plan.** Two of the seven pre-registered contrasts came back *contradicted*, and by the
+pre-registration (§9) nothing in the plan changes until the founders decide.
+
+Everything below is regenerated from committed evidence by `uv run python -m tools.free_stack_report
+--split heldout` (`eval/launch/free-stack-v2/heldout.json`); the design, the seven contrasts, the
+missing-provider rules and eight dated deviations are in
+`eval/papers/FREE_STACK_HELDOUT_PREREGISTRATION.md`. The v1 evidence and every figure above are
+untouched and fingerprinted by `eval/papers/free-stack-v2/MANIFEST.json`.
+
+### 12.1 The held-out set and its limit
+
+200 queries (100 English, 100 Arabic; 10 disciplines × 10), authored and frozen before any provider
+was asked (`eval/websearch/queries-v2.json`, digest pinned in `queries-v2.freeze.json`), disjoint from
+the tuning set by an enforced check. All 200 were asked of all six providers in both the `after` arm
+(the production plan on the shipping router's terms) and the `before` arm (the stack as it shipped
+before the query-construction work), 3 132 call records.
+
+**Grading stopped early.** 14 177 works were pooled; the grader had graded 7 826 when the inference
+account's balance ran out (`HTTP 402`), and the founders directed that no grading be performed or
+retried and that the analysis be recalibrated to the pairs available (deviation D5). A query is scored
+only if *every* work pooled for it has a grade — an ungraded pair is never scored as irrelevant and no
+grade is imputed. That leaves **Arabic 96 of 100 queries (all ten disciplines)** and **English 21 of
+100, from three disciplines** (`engineering_cs` 9, `medicine_health` 10, `natural_sciences` 2). Grading
+ran in ascending query-id order, so what is left out is decided by the ids and by nothing about how any
+arm performed — but it is not spread across disciplines. **The English results below describe those
+three disciplines and must not be read as the English result.** Each interval is printed with its `n`
+and the minimum effect that sample could have detected.
+
+### 12.2 The seven pre-registered contrasts (nDCG@10, ideal = the query's whole graded pool)
+
+Paired bootstrap, 10 000 resamples, Holm-adjusted as one family, α = 0.05.
+
+| | contrast | n | difference [95 % CI] | MDE | Holm p | verdict |
+|---|---|---|---|---|---|---|
+| T1 | Arabic: production − stack as it shipped | 96 | **−0.146** [−0.221, −0.069] | 0.108 | 0.0014 | **contradicted** |
+| T2 | English: production − stack as it shipped | 21 | −0.041 [−0.173, +0.100] | 0.201 | 0.537 | not confirmed; non-inferiority not establishable at this n (half-width 0.137 > margin 0.03) |
+| T3 | Arabic: production − OpenAlex alone | 96 | **−0.159** [−0.192, −0.125] | 0.048 | 0.0014 | **contradicted** |
+| T4 | Arabic: production − (production + translated PubMed/Springer/arXiv) | 82 | +0.038 [+0.022, +0.054] | 0.023 | 0.0014 | confirmed (removing them was right) |
+| T5 | English: production − (production + PubMed) | 21 | +0.043 [+0.001, +0.088] | 0.064 | 0.086 | not confirmed (unadjusted p = 0.043) |
+| T6 | Arabic: hosted reranker − no reranker | 96 | **+0.282** [+0.242, +0.323] | 0.058 | 0.0014 | confirmed |
+| T7 | English: hosted reranker − no reranker | 21 | **+0.350** [+0.272, +0.431] | 0.116 | 0.0014 | confirmed |
+
+Means: Arabic — shipped-before **0.431** [0.372, 0.490], production **0.285** [0.243, 0.327], OpenAlex
+alone **0.444** [0.391, 0.498], production + reranker **0.567** [0.513, 0.619]. English (21 queries) —
+before 0.404, production 0.363, OpenAlex alone 0.435, production + reranker 0.713.
+The discipline-clustered intervals agree on every sign (T1 [−0.246, −0.041], T3 [−0.203, −0.116]). Each
+production contrast was repeated on the page the shipping ranking stage recorded rather than the
+offline replay (`production_as_recorded`): the differences move by at most 0.0003.
+
+**The reading.** On held-out Arabic queries the OpenAlex + DOAJ + Crossref plan is worse than the stack
+it replaced, and worse than OpenAlex alone. Leave-one-out (`contribution`): OpenAlex **+0.173**
+[+0.142, +0.205]; **DOAJ −0.157** [−0.190, −0.124]; Crossref +0.001 [−0.003, +0.005]. DOAJ is also
+negative in the English plan (−0.112 [−0.165, −0.058], n = 21). §9 kept DOAJ "without a positive
+measurement… a graded run that includes it is owed"; this is that run, and it is negative. The
+tuning-era Arabic gain rested on the ad hoc translation prompt, not the shipping router (12.6); the two
+are not the same system. **Decision for the founders (pre-registration §9): keep, revert, or re-tune on
+a new held-out set.** The tool changes nothing on its own.
+
+### 12.3 The seven limitations §10 named — what happened to each
+
+| §10 item | disposition | evidence |
+|---|---|---|
+| 1. No held-out split | **Built and run.** Arabic 96/100 scored; English 21/100 scored (12.1) | 12.1, 12.2 |
+| 3. arXiv unmeasurable | **Reachable.** Measured on 386 of 386 asked cells after five retry passes (429 without `Retry-After` opens the circuit; passes ≥ 25 min apart complete it). English contribution **+0.015** [+0.0002, +0.031] (n = 21); as an Arabic extra it never changed a page. The historical refusals were `406` (probes), `429` (campaign), and the v1 `before` arm turned any non-200 into an empty list | `coverage`, deviation D4 |
+| 4. Reranker n = 12/language | **Measured as shipped:** `Qwen/Qwen3-Reranker-0.6B`, hosted, ≤ 40 passages, through the real `candidate_ranking.rank`: n = 96 / 21. The tuning figure measured a different model, in-process, at a bound of ten. Latency p50 **655 ms** Arabic (p90 887), **540 ms** English (p90 1 001); mean 16 015 / 10 942 input tokens per call; 117 of 117 reordered | T6, T7, `reranker` |
+| 5. Springer unquantified | **Quantified.** English (planned): −0.014 [−0.031, +0.002]; Arabic (extra): −0.038 [−0.053, −0.023]. Springer's no-hit answer is `404 "No data was found…"`, which the provider treated as a failure — fixed (F3) | `contribution` |
+| 6. Router outside `MeteredInference.Turn` | **Measured inside it** (`TurnRunner` on a scratch database): 300 decisions, cost and latency as metered — 12.5 | `router` |
+| 7. Per-provider latency not captured | **Captured and logged in production** (`academic_call_ms`, `academic_wait_ms`, `academic_failures` at INFO). Held-out `after` arm, vendor time p50/p90: OpenAlex 1 463 / 2 565 ms, PubMed 3 997 / 7 444, Springer 809 / 1 209, Crossref 538 / 975, arXiv 398 / 798 (**+ 1 652 ms mean pacing wait**), DOAJ 303 / 427 | `latency` |
+| 8. Credibility signals not in the campaign | **Recorded on every work** (citation count, year, DOAJ membership, retraction flag) and the tie order replayed exactly. Arabic: refinement changes 62 of 96 pages and moves nDCG **−0.012** [−0.020, −0.006] — over 3 401 exact-tie groups the signals resolve ties near the *worst* order (0.282 worst, 0.285 actual, 0.339 best). English (n = 21): −0.009 [−0.029, +0.011] | `credibility` |
+| 2. DOAJ page contribution | **Measured: negative** (12.2) | `contribution` |
+
+### 12.4 Defects found and fixed on the way
+
+- **F1 — retraction check ran before the candidate's own signals were stored** (`candidate_ranking.rank`):
+  a candidate flagged retracted by its own provider was not excluded on its first appearance.
+- **F2 — a truncated structured answer escaped as an exception** (`inference/structured.py`,
+  `IncompleteOutputException`): `Router.classify` failed the whole turn instead of falling back.
+- **F3 — Springer's `404` for a query with no hits was recorded as an outage** and counted toward the
+  pacer's failure threshold (`providers/__init__.py`, `providers/springer.py`).
+- **Observability** — `academic.py` now times each provider separately (wait, vendor call, failure) and
+  logs it; it previously mixed pacer wait, vendor time and the billing write and logged none of it.
+
+### 12.5 The router, inside its turn (300 decisions, 100 tuning + 200 held-out)
+
+Latency p50 **7.1 s** English / **7.6 s** Arabic, p90 12.5 s / 15.4 s; ≈ 345 / 715 output tokens per
+call. **Two Arabic held-out queries ran to the 16 000-token output ceiling on both attempts** (165 s and
+415 s) and fell back. `needs_retrieval` was false for 37 of 200 held-out questions (18.5 %), so those
+turns skip retrieval. **`detected_language` was null on all 300 decisions.**
+
+### 12.6 What the tuning campaign's translated arm actually tested
+
+The shipping router's terms share a Jaccard overlap of **0.435** [0.367, 0.504] with the ad hoc prompt's
+terms for the same 50 Arabic tuning questions (46 of 50 agree on whether any terms were produced). The
+tuning campaign's translated-arm result rested on the ad hoc prompt; the held-out result rests on the
+shipping router.
+
+### 12.7 Open for the founders (nothing below was changed unasked)
+
+1. **T1 and T3 contradicted** — keep, revert or re-tune the Arabic plan; DOAJ's negative contribution
+   in both languages is the largest single factor.
+2. **English is 21 of 100** — a graded completion of the remaining 79 English queries needs inference
+   balance and a decision to lift the no-further-grading directive.
+3. `detected_language` is never populated, so dialect mirroring never fires and the per-language
+   metric is blind (`chat/turn.py`, `analytics/metrics.py`); the schema carries no field descriptions,
+   a hypothesis this round did not test.
+4. The router skips retrieval for 18.5 % of held-out questions, adds a p50 of ≈ 7 s per turn, and can
+   run away to its output ceiling.
+5. §10.7's credibility refinement slightly lowers Arabic nDCG on this evidence.

@@ -1074,6 +1074,8 @@ This tier runs in seconds, costs nothing per run, is fully deterministic, and is
 
 **The gold set.** ~200–300 query/relevant-chunk pairs, **half English and half Arabic**, drawn from real course material rather than synthesised, versioned in the repository alongside the code, and grown when a production failure reveals a gap the set did not cover. Building it once is the real cost of this harness; running it is nearly free.
 
+**The external academic stack has an evaluation record of its own, and a held-out split (C4, 2026-09-30).** Its 200 frozen queries, seven pre-registered contrasts, per-provider coverage, latency and credibility record, and the router measured inside its turn are in `eval/papers/FREE_STACK_HELDOUT_PREREGISTRATION.md` and `eval/launch/free-stack-v2/heldout.json`, regenerated from committed evidence by `tools.free_stack_report` and fingerprinted by `eval/papers/free-stack-v2/MANIFEST.json`. It is not part of Tier 1 or Tier 2: it spends provider quota and inference and is run when the plan changes, not per merge. Its result contradicts two of the tuning-era decisions for the Arabic plan (a founder decision is open, `FREE_STACK_RETRIEVAL_FINAL_REPORT.md` §12); nothing in the shipped plan has been changed by it.
+
 **Two disciplines that are easy to get wrong, stated so they are not.**
 
 - **Judging Arabic answers with an English-tuned judge model is not obviously sound.** Before any Arabic Tier-2 number is treated as meaningful, the judge configuration is validated against a human-scored sample and its agreement rate reported. An unvalidated Arabic judge produces numbers that look like evidence and are not.

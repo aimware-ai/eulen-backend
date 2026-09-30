@@ -625,6 +625,46 @@ def test_the_provenance_pins_the_inputs_and_flags_a_campaign_whose_code_changed(
     assert provenance["runs"][0]["network"] == "test-network"
 
 
+def header(run: str, digest: str) -> dict[str, Any]:
+    return {
+        "kind": "run",
+        "run": run,
+        "stage": "discover",
+        "split": "heldout",
+        "started_at": STAMP.isoformat(),
+        "now_year": YEAR,
+        "network": "test-network",
+        "git": {"commit": "abc123", "branch": "b", "dirty": False},
+        "retrieval_code_sha256": digest,
+    }
+
+
+def test_a_discover_run_that_wrote_no_call_is_not_part_of_the_code_the_report_describes(
+    built: Built,
+) -> None:
+    """An attempt stopped before it produced anything leaves its header in the append-only log; it
+    pinned code that no evidence in the calls file came from."""
+    with data.runs_path().open("a", encoding="utf-8") as handle:
+        print(json.dumps(header("aborted-run", "0" * 64)), file=handle)
+
+    provenance = document()["provenance"]
+
+    assert provenance["retrieval_code_consistent"] is True
+    assert provenance["retrieval_code_sha256"] == ["f" * 64]
+
+
+def test_two_runs_that_wrote_calls_under_different_code_are_flagged(built: Built) -> None:
+    with data.runs_path().open("a", encoding="utf-8") as handle:
+        print(json.dumps(header("run-2", "1" * 64)), file=handle)
+    made = list(data.load_events(data.calls_path(Split.HELD_OUT)))
+    made[0]["run"] = "run-2"
+    with data.calls_path(Split.HELD_OUT).open("w", encoding="utf-8") as handle:
+        for event in made:
+            print(json.dumps(event), file=handle)
+
+    assert document()["provenance"]["retrieval_code_consistent"] is False
+
+
 # --------------------------------------------------------------------- the artifact ---
 
 

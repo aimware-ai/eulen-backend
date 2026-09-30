@@ -3804,9 +3804,8 @@
     },
     "now_year": 2026,
     "queries_sha256": "d282615cbbfd1a1287838a334156820ff0eff87f30295a98dd9ac8aa12a5f72f",
-    "retrieval_code_consistent": false,
+    "retrieval_code_consistent": true,
     "retrieval_code_sha256": [
-      "30839b244abad779cb652c2ef7a29b9c0fc183009d38be18080fe2e0f3883e47",
       "b5cd9c47f2ed884a4e3673b6a32a41307cd03b5872c64f2e6e993d276818e7f7"
     ],
     "runs": [
