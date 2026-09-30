@@ -253,6 +253,25 @@ async def rank_query(
     )
 
 
+def settled(split_: data.Split) -> set[str]:
+    """The queries whose latest ranking had the hosted reranker reorder every call it made.
+
+    A call the route refused returned the order it was given — the record of it is kept, and the
+    report treats it as missing — so `--resume` asks such a query again, exactly as
+    `discover --retry-unmeasured` asks a refused provider again. The latest line for a query is the
+    one the report reads.
+    """
+    latest: dict[str, dict[str, Any]] = {}
+    for event in data.load_events(data.ranked_path(split_)):
+        if event.get("kind") == "ranked":
+            latest[str(event["query_id"])] = event
+    return {
+        query_id
+        for query_id, event in latest.items()
+        if all(call["outcome"] == "reordered" for call in event.get("rerank_calls") or ())
+    }
+
+
 async def run(split_: data.Split, *, network: str, per_language: int, resume: bool) -> int:
     settings = load_settings(Environment.LOCAL)
     if settings.database_url is None:
@@ -263,11 +282,7 @@ async def run(split_: data.Split, *, network: str, per_language: int, resume: bo
     texts = load_works(split_)
     decisions = load_decisions(split_)
     queries = load_queries(split_, per_language=per_language)
-    done = (
-        {str(e["query_id"]) for e in data.load_events(data.ranked_path(split_))}
-        if resume
-        else set()
-    )
+    done = settled(split_) if resume else set()
 
     async with clients.web(timeout=settings.retrieval_reranker_timeout_seconds) as client:
         reranker, route = build_reranker(settings, client)
@@ -362,7 +377,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--split", choices=[s.value for s in data.Split], required=True)
     parser.add_argument("--network", default="unlabelled")
     parser.add_argument("--limit-queries", type=int, default=0, help="per language")
-    parser.add_argument("--resume", action="store_true")
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="skip queries already ranked; ask again those whose reranker call degraded",
+    )
     arguments = parser.parse_args(argv)
     return asyncio.run(
         run(

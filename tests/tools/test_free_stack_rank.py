@@ -174,6 +174,23 @@ async def test_a_resumed_run_ranks_only_what_it_has_not_ranked(
     assert data.ranked_path(data.Split.HELD_OUT).read_text(encoding="utf-8") == first
 
 
+async def test_a_resumed_run_asks_again_the_queries_whose_reranker_call_degraded(
+    settings: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The refused call stays in the record; a later attempt is the line the report reads."""
+    await prepared(monkeypatch, route_down)
+    await rank.run(data.Split.HELD_OUT, network="test-network", per_language=1, resume=False)
+    assert rank.settled(data.Split.HELD_OUT) == set()
+    install(monkeypatch, RecordedWeb(extra={"api.deepinfra.com": route_scores}))
+
+    await rank.run(data.Split.HELD_OUT, network="test-network", per_language=1, resume=True)
+
+    assert rank.settled(data.Split.HELD_OUT) == {"ho-en-001", "ho-ar-001"}
+    lines = list(data.load_events(data.ranked_path(data.Split.HELD_OUT)))
+    assert [e["query_id"] for e in lines] == ["ho-en-001", "ho-ar-001"] * 2
+    assert ranked()["ho-en-001"]["rerank_calls"][0]["outcome"] == "reordered"
+
+
 async def test_a_query_whose_pool_is_not_fully_graded_is_not_ranked(
     settings: AppSettings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
