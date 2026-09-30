@@ -690,6 +690,11 @@ def router(corpus: Corpus) -> dict[str, Any]:
             "degraded": sum(1 for e in events if e["degraded"]),
             "detected_language_matches": {"count": agree, "of": len(events)},
             "needs_retrieval_false": sum(1 for d in decisions if not d["needs_retrieval"]),
+            "academic_rung_reachable": sum(
+                1
+                for d in decisions
+                if d["needs_retrieval"] and (not d.get("sources") or "academic" in d["sources"])
+            ),
             "with_scope_hint": sum(1 for d in decisions if d.get("scope_hint")),
             "terms_per_query": rounded(
                 statistics.fmean(len(d["retrieval_terms"]) for d in decisions), 2

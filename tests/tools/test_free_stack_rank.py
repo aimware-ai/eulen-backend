@@ -132,21 +132,6 @@ async def test_the_baseline_is_the_replay_and_the_reranker_alone_moves_the_order
     assert telemetry["latency_ms"] >= 0
 
 
-async def test_records_the_recordings_arabic_labelled_english_as_the_language_check_would(
-    settings: AppSettings, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The recorded providers answer every question in English. For the Arabic query the language
-    check drops all of it, in production and in the replay alike, so there is nothing to rerank —
-    and the record says so with empty lists, not with a reranker call over nothing."""
-    await prepared(monkeypatch, route_scores)
-
-    await rank.run(data.Split.HELD_OUT, network="test-network", per_language=1, resume=False)
-
-    arabic = ranked()["ho-ar-001"]
-    assert arabic["baseline"] == arabic["reranked"] == []
-    assert arabic["rerank_calls"] == []
-
-
 async def test_a_route_that_fails_leaves_the_baseline_in_place(
     settings: AppSettings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -283,15 +268,18 @@ def test_only_candidates_with_their_text_back_are_ranked_and_the_rest_are_counte
         title = "A real title"
         abstract = "A real abstract of the work."
         url = "https://example.org/a"
+        language = "en"
 
     production: dict[str, tuple[data.WorkRef, ...]] = {
         "openalex": (work("has-text", 0, canonical="doi:1"), work("no-text", 1, canonical="doi:2"))
     }
 
     kept, without = rank.candidates_for(
-        production, {("q1", "has-text"): Text()}, query_id="q1", language="en"
+        production, {("q1", "has-text"): Text()}, query_id="q1", language="ar"
     )
 
     assert [c.title for c in kept] == ["A real title"]
     assert kept[0].text == "A real abstract of the work."
+    # The candidate keeps the language its provider gave the work, not the question's.
+    assert kept[0].language == "en"
     assert without == 1

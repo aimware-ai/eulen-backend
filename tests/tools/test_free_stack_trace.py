@@ -498,3 +498,91 @@ def test_one_providers_circuit_does_not_close_anothers() -> None:
 
     assert not circuit.allow("arxiv")
     assert circuit.allow("crossref")
+
+
+# ------------------------------------------- reading HTTP that other code swallowed ---
+
+
+def exchange(status: int | None, *, retry_after: str | None = None) -> trace.HttpExchange:
+    return trace.HttpExchange("host", "/path", status, 10, retry_after)
+
+
+@pytest.mark.parametrize(
+    ("exchanges", "produced", "exception", "expected"),
+    [
+        ((exchange(200),), 3, None, Outcome.ANSWERED),
+        ((exchange(200),), 0, None, Outcome.EMPTY),
+        ((exchange(429),), 0, None, Outcome.RATE_LIMITED),
+        ((exchange(406),), 0, None, Outcome.RATE_LIMITED),
+        ((exchange(503, retry_after="30"),), 0, None, Outcome.RATE_LIMITED),
+        ((exchange(503),), 0, None, Outcome.FAILED),
+        ((exchange(403),), 0, None, Outcome.REJECTED),
+        ((exchange(401),), 0, None, Outcome.REJECTED),
+        ((exchange(404),), 0, None, Outcome.FAILED),
+        # PubMed makes two requests; the first refusing decides, whatever the second did.
+        ((exchange(200), exchange(429)), 0, None, Outcome.RATE_LIMITED),
+        ((exchange(429), exchange(200)), 4, None, Outcome.RATE_LIMITED),
+        ((), 0, None, Outcome.UNAVAILABLE),
+        ((), 0, "ReadTimeout", Outcome.TIMED_OUT),
+        ((), 0, "ConnectError", Outcome.FAILED),
+        ((exchange(200),), 0, "ConnectError", Outcome.FAILED),
+    ],
+)
+def test_the_outcome_is_read_from_the_http_when_code_reported_only_a_list(
+    exchanges: tuple[trace.HttpExchange, ...],
+    produced: int,
+    exception: str | None,
+    expected: Outcome,
+) -> None:
+    outcome, _status, _retry_after = trace.outcome_of(
+        exchanges, produced=produced, exception=exception
+    )
+
+    assert outcome is expected
+
+
+def test_the_status_and_retry_after_of_the_deciding_exchange_are_returned() -> None:
+    outcome, status, retry_after = trace.outcome_of(
+        (exchange(200), exchange(429, retry_after="12")), produced=0
+    )
+
+    assert (outcome, status, retry_after) == (Outcome.RATE_LIMITED, 429, "12")
+
+
+async def test_a_capture_holds_the_exchanges_of_every_task_started_inside_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tuning campaign's `before` arm runs six providers as concurrent closures; the capture
+    is how their HTTP is read without touching them."""
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json={})
+
+    install(monkeypatch, handler)
+    async with trace.web() as client:
+        with trace.capture() as captured:
+            await asyncio.gather(
+                client.get("https://api.openalex.org/works"),
+                client.get("https://doaj.org/api/search"),
+                client.get("https://export.arxiv.org/api/query"),
+            )
+        outside = await client.get("https://api.crossref.org/works")
+
+    assert {trace.HOST_PROVIDER[e.host] for e in captured.exchanges} == {
+        "openalex",
+        "doaj",
+        "arxiv",
+    }
+    assert outside.status_code == 200
+    assert len(captured.exchanges) == 3  # the request made after the block is not in it
+
+
+def test_every_provider_has_a_host_and_only_the_campaigns_providers_do() -> None:
+    assert set(trace.HOST_PROVIDER.values()) == {
+        "openalex",
+        "doaj",
+        "crossref",
+        "pubmed",
+        "arxiv",
+        "springer",
+    }

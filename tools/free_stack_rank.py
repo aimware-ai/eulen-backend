@@ -161,9 +161,14 @@ def candidates_for(
     """The fused production candidates that have their text back, and how many did not.
 
     Fusion runs over the *recorded lists*, so scores and order are the production ones for every
-    candidate. Only candidates in the graded pool have text; the rest sit below the shortlist in
-    the filtered order by construction of the pool, so leaving them out cannot change which
-    candidates the reranker sees. The count is returned so a result can say how many there were.
+    candidate. Each candidate carries the language its provider gave it — recorded beside its text —
+    not the question's: OpenAlex and DOAJ label a work by its own language, and the language check
+    that follows compares that label with the text, so relabelling every work with the question's
+    language would drop the English works an Arabic question legitimately retrieves.
+
+    Only candidates in the graded pool have text; the rest sit below the shortlist in the filtered
+    order by construction of the pool, so leaving them out cannot change which candidates the
+    reranker sees. The count is returned so a result can say how many there were.
     """
     per_provider: dict[str, tuple[ExternalCandidate, ...]] = {}
     for provider, works in production.items():
@@ -175,7 +180,7 @@ def candidates_for(
                     canonical_id=work.canonical_id,
                     title=text.title if text else work.key,
                     text=text.abstract if text else " " * work.chars,
-                    language=language,
+                    language=text.language if text else language,
                     kind=DocumentKind.PAPER,
                     url=text.url if text else "",
                     signals=work.signals.credibility() if work.signals else None,

@@ -200,7 +200,8 @@ def build(
                     "query_id": query_id,
                     "language": language,
                     "decision": {
-                        "needs_retrieval": True,
+                        "needs_retrieval": i % 6 != 5,
+                        "sources": ["web_search"] if i % 6 == 4 else [],
                         "detected_language": language,
                         "scope_hint": "topic" if i % 2 else None,
                         "retrieval_terms": ["alpha", "beta"],
@@ -485,6 +486,11 @@ def test_the_router_section_reports_yield_cost_and_fallbacks(built: Built) -> No
     assert router["terms_per_query"] == 2 and router["phrases_per_query"] == 1
     assert router["queries_with_latin_only_terms"] == 24
     assert router["with_scope_hint"] == 12
+    # Four in every six 'need retrieval and name no narrower source' or name the academic rung; one
+    # is routed to the web alone and one declines retrieval: the academic rung is reachable for the
+    # first group only.
+    assert router["needs_retrieval_false"] == 4
+    assert router["academic_rung_reachable"] == 16
     assert router["tokens_per_call"] == {"input": 1500, "cached_input": 1200, "output": 40}
     assert router["calls_per_query"] == 1
     assert router["latency_ms"]["p50"]["value"] > 0
