@@ -20,6 +20,8 @@ def keyed(settings: AppSettings) -> AppSettings:
             "openalex_api_key": "openalex-secret-value",
             "springer_nature_api_key": None,
             "pubmed_api_key": "pubmed-secret-value",
+            "core_api_key": "core-secret-value",
+            "semantic_scholar_api_key": None,
             "crossref_contact_email": "person@example.org",
             "inference_api_key": "inference-secret-value",
         }
@@ -90,15 +92,18 @@ def test_the_header_records_the_run_without_a_single_credential(
         "openalex": True,
         "springer": False,
         "pubmed": True,
+        "core": True,
+        "semanticscholar": False,
         "contact_email": True,
     }
-    assert header["settings"]["providers_authenticated"] == ["openalex", "pubmed"]
+    assert header["settings"]["providers_authenticated"] == ["core", "openalex", "pubmed"]
     assert len(header["retrieval_code_sha256"]) == 64
     assert len(header["run"]) == 12
     text = json.dumps(header)
     for secret in (
         "openalex-secret-value",
         "pubmed-secret-value",
+        "core-secret-value",
         "inference-secret-value",
         "person@example.org",
     ):

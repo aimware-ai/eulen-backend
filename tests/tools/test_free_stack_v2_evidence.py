@@ -84,7 +84,8 @@ def test_the_rounds_calls_file_was_only_appended_to() -> None:
     published = b"".join(lines[:PUBLISHED_CALLS_LINES])
     assert hashlib.sha256(published).hexdigest() == PUBLISHED_CALLS_SHA256
     for line in lines[PUBLISHED_CALLS_LINES:]:
-        assert json.loads(line)["arm"] == "english"  # the only thing appended
+        # The only things appended: the close-out's English arm, and the CORE / Semantic Scholar arms.
+        assert json.loads(line)["arm"] in {"english", "added-en", "added-ar"}
 
 
 @pytest.mark.parametrize("path", TEXT_EVIDENCE, ids=lambda path: path.name)
@@ -114,7 +115,7 @@ def test_every_call_event_says_how_it_ended_and_which_run_made_it() -> None:
             assert Outcome(event["outcome"])
             assert event["run"] in runs
             assert event["arm"] in data.ARMS
-            assert event["provider"] in data.PROVIDERS
+            assert event["provider"] in (*data.PROVIDERS, *data.ADDED_PROVIDERS)
             for work in event["works"]:
                 assert data.WorkRef.from_dict(work).key
             if event["outcome"] not in ("answered", "empty"):
