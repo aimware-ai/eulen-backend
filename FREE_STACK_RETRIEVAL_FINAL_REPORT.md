@@ -616,7 +616,8 @@ database round trip a turn, so it is kept and the finding is the founders' (L5).
   (`decision.json`, `operations.capacity`). Raising it is a budget line, not an engineering change.
 - **Router:** `needs_retrieval` is false for 18.5 % of questions; its p50 is ≈ 7 s and two Arabic
   questions ran to the output ceiling (§12.5). Changing it is a product decision — not changed.
-- **Evidence staging:** pool files are append-only per stage (`tools.free_stack_data.POOL_STAGES`); the
+- **Evidence staging:** a committed pool file is never rewritten — growing the pool adds a stage
+  (`tools.free_stack_data.POOL_STAGES`); the
   pre-C4 plans are frozen in `tools/free_stack_plans_v1.py` so v1 and the §12 round still reproduce.
 
 ### 13.9 Reproduce

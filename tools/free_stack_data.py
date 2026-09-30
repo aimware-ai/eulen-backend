@@ -100,8 +100,10 @@ POOL_STAGES: Final[tuple[str, ...]] = (
     "-reranked",
 )
 """The graded pool's files, in the order they were added. The first is the held-out round's; each
-later one holds only works the earlier ones did not, so a file is never rewritten to grow the pool
-and what was graded stays byte-for-byte what was graded."""
+later one holds only works the earlier ones did not, so once a file is committed it is never
+rewritten to grow the pool: a new stage is added instead, and what was graded stays byte-for-byte
+what was graded. (A stage can be rewritten while it is still uncommitted; `-reranked` was, as the
+reranked pages grew.)"""
 
 
 def works_path(split: Split, stage: str = "") -> Path:
