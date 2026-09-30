@@ -220,3 +220,45 @@ def test_a_set_with_no_arabic_page_is_unrunnable(tmp_path: Path) -> None:
     code = ocr_capture_quality.main(["--set", str(directory), "--out", str(tmp_path / "out.json")])
 
     assert code == ocr_capture_quality.EXIT_UNRUNNABLE
+
+
+def test_the_entry_point_sweeps_and_writes_its_curves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The whole command, with the engine stubbed: a curve per axis, the thresholds read off
+    them, and the document written where it was asked for."""
+    directory = tmp_path / "set"
+    directory.mkdir()
+    (directory / "page.png").write_bytes(png(width=200, height=120))
+    (directory / "cases.json").write_text(
+        json.dumps(
+            {
+                "cases": [
+                    {
+                        "id": "ar-1",
+                        "language": "ar",
+                        "modality": "typeset",
+                        "capture": "native-digital",
+                        "source": "page.png",
+                        "truth": TRUTH,
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(ocr_capture_quality, "build_ocr_engine", lambda settings: _StubEngine())
+
+    async def _no_spend(engine_name: str, pages: int) -> dict[str, object]:
+        return {"recorded": False}
+
+    monkeypatch.setattr(ocr_capture_quality, "_record_spend", _no_spend)
+    destination = tmp_path / "curves.json"
+
+    code = ocr_capture_quality.main(["--set", str(directory), "--out", str(destination)])
+
+    assert code == ocr_capture_quality.EXIT_OK
+    document = json.loads(destination.read_text(encoding="utf-8"))
+    assert set(document["axes"]) == {axis.name for axis in ocr_capture_quality.AXES}
+    assert document["thresholds"]["fidelity_floor"] == capture.FIDELITY_FLOOR
+    assert document["base_cases"] == ["ar-1"]
