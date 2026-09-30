@@ -100,6 +100,9 @@ ENGLISH_EXTRAS: Final = ("pubmed",)
 ARABIC_EXTRAS: Final = ("pubmed", "springer", "arxiv")
 """The providers a plan does not consult that the campaign asks anyway, per query language."""
 
+COMPLETION_LIMIT: Final = 10
+"""How many pairs short of a complete pool a query may be for `needed_pairs` to finish it."""
+
 ENGLISH_ARM_POLICIES: Final[tuple[ProviderPlan, ...]] = (
     ProviderPlan("openalex", "en", 1.0, ("strict", "broad"), max_calls=2),
     ProviderPlan("doaj", "en", 1.0, ("strict", "broad"), max_calls=2),
@@ -850,13 +853,13 @@ def pool(split_: data.Split, stage: str = "") -> int:
             for cell in record.cells("before").values():
                 keys.update(work.key for work in cell.works[: data.PAGE])
             wanted[query_id] = keys
-    elif stage in ("-lattice", "-lattice-english"):
+    elif stage in ("-lattice", "-lattice-english", "-lattice-english-rest"):
         year = discovery_year(split_)
         configs = lattice.everything()
-        language = "ar" if stage == "-lattice" else "en"
-        for query_id in sorted(calls):
-            if calls[query_id].language == language:
-                wanted[query_id] = lattice.keys_on_pages(calls[query_id], configs, now_year=year)
+        language = frozenset({"ar" if stage == "-lattice" else "en"})
+        scope = {"-lattice": "all", "-lattice-english": "complete"}.get(stage, "rest")
+        for query_id in sorted(query_scope(split_, language, scope)):
+            wanted[query_id] = lattice.keys_on_pages(calls[query_id], configs, now_year=year)
     else:
         for event in data.load_events(data.lattice_ranked_path(split_)):
             if event.get("kind") == "ranked":
@@ -914,7 +917,29 @@ def grader_digest() -> str:
     return provenance.digest_text(GRADE_PROMPT)
 
 
-def needed_pairs(split_: data.Split, languages: frozenset[str]) -> set[tuple[str, str]]:
+def query_scope(split_: data.Split, languages: frozenset[str], scope: str) -> set[str]:
+    """Which queries of these languages a step covers.
+
+    `all` is every one; `complete` the ones the held-out round left at most `COMPLETION_LIMIT`
+    pairs short of a fully graded pool (cheaper to finish than to drop); `rest` the others. The
+    split lets the English questions be taken in two steps, the second only if the pre-registered
+    trigger (§8) fires.
+    """
+    calls = data.load_calls(data.calls_path(split_))
+    missing: Counter[str] = Counter(
+        pair[0] for pair, mark in data.load_grades(data.grades_path(split_)).items() if mark < 0
+    )
+    chosen = {q for q, record in calls.items() if record.language in languages}
+    if scope == "complete":
+        return {q for q in chosen if missing[q] <= COMPLETION_LIMIT}
+    if scope == "rest":
+        return {q for q in chosen if missing[q] > COMPLETION_LIMIT}
+    return chosen
+
+
+def needed_pairs(
+    split_: data.Split, languages: frozenset[str], scope: str = "all"
+) -> set[tuple[str, str]]:
     """The `(query, work)` pairs a score on the language-agnostic family reads, for these languages.
 
     Every configuration's fused top ten and every reranked top ten the ranking stage recorded — and
@@ -925,13 +950,24 @@ def needed_pairs(split_: data.Split, languages: frozenset[str]) -> set[tuple[str
     configs = lattice.everything()
     pairs: set[tuple[str, str]] = set()
     calls = data.load_calls(data.calls_path(split_))
+    covered = query_scope(split_, languages, scope)
     for query_id, record in calls.items():
-        if record.language in languages:
+        if query_id in covered:
             pairs.update(
                 (query_id, key) for key in lattice.keys_on_pages(record, configs, now_year=year)
             )
+    # A query the held-out round left one or two pairs short of a complete pool costs less to finish
+    # than to drop, so its own missing pairs are needed too.
+    grades = data.load_grades(data.grades_path(split_))
+    short: dict[str, list[tuple[str, str]]] = {}
+    for pair, mark in grades.items():
+        if mark < 0 and pair[0] in covered:
+            short.setdefault(pair[0], []).append(pair)
+    for missing in short.values():
+        if len(missing) <= COMPLETION_LIMIT:
+            pairs.update(missing)
     for event in data.load_events(data.lattice_ranked_path(split_)):
-        if event.get("kind") == "ranked" and str(event["language"]) in languages:
+        if event.get("kind") == "ranked" and str(event["query_id"]) in covered:
             pairs.update(
                 (str(event["query_id"]), key) for key in list(event["reranked"])[: data.PAGE]
             )
@@ -944,6 +980,7 @@ async def grade(
     network: str,
     concurrency: int,
     languages: frozenset[str] | None = None,
+    scope: str = "all",
 ) -> int:
     """Grade the pooled pairs that have no grade, blind, with the held-out round's grader.
 
@@ -955,7 +992,7 @@ async def grade(
         print("unrunnable: INFERENCE_API_KEY is not set, so there is no grader")  # noqa: T201
         return 2
     works = load_works(split_)
-    needed = needed_pairs(split_, languages) if languages is not None else None
+    needed = needed_pairs(split_, languages, scope) if languages is not None else None
     if needed is not None:
         works = {pair: work for pair, work in works.items() if pair in needed}
     queries = {row.id: row for row in load_queries(split_)}
@@ -1067,7 +1104,7 @@ def main(argv: list[str] | None = None) -> int:
     common(pool_command)
     pool_command.add_argument(
         "--stage",
-        choices=["initial", "lattice", "lattice-english", "reranked"],
+        choices=["initial", "lattice", "lattice-english", "lattice-english-rest", "reranked"],
         default="initial",
         help="which pool file to write; each holds only works the earlier ones do not",
     )
@@ -1075,6 +1112,12 @@ def main(argv: list[str] | None = None) -> int:
     grade_command = sub.add_parser("grade", help="grade the pool, blind")
     common(grade_command)
     grade_command.add_argument("--concurrency", type=int, default=4)
+    grade_command.add_argument(
+        "--scope",
+        choices=["all", "complete", "rest"],
+        default="all",
+        help="with --languages: every question, the nearly fully graded ones, or the others",
+    )
     grade_command.add_argument(
         "--languages",
         choices=["ar", "en", "both"],
@@ -1103,6 +1146,7 @@ def main(argv: list[str] | None = None) -> int:
                 "initial": "",
                 "lattice": "-lattice",
                 "lattice-english": "-lattice-english",
+                "lattice-english-rest": "-lattice-english-rest",
                 "reranked": "-reranked",
             }[arguments.stage],
         )
@@ -1117,6 +1161,7 @@ def main(argv: list[str] | None = None) -> int:
             network=arguments.network,
             concurrency=arguments.concurrency,
             languages=languages,
+            scope=arguments.scope,
         )
     )
 

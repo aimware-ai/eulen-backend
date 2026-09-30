@@ -88,6 +88,10 @@ class Grades:
     def ungraded(self, query_id: str) -> set[str]:
         return {key for key, grade in self._by_query.get(query_id, {}).items() if grade < 0}
 
+    def known(self, query_id: str, key: str) -> bool:
+        """Whether this pair has a grade — an ungraded pair is missing, never zero."""
+        return self._by_query.get(query_id, {}).get(key, -1) >= 0
+
     def incomplete(self) -> frozenset[str]:
         """The queries with an ungraded pair in their pool.
 

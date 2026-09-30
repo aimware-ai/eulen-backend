@@ -80,12 +80,15 @@ def record(
     after: Mapping[str, data.Cell] | None = None,
     before: Mapping[str, data.Cell] | None = None,
     asked_language: str | None = None,
+    english: Mapping[str, data.Cell] | None = None,
 ) -> data.QueryRecord:
     arms: dict[str, Mapping[str, data.Cell]] = {}
     if after is not None:
         arms["after"] = after
     if before is not None:
         arms["before"] = before
+    if english is not None:
+        arms["english"] = english
     return data.QueryRecord(
         query_id=query_id,
         language=language,

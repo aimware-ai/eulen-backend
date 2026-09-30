@@ -45,8 +45,9 @@ import asyncio
 import json
 import logging
 from collections import defaultdict, deque
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, Final
 
@@ -67,9 +68,16 @@ from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import HostedReranker, NoReranker, Reranker
 from tools import clients
 from tools import free_stack_data as data
+from tools import free_stack_lattice as lattice
 from tools import free_stack_provenance as provenance
 from tools.free_stack_metrics import Grades
-from tools.free_stack_v2 import append, load_decisions, load_queries, load_works
+from tools.free_stack_v2 import (
+    append,
+    load_decisions,
+    load_queries,
+    load_scratch,
+    load_works,
+)
 from tools.scratch import ScratchDatabase
 
 DOCUMENTED_ROUTE: Final = "https://api.deepinfra.com/v1/inference"
@@ -372,17 +380,230 @@ async def run(split_: data.Split, *, network: str, per_language: int, resume: bo
     return 0
 
 
+VARIANTS: Final[tuple[str, ...]] = ("question", "english", "unrefined")
+"""What the reranker is asked with, and whether the credibility signals refine the order.
+
+`question` is production: the student's question (and hint) against every passage. `english` asks
+with the router's English representation instead, which is the decision D4 makes. `unrefined` is
+production with the credibility signals withheld from the candidates, so `candidate_ranking.rank`
+has nothing to refine by — decision D5's counterfactual, made without touching the shipping code."""
+
+
+def query_for(variant: str, text: str, terms: Sequence[str]) -> str:
+    """The text the reranker scores every passage against, for one variant."""
+    if variant == "english" and terms:
+        return " ".join(dict.fromkeys(terms))
+    return text
+
+
+def lattice_settled(split_: data.Split) -> set[tuple[str, str, str]]:
+    """The `(config, variant, query)` triples whose latest ranking had every rerank call reorder."""
+    latest: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for event in data.load_events(data.lattice_ranked_path(split_)):
+        if event.get("kind") == "ranked":
+            latest[(str(event["config"]), str(event["variant"]), str(event["query_id"]))] = event
+    return {
+        triple
+        for triple, event in latest.items()
+        if all(call["outcome"] == "reordered" for call in event.get("rerank_calls") or ())
+    }
+
+
+async def rank_triple(
+    database: Database,
+    scratch: AppSettings,
+    reranker: Reranker,
+    *,
+    production: dict[str, tuple[data.WorkRef, ...]],
+    texts: dict[tuple[str, str], Any],
+    row: Any,
+    decision: Any,
+    variant: str,
+) -> dict[str, Any]:
+    """One configuration's candidates for one query, ranked with and without the hosted reranker.
+
+    Returns what the ranking stage recorded, without the identifying fields the caller adds:
+    both orders at work level, and the reranker's own telemetry for the call.
+    """
+    shown = production
+    if variant == "unrefined":
+        shown = {
+            source: tuple(replace(work, signals=None) for work in works)
+            for source, works in production.items()
+        }
+    candidates, without_text = candidates_for(
+        shown, texts, query_id=row.id, language=decision.asked_language
+    )
+    keys = {w.canonical_id: w.key for works in production.values() for w in works}
+    asked = row.text if not decision.hint else f"{row.text} {decision.hint}"
+    text = query_for(variant, asked, decision.translated)
+    unranked = await rank_query(
+        database, scratch, NoReranker(), candidates, query=text, wanted=10_000
+    )
+    with watching() as watched:
+        reranked = await rank_query(
+            database, scratch, reranker, candidates, query=text, wanted=10_000
+        )
+    baseline, _ = work_order(unranked, candidates, keys)
+    after, _ = work_order(reranked, candidates, keys)
+    return {
+        "candidates": len(candidates),
+        "candidates_without_text": without_text,
+        "baseline": baseline,
+        "reranked": after,
+        "rerank_calls": watched.calls,
+    }
+
+
+async def run_lattice(
+    split_: data.Split,
+    *,
+    network: str,
+    configs: Sequence[str],
+    variants: Sequence[str],
+    languages: frozenset[str],
+    resume: bool,
+) -> int:
+    """Rank named configurations of the language-agnostic family through the real ranking stage.
+
+    For each `(configuration, variant, query)`: the configuration's recorded lists are fused, given
+    their text back from the local scratch file (the shortlist beneath a page is never graded, so
+    its text is not in the committed pool), and run through the real `candidate_ranking.rank`, once
+    with `NoReranker` and once with the hosted route. Both orders are recorded at work level with
+    the reranker's own telemetry, in `ranked-lattice-<split>.jsonl`, one line per triple.
+    """
+    settings = load_settings(Environment.LOCAL)
+    if settings.database_url is None:
+        print("unrunnable: DATABASE_URL is not set, so there is nowhere to run")  # noqa: T201
+        return 2
+    known = {**lattice.NAMED, **{config.name: config for config in lattice.lattice()}}
+    unknown = [name for name in configs if name not in known]
+    if unknown:
+        print(f"unrunnable: no such configuration: {unknown}")  # noqa: T201
+        return 2
+    calls = data.load_calls(data.calls_path(split_))
+    texts = load_scratch(split_)
+    decisions = load_decisions(split_)
+    queries = [row for row in load_queries(split_) if row.language in languages and row.id in calls]
+    done = lattice_settled(split_) if resume else set()
+
+    async with clients.web(timeout=settings.retrieval_reranker_timeout_seconds) as client:
+        reranker, route = build_reranker(settings, client)
+        head = provenance.header(
+            "rank",
+            split=split_.value,
+            network=network,
+            settings=settings,
+            inputs={
+                "calls": provenance.input_digest(data.calls_path(split_)),
+                "configs": ",".join(configs),
+                "variants": ",".join(variants),
+                "reranker": json.dumps(route, sort_keys=True),
+            },
+        )
+        append(data.runs_path(), [head])
+        scratch_database = ScratchDatabase(settings.database_url, prefix="eulen_rank")
+        await scratch_database.create()
+        ranked = 0
+        try:
+            scratch = settings.model_copy(update={"database_url": scratch_database.url})
+            database = Database(scratch)
+            try:
+                for row in queries:
+                    cells = lattice.source_cells(calls[row.id])
+                    for name in configs:
+                        config = known[name]
+                        chosen = lattice.measured(cells, config.primary) or lattice.measured(
+                            cells, config.fallback
+                        )
+                        for variant in variants if chosen else ():
+                            if (name, variant, row.id) in done:
+                                continue
+                            found = await rank_triple(
+                                database,
+                                scratch,
+                                reranker,
+                                production={source: cells[source].works for source in chosen},
+                                texts=texts,
+                                row=row,
+                                decision=decisions[row.id],
+                                variant=variant,
+                            )
+                            append(
+                                data.lattice_ranked_path(split_),
+                                [
+                                    {
+                                        "kind": "ranked",
+                                        "schema": data.SCHEMA,
+                                        "run": head["run"],
+                                        "split": split_.value,
+                                        "config": name,
+                                        "variant": variant,
+                                        "query_id": row.id,
+                                        "language": row.language,
+                                        "asked_language": decisions[row.id].asked_language,
+                                        "recorded_at": datetime.now(UTC).isoformat(),
+                                        "sources": list(chosen),
+                                        "shortlist": settings.retrieval_rerank_candidates,
+                                        **found,
+                                    }
+                                ],
+                            )
+                            ranked += 1
+                            calls_made = found["rerank_calls"]
+                            outcome = calls_made[-1]["outcome"] if calls_made else "none"
+                            print(  # noqa: T201 — this is a CLI
+                                f"{row.id} {name}/{variant} rerank={outcome}", flush=True
+                            )
+            finally:
+                await database.dispose()
+        finally:
+            await scratch_database.drop()
+            await reranker.aclose()
+    print(f"ranked {ranked} (configuration, variant, query) triples")  # noqa: T201
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--split", choices=[s.value for s in data.Split], required=True)
     parser.add_argument("--network", default="unlabelled")
     parser.add_argument("--limit-queries", type=int, default=0, help="per language")
     parser.add_argument(
+        "--lattice",
+        action="store_true",
+        help="rank named configurations of the language-agnostic family, not the shipped plan",
+    )
+    parser.add_argument("--configs", default="", help="comma-separated configuration names")
+    parser.add_argument(
+        "--variants",
+        default="question",
+        help=f"comma-separated, from {', '.join(VARIANTS)}",
+    )
+    parser.add_argument("--languages", choices=["ar", "en", "both"], default="ar")
+    parser.add_argument(
         "--resume",
         action="store_true",
         help="skip queries already ranked; ask again those whose reranker call degraded",
     )
     arguments = parser.parse_args(argv)
+    if arguments.lattice:
+        configs = [name for name in arguments.configs.split(",") if name]
+        variants = [name for name in arguments.variants.split(",") if name]
+        if not configs or not set(variants) <= set(VARIANTS):
+            parser.error(f"--lattice needs --configs and --variants drawn from {VARIANTS}")
+        return asyncio.run(
+            run_lattice(
+                data.Split(arguments.split),
+                network=arguments.network,
+                configs=configs,
+                variants=variants,
+                languages=frozenset(
+                    {"ar", "en"} if arguments.languages == "both" else {arguments.languages}
+                ),
+                resume=arguments.resume,
+            )
+        )
     return asyncio.run(
         run(
             data.Split(arguments.split),
@@ -398,11 +619,15 @@ if __name__ == "__main__":
 
 
 __all__ = [
+    "VARIANTS",
     "RerankTelemetry",
     "build_reranker",
     "candidates_for",
+    "lattice_settled",
+    "query_for",
     "rank_query",
     "run",
+    "run_lattice",
     "watching",
     "work_order",
 ]

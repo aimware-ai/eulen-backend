@@ -92,7 +92,13 @@ def texts_path(split: Split) -> Path:
     return SCRATCH / f"texts-{split.value}.jsonl"
 
 
-POOL_STAGES: Final[tuple[str, ...]] = ("", "-lattice", "-lattice-english", "-reranked")
+POOL_STAGES: Final[tuple[str, ...]] = (
+    "",
+    "-lattice",
+    "-lattice-english",
+    "-lattice-english-rest",
+    "-reranked",
+)
 """The graded pool's files, in the order they were added. The first is the held-out round's; each
 later one holds only works the earlier ones did not, so a file is never rewritten to grow the pool
 and what was graded stays byte-for-byte what was graded."""
