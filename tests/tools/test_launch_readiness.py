@@ -13,9 +13,11 @@ what is asserted here is that each tool reaches for the right member.
 
 from __future__ import annotations
 
+import gzip
 import json
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import httpx2
@@ -24,7 +26,7 @@ import pytest
 from config import Environment, load_settings
 from eulen.accounts.pricing.catalog import ModelKey, ModelKind, ModelPrice, default_catalog
 from eulen.analytics.activity import Activity
-from tools import ledger, load_test, prefix_cache, spend
+from tools import evidence, ledger, load_test, prefix_cache, spend
 
 CHAT_MODEL = "deepseek-ai/DeepSeek-V4-Flash-0731"
 """The catalogued chat model, which every tool's spend is priced as."""
@@ -727,3 +729,160 @@ def test_the_load_test_cli_prints_json(
 
     assert status == load_test.EXIT_OK
     assert printed["activity"] == "load_test"
+
+
+# ------------------------------------------- the cold-prefill and fuse extensions ---
+
+
+def test_a_unique_prompt_changes_the_front_of_the_prompt() -> None:
+    """`--unique` must alter the *leading* bytes, or the prefix cache keys on the identical
+    256K body and the measurement is a warm prefill rather than the cold one §8.2.1 requires."""
+    from eulen.inference.tokens import count_text
+
+    shared = load_test.build_prompt(2_048)
+    first = load_test.build_prompt(2_048, nonce="run0-0000")
+    second = load_test.build_prompt(2_048, nonce="run0-0001")
+
+    assert first != second
+    assert not first.startswith(shared[:32])
+    assert 1_500 < count_text(first) < 2_600
+
+
+def test_max_in_flight_reports_the_bound_not_the_label() -> None:
+    """The original artifact labelled a level 200 while running 40 requests; the recorded
+    bound makes that mislabel impossible to repeat unnoticed."""
+    cell = load_test.Cell(label="x", concurrency=200, prompt_tokens=24_000, requests=40)
+    result = load_test.LevelResult(concurrency=200, requests=40, failures=0, wall_seconds=1.0)
+
+    assert cell.max_in_flight == 40
+    assert result.as_json()["max_in_flight"] == 40
+
+
+def test_a_failure_is_classified_rather_than_only_counted() -> None:
+    """A report must say *how* a request failed. An untyped failure is `other`, and an
+    HTTP status is read from whatever the SDK attached."""
+
+    class ApiError(Exception):
+        def __init__(self, status: int) -> None:
+            super().__init__("api error")
+            self.status_code = status
+
+    assert load_test._classify(ApiError(429)) == "rate_limited"
+    assert load_test._classify(ApiError(413)) == "context_too_large"
+    assert load_test._classify(RuntimeError("boom")) == "other"
+    assert load_test._classify(TimeoutError("slow")) == "timeout"
+
+
+async def test_an_over_budget_matrix_is_refused_before_any_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The fuse is arithmetic first: a matrix whose projection exceeds the ceiling must not
+    build a client at all."""
+    clients = configured(monkeypatch, load_test)
+    cell = load_test.Cell(label="a", concurrency=1, prompt_tokens=262_144, requests=100)
+
+    status, payload = await load_test.run(cells=(cell,), max_tokens=64, unique=True, fuse=0.01)
+
+    assert status == load_test.EXIT_OVER_BUDGET
+    assert Decimal(payload["projected_cost_usd"]) > Decimal("0.01")
+    assert clients == []
+
+
+async def test_the_evidence_dataset_records_every_request_and_response(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The whole point of the evidence requirement: the raw observations survive, hashed,
+    and no credential can appear because no header is ever written."""
+    configured(monkeypatch, load_test)
+    cell = load_test.Cell(label="primary", concurrency=1, prompt_tokens=1_024, requests=2)
+
+    status, _ = await load_test.run(
+        cells=(cell,), max_tokens=32, unique=True, evidence_dir=str(tmp_path)
+    )
+
+    assert status == load_test.EXIT_OK
+    names = {path.name for path in tmp_path.iterdir()}
+    assert {
+        evidence.ARCHIVED_REQUESTS,
+        evidence.RESPONSES,
+        evidence.OBSERVATIONS,
+        evidence.MANIFEST,
+        evidence.REPORT,
+        evidence.CHECKSUMS,
+    } <= names
+    observations = [
+        json.loads(line)
+        for line in (tmp_path / evidence.OBSERVATIONS).read_text(encoding="utf-8").splitlines()
+    ]
+    assert len(observations) == 2
+    assert all(row["provider_prompt_tokens"] == 1_332 for row in observations)
+    assert all(row["reconciliation_divergence"] is not None for row in observations)
+    manifest = json.loads((tmp_path / evidence.MANIFEST).read_text(encoding="utf-8"))
+    assert set(manifest["files"]) == {
+        evidence.ARCHIVED_REQUESTS,
+        evidence.RESPONSES,
+        evidence.OBSERVATIONS,
+        evidence.REPORT,
+    }
+    for path in tmp_path.iterdir():
+        if path.suffix in {".json", ".jsonl"}:
+            assert "sk-test" not in path.read_text(encoding="utf-8")
+
+
+def test_the_archived_prompt_corpus_is_recoverable_scrubbed_and_hashed(tmp_path: Path) -> None:
+    """The corpus is written in full and gzipped, not summarised, and the observation scrubber
+    removes a live secret before it can be committed."""
+    from eulen.observability.redaction import Redactor
+
+    recorder = evidence.EvidenceRecorder(tmp_path, Redactor(["sk-live-secret-value"]))
+    recorder.request(
+        {"model": "m", "messages": [{"role": "user", "content": "hello"}]},
+        payload_sha256=evidence.sha256_text("payload"),
+    )
+    recorder.response({"usage": {"prompt_tokens": 1}})
+    recorder.observation({"error": "auth failed with sk-live-secret-value"})
+    recorder.finalize(manifest={"k": "v"}, report={"ok": True})
+
+    with gzip.open(tmp_path / evidence.ARCHIVED_REQUESTS, "rt", encoding="utf-8") as handle:
+        [line] = handle.read().splitlines()
+    assert json.loads(line)["model"] == "m"
+    assert not (tmp_path / evidence.REQUESTS).exists()
+    assert "sk-live-secret-value" not in (tmp_path / evidence.OBSERVATIONS).read_text("utf-8")
+    assert evidence.ARCHIVED_REQUESTS in (tmp_path / evidence.CHECKSUMS).read_text("utf-8")
+
+
+async def test_the_evidence_dataset_verifies_against_its_own_raw_observations(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A reader who trusts only the raw files can reproduce every derivable reported figure."""
+    configured(monkeypatch, load_test)
+    cell = load_test.Cell(label="primary", concurrency=1, prompt_tokens=1_024, requests=2)
+    await load_test.run(cells=(cell,), max_tokens=32, unique=True, evidence_dir=str(tmp_path))
+
+    status, payload = load_test.verify_evidence(tmp_path)
+
+    assert status == load_test.EXIT_OK
+    assert payload["verified"] is True
+    assert payload["problems"] == []
+
+
+async def test_verification_catches_a_tampered_dataset(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A dataset that has been edited after the fact must fail both its hash and its arithmetic."""
+    configured(monkeypatch, load_test)
+    cell = load_test.Cell(label="primary", concurrency=1, prompt_tokens=1_024, requests=2)
+    await load_test.run(cells=(cell,), max_tokens=32, unique=True, evidence_dir=str(tmp_path))
+
+    observations = tmp_path / evidence.OBSERVATIONS
+    rows = [json.loads(line) for line in observations.read_text(encoding="utf-8").splitlines()]
+    rows[0]["latency_seconds"] = 999.0
+    observations.write_text(
+        "\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + "\n", encoding="utf-8"
+    )
+
+    status, payload = load_test.verify_evidence(tmp_path)
+
+    assert status == load_test.EXIT_UNVERIFIED
+    assert any("checksum" in problem for problem in payload["problems"])
+    assert any("latency_seconds" in problem for problem in payload["problems"])

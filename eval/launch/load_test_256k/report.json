@@ -1,0 +1,122 @@
+{
+  "activity": "load_test",
+  "model": "deepseek-ai/DeepSeek-V4-Flash-0731",
+  "provider": "deepinfra",
+  "configured_max_concurrency": 200,
+  "context_budget_tokens": 262144,
+  "requested_prompt_tokens": 24000,
+  "measured_prompt_tokens": 23997,
+  "requests_per_level": 40,
+  "max_tokens": 64,
+  "stream": true,
+  "unique": true,
+  "seed": "e6d0fc2684714a42a6c14c7a254c3202",
+  "cells": [
+    {
+      "label": "control",
+      "concurrency": 1,
+      "max_in_flight": 1,
+      "prompt_tokens": 24000,
+      "requests": 40
+    },
+    {
+      "label": "primary",
+      "concurrency": 1,
+      "max_in_flight": 1,
+      "prompt_tokens": 262144,
+      "requests": 100
+    },
+    {
+      "label": "load",
+      "concurrency": 8,
+      "max_in_flight": 8,
+      "prompt_tokens": 262144,
+      "requests": 100
+    }
+  ],
+  "levels": [
+    {
+      "label": "control",
+      "concurrency": 1,
+      "max_in_flight": 1,
+      "prompt_tokens": 23997,
+      "requests": 40,
+      "failures": 0,
+      "skipped": 0,
+      "failure_classes": {},
+      "wall_seconds": 125.346,
+      "throughput_per_second": 0.3191,
+      "latency_seconds": {
+        "mean": 3.056,
+        "p50": 2.959,
+        "p95": 4.66,
+        "max": 5.239
+      },
+      "first_token_seconds": {
+        "mean": 2.179,
+        "p50": 2.163,
+        "p95": 2.695
+      }
+    },
+    {
+      "label": "primary",
+      "concurrency": 1,
+      "max_in_flight": 1,
+      "prompt_tokens": 262139,
+      "requests": 100,
+      "failures": 0,
+      "skipped": 0,
+      "failure_classes": {},
+      "wall_seconds": 1692.339,
+      "throughput_per_second": 0.0591,
+      "latency_seconds": {
+        "mean": 16.095,
+        "p50": 13.421,
+        "p95": 26.904,
+        "max": 88.074
+      },
+      "first_token_seconds": {
+        "mean": 14.328,
+        "p50": 12.1,
+        "p95": 25.639
+      }
+    },
+    {
+      "label": "load",
+      "concurrency": 8,
+      "max_in_flight": 8,
+      "prompt_tokens": 262139,
+      "requests": 100,
+      "failures": 0,
+      "skipped": 0,
+      "failure_classes": {},
+      "wall_seconds": 192.283,
+      "throughput_per_second": 0.5201,
+      "latency_seconds": {
+        "mean": 14.033,
+        "p50": 12.819,
+        "p95": 25.791,
+        "max": 29.234
+      },
+      "first_token_seconds": {
+        "mean": 12.647,
+        "p50": 11.856,
+        "p95": 25.613
+      }
+    }
+  ],
+  "projected_cost_usd": "3.20609280",
+  "fuse_usd": "3.8",
+  "spend": {
+    "activity": "load_test",
+    "calls": 240,
+    "input_tokens": 45768880,
+    "cached_input_tokens": 6609920,
+    "output_tokens": 11118,
+    "real_cost_usd": "2.84728284",
+    "vendor_calls": 0,
+    "vendors": [],
+    "vendor_cost_usd": "0",
+    "recorded_to_stream": false
+  }
+}

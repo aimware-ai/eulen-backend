@@ -368,7 +368,7 @@ with no configured price is reported as **unpriced units**, never as zero: `regi
 
 | Item | Command | What it decides |
 |---|---|---|
-| 33.1/3 — 256K load test | `uv run python -m tools.load_test --concurrency 2 4 8 16 --prompt-tokens 24000` | §20.2's semaphore size, and whether 256K is practical. **Measured 2026-09-09** — `eval/launch/load_test.json` |
+| 33.1/3 — 256K input point | `uv run --env-file .env python -m tools.load_test --arm control:1:24000:40 --arm primary:1:262144:100 --arm load:8:262144:100 --stream --unique --max-tokens 64 --max-spend-usd 3.8 --evidence-dir eval/launch/load_test_256k` | Whether the 262,144-token input point is served, and at what latency. Verify offline with `uv run python -m tools.load_test --verify-evidence eval/launch/load_test_256k`. **Measured 2026-09-30** — `eval/launch/load_test_256k/`. It does **not** size §20.2's semaphore: two levels cannot show a knee |
 | 33.1/4 — prefix cache | `uv run python -m tools.prefix_cache --replays 4 --panelists 3` | **Measured 2026-09-10** — `eval/launch/prefix_cache.json`. Council's trailing-role layout caches **62.4%** of input; a per-panelist system prompt caches **0%**. Cached input is priced at **$0.015/M against $0.06/M** (`eval/launch/deepinfra_cached_pricing.json`), so the trailing-role layout cuts a fan-out's input cost by **46.8%** |
 | Holds — calibration | `uv run --env-file .env python -m tools.economics_calibration measure --split all --concurrency 6 --directory <outside the repository>`, then `... derive --directory <the same>` | §18.5's hold records: each served model's measured per-turn token shapes, written to `eulen/accounts/pricing/calibration/`. Tokens, never dollars — a price change moves every hold with no re-run |
 | Holds — staleness | `uv run python -m tools.economics_calibration derive --directory <the same> --check` | Exits non-zero if a committed calibration record differs from what the measured turns derive |
@@ -411,7 +411,7 @@ item is only "settled" where something was measured.
 |---|---|---|---|
 | 1 — OCR gate | **Settled**; standing input outstanding | Azure Document Intelligence adopted: ar typeset 0.931, handwriting bar 0.793 ≥ 0.75, 1/86 failed. The Jordanian scans and ~10 digital Arabic PDFs are not in the set — produced by the scanning operation, non-gating by decision (limitation 3) | `eval/ocr/README.md`, `acceptance-v1/report.json` |
 | 2 — `w_aux` | **Superseded 2026-09-27** — auxiliary calls are charged exactly (§18.6). Before that: **re-measured 2026-09-22; the whole credit model with it** | Superseded the 2026-09-11 calibration, which read `credit_ledger` and could therefore see only **half** the auxiliary work — the memory-lifecycle judge settles after the turn and never reaches that row. 324 multi-turn threads, both languages, all three dials, §25.2's per-call stream collected in process: auxiliary **$0.000597/turn**, `CREDIT_WEIGHT_AUXILIARY` **1.2 → 0.8075**. The same run re-pegged the credit itself: the unit was **4.25× too low** and the Medium/High multipliers roughly double, so every weight, `CREDIT_COST_USD` and every tier capacity moved. **Delivered turns per window are unchanged** — see the section below | `eval/economics/REPORT.md`, `calibration.json`, `calls.jsonl`, `turns.jsonl` |
-| 3 — 256K | **Settled** | 0 failures at every level to 200 concurrent; `INFERENCE_MAX_CONCURRENCY=200` stands | `eval/launch/load_test.json` |
+| 3 — 256K | **Measured at the input point; semaphore still open** | 262,144-token prompts: **200/200 requests, 0 failures** (100 at concurrency 1, 100 at 8). p50 13.4 s / 12.8 s, TTFT p50 ≈12 s; estimate reconciled at +1.94%. The earlier "Settled" read a 23,086-token run as the ceiling — see the section below. **Not** a semaphore measurement (two levels cannot show a knee), so §20.2 stays on the provider's published limit | `eval/launch/load_test_256k/` |
 | 4 — prefix cache | **Settled** | 62.4% of Council input cached; cached input $0.015/M; **46.8%** of a fan-out's input cost saved. `INFERENCE_INPUT_PRICE_PER_MILLION` corrected 0.08 → **0.06**, the published rate | `eval/launch/prefix_cache.json`, `deepinfra_cached_pricing.json` |
 | 5 — pixel retrieval | **Settled 2026-09-16; do not adopt** | 74 documents, 6,026 pages, 859 human-written queries (ViDoRe V3 CC BY 4.0; TyDi QA Apache-2.0). The pre-registered `fusion` arm gained **+0.0086** nDCG@10 pooled, interval **[−0.0525, 0.0608]** containing zero, Arabic significantly worse (**−0.1282**) — the image-only arm collapses in Arabic (**−0.3658**). Two pre-specified arms the rule did not name beat text significantly in both languages: `visual+text` **+0.1480**, `fusion+text` **+0.1101**; on table/figure evidence the image arm gains **+0.2157**. Recorded as the substantive finding, not as an adoption. Cost $3.52 ($0.09 embeddings, $3.43 OCR) | `eval/launch/pixel_retrieval.json`, `eval/pixel/books-v1/report.json` |
 | 6 — paper rung (Exa, Firecrawl) | **Settled 2026-09-18; neither adopted on the academic rung** | Re-scoped the same day by founder decision — Elicit removed as a dependency and as a candidate, Exa named in its place; the item was never Elicit-dependent in substance. 100 bilingual queries, five arms, **4,213 works graded** 0–3 by the production model blind to provenance; **Arabic grader validated at 0.85 binary agreement** against an independent rater who scored before the grader ran (floor 0.70, `tier2.MINIMUM_AGREEMENT`). Both vendors clear the pre-registered complement bar — unique relevant beyond the free stack **Exa +8.46/query [8.04, 8.86] en, +7.06 [6.20, 7.84] ar; Firecrawl +6.48 [5.54, 7.40] en, +5.42 [4.44, 6.32] ar** — and neither is adopted, because the measure does not price what decides it: **Exa $7/1k (=$6.58 per 1,000 academic-eligible turns at the measured 0.94/turn, ~140 turns against Idle's entire $1.00 ceiling), 60% open-access against the stack's 90%, and query text used to train the vendor's models on every plan below Enterprise**. **Firecrawl's rung was separately broken in Eulen's code, and is now fixed**: `read_paper` yields no passage on **81%** of papers, so the rung went `EMPTY` about two turns in three, while the free `search_papers` metadata the rung discarded was materially additive. Redesigned: `search_papers`' abstracts are now first-class evidence for every paper found, `read_paper` enriches the top few with passages rather than gating on them, both share rung 3's retraction-exclusion pipeline (`candidate_ranking.py`), a resolvable locator is built per identifier, and the blanket Arabic short-circuit is gone in favour of per-turn re-verification. `eulen/knowledge/external/papers.py`, `tests/eulen/knowledge/external/test_papers.py`, `tests/eulen/knowledge/external/test_firecrawl.py`. **The incumbent is the real finding — free-stack precision@10 is 0.158 en / 0.071 ar.** Two free causes named, neither a vendor problem. Spend: **$0.70 Exa discovery + $1.27 Exa on the S6 and exploratory runs, $0.0789 grading, $0 Firecrawl (0 of 1,000 credits across 500 research calls)**. **CLOSED — no remaining precondition** | `eval/launch/exa_vs_firecrawl.json`, `eval/launch/exa_websearch_arm.json`, `eval/launch/exa_jordan_probe.json`, `eval/papers/PREREGISTRATION.md`, `eval/papers/exa-probes.json` |
@@ -808,30 +808,44 @@ instead of 6.4. Their own-work costs were not measured, so neither is in the cal
 charged at their exact cost; `tools.ledger --report overhead --days 30` reports what share
 of a turn they are, for interest rather than for pricing.
 
-### §33.1 item 3 — the 256K operating point, measured
+### §33.1 item 3 — the 256K input point, measured
 
-`eval/launch/load_test.json`, 2026-09-09, `deepseek-ai/DeepSeek-V4-Flash-0731`, prompts of
-23,086 tokens (RAG-loaded, not toy), 40 requests per level.
+**The 2026-09-09 run (`eval/launch/load_test.json`) was read as settling 256K and did not.**
+It sent **23,086-token** prompts — 8.8% of the 262,144 ceiling — and three things made its
+label wrong: the prompt was byte-identical on every request, so **98.3% of its prompt tokens
+were cache hits** (5.45M cached of 5.54M sent); levels 64/128/200 each ran at most **40
+requests in flight**, because `_level` builds one task per request and the artifact set
+`requests: 40`; and it therefore measured a cache-hot, ~23K, ≤40-concurrent workload, not the
+ceiling. Its `OPERATIONS.md` command line (`--concurrency 2 4 8 16`) does not even reproduce
+its own levels (`8 16 32 64 128 200`).
 
-| concurrency | throughput/s | p50 | p95 | failures |
-|---|---|---|---|---|
-| 8 | 2.70 | 2.61 | 5.29 | 0 |
-| 16 | 4.03 | 2.11 | 9.30 | 0 |
-| 32 | 5.98 | 2.40 | 4.56 | 0 |
-| 64 | 4.91 | 2.06 | 7.67 | 0 |
-| 128 | 5.96 | 2.69 | 4.55 | 0 |
-| 200 | 7.85 | 1.96 | 3.36 | 0 |
+**Measured 2026-09-30** (`eval/launch/load_test_256k/`, `--stream --unique`, `max_tokens 64`),
+`deepseek-ai/DeepSeek-V4-Flash-0731` on DeepInfra, 240 requests, cost **$2.847**:
 
-**Two things this settles.** RAG-loaded prompts at this size are practical — **zero
-failures at every level, including at the configured semaphore of 200** — and p50 latency
-stays flat near 2s throughout rather than collapsing. `INFERENCE_MAX_CONCURRENCY = 200` is
-therefore not disproven by measurement and stays as founder-decided.
+| arm | true in-flight | input (est. / provider) | n | failures | p50 | p95 | max | TTFT p50 |
+|---|---|---|---|---|---|---|---|---|
+| control | 1 | 23,997 / — | 40 | 0 | 2.96 s | 4.66 s | 5.24 s | 2.16 s |
+| **primary** | 1 | 262,139 / 257,180 | 100 | **0** | **13.42 s** | 26.90 s | 88.07 s | **12.10 s** |
+| **load** | 8 | 262,139 / 257,180 | 100 | **0** | **12.82 s** | 25.79 s | 29.23 s | **11.86 s** |
 
-**What it does not settle.** Throughput flattens from about 32 concurrent (~6/s) and the
-dip at 64 is small-sample noise, not an inversion. This is one client against a shared
-route with 40 requests a level, so it bounds *admission* safely; it is not a measurement of
-DeepInfra's capacity. Re-run from a deployment host before treating the plateau as the
-provider's.
+**What this settles.** The 262,144-token input point **is served**: 200/200 requests at 256K
+succeeded, none rejected or truncated, at ≈5.6× the 24K prefill (TTFT p50 12.1 s vs 2.16 s) and
+far inside the 600 s request timeout. Eulen's estimator **over-counts** the provider by a
+stable **+1.94%**, inside §8.7's ±10% — so a turn assembled at the 262,144 estimate reaches the
+route as ~257K, which is the safe direction. 0/100 per arm bounds the failure rate at ≈3%
+(95%, rule of three); 0/200 gives ≈1.5%.
+
+**One caveat, stated because it cuts the other way.** A unique per-request nonce defeats
+*prefix* caching, but DeepInfra still matched repeated content blocks: cached share was **0%**
+(control), **2.65%** (primary) and **18.69%** (load). The primary arm is therefore a
+near-cold measurement and its latency is trustworthy; the load arm is **optimistic** — a fully
+cold eight-way load would be slower. A future load arm should vary the filler body itself.
+
+**What it does not settle — the §20.2 semaphore.** Two levels cannot show a knee, and 8 is two
+orders of magnitude from the configured 200. `INFERENCE_MAX_CONCURRENCY = 200` remains founded
+on DeepInfra's published limit, not on a measurement; it is neither confirmed nor contradicted
+here. The whole dataset is verifiable offline with
+`uv run python -m tools.load_test --verify-evidence eval/launch/load_test_256k`.
 
 ### Retrieval's descent budget stays at the 8-second default
 

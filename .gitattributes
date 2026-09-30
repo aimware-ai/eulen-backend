@@ -3,3 +3,11 @@
 # endings, and never diff or count it as this repository's own code.
 eulen/workspace/assets/mermaid.min.js -text -diff linguist-vendored
 deploy/diagram-browser/serve.sh text eol=lf
+
+# The B2 evidence dataset is verified against `SHA256SUMS`, so its line endings must be
+# byte-identical on every checkout. Pinned to LF rather than left to `core.autocrlf`, which
+# would rewrite them to CRLF on Windows and make every hash fail there. The gzipped prompt
+# corpus is binary and is deliberately not listed.
+eval/launch/load_test_256k/*.json text eol=lf
+eval/launch/load_test_256k/*.jsonl text eol=lf
+eval/launch/load_test_256k/SHA256SUMS text eol=lf
