@@ -123,7 +123,22 @@ def lattice_ranked_path(split: Split) -> Path:
 
 
 def grades_path(split: Split) -> Path:
+    """The held-out round's grades. Append-only and, since the language-agnostic analysis began,
+    closed: what that analysis graded is in `close_out_grades_path`, so this file — and the report
+    computed from it — stays exactly what it was when the round was published."""
     return ROOT / f"grades-{split.value}.jsonl"
+
+
+def close_out_grades_path(split: Split) -> Path:
+    """The grades the language-agnostic analysis added, for pages the round never showed."""
+    return ROOT / f"grades-{split.value}-close-out.jsonl"
+
+
+def grades_paths(split: Split) -> tuple[Path, ...]:
+    """Every grades file that exists, earliest first."""
+    return tuple(
+        path for path in (grades_path(split), close_out_grades_path(split)) if path.exists()
+    )
 
 
 def ranked_path(split: Split) -> Path:
@@ -387,6 +402,14 @@ def load_grades(path: Path) -> dict[tuple[str, str], int]:
     }
 
 
+def load_all_grades(split: Split) -> dict[tuple[str, str], int]:
+    """The held-out round's grades and the close-out's together; the latest line for a pair wins."""
+    merged: dict[tuple[str, str], int] = {}
+    for path in grades_paths(split):
+        merged.update(load_grades(path))
+    return merged
+
+
 # ------------------------------------------------------------------- the replay ---
 
 
@@ -574,9 +597,12 @@ __all__ = [
     "WorkRef",
     "calls_path",
     "chunks",
+    "close_out_grades_path",
     "gates_path",
     "grades_path",
+    "grades_paths",
     "lattice_ranked_path",
+    "load_all_grades",
     "load_calls",
     "load_events",
     "load_grades",

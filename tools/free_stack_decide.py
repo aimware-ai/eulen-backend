@@ -171,7 +171,7 @@ def load_evidence(split_: data.Split) -> Evidence:
         part=split_,
         calls=calls,
         events=events,
-        grades=Grades(data.load_grades(data.grades_path(split_))),
+        grades=Grades(data.load_all_grades(split_)),
         queries={q.id: q for q in split.load(source)},
         now_year=max(years) if years else 0,
         shipped={
@@ -526,11 +526,11 @@ def eligible_sources(verdicts: Mapping[str, Mapping[str, Any]]) -> frozenset[str
 def provenance(evidence: Evidence) -> dict[str, Any]:
     files = {
         "calls": data.calls_path(evidence.part),
-        "grades": data.grades_path(evidence.part),
         "ranked": data.ranked_path(evidence.part),
         "ranked_lattice": data.lattice_ranked_path(evidence.part),
         "router": data.router_path(evidence.part),
     }
+    files.update({f"grades{i}": path for i, path in enumerate(data.grades_paths(evidence.part))})
     files.update(
         {
             f"works{path.stem.removeprefix('works-heldout').removesuffix('.jsonl')}": path

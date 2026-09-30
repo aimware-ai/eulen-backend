@@ -939,7 +939,11 @@ def query_scope(split_: data.Split, languages: frozenset[str], scope: str) -> se
 
 
 def needed_pairs(
-    split_: data.Split, languages: frozenset[str], scope: str = "all"
+    split_: data.Split,
+    languages: frozenset[str],
+    scope: str = "all",
+    *,
+    whole_pool: bool = False,
 ) -> set[tuple[str, str]]:
     """The `(query, work)` pairs a score on the language-agnostic family reads, for these languages.
 
@@ -959,7 +963,7 @@ def needed_pairs(
             )
     # A query the held-out round left one or two pairs short of a complete pool costs less to finish
     # than to drop, so its own missing pairs are needed too.
-    grades = data.load_grades(data.grades_path(split_))
+    grades = data.load_all_grades(split_)
     short: dict[str, list[tuple[str, str]]] = {}
     for pair, mark in grades.items():
         if mark < 0 and pair[0] in covered:
@@ -972,6 +976,8 @@ def needed_pairs(
             pairs.update(
                 (str(event["query_id"]), key) for key in list(event["reranked"])[: data.PAGE]
             )
+    if whole_pool:
+        pairs.update(pair for pair in load_works(split_) if pair[0] in covered)
     return pairs
 
 
@@ -982,6 +988,7 @@ async def grade(
     concurrency: int,
     languages: frozenset[str] | None = None,
     scope: str = "all",
+    whole_pool: bool = False,
 ) -> int:
     """Grade the pooled pairs that have no grade, blind, with the held-out round's grader.
 
@@ -993,13 +1000,20 @@ async def grade(
         print("unrunnable: INFERENCE_API_KEY is not set, so there is no grader")  # noqa: T201
         return 2
     works = load_works(split_)
-    needed = needed_pairs(split_, languages, scope) if languages is not None else None
+    needed = (
+        needed_pairs(split_, languages, scope, whole_pool=whole_pool)
+        if languages is not None
+        else None
+    )
     if needed is not None:
         works = {pair: work for pair, work in works.items() if pair in needed}
     queries = {row.id: row for row in load_queries(split_)}
     # A pair the grader could not grade is recorded as -1 and is regraded, not skipped: -1 is
     # missing evidence, and the latest line for a pair is the one that counts.
-    done = {pair for pair, mark in data.load_grades(data.grades_path(split_)).items() if mark >= 0}
+    done = {pair for pair, mark in data.load_all_grades(split_).items() if mark >= 0}
+    destination = (
+        data.grades_path(split_) if languages is None else data.close_out_grades_path(split_)
+    )
     pools: dict[str, list[Work]] = {}
     for (query_id, key), work in sorted(works.items()):
         if (query_id, key) not in done:
@@ -1039,7 +1053,7 @@ async def grade(
             if usage is not None:
                 await spend.record(usage)
             append(
-                data.grades_path(split_),
+                destination,
                 [
                     {
                         "query_id": query_id,
@@ -1064,7 +1078,7 @@ async def grade(
         for start in range(0, len(tasks), max(1, concurrency) * 8):
             await asyncio.gather(*tasks[start : start + max(1, concurrency) * 8])
             print(f"graded {graded} pairs", flush=True)  # noqa: T201 — this is a CLI
-    final = data.load_grades(data.grades_path(split_))
+    final = data.load_all_grades(split_)
     ungraded = sum(
         1 for pair, value in final.items() if value < 0 and (needed is None or pair in needed)
     )
@@ -1120,6 +1134,12 @@ def main(argv: list[str] | None = None) -> int:
         help="with --languages: every question, the nearly fully graded ones, or the others",
     )
     grade_command.add_argument(
+        "--whole-pool",
+        action="store_true",
+        help="with --languages: also every other pooled pair of those questions, so their pools "
+        "are complete (the held-out round's rule for a question to be scored)",
+    )
+    grade_command.add_argument(
         "--languages",
         choices=["ar", "en", "both"],
         help="grade only the pairs the language-agnostic family reads, for these questions",
@@ -1163,6 +1183,7 @@ def main(argv: list[str] | None = None) -> int:
             concurrency=arguments.concurrency,
             languages=languages,
             scope=arguments.scope,
+            whole_pool=arguments.whole_pool,
         )
     )
 

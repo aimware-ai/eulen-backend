@@ -496,7 +496,7 @@ def coverage(corpus: Corpus) -> dict[str, Any]:
     reinterpreted: Counter[tuple[str, str, str]] = Counter()
     for query_id, arms in corpus.arms.items():
         language = corpus.queries[query_id].language
-        for arm in data.ARMS:
+        for arm in data.DEFAULT_ARMS:
             for provider, cell in arms.record.cells(arm).items():
                 tally[(language, arm, provider)][cell.outcome.value] += 1
                 reinterpreted[(language, arm, provider)] += cell.reinterpreted
