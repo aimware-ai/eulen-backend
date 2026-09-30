@@ -138,12 +138,41 @@ class _Disposition(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class _ProviderOutcome:
-    """One provider's contribution to the turn, including the ones that contributed nothing."""
+    """One provider's contribution to the turn, including the ones that contributed nothing.
+
+    **Two latencies, because they answer two different questions.** `wait_ms` is the time spent
+    getting §32.73's leave to call — a single-flight slot another replica may hold, a token
+    bucket that has to refill — and is a fact about Eulen's own pacing. `call_ms` is the time the
+    provider took to answer once it was called, and is the only figure that is a fact about the
+    vendor. One number covering both, which is what this record used to hold, read as a slow
+    vendor when the vendor was being rate-limited by us, and it also swallowed the vendor-spend
+    write that follows an answered call. `None` means the phase never happened or never finished
+    being measured — a paced-out provider was never called, and a pacer that failed before it
+    answered has no wait to report — which is not the same fact as zero.
+    """
 
     vendor: str
     disposition: _Disposition
-    latency_ms: int
+    wait_ms: int | None = None
+    call_ms: int | None = None
     refusal: PacingRefusal | None = None
+    failure: str | None = None
+    """The exception class that took a `FAILED` provider out — never its message, which can carry
+    a response body (§21.1). `ProviderRateLimitedError` and `ProviderRejectedError` are what
+    separate a vendor asking to be left alone from a credential that no longer works."""
+
+
+@dataclass(slots=True)
+class _Timing:
+    """Where one provider consultation's time went, filled in as it happens.
+
+    Mutable and passed down rather than returned, because the phases end in three different ways —
+    an answer, an exception, a timeout — and the two that raise cannot hand a value back. The
+    caller reads it after the fact, whichever way the consultation ended.
+    """
+
+    wait_ms: int | None = None
+    call_ms: int | None = None
 
 
 class _ProviderTimeoutError(ProviderError):
@@ -370,21 +399,46 @@ class AcademicSource:
         return provider.available() and provider.name not in self._disabled
 
     def _log_dispositions(self, harvest: _Harvest) -> None:
-        """One line per turn, not seven.
+        """One line per turn, not seven — carrying what each provider did and how long it took.
 
         A fan-out that logged a line per provider would turn every grounded answer into seven
         log records, and the thing an operator actually needs — *which* provider stopped
-        answering and *why* — is one compact mapping. At DEBUG when everything answered, so a
-        healthy stack costs nothing.
+        answering, *why*, and *how slowly it is answering before it does* — is one compact
+        mapping per fact.
+
+        **At INFO whether or not everything answered.** It was DEBUG for a clean fan-out, so a
+        healthy stack cost nothing; but a provider's latency is the one signal that drifts
+        while it is still answering, and a line that only exists once something has failed cannot
+        show the drift that preceded the failure. One line per grounded academic turn is a small
+        price for that, and it is the line `academic_call_ms` is read from.
+
+        `academic_call_ms` is the provider's own answer time and `academic_wait_ms` is the time
+        Eulen's pacing made it wait (`_ProviderOutcome`); a provider missing from either map never
+        reached that phase. `academic_failures` names the exception class of each provider that
+        failed, so a `429` reads differently from a rejected credential without opening a stack
+        trace.
         """
-        clean = all(outcome.disposition is _Disposition.ANSWERED for outcome in harvest.outcomes)
-        logger.log(
-            logging.DEBUG if clean else logging.INFO,
+        logger.info(
             "Academic fan-out complete",
             extra={
                 "retrieval_source": self.kind.value,
                 "academic_dispositions": {
                     outcome.vendor: outcome.disposition.value for outcome in harvest.outcomes
+                },
+                "academic_call_ms": {
+                    outcome.vendor: outcome.call_ms
+                    for outcome in harvest.outcomes
+                    if outcome.call_ms is not None
+                },
+                "academic_wait_ms": {
+                    outcome.vendor: outcome.wait_ms
+                    for outcome in harvest.outcomes
+                    if outcome.wait_ms is not None
+                },
+                "academic_failures": {
+                    outcome.vendor: outcome.failure
+                    for outcome in harvest.outcomes
+                    if outcome.failure is not None
                 },
                 "academic_paced_out": [
                     outcome.vendor for outcome in harvest.outcomes if outcome.refusal is not None
@@ -484,16 +538,17 @@ class AcademicSource:
         credential cool the vendor down at once — and the pacing context manager has already
         done that by the time the exception arrives here.
         """
-        started = time.monotonic()
+        timing = _Timing()
         try:
-            return await self._fetch(provider, plan, policy, request, budget)
+            return await self._fetch(provider, plan, policy, request, budget, timing)
         except _ProviderTimeoutError:
             return (), _ProviderOutcome(
                 vendor=provider.name,
                 disposition=_Disposition.TIMED_OUT,
-                latency_ms=_elapsed(started),
+                wait_ms=timing.wait_ms,
+                call_ms=timing.call_ms,
             )
-        except Exception:
+        except Exception as error:
             logger.info(
                 "An academic provider failed; the rung continues without it",
                 exc_info=True,
@@ -502,7 +557,9 @@ class AcademicSource:
             return (), _ProviderOutcome(
                 vendor=provider.name,
                 disposition=_Disposition.FAILED,
-                latency_ms=_elapsed(started),
+                wait_ms=timing.wait_ms,
+                call_ms=timing.call_ms,
+                failure=type(error).__name__,
             )
 
     async def _fetch(
@@ -512,6 +569,7 @@ class AcademicSource:
         policy: ProviderPlan,
         request: SourceRequest,
         budget: float,
+        timing: _Timing,
     ) -> tuple[tuple[ExternalCandidate, ...], _ProviderOutcome]:
         started = time.monotonic()
         async with self._pacer.reserve(
@@ -520,13 +578,15 @@ class AcademicSource:
             background=request.background,
             authenticated=provider.name in self._authenticated,
         ) as decision:
+            timing.wait_ms = _elapsed(started)
             if not decision.allowed:
                 return (), _ProviderOutcome(
                     vendor=provider.name,
                     disposition=_Disposition.PACED_OUT,
-                    latency_ms=_elapsed(started),
+                    wait_ms=timing.wait_ms,
                     refusal=decision.refusal,
                 )
+            called = time.monotonic()
             try:
                 candidates = await asyncio.wait_for(
                     provider.search(
@@ -543,11 +603,17 @@ class AcademicSource:
                 # failure rather than as a cancellation, which would neither count towards
                 # the threshold nor clear it.
                 raise _ProviderTimeoutError(provider.name, budget) from error
+            finally:
+                # Closed before the spend write below, so `call_ms` is the vendor's time and
+                # nothing of Eulen's — and set on the exception paths too, because a provider
+                # that took four seconds to fail is a slow vendor as much as one that answered.
+                timing.call_ms = _elapsed(called)
             await self._record_vendor_call(provider.name, request)
             return candidates, _ProviderOutcome(
                 vendor=provider.name,
                 disposition=_Disposition.ANSWERED,
-                latency_ms=_elapsed(started),
+                wait_ms=timing.wait_ms,
+                call_ms=timing.call_ms,
             )
 
     async def _record_vendor_call(
