@@ -358,6 +358,73 @@ def test_a_reranker_that_was_not_run_is_not_measured_rather_than_absent(
     )
 
 
+def test_a_reranker_whose_calls_degraded_is_not_measured_and_is_not_a_null(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refused route returns the order it was given, so its reranked page equals the baseline
+    page by construction. That is a failed call, not the finding "the reranker changes nothing"."""
+    monkeypatch.setattr(data, "ROOT", tmp_path / "v2")
+    monkeypatch.setattr(report, "now", lambda: STAMP)
+    made = build(tmp_path / "v2", per_language=12)
+    for row in made.ranked:
+        row["reranked"] = list(row["baseline"])
+        row["rerank_calls"] = [
+            {"candidates": 40, "latency_ms": 900, "outcome": "degraded:error", "input_tokens": None}
+        ]
+    write(made)
+
+    result = document()
+
+    assert result["confirmatory"]["tests"]["T6"]["decision"] == "not measured"
+    assert result["confirmatory"]["tests"]["T7"]["decision"] == "not measured"
+    assert result["reranker"]["measured"] is False
+    assert result["reranker"]["en"]["outcomes"] == {"degraded:error": 12}
+    assert result["reranker"]["en"]["queries_reranked"] == 0
+    # What the failed calls still prove is unaffected: the recorded baseline is production's order.
+    assert result["reranker"]["en"]["replay_matches_recorded_baseline"] == {"queries": 12, "of": 12}
+
+
+def test_a_query_with_an_ungraded_pair_is_left_out_of_every_score_and_the_report_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its ideal ranking is unknown, so any nDCG for it is a guess. It stays in the coverage and
+    latency the sweep measured — those never depended on a grade."""
+    monkeypatch.setattr(data, "ROOT", tmp_path / "v2")
+    monkeypatch.setattr(report, "now", lambda: STAMP)
+    made = build(tmp_path / "v2", per_language=12)
+    left_out = ids("en", 12)[:3]
+    for (query_id, key), _ in list(made.grades.items()):
+        if query_id in left_out:
+            made.grades[(query_id, key)] = -1
+    write(made)
+
+    result = document()
+    english = result["analysis_set"]["languages"]["en"]
+
+    assert result["queries"]["en"] == 9
+    assert english["queries_discovered"] == 12
+    assert english["queries_scored"] == 9
+    assert english["queries_left_out_for_ungraded_pairs"] == 3
+    assert english["pairs_ungraded"] > 0
+    assert result["arms"]["production"]["en"]["n"] == 9
+    assert result["confirmatory"]["tests"]["T2"]["n"] == 9
+    # The sweep's own measurements still cover all twelve.
+    assert sum(result["coverage"]["en"]["after"]["openalex"]["outcomes"].values()) == 12
+    assert result["contribution"]["en"]["openalex"]["queries_measured"] == 12
+    assert result["contribution"]["en"]["openalex"]["queries_scored"] == 9
+
+
+def test_the_english_non_inferiority_reading_says_whether_the_sample_could_have_shown_it(
+    built: Built,
+) -> None:
+    non_inferior = document()["confirmatory"]["tests"]["T2"]["non_inferior"]
+
+    assert non_inferior["interval_half_width"] >= 0
+    assert non_inferior["could_be_established"] is (
+        non_inferior["interval_half_width"] < non_inferior["margin"]
+    )
+
+
 def test_the_tuning_split_has_no_confirmatory_section(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

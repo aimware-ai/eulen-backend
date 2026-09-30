@@ -201,15 +201,33 @@ class Corpus:
             for query_id, record in sorted(self.calls.items())
             if record.cells("after") or record.cells("before")
         }
+        self.incomplete = self.grades.incomplete()
+
+    def discovered(self, language: str) -> list[str]:
+        """Every query the sweep asked, whether or not its pool was fully graded."""
+        return sorted(q for q in self.arms if self.queries[q].language == language)
 
     def ids(self, language: str) -> list[str]:
-        return sorted(q for q in self.arms if self.queries[q].language == language)
+        """The queries a score may be computed on: discovered, with every pooled work graded."""
+        return [q for q in self.discovered(language) if q not in self.incomplete]
 
     def clusters(self, ids: Sequence[str]) -> list[str]:
         return [self.queries[q].discipline for q in ids]
 
 
 # ----------------------------------------------------------------------- pages ---
+
+
+def was_reranked(ranked: Mapping[str, Any]) -> bool:
+    """Whether the hosted reranker actually reordered this query's shortlist.
+
+    A call that degraded — a timeout, an error, a refused route — returns the order it was given,
+    so its `reranked` page equals its `baseline` page by construction. Scoring that pair would file
+    a failed call as "the reranker changed nothing", which is a finding about the reranker that no
+    measurement supports. Such a query is missing from the contrast, not a zero in it.
+    """
+    calls = ranked.get("rerank_calls") or ()
+    return bool(calls) and all(call["outcome"] == "reordered" for call in calls)
 
 
 def pages_for(corpus: Corpus, arm: str, ids: Sequence[str]) -> dict[str, list[str]]:
@@ -240,7 +258,7 @@ def pages_for(corpus: Corpus, arm: str, ids: Sequence[str]) -> dict[str, list[st
             )
         elif arm in ("baseline", "reranked"):
             ranked = corpus.ranked.get(query_id)
-            page = list(ranked[arm])[: data.PAGE] if ranked else None
+            page = list(ranked[arm])[: data.PAGE] if ranked and was_reranked(ranked) else None
         else:
             raise KeyError(arm)
         if page is not None:
@@ -336,9 +354,12 @@ def confirmatory(corpus: Corpus) -> dict[str, Any]:
     t2 = results.get("T2", {})
     if t2.get("n"):
         low = t2["metrics"][PRIMARY]["low"]
+        half_width = (t2["metrics"][PRIMARY]["high"] - low) / 2
         t2["non_inferior"] = {
             "margin": NON_INFERIORITY_MARGIN,
             "holds": low > -NON_INFERIORITY_MARGIN,
+            "interval_half_width": rounded(half_width),
+            "could_be_established": half_width < NON_INFERIORITY_MARGIN,
         }
     return {"family": "T1-T7", "alpha": stats.ALPHA, "tests": results}
 
@@ -386,7 +407,7 @@ def contribution(corpus: Corpus, language: str, provider: str) -> dict[str, Any]
     provider's (PubMed in English, and the translated three in Arabic) is the page with it against
     the production page. Both are signed so that **positive means the provider helps the page**.
     """
-    ids = corpus.ids(language)
+    ids = corpus.discovered(language)
     measured = [q for q in ids if corpus.arms[q].measured(provider)]
     planned_for = [q for q in ids if provider in corpus.arms[q].planned]
     extra_for = [q for q in ids if provider in corpus.arms[q].extras]
@@ -401,6 +422,9 @@ def contribution(corpus: Corpus, language: str, provider: str) -> dict[str, Any]
     rate, low, high = stats.wilson(len(measured), asked)
     entry["measured_rate"] = {"rate": rounded(rate), "low": rounded(low), "high": rounded(high)}
     entry["estimable"] = rate >= MEASURED_FLOOR
+    scored = set(corpus.ids(language))
+    entry["queries_scored"] = len([q for q in measured if q in scored])
+    measured = [q for q in measured if q in scored]
     if not measured:
         return entry
 
@@ -599,7 +623,7 @@ def arrange(
 def _signal_coverage(corpus: Corpus, language: str) -> dict[str, Any]:
     """How often each provider reported each credibility signal."""
     counts: dict[str, Counter[str]] = defaultdict(Counter)
-    for query_id in corpus.ids(language):
+    for query_id in corpus.discovered(language):
         for provider, cell in corpus.arms[query_id].cells.items():
             for work in cell.works:
                 bucket = counts[provider]
@@ -623,7 +647,7 @@ def reranker(corpus: Corpus) -> dict[str, Any]:
     """The shipping reranker over the shipping shortlist: quality, and what each call cost."""
     if not corpus.ranked:
         return {"measured": False}
-    report: dict[str, Any] = {"measured": True}
+    report: dict[str, Any] = {"measured": any(was_reranked(r) for r in corpus.ranked.values())}
     for language in LANGUAGES:
         ids = [q for q in corpus.ids(language) if q in corpus.ranked]
         if not ids:
@@ -636,6 +660,7 @@ def reranker(corpus: Corpus) -> dict[str, Any]:
         latencies = [float(call["latency_ms"]) for call in calls if call["outcome"] == "reordered"]
         entry: dict[str, Any] = {
             "queries": len(ids),
+            "queries_reranked": sum(1 for q in ids if was_reranked(corpus.ranked[q])),
             "reranked_minus_baseline": block,
             "outcomes": dict(sorted(outcomes.items())),
             "candidates_without_text": sum(
@@ -782,6 +807,36 @@ def stamp(corpus: Corpus) -> str:
     return max(started) if started else now().isoformat()
 
 
+def analysis_set(corpus: Corpus) -> dict[str, Any]:
+    """Which queries the scores rest on, and why the others are not among them.
+
+    A query is scored only if every work pooled for it was graded (`Grades.incomplete`). Grading
+    stopped when the inference account ran out of balance, in ascending query order, so the
+    exclusions are set by the order of the ids and by nothing about how any arm did — but they are
+    not spread evenly across disciplines, and `scored_disciplines` says which ones remain.
+    """
+    languages: dict[str, Any] = {}
+    for language in LANGUAGES:
+        found = corpus.discovered(language)
+        scored = corpus.ids(language)
+        if not found:
+            continue
+        languages[language] = {
+            "queries_discovered": len(found),
+            "queries_scored": len(scored),
+            "queries_left_out_for_ungraded_pairs": len(found) - len(scored),
+            "pairs_ungraded": sum(len(corpus.grades.ungraded(q)) for q in found),
+            "scored_disciplines": dict(
+                sorted(Counter(corpus.queries[q].discipline for q in scored).items())
+            ),
+        }
+    return {
+        "rule": "a query is scored only if every work pooled for it has a grade; an ungraded "
+        "pair is missing evidence and is never scored as irrelevant",
+        "languages": languages,
+    }
+
+
 def provenance(corpus: Corpus) -> dict[str, Any]:
     """The fingerprints of every input and the runs that produced them."""
     discover = [r for r in corpus.runs if r.get("stage") == "discover"]
@@ -824,6 +879,7 @@ def build(split_: data.Split) -> dict[str, Any]:
         ),
         "provenance": provenance(corpus),
         "queries": {lang: len(corpus.ids(lang)) for lang in LANGUAGES},
+        "analysis_set": analysis_set(corpus),
         "arms": {name: arm_summary(corpus, name) for name in ARM_NAMES},
         "coverage": coverage(corpus),
         "latency": latency(corpus),

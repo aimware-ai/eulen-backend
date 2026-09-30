@@ -88,6 +88,20 @@ class Grades:
     def ungraded(self, query_id: str) -> set[str]:
         return {key for key, grade in self._by_query.get(query_id, {}).items() if grade < 0}
 
+    def incomplete(self) -> frozenset[str]:
+        """The queries with an ungraded pair in their pool.
+
+        Their ideal ranking is unknown — a pooled work nobody graded might be the best one — so
+        every nDCG they would give is a guess, and they are left out of every score rather than
+        scored as if the missing work were irrelevant. The rule reads the grades file alone, so
+        what is left out cannot depend on how any arm performed.
+        """
+        return frozenset(
+            query_id
+            for query_id, marks in self._by_query.items()
+            if any(mark < 0 for mark in marks.values())
+        )
+
     def page(self, query_id: str, keys: Sequence[str]) -> list[int]:
         """The grades of a page, in order; raises where any work on it is ungraded."""
         known = self._by_query.get(query_id, {})

@@ -22,6 +22,9 @@ surface — so the two orders differ by the reranker alone. Both orders are reco
 and at work level, with the reranker's own telemetry for the call (candidates, latency, outcome,
 input tokens).
 
+**Only queries whose whole pool is graded are ranked** (`Grades.incomplete`): a ranking exists to be
+scored, and a query with an ungraded pair is left out of every score.
+
 **The baseline is production's, not a re-derivation.** `tools.free_stack_data.Replay` reproduces the
 order offline for the provider-subset arms the reranker was never run on; this stage is what proves
 it does — `tests/tools/test_free_stack_replay.py` compares the two against Postgres — and a
@@ -65,6 +68,7 @@ from eulen.knowledge.rerank import HostedReranker, NoReranker, Reranker
 from tools import clients
 from tools import free_stack_data as data
 from tools import free_stack_provenance as provenance
+from tools.free_stack_metrics import Grades
 from tools.free_stack_v2 import append, load_decisions, load_queries, load_works
 from tools.scratch import ScratchDatabase
 
@@ -255,6 +259,7 @@ async def run(split_: data.Split, *, network: str, per_language: int, resume: bo
         print("unrunnable: DATABASE_URL is not set, so there is nowhere to run")  # noqa: T201
         return 2
     calls = data.load_calls(data.calls_path(split_))
+    incomplete = Grades(data.load_grades(data.grades_path(split_))).incomplete()
     texts = load_works(split_)
     decisions = load_decisions(split_)
     queries = load_queries(split_, per_language=per_language)
@@ -287,7 +292,7 @@ async def run(split_: data.Split, *, network: str, per_language: int, resume: bo
             database = Database(scratch)
             try:
                 for row in queries:
-                    if row.id in done or row.id not in calls:
+                    if row.id in done or row.id not in calls or row.id in incomplete:
                         continue
                     record = calls[row.id]
                     production = {

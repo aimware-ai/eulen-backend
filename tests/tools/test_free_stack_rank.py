@@ -174,6 +174,22 @@ async def test_a_resumed_run_ranks_only_what_it_has_not_ranked(
     assert data.ranked_path(data.Split.HELD_OUT).read_text(encoding="utf-8") == first
 
 
+async def test_a_query_whose_pool_is_not_fully_graded_is_not_ranked(
+    settings: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ranking exists to be scored, and a query with an ungraded pair is left out of every score."""
+    await prepared(monkeypatch, route_scores)
+    pooled = campaign.load_works(data.Split.HELD_OUT)
+    left_out = sorted({query_id for (query_id, _key) in pooled})[0]
+    line = json.dumps({"query_id": left_out, "key": "unjudged", "grade": -1})
+    data.grades_path(data.Split.HELD_OUT).write_text(line + "\n", encoding="utf-8")
+
+    await rank.run(data.Split.HELD_OUT, network="test-network", per_language=1, resume=False)
+
+    assert left_out not in ranked()
+    assert ranked()
+
+
 async def test_no_database_is_unrunnable(
     settings: AppSettings, monkeypatch: pytest.MonkeyPatch
 ) -> None:

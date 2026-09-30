@@ -87,6 +87,13 @@ def test_ungraded_pairs_are_reported_and_left_out_of_the_pool() -> None:
     assert grades.pool("unknown") == []
 
 
+def test_a_query_is_incomplete_when_any_pooled_pair_is_ungraded() -> None:
+    grades = Grades({("q1", "a"): 3, ("q1", "b"): -1, ("q2", "a"): 0, ("q2", "b"): 1})
+
+    assert grades.incomplete() == {"q1"}
+    assert Grades({}).incomplete() == frozenset()
+
+
 def test_the_before_page_concatenates_in_legacy_order_distinct_and_cut_at_ten() -> None:
     cells = {
         "arxiv": cell("arxiv", ["x1", "shared"]),
