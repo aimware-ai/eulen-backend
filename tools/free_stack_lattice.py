@@ -48,7 +48,19 @@ router's English terms."""
 AR_SOURCES: Final[tuple[str, ...]] = ("openalex-ar", "doaj-ar")
 """The two providers that can be asked in Arabic — the Arabic-native surfaces of §10.7.1."""
 
-SOURCES: Final[tuple[str, ...]] = (*AR_SOURCES, *EN_SOURCES)
+ADDED_SOURCES: Final[tuple[str, ...]] = (
+    "core-en",
+    "core-ar",
+    "semanticscholar-en",
+    "semanticscholar-ar",
+)
+"""CORE and Semantic Scholar, each asked in English and in Arabic
+(`FREE_STACK_CORE_S2_PREREGISTRATION.md` §4). Kept apart from `EN_SOURCES` and `AR_SOURCES` because
+the C4 lattice is defined over the original six providers and its decision is reproduced from that
+definition; the larger family is
+`tools.free_stack_explore`'s."""
+
+SOURCES: Final[tuple[str, ...]] = (*AR_SOURCES, *EN_SOURCES, *ADDED_SOURCES)
 
 WEIGHTS: Final[Mapping[str, float]] = dict.fromkeys(SOURCES, 1.0)
 """Equal weights, as shipped: under rank decay a lower weight is a silent removal (`plans.py`)."""
@@ -169,6 +181,9 @@ def source_cells(record: QueryRecord) -> dict[str, Cell]:
     after = record.cells("after")
     english = record.cells("english")
     cells: dict[str, Cell] = {}
+    for arm, suffix in (("added-en", "en"), ("added-ar", "ar")):
+        for provider, cell in record.cells(arm).items():
+            cells[f"{provider}-{suffix}"] = cell
     if record.language == "ar":
         for provider in ("openalex", "doaj"):
             if provider in after:
@@ -183,6 +198,42 @@ def source_cells(record: QueryRecord) -> dict[str, Cell]:
             if provider in after:
                 cells[f"{provider}-en"] = after[provider]
     return cells
+
+
+FAMILY_PREFIX: Final = "F:"
+"""Names of configurations of the larger family (`tools.free_stack_explore`): `F:` and the sorted
+sources, `F:crossref-en+openalex-ar+openalex-en`. A name that carries its own definition can be
+passed to the ranking stage and read back from a ranked file without a registry."""
+
+
+def family_config(sources: Iterable[str]) -> Config:
+    """The configuration that fuses exactly `sources`, falling back to the Arabic-native OpenAlex.
+
+    The fallback is shared by every configuration of the family, as in C4's (§5): a query with no
+    English terms has no `-en` list, and giving every configuration the same stand-in means it
+    cannot separate them except through an `-ar` source. English questions have no `openalex-ar`
+    list, so for them the fallback is empty by itself.
+    """
+    chosen = frozenset(sources)
+    unknown = chosen - set(SOURCES)
+    if not chosen or unknown:
+        raise ValueError(f"not a set of sources: {sorted(unknown) or 'empty'}")
+    return Config(
+        name=FAMILY_PREFIX + "+".join(sorted(chosen)),
+        primary=chosen,
+        fallback=frozenset({"openalex-ar"}),
+    )
+
+
+def lookup(name: str) -> Config:
+    """A configuration by name: a named, extension or lattice one, or a family one by definition."""
+    if name.startswith(FAMILY_PREFIX):
+        return family_config(name.removeprefix(FAMILY_PREFIX).split("+"))
+    known = {config.name: config for config in everything()}
+    try:
+        return known[name]
+    except KeyError:
+        raise ValueError(f"no such configuration: {name!r}") from None
 
 
 def measured(cells: Mapping[str, Cell], names: Iterable[str]) -> tuple[str, ...]:
@@ -236,18 +287,22 @@ def keys_on_pages(
 
 
 __all__ = [
+    "ADDED_SOURCES",
     "AR_SOURCES",
     "CONFIRMATORY",
     "EN_SOURCES",
     "EXTENSIONS",
     "FALLBACKS",
+    "FAMILY_PREFIX",
     "NAMED",
     "SOURCES",
     "WEIGHTS",
     "Config",
     "everything",
+    "family_config",
     "keys_on_pages",
     "lattice",
+    "lookup",
     "measured",
     "page",
     "pages",

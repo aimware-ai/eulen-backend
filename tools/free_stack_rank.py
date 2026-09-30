@@ -381,13 +381,18 @@ async def run(split_: data.Split, *, network: str, per_language: int, resume: bo
     return 0
 
 
-VARIANTS: Final[tuple[str, ...]] = ("question", "english", "unrefined")
+VARIANTS: Final[tuple[str, ...]] = ("question", "english", "unrefined", "deep")
 """What the reranker is asked with, and whether the credibility signals refine the order.
 
 `question` is production: the student's question (and hint) against every passage. `english` asks
 with the router's English representation instead, which is the decision D4 makes. `unrefined` is
 production with the credibility signals withheld from the candidates, so `candidate_ranking.rank`
-has nothing to refine by — decision D5's counterfactual, made without touching the shipping code."""
+has nothing to refine by — decision D5's counterfactual, made without touching the shipping code.
+`deep` is production with the reranker given `DEEP_CANDIDATES` fused works instead of the shipping
+forty (`FREE_STACK_CORE_S2_PREREGISTRATION.md` §10)."""
+
+DEEP_CANDIDATES: Final = 80
+"""The shortlist the `deep` variant hands the reranker: twice `retrieval_rerank_candidates`."""
 
 
 def query_for(variant: str, text: str, terms: Sequence[str]) -> str:
@@ -430,6 +435,8 @@ async def rank_triple(
     its cost.
     """
     shown = production
+    if variant == "deep":
+        scratch = scratch.model_copy(update={"retrieval_rerank_candidates": DEEP_CANDIDATES})
     if variant == "unrefined":
         shown = {
             source: tuple(replace(work, signals=None) for work in works)
@@ -451,6 +458,7 @@ async def rank_triple(
         "candidates_without_text": without_text,
         "reranked": after,
         "rerank_calls": watched.calls,
+        "shortlist": scratch.retrieval_rerank_candidates,
     }
 
 
@@ -476,11 +484,13 @@ async def run_lattice(
     if settings.database_url is None:
         print("unrunnable: DATABASE_URL is not set, so there is nowhere to run")  # noqa: T201
         return 2
-    known = {config.name: config for config in lattice.everything()}
-    unknown = [name for name in configs if name not in known]
-    if unknown:
-        print(f"unrunnable: no such configuration: {unknown}")  # noqa: T201
-        return 2
+    known: dict[str, lattice.Config] = {}
+    for name in configs:
+        try:
+            known[name] = lattice.lookup(name)
+        except ValueError:
+            print(f"unrunnable: no such configuration: {name}")  # noqa: T201
+            return 2
     calls = data.load_calls(data.calls_path(split_))
     texts = load_scratch(split_)
     decisions = load_decisions(split_)

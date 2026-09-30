@@ -619,6 +619,24 @@ async def test_s2_types_its_failures_by_what_they_mean(
         assert raised.value.retry_after is None  # type: ignore[attr-defined]
 
 
+async def test_s2_answers_no_hits_with_an_empty_result_not_a_failure() -> None:
+    """A search with no hits has no `data` key -- measured on an Arabic sentence the conjunction
+    empties -- and recording that as a malformed response made an answer look like an outage."""
+    provider = SemanticScholarProvider(
+        client(lambda _r: httpx2.Response(200, json={"total": 0, "offset": 0})), api_key="k"
+    )
+
+    found = await provider.search(
+        query.build("ارتفاع ضغط الدم", language="ar"),
+        policy=s2_policy("ar"),
+        language="ar",
+        limit=5,
+        timeout=1.0,
+    )
+
+    assert found == ()
+
+
 async def test_s2_refuses_a_response_with_no_data_array() -> None:
     provider = SemanticScholarProvider(
         client(lambda _r: httpx2.Response(200, json={"oops": 1})), api_key="k"

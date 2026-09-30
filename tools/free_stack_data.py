@@ -105,6 +105,8 @@ POOL_STAGES: Final[tuple[str, ...]] = (
     "-lattice-english",
     "-lattice-english-rest",
     "-reranked",
+    "-added",
+    "-added-reranked",
 )
 """The graded pool's files, in the order they were added. The first is the held-out round's; each
 later one holds only works the earlier ones did not, so once a file is committed it is never

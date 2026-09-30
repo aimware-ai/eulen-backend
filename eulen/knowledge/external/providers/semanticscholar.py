@@ -128,6 +128,11 @@ class SemanticScholarProvider:
             timeout=timeout,
         )
         results = payload.get("data") if isinstance(payload, dict) else None
+        if results is None and isinstance(payload, dict) and payload.get("total") == 0:
+            # A search with no hits has no `data` key at all -- `{"total": 0, "offset": 0}` -- which
+            # is an answer, not a malformed response: the Arabic sentence that returned nothing
+            # was recorded as a failure until this was read.
+            return ()
         if not isinstance(results, list):
             raise ProviderError(NAME, "the response carried no results array")
         found: list[ExternalCandidate] = []

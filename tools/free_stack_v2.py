@@ -70,6 +70,7 @@ from eulen.knowledge.external.providers import AcademicProvider
 from eulen.knowledge.runtime import authenticated_providers, build_academic_providers
 from tools import clients
 from tools import free_stack_data as data
+from tools import free_stack_explore as explore
 from tools import free_stack_lattice as lattice
 from tools import free_stack_plans_v1 as plans
 from tools import free_stack_provenance as provenance
@@ -938,9 +939,17 @@ def pool(split_: data.Split, stage: str = "") -> int:
         scope = {"-lattice": "all", "-lattice-english": "complete"}.get(stage, "rest")
         for query_id in sorted(query_scope(split_, language, scope)):
             wanted[query_id] = lattice.keys_on_pages(calls[query_id], configs, now_year=year)
+    elif stage == "-added":
+        wanted = explore.pool_keys(split_, now_year=discovery_year(split_))
     else:
+        # `-reranked` is the C4 family's ranked pages and `-added-reranked` the larger family's, so
+        # the committed file of the first is never changed by ranking more of the second.
+        larger = stage == "-added-reranked"
         for event in data.load_events(data.lattice_ranked_path(split_)):
-            if event.get("kind") == "ranked":
+            if (
+                event.get("kind") == "ranked"
+                and str(event["config"]).startswith(lattice.FAMILY_PREFIX) == larger
+            ):
                 wanted.setdefault(str(event["query_id"]), set()).update(
                     list(event["reranked"])[: data.PAGE]
                 )
@@ -1029,7 +1038,7 @@ def needed_pairs(
     beneath each page), and grading what no score reads is spend without a decision behind it.
     """
     year = discovery_year(split_)
-    configs = lattice.everything()
+    configs = lattice.everything() if split_ is not data.Split.CONFIRM else ()
     pairs: set[tuple[str, str]] = set()
     calls = data.load_calls(data.calls_path(split_))
     covered = query_scope(split_, languages, scope)
@@ -1038,6 +1047,10 @@ def needed_pairs(
             pairs.update(
                 (query_id, key) for key in lattice.keys_on_pages(record, configs, now_year=year)
             )
+    if split_ is not data.Split.TUNING:
+        for query_id, keys in explore.pool_keys(split_, now_year=year).items():
+            if query_id in covered:
+                pairs.update((query_id, key) for key in keys)
     # A query the held-out round left one or two pairs short of a complete pool costs less to finish
     # than to drop, so its own missing pairs are needed too.
     grades = data.load_all_grades(split_)
@@ -1202,6 +1215,8 @@ def main(argv: list[str] | None = None) -> int:
             "lattice-english",
             "lattice-english-rest",
             "reranked",
+            "added",
+            "added-reranked",
         ],
         default="initial",
         help="which pool file to write; each holds only works the earlier ones do not",
@@ -1252,6 +1267,8 @@ def main(argv: list[str] | None = None) -> int:
                 "lattice-english": "-lattice-english",
                 "lattice-english-rest": "-lattice-english-rest",
                 "reranked": "-reranked",
+                "added": "-added",
+                "added-reranked": "-added-reranked",
             }[arguments.stage],
         )
     languages = (

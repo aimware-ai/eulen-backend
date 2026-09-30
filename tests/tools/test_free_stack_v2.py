@@ -907,6 +907,8 @@ def test_the_pool_stages_are_named_in_the_order_they_were_added() -> None:
         "-lattice-english",
         "-lattice-english-rest",
         "-reranked",
+        "-added",
+        "-added-reranked",
     )
     stage = data.works_path(data.Split.HELD_OUT, "-lattice")
     assert stage.name == "works-heldout-lattice.jsonl.gz"

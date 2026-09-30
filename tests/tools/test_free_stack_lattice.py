@@ -44,7 +44,7 @@ def arabic_question(**overrides: dict[str, data.Cell]) -> data.QueryRecord:
 def test_an_arabic_questions_lists_are_named_by_provider_and_query_language() -> None:
     cells = lattice.source_cells(arabic_question())
 
-    assert set(cells) == set(lattice.SOURCES)
+    assert set(cells) == set(lattice.AR_SOURCES) | set(lattice.EN_SOURCES)
     assert [w.key for w in cells["openalex-ar"].works] == ["ar-1", "shared", "ar-3"]
     assert [w.key for w in cells["openalex-en"].works] == ["shared", "en-2", "en-3"]
     assert [w.key for w in cells["crossref-en"].works] == ["shared", "cr-2"]
@@ -213,3 +213,90 @@ def test_a_page_is_cut_at_the_depth_asked_for(depth: int) -> None:
     found = lattice.pages(arabic_question(), [lattice.NAMED["A3"]], now_year=YEAR, depth=depth)
 
     assert len(found["A3"] or []) <= depth
+
+
+# ------------------------------------------------- CORE and Semantic Scholar, and the family ---
+
+
+def test_the_added_arms_are_named_by_provider_and_language_beside_the_original_lists() -> None:
+    after = {"openalex": cell("openalex", ["a"]), "doaj": cell("doaj", ["b"])}
+    added_en = {
+        "core": cell("core", ["c-en"]),
+        "semanticscholar": cell("semanticscholar", ["s-en"]),
+    }
+    added_ar = {
+        "core": cell("core", ["c-ar"]),
+        "semanticscholar": cell("semanticscholar", ["s-ar"]),
+    }
+    arabic = record("ho-ar-003", language="ar", after=after)
+    arabic.arms["added-en"] = added_en
+    arabic.arms["added-ar"] = added_ar
+
+    cells = lattice.source_cells(arabic)
+
+    assert set(cells) == {
+        "openalex-ar",
+        "doaj-ar",
+        "core-en",
+        "core-ar",
+        "semanticscholar-en",
+        "semanticscholar-ar",
+    }
+    assert [w.key for w in cells["core-ar"].works] == ["c-ar"]
+    assert [w.key for w in cells["semanticscholar-en"].works] == ["s-en"]
+
+
+def test_an_english_question_has_only_the_english_lists_of_the_added_providers() -> None:
+    after = {name: cell(name, [f"{name}-1"]) for name in data.PROVIDERS}
+    english = record("ho-en-002", language="en", after=after)
+    english.arms["added-en"] = {
+        "core": cell("core", ["c"]),
+        "semanticscholar": cell("semanticscholar", ["s"]),
+    }
+
+    cells = lattice.source_cells(english)
+
+    assert set(cells) == set(lattice.EN_SOURCES) | {"core-en", "semanticscholar-en"}
+
+
+def test_the_c4_lattice_is_unchanged_by_the_added_sources() -> None:
+    """Its decision is reproduced from this definition, so the larger family is added beside it."""
+    assert len(lattice.everything()) == 6 + 5 + 126
+    assert lattice.EN_SOURCES == (
+        "openalex-en",
+        "doaj-en",
+        "crossref-en",
+        "pubmed-en",
+        "springer-en",
+        "arxiv-en",
+    )
+    assert lattice.ADDED_SOURCES == (
+        "core-en",
+        "core-ar",
+        "semanticscholar-en",
+        "semanticscholar-ar",
+    )
+
+
+def test_a_family_configuration_carries_its_own_definition_in_its_name() -> None:
+    config = lattice.family_config({"openalex-en", "crossref-en", "openalex-ar"})
+
+    assert config.name == "F:crossref-en+openalex-ar+openalex-en"
+    assert config.primary == {"openalex-en", "crossref-en", "openalex-ar"}
+    assert config.fallback == {"openalex-ar"}
+    assert config.size == 2, "providers, not sources: OpenAlex asked twice is one provider"
+    assert lattice.lookup(config.name) == config
+
+
+def test_lookup_finds_the_named_the_extension_and_the_lattice_configurations() -> None:
+    assert lattice.lookup("A4") is lattice.NAMED["A4"]
+    assert lattice.lookup("A4+doaj-en") is lattice.EXTENSIONS["A4+doaj-en"]
+    assert lattice.lookup("L1:openalex+crossref").primary == {"openalex-en", "crossref-en"}
+    with pytest.raises(ValueError, match="no such configuration"):
+        lattice.lookup("A9")
+
+
+@pytest.mark.parametrize("sources", [[], ["openalex-en", "nonsense-en"]])
+def test_a_family_configuration_of_no_or_unknown_sources_is_refused(sources: list[str]) -> None:
+    with pytest.raises(ValueError, match="not a set of sources"):
+        lattice.family_config(sources)

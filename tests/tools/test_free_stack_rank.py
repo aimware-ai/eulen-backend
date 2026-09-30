@@ -255,6 +255,33 @@ async def test_a_lattice_configuration_is_ranked_once_per_variant_and_recorded(
         assert line["candidates_without_text"] == 0
 
 
+async def test_a_family_configuration_is_ranked_by_its_own_name_and_the_deep_variant_says_its_depth(
+    settings: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `F:` name carries its definition, so it needs no registry; and the `deep` variant hands the
+    reranker twice the shipping shortlist and records that it did."""
+    await prepared(monkeypatch, route_scores)
+    name = "F:crossref-en+openalex-en"
+
+    assert (
+        await rank.run_lattice(
+            data.Split.HELD_OUT,
+            network="test-network",
+            configs=[name],
+            variants=["question", "deep"],
+            languages=frozenset({"en"}),
+            resume=False,
+        )
+        == 0
+    )
+
+    lines = {line["variant"]: line for line in lattice_lines()}
+    assert set(lines) == {"question", "deep"}
+    assert lines["question"]["shortlist"] == 40
+    assert lines["deep"]["shortlist"] == rank.DEEP_CANDIDATES == 80
+    assert set(lines["deep"]["sources"]) == {"openalex-en", "crossref-en"}
+
+
 async def test_a_lattice_run_resumed_asks_only_what_was_refused(
     settings: AppSettings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
