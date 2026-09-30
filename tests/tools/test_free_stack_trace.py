@@ -18,6 +18,7 @@ import httpx2
 import pytest
 
 from eulen.knowledge.external import plans, query
+from eulen.knowledge.external.providers import AcademicProvider
 from eulen.knowledge.external.providers.arxiv import ArxivProvider
 from eulen.knowledge.external.providers.crossref import CrossrefProvider
 from tests.eulen.knowledge.external.test_providers import ARXIV_ATOM
@@ -56,7 +57,7 @@ def install(monkeypatch: pytest.MonkeyPatch, handler: Handler) -> None:
     monkeypatch.setattr(clients, "web", build)
 
 
-def plan_and_policy(provider: ArxivProvider | CrossrefProvider) -> tuple[query.QueryPlan, Any]:
+def plan_and_policy(provider: AcademicProvider) -> tuple[query.QueryPlan, Any]:
     return (
         query.build("photosynthesis in plants", language="en"),
         plans.ProviderPlan(provider.name, "en", 1.0, ("strict",), max_calls=1),
@@ -64,7 +65,7 @@ def plan_and_policy(provider: ArxivProvider | CrossrefProvider) -> tuple[query.Q
 
 
 async def ask(
-    provider: ArxivProvider | CrossrefProvider,
+    provider: AcademicProvider,
     *,
     retry: Retry = trace.DEFAULT_RETRY,
     sleeps: Sleeps | None = None,
@@ -227,18 +228,38 @@ async def test_a_timeout_is_told_apart_from_a_failure(monkeypatch: pytest.Monkey
     assert not record.measured
 
 
-async def test_a_bug_in_the_harness_is_not_recorded_as_a_provider_failure(
+async def test_a_bug_in_a_provider_is_not_recorded_as_a_vendor_failure() -> None:
+    """Only the provider family is a verdict on a vendor. The real providers wrap whatever their
+    transport raises into a `ProviderError`, so a defect that escapes one is a defect in code, not
+    in a vendor — and it must stop the run, not be filed as a failed cell."""
+
+    class Defective:
+        name = "arxiv"
+
+        def available(self) -> bool:
+            return True
+
+        async def search(self, *_a: object, **_k: object) -> tuple[object, ...]:
+            raise RuntimeError("a defect in the provider")
+
+    with pytest.raises(RuntimeError, match="a defect in the provider"):
+        await ask(Defective())  # type: ignore[arg-type]
+
+
+async def test_whatever_a_transport_raises_reaches_the_record_as_a_provider_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Only the provider family is a verdict on a vendor; anything else propagates."""
+    """The counterpart: the real provider wraps a transport error, so it is a `failed` cell."""
 
     def handler(request: httpx2.Request) -> httpx2.Response:
-        raise RuntimeError("a defect in the recording")
+        raise RuntimeError("the transport gave up")
 
     install(monkeypatch, handler)
     async with trace.web() as client:
-        with pytest.raises(RuntimeError, match="defect in the recording"):
-            await ask(ArxivProvider(client))
+        record = await ask(ArxivProvider(client), retry=NO_RETRY)
+
+    assert record.outcome is Outcome.FAILED
+    assert record.attempts[0].failure == "RuntimeError"
 
 
 # ------------------------------------------------------------- honouring a refusal ---

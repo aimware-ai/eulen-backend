@@ -60,7 +60,7 @@ def test_only_the_first_ten_works_are_read() -> None:
 
 
 def test_a_query_with_no_relevant_pool_scores_zero_rather_than_dividing_by_it() -> None:
-    assert graded({"a": 0, "b": 1}).score(QUERY, ["a", "b"]).ndcg == 0.0
+    assert graded({"a": 0, "b": 0}).score(QUERY, ["a", "b"]).ndcg == 0.0
 
 
 def test_an_empty_page_is_a_zero_not_an_error() -> None:

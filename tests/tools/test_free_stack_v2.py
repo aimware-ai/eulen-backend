@@ -11,13 +11,13 @@ file.
 
 from __future__ import annotations
 
+import asyncio
 import gzip
 import json
 import re
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import httpx2
@@ -589,7 +589,7 @@ async def test_a_pair_the_grader_could_not_grade_is_regraded_not_skipped(
     workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`-1` is missing evidence. A resumed run grades it again, and the later line replaces it."""
-    monkeypatch.setattr(grading, "asyncio", SimpleNamespace(sleep=_no_sleep))
+    monkeypatch.setattr(grading, "asyncio", _WithoutWaiting())
     model = RecordedModel(answer=grades_for, failures=3)
     await prepared_for_grading(monkeypatch, model)
 
@@ -602,8 +602,18 @@ async def test_a_pair_the_grader_could_not_grade_is_regraded_not_skipped(
     assert min(graded.values()) >= 0
 
 
-async def _no_sleep(_seconds: float) -> None:
-    return None
+class _WithoutWaiting:
+    """`asyncio`, as `paper_retrieval_comparison` sees it, except that it does not sleep.
+
+    A proxy rather than a patch of `asyncio.sleep`: the event loop under test uses the real one,
+    and the module needs the rest of the library (`asyncio.Lock`) untouched."""
+
+    @staticmethod
+    async def sleep(_seconds: float) -> None:
+        return None
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(asyncio, name)
 
 
 async def test_grading_without_an_inference_key_is_unrunnable(

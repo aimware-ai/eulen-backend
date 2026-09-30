@@ -20,7 +20,7 @@ from tools.paper_retrieval_comparison import paired as tuning_paired
 def test_the_paired_estimate_is_the_mean_difference() -> None:
     result = stats.paired_bootstrap([3.0, 5.0, 4.0], [1.0, 2.0, 1.0])
 
-    assert result.difference == pytest.approx(7 / 3)
+    assert result.difference == pytest.approx(8 / 3)
     assert result.n == 3
     assert result.sd == pytest.approx(statistics.stdev([2.0, 3.0, 3.0]))
 

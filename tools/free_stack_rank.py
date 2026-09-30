@@ -40,9 +40,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import time
+import logging
 from collections import defaultdict, deque
-from dataclasses import dataclass, field
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any, Final
 
@@ -76,34 +77,55 @@ DISCLOSURE: Final = "peer-reviewed or preprint literature"
 """The rung's disclosure string. Passed through unchanged; nothing in the order reads it."""
 
 
-@dataclass
-class TracedReranker(HostedReranker):
-    """The shipping reranker, keeping the telemetry of each call it made.
+class RerankTelemetry(logging.Handler):
+    """The shipping reranker's own log line, collected for each call it makes.
 
-    A subclass that only observes: `_record` is the hook the class itself calls once per `rerank`,
-    with the candidate count, the elapsed time and the outcome, and the override stores what it is
-    given before delegating. The request, the retry and the fallback are the shipping class's.
+    `HostedReranker` reports every call — candidates, latency, outcome, input tokens — as one
+    structured `Rerank stage complete` record, which is the line operators read (`OPERATIONS.md`).
+    Reading that line rather than timing the call from outside means the evaluation measures the
+    number an operator would see, and it needs no subclass of a class that is deliberately final.
     """
 
-    calls: list[dict[str, Any]] = field(default_factory=list)
+    def __init__(self) -> None:
+        super().__init__(level=logging.INFO)
+        self.calls: list[dict[str, Any]] = []
 
-    def _record(
-        self, candidates: int, started: float, outcome: str, *, input_tokens: int | None = None
-    ) -> None:
+    def emit(self, record: logging.LogRecord) -> None:
+        outcome = getattr(record, "reranker_outcome", None)
+        if outcome is None:
+            return
         self.calls.append(
             {
-                "candidates": candidates,
-                "latency_ms": max(0, int((time.monotonic() - started) * 1000)),
+                "candidates": record.reranker_candidates,
+                "latency_ms": record.reranker_latency_ms,
                 "outcome": outcome,
-                "input_tokens": input_tokens,
+                "input_tokens": getattr(record, "reranker_input_tokens", None),
             }
         )
-        super()._record(candidates, started, outcome, input_tokens=input_tokens)
+
+
+@contextmanager
+def watching() -> Iterator[RerankTelemetry]:
+    """Collect the reranker's log line for the calls made inside the block.
+
+    The logger's level is lowered to INFO for the block and restored: the line is emitted at INFO
+    and a process whose root logger is at WARNING would drop it before any handler saw it.
+    """
+    telemetry = RerankTelemetry()
+    logger = logging.getLogger(rerank.__name__)
+    previous = logger.level
+    logger.setLevel(logging.INFO)
+    logger.addHandler(telemetry)
+    try:
+        yield telemetry
+    finally:
+        logger.removeHandler(telemetry)
+        logger.setLevel(previous)
 
 
 def build_reranker(
     settings: AppSettings, client: httpx2.AsyncClient
-) -> tuple[TracedReranker, dict[str, Any]]:
+) -> tuple[HostedReranker, dict[str, Any]]:
     """The hosted reranker as `rerank.build` makes it, from the settings or the documented route."""
     configured = bool(settings.retrieval_reranker_base_url and settings.retrieval_reranker_model)
     base_url = settings.retrieval_reranker_base_url or DOCUMENTED_ROUTE
@@ -120,15 +142,7 @@ def build_reranker(
         http_client=client,
     )
     assert isinstance(built, HostedReranker)
-    traced = TracedReranker(
-        base_url=built.base_url,
-        model=built.model,
-        credential=built.credential,
-        timeout_seconds=built.timeout_seconds,
-        max_retries=built.max_retries,
-        http_client=client,
-    )
-    return traced, {
+    return built, {
         "route": base_url,
         "model": model,
         "from_settings": configured,
@@ -246,7 +260,7 @@ async def run(split_: data.Split, *, network: str, per_language: int, resume: bo
     )
 
     async with clients.web(timeout=settings.retrieval_reranker_timeout_seconds) as client:
-        traced, route = build_reranker(settings, client)
+        reranker, route = build_reranker(settings, client)
         head = provenance.header(
             "rank",
             split=split_.value,
@@ -287,11 +301,11 @@ async def run(split_: data.Split, *, network: str, per_language: int, resume: bo
                     unranked = await rank_query(
                         database, scratch, NoReranker(), candidates, query=text, wanted=10_000
                     )
-                    before = len(traced.calls)
-                    reranked = await rank_query(
-                        database, scratch, traced, candidates, query=text, wanted=10_000
-                    )
-                    telemetry = traced.calls[before:]
+                    with watching() as watched:
+                        reranked = await rank_query(
+                            database, scratch, reranker, candidates, query=text, wanted=10_000
+                        )
+                    telemetry = watched.calls
                     baseline, baseline_passages = work_order(unranked, candidates, keys)
                     after, after_passages = work_order(reranked, candidates, keys)
                     append(
@@ -328,7 +342,7 @@ async def run(split_: data.Split, *, network: str, per_language: int, resume: bo
                 await database.dispose()
         finally:
             await scratch_database.drop()
-            await traced.aclose()
+            await reranker.aclose()
     print(f"ranked {ranked} queries")  # noqa: T201 — this is a CLI
     return 0
 
@@ -355,10 +369,11 @@ if __name__ == "__main__":
 
 
 __all__ = [
-    "TracedReranker",
+    "RerankTelemetry",
     "build_reranker",
     "candidates_for",
     "rank_query",
     "run",
+    "watching",
     "work_order",
 ]
