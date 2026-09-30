@@ -1,0 +1,363 @@
+"""The shipping ranking stage and reranker, over the campaign's recorded candidates (C4).
+
+```
+uv run --env-file .env python -m tools.free_stack_rank --split heldout --network <label>
+```
+
+**What the tuning campaign measured, and what it did not.** The reranker's quality was measured on
+`BAAI/bge-reranker-v2-m3` run in-process, over the top *ten* fused works, at twelve queries per
+language — and that model is not the one that shipped. C3 put `Qwen/Qwen3-Reranker-0.6B` behind a
+hosted GPU route, fed it up to `retrieval_rerank_candidates` (forty) passages, and cut the result to
+the page. At a bound equal to the page a reorder-only stage cannot change a set metric, so
+precision@10 read exactly unchanged in both languages and the report had to explain that it was
+arithmetic. The question production asks — does the shipping reranker, over the shipping shortlist,
+improve the page? — had not been measured.
+
+**This asks it.** Each query's recorded production-plan candidates are fused with `fusion.fuse`,
+given their text back from the graded pool, and run through the real `candidate_ranking.rank`
+against a scratch database: language check, retraction exclusion, materialisation (which chunks a
+long abstract into several passages), credibility refinement, then the reranker. Twice — once with
+`NoReranker`, once with the hosted route exactly as `rerank.build` builds it from the settings
+surface — so the two orders differ by the reranker alone. Both orders are recorded, at passage level
+and at work level, with the reranker's own telemetry for the call (candidates, latency, outcome,
+input tokens).
+
+**The baseline is production's, not a re-derivation.** `tools.free_stack_data.Replay` reproduces the
+order offline for the provider-subset arms the reranker was never run on; this stage is what proves
+it does — `tests/tools/test_free_stack_replay.py` compares the two against Postgres — and a
+per-query comparison of the recorded baseline with the replay is reported beside every result.
+
+**A work is on a page once.** Passages are chunks of abstracts, so a page of passages can hold one
+work several times; the work-level order is the first appearance of each work, which is how the
+metrics read a page.
+
+**Reranking is platform-borne compute**, not a student's cost (§18.9 Group C): no reservation, no
+purpose, nothing charged. The spend is the inference account's, at the catalogued rerank price.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import time
+from collections import defaultdict, deque
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any, Final
+
+import httpx2
+
+from config import Environment, load_settings
+from config.base import AppSettings
+from eulen.data.engine import Database
+from eulen.inference.client import CredentialReference
+from eulen.knowledge import rerank
+from eulen.knowledge.external import candidate_ranking
+from eulen.knowledge.external.credibility import CredibilityStore
+from eulen.knowledge.external.fusion import fuse
+from eulen.knowledge.external.language import LanguageVerifier
+from eulen.knowledge.external.materialise import ExternalCandidate
+from eulen.knowledge.models import DocumentKind
+from eulen.knowledge.passages import Passage
+from eulen.knowledge.rerank import HostedReranker, NoReranker, Reranker
+from tools import free_stack_data as data
+from tools import free_stack_provenance as provenance
+from tools.free_stack_v2 import append, load_decisions, load_queries, load_works
+from tools.scratch import ScratchDatabase
+
+DOCUMENTED_ROUTE: Final = "https://api.deepinfra.com/v1/inference"
+DOCUMENTED_MODEL: Final = "Qwen/Qwen3-Reranker-0.6B"
+"""`OPERATIONS.md`'s documented defaults for the hosted route — used only where the settings surface
+configures none, and recorded in the run header so a result names the route it was measured on."""
+
+DISCLOSURE: Final = "peer-reviewed or preprint literature"
+"""The rung's disclosure string. Passed through unchanged; nothing in the order reads it."""
+
+
+@dataclass
+class TracedReranker(HostedReranker):
+    """The shipping reranker, keeping the telemetry of each call it made.
+
+    A subclass that only observes: `_record` is the hook the class itself calls once per `rerank`,
+    with the candidate count, the elapsed time and the outcome, and the override stores what it is
+    given before delegating. The request, the retry and the fallback are the shipping class's.
+    """
+
+    calls: list[dict[str, Any]] = field(default_factory=list)
+
+    def _record(
+        self, candidates: int, started: float, outcome: str, *, input_tokens: int | None = None
+    ) -> None:
+        self.calls.append(
+            {
+                "candidates": candidates,
+                "latency_ms": max(0, int((time.monotonic() - started) * 1000)),
+                "outcome": outcome,
+                "input_tokens": input_tokens,
+            }
+        )
+        super()._record(candidates, started, outcome, input_tokens=input_tokens)
+
+
+def build_reranker(
+    settings: AppSettings, client: httpx2.AsyncClient
+) -> tuple[TracedReranker, dict[str, Any]]:
+    """The hosted reranker as `rerank.build` makes it, from the settings or the documented route."""
+    configured = bool(settings.retrieval_reranker_base_url and settings.retrieval_reranker_model)
+    base_url = settings.retrieval_reranker_base_url or DOCUMENTED_ROUTE
+    model = settings.retrieval_reranker_model or DOCUMENTED_MODEL
+    built = rerank.build(
+        model=model,
+        base_url=base_url,
+        credential=CredentialReference(
+            entry_point="RETRIEVAL_RERANKER_API_KEY",
+            read=lambda: settings.retrieval_reranker_api_key or settings.inference_api_key,
+        ),
+        timeout_seconds=settings.retrieval_reranker_timeout_seconds,
+        max_retries=settings.retrieval_reranker_max_retries,
+        http_client=client,
+    )
+    assert isinstance(built, HostedReranker)
+    traced = TracedReranker(
+        base_url=built.base_url,
+        model=built.model,
+        credential=built.credential,
+        timeout_seconds=built.timeout_seconds,
+        max_retries=built.max_retries,
+        http_client=client,
+    )
+    return traced, {
+        "route": base_url,
+        "model": model,
+        "from_settings": configured,
+        "timeout_seconds": settings.retrieval_reranker_timeout_seconds,
+        "max_retries": settings.retrieval_reranker_max_retries,
+    }
+
+
+def candidates_for(
+    production: dict[str, tuple[data.WorkRef, ...]],
+    texts: dict[tuple[str, str], Any],
+    *,
+    query_id: str,
+    language: str,
+) -> tuple[list[ExternalCandidate], int]:
+    """The fused production candidates that have their text back, and how many did not.
+
+    Fusion runs over the *recorded lists*, so scores and order are the production ones for every
+    candidate. Only candidates in the graded pool have text; the rest sit below the shortlist in
+    the filtered order by construction of the pool, so leaving them out cannot change which
+    candidates the reranker sees. The count is returned so a result can say how many there were.
+    """
+    per_provider: dict[str, tuple[ExternalCandidate, ...]] = {}
+    for provider, works in production.items():
+        candidates: list[ExternalCandidate] = []
+        for work in works:
+            text = texts.get((query_id, work.key))
+            candidates.append(
+                ExternalCandidate(
+                    canonical_id=work.canonical_id,
+                    title=text.title if text else work.key,
+                    text=text.abstract if text else " " * work.chars,
+                    language=language,
+                    kind=DocumentKind.PAPER,
+                    url=text.url if text else "",
+                    signals=work.signals.credibility() if work.signals else None,
+                )
+            )
+        per_provider[provider] = tuple(candidates)
+    fused = fuse(per_provider, weights=dict.fromkeys(per_provider, 1.0))
+    known = {key for (qid, key) in texts if qid == query_id}
+    keys = {work.canonical_id: work.key for works in production.values() for work in works}
+    kept = [candidate for candidate in fused if keys[candidate.canonical_id] in known]
+    return kept, len(fused) - len(kept)
+
+
+def work_order(
+    passages: tuple[Passage, ...], candidates: list[ExternalCandidate], keys: dict[str, str]
+) -> tuple[list[str], list[str]]:
+    """`(work keys, key per passage)` for a ranked list of passages.
+
+    A passage names its document by title and id; two candidates can share a title, so the titles
+    are consumed in candidate order — the first document seen under a title is the first candidate
+    with it. `keys` maps a candidate's canonical id to its grading key.
+    """
+    waiting: dict[str, deque[str]] = defaultdict(deque)
+    for candidate in candidates:
+        waiting[candidate.title.strip()].append(keys[candidate.canonical_id])
+    assigned: dict[Any, str] = {}
+    per_passage: list[str] = []
+    for passage in passages:
+        key = assigned.get(passage.document_id)
+        if key is None:
+            queue = waiting.get(passage.document_title)
+            key = queue.popleft() if queue else passage.document_title
+            assigned[passage.document_id] = key
+        per_passage.append(key)
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for key in per_passage:
+        if key not in seen:
+            seen.add(key)
+            ordered.append(key)
+    return ordered, per_passage
+
+
+async def rank_query(
+    database: Database,
+    settings: AppSettings,
+    reranker: Reranker,
+    candidates: list[ExternalCandidate],
+    *,
+    query: str,
+    wanted: int,
+) -> tuple[Passage, ...]:
+    """`candidate_ranking.rank` as the academic rung calls it, with the shipping settings."""
+    return await candidate_ranking.rank(
+        database=database,
+        store=CredibilityStore(),
+        reranker=reranker,
+        verifier=LanguageVerifier(arabic_ratio=settings.arabic_verification_ratio),
+        candidates=candidates,
+        query=query,
+        wanted=wanted,
+        disclosure=DISCLOSURE,
+        english_configuration=settings.retrieval_text_search_config_en,
+        arabic_configuration=settings.retrieval_text_search_config_ar,
+        rerank_ceiling=settings.retrieval_rerank_candidates,
+    )
+
+
+async def run(split_: data.Split, *, network: str, per_language: int, resume: bool) -> int:
+    settings = load_settings(Environment.LOCAL)
+    if settings.database_url is None:
+        print("unrunnable: DATABASE_URL is not set, so there is nowhere to run")  # noqa: T201
+        return 2
+    calls = data.load_calls(data.calls_path(split_))
+    texts = load_works(split_)
+    decisions = load_decisions(split_)
+    queries = load_queries(split_, per_language=per_language)
+    done = (
+        {str(e["query_id"]) for e in data.load_events(data.ranked_path(split_))}
+        if resume
+        else set()
+    )
+
+    async with httpx2.AsyncClient(timeout=settings.retrieval_reranker_timeout_seconds) as client:
+        traced, route = build_reranker(settings, client)
+        head = provenance.header(
+            "rank",
+            split=split_.value,
+            network=network,
+            settings=settings,
+            inputs={
+                "calls": provenance.input_digest(data.calls_path(split_)),
+                "works": provenance.digest_text("\n".join(f"{q}\t{k}" for q, k in sorted(texts))),
+                "reranker": json.dumps(route, sort_keys=True),
+            },
+        )
+        append(data.runs_path(), [head])
+
+        scratch_database = ScratchDatabase(settings.database_url, prefix="eulen_rank")
+        await scratch_database.create()
+        ranked = 0
+        try:
+            scratch = settings.model_copy(update={"database_url": scratch_database.url})
+            database = Database(scratch)
+            try:
+                for row in queries:
+                    if row.id in done or row.id not in calls:
+                        continue
+                    record = calls[row.id]
+                    production = {
+                        name: cell.works
+                        for name, cell in record.cells("after").items()
+                        if cell.measured and not cell.extra
+                    }
+                    if not production:
+                        continue
+                    decision = decisions[row.id]
+                    candidates, without_text = candidates_for(
+                        production, texts, query_id=row.id, language=decision.asked_language
+                    )
+                    keys = {w.canonical_id: w.key for works in production.values() for w in works}
+                    text = row.text if not decision.hint else f"{row.text} {decision.hint}"
+                    unranked = await rank_query(
+                        database, scratch, NoReranker(), candidates, query=text, wanted=10_000
+                    )
+                    before = len(traced.calls)
+                    reranked = await rank_query(
+                        database, scratch, traced, candidates, query=text, wanted=10_000
+                    )
+                    telemetry = traced.calls[before:]
+                    baseline, baseline_passages = work_order(unranked, candidates, keys)
+                    after, after_passages = work_order(reranked, candidates, keys)
+                    append(
+                        data.ranked_path(split_),
+                        [
+                            {
+                                "kind": "ranked",
+                                "schema": data.SCHEMA,
+                                "run": head["run"],
+                                "split": split_.value,
+                                "query_id": row.id,
+                                "language": row.language,
+                                "asked_language": decision.asked_language,
+                                "recorded_at": datetime.now(UTC).isoformat(),
+                                "candidates": len(candidates),
+                                "candidates_without_text": without_text,
+                                "shortlist": settings.retrieval_rerank_candidates,
+                                "baseline": baseline,
+                                "baseline_passages": baseline_passages,
+                                "reranked": after,
+                                "reranked_passages": after_passages,
+                                "rerank_calls": telemetry,
+                            }
+                        ],
+                    )
+                    ranked += 1
+                    outcome = telemetry[-1]["outcome"] if telemetry else "none"
+                    print(  # noqa: T201 — this is a CLI
+                        f"{row.id} passages={len(unranked)} rerank={outcome} "
+                        f"{telemetry[-1]['latency_ms'] if telemetry else '-'}ms",
+                        flush=True,
+                    )
+            finally:
+                await database.dispose()
+        finally:
+            await scratch_database.drop()
+            await traced.aclose()
+    print(f"ranked {ranked} queries")  # noqa: T201 — this is a CLI
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--split", choices=[s.value for s in data.Split], required=True)
+    parser.add_argument("--network", default="unlabelled")
+    parser.add_argument("--limit-queries", type=int, default=0, help="per language")
+    parser.add_argument("--resume", action="store_true")
+    arguments = parser.parse_args(argv)
+    return asyncio.run(
+        run(
+            data.Split(arguments.split),
+            network=arguments.network,
+            per_language=arguments.limit_queries,
+            resume=arguments.resume,
+        )
+    )
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+
+
+__all__ = [
+    "TracedReranker",
+    "build_reranker",
+    "candidates_for",
+    "rank_query",
+    "run",
+    "work_order",
+]

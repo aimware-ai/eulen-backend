@@ -32,7 +32,7 @@ def full_cells(prefix: str = "x") -> list[Query]:
                         f"{prefix}-{language}-{discipline}-{number}",
                         language,
                         discipline,
-                        f"{prefix} topic {language} {discipline} number {number} unique{number * 7}",
+                        f"{prefix} topic {language} {discipline} n{number} unique{number * 7}",
                         "concept",
                     )
                 )

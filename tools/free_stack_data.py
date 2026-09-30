@@ -4,8 +4,8 @@
 jsonl`) recorded, for each provider, a list of works. It could not say whether an empty list was
 "nothing found" or "refused", kept no credibility signal, and timed arms rather than providers.
 Changing what a v1 row means would silently rewrite the evidence six committed decisions rest on, so
-v2 is a new schema in a new directory (`eval/papers/free-stack-v2/`) with its own readers, and the v1
-files, their readers and their reproduction tests stand as they were.
+v2 is a new schema in a new directory (`eval/papers/free-stack-v2/`) with its own readers, and the
+v1 files, their readers and their reproduction tests stand as they were.
 
 **What a v2 row is.** One *call event* per `(arm, query, provider)`: the outcome
 (`tools.free_stack_trace.Outcome`), the time split, the HTTP exchanges, and — when the provider

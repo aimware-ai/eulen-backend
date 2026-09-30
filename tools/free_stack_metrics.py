@@ -2,9 +2,9 @@
 
 Everything here is pure: recorded cells and grades in, numbers out. The tuning tools each carried
 their own copy of the arm definitions (`free_stack_ablation.ARMS`, `free_stack_contribution`'s
-leave-one-out, `free_stack_production`'s topology) and their own reading of the raw file; this is the
-one place the v2 arms are defined, so the report, the pre-registration and the tests all say the same
-thing about what "production", "before" and "without Springer" mean.
+leave-one-out, `free_stack_production`'s topology) and their own reading of the raw file; this is
+the one place the v2 arms are defined, so the report, the pre-registration and the tests all say the
+same thing about what "production", "before" and "without Springer" mean.
 
 **An ungraded work on a page is an error, not a zero.** The tuning campaign scored a work nobody had
 graded as irrelevant, and that overstated the translated arm's failure by 0.100 before it was

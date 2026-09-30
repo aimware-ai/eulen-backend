@@ -6,8 +6,8 @@ pacing made the provider wait, how long the vendor took, and how long Eulen took
 invoice. Only the middle one is a fact about the vendor. These tests hold the three apart, on a
 clock the test drives, so the assertion is an equality rather than a tolerance on a wall clock.
 
-The doubles are `test_hierarchy`'s own (`StubProvider`, `RefusingPacer`), and the fan-out is the real
-`AcademicSource` — what is measured is the rung's bookkeeping, not a stand-in for it.
+The doubles are `test_hierarchy`'s own (`StubProvider`, `RefusingPacer`), and the fan-out is the
+real `AcademicSource` — what is measured is the rung's bookkeeping, not a stand-in for it.
 """
 
 from __future__ import annotations

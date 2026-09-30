@@ -10,7 +10,7 @@ number for six providers. This module is the layer that removes both.
 | outcome | meaning | a measurement? |
 |---|---|---|
 | `answered` | the provider replied and Eulen kept at least one work | yes |
-| `empty` | the provider replied and Eulen kept nothing | yes — the provider was asked and had nothing |
+| `empty` | the provider replied and Eulen kept nothing | yes — asked, and had nothing |
 | `rate_limited` | HTTP `429`, `406`, or a `5xx` carrying `Retry-After` | **no** |
 | `rejected` | HTTP `401` or `403` | **no** |
 | `timed_out`, `failed` | no usable reply | **no** |
@@ -204,7 +204,7 @@ DEFAULT_RETRY: Final = Retry()
 waiting on any one `Retry-After`."""
 
 NO_RETRY: Final = Retry(rate_limited_attempts=1, transient_attempts=1)
-"""One try and no waiting — the reachability gate's question is whether the provider answers *now*."""
+"""One try and no waiting: the gate asks whether a provider answers *now*."""
 
 
 class Pacer:

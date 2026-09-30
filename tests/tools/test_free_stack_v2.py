@@ -1,0 +1,641 @@
+"""The v2 campaign's runner, end to end over recorded provider responses (C4).
+
+Gate, both arms, pool and grading run as a tool runs them: through `main`, with the network answered
+in-process (§29.3) and every path redirected into a temporary directory. What these hold the runner
+to is what its docstrings promise — that the `after` arm asks what production asks (the router's
+language, terms and hint, at the production depth), that providers outside the plan are asked and
+marked, that a refusal is a missing cell rather than an empty one, that a sweep stops asking a
+provider that keeps refusing and a later pass fills only the gaps, and that nothing secret reaches a
+file.
+"""
+
+from __future__ import annotations
+
+import gzip
+import json
+import re
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import httpx2
+import pytest
+
+from config.base import AppSettings
+from eulen.knowledge import routing
+from eulen.knowledge.external import pacing
+from tests.tools.recorded import RecordedModel, RecordedWeb, install
+from tools import free_stack_data as data
+from tools import free_stack_trace as trace
+from tools import free_stack_v2 as campaign
+from tools import paper_retrieval_comparison as grading
+from tools.free_stack_metrics import Arms
+
+FAST = trace.Retry(
+    rate_limited_attempts=2,
+    transient_attempts=1,
+    max_wait_seconds=0.0,
+    backoff_seconds=(0.0,),
+    transient_delay_seconds=0.0,
+)
+"""Two tries after a refusal and no waiting: enough to see a retry happen without sleeping."""
+
+SECRETS = (
+    "openalex-recorded",
+    "springer-recorded",
+    "pubmed-recorded",
+    "inference-recorded",
+    "research@eulen.test",
+)
+"""The values `keyed` configures; none of them may appear in anything the runner writes."""
+
+
+def keyed(settings: AppSettings) -> AppSettings:
+    return settings.model_copy(
+        update={
+            "openalex_api_key": "openalex-recorded",
+            "springer_nature_api_key": "springer-recorded",
+            "pubmed_api_key": "pubmed-recorded",
+            "crossref_contact_email": "research@eulen.test",
+            "inference_api_key": "inference-recorded",
+        }
+    )
+
+
+@pytest.fixture
+def workspace(
+    tmp_path: Path, settings: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> AppSettings:
+    """Every path in a temporary directory, configured providers, and pacing that never waits."""
+    configured = keyed(settings)
+    monkeypatch.setattr(data, "ROOT", tmp_path / "v2")
+    monkeypatch.setattr(data, "SCRATCH", tmp_path / "v2" / "scratch")
+    monkeypatch.setattr(campaign, "load_settings", lambda *_a, **_k: configured)
+    monkeypatch.setattr(
+        trace,
+        "POLICIES",
+        {
+            name: replace(policy, rate_per_second=10_000.0, keyed_rate_per_second=None)
+            for name, policy in pacing.POLICIES.items()
+        },
+    )
+    return configured
+
+
+def write_decisions(
+    split: data.Split = data.Split.HELD_OUT,
+    *,
+    terms: tuple[str, ...] = ("photosynthesis",),
+    hint: str | None = None,
+    per_language: int = 3,
+    detected: dict[str, str] | None = None,
+) -> None:
+    """The router's recorded decision for each query the run will ask about."""
+    rows = campaign.load_queries(split, per_language=per_language)
+    lines = []
+    for row in rows:
+        decision = routing.RoutingDecision(
+            needs_retrieval=True,
+            detected_language=(detected or {}).get(row.language, row.language),
+            retrieval_terms=list(terms),
+            scope_hint=hint,
+        )
+        lines.append(
+            {
+                "kind": "decision",
+                "query_id": row.id,
+                "language": row.language,
+                "decision": decision.model_dump(mode="json"),
+            }
+        )
+    path = data.router_path(split)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+
+
+def events(split: data.Split = data.Split.HELD_OUT) -> list[dict[str, Any]]:
+    return [e for e in data.load_events(data.calls_path(split)) if e["kind"] == "call"]
+
+
+async def run(
+    *,
+    per_language: int = 1,
+    arms: tuple[str, ...] = ("before", "after"),
+    retry_unmeasured: bool = False,
+) -> int:
+    return await campaign.discover(
+        data.Split.HELD_OUT,
+        network="test-network",
+        per_language=per_language,
+        arms=arms,
+        retry_unmeasured=retry_unmeasured,
+        retry=FAST,
+    )
+
+
+def by_cell(found: list[dict[str, Any]]) -> dict[tuple[str, str, str], dict[str, Any]]:
+    return {(e["arm"], e["query_id"], e["provider"]): e for e in found}
+
+
+# ----------------------------------------------------------------------- the plan ---
+
+
+def test_the_plan_is_the_production_plan_and_the_extras_are_what_it_leaves_out() -> None:
+    available = frozenset(data.PROVIDERS)
+
+    english, english_extras = campaign.measurement_policies(
+        "en", available=available, translated=False
+    )
+    arabic, arabic_extras = campaign.measurement_policies(
+        "ar", available=available, translated=True
+    )
+    bare, bare_extras = campaign.measurement_policies("ar", available=available, translated=False)
+
+    assert {p.provider for p in english} == {"openalex", "doaj", "crossref", "arxiv", "springer"}
+    assert [p.provider for p in english_extras] == ["pubmed"]
+    assert {p.provider for p in arabic} == {"openalex", "doaj", "crossref"}
+    assert {p.provider for p in arabic_extras} == {"pubmed", "springer", "arxiv"}
+    # Without the router's terms production cannot reach an English-only provider from an Arabic
+    # question, so neither can the measurement: asking would measure a query production never makes.
+    assert {p.provider for p in bare} == {"openalex", "doaj"}
+    assert bare_extras == ()
+
+
+def test_an_unavailable_provider_is_neither_planned_nor_an_extra() -> None:
+    available = frozenset({"openalex", "doaj", "crossref", "arxiv"})
+
+    english, extras = campaign.measurement_policies("en", available=available, translated=False)
+
+    assert "springer" not in {p.provider for p in english}
+    assert extras == ()
+
+
+def test_a_router_decision_is_read_the_way_production_hands_it_to_retrieval(
+    workspace: AppSettings,
+) -> None:
+    write_decisions(terms=("loop of henle",), hint="kidney", detected={"ar": "en"}, per_language=1)
+
+    decisions = campaign.load_decisions(data.Split.HELD_OUT)
+    arabic = decisions["ho-ar-001"]
+
+    assert arabic.asked_language == "en"  # the router's detection, not the query's own language
+    assert arabic.language == "ar"
+    assert arabic.translated == ("loop of henle",)
+    assert arabic.hint == "kidney"
+    assert arabic.needs_retrieval
+
+
+# --------------------------------------------------------------------- the gate ---
+
+
+async def test_the_gate_records_what_each_provider_did_and_leaves_no_secret(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    web = RecordedWeb(refuse={"export.arxiv.org": 429})
+    install(monkeypatch, web)
+
+    assert await campaign.gate(network="test-network") == 0
+
+    rows = [e for e in data.load_events(data.gates_path()) if e["kind"] == "gate"]
+    outcome = {(r["provider"], r["language"]): r for r in rows}
+    assert outcome[("arxiv", "en")]["outcome"] == "rate_limited"
+    assert outcome[("arxiv", "en")]["measurable"] is False
+    assert outcome[("arxiv", "en")]["status"] == 429
+    assert outcome[("crossref", "en")]["measurable"] is True
+    assert (
+        "crossref",
+        "ar",
+    ) not in outcome  # only the Arabic-capable providers are asked in Arabic
+    assert {("openalex", "ar"), ("doaj", "ar")} <= set(outcome)
+    assert all(len(r["attempts"]) == 1 for r in rows)  # the gate never retries
+    written = data.gates_path().read_text(encoding="utf-8") + data.runs_path().read_text(
+        encoding="utf-8"
+    )
+    assert not any(secret in written for secret in SECRETS)
+
+
+async def test_the_gate_reports_a_provider_with_no_credential_as_unavailable(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unkeyed = workspace.model_copy(update={"openalex_api_key": None})
+    monkeypatch.setattr(campaign, "load_settings", lambda *_a, **_k: unkeyed)
+    web = RecordedWeb()
+    install(monkeypatch, web)
+
+    await campaign.gate(network="test-network")
+
+    rows = {
+        (r["provider"], r["language"]): r
+        for r in data.load_events(data.gates_path())
+        if r["kind"] == "gate"
+    }
+    assert rows[("openalex", "en")]["outcome"] == "unavailable"
+    assert rows[("openalex", "en")]["measurable"] is False
+    assert "api.openalex.org" not in web.hosts()
+
+
+def test_the_gate_is_reachable_from_the_command_line(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install(monkeypatch, RecordedWeb())
+
+    assert campaign.main(["gate", "--network", "test-network"]) == 0
+    assert data.gates_path().exists()
+
+
+# ------------------------------------------------------------------------ discover ---
+
+
+async def test_both_arms_are_asked_and_every_provider_is_a_cell(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_decisions(per_language=1)
+    web = RecordedWeb()
+    install(monkeypatch, web)
+
+    assert await run() == 0
+
+    cells = by_cell(events())
+    for query in ("ho-en-001", "ho-ar-001"):
+        assert {p for (arm, q, p) in cells if arm == "before" and q == query} == set(data.PROVIDERS)
+    english = {p: e for (arm, q, p), e in cells.items() if arm == "after" and q == "ho-en-001"}
+    assert {p for p, e in english.items() if not e["extra"]} == {
+        "openalex",
+        "doaj",
+        "crossref",
+        "arxiv",
+        "springer",
+    }
+    assert {p for p, e in english.items() if e["extra"]} == {"pubmed"}
+    arabic = {p: e for (arm, q, p), e in cells.items() if arm == "after" and q == "ho-ar-001"}
+    assert {p for p, e in arabic.items() if not e["extra"]} == {"openalex", "doaj", "crossref"}
+    assert {p for p, e in arabic.items() if e["extra"]} == {"pubmed", "springer", "arxiv"}
+    assert {e["outcome"] for e in cells.values()} <= {"answered", "empty"}
+
+
+async def test_the_after_arm_asks_what_production_asks(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The router's hint is appended to the query, the router's language plans the request, and
+    providers are asked at the production depth."""
+    write_decisions(per_language=1, hint="kidney", terms=("nephron",), detected={"ar": "ar"})
+    web = RecordedWeb()
+    install(monkeypatch, web)
+
+    await run(arms=("after",))
+
+    arxiv = next(r for r in web.requests if r.url.host == "export.arxiv.org")
+    assert "kidney" in arxiv.url.params["search_query"]
+    assert arxiv.url.params["max_results"] == str(min(workspace.retrieval_candidate_limit, 50))
+    assert {e["arm"] for e in events()} == {"after"}
+
+
+async def test_credibility_signals_and_language_verdicts_are_recorded_per_work(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_decisions(per_language=1)
+    install(monkeypatch, RecordedWeb())
+
+    await run(arms=("after",))
+
+    openalex = by_cell(events())[("after", "ho-en-001", "openalex")]
+    work = openalex["works"][0]
+    assert work["signals"]["citation_count"] == 934
+    assert work["signals"]["year"] == 2018
+    assert work["signals"]["doi"] == "10.7717/peerj.4375"
+    assert work["verified"] is True
+    assert work["chars"] > 0 and work["canonical_id"].startswith("doi:")
+    doaj = by_cell(events())[("after", "ho-en-001", "doaj")]["works"][0]
+    assert doaj["signals"]["in_doaj"] is True
+
+
+async def test_call_events_carry_timing_status_and_no_query_string_or_secret(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_decisions(per_language=1)
+    install(monkeypatch, RecordedWeb())
+
+    await run()
+
+    for event in events():
+        assert event["wait_ms"] >= 0
+        assert event["call_ms"] is not None and event["call_ms"] >= 0
+        for attempt in event["attempts"]:
+            for exchange in attempt["exchanges"]:
+                assert exchange["status"] == 200
+                assert "?" not in exchange["path"]
+    written = "".join(
+        p.read_text(encoding="utf-8")
+        for p in (
+            data.calls_path(data.Split.HELD_OUT),
+            data.runs_path(),
+            data.texts_path(data.Split.HELD_OUT),
+        )
+    )
+    assert not any(secret in written for secret in SECRETS)
+    assert "api_key" not in written
+
+
+async def test_the_run_header_pins_the_code_the_inputs_and_the_machine_label(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_decisions(per_language=1)
+    install(monkeypatch, RecordedWeb())
+
+    await run()
+
+    (header,) = [e for e in data.load_events(data.runs_path()) if e["stage"] == "discover"]
+    assert header["network"] == "test-network"
+    assert len(header["retrieval_code_sha256"]) == 64
+    assert header["inputs"]["queries"] and "@" in header["inputs"]["router"]
+    assert header["settings"]["providers_configured"] == {
+        "openalex": True,
+        "springer": True,
+        "pubmed": True,
+        "contact_email": True,
+    }
+    assert {e["run"] for e in events()} == {header["run"]}
+
+
+async def test_a_run_without_router_decisions_is_refused_before_it_asks_anyone(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    web = RecordedWeb()
+    install(monkeypatch, web)
+
+    assert await run(arms=("after",)) == 2
+
+    assert "no router decision" in capsys.readouterr().out
+    assert web.requests == []
+
+
+async def test_a_second_run_asks_nothing_it_already_has(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_decisions(per_language=1)
+    first = RecordedWeb()
+    install(monkeypatch, first)
+    await run()
+    recorded = len(events())
+
+    second = RecordedWeb()
+    install(monkeypatch, second)
+    await run()
+
+    assert second.requests == []
+    assert len(events()) == recorded
+
+
+# ------------------------------------------------------------ refusal and recovery ---
+
+
+async def test_a_refusal_is_a_missing_cell_not_an_empty_one_in_both_arms(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_decisions(per_language=1)
+    install(monkeypatch, RecordedWeb(refuse={"export.arxiv.org": 429}))
+
+    await run()
+
+    cells = by_cell(events())
+    after = cells[("after", "ho-en-001", "arxiv")]
+    before = cells[("before", "ho-en-001", "arxiv")]
+    assert after["outcome"] == before["outcome"] == "rate_limited"
+    assert after["works"] == before["works"] == []
+    assert len(after["attempts"]) == FAST.rate_limited_attempts
+    assert after["attempts"][0]["status"] == 429
+    assert before["attempts"][0]["status"] == 429
+    # The providers beside it were not disturbed.
+    assert cells[("after", "ho-en-001", "crossref")]["outcome"] == "answered"
+
+
+async def test_a_provider_that_keeps_refusing_is_left_alone_rather_than_asked_again(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_decisions(per_language=3)
+    web = RecordedWeb(refuse={"export.arxiv.org": 429})
+    install(monkeypatch, web)
+
+    await run(per_language=3)
+
+    arxiv = [e for e in events() if e["provider"] == "arxiv"]
+    unmeasured = [e for e in arxiv if e["outcome"] == "unmeasured"]
+    assert unmeasured, "the circuit never opened"
+    assert all("circuit" in (e["note"] or "") for e in unmeasured)
+    assert all(e["attempts"] == [] and e["works"] == [] for e in unmeasured)
+    # The sweep spent requests on the refusals it needed to see and no more.
+    assert web.hosts().count("export.arxiv.org") < len(arxiv) * FAST.rate_limited_attempts
+
+
+async def test_a_later_pass_re_asks_only_the_cells_that_are_missing(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_decisions(per_language=3)
+    install(monkeypatch, RecordedWeb(refuse={"export.arxiv.org": 429}))
+    await run(per_language=3)
+    before = len(events())
+    missing = {
+        (e["arm"], e["query_id"])
+        for e in events()
+        if e["provider"] == "arxiv" and e["outcome"] in ("rate_limited", "unmeasured")
+    }
+    assert missing
+
+    recovered = RecordedWeb()
+    install(monkeypatch, recovered)
+    await run(per_language=3, retry_unmeasured=True)
+
+    assert set(recovered.hosts()) == {"export.arxiv.org"}
+    resolved = data.load_calls(data.calls_path(data.Split.HELD_OUT))
+    for arm, query_id in missing:
+        cell = resolved[query_id].cells(arm)["arxiv"]
+        assert cell.measured, (arm, query_id)
+    # Append-only: the refusals are still in the log beside the answers that replaced them.
+    assert len(events()) > before
+    assert any(e["outcome"] == "rate_limited" for e in events())
+
+
+async def test_a_later_pass_does_not_re_ask_a_provider_that_has_no_credential(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Asking again does not give a provider a key."""
+    unkeyed = workspace.model_copy(update={"springer_nature_api_key": None})
+    monkeypatch.setattr(campaign, "load_settings", lambda *_a, **_k: unkeyed)
+    write_decisions(per_language=1)
+    install(monkeypatch, RecordedWeb())
+    await run()
+    springer = [e for e in events() if e["provider"] == "springer"]
+    assert {e["outcome"] for e in springer} <= {"unavailable"} | {"empty"}
+
+    again = RecordedWeb()
+    install(monkeypatch, again)
+    await run(retry_unmeasured=True)
+
+    assert "api.springernature.com" not in again.hosts()
+
+
+async def test_a_server_error_is_a_failed_cell_with_its_status(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_decisions(per_language=1)
+
+    def broken(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(500, text="")
+
+    install(monkeypatch, RecordedWeb(extra={"api.crossref.org": broken}))
+
+    await run()
+
+    crossref = by_cell(events())[("after", "ho-en-001", "crossref")]
+    assert crossref["outcome"] == "failed"
+    assert crossref["attempts"][0]["status"] == 500
+
+
+# ---------------------------------------------------------------------- the pool ---
+
+
+async def test_the_pool_holds_every_work_a_page_can_hold_and_nothing_else(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_decisions(per_language=1)
+    install(monkeypatch, RecordedWeb())
+    await run()
+
+    assert campaign.main(["pool", "--split", "heldout"]) == 0
+
+    pooled = campaign.load_works(data.Split.HELD_OUT)
+    calls = data.load_calls(data.calls_path(data.Split.HELD_OUT))
+    assert pooled
+    for query_id, record in calls.items():
+        keys = {key for (q, key) in pooled if q == query_id}
+        arms = Arms(record, now_year=datetime.now(UTC).year)
+        assert set(arms.production) <= keys
+        assert set(arms.before or []) <= keys
+        for provider in arms.extras:
+            assert set(arms.with_(provider)) <= keys
+    assert all(work.abstract for work in pooled.values())
+
+
+async def test_the_pool_file_is_deterministic_bytes(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Compressed with a zero timestamp, so the same evidence is the same file."""
+    write_decisions(per_language=1)
+    install(monkeypatch, RecordedWeb())
+    await run()
+
+    campaign.pool(data.Split.HELD_OUT)
+    first = data.works_path(data.Split.HELD_OUT).read_bytes()
+    campaign.pool(data.Split.HELD_OUT)
+
+    assert data.works_path(data.Split.HELD_OUT).read_bytes() == first
+    with gzip.open(data.works_path(data.Split.HELD_OUT), "rt", encoding="utf-8") as handle:
+        assert json.loads(handle.readline())["query_id"]
+
+
+# --------------------------------------------------------------------- grading ---
+
+
+def grades_for(body: dict[str, Any]) -> str:
+    prompt = body["messages"][0]["content"]
+    shown = sorted({int(index) for index in re.findall(r"^\[(\d+)\]", prompt, re.M)})
+    return json.dumps({"grades": [{"i": i, "g": 3 if i == 0 else 1} for i in shown]})
+
+
+async def prepared_for_grading(monkeypatch: pytest.MonkeyPatch, model: RecordedModel) -> None:
+    write_decisions(per_language=1)
+    install(monkeypatch, RecordedWeb(), model)
+    await run()
+    campaign.pool(data.Split.HELD_OUT)
+
+
+async def test_every_pooled_pair_is_graded_once_and_a_resume_asks_nothing(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = RecordedModel(answer=grades_for)
+    await prepared_for_grading(monkeypatch, model)
+
+    assert await campaign.grade(data.Split.HELD_OUT, network="test-network", concurrency=2) == 0
+
+    pooled = set(campaign.load_works(data.Split.HELD_OUT))
+    graded = data.load_grades(data.grades_path(data.Split.HELD_OUT))
+    assert set(graded) == pooled
+    assert set(graded.values()) <= {1, 3}
+    lines = data.grades_path(data.Split.HELD_OUT).read_text(encoding="utf-8").splitlines()
+    assert len(lines) == len(pooled)
+    row = json.loads(lines[0])
+    assert row["model"] == workspace.inference_model and row["run"]
+
+    asked = len(model.requests)
+    assert await campaign.grade(data.Split.HELD_OUT, network="test-network", concurrency=2) == 0
+    assert len(model.requests) == asked
+
+
+async def test_the_grade_run_pins_the_prompt_it_graded_with(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await prepared_for_grading(monkeypatch, RecordedModel(answer=grades_for))
+
+    await campaign.grade(data.Split.HELD_OUT, network="test-network", concurrency=1)
+
+    (header,) = [e for e in data.load_events(data.runs_path()) if e["stage"] == "grade"]
+    assert header["inputs"]["grader_prompt"] == campaign.grader_digest()
+    assert len(campaign.grader_digest()) == 64
+
+
+async def test_a_pair_the_grader_could_not_grade_is_regraded_not_skipped(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`-1` is missing evidence. A resumed run grades it again, and the later line replaces it."""
+    monkeypatch.setattr(grading, "asyncio", SimpleNamespace(sleep=_no_sleep))
+    model = RecordedModel(answer=grades_for, failures=3)
+    await prepared_for_grading(monkeypatch, model)
+
+    assert await campaign.grade(data.Split.HELD_OUT, network="test-network", concurrency=1) == 1
+    assert -1 in data.load_grades(data.grades_path(data.Split.HELD_OUT)).values()
+
+    assert await campaign.grade(data.Split.HELD_OUT, network="test-network", concurrency=1) == 0
+    graded = data.load_grades(data.grades_path(data.Split.HELD_OUT))
+    assert set(graded) == set(campaign.load_works(data.Split.HELD_OUT))
+    assert min(graded.values()) >= 0
+
+
+async def _no_sleep(_seconds: float) -> None:
+    return None
+
+
+async def test_grading_without_an_inference_key_is_unrunnable(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        campaign,
+        "load_settings",
+        lambda *_a, **_k: workspace.model_copy(update={"inference_api_key": None}),
+    )
+
+    assert await campaign.grade(data.Split.HELD_OUT, network="test-network", concurrency=1) == 2
+
+
+def test_the_command_line_reaches_every_stage(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_decisions(per_language=1)
+    model = RecordedModel(answer=grades_for)
+    install(monkeypatch, RecordedWeb(), model)
+
+    assert campaign.main(["discover", "--split", "heldout", "--limit-queries", "1"]) == 0
+    assert campaign.main(["pool", "--split", "heldout"]) == 0
+    assert campaign.main(["grade", "--split", "heldout", "--concurrency", "2"]) == 0
+    assert data.grades_path(data.Split.HELD_OUT).exists()
+
+
+def test_the_pace_of_the_before_arm_is_the_campaigns_own_pacer() -> None:
+    """One pacer per provider across both arms, so the combined request rate to a vendor that asks
+    for one call every three seconds is one call every three seconds."""
+    pacer = trace.Pacer({"arxiv": False})
+    limiter = campaign.PacerLimiter(pacer, "arxiv")
+
+    assert isinstance(limiter, grading.Limiter)
+    assert pacer.interval("arxiv") == pytest.approx(3.0)

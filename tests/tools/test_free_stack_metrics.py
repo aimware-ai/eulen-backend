@@ -1,7 +1,7 @@
 """Pages and per-query metrics for the v2 campaign (C4).
 
-Metric values are worked by hand from the definitions in `tools/free_stack_ndcg.py`, so a test states
-the arithmetic instead of restating the function it tests.
+Metric values are worked by hand from the definitions in `tools/free_stack_ndcg.py`, so a test
+states the arithmetic instead of restating the function it tests.
 """
 
 from __future__ import annotations
