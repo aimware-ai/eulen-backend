@@ -15,6 +15,7 @@ import pytest
 
 from tools import free_stack_split as split
 from tools.free_stack_split import Query, SplitError
+from tools.paths import REPOSITORY_ROOT
 
 
 def query(identifier: str, text: str, *, language: str = "en", discipline: str = "law") -> Query:
@@ -71,7 +72,7 @@ def test_the_digest_ignores_the_files_line_endings(tmp_path: Path) -> None:
 
 def test_no_held_out_id_appears_in_a_tuning_artifact() -> None:
     """A held-out result cannot have been folded into the evidence the decisions rest on."""
-    root = split.REPOSITORY_ROOT / "eval"
+    root = REPOSITORY_ROOT / "eval"
     held_out_ids = {q.id for q in split.load(split.HELD_OUT)}
     tuning_files = [
         *root.glob("papers/free-stack-*-v1.*"),

@@ -18,7 +18,7 @@ to. A passage is a chunk of an abstract, and one work can be several.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 
 from eulen.data.engine import Database
@@ -77,7 +77,7 @@ def candidate(
 
 
 def cells_of(
-    lists: dict[str, Sequence[ExternalCandidate]],
+    lists: Mapping[str, Sequence[ExternalCandidate]],
 ) -> dict[str, data.Cell]:
     """The candidates as the campaign records them: `refs_of` is the recorder's own function."""
     return {
@@ -92,7 +92,7 @@ def cells_of(
 
 async def production_titles(
     database: Database,
-    lists: dict[str, Sequence[ExternalCandidate]],
+    lists: Mapping[str, Sequence[ExternalCandidate]],
 ) -> list[str]:
     """What the real ranking stage returns for these lists, as titles in first-appearance order."""
     fused = fuse({name: tuple(items) for name, items in lists.items()}, weights=WEIGHTS)
@@ -115,7 +115,9 @@ async def production_titles(
     return seen
 
 
-def replayed_titles(lists: dict[str, Sequence[ExternalCandidate]], *, language: str) -> list[str]:
+def replayed_titles(
+    lists: Mapping[str, Sequence[ExternalCandidate]], *, language: str
+) -> list[str]:
     cells = cells_of(lists)
     replay = data.Replay(cells, language=language, now_year=YEAR)
     title_of = {

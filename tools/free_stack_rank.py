@@ -61,6 +61,7 @@ from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.models import DocumentKind
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import HostedReranker, NoReranker, Reranker
+from tools import clients
 from tools import free_stack_data as data
 from tools import free_stack_provenance as provenance
 from tools.free_stack_v2 import append, load_decisions, load_queries, load_works
@@ -244,7 +245,7 @@ async def run(split_: data.Split, *, network: str, per_language: int, resume: bo
         else set()
     )
 
-    async with httpx2.AsyncClient(timeout=settings.retrieval_reranker_timeout_seconds) as client:
+    async with clients.web(timeout=settings.retrieval_reranker_timeout_seconds) as client:
         traced, route = build_reranker(settings, client)
         head = provenance.header(
             "rank",

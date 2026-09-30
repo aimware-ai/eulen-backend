@@ -699,8 +699,8 @@ def pool(split_: data.Split) -> int:
             )
         for cell in record.cells("before").values():
             wanted.update(work.key for work in cell.works[: data.PAGE])
-        for key in sorted(wanted):
-            found = texts.get((query_id, key))
+        for work_key in sorted(wanted):
+            found = texts.get((query_id, work_key))
             if found is not None:
                 lines.append(found)
     lines.sort(key=lambda line: (str(line["query_id"]), str(line["key"])))

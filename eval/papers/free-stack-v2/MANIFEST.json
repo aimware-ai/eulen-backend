@@ -1,0 +1,112 @@
+{
+  "_what": "Fingerprints of the free academic stack's evidence. `v1` is the tuning campaign's and is not changed by v2; `v2` is the held-out campaign's. Regenerate with `python -m tools.free_stack_manifest write` and review the diff.",
+  "v1": {
+    "eval/launch/free_stack_ablation.json": {
+      "bytes": 236008,
+      "lines": 7958,
+      "sha256": "4999245c33963dec47324c43b5a765f7863cf52067da77fdf2b8d32cc4d6d06f"
+    },
+    "eval/launch/free_stack_arabic_final.json": {
+      "bytes": 911,
+      "lines": 27,
+      "sha256": "a8299ccb8a34747639ab5786c0131236abde3c06dfa973257f2ae5e03279fb72"
+    },
+    "eval/launch/free_stack_contribution.json": {
+      "bytes": 18464,
+      "lines": 559,
+      "sha256": "6c58b6a0fe6abe8509ca94feb3546a2df78bb34d38c97e9152e0bbb6d6d4e4cb"
+    },
+    "eval/launch/free_stack_ndcg.json": {
+      "bytes": 35087,
+      "lines": 1449,
+      "sha256": "338925960668272c91e864319ddabc7e1d644dac162c57f9f03c4a5441b58906"
+    },
+    "eval/launch/free_stack_production.json": {
+      "bytes": 78394,
+      "lines": 2476,
+      "sha256": "52e1970a549dd2e87e56c916b03ac6c7c94c2bacdc953573434a102251c6a890"
+    },
+    "eval/launch/free_stack_rerank.json": {
+      "bytes": 1912,
+      "lines": 63,
+      "sha256": "9c28e0fbef4428adb7c367c4375393050540ddb5d674b8c08bd4f4166b051c95"
+    },
+    "eval/launch/free_stack_retrieval.json": {
+      "bytes": 18190,
+      "lines": 1031,
+      "sha256": "8927f1f12dc13f7129aba00db894ae0154ef3e8cda8f1dc973e98b64bb8f7631"
+    },
+    "eval/launch/free_stack_translation.json": {
+      "bytes": 1462,
+      "lines": 52,
+      "sha256": "78802ce4ad7bb89b9cc223ebdc5c9dac5447464fab0b911b20dca4d32c17326b"
+    },
+    "eval/launch/free_stack_translation_subsets.json": {
+      "bytes": 2551,
+      "lines": 98,
+      "sha256": "f4be348b33bac9240cc59bf8370fbb3db9bd8458af25be6753d9b07f2b9b007e"
+    },
+    "eval/papers/FREE_STACK_PREREGISTRATION.md": {
+      "bytes": 12989,
+      "lines": 155,
+      "sha256": "b1d9aa16452b41107ddda324c1c6a2932ccc6ae59a9291ac9caf0645d972f0ae"
+    },
+    "eval/papers/free-stack-doaj.json": {
+      "bytes": 21717,
+      "lines": 311,
+      "sha256": "e9f3e930f388225d232f3789392c5dfae1b93dc58c537404a2500d6072542f59"
+    },
+    "eval/papers/free-stack-grades-v1.jsonl": {
+      "bytes": 559320,
+      "lines": 2964,
+      "sha256": "041e9abeed90e322fd8e1c38b738375b965946ac891ea8d2d023f3ec047f40e7"
+    },
+    "eval/papers/free-stack-probes.json": {
+      "bytes": 71969,
+      "lines": 2135,
+      "sha256": "40336fcba8e6cda5632ac6743dc447f0077c869ef1e06d159f42e9a223bdbbc8"
+    },
+    "eval/papers/free-stack-raw-v1.jsonl": {
+      "bytes": 8595514,
+      "lines": 201,
+      "sha256": "9497d21a6358138cbb1490c6401b4434c57c2ea88c3cb8324f852ac328457d68"
+    },
+    "eval/papers/free-stack-translated-raw-v1.jsonl": {
+      "bytes": 3536071,
+      "lines": 51,
+      "sha256": "ac7b01473ca5ec7bea0856bfa6bae835897d01d279c33cf4bcaf013472d19c32"
+    },
+    "eval/papers/free-stack-translation-terms.json": {
+      "bytes": 34399,
+      "lines": 857,
+      "sha256": "865cc75c4d3e54950310d5c4b91b1e8ac2e76b94eefd5acf7871c706fb049775"
+    },
+    "eval/papers/grades-v1.jsonl": {
+      "bytes": 971786,
+      "lines": 4213,
+      "sha256": "1637e11f53e9664df0b8933b969d663dd8b37bc1cc4eb399775c655722084b83"
+    },
+    "eval/websearch/queries-v1.json": {
+      "bytes": 15722,
+      "lines": 112,
+      "sha256": "a1a01258572535fe5a9d384c77c80f063c284dbf1204866a7e543e0c6a7af0a6"
+    }
+  },
+  "v2": {
+    "eval/papers/FREE_STACK_HELDOUT_PREREGISTRATION.md": {
+      "bytes": 13914,
+      "lines": 172,
+      "sha256": "ee080ff6fdaa79a75f9e78a276069ab0835690eb97620403314cc557a911966b"
+    },
+    "eval/websearch/queries-v2.freeze.json": {
+      "bytes": 510,
+      "lines": 9,
+      "sha256": "e0d70a1927b6083dd93c565d4a514ea91d613a082f8c8eb34e1000595c118a26"
+    },
+    "eval/websearch/queries-v2.json": {
+      "bytes": 41898,
+      "lines": 1417,
+      "sha256": "f8bfed822083b3d543b6458f141b136c01fcf77bc7863bc513ac680fefc5a039"
+    }
+  }
+}

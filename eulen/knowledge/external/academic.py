@@ -569,8 +569,9 @@ class AcademicSource:
         policy: ProviderPlan,
         request: SourceRequest,
         budget: float,
-        timing: _Timing,
+        timing: _Timing | None = None,
     ) -> tuple[tuple[ExternalCandidate, ...], _ProviderOutcome]:
+        timing = timing if timing is not None else _Timing()
         started = time.monotonic()
         async with self._pacer.reserve(
             provider.name,

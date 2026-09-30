@@ -272,7 +272,7 @@ def load_events(path: Path) -> Iterator[dict[str, Any]]:
 
 def load_calls(path: Path) -> dict[str, QueryRecord]:
     """A calls file resolved to one `QueryRecord` per query."""
-    cells: dict[tuple[str, str], dict[str, dict[str, Cell]]] = {}
+    cells: dict[tuple[str, str], dict[str, Cell]] = {}
     languages: dict[str, tuple[str, str]] = {}
     for event in load_events(path):
         if event.get("kind") != "call":
