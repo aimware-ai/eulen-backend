@@ -45,6 +45,7 @@ import json
 import random
 import subprocess
 import sys
+import traceback
 import uuid
 from collections import defaultdict
 from dataclasses import dataclass
@@ -228,6 +229,19 @@ def _revision() -> dict[str, Any]:
         return {"commit": None, "dirty": None}
 
 
+def _origin(error: BaseException) -> str:
+    """Where in the product an exception came from, so a failed unit names the call that
+    failed and not only what it raised; empty where no frame is the product's."""
+    for frame in reversed(traceback.extract_tb(error.__traceback__)):
+        try:
+            relative = Path(frame.filename).resolve().relative_to(REPOSITORY_ROOT)
+        except ValueError:
+            continue
+        if relative.parts[0] == "eulen":
+            return f" (at {relative.as_posix()}:{frame.lineno} in {frame.name})"
+    return ""
+
+
 def _configuration(settings: Any) -> dict[str, Any]:
     """What besides the served model decides how many tokens a turn spends: the context
     budget, every output bound, the dial's ladder onto the wire and the retrieval models."""
@@ -366,8 +380,9 @@ async def measure(
                                     user_id=students[key],
                                 )
                             except Exception as error:
-                                failures.append(f"{unit.key}: {error!r}")
-                                print(f"[{worker_index}] FAILED {unit.key}: {error!r}", flush=True)  # noqa: T201
+                                reason = f"{error!r}{_origin(error)}"
+                                failures.append(f"{unit.key}: {reason}")
+                                print(f"[{worker_index}] FAILED {unit.key}: {reason}", flush=True)  # noqa: T201
                                 continue
                             async with lock:
                                 index.extend(rows)

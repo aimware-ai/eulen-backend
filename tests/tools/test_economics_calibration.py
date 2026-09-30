@@ -489,6 +489,24 @@ def test_measure_refuses_without_a_route_a_database_or_a_scenario(
         assert calibration.main(["measure", "--scenario", "chem-diprotic-titration"]) == 2
 
 
+def test_a_failed_unit_names_the_product_call_that_raised() -> None:
+    """A unit that failed on a length bound says which call hit it, not only what it raised
+    — the difference between a retry and a finding."""
+    from decimal import Decimal
+
+    from eulen.accounts.pricing.units import hold_credits
+
+    with pytest.raises(ValueError) as inside:
+        hold_credits(Decimal(-1))
+    with pytest.raises(RuntimeError) as outside:
+        raise RuntimeError("raised by nothing of the product's")
+
+    origin = calibration._origin(inside.value)
+    assert origin.startswith(" (at eulen/accounts/pricing/units.py:")
+    assert origin.endswith(" in hold_credits)")
+    assert calibration._origin(outside.value) == ""
+
+
 def test_a_unit_that_raises_or_fails_a_turn_is_listed_and_the_run_is_incomplete(
     api_settings: AppSettings, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
