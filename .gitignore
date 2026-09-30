@@ -64,3 +64,6 @@ eval/papers/raw-v1.jsonl
 # manifest (which fixes the draw and the id-to-arm map), and `scores-*.json`, which is the
 # sub-agents' own raw output and exists nowhere else.
 eval/thinking/subagent/*/batch-*.json
+
+# The v2 free-stack campaign's working texts (only the graded pool's texts are committed).
+eval/papers/free-stack-v2/scratch/
