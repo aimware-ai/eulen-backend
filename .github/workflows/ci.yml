@@ -296,9 +296,18 @@ jobs:
   # reaches the live provider, so it spends money and takes hours, and it never runs because a
   # push or a test selection happened to. Like the evidence job it is the tool that writes the
   # bytes, in the environment the gate runs in, and the commit that records them carries the
-  # uploaded files as they came — `measure` into `eval/economics/holds/`, `derive` into
+  # files as they came — `measure` into `eval/economics/holds/`, `derive` into
   # `eulen/accounts/pricing/calibration/`, and `derive --check` over every record, so a
   # measurement that does not reproduce its own record fails here rather than in a commit.
+  #
+  # **The evidence leaves the runner as a commit, not as an artifact.** A run of this length
+  # costs hours and provider credit and cannot be repeated on demand, and an artifact upload
+  # is subject to the organisation's Actions storage quota, which a run that has already
+  # spent its four hours cannot ask about beforehand. A commit to a branch of its own
+  # (`calibration-evidence/<run>`) is durable whatever the quota says, is written whether the
+  # measurement, the derivation or the check failed — a failed one is evidence of why — and
+  # reaches the repository with the tool's bytes untouched. `GITHUB_TOKEN` pushes start no
+  # workflow, so this triggers nothing.
   #
   # The served model is the catalogued one the deployment names — `INFERENCE_PROVIDER` and
   # `INFERENCE_SERVICE_TIER` are left to their defaults, deepinfra and standard — and the
@@ -310,6 +319,8 @@ jobs:
     needs: type-check
     runs-on: namespace-profile-eulen
     timeout-minutes: 360
+    permissions:
+      contents: write
 
     services:
       postgres:
@@ -364,7 +375,7 @@ jobs:
           RETRIEVAL_RERANKER_MODEL: Qwen/Qwen3-Reranker-0.6B
           WEB_SEARCH_PROVIDER: brave
           WEB_SEARCH_API_KEY: ${{ secrets.WEB_SEARCH_API_KEY }}
-        run: uv run --frozen python -m tools.economics_calibration measure --split all --concurrency 6
+        run: uv run --frozen python -m tools.economics_calibration measure --split all --concurrency 10
 
       - name: Derive
         run: uv run --frozen python -m tools.economics_calibration derive
@@ -372,14 +383,16 @@ jobs:
       - name: Check every record against its evidence
         run: uv run --frozen python -m tools.economics_calibration derive --check
 
-      - uses: actions/upload-artifact@v6
-        if: ${{ !cancelled() }}
-        with:
-          name: hold-calibration
-          path: |
-            eval/economics/holds/
-            eulen/accounts/pricing/calibration/
-          if-no-files-found: error
+      - name: Preserve the evidence and the record
+        if: ${{ always() }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          branch="calibration-evidence/${GITHUB_RUN_ID}"
+          git checkout -b "$branch"
+          git add --force eval/economics/holds eulen/accounts/pricing/calibration
+          git commit --message "Hold calibration run ${GITHUB_RUN_ID} at ${GITHUB_SHA}: measure, derive, check"
+          git push origin "$branch"
 
   # Evidence, on dispatch only. The evaluation records a decision cites are produced by the
   # tools that own them, in the environment the gate runs in — never hand-assembled — and
