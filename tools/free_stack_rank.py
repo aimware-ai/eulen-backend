@@ -96,8 +96,8 @@ class RerankTelemetry(logging.Handler):
             return
         self.calls.append(
             {
-                "candidates": record.reranker_candidates,
-                "latency_ms": record.reranker_latency_ms,
+                "candidates": getattr(record, "reranker_candidates", None),
+                "latency_ms": getattr(record, "reranker_latency_ms", None),
                 "outcome": outcome,
                 "input_tokens": getattr(record, "reranker_input_tokens", None),
             }
