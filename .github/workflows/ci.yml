@@ -316,7 +316,7 @@ jobs:
       - name: Held-out report
         run: uv run --frozen python -m tools.free_stack_report --split heldout
 
-      - name: Tuning-refresh report
+      - name: Tuning-split router report
         run: uv run --frozen python -m tools.free_stack_report --split tuning
 
       - name: Evidence manifest

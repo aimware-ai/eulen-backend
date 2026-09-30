@@ -425,6 +425,21 @@ def test_the_english_non_inferiority_reading_says_whether_the_sample_could_have_
     )
 
 
+def test_a_production_contrast_is_repeated_on_the_page_the_ranking_stage_recorded(
+    built: Built,
+) -> None:
+    tests = document()["confirmatory"]["tests"]
+
+    # The fixture's recorded baseline is the replay, so the two readings agree exactly.
+    for tid in ("T1", "T2", "T3", "T4", "T5"):
+        assert tests[tid]["production_as_recorded"]["n"] == tests[tid]["n"]
+        assert (
+            tests[tid]["production_as_recorded"]["metrics"]["ndcg"]["difference"]
+            == tests[tid]["metrics"]["ndcg"]["difference"]
+        )
+    assert "production_as_recorded" not in tests["T6"]
+
+
 def test_the_tuning_split_has_no_confirmatory_section(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

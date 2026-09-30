@@ -184,7 +184,89 @@ an effect the design could have seen.
 
 *(Append-only. Each entry: the date, what differed, why, and which numbers it touches.)*
 
-None recorded at the time of writing.
+**D1 — 2026-09-30, the router pass stopped on a production defect and was resumed.** At `ho-en-033`
+the router's structured call was truncated at `max_tokens` and `instructor` raised
+`IncompleteOutputException`, which `StructuredOutput.parse` did not catch; it escaped `Router.classify`
+and failed the turn. That is a defect in shipping code (fixed in `eulen/inference/structured.py`: the
+truncation is now a `ValidationError` like any other unparseable answer, so the router's documented
+fallback applies). The 32 decisions recorded before the fix stand as written; the pass was resumed
+as run `d3059090bba8` from `ho-en-033` (the first 32 decisions belong to run `896b9673af5e`). After the
+fix two Arabic queries (`ho-ar-052`, `ho-ar-073`) ran to the 16 000-token output ceiling on both the
+first call and its retry and are recorded with `degraded: true` — the router's documented fallback,
+counted in the report's router section, not dropped. Touches: `router-heldout.jsonl` only (decisions
+are independent per query).
+
+**D2 — 2026-09-30, the first held-out discovery sweep was aborted after 11 queries and restarted.**
+Springer's open-access API answers a query with no hits by `404 "No data was found for the given
+query"`; `SpringerProvider` treated it as a failed request, so the sweep recorded legitimate empty
+answers as failures and counted them towards the provider's failure threshold. The partial file is
+preserved unedited as `eval/papers/free-stack-v2/aborted/calls-heldout.attempt-1.jsonl` and is read
+by no report. The provider was fixed (`providers.get_json(empty_when=...)`) and the sweep restarted
+from the first query. Touches: nothing in the reports; the aborted attempt is evidence of the defect.
+
+**D3 — 2026-09-30, Springer no-match `404`s in the `before` arm are read as empty answers.** The
+`before` arm reproduces the tuning campaign's legacy Springer path, which returns an empty list for
+any non-200, so its calls were recorded `failed` with status `404`. `tools.free_stack_data.interpreted`
+reads an event as `empty` only when the provider is Springer and *every* attempt ended in `404`; the
+log is not edited, the cell carries `reinterpreted`, and the report's coverage section counts the
+cells read this way (`cells_read_as_an_answer`). Touches: Springer's `before`-arm coverage only.
+
+**D4 — 2026-09-30, arXiv was completed by five `--retry-unmeasured` passes.** The first held-out
+sweep measured arXiv on 159 of its 386 asked cells before the provider's circuit opened (429 without a
+`Retry-After`, some calls taking 15–29 s). Five further passes separated by at least 25 minutes
+(§6's rule) re-asked only the missing cells. arXiv ended **measured on every cell it was asked**
+(`after` 186 of 186, `before` 200 of 200). The unmeasured lines from the earlier passes remain in
+`calls-heldout.jsonl`; the latest line for a cell is the one the report reads. Touches: arXiv's
+coverage and its contribution estimates.
+
+**D5 — 2026-09-30, grading stopped on an exhausted inference balance; the founders directed the
+analysis to proceed on the pairs graded.** The grading pass wrote 7 826 grades and then every call
+was refused with `HTTP 402 "You need positive balance to do inference"`; a regrade at lower
+concurrency was refused the same way and was stopped. **6 351 of the 14 177 pooled pairs are
+ungraded** (`grade: -1`, kept in `grades-heldout.jsonl`). The founders directed that no grading be
+performed or retried and that the analysis be recalibrated around the pairs available. Consequences,
+all mechanical:
+
+- *The rule.* A query is scored only if every work pooled for it has a grade (`Grades.incomplete`).
+  An ungraded pair is never scored as irrelevant, and no grade is imputed. The rule reads the grades
+  file alone, so what is left out is decided by the order grading ran in — ascending query id within
+  a language — and not by how any arm performed.
+- *What remains.* Arabic: 96 of 100 queries (the four left out each have one ungraded pair from an
+  earlier call that returned no grade for it); all ten disciplines are present. English: **21 of
+  100** — `ho-en-001` to `ho-en-022` except `ho-en-019` — covering three disciplines
+  (`engineering_cs` 9, `medicine_health` 10, `natural_sciences` 2). English contrasts (T2, T5, T7)
+  therefore describe those three disciplines, not the English set; their minimum detectable effects
+  are in the report beside each interval, and **no English result is to be read as confirming or
+  refuting a decision for English generally**.
+- *What is unchanged.* The seven contrasts, the metric, the Holm family (all seven are testable), α,
+  the bootstrap and the decision rule are as registered in §3–§5. The sample sizes in §4 were the
+  design's; the sizes actually analysed are the report's `analysis_set` and each test's `n`.
+- *What does not depend on grades* — provider coverage, latency, the router, the credibility signals'
+  recording — is reported on every query the sweep asked.
+
+**D6 — 2026-09-30, the tuning-split refresh was not run as a graded evaluation.** It needs grading
+of a second pool, which D5 rules out. What was run on the tuning split is the router (100 decisions
+inside `MeteredInference.Turn`), which is what the ad hoc term comparison needs; `tuning.json`
+reports that and nothing else, and says so in its `_what`. The tuning campaign's own committed
+figures are untouched.
+
+**D7 — 2026-09-30, the rank stage was restricted to fully graded queries, and refused reranker calls
+were re-asked.** A ranking exists to be scored, so `rank` skips a query with an ungraded pair
+(117 queries ranked). The first pass logged 12 consecutive `degraded:error` calls (`ho-en-013` to
+`ho-ar-003`, 12:24:32–12:24:57 UTC, about 0.25 s each) between calls that were reordered normally;
+the telemetry does not record the status, but a direct request to the same route minutes earlier had
+answered `402 "You need positive balance"`, so the account's balance was the likely cause and the
+window was transient. `rank --resume` asked those twelve again (12:30 UTC) and all were reordered;
+the refused lines stay in `ranked-heldout.jsonl` and the report reads the latest. A degraded
+call is treated as missing (`was_reranked`), never as "the reranker changed nothing".
+
+**D8 — 2026-09-30, four report additions were made after the held-out results were first read.**
+`analysis_set` (D5), the `was_reranked` gate (D7), the T2 non-inferiority reading's
+`interval_half_width` / `could_be_established`, and `production_as_recorded` — each contrast that
+uses the `production` arm repeated with the page the shipping ranking stage recorded instead of the
+offline replay, added because the replay and the recorded page differ by one work on 11 of the 96
+Arabic queries. None changes a decision rule, a contrast or an adjusted p-value; each is a
+transparency or sensitivity reading printed beside the registered one.
 
 ## 11. Limitations declared now
 

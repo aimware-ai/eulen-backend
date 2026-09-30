@@ -312,6 +312,22 @@ def strict(corpus: Corpus, ids: Sequence[str]) -> list[str]:
 # ----------------------------------------------------------------- confirmatory ---
 
 
+def recorded_production(
+    corpus: Corpus, b: Mapping[str, list[str]], ids: Sequence[str]
+) -> dict[str, Any]:
+    """The same contrast with `production` read from the shipping ranking stage, not the replay.
+
+    The replay reproduces the order offline from the recorded lists and signals; the rank stage ran
+    the real `candidate_ranking.rank` over the works' text, which can drop a work the recorded
+    `verified` flag kept. Where the two pages differ the contrast is recomputed on the recorded one,
+    so the headline is shown not to depend on the replay.
+    """
+    recorded = {
+        q: list(corpus.ranked[q]["baseline"])[: data.PAGE] for q in ids if q in corpus.ranked
+    }
+    return contrast_block(corpus, recorded, b, [q for q in ids if q in recorded])
+
+
 def confirmatory(corpus: Corpus) -> dict[str, Any]:
     """The seven pre-registered tests, Holm-adjusted as one family."""
     results: dict[str, dict[str, Any]] = {}
@@ -332,6 +348,8 @@ def confirmatory(corpus: Corpus) -> dict[str, Any]:
             entry["strict_coverage"] = (
                 contrast_block(corpus, a, b, full) if len(full) >= 10 else {"n": len(full)}
             )
+            if test.a == "production":
+                entry["production_as_recorded"] = recorded_production(corpus, b, shared)
         results[test.id] = entry
 
     testable = {tid: e for tid, e in results.items() if e.get("n")}
@@ -876,6 +894,10 @@ def build(split_: data.Split) -> dict[str, Any]:
             if held_out
             else "Tuning-set refresh of the free academic stack on the corrected harness. "
             "Exploratory: these queries chose the decisions, so nothing here confirms one."
+            if corpus.calls
+            else "Tuning-split router measurement: the shipping router, inside its turn, against "
+            "the tuning campaign's ad hoc term prompt. No provider sweep and no grading was run "
+            "on this split."
         ),
         "provenance": provenance(corpus),
         "queries": {lang: len(corpus.ids(lang)) for lang in LANGUAGES},

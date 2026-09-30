@@ -1,0 +1,199 @@
+{
+  "_at": "2026-09-30T01:58:59.294030+00:00",
+  "_set": "free-stack-v2-report",
+  "_what": "Tuning-split router measurement: the shipping router, inside its turn, against the tuning campaign's ad hoc term prompt. No provider sweep and no grading was run on this split.",
+  "analysis_set": {
+    "languages": {},
+    "rule": "a query is scored only if every work pooled for it has a grade; an ungraded pair is missing evidence and is never scored as irrelevant"
+  },
+  "arms": {
+    "baseline": {},
+    "before": {},
+    "direct_only": {},
+    "openalex_only": {},
+    "production": {},
+    "production_plus_pubmed": {},
+    "production_plus_springer": {},
+    "production_plus_translated": {},
+    "production_unrefined": {},
+    "reranked": {}
+  },
+  "contribution": {
+    "ar": {
+      "arxiv": {
+        "queries_asked": 0,
+        "queries_measured": 0,
+        "role": "not asked"
+      },
+      "crossref": {
+        "queries_asked": 0,
+        "queries_measured": 0,
+        "role": "not asked"
+      },
+      "doaj": {
+        "queries_asked": 0,
+        "queries_measured": 0,
+        "role": "not asked"
+      },
+      "openalex": {
+        "queries_asked": 0,
+        "queries_measured": 0,
+        "role": "not asked"
+      },
+      "pubmed": {
+        "queries_asked": 0,
+        "queries_measured": 0,
+        "role": "not asked"
+      },
+      "springer": {
+        "queries_asked": 0,
+        "queries_measured": 0,
+        "role": "not asked"
+      }
+    },
+    "en": {
+      "arxiv": {
+        "queries_asked": 0,
+        "queries_measured": 0,
+        "role": "not asked"
+      },
+      "crossref": {
+        "queries_asked": 0,
+        "queries_measured": 0,
+        "role": "not asked"
+      },
+      "doaj": {
+        "queries_asked": 0,
+        "queries_measured": 0,
+        "role": "not asked"
+      },
+      "openalex": {
+        "queries_asked": 0,
+        "queries_measured": 0,
+        "role": "not asked"
+      },
+      "pubmed": {
+        "queries_asked": 0,
+        "queries_measured": 0,
+        "role": "not asked"
+      },
+      "springer": {
+        "queries_asked": 0,
+        "queries_measured": 0,
+        "role": "not asked"
+      }
+    }
+  },
+  "coverage": {},
+  "credibility": {},
+  "latency": {},
+  "provenance": {
+    "commits": [],
+    "inputs": {
+      "router": {
+        "lines": 100,
+        "path": "eval/papers/free-stack-v2/router-tuning.jsonl",
+        "sha256": "401829b0a4f510a93ba39585e56756fe1e53387cb4fb4fcba66342a701612edb"
+      }
+    },
+    "now_year": 2026,
+    "queries_sha256": "6d90da18ae490f55fc9eb861108e115696cd194e98d663871521368f1fe8cdf4",
+    "retrieval_code_consistent": true,
+    "retrieval_code_sha256": [],
+    "runs": [
+      {
+        "at": "2026-09-30T01:58:59.294030+00:00",
+        "network": "developer-workstation",
+        "run": "11091615e818",
+        "stage": "router"
+      }
+    ]
+  },
+  "queries": {
+    "ar": 0,
+    "en": 0
+  },
+  "reranker": {
+    "measured": false
+  },
+  "router": {
+    "ar": {
+      "academic_rung_reachable": 40,
+      "calls_per_query": 1.0,
+      "degraded": 0,
+      "detected_language_matches": {
+        "count": 0,
+        "of": 50
+      },
+      "latency_ms": {
+        "p50": {
+          "high": 8300.0,
+          "low": 5912.0,
+          "value": 7381.5
+        },
+        "p90": {
+          "high": 19951.9,
+          "low": 10048.1,
+          "value": 13974.3
+        }
+      },
+      "needs_retrieval_false": 10,
+      "phrases_per_query": 7.9,
+      "queries": 50,
+      "queries_with_latin_only_terms": 41,
+      "queries_with_terms": 41,
+      "terms_per_query": 2.98,
+      "tokens_per_call": {
+        "cached_input": 425.0,
+        "input": 615.9,
+        "output": 423.3
+      },
+      "with_scope_hint": 6
+    },
+    "compared_with_the_ad_hoc_prompt": {
+      "both_produced_terms_or_both_did_not": 46,
+      "mean_token_overlap": {
+        "high": 0.5043,
+        "low": 0.3666,
+        "mean": 0.4354
+      },
+      "queries": 50,
+      "reading": "Jaccard overlap of the lower-cased word sets of the terms and phrases the two produced for the same question. 1.0 is the same vocabulary; the ad hoc prompt is `tools.free_stack_translation.TERM_PROMPT`."
+    },
+    "en": {
+      "academic_rung_reachable": 36,
+      "calls_per_query": 1.02,
+      "degraded": 1,
+      "detected_language_matches": {
+        "count": 0,
+        "of": 50
+      },
+      "latency_ms": {
+        "p50": {
+          "high": 7422.0,
+          "low": 5884.5,
+          "value": 6928.0
+        },
+        "p90": {
+          "high": 14493.0,
+          "low": 8871.0,
+          "value": 11793.3
+        }
+      },
+      "needs_retrieval_false": 13,
+      "phrases_per_query": 4.24,
+      "queries": 50,
+      "queries_with_latin_only_terms": 42,
+      "queries_with_terms": 42,
+      "terms_per_query": 3.4,
+      "tokens_per_call": {
+        "cached_input": 331.3,
+        "input": 708.4,
+        "output": 364.6
+      },
+      "with_scope_hint": 7
+    },
+    "measured": true
+  },
+  "split": "tuning"
+}
