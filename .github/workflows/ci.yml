@@ -310,12 +310,26 @@ jobs:
       - name: Provider-contribution record
         run: uv run --frozen python -m tools.free_stack_contribution report
 
+      # The held-out round's reports (C4), regenerated from the committed evidence and stamped
+      # with the latest run they read, so the bytes are the bytes the commit carries. The manifest
+      # check is what proves no v1 evidence was rewritten and no v2 file was appended to unseen.
+      - name: Held-out report
+        run: uv run --frozen python -m tools.free_stack_report --split heldout
+
+      - name: Tuning-refresh report
+        run: uv run --frozen python -m tools.free_stack_report --split tuning
+
+      - name: Evidence manifest
+        run: uv run --frozen python -m tools.free_stack_manifest check
+
       - uses: actions/upload-artifact@v6
         with:
           name: evidence
           path: |
             eval/launch/free_stack_production.json
             eval/launch/free_stack_contribution.json
+            eval/launch/free-stack-v2/heldout.json
+            eval/launch/free-stack-v2/tuning.json
           if-no-files-found: error
 
   build:

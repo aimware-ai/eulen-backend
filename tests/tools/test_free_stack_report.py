@@ -552,3 +552,66 @@ def test_the_arm_summaries_cover_every_arm_the_report_names(built: Built) -> Non
     assert (
         "ar" not in arms["production_plus_pubmed"] or arms["production_plus_pubmed"]["ar"]["n"] > 0
     )
+
+
+def test_the_shipping_router_is_compared_with_the_ad_hoc_prompt_question_for_question(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tuning campaign's translated arm rested on the ad hoc prompt's terms. The comparison says
+    how far the shipping router's own terms are from them: 3 of 7 shared words on one question, and
+    two empty answers on the other, which agree."""
+    monkeypatch.setattr(data, "ROOT", tmp_path / "v2")
+    monkeypatch.setattr(report, "AD_HOC_TERMS", tmp_path / "terms.json")
+    (tmp_path / "terms.json").write_text(
+        json.dumps(
+            {
+                "items": [
+                    {
+                        "query_id": "ar-01",
+                        "terms": ["type 1 diabetes", "insulin"],
+                        "phrases": ["pancreatic beta cells"],
+                    },
+                    {"query_id": "ar-02", "terms": [], "phrases": []},
+                    {"query_id": "ar-03", "terms": ["x"], "phrases": []},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def decided(query_id: str, terms: list[str]) -> dict[str, Any]:
+        return {
+            "kind": "decision",
+            "query_id": query_id,
+            "language": "ar",
+            "decision": {
+                "needs_retrieval": True,
+                "detected_language": None,
+                "scope_hint": None,
+                "retrieval_terms": terms,
+                "retrieval_phrases": [],
+            },
+            "degraded": False,
+            "latency_ms": 1000,
+            "usage": [],
+        }
+
+    path = data.router_path(Split.TUNING)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "".join(
+            json.dumps(e) + "\n"
+            for e in (decided("ar-01", ["type 1 diabetes"]), decided("ar-02", []))
+        ),
+        encoding="utf-8",
+    )
+
+    comparison = report.router(report.Corpus(Split.TUNING))["compared_with_the_ad_hoc_prompt"]
+
+    assert comparison["queries"] == 2  # ar-03 has no shipping decision, so it is not compared
+    assert comparison["mean_token_overlap"]["mean"] == pytest.approx((3 / 7 + 1) / 2, abs=1e-4)
+    assert comparison["both_produced_terms_or_both_did_not"] == 2
+
+
+def test_the_held_out_split_has_no_ad_hoc_comparison(built: Built) -> None:
+    assert "compared_with_the_ad_hoc_prompt" not in document()["router"]

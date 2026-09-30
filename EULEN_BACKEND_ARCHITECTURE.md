@@ -2235,6 +2235,7 @@ Monitored with alerts, because each one is an early signal of a specific regress
 | Spend fuse warnings and trips (§18.11) | An account spending towards its daily ceiling — a loop, a defect, a platform job run too wide, or growth past the contract; a trip closes the account for the day |
 | Cached-vs-uncached input token ratio (§9.4) | A prefix-cache regression, i.e. a silent cost increase |
 | Retrieval capability-state distribution (§10.11) | A silo, an academic provider, or a search provider quietly failing |
+| Academic provider answer time and pacer wait (§10.7) | A vendor slowing before it fails — the fan-out's `Academic fan-out complete` line carries each provider's own answer time (`academic_call_ms`), the time Eulen's pacing made it wait (`academic_wait_ms`) and the exception class of each failure (`academic_failures`), so a slow vendor, a rate-limited one and one with a revoked credential are three different readings **[ARCHITECTURE — C4]** |
 | Queue depth and wait time by priority class (§20) | Capacity pressure, and starvation of the Standard class |
 | Ingestion routing precision/recall (§10.3.3) | The ingestion cost model drifting |
 | Per-language retrieval scores (§10.13) | An Arabic-side regression that English metrics would hide |

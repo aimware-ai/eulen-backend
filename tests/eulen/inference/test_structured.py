@@ -12,6 +12,7 @@ system prompt is untouched is doing more work than the one that the model valida
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 
 import httpx
 import pytest
@@ -227,3 +228,64 @@ async def test_the_structured_call_carries_the_same_purpose_header_as_any_other(
     assert recorder.header("X-Eulen-Purpose") == Purpose.ROUTER.value
     # The internal rung, one step above the route's floor; see `reasoning.py`.
     assert recorder.body()["reasoning_effort"] == INTERNAL_EFFORT.value
+
+
+# ------------------------------------------------- an answer cut off at the output limit ---
+
+
+def _cut_off_then(answer: str | None) -> Callable[[httpx.Request], httpx.Response]:
+    """A route whose native `json_schema` answer is cut off at `max_tokens`, and whose
+    JSON-object answer is `answer` — or is cut off too, when `answer` is `None`."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        native = json.loads(request.content).get("response_format", {}).get("type") == "json_schema"
+        if native or answer is None:
+            return httpx.Response(
+                200,
+                json=completion_payload(
+                    content='{"needs_grounding": tr', finish_reason="length", completion_tokens=64
+                ),
+            )
+        return httpx.Response(200, json=completion_payload(content=answer))
+
+    return handler
+
+
+async def test_an_answer_cut_off_at_the_output_limit_is_a_failed_attempt_and_is_retried() -> None:
+    """`instructor` raises `IncompleteOutputException` for a truncated answer instead of wrapping it
+    as it does a validation failure, and that used to reach the student's turn as an untyped
+    error. It is now what it is to this stack: an attempt whose tokens were spent and discarded."""
+    recorder = Recorder()
+    client = build_client(
+        _cut_off_then('{"needs_grounding": true, "is_course_specific": false}'), recorder=recorder
+    )
+
+    result = await StructuredOutput(client).parse(router_request(), GroundingDecision)
+
+    assert result.fallback_used is True
+    assert result.value.needs_grounding is True
+    assert len(result.discarded) == 1  # the cut-off attempt, held apart as platform cost
+    assert result.discarded[0].output_tokens == 64
+    assert len(recorder.requests) == 2
+
+
+async def test_a_cut_off_answer_with_no_retry_allowed_is_a_structured_output_error() -> None:
+    """Once the absorbed budget is spent the retry is withheld; the failure is typed, so the
+    router degrades to its fallback instead of failing the turn."""
+    recorder = Recorder()
+    client = build_client(_cut_off_then('{"needs_grounding": true}'), recorder=recorder)
+
+    with pytest.raises(StructuredOutputError, match="cut off at the output limit") as raised:
+        await StructuredOutput(client).parse(router_request(), GroundingDecision, allow_retry=False)
+
+    assert len(raised.value.discarded) == 1
+    assert len(recorder.requests) == 1
+
+
+async def test_a_cut_off_answer_that_is_cut_off_again_is_a_structured_output_error() -> None:
+    client = build_client(_cut_off_then(None))
+
+    with pytest.raises(StructuredOutputError) as raised:
+        await StructuredOutput(client).parse(router_request(), GroundingDecision)
+
+    assert len(raised.value.discarded) >= 1

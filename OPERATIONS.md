@@ -210,6 +210,7 @@ event. There is no second alerting system.
 | Cost-ledger reconciliation | Any `error` | Tinybird lost appends, or a line was written outside the ledger (§25.2) | `tools.reconcile_invoice` for the month, then compare the day's `ledger_lines` with the stream by `purpose` |
 | Spend fuse (`eulen.accounts.fuse`) | Half: `warning`; four-fifths and the ceiling: `error` | An account spending towards its daily ceiling (§18.11). A trip closes it until 00:00 UTC — the capabilities it serves degrade as if absent | Read the day's `ledger_lines` for the account by `purpose` and `cause`. Growth: raise `SPEND_CEILINGS_USD` for it. A loop or defect: fix it and let the day turn |
 | Retrieval `error`-state share | > 10% | A source failing quietly (§10.11) | Check the capability-state distribution in the snapshot; `error` is never `empty` |
+| Academic provider answer time | A provider's `academic_call_ms` drifting up | A vendor slowing before it fails (C4). The `Academic fan-out complete` line carries, per provider, `academic_call_ms` (the vendor's own answer time), `academic_wait_ms` (the time Eulen's pacer made it wait) and `academic_failures` (the exception class of each provider that failed — `ProviderRateLimitedError` is a vendor asking to be left alone, `ProviderRejectedError` a credential or identity fault). A provider absent from a map never reached that phase | Compare with the campaign's `latency` block (`eval/launch/free-stack-v2/heldout.json`). A rising `academic_wait_ms` with a flat `academic_call_ms` is Eulen's pacing, not the vendor |
 | Cached-vs-uncached ratio | Falling | A prefix-cache regression — a silent cost increase (§9.4) | Look for a prepended message; §32.32 requires auxiliary calls to append |
 | Queue depth / in-flight | Rising | Capacity pressure (§20) | Re-run `tools.load_test`; the semaphore is sized on measured numbers |
 | OCR routing rate / parse confidence | Moving together | The ingestion cost model drifting (§10.3.3) | Confidence falling with a flat routing rate is a parser regression, not a triage one |
@@ -881,6 +882,56 @@ platform-borne and recorded to no student's action (§18.9 Group C).
 GPU host, or a vendor exposing the `{queries, documents} → {scores}` contract (an indexed
 `{results: [{index, relevance_score}]}` response is understood too), and set
 `RETRIEVAL_RERANKER_API_KEY` when that endpoint needs a different credential.
+
+### The free-stack evaluation — running it, reading it, and what it may be used for (C4)
+
+`tools.free_stack_v2` and its companions measure the academic stack against a **held-out** query set
+(`eval/websearch/queries-v2.json`, pinned by `queries-v2.freeze.json`) and write a v2 evidence set
+under `eval/papers/free-stack-v2/`. The tuning campaign's files are untouched and are fingerprinted so
+that stays true (`python -m tools.free_stack_manifest check`, also a test). The design, the tests, the
+sample-size arithmetic and the reading rules are fixed in
+`eval/papers/FREE_STACK_HELDOUT_PREREGISTRATION.md`; read that before reading a number.
+
+**The credentials it needs are the production settings' names** — `OPENALEX_API_KEY`,
+`SPRINGER_NATURE_API_KEY`, `PUBMED_API_KEY`, `CROSSREF_CONTACT_EMAIL` and the inference route — passed
+with `uv run --env-file`. A run records whether each is configured, never a value. A provider without
+its credential is `unavailable` and the gate says so; the campaign does not proceed as if it were
+measured.
+
+| Step | Command (each takes `--network <label>`, a name for where it ran — no address is recorded) | Writes |
+|---|---|---|
+| Reachability | `python -m tools.free_stack_v2 gate` | `gates.jsonl` — one canary question per provider, no retries |
+| The router | `python -m tools.free_stack_router --split heldout` | `router-heldout.jsonl` — `Router.classify` inside `MeteredInference.turn`, on a scratch database |
+| Providers | `python -m tools.free_stack_v2 discover --split heldout` | `calls-heldout.jsonl` — every call: outcome, timing, HTTP, works with signals |
+| Fill gaps | `… discover --split heldout --retry-unmeasured` | appends only the cells that were refused or skipped |
+| Grading pool | `python -m tools.free_stack_v2 pool --split heldout` | `works-heldout.jsonl.gz` |
+| Grades | `python -m tools.free_stack_v2 grade --split heldout` | `grades-heldout.jsonl` (resumable; `-1` is regraded) |
+| Ranking | `python -m tools.free_stack_rank --split heldout` | `ranked-heldout.jsonl` — the shipping reranker over the shipping shortlist |
+| Report | `python -m tools.free_stack_report --split heldout` | `eval/launch/free-stack-v2/heldout.json` |
+| Fingerprints | `python -m tools.free_stack_manifest write` | `MANIFEST.json` |
+
+The order matters: the router runs first because the `after` arm asks retrieval what the router said.
+Every step but the report needs the network, and every step but the last three needs a credential.
+
+**A refusing provider is waited for within bounds and then left alone.** A `429`/`406` is retried
+after its stated `Retry-After` (up to two minutes, else 10 s then 30 s); three refusals in a row open
+that provider's circuit for ten minutes, and its remaining cells are recorded `unmeasured` with the
+reason. Run `discover --retry-unmeasured` after the rest period to fill only those cells. **There is
+no other route to a number for a provider that will not answer** — no proxying, no `User-Agent`
+variation — because a figure obtained by defeating a vendor's limiter measures the workaround. arXiv
+asks for one request per three seconds on one connection, which is what `pacing.POLICIES` enforces and
+what the campaign's pacer reads.
+
+**OpenAlex is billed by the search.** The held-out `discover` asks OpenAlex for roughly two searches
+per query per arm; at $1 per 1,000 searches a 200-query campaign is cents, but the key's daily
+allowance is real. A run that exhausts it records `rate_limited` or `rejected` for OpenAlex and stops
+asking; resume after the UTC day turns.
+
+**What the held-out set may and may not be used for.** It confirms decisions frozen before it was
+read. It is *spent* for any decision later tuned on it: a change to the plan, the weights or the
+reranker configuration chosen by reading its results needs a new held-out set (v3), authored and
+frozen first (`python -m tools.free_stack_split freeze`), not a reuse of this one. A `contradicted`
+verdict goes to the founders with the numbers; nothing in the plan changes on the tool's authority.
 
 ### The two outbound pacing controls, and what moves them
 

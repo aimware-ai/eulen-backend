@@ -58,7 +58,7 @@ from typing import Any, Final
 import instructor
 import json_repair
 import openai
-from instructor.core.exceptions import InstructorRetryException
+from instructor.core.exceptions import IncompleteOutputException, InstructorRetryException
 from pydantic import BaseModel, ValidationError
 
 from eulen.inference.client import (
@@ -192,18 +192,28 @@ class StructuredOutput:
                 extra={"model_purpose": request.purpose.value},
             )
             return await self._retry(request, response_model, discarded=())
-        except InstructorRetryException as invalid:
-            # The route accepted the mode and the answer did not validate. That attempt's
-            # tokens were spent and thrown away — platform cost, not the student's.
+        except (InstructorRetryException, IncompleteOutputException) as invalid:
+            # The route accepted the mode and the answer was unusable: it did not validate, or
+            # it was cut off at the output limit. Either way that attempt's tokens were spent
+            # and thrown away — platform cost, not the student's.
+            #
+            # A cut-off answer is not a separate class of failure to this stack. It used to
+            # escape untyped — `instructor` raises `IncompleteOutputException` rather than
+            # wrapping it as it does a validation failure — through `Router.classify`, whose
+            # contract is that classification "degrades, it never fails a turn", and ended the
+            # student's turn. Measured: about one router call in thirty on the shipping route.
             discarded = _discarded_usage(invalid)
+            cut_off = isinstance(invalid, IncompleteOutputException)
+            reason = "was cut off at the output limit" if cut_off else "did not validate"
             if not allow_retry:
                 raise StructuredOutputError(
-                    f"The structured response did not validate as {response_model.__name__}, "
+                    f"The structured response {reason} as {response_model.__name__}, "
                     "and no retry was allowed.",
                     discarded=discarded,
                 ) from invalid
             logger.info(
-                "Structured response failed validation; retrying in JSON-object mode",
+                "Structured response %s; retrying in JSON-object mode",
+                reason,
                 extra={"model_purpose": request.purpose.value},
             )
             return await self._retry(request, response_model, discarded=discarded)
@@ -274,7 +284,9 @@ class StructuredOutput:
         )
 
 
-def _discarded_usage(error: InstructorRetryException) -> tuple[Usage, ...]:
+def _discarded_usage(
+    error: InstructorRetryException | IncompleteOutputException,
+) -> tuple[Usage, ...]:
     """Token counts from an attempt whose output was thrown away (§18.9 Group B).
 
     Read defensively: the attribute is the library's, not Eulen's, and an absent or

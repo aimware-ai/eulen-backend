@@ -56,6 +56,10 @@ from tools.paths import REPOSITORY_ROOT, fingerprint
 
 OUTPUT_DIRECTORY: Final = REPOSITORY_ROOT / "eval/launch/free-stack-v2"
 
+AD_HOC_TERMS: Final = REPOSITORY_ROOT / "eval/papers/free-stack-translation-terms.json"
+"""The tuning campaign's English term sets for the 50 Arabic tuning questions, produced by a prompt
+of the harness's own outside `MeteredInference.Turn` — what the shipping router is compared with."""
+
 LATENCY_RESAMPLES: Final = 2_000
 """Resamples for the quantile intervals. A quantile's bootstrap re-sorts each resample, so it costs
 several times a mean's; two thousand keep a percentile interval's ends stable to a few per cent of
@@ -141,8 +145,10 @@ CONFIRMATORY: Final[tuple[Contrast, ...]] = (
 
 
 def now() -> datetime:
-    """The instant every record this tool writes is stamped with — one seam, so a reproduction
-    test can hold time still."""
+    """The instant a report of a split with no recorded run is stamped with.
+
+    A report is otherwise stamped with the latest run it was computed from (`stamp`), so
+    regenerating it from the same evidence gives the same bytes without holding time still."""
     return datetime.now(UTC)
 
 
@@ -711,10 +717,60 @@ def router(corpus: Corpus) -> dict[str, Any]:
             }
         entry["calls_per_query"] = rounded(len(usage) / len(events), 3)
         report[language] = entry
+    comparison = ad_hoc_comparison(corpus)
+    if comparison is not None:
+        report["compared_with_the_ad_hoc_prompt"] = comparison
     return report
 
 
+def ad_hoc_comparison(corpus: Corpus) -> dict[str, Any] | None:
+    """The shipping router's term sets against the ad hoc prompt's, question for question.
+
+    The tuning campaign's translated-arm result rested on the ad hoc terms. If the shipping router
+    produces materially different terms for the same questions, that result described a system
+    nobody ships; if it produces the same ones, the result stands. Only the tuning split has both.
+    """
+    if corpus.split is not data.Split.TUNING or not corpus.router or not AD_HOC_TERMS.exists():
+        return None
+    stored = json.loads(AD_HOC_TERMS.read_text(encoding="utf-8"))
+    ad_hoc = {str(item["query_id"]): item for item in stored["items"]}
+
+    def tokens(*groups: Sequence[str]) -> set[str]:
+        return {word.casefold() for group in groups for term in group for word in term.split()}
+
+    overlaps: list[float] = []
+    same_yield = 0
+    for event in corpus.router:
+        item = ad_hoc.get(str(event["query_id"]))
+        if item is None:
+            continue
+        decision = event["decision"]
+        theirs = tokens(item["terms"], item["phrases"])
+        ours = tokens(decision["retrieval_terms"], decision["retrieval_phrases"])
+        overlaps.append(len(theirs & ours) / len(theirs | ours) if theirs | ours else 1.0)
+        same_yield += bool(theirs) == bool(ours)
+    if not overlaps:
+        return None
+    mean, low, high = stats.mean_interval(overlaps)
+    return {
+        "queries": len(overlaps),
+        "mean_token_overlap": {"mean": rounded(mean), "low": rounded(low), "high": rounded(high)},
+        "both_produced_terms_or_both_did_not": same_yield,
+        "reading": (
+            "Jaccard overlap of the lower-cased word sets of the terms and phrases the two "
+            "produced for the same question. 1.0 is the same vocabulary; the ad hoc prompt is "
+            "`tools.free_stack_translation.TERM_PROMPT`."
+        ),
+    }
+
+
 # --------------------------------------------------------------------- assembly ---
+
+
+def stamp(corpus: Corpus) -> str:
+    """When the evidence this report reads was last produced: the latest run's start."""
+    started = [str(run["started_at"]) for run in corpus.runs]
+    return max(started) if started else now().isoformat()
 
 
 def provenance(corpus: Corpus) -> dict[str, Any]:
@@ -748,7 +804,7 @@ def build(split_: data.Split) -> dict[str, Any]:
     held_out = split_ is data.Split.HELD_OUT
     document: dict[str, Any] = {
         "_set": "free-stack-v2-report",
-        "_at": now().isoformat(),
+        "_at": stamp(corpus),
         "split": split_.value,
         "_what": (
             "Held-out evaluation of the free academic stack: pre-registered tests (Holm-adjusted), "
