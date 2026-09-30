@@ -122,6 +122,27 @@ def test_the_table_is_internally_consistent() -> None:
             assert row.daily_calls > 0
 
 
+async def test_the_openalex_allowance_is_the_one_row_an_operator_can_raise(
+    redis: RedisConnection,
+) -> None:
+    """The retrieval plan asks OpenAlex on every academic turn, so its $1 a day is the plan's
+    capacity; money removes that ceiling, and the operator chooses the number
+    (`openalex_daily_search_calls`). Nothing else in the table moves, and the default is the
+    table's own."""
+    from eulen.knowledge.runtime import build_provider_pacer
+
+    fuse = cast(Any, None)
+
+    raised = build_provider_pacer(redis, fuse, openalex_daily_calls=26_000)
+    default = build_provider_pacer(redis, fuse)
+
+    assert raised.policy("openalex").daily_calls == 26_000
+    assert default.policy("openalex").daily_calls == POLICIES["openalex"].daily_calls == 900
+    for vendor in KNOWN_VENDORS - {"openalex"}:
+        assert raised.policy(vendor) == POLICIES[vendor]
+    assert raised.policy("openalex").rate_per_second == POLICIES["openalex"].rate_per_second
+
+
 def test_an_unknown_vendor_is_refused_rather_than_defaulted() -> None:
     """A provider added without a row would be unpaced, which is the defect the table closes."""
     with pytest.raises(UnknownProviderError):

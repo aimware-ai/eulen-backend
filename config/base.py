@@ -1061,6 +1061,19 @@ class AppSettings(BaseSettings):
     """OpenAlex credential. Metered since February 2026, so this is a real cost line
     rather than a free source (§10.7.2)."""
 
+    openalex_daily_search_calls: int = Field(default=900, gt=0)
+    """OpenAlex searches the fleet may make per UTC day, before pacing refuses the rest (§32.73).
+
+    **Sized for the $1 a day OpenAlex grants a key, and the one number the retrieval plan's
+    capacity turns on.** The plan asks OpenAlex on every academic turn — twice on an Arabic one,
+    once in English and once in Arabic — at about 1.3 searches a call, so 900 covers roughly 350
+    Arabic or 700 English turns a day. Past that OpenAlex is refused, the plan degrades to Crossref
+    alone, and the page a student sees is measurably worse (`eval/launch/free-stack-v2/
+    decision.json`, `operations.capacity`). Each search costs $0.001, so the allowance is a budget
+    you choose rather than a wall: 10 000 Arabic turns a day is about $26 (set this to 26 000), and
+    the spend fuse (`SPEND_CEILINGS_USD`) still bounds the day. Raise it with the load, not after
+    `academic_paced_out` starts naming `openalex-en`."""
+
     springer_nature_api_key: str | None = None
     """Springer Nature free-tier credential (§10.7)."""
 

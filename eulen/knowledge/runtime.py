@@ -34,7 +34,7 @@ rather than an inconsistency.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Final
 
@@ -137,15 +137,24 @@ def build_host_throttle(settings: AppSettings, redis: RedisConnection) -> HostTh
     )
 
 
-def build_provider_pacer(redis: RedisConnection, fuse: SpendFuse) -> pacing.ProviderPacer:
+def build_provider_pacer(
+    redis: RedisConnection, fuse: SpendFuse, *, openalex_daily_calls: int | None = None
+) -> pacing.ProviderPacer:
     """§32.73's gate, built in exactly one place.
 
     Same reasoning as `build_host_throttle`: §33.1's evaluation harness paces its own provider
     calls with the object the request path uses, from the same policy table, rather than from
     a copy of the numbers. A harness that paced itself differently from the product would be
     measuring a limit the product does not have.
+
+    `openalex_daily_calls` overrides OpenAlex's allowance alone, because it is the one ceiling the
+    retrieval plan's capacity turns on and money removes (`openalex_daily_search_calls`); every
+    other row is the table's.
     """
-    return pacing.ProviderPacer(redis, fuse=fuse)
+    policies = dict(pacing.POLICIES)
+    if openalex_daily_calls is not None:
+        policies["openalex"] = replace(policies["openalex"], daily_calls=openalex_daily_calls)
+    return pacing.ProviderPacer(redis, policies=policies, fuse=fuse)
 
 
 def disabled_providers(settings: AppSettings) -> frozenset[str]:
@@ -261,7 +270,9 @@ def build_knowledge_runtime(
     )
     resolver = LanguageResolver(arabic_ratio=settings.arabic_verification_ratio)
     policy = build_fetch_policy(settings)
-    pacer = build_provider_pacer(redis, metering.fuse)
+    pacer = build_provider_pacer(
+        redis, metering.fuse, openalex_daily_calls=settings.openalex_daily_search_calls
+    )
     disabled = disabled_providers(settings)
     # A vendor Eulen has no catalogued price for is never called on a student's behalf
     # (§18.3): without one the scraper is unconfigured, so the paper rung reports `absent`
