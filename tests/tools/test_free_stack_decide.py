@@ -524,3 +524,13 @@ def test_no_decision_is_made_when_no_configuration_passes_the_operational_gates(
 
     assert document["decision"]["decided"] is False
     assert "gates" in document["decision"]["reason"]
+
+
+def test_the_v1_replication_says_why_it_cannot_be_measured() -> None:
+    """The tuning campaign never asked OpenAlex in English: its translated arm reused OpenAlex's
+    Arabic list, so there is nothing to compare and the report must not print a zero difference."""
+    result = decide.replication_v1()
+
+    assert result["measured"] is False
+    assert "never asked" in result["reason"]
+    assert result["queries"] >= 2

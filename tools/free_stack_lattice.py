@@ -135,9 +135,26 @@ def lattice() -> tuple[Config, ...]:
     return tuple(configs)
 
 
+EXTENSIONS: Final[Mapping[str, Config]] = {
+    f"A4+{source}": Config(
+        name=f"A4+{source}",
+        primary=NAMED["A4"].primary | {source},
+        fallback=FALLBACKS[0],
+    )
+    for source in ("doaj-en", "doaj-ar", "arxiv-en", "springer-en", "pubmed-en")
+}
+"""The winning hybrid with one more source each (pre-registration deviation L10).
+
+Added after the reranked results showed DOAJ positive beside OpenAlex and Crossref on the reranked
+page while the hybrid, which has no DOAJ, was best: a provider parked on the strength of a result in
+another configuration is parked on nothing. Each is the chosen configuration plus one source, scored
+by the same rule, so a provider stays parked only if adding it to the plan that ships does not
+help."""
+
+
 def everything() -> tuple[Config, ...]:
-    """The lattice and the named configurations — the pages every query is scored on."""
-    return (*NAMED.values(), *lattice())
+    """The lattice, the named configurations and the extensions: every page a query is scored on."""
+    return (*NAMED.values(), *EXTENSIONS.values(), *lattice())
 
 
 def source_cells(record: QueryRecord) -> dict[str, Cell]:
@@ -222,6 +239,7 @@ __all__ = [
     "AR_SOURCES",
     "CONFIRMATORY",
     "EN_SOURCES",
+    "EXTENSIONS",
     "FALLBACKS",
     "NAMED",
     "SOURCES",

@@ -476,7 +476,7 @@ async def run_lattice(
     if settings.database_url is None:
         print("unrunnable: DATABASE_URL is not set, so there is nowhere to run")  # noqa: T201
         return 2
-    known = {**lattice.NAMED, **{config.name: config for config in lattice.lattice()}}
+    known = {config.name: config for config in lattice.everything()}
     unknown = [name for name in configs if name not in known]
     if unknown:
         print(f"unrunnable: no such configuration: {unknown}")  # noqa: T201

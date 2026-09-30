@@ -890,6 +890,17 @@ def replication_v1() -> dict[str, Any]:
     )
     if len(members) < 2:
         return {"measured": False}
+    if all(arabic[q] == english[q] for q in members):
+        return {
+            "measured": False,
+            "reason": (
+                "the v1 translated arm's OpenAlex list is the `after` arm's Arabic one "
+                "(`tools/free_stack_translation.py`: the campaign's own OpenAlex Arabic results "
+                "plus four providers asked live in translated terms), so OpenAlex was never asked "
+                "in English in v1 and the contrast has nothing to compare"
+            ),
+            "queries": len(members),
+        }
     en_v = [float(grades.score(q, english[q]).get(PRIMARY)) for q in members]
     ar_v = [float(grades.score(q, arabic[q]).get(PRIMARY)) for q in members]
     return {

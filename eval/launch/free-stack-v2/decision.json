@@ -572,21 +572,9 @@
     "preregistration_sha256": "dbdf5968faf4da410d2d04bd9051490ad99a8a597cea0fcb052df460cd0d4cca"
   },
   "replication_v1": {
-    "english_minus_arabic": {
-      "difference": 0.0,
-      "high": 0.0,
-      "low": 0.0,
-      "minimum_detectable": 0.0,
-      "n": 47,
-      "p_value": 1.0,
-      "sd": 0.0
-    },
-    "means": {
-      "arabic": 0.4472,
-      "english": 0.4472
-    },
-    "measured": true,
-    "queries": 47
+    "measured": false,
+    "queries": 47,
+    "reason": "the v1 translated arm's OpenAlex list is the `after` arm's Arabic one (`tools/free_stack_translation.py`: the campaign's own OpenAlex Arabic results plus four providers asked live in translated terms), so OpenAlex was never asked in English in v1 and the contrast has nothing to compare"
   },
   "reranked": {
     "D4_english_query_minus_question": {

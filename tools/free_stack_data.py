@@ -97,6 +97,7 @@ POOL_STAGES: Final[tuple[str, ...]] = (
     "-lattice",
     "-lattice-english",
     "-lattice-english-rest",
+    "-extensions",
     "-reranked",
 )
 """The graded pool's files, in the order they were added. The first is the held-out round's; each

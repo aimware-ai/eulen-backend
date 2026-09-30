@@ -195,4 +195,59 @@ uv run python -m tools.free_stack_decide --split heldout                        
 
 *(Append-only. Each entry: the date, what differed, why, and which numbers it touches.)*
 
-None recorded at the time of writing.
+**L1 — 2026-09-30, the family has 132 pages per query, not 127.** §4 counted the lattice (63 primary
+subsets × two fallbacks = 126) plus A0; A1–A5 are named configurations beside it, so the pages scored
+per query are 126 + 6 = 132 (`tools.free_stack_lattice.everything`). Touches nothing decided.
+
+**L2 — 2026-09-30, the held-out round's files were closed and the close-out writes beside them.** The
+first close-out grades were appended to `grades-heldout.jsonl`, which the round's report had been
+computed from; the appended lines were moved to `grades-heldout-close-out.jsonl` and the round's file
+restored to the bytes it was published with (sha256 `aaaa72f8…80e0e`, pinned in
+`tests/tools/test_free_stack_v2_evidence.py` with the round's ranked, router and pool files). The
+`english` arm's 172 call lines were appended to `calls-heldout.jsonl` — the only change to it, tested
+— and the round's report reads only the round's arms. The round's reported numbers are unchanged.
+
+**L3 — 2026-09-30, pool files are staged, and a defect in the round's pool was found and closed.** The
+round's pool was made under the language check production then had, which hid English works a provider
+labelled Arabic (DOAJ's Arabic-journal articles among them); those works are on the ungated pages and
+were in no pool file, so they could not be graded and did not show up as ungraded. Twelve such works for
+English questions were pooled (`works-heldout-lattice-english-rest.jsonl.gz`) and graded. Pool files
+hold only what earlier stages did not; `works-heldout-reranked.jsonl.gz` was written four times as the
+reranked pages grew, all before it was first committed.
+
+**L4 — 2026-09-30, the English questions were completed, by reading §8 on the page §5 names.** §8's
+trigger was written on "the 21 fully graded English questions" without naming the page. On the fused
+page it did not fire (the chosen English configuration *is* the best English configuration). On the
+reranked page — §5's primary metric, and the page a student sees — the same 22 questions gave the
+chosen plan against the English plan as shipped −0.012 [−0.053, +0.029]: the data could not rule out that
+English students were worse off by more than δ, which is what the trigger exists to catch. The whole
+pool of the remaining 78 English questions was therefore graded (6 478 pairs, $0.13), and all 100
+English questions are scored. Result: +0.0385 [+0.0166, +0.0614] on the reranked page (chosen better),
+and +0.134 on the fused page. Touches: the English questions' n (21 → 100).
+
+**L5 — 2026-09-30, D5's rule result was not applied to production.** The rule — keep credibility ordering
+only if the lower bound of (refined − unrefined) is at least +0.005 — gave *remove*: the difference is
++0.0008 [−0.0049, +0.0064] on the chosen configuration's reranked page, a null, not a harm. The ordering
+is a founder-decided heuristic (`EULEN_UX_BLUEPRINT.md` §12.7, architecture §10.7), outside what was
+delegated for this work, and overriding it on a null gains only one database round trip per turn. It is
+kept, and the finding is the founders' to act on.
+
+**L6 — 2026-09-30, R1 could not be measured.** The tuning campaign's translated arm reused OpenAlex's
+Arabic list (`tools/free_stack_translation.py`); OpenAlex was never asked in English in v1, so its two
+lists are identical for all 50 questions. `decision.json` says so and prints no difference.
+
+**L7 — 2026-09-30, the lattice ranking does not record the un-reranked order.** The first 25 lines do;
+running the ranking stage twice per triple doubled its cost for an order the replay already gives
+(`tests/tools/test_free_stack_replay.py` holds the replay to the real stage on Postgres), so the rest do
+not.
+
+**L8 — 2026-09-30, A4's named fallback is not used.** §4 gave A1–A4 the fallback `openalex-ar` + `doaj-ar`.
+A4's primary set already contains a measured Arabic-native source for every question, so its fallback is
+never consulted, and `decision.json` records `fallback: []`. Production's Arabic-native source is
+OpenAlex only (`plans.NATIVE`), because DOAJ is parked.
+
+**L9 — 2026-09-30, the reranked page governed the selection, as registered, and differed from the fused
+one.** Phase 1 (fused page) chose `L1:openalex+crossref`; the reranked page chose A4
+(`openalex-en`, `crossref-en`, `openalex-ar`), non-inferior set `{A4}`, every leave-one-discipline-out
+fold agreeing. §7 says the reranked choice governs, and it does. Reported so the fused-page result is not
+mistaken for the decision.

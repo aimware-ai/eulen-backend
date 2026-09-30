@@ -76,7 +76,7 @@ def test_the_lattice_is_every_primary_subset_crossed_with_two_fallbacks() -> Non
     assert len({config.name for config in configs}) == len(configs)
     assert all(config.primary <= set(lattice.EN_SOURCES) for config in configs)
     assert {config.fallback for config in configs} == set(lattice.FALLBACKS)
-    assert len(lattice.everything()) == 6 + 126
+    assert len(lattice.everything()) == 6 + 5 + 126
 
 
 def test_the_named_configurations_are_the_preregistered_ones() -> None:
@@ -96,6 +96,24 @@ def test_the_named_configurations_are_the_preregistered_ones() -> None:
     assert named["A4"].primary == {"openalex-en", "crossref-en", "openalex-ar"}
     assert lattice.CONFIRMATORY == ("A5", "A1", "A2", "A3", "A4")
     assert not any(config.gated for name, config in named.items() if name != "A0")
+
+
+def test_each_extension_is_the_winning_hybrid_with_one_more_source() -> None:
+    """A provider parked beside one configuration but never tried beside the shipping one is parked
+    on nothing, so each is added to the hybrid and scored by the same rule."""
+    hybrid = lattice.NAMED["A4"].primary
+
+    assert set(lattice.EXTENSIONS) == {
+        "A4+doaj-en",
+        "A4+doaj-ar",
+        "A4+arxiv-en",
+        "A4+springer-en",
+        "A4+pubmed-en",
+    }
+    for extension in lattice.EXTENSIONS.values():
+        assert hybrid < extension.primary
+        assert len(extension.primary - hybrid) == 1
+        assert not extension.gated
 
 
 def test_a_configurations_size_counts_providers_not_sources() -> None:
