@@ -210,7 +210,9 @@ event. There is no second alerting system.
 | Cost-ledger reconciliation | Any `error` | Tinybird lost appends, or a line was written outside the ledger (§25.2) | `tools.reconcile_invoice` for the month, then compare the day's `ledger_lines` with the stream by `purpose` |
 | Spend fuse (`eulen.accounts.fuse`) | Half: `warning`; four-fifths and the ceiling: `error` | An account spending towards its daily ceiling (§18.11). A trip closes it until 00:00 UTC — the capabilities it serves degrade as if absent | Read the day's `ledger_lines` for the account by `purpose` and `cause`. Growth: raise `SPEND_CEILINGS_USD` for it. A loop or defect: fix it and let the day turn |
 | Retrieval `error`-state share | > 10% | A source failing quietly (§10.11) | Check the capability-state distribution in the snapshot; `error` is never `empty` |
-| Academic provider answer time | A provider's `academic_call_ms` drifting up | A vendor slowing before it fails (C4). The `Academic fan-out complete` line carries, per provider, `academic_call_ms` (the vendor's own answer time), `academic_wait_ms` (the time Eulen's pacer made it wait) and `academic_failures` (the exception class of each provider that failed — `ProviderRateLimitedError` is a vendor asking to be left alone, `ProviderRejectedError` a credential or identity fault). A provider absent from a map never reached that phase | Compare with the campaign's `latency` block (`eval/launch/free-stack-v2/heldout.json`). A rising `academic_wait_ms` with a flat `academic_call_ms` is Eulen's pacing, not the vendor |
+| Academic provider answer time | A provider's `academic_call_ms` drifting up | A vendor slowing before it fails (C4). The `Academic fan-out complete` line carries, per provider, `academic_call_ms` (the vendor's own answer time), `academic_wait_ms` (the time Eulen's pacer made it wait) and `academic_failures` (the exception class of each provider that failed — `ProviderRateLimitedError` is a vendor asking to be left alone, `ProviderRejectedError` a credential or identity fault). Every map is keyed `provider-language` (`openalex-en`, `openalex-ar`, `crossref-en`) — one key per call, since an Arabic question asks OpenAlex twice. `academic_paced_out` lists the calls Eulen's pacer refused. A provider absent from a map never reached that phase | Compare with the campaign's `latency` block (`eval/launch/free-stack-v2/heldout.json`). A rising `academic_wait_ms` with a flat `academic_call_ms` is Eulen's pacing, not the vendor |
+| Candidate language relabels | A sustained rise in `language_corrections` (e.g. `{"ar->en": n}`) | A provider's language labels getting worse (C4). `Candidate languages resolved from their own text` is logged once per ranking with the count of works whose label was corrected, by `declared->resolved`. Nothing is dropped for language; a relabel only changes the text-search configuration a work is chunked under | Nothing on its own. Compare the rate against the campaign's `language_check_failed` counts; OpenAlex's `ar->en` is the known, expected one |
+| Routing decision | `router_latency_ms`, `router_needs_retrieval`, `router_language_from_model` | The router's own behaviour (C4). `Routing classified` carries its latency, whether it asked for retrieval, the terms and phrases it produced, the language it reported and whether the model or the script measure supplied it | A `router_needs_retrieval` false rate far above the 18.5 % the held-out round measured, or a p50 far above ≈ 7 s, is the router changing — `FREE_STACK_RETRIEVAL_FINAL_REPORT.md` §13.8 |
 | Cached-vs-uncached ratio | Falling | A prefix-cache regression — a silent cost increase (§9.4) | Look for a prepended message; §32.32 requires auxiliary calls to append |
 | Queue depth / in-flight | Rising | Capacity pressure (§20) | Re-run `tools.load_test`; the semaphore is sized on measured numbers |
 | OCR routing rate / parse confidence | Moving together | The ingestion cost model drifting (§10.3.3) | Confidence falling with a flat routing rate is a parser regression, not a triage one |
@@ -904,9 +906,11 @@ measured.
 | The router | `python -m tools.free_stack_router --split heldout` | `router-heldout.jsonl` — `Router.classify` inside `MeteredInference.turn`, on a scratch database |
 | Providers | `python -m tools.free_stack_v2 discover --split heldout` | `calls-heldout.jsonl` — every call: outcome, timing, HTTP, works with signals |
 | Fill gaps | `… discover --split heldout --retry-unmeasured` | appends only the cells that were refused or skipped |
-| Grading pool | `python -m tools.free_stack_v2 pool --split heldout` | `works-heldout.jsonl.gz` |
-| Grades | `python -m tools.free_stack_v2 grade --split heldout` | `grades-heldout.jsonl` (resumable; `-1` is regraded) |
+| Grading pool | `python -m tools.free_stack_v2 pool --split heldout [--stage …]` | `works-heldout*.jsonl.gz` — one file per stage (`initial`, `lattice`, `lattice-english`, `lattice-english-rest`, `reranked`), each holding only the works earlier stages did not, so a stage never rewrites a committed file |
+| Grades | `python -m tools.free_stack_v2 grade --split heldout` | `grades-heldout.jsonl` (resumable; `-1` is regraded). `--languages ar\|en\|both [--scope all] [--whole-pool]` grades only the pairs the language-agnostic family reads, into `grades-heldout-close-out.jsonl` |
 | Ranking | `python -m tools.free_stack_rank --split heldout` | `ranked-heldout.jsonl` — the shipping reranker over the shipping shortlist |
+| Lattice ranking | `python -m tools.free_stack_rank --split heldout --lattice --configs A4,… --variants question --languages ar\|en` | `ranked-lattice-heldout.jsonl` — named configurations of the language-agnostic family through the real ranking stage and the hosted reranker (needs Postgres and Redis: `DATABASE_URL`, `REDIS_URL`) |
+| Decision | `python -m tools.free_stack_decide --split heldout` | `eval/launch/free-stack-v2/decision.json` — the pre-registered selection, from committed evidence, offline; CI regenerates it and fails on a difference |
 | Report | `python -m tools.free_stack_report --split heldout` | `eval/launch/free-stack-v2/heldout.json` |
 | Fingerprints | `python -m tools.free_stack_manifest write` | `MANIFEST.json` |
 
@@ -926,6 +930,13 @@ what the campaign's pacer reads.
 per query per arm; at $1 per 1,000 searches a 200-query campaign is cents, but the key's daily
 allowance is real. A run that exhausts it records `rate_limited` or `rejected` for OpenAlex and stops
 asking; resume after the UTC day turns.
+
+**In production OpenAlex is the capacity constraint of the retrieval plan** (`FREE_STACK_RETRIEVAL_FINAL_REPORT.md`
+§13.8). Every question asks it in English and an Arabic question once more in Arabic. The daily
+allowance is `OPENALEX_DAILY_SEARCH_CALLS` (default 900 — the $1/day free allowance less 10%); when it is
+spent the pacer refuses OpenAlex, the turn retrieves from Crossref alone and `academic_paced_out` names
+the refusal. At 10,000 turns a day the default serves ≈ 7% of turns with OpenAlex; serving all of them
+costs ≈ $12.83 a day (`decision.json`, `operations.capacity`). Raise the setting to buy participation.
 
 **What the held-out set may and may not be used for.** It confirms decisions frozen before it was
 read. It is *spent* for any decision later tuned on it: a change to the plan, the weights or the
@@ -971,7 +982,7 @@ as *background* and can never spend the reserve a turn needs.
 
 | Vendor | Rate | Burst | Daily | Basis |
 |---|---|---|---|---|
-| OpenAlex | 1/s | 2 | 900 | $1/day ÷ $0.001 a search, less 10% |
+| OpenAlex | 1/s | 2 | 900 (`OPENALEX_DAILY_SEARCH_CALLS`) | $1/day ÷ $0.001 a search, less 10% |
 | DOAJ | 1/s | 2 | — | their 2/s "system-wide", halved for the ambiguity |
 | Crossref | 1/s | 2 | — | no published figure; §21.4's norm |
 | PubMed | 3/s | 2 | — | their unkeyed 3/s |

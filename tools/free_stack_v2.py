@@ -855,11 +855,6 @@ def pool(split_: data.Split, stage: str = "") -> int:
             for cell in record.cells("before").values():
                 keys.update(work.key for work in cell.works[: data.PAGE])
             wanted[query_id] = keys
-    elif stage == "-extensions":
-        year = discovery_year(split_)
-        configs = tuple(lattice.EXTENSIONS.values())
-        for query_id in sorted(calls):
-            wanted[query_id] = lattice.keys_on_pages(calls[query_id], configs, now_year=year)
     elif stage in ("-lattice", "-lattice-english", "-lattice-english-rest"):
         year = discovery_year(split_)
         configs = lattice.everything()
@@ -1130,7 +1125,6 @@ def main(argv: list[str] | None = None) -> int:
             "lattice",
             "lattice-english",
             "lattice-english-rest",
-            "extensions",
             "reranked",
         ],
         default="initial",
@@ -1181,7 +1175,6 @@ def main(argv: list[str] | None = None) -> int:
                 "lattice": "-lattice",
                 "lattice-english": "-lattice-english",
                 "lattice-english-rest": "-lattice-english-rest",
-                "extensions": "-extensions",
                 "reranked": "-reranked",
             }[arguments.stage],
         )

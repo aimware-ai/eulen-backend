@@ -253,7 +253,8 @@ async def _classify(
         "language": row.language,
         "recorded_at": datetime.now(UTC).isoformat(),
         "decision": decision.model_dump(mode="json"),
-        "degraded": decision == routing.RoutingDecision.unavailable(),
+        "degraded": decision.model_copy(update={"detected_language": None})
+        == routing.RoutingDecision.unavailable(),
         "latency_ms": latency_ms,
         "usage": usage,
         "credits_all_calls": charged,

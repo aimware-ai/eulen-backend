@@ -714,7 +714,7 @@ async def test_an_english_record_labelled_arabic_is_kept_and_stored_as_english(
 
     assert outcome.state is CapabilityState.OK
     quoted = " ".join(passage.text for passage in outcome.passages)
-    assert "ggplot" in quoted
+    assert "Elegant graphics" in quoted
     assert "التعليم الإلكتروني" in quoted
     assert await stored_language(database, "ggplot2") == "en"
     assert await stored_language(database, "أثر التعليم الإلكتروني") == "ar"

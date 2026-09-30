@@ -1,8 +1,14 @@
 # Free Academic Stack — final report
 
-**Status: CLOSED — amended 2026-09-29 (C1) and 2026-09-30 (C4).**
+**Status: CLOSED — amended 2026-09-29 (C1) and 2026-09-30 (C4, closed out the same day — see §13).**
 
-**C4 (2026-09-30) ran the held-out round this report said did not exist — see §12 — and it does not reproduce the Arabic result below.** On 96 held-out Arabic queries the production plan scored nDCG@10 0.285 against 0.431 for the stack it replaced (−0.146 [−0.221, −0.069], *contradicted*), and DOAJ's contribution is negative in both languages. Every figure in §1–§11 is unchanged and is a tuning-set figure; a founder decision on the Arabic plan is open (§12.7).
+**C4 (2026-09-30) ran the held-out round this report said did not exist — §12 — and it did not reproduce
+the Arabic result below. §13 resolves it.** The production plan scored nDCG@10 0.285 against 0.431 for the
+stack it replaced on 96 held-out Arabic queries. The cause was not the providers: a language check
+dropped every English work from an Arabic question's results. Retrieval is now language-agnostic — the
+student's language no longer constrains the language of the sources — and on the held-out questions the
+shipping plan scores 0.437 against 0.233 (fused page) and 0.657 against 0.468 (the page a student sees).
+Every figure in §1–§11 is unchanged and is a tuning-set figure.
 
 **One item this report left open has since been investigated to a root cause and fixed.** DOAJ
 retrieval (§3, §10.2) is resolved: the refusal was this repository's own `User-Agent`, not a
@@ -499,7 +505,7 @@ terms for the same 50 Arabic tuning questions (46 of 50 agree on whether any ter
 tuning campaign's translated-arm result rested on the ad hoc prompt; the held-out result rests on the
 shipping router.
 
-### 12.7 Open for the founders (nothing below was changed unasked)
+### 12.7 Open for the founders (nothing below was changed unasked) — status after §13
 
 1. **T1 and T3 contradicted** — keep, revert or re-tune the Arabic plan; DOAJ's negative contribution
    in both languages is the largest single factor.
@@ -511,3 +517,112 @@ shipping router.
 4. The router skips retrieval for 18.5 % of held-out questions, adds a p50 of ≈ 7 s per turn, and can
    run away to its output ceiling.
 5. §10.7's credibility refinement slightly lowers Arabic nDCG on this evidence.
+
+**Status after §13.** (1) resolved — the plan was replaced, on a pre-registered rule (§13.3). (2) resolved
+— all 100 English questions are graded (§13.5). (3) resolved — `detected_language` is filled from the
+message's script (§13.6). (4) still the founders' — §13.8. (5) measured again: +0.0008 [−0.0049, +0.0064],
+a null, and kept (§13.7).
+
+## 13. C4 closed — retrieval that does not depend on the student's language (2026-09-30)
+
+### 13.1 What was wrong, and the principle that replaced it
+
+§12's Arabic failure was a defect, not a verdict on the providers. Before C4 every candidate returned for
+an Arabic question was checked against the question's language, and a work whose own text was English was
+**dropped**. Most scholarship is English, so the check removed the strongest evidence an Arabic student
+could have been given. It also hid the defect: the dropped works were in no pool file, so they could not be
+graded and did not appear as ungraded (twelve such works for English questions were found the same way and
+graded — deviation L3).
+
+The principle now in force (architecture §10.7, `eulen/knowledge/external/plans.py`): **the student's
+language decides how Eulen understands the question and how it answers; it does not decide which language
+the sources are in.** The router gives an English representation of the question; the same providers are
+asked in English whatever the question's language; the best papers are retrieved wherever they are
+written; the answer is written in the student's language. An Arabic question also asks one Arabic-native
+source (OpenAlex), because the evidence shows it finds regional work the English representation does not.
+A work's language is *resolved* from its own text (`LanguageResolver`) — a mislabelled work is relabelled
+and kept, and logged (`language_corrections`) — never dropped.
+
+### 13.2 Design and its guard rails
+
+Designed and frozen before any score was computed:
+`eval/papers/FREE_STACK_LANGUAGE_AGNOSTIC_PREREGISTRATION.md` (configurations A0–A5 and a 126-page
+lattice, nDCG@10 with the pooled ideal, paired bootstrap, Holm, leave-one-discipline-out, δ = 0.02, the
+fewest-sources rule). Eleven dated deviations (L1–L11) are appended there. The 7,826 grades the round had
+already paid for were reused; the close-out graded only what a pre-registered rule needed — 6,478 pairs
+for the English questions (≈ $0.13, L4), the works the old check had hidden (L3) and 28 pairs for L10.
+Every file the §12
+report reads is byte-identical to what it was published with (sha256-pinned in
+`tests/tools/test_free_stack_v2_evidence.py`).
+
+### 13.3 The decision
+
+Rule: among configurations statistically non-inferior to the best, the fewest sources; the reranked page
+governs (it is what a student sees). `eval/launch/free-stack-v2/decision.json`, regenerated by
+`uv run python -m tools.free_stack_decide --split heldout` and run in CI.
+
+| Arabic, held-out | fused page (n = 100) | reranked page (n = 95) |
+|---|---|---|
+| A0 — the plan as shipped in §12 | 0.2328 | 0.4681 |
+| **A4 — OpenAlex-en + Crossref-en, plus OpenAlex-ar** | **0.4370** | **0.6567** |
+| A4 − A0 | +0.2042 [+0.1656, +0.2421], Holm p = 0.001 | +0.1886 [+0.1395, +0.2381] |
+
+A4 is the best reranked configuration, every leave-one-discipline-out fold chooses it, and it is the plan
+in production. The fused page preferred the two-provider `L1:openalex+crossref`; the reranked page, which
+governs, preferred A4 (L9). The 95 is A0's page, which the §12 round ranked for the Arabic questions whose
+pools were complete then; it cannot be re-run under a check production no longer has (L11).
+
+### 13.4 Every other provider, tried beside the plan that ships
+
+| Added to A4 | reranked nDCG@10 | verdict |
+|---|---|---|
+| — (A4) | 0.6567 | the plan |
+| + arXiv | 0.6558 | no gain |
+| + DOAJ (English) | 0.6563 | no gain |
+| + DOAJ (Arabic) | 0.6417 | worse |
+| + Springer | 0.6419 | worse |
+| + PubMed | 0.6415 | worse |
+
+(L10.) Operational gates independently exclude two: arXiv's first-attempt availability lower bound is 0.854
+(< 0.90) and PubMed's p90 latency is 7.4 s (> 4 s). **DOAJ, arXiv, Springer and PubMed are parked:** their
+code, plans and tests are kept (`plans.PARKED`), they are not consulted, and re-admitting one is a table
+edit plus a measurement. Per-discipline routing was measured and no provider earned a home.
+
+### 13.5 English students
+
+English questions use the same plan without the Arabic-native source. The remaining 79 English questions
+were graded because the pre-registered guard (§8) could not otherwise be evaluated on the page a student
+sees (deviation L4), so all 100 are scored: the chosen plan against the English plan as shipped is **+0.0384 [+0.0165, +0.0613]**
+on the reranked page and +0.134 on the fused page. The pre-registered guard did not fire.
+
+### 13.6 The router and the reranker
+
+`detected_language` was null on all 300 decisions; it is now filled from the message's script when the
+model leaves it null (`routing.Router._with_language`), so dialect mirroring and the per-language metric
+work. The reranker's query is the student's own question: the English representation as reranker query
+measured −0.0033 [−0.0291, +0.0221] (D4), so the simpler choice stands.
+
+### 13.7 Credibility refinement
+
+The pre-registered rule (remove unless the lower bound of refined − unrefined ≥ +0.005) gave *remove*:
++0.0008 [−0.0049, +0.0064], a null. It is a founder-decided heuristic (UX blueprint §12.7) and costs one
+database round trip a turn, so it is kept and the finding is the founders' (L5).
+
+### 13.8 Operations, and what is still the founders'
+
+- **OpenAlex is the capacity constraint.** It is metered at $0.001 a search; the daily allowance is now a
+  setting (`openalex_daily_search_calls`, default 900, the free tier) and the pacer paces to it. At 10,000
+  turns a day the allowance gives ≈ 7 % participation; full participation would cost ≈ $12.83 a day
+  (`decision.json`, `operations.capacity`). Raising it is a budget line, not an engineering change.
+- **Router:** `needs_retrieval` is false for 18.5 % of questions; its p50 is ≈ 7 s and two Arabic
+  questions ran to the output ceiling (§12.5). Changing it is a product decision — not changed.
+- **Evidence staging:** pool files are append-only per stage (`tools.free_stack_data.POOL_STAGES`); the
+  pre-C4 plans are frozen in `tools/free_stack_plans_v1.py` so v1 and the §12 round still reproduce.
+
+### 13.9 Reproduce
+
+```
+uv run python -m tools.free_stack_manifest check
+uv run python -m tools.free_stack_decide --split heldout      # the decision, from committed evidence
+uv run python -m tools.free_stack_report --split heldout       # the §12 round, unchanged
+```

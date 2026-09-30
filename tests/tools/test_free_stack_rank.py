@@ -116,7 +116,13 @@ async def test_the_baseline_is_the_replay_and_the_reranker_alone_moves_the_order
     year = datetime.now(UTC).year
     for query_id, record in records.items():
         # The order production's ranking stage produced is the order the offline replay computes.
-        assert record["baseline"][: data.PAGE] == Arms(calls[query_id], now_year=year).production
+        # The pool here is the round's (`pool`'s initial stage), made under the language check
+        # production then had, so only works that check kept have text for the stage to rank; the
+        # replay is held to the same check.
+        assert (
+            record["baseline"][: data.PAGE]
+            == Arms(calls[query_id], now_year=year, language_gate=True).production
+        )
 
     english = records["ho-en-001"]
     baseline, reranked = english["baseline"], english["reranked"]

@@ -757,7 +757,6 @@ def test_the_pool_stages_are_named_in_the_order_they_were_added() -> None:
         "-lattice",
         "-lattice-english",
         "-lattice-english-rest",
-        "-extensions",
         "-reranked",
     )
     stage = data.works_path(data.Split.HELD_OUT, "-lattice")

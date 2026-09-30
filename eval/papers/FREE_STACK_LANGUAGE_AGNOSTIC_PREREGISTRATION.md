@@ -251,3 +251,25 @@ one.** Phase 1 (fused page) chose `L1:openalex+crossref`; the reranked page chos
 (`openalex-en`, `crossref-en`, `openalex-ar`), non-inferior set `{A4}`, every leave-one-discipline-out
 fold agreeing. §7 says the reranked choice governs, and it does. Reported so the fused-page result is not
 mistaken for the decision.
+
+**L10 — 2026-09-30, the four parked providers were tried beside the plan that ships.** The reranked
+page showed `L1:openalex+doaj+crossref` (0.5879) ahead of `L1:openalex+crossref` (0.5687), yet the
+family held no hybrid with DOAJ, so parking DOAJ rested on a comparison with a configuration that does
+not ship. Five configurations were added (`tools.free_stack_lattice.EXTENSIONS`): A4 plus one of
+`doaj-en`, `doaj-ar`, `arxiv-en`, `springer-en`, `pubmed-en`, scored by the same rule on the reranked
+page. Their pages held only works already pooled, so no pool stage was needed; 28 newly reachable
+pairs were graded ($0.0006). Result, 95 scored Arabic questions (L11): A4 0.6567; +arXiv 0.6558;
++DOAJ-en 0.6563; +DOAJ-ar
+0.6417; +Springer 0.6419; +PubMed 0.6415. A4 is the best configuration, the non-inferior set is
+{A4, A4+doaj-en}, and every leave-one-discipline-out fold chooses A4. No extension is better than
+the plan that ships; the decision is unchanged, and the parked providers are parked on evidence about
+the plan that ships.
+
+**L11 — 2026-09-30, a page with nothing to rerank is an empty page.** `tools.free_stack_decide`
+treated a ranked line with no reranker call as a missing page, so a configuration that returned no
+works for one question (`L1:crossref` for three) removed that question from the shared set of every
+configuration. A line whose `candidates` is 0 has nothing to rerank by construction; it is the page
+the configuration produced, it is empty, and it scores zero. A degraded reranker call is still
+missing. The shared set is 95 of 100 Arabic questions because A0's page is the held-out round's own
+ranking stage, which the round ran for the 96 Arabic questions whose pools were complete then, and
+cannot be re-run under a language check production no longer has.

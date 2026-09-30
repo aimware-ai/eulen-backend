@@ -633,7 +633,11 @@ def effective_fallback(config: Config) -> list[str]:
 def reranked_vectors(
     evidence: HasRankings, ids: Sequence[str], config: str, variant: str
 ) -> dict[str, list[str]] | None:
-    """A configuration's reranked page for each query in `ids` that has one, all works graded."""
+    """A configuration's reranked page for each query in `ids` that has one, all works graded.
+
+    A page whose reranker call degraded is missing. A page with no candidates to rerank is the
+    empty page the configuration produced (a provider that found nothing), and scores zero.
+    """
     pages: dict[str, list[str]] = {}
     for query_id in ids:
         if config == "A0" and variant == "question":
@@ -643,7 +647,9 @@ def reranked_vectors(
         if line is None:
             continue
         calls = line.get("rerank_calls") or ()
-        if not calls or any(call["outcome"] != "reordered" for call in calls):
+        if line.get("candidates") != 0 and (
+            not calls or any(call["outcome"] != "reordered" for call in calls)
+        ):
             continue
         page = list(line["reranked"])[: data.PAGE]
         if all(evidence.grades.known(query_id, key) for key in page):

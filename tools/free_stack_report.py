@@ -178,7 +178,9 @@ def close_out_runs(split_: data.Split) -> set[str]:
 
     The close-out appended an arm to the round's calls file and added grades and ranked orders of
     its own; this report describes the round, so their runs are not among the ones it lists and do
-    not move its stamp. They are in `tools.free_stack_decide`'s provenance.
+    not move its stamp (a ranking run of the language-agnostic family is recognised by the
+    configurations it names, so one that wrote nothing is still its own). They are in
+    `tools.free_stack_decide`'s provenance.
     """
     appended = {
         str(e["run"])
@@ -191,7 +193,12 @@ def close_out_runs(split_: data.Split) -> set[str]:
         for e in data.load_events(path)
         if "run" in e
     }
-    return appended | closed
+    ranked_family = {
+        str(e["run"])
+        for e in data.load_events(data.runs_path())
+        if e.get("kind") == "run" and "configs" in (e.get("inputs") or {})
+    }
+    return appended | closed | ranked_family
 
 
 class Corpus:

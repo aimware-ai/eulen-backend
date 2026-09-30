@@ -239,10 +239,21 @@ def test_a_work_that_fails_the_language_check_is_dropped_after_fusion() -> None:
         "openalex": cell("openalex", ["a", work("mislabelled", 1, verified=False), "c"]),
     }
 
-    order = Replay(cells, language="ar", now_year=YEAR).order(["openalex"], WEIGHTS)
+    order = Replay(cells, language="ar", now_year=YEAR).order(
+        ["openalex"], WEIGHTS, language_gate=True
+    )
 
     assert keys(order) == ["a", "c"]
     assert order[1].score == pytest.approx(1 / (RRF_K + 2))
+
+
+def test_no_work_is_dropped_for_its_language_unless_the_pre_c4_gate_is_asked_for() -> None:
+    """Production no longer drops a work whose text is not in the question's language, so the
+    replay does not either; the gate exists to reproduce the round that was measured under it."""
+    cells = {"openalex": cell("openalex", ["a", work("mislabelled", 1, verified=False), "c"])}
+    replay = Replay(cells, language="ar", now_year=YEAR)
+
+    assert keys(replay.order(["openalex"], WEIGHTS)) == ["a", "mislabelled", "c"]
 
 
 def test_the_rendering_fusion_keeps_decides_the_language_check() -> None:
@@ -253,7 +264,9 @@ def test_the_rendering_fusion_keeps_decides_the_language_check() -> None:
         "crossref": cell("crossref", [work("w", 0, chars=900, verified=True)]),
     }
 
-    order = Replay(cells, language="en", now_year=YEAR).order(["openalex", "crossref"], WEIGHTS)
+    order = Replay(cells, language="en", now_year=YEAR).order(
+        ["openalex", "crossref"], WEIGHTS, language_gate=True
+    )
 
     assert keys(order) == ["w"]
 
@@ -267,8 +280,8 @@ def test_on_equal_length_the_earlier_provider_decides() -> None:
 
     replay = Replay(cells, language="en", now_year=YEAR)
 
-    assert keys(replay.order(["openalex", "crossref"], WEIGHTS)) == []
-    assert keys(replay.order(["crossref", "openalex"], WEIGHTS)) == ["w"]
+    assert keys(replay.order(["openalex", "crossref"], WEIGHTS, language_gate=True)) == []
+    assert keys(replay.order(["crossref", "openalex"], WEIGHTS, language_gate=True)) == ["w"]
 
 
 def test_a_retracted_work_is_excluded_whichever_provider_reported_it() -> None:

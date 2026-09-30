@@ -94,9 +94,9 @@
   },
   "v2": {
     "eval/launch/free-stack-v2/decision.json": {
-      "bytes": 32255,
-      "lines": 1201,
-      "sha256": "e54614f7e798e4f259e83fab5d2d968dc281eac7fceea95586879f752b2c5eac"
+      "bytes": 35386,
+      "lines": 1315,
+      "sha256": "25b2a775d83841a0960e2834310a3d9fed746e2455ea30ac06ef1d887db24edc"
     },
     "eval/launch/free-stack-v2/heldout.json": {
       "bytes": 102785,
@@ -129,9 +129,9 @@
       "sha256": "fa8d1aaaf944f9afccab00790b73abc718d449a30626d5773e74b5c07e988810"
     },
     "eval/papers/free-stack-v2/grades-heldout-close-out.jsonl": {
-      "bytes": 2940991,
-      "lines": 10189,
-      "sha256": "d1d65bed2a8d14f4f38cb77851dc82ddbd84c7aec9e6cc25a58e64b473075f77"
+      "bytes": 2948675,
+      "lines": 10217,
+      "sha256": "fea1ece1f66c92af4d550579e806a402752daa2b57b96d95bc6625c7244ba097"
     },
     "eval/papers/free-stack-v2/grades-heldout.jsonl": {
       "bytes": 4475035,
@@ -144,9 +144,9 @@
       "sha256": "c8115016884ac879c9a69a40827d6b5dc7d6e1ff55253e84584e115efd6d678e"
     },
     "eval/papers/free-stack-v2/ranked-lattice-heldout.jsonl": {
-      "bytes": 1643914,
-      "lines": 1223,
-      "sha256": "4233c4bf63bc954144e56d0a71ebf4f5a6cccdd1c864100b7a72d903b4e9e082"
+      "bytes": 3120533,
+      "lines": 2424,
+      "sha256": "777fb23b369a492b543d50a5c5e80172192745d996a875d15bcfe352733ce7ce"
     },
     "eval/papers/free-stack-v2/router-heldout.jsonl": {
       "bytes": 225178,
@@ -159,9 +159,9 @@
       "sha256": "401829b0a4f510a93ba39585e56756fe1e53387cb4fb4fcba66342a701612edb"
     },
     "eval/papers/free-stack-v2/runs.jsonl": {
-      "bytes": 51632,
-      "lines": 38,
-      "sha256": "0b873c104a710c5fd49fae771f2bd2d79d8a817dc6bf1e5f642e41c41abfa01d"
+      "bytes": 63193,
+      "lines": 46,
+      "sha256": "573532940588dec4c8bf3710e1271a9b72e4a41b2c147e607983f60c593cd734"
     },
     "eval/papers/free-stack-v2/works-heldout-lattice-english-rest.jsonl.gz": {
       "bytes": 5183,
@@ -172,8 +172,8 @@
       "sha256": "256c2a1a2149f065d3c953afe39e7f5bd8f61b4f009ae19332ab860989113dd5"
     },
     "eval/papers/free-stack-v2/works-heldout-reranked.jsonl.gz": {
-      "bytes": 433841,
-      "sha256": "3c5bc784c70dd881f52a7699d9e03f6a985c72bf95a6c583c74718c5f86ff073"
+      "bytes": 446560,
+      "sha256": "867de71dc37857fd84ff9111f5d0452a41fb77f2a040cc095a58aae5a1de3014"
     },
     "eval/papers/free-stack-v2/works-heldout.jsonl.gz": {
       "bytes": 8562425,

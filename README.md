@@ -224,10 +224,11 @@ security boundary in front of all of them:
   (§10.7), so the plan excludes it. Credibility signals order only the ties fused
   relevance cannot separate. **JSTOR is excluded outright** and Semantic Scholar
   is unavailable-until-confirmed, both as absences rather than as configuration.
-- **Arabic re-verification** (§10.7.1) — both upstream Arabic flags are
-  demonstrably noisy, so every candidate from a language-scoped query is checked
-  against its own title and abstract. The two false positives §10.7.1 documents
-  are suppressed and bilingual Arabic papers survive.
+- **Language-agnostic retrieval** (§10.7.1, §10.7.3) — the student's language
+  does not constrain the source language. Both upstream language flags are
+  demonstrably noisy, so each candidate's language is resolved from its own title
+  and abstract; a mislabelled work is relabelled and kept, never dropped, and the
+  same English-first plan serves every question language.
 - **Retraction exclusion** (§32.40) — retracted sources are excluded from
   grounding **entirely, not down-ranked**, consulted before ranking rather than
   as a penalty inside it, and refreshed by a scheduled Crossref sweep so a paper

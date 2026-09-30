@@ -181,13 +181,13 @@
       "sd": 0.0
     },
     "chosen_minus_the_english_plan_as_shipped": {
-      "difference": 0.1341,
-      "high": 0.1575,
-      "low": 0.11,
+      "difference": 0.134,
+      "high": 0.1574,
+      "low": 0.1099,
       "minimum_detectable": 0.0336,
       "n": 100,
       "p_value": 0.0002,
-      "sd": 0.12
+      "sd": 0.1201
     },
     "disciplines": {
       "agriculture_environment": 10,
@@ -204,23 +204,23 @@
     "discovered": 100,
     "left_out": {},
     "means": {
-      "best": 0.5394,
-      "chosen": 0.5394,
-      "shipped_english_plan_A3": 0.4053
+      "best": 0.5388,
+      "chosen": 0.5388,
+      "shipped_english_plan_A3": 0.4048
     },
     "reranked": {
       "chosen_minus_the_english_plan_as_shipped": {
-        "difference": 0.0385,
-        "high": 0.0614,
-        "low": 0.0166,
+        "difference": 0.0384,
+        "high": 0.0613,
+        "low": 0.0165,
         "minimum_detectable": 0.0323,
         "n": 100,
-        "p_value": 0.0002,
+        "p_value": 0.0004,
         "sd": 0.1153
       },
       "means": {
-        "chosen": 0.7256,
-        "shipped_english_plan_A3": 0.6871
+        "chosen": 0.7247,
+        "shipped_english_plan_A3": 0.6863
       },
       "measured": true,
       "queries": 100
@@ -528,9 +528,9 @@
         "sha256": "aaaa72f883e843445ccd0f4933ead8f9e26b925247f68d7f0ace0c79a2a80e0e"
       },
       "grades1": {
-        "lines": 10189,
+        "lines": 10217,
         "path": "eval/papers/free-stack-v2/grades-heldout-close-out.jsonl",
-        "sha256": "d1d65bed2a8d14f4f38cb77851dc82ddbd84c7aec9e6cc25a58e64b473075f77"
+        "sha256": "fea1ece1f66c92af4d550579e806a402752daa2b57b96d95bc6625c7244ba097"
       },
       "ranked": {
         "lines": 129,
@@ -538,9 +538,9 @@
         "sha256": "c8115016884ac879c9a69a40827d6b5dc7d6e1ff55253e84584e115efd6d678e"
       },
       "ranked_lattice": {
-        "lines": 1223,
+        "lines": 2424,
         "path": "eval/papers/free-stack-v2/ranked-lattice-heldout.jsonl",
-        "sha256": "4233c4bf63bc954144e56d0a71ebf4f5a6cccdd1c864100b7a72d903b4e9e082"
+        "sha256": "777fb23b369a492b543d50a5c5e80172192745d996a875d15bcfe352733ce7ce"
       },
       "router": {
         "lines": 200,
@@ -563,13 +563,13 @@
         "sha256": "391b79ef154fcb054939feab6f3d816116166e5932bc0b47a8b47af0028f3799"
       },
       "works-reranked": {
-        "lines": 3278,
+        "lines": 3328,
         "path": "eval/papers/free-stack-v2/works-heldout-reranked.jsonl.gz",
-        "sha256": "3ac3064e8c304ca2135e79386f4679c49760426fe448f20877d44e99ceb03243"
+        "sha256": "4bf19e402659ffed0a46c42b7155964f0c1f8fc53169940d7bbbdaccb7f32cf6"
       }
     },
     "now_year": 2026,
-    "preregistration_sha256": "dbdf5968faf4da410d2d04bd9051490ad99a8a597cea0fcb052df460cd0d4cca"
+    "preregistration_sha256": "4264ccf9df4f2d72dd672cc327e8ffb423c42da38ed86c6ebff2624d0b0d48e7"
   },
   "replication_v1": {
     "measured": false,
@@ -656,6 +656,76 @@
         "mean_ndcg": 0.5698,
         "queries": 100
       },
+      "A4+arxiv-en/question": {
+        "against_A0": {
+          "difference": 0.1946,
+          "high": 0.2473,
+          "low": 0.143,
+          "minimum_detectable": 0.0752,
+          "n": 96,
+          "p_value": 0.0002,
+          "queries": 96,
+          "sd": 0.2631
+        },
+        "mean_ndcg": 0.6574,
+        "queries": 100
+      },
+      "A4+doaj-ar/question": {
+        "against_A0": {
+          "difference": 0.1807,
+          "high": 0.2328,
+          "low": 0.1305,
+          "minimum_detectable": 0.0737,
+          "n": 96,
+          "p_value": 0.0002,
+          "queries": 96,
+          "sd": 0.2577
+        },
+        "mean_ndcg": 0.6442,
+        "queries": 100
+      },
+      "A4+doaj-en/question": {
+        "against_A0": {
+          "difference": 0.1951,
+          "high": 0.2502,
+          "low": 0.1423,
+          "minimum_detectable": 0.0779,
+          "n": 96,
+          "p_value": 0.0002,
+          "queries": 96,
+          "sd": 0.2725
+        },
+        "mean_ndcg": 0.6614,
+        "queries": 100
+      },
+      "A4+pubmed-en/question": {
+        "against_A0": {
+          "difference": 0.1799,
+          "high": 0.2339,
+          "low": 0.129,
+          "minimum_detectable": 0.0761,
+          "n": 96,
+          "p_value": 0.0002,
+          "queries": 96,
+          "sd": 0.2662
+        },
+        "mean_ndcg": 0.6445,
+        "queries": 100
+      },
+      "A4+springer-en/question": {
+        "against_A0": {
+          "difference": 0.1809,
+          "high": 0.2341,
+          "low": 0.1302,
+          "minimum_detectable": 0.0753,
+          "n": 96,
+          "p_value": 0.0002,
+          "queries": 96,
+          "sd": 0.2633
+        },
+        "mean_ndcg": 0.6471,
+        "queries": 100
+      },
       "A4/english": {
         "against_A0": {
           "difference": 0.1892,
@@ -714,16 +784,16 @@
       },
       "L1:crossref/question": {
         "against_A0": {
-          "difference": 0.0521,
-          "high": 0.1168,
-          "low": -0.0116,
-          "minimum_detectable": 0.0945,
+          "difference": 0.0414,
+          "high": 0.1056,
+          "low": -0.0224,
+          "minimum_detectable": 0.0935,
           "n": 95,
-          "p_value": 0.11219,
+          "p_value": 0.20378,
           "queries": 95,
-          "sd": 0.3288
+          "sd": 0.3254
         },
-        "mean_ndcg": 0.5125,
+        "mean_ndcg": 0.5041,
         "queries": 99
       },
       "L1:openalex+crossref/question": {
@@ -760,89 +830,134 @@
   "reranked_selection": {
     "against_A0": {
       "A1": {
-        "difference": -0.0319,
-        "high": 0.0307,
-        "low": -0.0958,
-        "minimum_detectable": 0.0911,
+        "difference": -0.0397,
+        "high": 0.0203,
+        "low": -0.1003,
+        "minimum_detectable": 0.0885,
         "n": 95,
-        "p_value": 0.32977,
-        "sd": 0.3171
+        "p_value": 0.20578,
+        "sd": 0.3078
       },
       "A2": {
-        "difference": 0.0997,
-        "high": 0.1663,
-        "low": 0.0342,
-        "minimum_detectable": 0.0973,
+        "difference": 0.0913,
+        "high": 0.1563,
+        "low": 0.0268,
+        "minimum_detectable": 0.0953,
         "n": 95,
-        "p_value": 0.0034,
-        "sd": 0.3386
+        "p_value": 0.0056,
+        "sd": 0.3317
       },
       "A3": {
-        "difference": 0.1072,
-        "high": 0.1723,
-        "low": 0.0423,
-        "minimum_detectable": 0.0949,
+        "difference": 0.0985,
+        "high": 0.1614,
+        "low": 0.0351,
+        "minimum_detectable": 0.0927,
         "n": 95,
-        "p_value": 0.0016,
-        "sd": 0.3303
+        "p_value": 0.003,
+        "sd": 0.3226
       },
       "A4": {
-        "difference": 0.1964,
-        "high": 0.2482,
-        "low": 0.1459,
-        "minimum_detectable": 0.0748,
+        "difference": 0.1886,
+        "high": 0.2381,
+        "low": 0.1395,
+        "minimum_detectable": 0.0723,
         "n": 95,
         "p_value": 0.0002,
-        "sd": 0.2602
+        "sd": 0.2514
+      },
+      "A4+arxiv-en": {
+        "difference": 0.1877,
+        "high": 0.2376,
+        "low": 0.138,
+        "minimum_detectable": 0.0735,
+        "n": 95,
+        "p_value": 0.0002,
+        "sd": 0.2556
+      },
+      "A4+doaj-ar": {
+        "difference": 0.1736,
+        "high": 0.2235,
+        "low": 0.1249,
+        "minimum_detectable": 0.0717,
+        "n": 95,
+        "p_value": 0.0002,
+        "sd": 0.2496
+      },
+      "A4+doaj-en": {
+        "difference": 0.1882,
+        "high": 0.2404,
+        "low": 0.1367,
+        "minimum_detectable": 0.0763,
+        "n": 95,
+        "p_value": 0.0002,
+        "sd": 0.2655
+      },
+      "A4+pubmed-en": {
+        "difference": 0.1734,
+        "high": 0.2252,
+        "low": 0.1237,
+        "minimum_detectable": 0.0746,
+        "n": 95,
+        "p_value": 0.0002,
+        "sd": 0.2597
+      },
+      "A4+springer-en": {
+        "difference": 0.1738,
+        "high": 0.2242,
+        "low": 0.125,
+        "minimum_detectable": 0.0734,
+        "n": 95,
+        "p_value": 0.0002,
+        "sd": 0.2554
       },
       "A5": {
-        "difference": 0.1608,
-        "high": 0.203,
-        "low": 0.1196,
-        "minimum_detectable": 0.061,
+        "difference": 0.1518,
+        "high": 0.1932,
+        "low": 0.1122,
+        "minimum_detectable": 0.059,
         "n": 95,
         "p_value": 0.0002,
-        "sd": 0.2123
+        "sd": 0.2052
       },
       "L1:crossref": {
-        "difference": 0.0521,
-        "high": 0.1168,
-        "low": -0.0116,
-        "minimum_detectable": 0.0945,
+        "difference": 0.0414,
+        "high": 0.1056,
+        "low": -0.0224,
+        "minimum_detectable": 0.0935,
         "n": 95,
-        "p_value": 0.11219,
-        "sd": 0.3288
+        "p_value": 0.20378,
+        "sd": 0.3254
       },
       "L1:openalex+crossref": {
-        "difference": 0.109,
-        "high": 0.177,
-        "low": 0.0425,
-        "minimum_detectable": 0.0994,
+        "difference": 0.1006,
+        "high": 0.1672,
+        "low": 0.0349,
+        "minimum_detectable": 0.0975,
         "n": 95,
-        "p_value": 0.0024,
-        "sd": 0.3456
+        "p_value": 0.0028,
+        "sd": 0.3392
       },
       "L1:openalex+doaj+crossref": {
-        "difference": 0.13,
-        "high": 0.1974,
-        "low": 0.0629,
-        "minimum_detectable": 0.0986,
+        "difference": 0.1198,
+        "high": 0.1862,
+        "low": 0.0546,
+        "minimum_detectable": 0.0965,
         "n": 95,
-        "p_value": 0.0004,
-        "sd": 0.343
+        "p_value": 0.0012,
+        "sd": 0.3356
       }
     },
     "agreement": 1.0,
     "best": "A4",
     "chosen": "A4",
     "chosen_minus_A0": {
-      "difference": 0.1964,
-      "high": 0.2482,
-      "low": 0.1459,
-      "minimum_detectable": 0.0748,
+      "difference": 0.1886,
+      "high": 0.2381,
+      "low": 0.1395,
+      "minimum_detectable": 0.0723,
       "n": 95,
       "p_value": 0.0002,
-      "sd": 0.2602
+      "sd": 0.2514
     },
     "fold_selections": {
       "agriculture_environment": "A4",
@@ -857,18 +972,24 @@
       "social_sciences": "A4"
     },
     "means": {
-      "A0": 0.4657,
-      "A1": 0.4338,
-      "A2": 0.5654,
-      "A3": 0.5729,
-      "A4": 0.6622,
-      "A5": 0.6266,
-      "L1:crossref": 0.5179,
-      "L1:openalex+crossref": 0.5747,
-      "L1:openalex+doaj+crossref": 0.5957
+      "A0": 0.4681,
+      "A1": 0.4284,
+      "A2": 0.5594,
+      "A3": 0.5666,
+      "A4": 0.6567,
+      "A4+arxiv-en": 0.6558,
+      "A4+doaj-ar": 0.6417,
+      "A4+doaj-en": 0.6563,
+      "A4+pubmed-en": 0.6415,
+      "A4+springer-en": 0.6419,
+      "A5": 0.6199,
+      "L1:crossref": 0.5095,
+      "L1:openalex+crossref": 0.5687,
+      "L1:openalex+doaj+crossref": 0.5879
     },
     "non_inferior": [
-      "A4"
+      "A4",
+      "A4+doaj-en"
     ],
     "queries": 95
   },
@@ -877,7 +998,7 @@
     "best_by_size": {
       "1": "L1:crossref",
       "2": "L1:openalex+crossref",
-      "3": "L1:openalex+doaj+crossref",
+      "3": "A4+doaj-en",
       "4": "L1:openalex+doaj+crossref+springer",
       "5": null,
       "6": null
@@ -926,6 +1047,11 @@
       "A2": 0.4331,
       "A3": 0.3206,
       "A4": 0.437,
+      "A4+arxiv-en": 0.4411,
+      "A4+doaj-ar": 0.3398,
+      "A4+doaj-en": 0.3815,
+      "A4+pubmed-en": 0.3709,
+      "A4+springer-en": 0.3655,
       "A5": 0.3203,
       "L0:arxiv": 0.0765,
       "L0:crossref": 0.4283,
@@ -1093,23 +1219,23 @@
         "sources": 1
       },
       {
+        "config": "A4+doaj-en",
+        "mean_ndcg": 0.3815,
+        "sources": 3
+      },
+      {
         "config": "L1:openalex+doaj+crossref",
         "mean_ndcg": 0.3754,
         "sources": 3
       },
       {
-        "config": "L0:openalex+doaj+crossref",
-        "mean_ndcg": 0.3644,
+        "config": "A4+springer-en",
+        "mean_ndcg": 0.3655,
         "sources": 3
       },
       {
-        "config": "L1:doaj+crossref",
-        "mean_ndcg": 0.3609,
-        "sources": 2
-      },
-      {
-        "config": "L1:openalex+crossref+springer",
-        "mean_ndcg": 0.3564,
+        "config": "L0:openalex+doaj+crossref",
+        "mean_ndcg": 0.3644,
         "sources": 3
       }
     ]

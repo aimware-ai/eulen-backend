@@ -373,6 +373,19 @@ def test_a_degraded_rerank_call_is_missing_not_a_page() -> None:
     assert decide.reranked_vectors(evidence, ["q1", "q2"], "A0", "question") == {"q1": ["a", "b"]}
 
 
+def test_a_page_with_nothing_to_rerank_is_an_empty_page_not_a_missing_one() -> None:
+    evidence = RerankEvidence()
+    evidence.ranked[("A1", "question", "q1")] = {
+        "reranked": [],
+        "candidates": 0,
+        "rerank_calls": [],
+    }
+
+    found = decide.reranked_vectors(evidence, ["q1"], "A1", "question")
+
+    assert found == {"q1": []}
+
+
 def test_a_reranked_page_with_an_ungraded_work_is_not_scored() -> None:
     evidence = RerankEvidence()
 
