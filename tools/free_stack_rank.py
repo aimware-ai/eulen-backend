@@ -420,10 +420,13 @@ async def rank_triple(
     decision: Any,
     variant: str,
 ) -> dict[str, Any]:
-    """One configuration's candidates for one query, ranked with and without the hosted reranker.
+    """One configuration's candidates for one query, ranked by the hosted reranker.
 
-    Returns what the ranking stage recorded, without the identifying fields the caller adds:
-    both orders at work level, and the reranker's own telemetry for the call.
+    Returns what the ranking stage recorded, without the identifying fields the caller adds: the
+    reranked order at work level and the reranker's own telemetry for the call. The un-reranked
+    order is not recorded here — it is the replay's, which `tests/tools/test_free_stack_replay.py`
+    holds to the real ranking stage on Postgres, and running the stage twice per triple doubled
+    its cost.
     """
     shown = production
     if variant == "unrefined":
@@ -437,19 +440,14 @@ async def rank_triple(
     keys = {w.canonical_id: w.key for works in production.values() for w in works}
     asked = row.text if not decision.hint else f"{row.text} {decision.hint}"
     text = query_for(variant, asked, decision.translated)
-    unranked = await rank_query(
-        database, scratch, NoReranker(), candidates, query=text, wanted=10_000
-    )
     with watching() as watched:
         reranked = await rank_query(
             database, scratch, reranker, candidates, query=text, wanted=10_000
         )
-    baseline, _ = work_order(unranked, candidates, keys)
     after, _ = work_order(reranked, candidates, keys)
     return {
         "candidates": len(candidates),
         "candidates_without_text": without_text,
-        "baseline": baseline,
         "reranked": after,
         "rerank_calls": watched.calls,
     }
@@ -469,8 +467,8 @@ async def run_lattice(
     For each `(configuration, variant, query)`: the configuration's recorded lists are fused, given
     their text back from the local scratch file (the shortlist beneath a page is never graded, so
     its text is not in the committed pool), and run through the real `candidate_ranking.rank`, once
-    with `NoReranker` and once with the hosted route. Both orders are recorded at work level with
-    the reranker's own telemetry, in `ranked-lattice-<split>.jsonl`, one line per triple.
+    with the hosted route. The reranked order is recorded at work level with the reranker's own
+    telemetry, in `ranked-lattice-<split>.jsonl`, one line per triple.
     """
     settings = load_settings(Environment.LOCAL)
     if settings.database_url is None:
