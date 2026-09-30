@@ -70,6 +70,7 @@ from eulen.knowledge.external.providers import AcademicProvider
 from eulen.knowledge.runtime import authenticated_providers, build_academic_providers
 from tools import clients
 from tools import free_stack_data as data
+from tools import free_stack_lattice as lattice
 from tools import free_stack_provenance as provenance
 from tools import free_stack_split as split
 from tools import free_stack_trace as trace
@@ -742,83 +743,167 @@ async def discover(
 # ------------------------------------------------------------------------ pool ---
 
 
-def pool(split_: data.Split) -> int:
-    """Write the text of every work some derived arm could put on a page — and no other.
+def scratch_texts(split_: data.Split) -> dict[tuple[str, str], dict[str, Any]]:
+    """The text of every work any provider returned, best-populated copy per work.
 
-    The pool is `data.pool_keys` over every query: the top of every provider subset's page and the
-    production shortlist. Its texts come from the scratch file `discover` wrote, best-populated
-    copy per work, and go to a compressed, committed file — the only place the graded text lives.
+    The scratch file is a local working file — it holds the full text of everything `discover` was
+    given, and only the graded pool's text is committed — so a stage that needs a work's text reads
+    it from here and reports the works it could not find.
     """
-    settings = load_settings(Environment.LOCAL)
-    calls = data.load_calls(data.calls_path(split_))
-    year = datetime.now(UTC).year
     texts: dict[tuple[str, str], dict[str, Any]] = {}
     for event in data.load_events(data.texts_path(split_)):
         key = (str(event["query_id"]), str(event["key"]))
         held = texts.get(key)
         if held is None or int(event["chars"]) > int(held["chars"]):
             texts[key] = event
+    return texts
 
+
+def write_pool(split_: data.Split, stage: str, wanted: Mapping[str, set[str]]) -> tuple[int, int]:
+    """Write the works in `wanted` that no earlier pool file holds, to this stage's file.
+
+    Returns `(written, without_text)`. **A pool file is never rewritten to grow it**: every stage
+    holds only what the stages before it did not, in sorted order and with a zeroed gzip timestamp,
+    so what was graded stays byte-for-byte what was graded and the same evidence gives the same
+    file.
+    """
+    earlier: set[tuple[str, str]] = set()
+    for previous in data.POOL_STAGES[: data.POOL_STAGES.index(stage)]:
+        path = data.works_path(split_, previous)
+        if path.exists():
+            earlier.update(pooled_keys(path))
+    texts = scratch_texts(split_)
     lines: list[dict[str, Any]] = []
-    for query_id in sorted(calls):
-        record = calls[query_id]
-        cells = record.cells("after")
-        wanted: set[str] = set()
-        if cells:
-            production = tuple(
-                name
-                for name in data.PROVIDERS
-                if name in cells and not cells[name].extra and cells[name].measured
-            )
-            weights = dict.fromkeys(data.PROVIDERS, 1.0)
-            wanted |= data.pool_keys(
-                cells,
-                data.measured_providers(cells),
-                weights,
-                language=record.asked_language,
-                now_year=year,
-                production=production,
-                shortlist=settings.retrieval_rerank_candidates,
-            )
-        for cell in record.cells("before").values():
-            wanted.update(work.key for work in cell.works[: data.PAGE])
-        for work_key in sorted(wanted):
+    without_text = 0
+    for query_id in sorted(wanted):
+        for work_key in sorted(wanted[query_id]):
+            if (query_id, work_key) in earlier:
+                continue
             found = texts.get((query_id, work_key))
-            if found is not None:
+            if found is None:
+                without_text += 1
+            else:
                 lines.append(found)
     lines.sort(key=lambda line: (str(line["query_id"]), str(line["key"])))
-    path = data.works_path(split_)
+    path = data.works_path(split_, stage)
     path.parent.mkdir(parents=True, exist_ok=True)
     with gzip.GzipFile(path, "wb", mtime=0) as handle:
         for line in lines:
             handle.write((json.dumps(line, ensure_ascii=False) + "\n").encode("utf-8"))
-    print(f"wrote {len(lines)} works to {path}")  # noqa: T201 — this is a CLI
-    return 0
+    return len(lines), without_text
+
+
+def pooled_keys(path: Path) -> set[tuple[str, str]]:
+    with gzip.open(path, "rt", encoding="utf-8") as handle:
+        events = (json.loads(line) for line in handle if line.strip())
+        return {(str(event["query_id"]), str(event["key"])) for event in events}
+
+
+def discovery_year(split_: data.Split) -> int:
+    """The calendar year the discovery ran in, which credibility recency is read at."""
+    years = [
+        int(event["now_year"])
+        for event in data.load_events(data.runs_path())
+        if event.get("stage") == "discover" and event.get("split") == split_.value
+    ]
+    return max(years) if years else datetime.now(UTC).year
+
+
+def pool(split_: data.Split, stage: str = "") -> int:
+    """Write the text of every work some derived arm could put on a page — and no other.
+
+    **`stage=""`, the held-out round's pool.** `data.pool_keys` over every query: the top of every
+    provider subset's page and the production shortlist.
+
+    **`stage="-lattice"`, the language-agnostic family's** (pre-registration §5): the top ten of
+    every configuration's page, fused, for the Arabic questions; `-lattice-english` is the same for
+    the English ones and is written only if §8's trigger fires. **`stage="-reranked"`:** the top ten
+    of every reranked page
+    the ranking stage recorded. Each holds only what the stages before it did not, and the texts
+    come from the scratch file `discover` wrote.
+    """
+    settings = load_settings(Environment.LOCAL)
+    calls = data.load_calls(data.calls_path(split_))
+    wanted: dict[str, set[str]] = {}
+    if stage == "":
+        year = datetime.now(UTC).year
+        for query_id in sorted(calls):
+            record = calls[query_id]
+            cells = record.cells("after")
+            keys: set[str] = set()
+            if cells:
+                production = tuple(
+                    name
+                    for name in data.PROVIDERS
+                    if name in cells and not cells[name].extra and cells[name].measured
+                )
+                weights = dict.fromkeys(data.PROVIDERS, 1.0)
+                keys |= data.pool_keys(
+                    cells,
+                    data.measured_providers(cells),
+                    weights,
+                    language=record.asked_language,
+                    now_year=year,
+                    production=production,
+                    shortlist=settings.retrieval_rerank_candidates,
+                )
+            for cell in record.cells("before").values():
+                keys.update(work.key for work in cell.works[: data.PAGE])
+            wanted[query_id] = keys
+    elif stage in ("-lattice", "-lattice-english"):
+        year = discovery_year(split_)
+        configs = lattice.everything()
+        language = "ar" if stage == "-lattice" else "en"
+        for query_id in sorted(calls):
+            if calls[query_id].language == language:
+                wanted[query_id] = lattice.keys_on_pages(calls[query_id], configs, now_year=year)
+    else:
+        for event in data.load_events(data.lattice_ranked_path(split_)):
+            if event.get("kind") == "ranked":
+                wanted.setdefault(str(event["query_id"]), set()).update(
+                    list(event["reranked"])[: data.PAGE]
+                )
+    written, without_text = write_pool(split_, stage, wanted)
+    print(  # noqa: T201 — this is a CLI
+        f"wrote {written} works to {data.works_path(split_, stage)}"
+        + (f"; {without_text} wanted works have no text on file" if without_text else "")
+    )
+    return 0 if not without_text else 1
+
+
+def work_of(event: Mapping[str, Any]) -> Work:
+    """One pooled or scratch line as the grader and the ranking stage read a work."""
+    return Work(
+        key=str(event["key"]),
+        rank=0,
+        title=str(event["title"]),
+        abstract=str(event["abstract"]),
+        passage="",
+        url=str(event["url"]),
+        doi=str(event["doi"]),
+        authors=(),
+        year=None,
+        venue="",
+        language=str(event["language"]),
+    )
 
 
 def load_works(split_: data.Split) -> dict[tuple[str, str], Work]:
-    """The pooled works, as the grader reads them."""
-    path = data.works_path(split_)
+    """The pooled works, as the grader reads them, across every stage's file."""
     works: dict[tuple[str, str], Work] = {}
-    with gzip.open(path, "rt", encoding="utf-8") as handle:
-        for line in handle:
-            if not line.strip():
-                continue
-            event = json.loads(line)
-            works[(str(event["query_id"]), str(event["key"]))] = Work(
-                key=str(event["key"]),
-                rank=0,
-                title=str(event["title"]),
-                abstract=str(event["abstract"]),
-                passage="",
-                url=str(event["url"]),
-                doi=str(event["doi"]),
-                authors=(),
-                year=None,
-                venue="",
-                language=str(event["language"]),
-            )
+    for path in data.works_paths(split_):
+        with gzip.open(path, "rt", encoding="utf-8") as handle:
+            for line in handle:
+                if line.strip():
+                    event = json.loads(line)
+                    works[(str(event["query_id"]), str(event["key"]))] = work_of(event)
     return works
+
+
+def load_scratch(split_: data.Split) -> dict[tuple[str, str], Work]:
+    """Every work's text from the local scratch file, for a stage that must rerank works nobody
+    grades — the shortlist beneath a page."""
+    return {key: work_of(event) for key, event in scratch_texts(split_).items()}
 
 
 # ----------------------------------------------------------------------- grade ---
@@ -939,6 +1024,12 @@ def main(argv: list[str] | None = None) -> int:
 
     pool_command = sub.add_parser("pool", help="write the graded pool's texts")
     common(pool_command)
+    pool_command.add_argument(
+        "--stage",
+        choices=["initial", "lattice", "lattice-english", "reranked"],
+        default="initial",
+        help="which pool file to write; each holds only works the earlier ones do not",
+    )
 
     grade_command = sub.add_parser("grade", help="grade the pool, blind")
     common(grade_command)
@@ -960,7 +1051,15 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
     if arguments.command == "pool":
-        return pool(chosen)
+        return pool(
+            chosen,
+            {
+                "initial": "",
+                "lattice": "-lattice",
+                "lattice-english": "-lattice-english",
+                "reranked": "-reranked",
+            }[arguments.stage],
+        )
     return asyncio.run(grade(chosen, network=arguments.network, concurrency=arguments.concurrency))
 
 
@@ -982,9 +1081,12 @@ __all__ = [
     "grader_digest",
     "load_decisions",
     "load_queries",
+    "load_scratch",
     "load_works",
     "measurement_policies",
     "pending",
     "pool",
     "refs_of",
+    "scratch_texts",
+    "write_pool",
 ]

@@ -92,8 +92,28 @@ def texts_path(split: Split) -> Path:
     return SCRATCH / f"texts-{split.value}.jsonl"
 
 
-def works_path(split: Split) -> Path:
-    return ROOT / f"works-{split.value}.jsonl.gz"
+POOL_STAGES: Final[tuple[str, ...]] = ("", "-lattice", "-lattice-english", "-reranked")
+"""The graded pool's files, in the order they were added. The first is the held-out round's; each
+later one holds only works the earlier ones did not, so a file is never rewritten to grow the pool
+and what was graded stays byte-for-byte what was graded."""
+
+
+def works_path(split: Split, stage: str = "") -> Path:
+    if stage not in POOL_STAGES:
+        raise ValueError(f"unknown pool stage {stage!r}")
+    return ROOT / f"works-{split.value}{stage}.jsonl.gz"
+
+
+def works_paths(split: Split) -> tuple[Path, ...]:
+    """Every pool file that exists, earliest stage first."""
+    return tuple(path for stage in POOL_STAGES if (path := works_path(split, stage)).exists())
+
+
+def lattice_ranked_path(split: Split) -> Path:
+    """The ranking stage's orders for the language-agnostic family: one line per configuration,
+    query and reranker query — a separate file from `ranked_path`, whose lines describe the plan as
+    shipped when the held-out round ran."""
+    return ROOT / f"ranked-lattice-{split.value}.jsonl"
 
 
 def grades_path(split: Split) -> Path:
@@ -534,6 +554,7 @@ __all__ = [
     "ARMS",
     "DEFAULT_ARMS",
     "PAGE",
+    "POOL_STAGES",
     "PROVIDERS",
     "ROOT",
     "SCHEMA",
@@ -549,6 +570,7 @@ __all__ = [
     "chunks",
     "gates_path",
     "grades_path",
+    "lattice_ranked_path",
     "load_calls",
     "load_events",
     "load_grades",
@@ -561,4 +583,5 @@ __all__ = [
     "subsets",
     "texts_path",
     "works_path",
+    "works_paths",
 ]
