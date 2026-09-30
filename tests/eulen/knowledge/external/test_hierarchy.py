@@ -250,6 +250,49 @@ async def test_a_result_set_of_only_retracted_papers_is_empty_rather_than_ok(
     assert outcome.passages == ()
 
 
+async def test_a_paper_a_provider_reports_retracted_cannot_ground_the_turn_that_found_it(
+    session: AsyncSession, database: object
+) -> None:
+    """The first encounter is the one that has to hold.
+
+    The store knows nothing of a paper it has never met, so a check against the store alone
+    passed it — and the upsert that catalogued its retraction ran after that check. The turn
+    that found a withdrawn paper cited it, and every later turn refused it. The provider's own
+    report has to count on the turn it is made, and it is recorded either way.
+    """
+    reported = ExternalCandidate(
+        canonical_id=f"doi:{RETRACTED_DOI}",
+        title="The original finding",
+        text=RETRACTED_TEXT,
+        language="en",
+        kind=DocumentKind.PAPER,
+        url=f"https://doi.org/{RETRACTED_DOI}",
+        signals=CredibilitySignals(doi=RETRACTED_DOI, retracted=True, year=2019),
+    )
+    provider = StubProvider(
+        "arxiv", candidates=(reported, candidate(SOUND_DOI, "A replication", SOUND_TEXT))
+    )
+
+    outcome = await academic(provider, database=database).search(request())
+
+    assert outcome.state is CapabilityState.OK
+    quoted = " ".join(passage.text for passage in outcome.passages)
+    assert "480 participants" not in quoted
+    assert "1,200 participants" in quoted
+    # Excluded from this turn's ranking and catalogued all the same, so a later turn that meets
+    # the paper through a provider that does not report the flag still refuses it.
+    recorded = await CredibilityStore().load(session, [f"doi:{RETRACTED_DOI}"])
+    assert recorded[f"doi:{RETRACTED_DOI}"].retracted is True
+    later = await academic(
+        StubProvider(
+            "crossref",
+            candidates=(candidate(RETRACTED_DOI, "The original finding", RETRACTED_TEXT),),
+        ),
+        database=database,
+    ).search(request())
+    assert later.state is CapabilityState.EMPTY
+
+
 async def test_a_paper_retracted_after_it_was_first_seen_stops_grounding(
     session: AsyncSession, database: object
 ) -> None:

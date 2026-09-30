@@ -107,20 +107,37 @@ async def rank(
         # §32.40: exclusion, not down-ranking, and *before* ranking. A retracted paper must
         # not be able to reach a student at all, so it is removed from the candidate set
         # rather than penalised inside it.
-        admissible = [
+        #
+        # Two sources of the fact, and both are read. The store knows what an earlier turn or
+        # the scheduled sweep recorded; the candidate's own signals know what a provider said
+        # about it just now. Reading only the store let a paper a provider flagged retracted
+        # on first encounter ground that turn's answer — the upsert below catalogued it
+        # *after* this check had already passed it — and excluded it only from the next turn on.
+        #
+        # The flagged paper is still catalogued: `unexcluded` is what the store has not already
+        # refused, `admissible` is what may rank. Cataloguing is what makes the exclusion hold
+        # on a later turn that meets the same paper through a provider that does not report the
+        # flag, and it is skipped only for a paper the store already excludes, whose row is
+        # neither news nor to be refreshed (its `fetched_at` orders the sweep).
+        unexcluded = [
             candidate for candidate in verified if not excluded(known.get(_key_of(candidate) or ""))
         ]
-        if not admissible:
-            return ()
+        admissible = [
+            candidate
+            for candidate in unexcluded
+            if not (candidate.signals is not None and candidate.signals.retracted)
+        ]
 
         # In key order, not result order: two turns sharing papers then lock the shared rows
         # in the same sequence, so one waits for the other instead of both waiting on each
         # other. Nothing reads the order back — `records` is re-loaded by key.
         for signals in sorted(
-            (candidate.signals for candidate in admissible if candidate.signals is not None),
+            (candidate.signals for candidate in unexcluded if candidate.signals is not None),
             key=lambda signals: signals.key or "",
         ):
             await store.upsert(session, signals, now=now)
+        if not admissible:
+            return ()
         records = await store.load(
             session, [key for candidate in admissible if (key := _key_of(candidate))]
         )
