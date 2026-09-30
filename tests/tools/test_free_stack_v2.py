@@ -26,6 +26,7 @@ import pytest
 from config.base import AppSettings
 from eulen.knowledge import routing
 from eulen.knowledge.external import pacing
+from tests.eulen.knowledge.external.test_core_and_semanticscholar import S2_PAPER
 from tests.tools.recorded import RecordedModel, RecordedWeb, install
 from tests.tools.v2 import write_lines
 from tools import free_stack_data as data
@@ -47,6 +48,8 @@ SECRETS = (
     "openalex-recorded",
     "springer-recorded",
     "pubmed-recorded",
+    "core-recorded",
+    "semanticscholar-recorded",
     "inference-recorded",
     "research@eulen.test",
 )
@@ -59,6 +62,8 @@ def keyed(settings: AppSettings) -> AppSettings:
             "openalex_api_key": "openalex-recorded",
             "springer_nature_api_key": "springer-recorded",
             "pubmed_api_key": "pubmed-recorded",
+            "core_api_key": "core-recorded",
+            "semantic_scholar_api_key": "semanticscholar-recorded",
             "crossref_contact_email": "research@eulen.test",
             "inference_api_key": "inference-recorded",
         }
@@ -737,6 +742,150 @@ async def test_the_english_arm_does_not_ask_an_english_index_an_arabic_question_
 
     assert events() == []
     assert web.hosts() == []
+
+
+# ------------------------------------------------------- the added arms (CORE, S2) ---
+
+
+async def test_an_english_question_is_asked_of_core_and_s2_as_written_and_not_in_arabic(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_decisions(per_language=1)
+    web = RecordedWeb()
+    install(monkeypatch, web)
+
+    assert await run(arms=("added-en", "added-ar")) == 0
+
+    cells = by_cell(events())
+    english = {(arm, p) for (arm, q, p) in cells if q == "ho-en-001"}
+    assert english == {("added-en", "core"), ("added-en", "semanticscholar")}
+    asked = cells[("added-en", "ho-en-001", "core")]
+    assert asked["policy"]["language"] == "en"
+    assert asked["asked_language"] == "en"
+    assert asked["extra"] is False
+
+
+async def test_an_arabic_question_is_asked_in_arabic_words_and_in_its_english_terms(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_decisions(terms=("thylakoid membrane", "atp synthesis"), per_language=1)
+    web = RecordedWeb()
+    install(monkeypatch, web)
+
+    assert await run(arms=("added-en", "added-ar")) == 0
+
+    cells = by_cell(events())
+    arabic = {(arm, p) for (arm, q, p) in cells if q == "ho-ar-001"}
+    assert arabic == {
+        ("added-en", "core"),
+        ("added-en", "semanticscholar"),
+        ("added-ar", "core"),
+        ("added-ar", "semanticscholar"),
+    }
+    assert cells[("added-en", "ho-ar-001", "core")]["policy"]["requires_translation"] is True
+    assert cells[("added-ar", "ho-ar-001", "core")]["policy"]["requires_translation"] is False
+    sent = [
+        r.url.params["q"]
+        for r in web.requests
+        if r.url.host == "api.core.ac.uk" and "thylakoid" in r.url.params.get("q", "")
+    ]
+    assert sent, "the English terms reached CORE"
+
+
+async def test_an_arabic_question_with_no_english_terms_is_asked_only_in_arabic(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As the `english` arm: an English index is not asked the raw Arabic question."""
+    write_decisions(terms=(), per_language=1)
+    install(monkeypatch, RecordedWeb())
+
+    await run(arms=("added-en", "added-ar"))
+
+    arabic = {(arm, p) for (arm, q, p) in by_cell(events()) if q == "ho-ar-001"}
+    assert arabic == {("added-ar", "core"), ("added-ar", "semanticscholar")}
+
+
+async def test_a_provider_without_a_credential_is_not_asked_in_the_added_arms(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unkeyed = workspace.model_copy(update={"semantic_scholar_api_key": None})
+    monkeypatch.setattr(campaign, "load_settings", lambda *_a, **_k: unkeyed)
+    write_decisions(per_language=1)
+    web = RecordedWeb()
+    install(monkeypatch, web)
+
+    await run(arms=("added-en",))
+
+    assert {p for (_arm, _q, p) in by_cell(events())} == {"core"}
+    assert "api.semanticscholar.org" not in web.hosts()
+
+
+async def test_the_added_arms_need_the_routers_decisions_like_the_arms_that_plan_from_them(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install(monkeypatch, RecordedWeb())
+
+    assert await run(arms=("added-en",)) == 2
+
+
+async def test_s2_is_retried_through_productions_attempts_and_then_further_for_the_list(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whether production's policy would have answered is readable from the first three attempts;
+    the later ones exist so the list is obtained whenever the vendor will give it."""
+    refused = {"count": 0}
+
+    def gateway(request: httpx2.Request) -> httpx2.Response:
+        refused["count"] += 1
+        if refused["count"] <= 4:
+            return httpx2.Response(429, json={"message": "Too Many Requests"})
+        return httpx2.Response(200, json={"data": [S2_PAPER]})
+
+    monkeypatch.setattr(
+        campaign,
+        "SEMANTIC_SCHOLAR_RETRY",
+        replace(campaign.SEMANTIC_SCHOLAR_RETRY, backoff_seconds=(0.0,), max_wait_seconds=0.0),
+    )
+    write_decisions(per_language=1)
+    install(monkeypatch, RecordedWeb(extra={"api.semanticscholar.org": gateway}))
+
+    await campaign.discover(
+        data.Split.HELD_OUT,
+        network="test-network",
+        per_language=1,
+        arms=("added-en",),
+        retry_unmeasured=False,
+        retry=trace.DEFAULT_RETRY,
+    )
+
+    cell = by_cell(events())[("added-en", "ho-en-001", "semanticscholar")]
+    outcomes = [attempt["outcome"] for attempt in cell["attempts"]]
+    assert outcomes == ["rate_limited"] * 4 + ["answered"]
+    assert cell["outcome"] == "answered"
+    assert cell["works"]
+
+
+def test_a_campaign_with_its_own_retry_policy_keeps_it_for_every_provider() -> None:
+    default = campaign.Campaign.__new__(campaign.Campaign)
+    default.retry = trace.DEFAULT_RETRY
+    custom = campaign.Campaign.__new__(campaign.Campaign)
+    custom.retry = FAST
+
+    assert campaign.retry_for(default, "semanticscholar") is campaign.SEMANTIC_SCHOLAR_RETRY
+    assert campaign.retry_for(default, "core") is trace.DEFAULT_RETRY
+    assert campaign.retry_for(custom, "semanticscholar") is FAST
+
+
+def test_the_added_arms_are_named_frozen_and_not_default() -> None:
+    assert "added-en" in data.ARMS
+    assert "added-ar" in data.ARMS
+    assert data.DEFAULT_ARMS == ("before", "after")
+    assert set(campaign.ADDED_ARM_POLICIES) == {"added-en", "added-ar"}
+    for arm, language in (("added-en", "en"), ("added-ar", "ar")):
+        policies = campaign.ADDED_ARM_POLICIES[arm]
+        assert {policy.provider for policy in policies} == {"core", "semanticscholar"}
+        assert {policy.language for policy in policies} == {language}
+    assert campaign.SEMANTIC_SCHOLAR_RETRY.backoff_seconds[:2] == (1.1, 1.1)
 
 
 def test_the_english_arm_is_named_and_the_default_arms_are_the_two_the_round_was_built_around() -> (

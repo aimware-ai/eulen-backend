@@ -54,13 +54,19 @@ SCRATCH: Final = ROOT / "scratch"
 """Uncommitted working files: the full text of every work any provider returned. Only the graded
 pool's text is kept, in `works-*.jsonl.gz`."""
 
-ARMS: Final[tuple[str, ...]] = ("before", "after", "english")
+ARMS: Final[tuple[str, ...]] = ("before", "after", "english", "added-en", "added-ar")
 """The arms a calls file can hold, in the order they were introduced.
 
 `before` is the tuning campaign's legacy request; `after` is the production request as it stood when
 the held-out round ran; `english` (C4 close-out) is the English representation of an Arabic question
 asked of OpenAlex and DOAJ, the two providers the `after` arm asked in Arabic — so that every
-provider has an English-language list for every Arabic question, whatever the plan asked."""
+provider has an English-language list for every Arabic question, whatever the plan asked.
+
+`added-en` and `added-ar` (C4 close-out, `FREE_STACK_CORE_S2_PREREGISTRATION.md`) are CORE and
+Semantic Scholar, asked in English and in Arabic. An English question has only `added-en`, asked
+as written; an Arabic question has `added-ar` (its own words) and, where the router gave English
+terms, `added-en` (those terms). A provider holds one cell per arm, so the two languages are two
+arms, exactly as OpenAlex's and DOAJ's are `after` and `english`."""
 
 DEFAULT_ARMS: Final[tuple[str, ...]] = ("before", "after")
 """What `discover` asks when no arm is named: the two the held-out round was designed around."""

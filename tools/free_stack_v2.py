@@ -116,6 +116,45 @@ DOAJ entries as they stood when the arm was designed
 (`FREE_STACK_LANGUAGE_AGNOSTIC_PREREGISTRATION.md` §4)."""
 
 
+ADDED_ARM_POLICIES: Final[Mapping[str, tuple[ProviderPlan, ...]]] = {
+    "added-en": (
+        ProviderPlan("core", "en", 1.0, ("strict", "broad"), max_calls=2),
+        ProviderPlan("semanticscholar", "en", 1.0, ("relaxed", "strict"), attempts=3),
+    ),
+    "added-ar": (
+        ProviderPlan("core", "ar", 1.0, ("strict", "broad"), max_calls=2),
+        ProviderPlan("semanticscholar", "ar", 1.0, ("relaxed", "strict"), attempts=3),
+    ),
+}
+"""What the `added-en` and `added-ar` arms ask of CORE and Semantic Scholar, frozen here rather
+than read from `plans.PARKED`: the plan tables change on the strength of this arm's evidence, and
+an arm whose definition moved with them could not be reproduced."""
+
+SEMANTIC_SCHOLAR_RETRY: Final = trace.Retry(
+    rate_limited_attempts=6,
+    transient_attempts=2,
+    max_wait_seconds=120.0,
+    backoff_seconds=(1.1, 1.1, 10.0, 30.0, 90.0),
+)
+"""How the campaign retries Semantic Scholar's gateway refusals.
+
+The first two retries are production's (`ProviderPlan.attempts` is 3, spaced by the pacing
+interval, 1.1 s), so whether a cell was answered *within production's policy* can be read from its
+first three attempts. The later ones (10, 30 and 90 s) are not production's: they exist so a list
+is obtained whenever the vendor will eventually give one, because the *quality* of what Semantic
+Scholar returns is measured apart from whether production would have been able to ask in time."""
+
+
+def retry_for(campaign: Campaign, provider: str) -> trace.Retry:
+    """The retry policy for `provider`: its own where it has one, else the campaign's.
+
+    A campaign given a non-default policy (a test's fast one) keeps it for every provider.
+    """
+    if provider == "semanticscholar" and campaign.retry is trace.DEFAULT_RETRY:
+        return SEMANTIC_SCHOLAR_RETRY
+    return campaign.retry
+
+
 @dataclass(frozen=True, slots=True)
 class Decision:
     """The router's classification of one query, as production would have received it."""
@@ -454,7 +493,7 @@ async def ask_policy(
             limit=campaign.settings.retrieval_candidate_limit,
             timeout=TIMEOUT,
             pacer=campaign.pacer,
-            retry=campaign.retry,
+            retry=retry_for(campaign, name),
         )
         campaign.circuit.record(name, record.outcome)
     refs = refs_of(record.candidates, campaign.resolver)
@@ -528,6 +567,41 @@ async def ask_english(
     jobs = [
         ask_policy(campaign, row, question, language, policy, arm="english", extra=False)
         for policy in ENGLISH_ARM_POLICIES
+        if policy.provider in campaign.available and (only is None or policy.provider in only)
+    ]
+    events: list[dict[str, Any]] = []
+    texts: list[dict[str, Any]] = []
+    for event, lines in await asyncio.gather(*jobs):
+        events.append(event)
+        texts.extend(lines)
+    return events, texts
+
+
+async def ask_added(
+    campaign: Campaign,
+    row: split.Query,
+    decision: Decision,
+    *,
+    arm: str,
+    only: frozenset[str] | None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """CORE and Semantic Scholar, asked in one language (`data.ARMS`' `added-en` or `added-ar`).
+
+    `added-en` is an English question as written, or an Arabic one's English terms — and nothing
+    for an Arabic question the router supplied no English terms for, as the `english` arm.
+    `added-ar` is an Arabic question's own words, and nothing for an English question.
+    """
+    language = decision.asked_language
+    arabic = primary(language) == "ar"
+    if arm == "added-ar" and not arabic:
+        return [], []
+    text = row.text if not decision.hint else f"{row.text} {decision.hint}"
+    question = query.build(text, language=language, translated=decision.translated)
+    if arm == "added-en" and arabic and not question.translated:
+        return [], []
+    jobs = [
+        ask_policy(campaign, row, question, language, policy, arm=arm, extra=False)
+        for policy in ADDED_ARM_POLICIES[arm]
         if policy.provider in campaign.available and (only is None or policy.provider in only)
     ]
     events: list[dict[str, Any]] = []
@@ -679,7 +753,7 @@ async def discover(
 ) -> int:
     settings = load_settings(Environment.LOCAL)
     queries = load_queries(split_, per_language=per_language)
-    needs_router = "after" in arms or "english" in arms
+    needs_router = any(arm in ("after", "english", "added-en", "added-ar") for arm in arms)
     decisions = load_decisions(split_) if needs_router else {}
     missing = [row.id for row in queries if needs_router and row.id not in decisions]
     if missing:
@@ -728,6 +802,10 @@ async def discover(
                     events, texts = await ask_after(campaign, row, decisions[row.id], only=todo)
                 elif arm == "english":
                     events, texts = await ask_english(campaign, row, decisions[row.id], only=todo)
+                elif arm in ADDED_ARM_POLICIES:
+                    events, texts = await ask_added(
+                        campaign, row, decisions[row.id], arm=arm, only=todo
+                    )
                 else:
                     events, texts = await ask_before(campaign, row, only=todo)
                 append(data.calls_path(split_), events)

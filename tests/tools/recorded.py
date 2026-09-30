@@ -25,6 +25,10 @@ import pytest
 from openai import AsyncOpenAI
 
 from tests.eulen.inference.conftest import completion_payload
+from tests.eulen.knowledge.external.test_core_and_semanticscholar import (
+    CORE_WORK,
+    S2_PAPER,
+)
 from tests.eulen.knowledge.external.test_providers import (
     ARXIV_ATOM,
     DOAJ_ARTICLE,
@@ -83,6 +87,10 @@ class RecordedWeb:
             return httpx2.Response(200, text=ARXIV_ATOM)
         if host == "api.springernature.com":
             return httpx2.Response(200, json={"records": [SPRINGER_RECORD]})
+        if host == "api.core.ac.uk":
+            return httpx2.Response(200, json={"results": [CORE_WORK]})
+        if host == "api.semanticscholar.org":
+            return httpx2.Response(200, json={"data": [S2_PAPER]})
         return httpx2.Response(404, json={"error": f"no recording for {host}{path}"})
 
     def client(self, **options: Any) -> httpx2.AsyncClient:
