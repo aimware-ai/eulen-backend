@@ -620,6 +620,16 @@ def contribution_by_discipline(
     return report
 
 
+def effective_fallback(config: Config) -> list[str]:
+    """What stands in when no primary source was measured.
+
+    Nothing, when the primary set already holds an Arabic-native source: that one is asked whether
+    or not English terms exist."""
+    if any(source.endswith("-ar") for source in config.primary):
+        return []
+    return sorted(config.fallback)
+
+
 def reranked_vectors(
     evidence: HasRankings, ids: Sequence[str], config: str, variant: str
 ) -> dict[str, list[str]] | None:
@@ -991,7 +1001,7 @@ def build(split_: data.Split) -> dict[str, Any]:
         "chosen": chosen,
         "D1_language_agnostic_retrieval": bool(versus_a0.low > -DELTA),
         "D2_sources": sorted(selectable[chosen].primary),
-        "fallback": sorted(selectable[chosen].fallback),
+        "fallback": effective_fallback(selectable[chosen]),
     }
     document["topic_routing"] = contribution_by_discipline(
         evidence, scored, selectable[chosen], catalogue, pages
@@ -1011,7 +1021,16 @@ def build(split_: data.Split) -> dict[str, Any]:
             "the_reranked_page_governs": True,
             "D1_language_agnostic_retrieval": bool(final["chosen_minus_A0"]["low"] > -DELTA),
             "D2_sources": sorted(catalogue[governing].primary),
-            "fallback": sorted(catalogue[governing].fallback),
+            "fallback": effective_fallback(catalogue[governing]),
+            "D3_routed_by_discipline": sorted(
+                provider
+                for provider, row in (document["topic_routing"].get("providers") or {}).items()
+                if row["routed_by_discipline"]
+            ),
+            "D4_reranker_query": "english" if document["reranked"].get("D4_switch") else "question",
+            "D5_the_rule_keeps_the_refinement": bool(
+                document["reranked"].get("D5_keep_refinement")
+            ),
         }
     return document
 
@@ -1027,6 +1046,7 @@ __all__ = [
     "confirmatory",
     "contribution_by_discipline",
     "cross_validated",
+    "effective_fallback",
     "eligible_sources",
     "english_guard",
     "fused_pages",

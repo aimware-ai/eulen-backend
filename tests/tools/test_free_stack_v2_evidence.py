@@ -9,13 +9,17 @@ work a page can hold was graded. The report itself is regenerated and compared b
 
 from __future__ import annotations
 
+import gzip
+import hashlib
 import json
 import re
 from pathlib import Path
 
 import pytest
 
+from eulen.knowledge.external import plans
 from tools import free_stack_data as data
+from tools import free_stack_decide as decide
 from tools import free_stack_report as report
 from tools import free_stack_split as split
 from tools import free_stack_v2 as campaign
@@ -40,13 +44,47 @@ SECRET_SHAPES = (
 HELD_OUT = Split.HELD_OUT
 
 
+PUBLISHED: dict[str, str] = {
+    "grades-heldout.jsonl": "aaaa72f883e843445ccd0f4933ead8f9e26b925247f68d7f0ace0c79a2a80e0e",
+    "ranked-heldout.jsonl": "c8115016884ac879c9a69a40827d6b5dc7d6e1ff55253e84584e115efd6d678e",
+    "router-heldout.jsonl": "59b810bd3e9c4a5a5eac6b30feb6d28859e5adb47eded2a3030ec346eff0dec0",
+    "works-heldout.jsonl.gz": "ee11d8898576cb81ba56427fd5caa93e550169f5b5a9c64c50f220868e1c1130",
+}
+"""The held-out round's evidence files as they were published (commit `1da6b30`). The close-out adds
+to the round and never rewrites it, and these digests are what hold it to that."""
+
+PUBLISHED_CALLS_LINES = 3132
+PUBLISHED_CALLS_SHA256 = "6715eaad84aba97e1710ddfb4759cfc4e7d9fd0e073fa568452c13f28c12fd7c"
+
+
 def test_the_evidence_directory_is_not_empty() -> None:
     assert data.calls_path(HELD_OUT).exists()
     assert data.grades_path(HELD_OUT).exists()
+    assert data.close_out_grades_path(HELD_OUT).exists()
     assert data.works_path(HELD_OUT).exists()
     assert data.router_path(HELD_OUT).exists()
     assert data.ranked_path(HELD_OUT).exists()
+    assert data.lattice_ranked_path(HELD_OUT).exists()
     assert data.runs_path().exists() and data.gates_path().exists()
+    assert decide.OUTPUT.exists()
+
+
+@pytest.mark.parametrize(("name", "digest"), sorted(PUBLISHED.items()))
+def test_the_rounds_published_files_are_exactly_what_was_published(name: str, digest: str) -> None:
+    """The close-out graded new pages, ranked new configurations and asked a new arm. None of that
+    may have changed a byte of what the round published: a figure in the round's report is only as
+    good as the file it was computed from."""
+    assert hashlib.sha256((data.ROOT / name).read_bytes()).hexdigest() == digest
+
+
+def test_the_rounds_calls_file_was_only_appended_to() -> None:
+    lines = data.calls_path(HELD_OUT).read_bytes().splitlines(keepends=True)
+
+    assert len(lines) >= PUBLISHED_CALLS_LINES
+    published = b"".join(lines[:PUBLISHED_CALLS_LINES])
+    assert hashlib.sha256(published).hexdigest() == PUBLISHED_CALLS_SHA256
+    for line in lines[PUBLISHED_CALLS_LINES:]:
+        assert json.loads(line)["arm"] == "english"  # the only thing appended
 
 
 @pytest.mark.parametrize("path", TEXT_EVIDENCE, ids=lambda path: path.name)
@@ -121,6 +159,7 @@ def test_every_run_that_produced_evidence_pins_the_same_retrieval_code_and_the_g
         for split_ in (Split.HELD_OUT, Split.TUNING)
         for path in (data.calls_path(split_), data.ranked_path(split_))
         for e in data.load_events(path)
+        if e.get("arm", "after") in data.DEFAULT_ARMS  # the round's; the close-out has its own
     }
 
     for stage in ("discover", "rank"):
@@ -137,14 +176,21 @@ def test_every_run_that_produced_evidence_pins_the_same_retrieval_code_and_the_g
     assert all(e["settings"]["fetch_user_agent"] for e in headers)
 
 
-def test_every_pooled_work_has_a_grade_line_and_the_report_scores_only_fully_graded_queries() -> (
+def pooled_in(path: Path) -> set[tuple[str, str]]:
+    with gzip.open(path, "rt", encoding="utf-8") as handle:
+        lines = (json.loads(line) for line in handle if line.strip())
+        return {(str(line["query_id"]), str(line["key"])) for line in lines}
+
+
+def test_every_work_the_round_pooled_has_a_grade_line_and_the_report_scores_only_full_pools() -> (
     None
 ):
-    """Grading stopped when the inference account ran out of balance, so some pairs carry `-1`.
-    Nothing is scored as if it were irrelevant: the report's scored queries are exactly the
-    discovered ones with no ungraded pair, and it says how many were left out."""
+    """Grading stopped when the inference balance ran out, so some of the round's pairs carry `-1`.
+    Nothing is scored as if it were irrelevant: the round report's scored queries are the discovered
+    ones with no ungraded pair, and it says how many were left out. The close-out grades those
+    pages it needed in a file of its own; this is about the round's."""
     graded = data.load_grades(data.grades_path(HELD_OUT))
-    pooled = set(campaign.load_works(HELD_OUT))
+    pooled = pooled_in(data.works_path(HELD_OUT))
     ungraded_queries = {query_id for (query_id, _key), mark in graded.items() if mark < 0}
 
     assert pooled == set(graded)
@@ -157,6 +203,15 @@ def test_every_pooled_work_has_a_grade_line_and_the_report_scores_only_fully_gra
         1 for mark in graded.values() if mark < 0
     )
     assert all(v["queries_scored"] > 0 for v in languages.values())
+
+
+def test_the_close_out_leaves_no_ungraded_pair_on_a_page_its_decision_scored() -> None:
+    document = json.loads(decide.OUTPUT.read_text(encoding="utf-8"))
+    analysis = document["analysis_set"]
+
+    assert analysis["arabic"]["left_out"] == {}
+    assert analysis["arabic"]["scored"] == analysis["arabic"]["discovered"]
+    assert document["decision"]["decided"] is True
 
 
 def test_the_gate_recorded_every_provider_and_says_which_were_measurable() -> None:
@@ -193,3 +248,41 @@ def test_the_held_out_report_carries_the_whole_preregistered_family() -> None:
     )
     assert document["provenance"]["retrieval_code_consistent"] is True
     assert document["provenance"]["queries_sha256"] == split.frozen_digest()
+
+
+def test_the_decision_is_reproduced_from_the_committed_evidence(tmp_path: Path) -> None:
+    """Regenerating the decision gives the committed bytes: nothing in it was edited, and none of
+    it came from a file that has since changed."""
+    regenerated = decide.write(decide.build(HELD_OUT), tmp_path / "decision.json")
+
+    assert regenerated.read_bytes() == decide.OUTPUT.read_bytes()
+
+
+def test_the_plan_production_runs_is_the_plan_the_decision_chose() -> None:
+    """A plan change without evidence, or evidence without a plan change, fails here.
+
+    The sources the pre-registered selection chose are exactly the sources production consults, the
+    Arabic-native source is the only Arabic one, and everything else in the stack is parked."""
+    document = json.loads(decide.OUTPUT.read_text(encoding="utf-8"))["decision"]
+    chosen = {source.rsplit("-", 1)[0] for source in document["D2_sources"]}
+    chosen_by_language = {
+        (source.rsplit("-", 1)[0], source.rsplit("-", 1)[1]) for source in document["D2_sources"]
+    }
+
+    consulted = {(policy.provider, policy.language) for policy in (*plans.PRIMARY, *plans.NATIVE)}
+    parked = {policy.provider for policy in plans.PARKED}
+
+    assert consulted == chosen_by_language
+    assert parked == set(data.PROVIDERS) - chosen
+    assert document["D1_language_agnostic_retrieval"] is True
+
+
+def test_the_decision_was_made_by_the_preregistered_rules() -> None:
+    document = json.loads(decide.OUTPUT.read_text(encoding="utf-8"))
+
+    assert document["provenance"]["preregistration_sha256"]
+    assert document["decision"]["the_reranked_page_governs"] is True
+    cross = document["reranked_selection"]
+    assert cross["agreement"] >= decide.AGREEMENT_FLOOR or cross["chosen"] in cross["non_inferior"]
+    assert cross["chosen"] == document["decision"]["chosen"]
+    assert set(document["confirmatory"]["tests"]) == {"A5", "A1", "A2", "A3", "A4"}

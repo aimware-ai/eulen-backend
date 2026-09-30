@@ -319,6 +319,11 @@ jobs:
       - name: Tuning-split router report
         run: uv run --frozen python -m tools.free_stack_report --split tuning
 
+      # The language-agnostic decision (C4 close-out): the contrasts, the selection with its
+      # cross-validation, the operational scorecard and the capacity model, from the same evidence.
+      - name: Language-agnostic decision
+        run: uv run --frozen python -m tools.free_stack_decide --split heldout
+
       - name: Evidence manifest
         run: uv run --frozen python -m tools.free_stack_manifest check
 
@@ -330,6 +335,7 @@ jobs:
             eval/launch/free_stack_contribution.json
             eval/launch/free-stack-v2/heldout.json
             eval/launch/free-stack-v2/tuning.json
+            eval/launch/free-stack-v2/decision.json
           if-no-files-found: error
 
   build:

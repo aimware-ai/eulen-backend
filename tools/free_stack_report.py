@@ -173,6 +173,27 @@ def interval(result: stats.Paired) -> dict[str, Any]:
     }
 
 
+def close_out_runs(split_: data.Split) -> set[str]:
+    """The runs that produced the language-agnostic close-out's evidence, not the round's.
+
+    The close-out appended an arm to the round's calls file and added grades and ranked orders of
+    its own; this report describes the round, so their runs are not among the ones it lists and do
+    not move its stamp. They are in `tools.free_stack_decide`'s provenance.
+    """
+    appended = {
+        str(e["run"])
+        for e in data.load_events(data.calls_path(split_))
+        if e.get("kind") == "call" and e.get("arm") not in data.DEFAULT_ARMS
+    }
+    closed = {
+        str(e["run"])
+        for path in (data.close_out_grades_path(split_), data.lattice_ranked_path(split_))
+        for e in data.load_events(path)
+        if "run" in e
+    }
+    return appended | closed
+
+
 class Corpus:
     """Everything a report reads about one split, loaded once."""
 
@@ -180,8 +201,11 @@ class Corpus:
         self.split = split_
         self.calls = data.load_calls(data.calls_path(split_))
         self.grades = Grades(data.load_grades(data.grades_path(split_)))
+        closed_out = close_out_runs(split_)
         self.runs = [
-            e for e in data.load_events(data.runs_path()) if e.get("split") == split_.value
+            e
+            for e in data.load_events(data.runs_path())
+            if e.get("split") == split_.value and e.get("run") not in closed_out
         ]
         self.router = [
             e for e in data.load_events(data.router_path(split_)) if e.get("kind") == "decision"
@@ -205,7 +229,7 @@ class Corpus:
         self.producing = {
             str(e["run"])
             for e in data.load_events(data.calls_path(split_))
-            if e.get("kind") == "call"
+            if e.get("kind") == "call" and e.get("arm") in data.DEFAULT_ARMS
         }
         """The runs whose calls are in the calls file — an attempt aborted before it wrote one
         left only its header in the log, and is not part of what the report describes."""
@@ -605,7 +629,7 @@ def credibility(corpus: Corpus) -> dict[str, Any]:
         tie_groups = 0
         for query_id in ids:
             arms = corpus.arms[query_id]
-            ordered = arms.replay.order(arms.planned, WEIGHTS)
+            ordered = arms.replay.order(arms.planned, WEIGHTS, language_gate=arms.language_gate)
             groups: dict[float, list[str]] = defaultdict(list)
             for item in ordered:
                 groups[item.score].append(item.key)

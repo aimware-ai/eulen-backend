@@ -738,6 +738,42 @@ async def test_an_english_abstract_from_a_provider_with_no_language_grounds_an_a
     assert await stored_language(database, "Electronic learning") == "en"
 
 
+async def test_the_corrections_the_language_step_made_are_logged_per_turn(
+    session: AsyncSession, database: Database, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A defect that removed every English abstract from every Arabic turn went unseen because the
+    step that did it dropped candidates without saying how many. It now says how many it relabelled,
+    and from what to what, once per turn — a provider that starts mislabelling is visible there."""
+    english = candidate("10.1/elearning", "Electronic learning", ENGLISH_ABSTRACT, language="ar")
+    arabic = candidate("10.1/arabic", "أثر التعليم الإلكتروني", ARABIC_TEXT, language="ar")
+
+    with caplog.at_level("INFO", logger="eulen.knowledge.external.candidate_ranking"):
+        await academic(
+            StubProvider("openalex", candidates=(english, arabic)), database=database
+        ).search(request(language="ar"))
+
+    (record,) = [
+        r
+        for r in caplog.records
+        if r.getMessage() == "Candidate languages resolved from their own text"
+    ]
+    assert record.__dict__["language_corrections"] == {"ar->en": 1}
+    assert record.__dict__["candidates"] == 2
+
+
+async def test_a_turn_whose_labels_were_all_right_logs_no_correction(
+    session: AsyncSession, database: Database, caplog: pytest.LogCaptureFixture
+) -> None:
+    arabic = candidate("10.1/arabic", "أثر التعليم الإلكتروني", ARABIC_TEXT, language="ar")
+
+    with caplog.at_level("INFO", logger="eulen.knowledge.external.candidate_ranking"):
+        await academic(StubProvider("openalex", candidates=(arabic,)), database=database).search(
+            request(language="ar")
+        )
+
+    assert not [r for r in caplog.records if "resolved" in r.getMessage()]
+
+
 async def test_an_arabic_question_asks_openalex_in_english_and_in_arabic_and_fuses_both(
     session: AsyncSession,
     database: Database,

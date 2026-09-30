@@ -1223,15 +1223,20 @@ class AppSettings(BaseSettings):
     Crossref's `update-type:retraction` filter (§10.7)."""
 
     arabic_verification_ratio: float = Field(default=0.25, ge=0.0, le=1.0)
-    """The share of letters that must be Arabic script for a candidate to survive
-    §10.7.1's local language re-verification.
+    """The share of letters that must be Arabic script for a text to be labelled Arabic.
 
-    **Both upstream Arabic flags are demonstrably noisy and neither may be trusted**
-    (§10.7.1): OpenAlex's `language` is `langdetect` run over an abstract -- both records
-    sampled at random from `filter=language:ar` during verification were English-language
-    false positives -- and DOAJ's article-level filter is the *journal's* declared language,
-    where the first sampled article from an Arabic-designated journal was Indonesian. So
-    Eulen re-verifies against each candidate's own title and abstract.
+    Applied to a student's message (`LanguageResolver.detect`) and to every external candidate's
+    own title and abstract (`LanguageResolver.resolve`, §10.7.1). **A candidate is relabelled by
+    it and never dropped for it** (C4): the student's language does not constrain the source
+    language, and an English paper is ordinary evidence for an Arabic question.
+
+    **The upstream language flags are demonstrably noisy and none may be trusted** (§10.7.1):
+    OpenAlex's `language` is `langdetect` run over an abstract -- both records sampled at random
+    from `filter=language:ar` during verification were English-language false positives -- DOAJ's
+    article-level filter is the *journal's* declared language, where the first sampled article from
+    an Arabic-designated journal was Indonesian, and PubMed, arXiv, Crossref and Springer publish
+    none on most records. So Eulen labels each candidate from its own title and abstract; the label
+    selects the text-search configuration it is chunked and lexed under.
 
     A quarter rather than a half, because a genuine Arabic abstract routinely carries Latin
     script -- an English title beside the Arabic one, transliterated author names, a DOI, a

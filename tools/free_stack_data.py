@@ -551,8 +551,13 @@ def pool_keys(
     now_year: int,
     production: Sequence[str],
     shortlist: int,
+    language_gate: bool = False,
 ) -> set[str]:
     """The works a derived arm could put on a page: everything that needs a grade.
+
+    `language_gate` is the production the pool is being made for: the held-out round's pool was
+    made under the language check production had then (`True`), which dropped English works from an
+    Arabic turn, and regenerating it must reproduce that.
 
     An ungraded work is scored as irrelevant, so a pool that missed a work some derived arm ranks
     would credit that arm with zero for a reason that has nothing to do with its order — the trap
@@ -563,8 +568,13 @@ def pool_keys(
     replay = Replay(cells, language=language, now_year=now_year)
     keys: set[str] = set()
     for chosen in subsets(providers):
-        keys.update(item.key for item in replay.order(chosen, weights)[:PAGE])
-    keys.update(item.key for item in replay.order(production, weights)[:shortlist])
+        keys.update(
+            item.key for item in replay.order(chosen, weights, language_gate=language_gate)[:PAGE]
+        )
+    keys.update(
+        item.key
+        for item in replay.order(production, weights, language_gate=language_gate)[:shortlist]
+    )
     return keys
 
 

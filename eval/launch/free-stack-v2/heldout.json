@@ -3782,9 +3782,9 @@
     ],
     "inputs": {
       "calls": {
-        "lines": 3132,
+        "lines": 3304,
         "path": "eval/papers/free-stack-v2/calls-heldout.jsonl",
-        "sha256": "6715eaad84aba97e1710ddfb4759cfc4e7d9fd0e073fa568452c13f28c12fd7c"
+        "sha256": "ec2515d0e8406219c3ff579a7a111468b758c0f2caf73ac849d00874f509d5f7"
       },
       "grades": {
         "lines": 14530,

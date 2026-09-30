@@ -27,6 +27,7 @@ from config.base import AppSettings
 from eulen.knowledge import routing
 from eulen.knowledge.external import pacing
 from tests.tools.recorded import RecordedModel, RecordedWeb, install
+from tests.tools.v2 import write_lines
 from tools import free_stack_data as data
 from tools import free_stack_trace as trace
 from tools import free_stack_v2 as campaign
@@ -510,7 +511,7 @@ async def test_the_pool_holds_every_work_a_page_can_hold_and_nothing_else(
     assert pooled
     for query_id, record in calls.items():
         keys = {key for (q, key) in pooled if q == query_id}
-        arms = Arms(record, now_year=datetime.now(UTC).year)
+        arms = Arms(record, now_year=datetime.now(UTC).year, language_gate=True)
         assert set(arms.production) <= keys
         assert set(arms.before or []) <= keys
         for provider in arms.extras:
@@ -745,3 +746,135 @@ def test_the_english_arm_is_named_and_the_default_arms_are_the_two_the_round_was
     assert data.DEFAULT_ARMS == ("before", "after")
     assert {policy.provider for policy in campaign.ENGLISH_ARM_POLICIES} == {"openalex", "doaj"}
     assert all(policy.language == "en" for policy in campaign.ENGLISH_ARM_POLICIES)
+
+
+# ------------------------------------------------ the close-out's pool and grades ---
+
+
+def test_the_pool_stages_are_named_in_the_order_they_were_added() -> None:
+    assert data.POOL_STAGES == (
+        "",
+        "-lattice",
+        "-lattice-english",
+        "-lattice-english-rest",
+        "-reranked",
+    )
+    stage = data.works_path(data.Split.HELD_OUT, "-lattice")
+    assert stage.name == "works-heldout-lattice.jsonl.gz"
+    with pytest.raises(ValueError):
+        data.works_path(data.Split.HELD_OUT, "-made-up")
+
+
+def scratch(*works: tuple[str, str, int]) -> None:
+    lines = [
+        {
+            "query_id": query_id,
+            "key": key,
+            "title": key,
+            "abstract": "x" * chars,
+            "url": "",
+            "doi": "",
+            "language": "en",
+            "chars": chars,
+        }
+        for query_id, key, chars in works
+    ]
+    write_lines(data.texts_path(data.Split.HELD_OUT), lines)
+
+
+def test_a_pool_stage_holds_only_what_the_earlier_stages_do_not_and_never_rewrites_them(
+    workspace: AppSettings,
+) -> None:
+    scratch(("q1", "a", 50), ("q1", "b", 60), ("q1", "c", 70))
+    first, _ = campaign.write_pool(data.Split.HELD_OUT, "", {"q1": {"a"}})
+    earlier = data.works_path(data.Split.HELD_OUT).read_bytes()
+
+    written, without_text = campaign.write_pool(
+        data.Split.HELD_OUT, "-lattice", {"q1": {"a", "b", "c", "missing"}}
+    )
+
+    assert (first, written, without_text) == (1, 2, 1)
+    assert data.works_path(data.Split.HELD_OUT).read_bytes() == earlier
+    assert set(campaign.load_works(data.Split.HELD_OUT)) == {("q1", "a"), ("q1", "b"), ("q1", "c")}
+    assert [p.name for p in data.works_paths(data.Split.HELD_OUT)] == [
+        "works-heldout.jsonl.gz",
+        "works-heldout-lattice.jsonl.gz",
+    ]
+
+
+def test_the_best_populated_copy_of_a_work_is_the_one_pooled(workspace: AppSettings) -> None:
+    scratch(("q1", "a", 10), ("q1", "a", 500))
+
+    assert campaign.scratch_texts(data.Split.HELD_OUT)[("q1", "a")]["chars"] == 500
+
+
+async def test_the_close_out_grades_its_own_file_and_leaves_the_rounds_alone(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = RecordedModel(answer=grades_for)
+    write_decisions(per_language=1)
+    install(monkeypatch, RecordedWeb(), model)
+    await run(arms=("before", "after", "english"))
+    campaign.pool(data.Split.HELD_OUT)
+    data.grades_path(data.Split.HELD_OUT).write_text("", encoding="utf-8")
+
+    assert (
+        await campaign.grade(
+            data.Split.HELD_OUT,
+            network="test-network",
+            concurrency=2,
+            languages=frozenset({"en"}),
+        )
+        == 0
+    )
+
+    assert data.grades_path(data.Split.HELD_OUT).read_text(encoding="utf-8") == ""
+    written = data.load_events(data.close_out_grades_path(data.Split.HELD_OUT))
+    assert {e["query_id"] for e in written} == {"ho-en-001"}
+    merged = data.load_all_grades(data.Split.HELD_OUT)
+    assert merged and all(pair[0] == "ho-en-001" for pair in merged)
+
+
+async def test_only_the_pairs_a_score_reads_are_needed(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_decisions(per_language=1)
+    install(monkeypatch, RecordedWeb())
+    await run(arms=("before", "after", "english"))
+    campaign.pool(data.Split.HELD_OUT)
+    pooled = set(campaign.load_works(data.Split.HELD_OUT))
+
+    needed = campaign.needed_pairs(data.Split.HELD_OUT, frozenset({"en"}))
+    whole = campaign.needed_pairs(data.Split.HELD_OUT, frozenset({"en"}), whole_pool=True)
+
+    assert needed and all(pair[0] == "ho-en-001" for pair in needed)
+    assert needed <= whole
+    assert {pair for pair in pooled if pair[0] == "ho-en-001"} <= whole
+
+
+def test_a_query_a_few_pairs_short_of_complete_is_finished_not_dropped(
+    workspace: AppSettings,
+) -> None:
+    from tests.tools.v2 import event
+
+    queries = ("ho-en-001", "ho-en-002", "ho-en-003")
+    write_lines(
+        data.grades_path(data.Split.HELD_OUT),
+        [
+            {"query_id": "ho-en-001", "key": "a", "grade": 2},
+            {"query_id": "ho-en-002", "key": "a", "grade": -1},
+            *[{"query_id": "ho-en-003", "key": f"k{i}", "grade": -1} for i in range(40)],
+        ],
+    )
+    write_lines(
+        data.calls_path(data.Split.HELD_OUT),
+        [event(q, "openalex", keys=["a"], language="en") for q in queries],
+    )
+
+    complete = campaign.query_scope(data.Split.HELD_OUT, frozenset({"en"}), "complete")
+    rest = campaign.query_scope(data.Split.HELD_OUT, frozenset({"en"}), "rest")
+
+    assert complete == {"ho-en-001", "ho-en-002"}
+    assert rest == {"ho-en-003"}
+    assert campaign.query_scope(data.Split.HELD_OUT, frozenset({"en"}), "all") == complete | rest
+    assert campaign.query_scope(data.Split.HELD_OUT, frozenset({"ar"}), "all") == set()

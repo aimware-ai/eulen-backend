@@ -850,6 +850,7 @@ def pool(split_: data.Split, stage: str = "") -> int:
                     now_year=year,
                     production=production,
                     shortlist=settings.retrieval_rerank_candidates,
+                    language_gate=True,
                 )
             for cell in record.cells("before").values():
                 keys.update(work.key for work in cell.works[: data.PAGE])
