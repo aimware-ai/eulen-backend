@@ -234,11 +234,14 @@ class RoutingDecision(BaseModel):
     retrieval_terms: list[str] = Field(default_factory=list)
     """The question's concept-bearing terms, in **English**, or empty.
 
-    §10.7.1's Arabic surfaces can be asked in Arabic, but four of the six free providers index
-    an English corpus and cannot be asked in Arabic at all — measured, they answer an Arabic
-    question with `404`, `406`, or an arbitrary slice of a whole subset
-    (`eval/papers/free-stack-probes.json`). This field is the English term set that lets those
-    providers be asked, and `plans.ARABIC` consults them only when it is non-empty.
+    **This is the retrieval representation of every non-English question, not a workaround for
+    some providers.** The strongest scholarship is written in English, so the student's language
+    does not decide what is searched: a question in Arabic is searched as these terms, the best
+    papers are retrieved wherever they are written, and the answer is written in the student's
+    language. Four of the six free providers index only English and answer an Arabic question with
+    `404`, `406` or an arbitrary slice of a whole subset (`eval/papers/free-stack-probes.json`);
+    asked these terms instead, they are the plan. `plans.select` falls back to the Arabic-native
+    surface only when this is empty.
 
     **It rides the classification call rather than adding one.** The router already runs one
     structured inference per turn on the retrieval path, already reports the language, and is

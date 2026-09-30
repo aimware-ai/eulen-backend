@@ -74,7 +74,6 @@ import httpx2
 from config import Environment, load_settings
 from eulen.analytics.activity import Activity
 from eulen.analytics.vendors import Vendor
-from eulen.knowledge.external import plans
 from eulen.knowledge.external.credibility import normalise_doi
 from eulen.knowledge.external.fusion import fuse
 from eulen.knowledge.external.guard import normalise_url
@@ -88,6 +87,7 @@ from eulen.knowledge.external.providers.openalex import _as_candidate as openale
 from eulen.knowledge.external.providers.pubmed import PubMedProvider
 from eulen.knowledge.external.query import build as build_plan
 from tools import clients
+from tools import free_stack_plans_v1 as plans
 from tools.paths import REPOSITORY_ROOT, recorded
 from tools.spend import DevelopmentSpend
 from tools.spend import recorder as spend_recorder

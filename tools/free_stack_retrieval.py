@@ -51,7 +51,7 @@ import httpx2
 
 from config import load_settings
 from eulen.analytics.activity import Activity
-from eulen.knowledge.external import plans, query
+from eulen.knowledge.external import query
 from eulen.knowledge.external.fusion import fuse
 from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.external.providers import AcademicProvider
@@ -62,6 +62,7 @@ from eulen.knowledge.external.providers.openalex import OpenAlexProvider
 from eulen.knowledge.external.providers.pubmed import PubMedProvider
 from eulen.knowledge.external.providers.springer import SpringerProvider
 from tools import clients
+from tools import free_stack_plans_v1 as plans
 from tools.paper_retrieval_comparison import (
     GRADE_BATCH,
     Limiter,

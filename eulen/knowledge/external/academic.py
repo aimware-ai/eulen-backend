@@ -242,9 +242,9 @@ class _Harvest:
         """Whether the rung's own plan selected no provider to ask.
 
         Its own outcome, and not a shade of `nothing_asked`: nothing was learned about the
-        literature here either, but not because Eulen declined a vendor — no provider in the
-        deployment was applicable to the turn's language and none was reachable through
-        translation, so the plan was empty before a call could be planned (`plans.select`).
+        literature here either, but not because Eulen declined a vendor — no provider the plan
+        names was available in the deployment, so the plan was empty before a call could be
+        planned (`plans.select`).
         Recorded as `not_checked`/`no_provider_selected`, never `empty`: reporting "the
         literature had nothing" for a rung that asked nobody is the §10.11 false statement
         this rung exists to avoid.
@@ -450,12 +450,13 @@ class AcademicSource:
     async def _harvest(self, request: SourceRequest) -> _Harvest:
         """The planned providers, concurrently, each inside its own share of the budget.
 
-        **The fan-out is filtered by language before it is filtered by availability.** An Arabic
-        turn asks the two providers §10.7.1 identified as Arabic-capable, and reaches the
-        English-only ones only when the router supplied English terms for them — see
-        `plans.select`. That is not an optimisation: measured, three of the four English-only
-        providers answered an Arabic question with a `404`, a `406`, and an arbitrary slice of a
-        2.4-million-record subset respectively (`eval/papers/free-stack-probes.json`).
+        **The plan is the same whatever language the question is in, and it is narrowed by
+        availability.** A question is planned on the English representation the router derived, so
+        an Arabic question asks the same providers an English one does (`plans.select`); the one
+        exception is an Arabic question with no English terms, which is asked the Arabic-native
+        surface because the English indexes answer the raw Arabic question with a `404`, a `406`
+        or an arbitrary slice of a 2.4-million-record subset
+        (`eval/papers/free-stack-probes.json`).
 
         No `return_exceptions` here and no gather-level cancellation to lose results to:
         `_consult_one` cannot raise, so the gather always completes and always returns one

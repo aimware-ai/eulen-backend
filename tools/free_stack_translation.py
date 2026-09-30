@@ -46,7 +46,7 @@ from typing import Any, Final
 
 from config import load_settings
 from eulen.analytics.activity import Activity
-from eulen.knowledge.external import plans, query
+from eulen.knowledge.external import query
 from eulen.knowledge.external.fusion import fuse
 from eulen.knowledge.external.providers.arxiv import ArxivProvider
 from eulen.knowledge.external.providers.crossref import CrossrefProvider
@@ -55,6 +55,7 @@ from eulen.knowledge.external.providers.pubmed import PubMedProvider
 from eulen.knowledge.external.providers.springer import SpringerProvider
 from eulen.knowledge.sources import SourceKind
 from tools import clients
+from tools import free_stack_plans_v1 as plans
 from tools.free_stack_ablation import as_candidate
 from tools.free_stack_retrieval import LIMIT, RELEVANT_AT, load_queries, to_works
 from tools.paper_retrieval_comparison import Limiter, Work, grade_batch, paired

@@ -38,6 +38,8 @@ from tests.eulen.knowledge.external.test_hierarchy import (
 LOGGER = "eulen.knowledge.external.academic"
 MESSAGE = "Academic fan-out complete"
 
+pytestmark = pytest.mark.usefixtures("every_provider_planned")
+
 
 class Clock:
     """The rung's `time` module, driven by the test.

@@ -207,6 +207,135 @@ async def test_a_query_whose_pool_is_not_fully_graded_is_not_ranked(
     assert ranked()
 
 
+def lattice_lines() -> list[dict[str, Any]]:
+    return [
+        e
+        for e in data.load_events(data.lattice_ranked_path(data.Split.HELD_OUT))
+        if e["kind"] == "ranked"
+    ]
+
+
+async def test_a_lattice_configuration_is_ranked_once_per_variant_and_recorded(
+    settings: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The language-agnostic family goes through the real ranking stage: a configuration's recorded
+    lists are fused, given their text back and reordered by the hosted route, once per variant."""
+    await prepared(monkeypatch, route_scores)
+
+    assert (
+        await rank.run_lattice(
+            data.Split.HELD_OUT,
+            network="test-network",
+            configs=["A1", "A2"],
+            variants=["question", "english", "unrefined"],
+            languages=frozenset({"en"}),
+            resume=False,
+        )
+        == 0
+    )
+
+    lines = lattice_lines()
+    assert {(e["config"], e["variant"], e["query_id"]) for e in lines} == {
+        (config, variant, "ho-en-001")
+        for config in ("A1", "A2")
+        for variant in ("question", "english", "unrefined")
+    }
+    for line in lines:
+        assert line["reranked"], line["config"]
+        assert "baseline" not in line  # the un-reranked order is the replay's, not recorded here
+        assert [call["outcome"] for call in line["rerank_calls"]] == ["reordered"]
+        expected = {"openalex-en"} if line["config"] == "A1" else {"openalex-en", "crossref-en"}
+        assert set(line["sources"]) == expected
+        assert line["candidates_without_text"] == 0
+
+
+async def test_a_lattice_run_resumed_asks_only_what_was_refused(
+    settings: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await prepared(monkeypatch, route_down)
+    options = {
+        "network": "test-network",
+        "configs": ["A1"],
+        "variants": ["question"],
+        "languages": frozenset({"en"}),
+    }
+    await rank.run_lattice(data.Split.HELD_OUT, resume=False, **options)  # type: ignore[arg-type]
+    assert rank.lattice_settled(data.Split.HELD_OUT) == set()
+    install(monkeypatch, RecordedWeb(extra={"api.deepinfra.com": route_scores}))
+
+    await rank.run_lattice(data.Split.HELD_OUT, resume=True, **options)  # type: ignore[arg-type]
+    await rank.run_lattice(data.Split.HELD_OUT, resume=True, **options)  # type: ignore[arg-type]
+
+    assert rank.lattice_settled(data.Split.HELD_OUT) == {("A1", "question", "ho-en-001")}
+    assert len(lattice_lines()) == 2  # the refused attempt is kept, the retry added, none repeated
+
+
+async def test_a_configuration_that_does_not_exist_is_unrunnable(
+    settings: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await prepared(monkeypatch, route_scores)
+
+    assert (
+        await rank.run_lattice(
+            data.Split.HELD_OUT,
+            network="t",
+            configs=["Z9"],
+            variants=["question"],
+            languages=frozenset({"en"}),
+            resume=False,
+        )
+        == 2
+    )
+    assert lattice_lines() == []
+
+
+def test_the_english_variant_asks_the_reranker_with_the_english_representation() -> None:
+    terms = ("thylakoid membrane", "thylakoid membrane", "atp synthesis")
+
+    assert (
+        rank.query_for("question", "كيف تعمل أغشية الثايلاكويد", terms)
+        == "كيف تعمل أغشية الثايلاكويد"
+    )
+    assert rank.query_for("english", "كيف تعمل أغشية الثايلاكويد", terms) == (
+        "thylakoid membrane atp synthesis"
+    )
+    # No English representation: the question is all there is, and it is asked as written.
+    assert rank.query_for("english", "how do thylakoids work", ()) == "how do thylakoids work"
+    assert rank.query_for("unrefined", "q", terms) == "q"
+
+
+def test_the_command_line_ranks_a_lattice_when_asked_to(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, object] = {}
+
+    async def fake(split: data.Split, **options: object) -> int:
+        seen.update(split=split, **options)
+        return 0
+
+    monkeypatch.setattr(rank, "run_lattice", fake)
+
+    assert (
+        rank.main(
+            [
+                "--split",
+                "heldout",
+                "--lattice",
+                "--configs",
+                "A1,A2",
+                "--variants",
+                "question,english",
+            ]
+        )
+        == 0
+    )
+    assert seen["configs"] == ["A1", "A2"]
+    assert seen["variants"] == ["question", "english"]
+    assert seen["languages"] == frozenset({"ar"})
+    with pytest.raises(SystemExit):
+        rank.main(["--split", "heldout", "--lattice", "--configs", "A1", "--variants", "bogus"])
+
+
 async def test_no_database_is_unrunnable(
     settings: AppSettings, monkeypatch: pytest.MonkeyPatch
 ) -> None:

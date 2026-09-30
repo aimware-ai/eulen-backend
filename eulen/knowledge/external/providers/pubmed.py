@@ -168,9 +168,9 @@ class PubMedProvider:
         `FREE_STACK_RETRIEVAL_FINAL_REPORT.md` §1 as first committed, in `d8c7e0a`; the sentence
         above was measured live too, and nothing committed records it but this docstring.
 
-        The fix is the term set (`query.content_terms`), and the routing: an Arabic question
-        reaches this provider only with translated English terms, because
-        `plans.ARABIC` marks it `requires_translation`.
+        The fix is the term set (`query.content_terms`), and the routing: a question in another
+        language reaches this provider only as the English terms the router derived
+        (`plans.select`).
         """
         if plan.empty:
             return ()

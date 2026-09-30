@@ -37,6 +37,7 @@ from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
 from eulen.knowledge import passages as passage_rendering
 from eulen.knowledge import retrieval
+from eulen.knowledge.external import plans
 from eulen.knowledge.external.academic import AcademicSource
 from eulen.knowledge.external.credibility import CredibilitySignals, CredibilityStore
 from eulen.knowledge.external.language import LanguageResolver
@@ -113,6 +114,12 @@ class StubProvider:
         if self.fails:
             raise RuntimeError(f"{self.provider_name} is down")
         return self.candidates
+
+
+REAL_PRIMARY = plans.PRIMARY
+"""The shipping plan, captured before any test widens it."""
+
+pytestmark = pytest.mark.usefixtures("every_provider_planned")
 
 
 def candidate(doi: str, title: str, text: str, *, language: str = "en") -> ExternalCandidate:
@@ -376,17 +383,19 @@ async def test_a_rung_with_nothing_available_is_unavailable_rather_than_broken(
     assert not source.available()
 
 
-async def test_a_rung_whose_providers_are_all_unplanned_asked_nobody() -> None:
-    """A provider that is available but named by no plan for this language is never asked.
+async def test_a_rung_whose_providers_are_all_unplanned_asked_nobody(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A provider that is available but named by no plan is never asked.
 
-    `plans.select` narrows the usable set to the language's plan, so a rung whose only
-    usable provider is parked reaches `_harvest`'s empty-plan return: `pubmed` is built in
-    every deployment (`eulen/knowledge/runtime.py:215`) and named by no plan
-    (`plans.py:144-152`). **Nothing was asked of anybody, so the rung is
-    `not_checked`/`no_provider_selected`, never `empty`** — claiming the literature had
-    nothing would be a false statement about the student's coursework (§10.11). No database
-    is needed: the plan is empty before any provider, passage or row is reached.
+    `plans.select` narrows the usable set to the plan, so a rung whose only usable provider is
+    parked reaches `_harvest`'s empty-plan return: `pubmed` is built in every deployment
+    (`eulen/knowledge/runtime.py`) and named by no plan (`plans.PARKED`). **Nothing was asked of
+    anybody, so the rung is `not_checked`/`no_provider_selected`, never `empty`** — claiming the
+    literature had nothing would be a false statement about the student's coursework (§10.11). No
+    database is needed: the plan is empty before any provider, passage or row is reached.
     """
+    monkeypatch.setattr(plans, "PRIMARY", REAL_PRIMARY)
     source = academic(StubProvider("pubmed"), database=object())
 
     outcome = await source.search(request())

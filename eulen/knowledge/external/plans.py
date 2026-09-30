@@ -1,11 +1,20 @@
-"""Which provider gets asked what, per language: the rung's retrieval plan.
+"""Which provider gets asked what: the rung's retrieval plan (§10.7).
 
-**Why this is a table rather than a branch.** The rung used to fan out to every available provider
-on every turn, with the same query, regardless of language or of what each provider actually
-indexes. `eval/papers/free-stack-probes.json` shows what that cost: for an Arabic question,
-PMC discarded the query terms and answered with its whole 2.4M-record subset, arXiv answered
-`406`, and Springer's open-access API returned `404` for Arabic input — three
-wasted round trips, and one of them actively harmful, on every Arabic turn.
+**One plan, whatever language the student writes in.** The student's language decides how Eulen
+understands the question and how it answers; it does not decide what language the strongest
+scholarship is written in, and most of it is English. So an Arabic question is not sent to Arabic
+indexes because it is Arabic. The router derives the English representation of the question
+(`RoutingDecision.retrieval_terms`, `retrieval_phrases`), the same providers are asked in English
+that an English question would ask, the best papers are retrieved wherever they are written, and the
+*answer* is written in the student's language. Arabic-native retrieval survives in one place only:
+as the fallback for an Arabic question the router could give no English terms for (below).
+
+**Which providers, and why only those.** No provider is here by right. Each is named by this file
+only if the held-out evidence (`eval/launch/free-stack-v2/decision.json`, pre-registered in
+`eval/papers/FREE_STACK_LANGUAGE_AGNOSTIC_PREREGISTRATION.md`) and its operational record support
+it, and a provider that is inferior, unreliable, slow, redundant or harmful is *parked* (below)
+rather than kept for its name. The selection rule is the pre-registered one: among the
+configurations that are statistically non-inferior to the best, the one with the fewest providers.
 
 **Weights are neutral; participation is the lever.** Every `weight` below is `1.0`, because under
 rank decay a lower weight does not express a preference — it removes a provider from the page
@@ -16,19 +25,19 @@ providers run at all is what the table decides.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from types import MappingProxyType
 from typing import Final
 
+from eulen.knowledge.external.language import primary
 from eulen.knowledge.external.query import RELAXED_TERMS, QueryPlan, Rung
 
 MAX_CALLS_CEILING: Final = 2
 """Provider calls a single turn may make to one vendor, once expansion is accounted for.
 
-Two, not one, because a relaxation ladder that cannot fall through is not a ladder: the Arabic
-open-access corpus is small enough that a strict conjunction over a four-concept question
-routinely returns nothing, and the measured fix is to ask a second, broader question rather than
-to accept the empty answer. Two, not three, because OpenAlex bills every search against a
-$1/day budget (§10.7.2) and the rung's own deadline is 8 seconds shared across six providers.
+Two, not one, because a relaxation ladder that cannot fall through is not a ladder: a strict
+conjunction over a four-concept question routinely returns nothing on a narrow corpus, and the
+measured fix is to ask a second, broader question rather than to accept the empty answer. Two, not
+three, because OpenAlex bills every search against a daily budget (§10.7.2) and the rung's own
+deadline is 8 seconds shared across the providers.
 """
 
 
@@ -38,12 +47,12 @@ class ProviderPlan:
 
     provider: str
     language: str
-    """The language to ask this provider in — not always the question's.
+    """The language to ask this provider in — not the student's.
 
-    Crossref is the only entry asked in another language, and only for an Arabic question: its
-    index is metadata, so an English term set is a fair question to ask of it. Providers whose
-    corpora cannot hold Arabic are not asked at all, which is a routing decision rather than a
-    translation one.
+    `en` for every provider in `PRIMARY`: an English-native index is asked the English
+    representation of the question whatever language it was written in. `ar` is used by exactly one
+    entry, the fallback, which asks the Arabic surface an Arabic question when there is no English
+    representation to ask with.
     """
 
     weight: float
@@ -51,15 +60,6 @@ class ProviderPlan:
 
     rungs: tuple[str, ...]
     """Ladder rungs to walk, in order, until one answers. Names match `query.Rung.name`."""
-
-    requires_translation: bool = False
-    """Whether this provider is skipped when its language has no terms for the question.
-
-    True for Crossref in the Arabic plan — the one translated provider that measured worth asking.
-    Skipping is the honest outcome when no translation exists: the alternative is to ask an English
-    index an Arabic question, which the probes show returns not a worse answer but a `404`, a `406`,
-    or an arbitrary slice of a 2.4-million-record subset.
-    """
 
     max_calls: int = 1
 
@@ -74,106 +74,51 @@ class ProviderPlan:
             )
 
 
-ENGLISH: Final[tuple[ProviderPlan, ...]] = (
-    # Full text, broadest coverage, and the only surface with real Arabic depth (§10.7.1).
-    # Two rungs, not three: the budget is spent on precision first and recall second, and a
-    # `relaxed` rung in between would consume the second call without reaching the one that
-    # answers a question whose vocabulary the corpus does not share. Measured — an Arabic
-    # question found nothing until the disjunction ran, and `("strict", "relaxed", "broad")`
-    # truncated at two calls never got there.
+PRIMARY: Final[tuple[ProviderPlan, ...]] = (
+    # Full text and the broadest coverage. Two rungs, not three: the budget is spent on precision
+    # first and recall second, and a `relaxed` rung in between would consume the second call
+    # without reaching the one that answers a question whose vocabulary the corpus does not share.
     ProviderPlan("openalex", "en", 1.0, ("strict", "broad"), max_calls=2),
-    # Full text over vetted open-access journals, and the credibility stack's positive signal.
-    ProviderPlan("doaj", "en", 1.0, ("strict", "broad"), max_calls=2),
-    # PubMed is deliberately **not asked**: the page's own measurement of its participation is
-    # negative. Under the shipping weights, removing it raises English nDCG@10 by
-    # +0.0861 [+0.0562, +0.1183] (`eval/papers/free-stack-ndcg-contribution.md`, re-derived in
-    # `eval/launch/free_stack_production.json`), because a biomedical corpus answering every
-    # discipline fills page slots with works graded relevant at 0.11, against OpenAlex's 0.35
-    # and Crossref's 0.69. A weight cannot express that — below `w ≈ 0.87` a weight is an
-    # elimination, not a preference — so the participation table is where it is expressed. The
-    # provider module, its tests and its pacing row stay: it is the surface a *measured*
-    # per-query topic route would re-enter through, and no such route exists yet.
-    # Metadata only — Crossref indexes titles and references, and its abstracts are sparse
-    # enough that roughly one in ten of its rows survives `_as_candidate` at all.
+    # Metadata plus the abstracts that survive; small per query and the highest-yield source per
+    # call in the evidence. Asked in English terms, so it needs no Arabic corpus to serve an Arabic
+    # question.
     ProviderPlan("crossref", "en", 1.0, ("strict",)),
-    # Preprints: no peer review, and §22.4's disclosure has to say so.
-    ProviderPlan("arxiv", "en", 1.0, ("strict",)),
-    # Open-access Springer. It returned ten records per query that Eulen kept none of, which
-    # looked like a provider with nothing to offer; the records were real and the abstract was
-    # an object rather than the string `clean_abstract` accepts, so the provider was discarding
-    # its own results. Fixed, and it now contributes.
-    ProviderPlan("springer", "en", 1.0, ("strict",)),
 )
-"""The English plan: every provider that indexes English, minus PubMed.
+"""The plan for every question that has, or is written in, English."""
 
-Language does not decide participation in English — the page's own measurement does, and PubMed's
-is negative (see the note where its entry would sit)."""
-
-ARABIC: Final[tuple[ProviderPlan, ...]] = (
-    # The two surfaces §10.7.1 identified as Arabic-capable, and the only two the probes show
-    # returning anything for an Arabic question without translation. Same two-rung budget as the
-    # English plan, and for the same reason.
+FALLBACK: Final[tuple[ProviderPlan, ...]] = (
+    # The Arabic-native surface, for an Arabic question with no English representation — the router
+    # was unavailable or found no concepts. Asked in Arabic because there is nothing else to ask;
+    # measured alone it beat asking it beside DOAJ, which is why DOAJ is not here.
     ProviderPlan("openalex", "ar", 1.0, ("strict", "broad"), max_calls=2),
-    ProviderPlan("doaj", "ar", 1.0, ("strict", "broad"), max_calls=2),
-    # Asked in English terms where the router supplied them. Crossref's index is metadata and
-    # language-agnostic, so an English term set is a fair question to ask of it — and measured, it
-    # is the one translated provider that answers well: 55% of its positions graded relevant
-    # against the Arabic questions, against 21% for OpenAlex's own Arabic answers.
-    ProviderPlan("crossref", "en", 1.0, ("strict",), requires_translation=True),
-    # PubMed, Springer and arXiv are **not** asked an Arabic question, and the measurement is why.
-    #
-    # Asked in translated English terms they answered at 3.4%, 3.0% and unmeasurably respectively —
-    # and volume is what makes a bad provider destructive under rank-fair fusion, because PubMed
-    # returned 7.6 positions per query, so its eighth position competes with OpenAlex's eighth. On
-    # the same 50 Arabic questions: OpenAlex alone 0.289 precision@10, OpenAlex + Crossref 0.357
-    # (+0.068 [+0.030, +0.108] and nDCG +0.074 [+0.021, +0.138], both excluding zero), and adding
-    # all four translated providers 0.213 (-0.075 [-0.156, -0.004]).
-    #
-    # A weight cannot express this. Below about 0.87 a provider's *best* work scores under a
-    # full-weight provider's tenth, so a smaller weight is a silent removal rather than a
-    # preference — which is why the correction is participation, not weighting. The direction is
-    # mechanistic: PubMed's corpus is biomedical English, and its Arabic behaviour was already
-    # documented as degenerate rather than merely poor. The magnitude is a tuning-set estimate and
-    # is not confirmed on held-out queries.
 )
-"""The Arabic plan: the Arabic surfaces reachable directly, and the one translated provider that
-measured worth asking. Arabic is the plan where participation matters most, because the providers
-that cannot index Arabic are not merely weaker there — asked anyway, they return volume that
-displaces the Arabic evidence that works."""
+"""What an Arabic question with no English terms is asked instead. Never a second opinion beside
+`PRIMARY` — the plan is one or the other — and never consulted when English terms exist."""
 
 PARKED: Final[tuple[ProviderPlan, ...]] = (
-    # PubMed left the English plan on 2026-09-27 (see the note in `ENGLISH`) and no plan names
-    # it now. Its parameters stay declared so that the surface is *parked* rather than absent:
-    # the provider is still built, registered and tested, and a future per-query topic route
-    # re-enters through this entry. Nothing here is returned by `plans_for` or `select`, so a
-    # parked provider is never consulted, and its absence from a page is a decision rather than
-    # a gap.
+    # DOAJ: negative in both languages on held-out questions — the page is worse with it fused
+    # than without — and its Arabic surface was the second half of the plan this file replaces.
+    # It answers reliably and quickly; the pages it contributes are worse than the pages without it.
+    ProviderPlan("doaj", "en", 1.0, ("strict", "broad"), max_calls=2),
+    # PubMed: a biomedical corpus answering every discipline, and the slowest provider measured
+    # (p90 7.4 s against a 4 s ceiling). Negative outside `medicine_health`; not positive inside it.
     ProviderPlan("pubmed", "en", 1.0, ("strict", "relaxed")),
+    # arXiv: one request every three seconds across the whole deployment, refused on the first
+    # attempt often enough to fail the availability gate, and no measurable contribution.
+    ProviderPlan("arxiv", "en", 1.0, ("strict",)),
+    # Springer: a daily allowance of 400 calls, which at any real load takes part in a few per cent
+    # of turns; where it did take part its contribution was not positive.
+    ProviderPlan("springer", "en", 1.0, ("strict",)),
 )
 """Surfaces that are configured and tested but that no plan consults, and the measurement that
 parked each one.
 
 The distinction is the one `test_provider_guards` enforces: every registered provider is either
-named by a plan or parked here, and never neither. A provider that quietly vanished from the
-tables would take its rung ladder, its pacing row and its tests out of the architecture without
-saying so.
+named by a plan or parked here, and never neither. A provider that quietly vanished from the tables
+would take its rung ladder, its pacing row and its tests out of the architecture without saying so.
+Parking is reversible by a line in `PRIMARY`; the evidence that would justify one is a measured
+per-discipline route (`tools.free_stack_decide`, decision D3).
 """
-
-PLANS: Final[MappingProxyType[str, tuple[ProviderPlan, ...]]] = MappingProxyType(
-    {"en": ENGLISH, "ar": ARABIC}
-)
-
-DEFAULT_LANGUAGE: Final = "en"
-"""The plan for a language with no table entry.
-
-English rather than an empty plan, because an unrecognised subtag is a detection failure and
-the honest response to it is the widest plan available, not no retrieval at all.
-"""
-
-
-def plans_for(language: str) -> tuple[ProviderPlan, ...]:
-    """The plan for a BCP-47 primary subtag, falling back to English."""
-    return PLANS.get(language.strip().casefold().split("-")[0], PLANS[DEFAULT_LANGUAGE])
 
 
 def rungs_for(plan: QueryPlan, policy: ProviderPlan) -> tuple[Rung, ...]:
@@ -236,30 +181,27 @@ def select(
     `disabled_retrieval_providers` and each provider's own `available()` already decide. This
     function never overrides that; it only narrows it.
 
-    `translated` reports whether other-language terms exist for this turn. A plan entry marked
-    `requires_translation` is dropped when they do not, which is what keeps an Arabic turn from
-    spending three round trips on providers that answered it with a `404`, a `406`, or an
-    arbitrary slice of everything.
+    `translated` reports whether English terms exist for this turn. **The plan is the same for
+    every question language**: `PRIMARY`, whether the question is in English or in Arabic with an
+    English representation. The one exception is an Arabic question with no English terms — asking
+    an English index the raw Arabic question is what the probes measured returning a `404`, a `406`
+    or an arbitrary slice of a whole subset — which is asked the Arabic-native `FALLBACK` instead.
+    A question in any other language with no English terms is asked as written, as it always was:
+    an unrecognised language is a detection failure, and the honest response is the widest plan,
+    not none.
     """
-    chosen = []
-    for plan in plans_for(language):
-        if plan.provider not in available:
-            continue
-        if plan.requires_translation and not translated:
-            continue
-        chosen.append(plan)
-    return tuple(chosen)
+    subtag = primary(language)
+    table = FALLBACK if subtag == "ar" and not translated else PRIMARY
+    return tuple(plan for plan in table if plan.provider in available)
 
 
 __all__ = [
-    "ARABIC",
-    "DEFAULT_LANGUAGE",
-    "ENGLISH",
+    "FALLBACK",
     "MAX_CALLS_CEILING",
-    "PLANS",
+    "PARKED",
+    "PRIMARY",
     "ProviderPlan",
     "members_for",
-    "plans_for",
     "rungs_for",
     "select",
 ]

@@ -214,9 +214,9 @@ class TestTheAcademicStack:
         for provider in providers:
             (policy,) = [
                 candidate
-                for candidate in plans.plans_for("en")
+                for candidate in (*plans.PRIMARY, *plans.PARKED)
                 if candidate.provider == provider.name
-            ] or [plans.plans_for("en")[0]]
+            ] or [plans.PRIMARY[0]]
             await source._fetch(provider, plan, policy, turn, budget=5.0)
 
         # arXiv answered too, and wrote nothing: filing spend for a free provider would put

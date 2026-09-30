@@ -56,7 +56,7 @@ from config import Environment, load_settings
 from config.base import AppSettings
 from eulen.analytics.activity import Activity
 from eulen.knowledge import routing
-from eulen.knowledge.external import plans, query
+from eulen.knowledge.external import query
 from eulen.knowledge.external.language import (
     MINIMUM_SAMPLE_LETTERS,
     LanguageResolver,
@@ -71,6 +71,7 @@ from eulen.knowledge.runtime import authenticated_providers, build_academic_prov
 from tools import clients
 from tools import free_stack_data as data
 from tools import free_stack_lattice as lattice
+from tools import free_stack_plans_v1 as plans
 from tools import free_stack_provenance as provenance
 from tools import free_stack_split as split
 from tools import free_stack_trace as trace
@@ -398,7 +399,7 @@ def call_event(
             "rungs": list(policy.rungs),
             "max_calls": policy.max_calls,
             "weight": policy.weight,
-            "requires_translation": policy.requires_translation,
+            "requires_translation": primary(policy.language) != primary(asked_language),
         },
         "attempts": [attempt.as_dict() for attempt in record.attempts],
         "works": [ref.as_dict() for ref in refs],

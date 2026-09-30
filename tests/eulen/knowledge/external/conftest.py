@@ -26,6 +26,7 @@ from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import Action
 from eulen.analytics.activity import Activity
 from eulen.analytics.vendors import Vendor
+from eulen.knowledge.external import plans
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,3 +91,20 @@ class RecordingCredits:
 @pytest.fixture
 def recording_credits() -> RecordingCredits:
     return RecordingCredits()
+
+
+def widened_plan() -> tuple[plans.ProviderPlan, ...]:
+    """The shipping plan plus every parked provider, in that order.
+
+    A test of the rung's *mechanics* — fusion, pacing, retraction, degradation — needs several
+    providers and has no interest in which ones production names. The plan names two, so those tests
+    name all of them: the mechanics under test are the same whichever providers are consulted, and
+    the selection itself is `test_plans`'s business.
+    """
+    named = {policy.provider for policy in plans.PRIMARY}
+    return (*plans.PRIMARY, *(policy for policy in plans.PARKED if policy.provider not in named))
+
+
+@pytest.fixture
+def every_provider_planned(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(plans, "PRIMARY", widened_plan())
