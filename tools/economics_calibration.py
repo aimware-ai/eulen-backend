@@ -357,6 +357,14 @@ async def measure(
                     for unit in units:
                         queue.put_nowait(unit)
                     lock = asyncio.Lock()
+                    # A student may have `metering_max_concurrent_actions` in flight and no
+                    # more (§18.5), and the corpus puts most scenarios under one account: a
+                    # worker that took a fourth unit of it would be refused, and the refusal
+                    # would be the harness's, not a turn's. Each unit is one action at a time.
+                    gates = {
+                        account: asyncio.Semaphore(settings.metering_max_concurrent_actions)
+                        for account in students.values()
+                    }
 
                     async def worker(worker_index: int) -> None:
                         while True:
@@ -372,13 +380,14 @@ async def measure(
                                 unit.dial.value,
                             )
                             try:
-                                rows, failure = await _run_unit(
-                                    runtime,
-                                    database,
-                                    unit=unit,
-                                    scenario=scenario,
-                                    user_id=students[key],
-                                )
+                                async with gates[students[key]]:
+                                    rows, failure = await _run_unit(
+                                        runtime,
+                                        database,
+                                        unit=unit,
+                                        scenario=scenario,
+                                        user_id=students[key],
+                                    )
                             except Exception as error:
                                 reason = f"{error!r}{_origin(error)}"
                                 failures.append(f"{unit.key}: {reason}")

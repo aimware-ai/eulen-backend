@@ -11,8 +11,10 @@ shipping turn path with a recorded provider.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +27,7 @@ from eulen.accounts.pricing.catalog import ModelKey
 from eulen.accounts.pricing.holds import calibration_path, committed_records, parse_calibration
 from eulen.inference.reasoning import INTERNAL_EFFORT, WIRE_EFFORT
 from tools import economics_calibration as calibration
+from tools import thinking_effort
 
 SHIPPED = calibration_path(
     ModelKey(
@@ -474,6 +477,47 @@ def test_measure_writes_the_record_derive_reads_beside_its_evidence(
     code, payload, _ = calibration.derive(tmp_path)
     assert code == calibration.EXIT_UNRUNNABLE
     assert "no measured turns at dial(s)" in payload["error"]
+
+
+def test_measure_never_puts_more_actions_on_a_student_than_the_product_allows(
+    api_settings: AppSettings, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Most of the corpus sits under one account. `metering_max_concurrent_actions` is what
+    a student may have in flight (§18.5); more workers than that on one account would be
+    refused by the product, and the refusal would be the harness's rather than a turn's."""
+    from tests.tools.product_path import Provider, harness_settings, recorded_route
+
+    limit = 2
+    settings = harness_settings(api_settings).model_copy(
+        update={"metering_max_concurrent_actions": limit}
+    )
+    monkeypatch.setattr(calibration, "load_settings", lambda environment: settings)
+    recorded_route(monkeypatch, Provider(needs_retrieval=False).respond)
+    scopes: dict[tuple[str, str], list[str]] = {}
+    for scenario in thinking_effort.load_corpus()["scenarios"]:
+        scopes.setdefault((scenario["university"], scenario["major"]), []).append(scenario["id"])
+    shared = max(scopes.values(), key=len)[:5]
+    assert len(shared) > limit
+
+    running: dict[uuid.UUID, int] = {}
+    peak: dict[uuid.UUID, int] = {}
+
+    async def observed(*args: Any, user_id: uuid.UUID, **kwargs: Any) -> Any:
+        running[user_id] = running.get(user_id, 0) + 1
+        peak[user_id] = max(peak.get(user_id, 0), running[user_id])
+        await asyncio.sleep(0.2)
+        running[user_id] -= 1
+        return [], None
+
+    monkeypatch.setattr(calibration, "_run_unit", observed)
+
+    arguments = ["measure", "--dial", "low", "--language", "en", "--concurrency", "5"]
+    for scenario_id in shared:
+        arguments += ["--scenario", scenario_id]
+    arguments += ["--directory", str(tmp_path)]
+    assert calibration.main(arguments) == 0
+
+    assert list(peak.values()) == [limit]
 
 
 def test_measure_refuses_without_a_route_a_database_or_a_scenario(
