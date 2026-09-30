@@ -94,14 +94,14 @@
   },
   "v2": {
     "eval/launch/free-stack-v2/heldout.json": {
-      "bytes": 102860,
-      "lines": 4194,
-      "sha256": "d07dcb9d344cc239da002a52865e69b139ef1ca43a329a7038e3bf9661edb22a"
+      "bytes": 102785,
+      "lines": 4193,
+      "sha256": "05d2fef8d9b1013fe30b8929153a203af7c56b1ee065285140899198eefc2028"
     },
     "eval/launch/free-stack-v2/tuning.json": {
-      "bytes": 5012,
+      "bytes": 5090,
       "lines": 199,
-      "sha256": "21550e9853bee787c14b03dacb9607f745ed4d655f9283f7f847f4fcde7bb24f"
+      "sha256": "93ded01c4d59c4c80fb325df94922d416e120469007827fb8be198b88b363bdc"
     },
     "eval/papers/FREE_STACK_HELDOUT_PREREGISTRATION.md": {
       "bytes": 20814,

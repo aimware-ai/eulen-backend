@@ -906,7 +906,8 @@ def build(split_: data.Split) -> dict[str, Any]:
             if corpus.calls
             else "Tuning-split router measurement: the shipping router, inside its turn, against "
             "the tuning campaign's ad hoc term prompt. No provider sweep and no grading was run "
-            "on this split."
+            "on this split. Exploratory: these queries chose the decisions, so nothing here "
+            "confirms one."
         ),
         "provenance": provenance(corpus),
         "queries": {lang: len(corpus.ids(lang)) for lang in LANGUAGES},

@@ -317,7 +317,10 @@ def test_the_holm_adjustment_is_applied_to_the_whole_family(built: Built) -> Non
 def test_the_english_plan_is_reported_against_the_non_inferiority_margin(built: Built) -> None:
     t2 = document()["confirmatory"]["tests"]["T2"]
 
-    assert t2["non_inferior"] == {"margin": report.NON_INFERIORITY_MARGIN, "holds": True}
+    non_inferior = t2["non_inferior"]
+    assert non_inferior["margin"] == report.NON_INFERIORITY_MARGIN
+    assert non_inferior["holds"] is True
+    assert non_inferior["could_be_established"] is True
 
 
 def test_a_null_is_not_confirmed_and_is_not_read_as_equality(
@@ -453,6 +456,7 @@ def test_the_tuning_split_has_no_confirmatory_section(
 
     assert "confirmatory" not in result
     assert "Exploratory" in result["_what"]
+    assert "No provider sweep" in result["_what"]
 
 
 # ---------------------------------------------------------------------- estimation ---
