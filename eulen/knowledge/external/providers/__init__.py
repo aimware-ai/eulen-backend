@@ -36,11 +36,12 @@ cooldown and a skip rather than another live round trip on the next turn. Collap
 one `ProviderError` was how a revoked key could cost a request per turn indefinitely and a
 `429` could be re-hit at full rate until a vendor escalated.
 
-**Both Arabic surfaces are re-verified locally before they can ground anything**
-(§10.7.1). `openalex` and `doaj` both expose an Arabic filter and both flags are
-demonstrably noisy; `language.LanguageVerifier` is applied by the rung to every candidate a
-language-scoped query returned, and a candidate that fails its own check is dropped from the
-Arabic result set rather than surfaced.
+**No provider's language label is trusted, and none is needed to be right** (§10.7.1). `openalex`
+and `doaj` both expose an Arabic filter and both flags are demonstrably noisy, and `pubmed`,
+`arxiv`, `crossref` and `springer` publish none on most records, so a candidate's `language` from a
+provider is a claim, not a fact. `language.LanguageResolver` is applied by the rung to every
+candidate and labels it with the language its own text is written in; nothing is dropped for being
+in a different language from the question.
 """
 
 from __future__ import annotations

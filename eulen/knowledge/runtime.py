@@ -56,7 +56,7 @@ from eulen.knowledge.external.cache import WebCache
 from eulen.knowledge.external.fetch import BrowserFetcher, FetchLadder, FetchPolicy
 from eulen.knowledge.external.firecrawl import NAME as FIRECRAWL
 from eulen.knowledge.external.firecrawl import FirecrawlClient
-from eulen.knowledge.external.language import LanguageVerifier
+from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.external.papers import PaperPassageSource
 from eulen.knowledge.external.providers import AcademicProvider
 from eulen.knowledge.external.providers.arxiv import ArxivProvider
@@ -259,7 +259,7 @@ def build_knowledge_runtime(
         max_retries=settings.retrieval_reranker_max_retries,
         http_client=client,
     )
-    verifier = LanguageVerifier(arabic_ratio=settings.arabic_verification_ratio)
+    resolver = LanguageResolver(arabic_ratio=settings.arabic_verification_ratio)
     policy = build_fetch_policy(settings)
     pacer = build_provider_pacer(redis, metering.fuse)
     disabled = disabled_providers(settings)
@@ -356,7 +356,7 @@ def build_knowledge_runtime(
             database=database,
             metering=metering,
             reranker=reranker,
-            verifier=verifier,
+            resolver=resolver,
             english_configuration=settings.retrieval_text_search_config_en,
             arabic_configuration=settings.retrieval_text_search_config_ar,
             candidate_limit=settings.retrieval_candidate_limit,
@@ -372,7 +372,7 @@ def build_knowledge_runtime(
             database=database,
             metering=metering,
             reranker=reranker,
-            verifier=verifier,
+            resolver=resolver,
             english_configuration=settings.retrieval_text_search_config_en,
             arabic_configuration=settings.retrieval_text_search_config_ar,
             # The same breadth rung 3 searches each of its own providers at (§10.7) —
@@ -414,7 +414,9 @@ def build_knowledge_runtime(
     )
 
     return KnowledgeRuntime(
-        router=Router(Cache(redis), ttl=timedelta(seconds=settings.router_cache_seconds)),
+        router=Router(
+            Cache(redis), ttl=timedelta(seconds=settings.router_cache_seconds), resolver=resolver
+        ),
         registry=registry,
         reranker=reranker,
         top_k=settings.retrieval_top_k,

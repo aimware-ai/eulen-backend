@@ -649,3 +649,36 @@ def test_the_pace_of_the_before_arm_is_the_campaigns_own_pacer() -> None:
 
     assert isinstance(limiter, grading.Limiter)
     assert pacer.interval("arxiv") == pytest.approx(3.0)
+
+
+def test_the_recorder_says_what_the_pre_c4_gate_would_have_done_and_what_language_the_text_is() -> (
+    None
+):
+    """The held-out round was measured under a check that dropped an English abstract labelled
+    Arabic; new recordings carry both that verdict and the language the text is written in, so
+    the gate's cost stays measurable on evidence collected after it was removed."""
+    from eulen.knowledge.external.language import LanguageResolver
+    from eulen.knowledge.external.materialise import ExternalCandidate
+    from eulen.knowledge.models import DocumentKind
+
+    def item(doi: str, language: str, text: str) -> ExternalCandidate:
+        return ExternalCandidate(
+            canonical_id=f"doi:{doi}",
+            title=f"Title {doi}",
+            text=text,
+            language=language,
+            kind=DocumentKind.PAPER,
+        )
+
+    english = "We measure the effect of electronic learning on students across two years."
+    arabic = "هدفت هذه الدراسة إلى قياس أثر التعليم الإلكتروني على التحصيل الدراسي لدى الطلبة."
+    refs = campaign.refs_of(
+        (item("a", "ar", english), item("b", "ar", arabic), item("c", "en", english)),
+        LanguageResolver(arabic_ratio=0.25),
+    )
+
+    assert [(ref.verified, ref.language) for ref in refs] == [
+        (False, "en"),  # the pre-C4 gate dropped it; it is an English work
+        (True, "ar"),
+        (True, "en"),
+    ]

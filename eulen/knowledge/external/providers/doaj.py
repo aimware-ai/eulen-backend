@@ -33,7 +33,7 @@ both languages retrieve again — verified live, five groundable candidates per 
 article's** (§10.7.1). The journal-level signal is reliable; the article-level one is a
 proxy, and the first article sampled from an Arabic-designated journal during verification
 was written in Indonesian. So this module asks with the filter and never trusts it —
-`language.LanguageVerifier` checks each candidate against its own title and abstract before
+`language.LanguageResolver` labels each candidate from its own title and abstract before
 it can ground anything, exactly as it does for OpenAlex.
 
 **A DOAJ hit sets `in_doaj=True`; a miss sets nothing.** Not `False` — §32.44's honesty
@@ -137,8 +137,8 @@ class DoajProvider:
         docstring records the first article sampled from an Arabic-designated journal being
         written in Indonesian. It also halved the candidate set (100 against 186, measured live
         before DOAJ's block; no committed record of that pair exists beyond this sentence), and
-        `language.LanguageVerifier` checks each candidate's own title and abstract afterwards,
-        which is the check that actually establishes the article's language.
+        `language.LanguageResolver` reads each candidate's own title and abstract afterwards,
+        which is what actually establishes the article's language.
         """
         if plan.empty:
             return ()

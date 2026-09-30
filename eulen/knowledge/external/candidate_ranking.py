@@ -4,12 +4,12 @@ sourced, DOI-identifiable bibliographic record (§10.7, §10.9, §32.40).
 **Extracted from `AcademicSource._rank`, not reimplemented.** Rung 3 (the academic stack)
 and rung 4 (Firecrawl's paper index, since §33.1 item 6's redesign) both produce
 `ExternalCandidate`s that carry a scheme-prefixed identity and, where a provider said
-something about the work, `CredibilitySignals`. From that point on — verify the declared
+something about the work, `CredibilitySignals`. From that point on — resolve the declared
 language against the actual text, exclude what Crossref has marked retracted, write the
 corpus, refine by §10.7's credibility signals, rerank, cut to what was asked for — the two
 rungs need to do *the same thing*, for the same reason in each case: a retracted DOI must
 not ground an answer regardless of which vendor happened to surface it, and a candidate
-whose text does not support its declared language must not either. Two independent
+whose text is labelled with the wrong language must not either. Two independent
 implementations of that recipe are two places it can silently drift apart, which is exactly
 the duplicate-evidence-path failure §10.1.1's registry model exists to avoid one layer up.
 A rung that generates a different *kind* of evidence — the book library's ANN search, the
@@ -19,7 +19,9 @@ provider-candidate shape `ExternalCandidate` describes, not a general ranking st
 **The order of the stages is the order of the guarantees, unchanged from where this was
 extracted:**
 
-1. **Re-verify language** (§10.7.1) — before anything else touches the candidate.
+1. **Resolve language** (§10.7.1) — before anything else touches the candidate: the label is
+   corrected from the candidate's own text, and nothing is dropped for being in a different
+   language from the question.
 2. **Exclude retracted sources** (§32.40) — before ranking, because exclusion is not a
    penalty and a retracted paper must not be able to rank at all.
 3. **Materialise** into `corpus_chunks`, so a passage can be cited and §10.12 can verify
@@ -48,16 +50,21 @@ caller changing.
 
 from __future__ import annotations
 
+import logging
 import math
+from collections import Counter
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 
 from eulen.data.engine import Database
 from eulen.knowledge.external.credibility import CredibilityStore, adjustment, excluded
-from eulen.knowledge.external.language import LanguageVerifier
+from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.external.materialise import ExternalCandidate, materialise_all
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import Reranker
+
+logger = logging.getLogger(__name__)
 
 
 async def rank(
@@ -65,7 +72,7 @@ async def rank(
     database: Database,
     store: CredibilityStore,
     reranker: Reranker,
-    verifier: LanguageVerifier,
+    resolver: LanguageResolver,
     candidates: Sequence[ExternalCandidate],
     query: str,
     wanted: int,
@@ -83,16 +90,11 @@ async def rank(
     """
     now = datetime.now(UTC)
 
-    # §10.7.1: mandatory, and before anything else touches the candidate. A record that
-    # fails its own language check is dropped from the result set rather than surfaced, so
-    # it is never stored, never ranked and never seen.
-    verified = [
-        candidate
-        for candidate in candidates
-        if verifier.verify(
-            candidate.language, title=candidate.title, abstract=candidate.text
-        ).verified
-    ]
+    # §10.7.1: before anything else touches the candidate, its language label is resolved from
+    # its own text. Nothing is dropped here: a candidate in another language from the question is
+    # the ordinary case for an English-native literature, and the label matters only for the
+    # text-search configuration the candidate is chunked under.
+    verified = _resolved(resolver, candidates)
     if not verified:
         return ()
 
@@ -197,6 +199,37 @@ async def rank(
     shortlist = ordered[: max(1, rerank_ceiling)] if rerank_ceiling else ordered
     reranked = await reranker.rerank(query, shortlist)
     return tuple(reranked[: max(1, wanted)])
+
+
+def _resolved(
+    resolver: LanguageResolver, candidates: Sequence[ExternalCandidate]
+) -> list[ExternalCandidate]:
+    """`candidates`, each labelled with the language its own text is written in.
+
+    **The count of corrections is logged per turn**, because a label that is wrong more often than
+    it used to be is the first sign a provider has changed what it publishes — and because the
+    step this replaced dropped candidates without saying how many, which is how a defect that
+    removed every English abstract from every Arabic turn went unseen.
+    """
+    resolved: list[ExternalCandidate] = []
+    corrected: Counter[str] = Counter()
+    for candidate in candidates:
+        resolution = resolver.resolve(
+            candidate.language, title=candidate.title, abstract=candidate.text
+        )
+        if resolution.relabelled:
+            corrected[f"{resolution.declared}->{resolution.language}"] += 1
+            candidate = replace(candidate, language=resolution.language)
+        resolved.append(candidate)
+    if corrected:
+        logger.info(
+            "Candidate languages resolved from their own text",
+            extra={
+                "candidates": len(resolved),
+                "language_corrections": dict(sorted(corrected.items())),
+            },
+        )
+    return resolved
 
 
 def _key_of(candidate: ExternalCandidate) -> str | None:

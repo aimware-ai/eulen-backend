@@ -197,7 +197,7 @@ class Corpus:
         years = [int(r["now_year"]) for r in self.runs if r.get("stage") == "discover"]
         self.now_year = max(years) if years else now().year
         self.arms = {
-            query_id: Arms(record, now_year=self.now_year)
+            query_id: Arms(record, now_year=self.now_year, language_gate=True)
             for query_id, record in sorted(self.calls.items())
             if record.cells("after") or record.cells("before")
         }

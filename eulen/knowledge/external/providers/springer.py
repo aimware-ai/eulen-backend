@@ -225,7 +225,7 @@ def _as_candidate(item: object, *, language: str) -> ExternalCandidate | None:
         text=abstract,
         # Springer's `language` is a declared field on the record rather than a detection, so
         # it is more trustworthy than OpenAlex's — but it is still carried rather than
-        # trusted, because the rung applies one verification policy to every provider and an
+        # trusted, because the rung resolves every provider's label from its own text and an
         # exception for one of them is an exception somebody has to remember.
         language=text_field(item, "language") or language,
         kind=DocumentKind.PAPER,

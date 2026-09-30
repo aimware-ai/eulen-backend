@@ -164,10 +164,16 @@ def before_page(cells: Mapping[str, Cell]) -> list[str]:
 
 
 class Arms:
-    """One query's pages under every arm the report reads, replayed from its recorded cells."""
+    """One query's pages under every arm the report reads, replayed from its recorded cells.
 
-    def __init__(self, record: QueryRecord, *, now_year: int) -> None:
+    `language_gate` selects which production the pages are replayed as: `False` is production now
+    (a candidate's language is relabelled and nothing is dropped for it), `True` the production
+    the held-out round was measured under, whose language check dropped an English work from an
+    Arabic turn."""
+
+    def __init__(self, record: QueryRecord, *, now_year: int, language_gate: bool = False) -> None:
         self.record = record
+        self.language_gate = language_gate
         self.cells = record.cells("after")
         self.before = before_page(record.cells("before")) if record.cells("before") else None
         self.replay = Replay(self.cells, language=record.asked_language, now_year=now_year)
@@ -176,7 +182,10 @@ class Arms:
 
     def page(self, providers: Sequence[str], *, refine: bool = True) -> list[str]:
         """The production page from `providers`, ordered as `AcademicSource` would order it."""
-        return [item.key for item in self.replay.order(providers, WEIGHTS, refine=refine)][:PAGE]
+        ordered = self.replay.order(
+            providers, WEIGHTS, refine=refine, language_gate=self.language_gate
+        )
+        return [item.key for item in ordered][:PAGE]
 
     @property
     def production(self) -> list[str]:

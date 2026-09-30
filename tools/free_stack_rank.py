@@ -60,7 +60,7 @@ from eulen.knowledge import rerank
 from eulen.knowledge.external import candidate_ranking
 from eulen.knowledge.external.credibility import CredibilityStore
 from eulen.knowledge.external.fusion import fuse
-from eulen.knowledge.external.language import LanguageVerifier
+from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.models import DocumentKind
 from eulen.knowledge.passages import Passage
@@ -242,7 +242,7 @@ async def rank_query(
         database=database,
         store=CredibilityStore(),
         reranker=reranker,
-        verifier=LanguageVerifier(arabic_ratio=settings.arabic_verification_ratio),
+        resolver=LanguageResolver(arabic_ratio=settings.arabic_verification_ratio),
         candidates=candidates,
         query=query,
         wanted=wanted,

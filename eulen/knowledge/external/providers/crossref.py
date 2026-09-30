@@ -183,7 +183,8 @@ class CrossrefProvider:
         asking for it makes Crossref answer `400 select-not-available` to *every* search,
         which silently removed this provider from the stack entirely. Crossref still
         returns the field on unselected records, so `_as_candidate` keeps its existing
-        fallback to the requested language for the records that omit it.
+        fallback to the requested language for the records that omit it — a placeholder the
+        rung's `LanguageResolver` replaces with the language the abstract is written in.
         """
         payload = await get_json(
             self._client,

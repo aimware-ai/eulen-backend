@@ -122,6 +122,18 @@ def test_a_work_survives_a_round_trip_through_json() -> None:
     assert data.WorkRef.from_dict(original.as_dict()) == original
 
 
+def test_a_works_language_is_recorded_when_known_and_absent_from_older_evidence() -> None:
+    import dataclasses
+
+    known = dataclasses.replace(work("k", 0), language="en")
+
+    assert data.WorkRef.from_dict(known.as_dict()) == known
+    assert known.as_dict()["language"] == "en"
+    # Evidence recorded before C4 has no such field, and must still load.
+    assert "language" not in work("k", 0).as_dict()
+    assert data.WorkRef.from_dict(work("k", 0).as_dict()).language is None
+
+
 def springer_event(*statuses: int | None, outcome: str = "failed") -> dict[str, object]:
     found = event("q1", "springer", outcome=outcome)
     found["attempts"] = [

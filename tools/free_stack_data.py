@@ -177,12 +177,21 @@ class WorkRef:
     work, so the length decides which rendering's signals and language check survive a merge."""
 
     verified: bool
-    """Whether the language check `candidate_ranking.rank` runs would keep this work."""
+    """Whether the language check `candidate_ranking.rank` ran *before C4* would keep this work.
+
+    A recorded fact about the historical gate, not a property production still has: C4 replaced the
+    check with `LanguageResolver`, which relabels and drops nothing (`eulen/knowledge/external/
+    language.py`). It is kept because the held-out round was measured under that gate and must stay
+    reproducible, and because the gate's cost is itself a finding."""
 
     signals: Signals | None = None
 
+    language: str | None = None
+    """The language the work's own title and abstract are written in (`LanguageResolver`), where
+    the recorder knew it — absent from evidence recorded before C4."""
+
     def as_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "key": self.key,
             "canonical_id": self.canonical_id,
             "rank": self.rank,
@@ -190,6 +199,9 @@ class WorkRef:
             "verified": self.verified,
             "signals": self.signals.as_dict() if self.signals else None,
         }
+        if self.language is not None:
+            payload["language"] = self.language
+        return payload
 
     @classmethod
     def from_dict(cls, payload: Mapping[str, Any]) -> WorkRef:
@@ -200,6 +212,7 @@ class WorkRef:
             chars=int(payload["chars"]),
             verified=bool(payload["verified"]),
             signals=Signals.from_dict(payload.get("signals")),
+            language=(str(payload["language"]) if payload.get("language") is not None else None),
         )
 
 
@@ -386,7 +399,12 @@ class Replay:
         }
 
     def order(
-        self, providers: Sequence[str], weights: Mapping[str, float], *, refine: bool = True
+        self,
+        providers: Sequence[str],
+        weights: Mapping[str, float],
+        *,
+        refine: bool = True,
+        language_gate: bool = False,
     ) -> tuple[Ranked, ...]:
         """The page `AcademicSource` would put in front of `_rank`'s output, from `providers`.
 
@@ -395,8 +413,12 @@ class Replay:
         1. **Fuse** the providers' lists (`fusion.fuse`, reciprocal-rank, the plan's weights). A
            provider that was not a measurement contributes nothing — exactly what production does
            with one that was refused.
-        2. **Language check** (`candidate_ranking.rank`, stage 3): a fused work is dropped when
-           the rendering fusion kept — the longest, an earlier provider first on a tie — failed it.
+        2. **Language** (`candidate_ranking.rank`, stage 1): production relabels a candidate from
+           its own text and drops nothing (C4), so by default this stage does nothing. With
+           `language_gate=True` it is the check production ran *before* C4 — a fused work is
+           dropped when the rendering fusion kept, the longest with an earlier provider first on
+           a tie, failed it — which is how the held-out round's arms were measured and stay
+           reproducible.
         3. **Retraction** (stage 4): a work whose merged signals say retracted is dropped.
         4. **Order** by fused score, ties by the credibility figure computed from the merged
            signals (`credibility.adjustment`), and ties on both by the fused order. With
@@ -424,7 +446,7 @@ class Replay:
                 credibility=adjustment(source_record(candidate.signals), now_year=self._now_year),
             )
             for candidate in fused
-            if held[candidate.canonical_id][1]
+            if (not language_gate or held[candidate.canonical_id][1])
             and not (candidate.signals is not None and candidate.signals.retracted)
         ]
         scored.sort(key=lambda item: (-item.score, -item.credibility if refine else 0.0))

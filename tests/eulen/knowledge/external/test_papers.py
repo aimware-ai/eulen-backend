@@ -9,13 +9,12 @@ about the same paper rather than a replacement for its abstract, and neither Fir
 identity for a paper nor its retraction status depends on whether `read_paper` happened to
 find something inside it.
 
-**The Arabic case is still worth reading twice, but the answer changed.** §10.9 still records
-that this index has no Arabic coverage — that has not been measured to be false — but the
-rung no longer takes that as a reason to skip asking. It is caught the same way rung 3
-catches the identical problem for its own mostly-English providers: a candidate's declared
-language is re-verified against its actual text, and an index with nothing in the requested
-language produces candidates that fail that check, which is `empty` — searched, and nothing
-answered in that language — not `absent`.
+**The Arabic case changed twice.** §10.9 records that this index has no Arabic coverage, and the
+rung first stopped treating that as a reason to skip asking. C4 then stopped treating it as a
+reason to return nothing: an English-native index is asked in the English representation of an
+Arabic question, and what it returns is kept whatever its language, because English scholarship is
+the ordinary evidence for an Arabic question and the answer, not the retrieval, is what is written
+in the student's language.
 """
 
 from __future__ import annotations
@@ -38,7 +37,7 @@ from eulen.knowledge.external.firecrawl import (
     PaperRead,
     PaperSearchHit,
 )
-from eulen.knowledge.external.language import LanguageVerifier
+from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.external.models import SourceRecord
 from eulen.knowledge.external.pacing import ProviderPacer
 from eulen.knowledge.external.papers import ABSTRACT_DISCLOSURE, MAX_PAPERS_READ, PaperPassageSource
@@ -72,6 +71,7 @@ class StubFirecrawl:
     failures: set[str] = field(default_factory=set)
     read_calls: list[str] = field(default_factory=list)
     search_calls: list[int] = field(default_factory=list)
+    asked: list[str] = field(default_factory=list)
     search_fails: bool = False
 
     @property
@@ -80,6 +80,7 @@ class StubFirecrawl:
 
     async def search_papers(self, query: str, *, limit: int) -> tuple[PaperSearchHit, ...]:
         self.search_calls.append(limit)
+        self.asked.append(query)
         if self.search_fails:
             raise RuntimeError("firecrawl is down")
         return self.hits
@@ -116,7 +117,7 @@ def rung(
         database=database,  # type: ignore[arg-type]
         metering=(ledger or RecordingCredits()).as_service(),
         reranker=NoReranker(),
-        verifier=LanguageVerifier(arabic_ratio=0.25),
+        resolver=LanguageResolver(arabic_ratio=0.25),
         english_configuration="english",
         arabic_configuration="arabic",
         candidate_limit=candidate_limit,
@@ -186,24 +187,54 @@ def test_the_rung_sits_beneath_the_academic_stack() -> None:
 # -------------------------------------------------------- bilingual behaviour ---
 
 
-async def test_an_english_only_index_reports_empty_not_absent_for_arabic() -> None:
-    """**§10.9: this index has no Arabic coverage — verified per turn, not assumed.**
+async def test_an_english_only_index_grounds_an_arabic_question_from_english_evidence(
+    session: AsyncSession, database: object
+) -> None:
+    """**§10.9: this index has no Arabic coverage — and the student's language does not change
+    what it can ground.**
 
-    §33.1 item 6's redesign removed the blanket short-circuit: an Arabic-declared candidate
-    whose actual text is English is caught by the same re-verification rung 3 already
-    applies to the identical problem, and fails it — which is `empty`, not `absent`. `absent`
-    is reserved for a scope that structurally cannot exist (no silo for this university); an
-    index that could contain Arabic content and today does not is the situation rung 3
-    already reports as `empty` for its own mostly-English providers.
+    Before C4 an Arabic-declared candidate whose text was English failed a language check and the
+    rung reported `empty`. English papers are the ordinary evidence for an Arabic question, so
+    they ground the answer (which is then written in the student's language).
     """
     firecrawl = StubFirecrawl(hits=(hit("p1", abstract=ABSTRACT),))
 
-    outcome = await rung(firecrawl).search(request(language="ar"))
+    outcome = await rung(firecrawl, database=database).search(request(language="ar"))
 
-    assert outcome.state is CapabilityState.EMPTY
-    assert outcome.passages == ()
-    # The index was genuinely asked — unlike the old short-circuit, which never called it.
+    assert outcome.state is CapabilityState.OK
+    assert any(ABSTRACT in p.text for p in outcome.passages)
     assert firecrawl.search_calls == [20]
+
+
+async def test_an_english_native_index_is_asked_in_the_english_representation() -> None:
+    """The question is Arabic; the index is asked the concept terms the router derived."""
+    firecrawl = StubFirecrawl(hits=())
+
+    await rung(firecrawl).search(
+        request(
+            language="ar",
+            query="كيف تعمل أغشية الثايلاكويد",
+            translated_terms=("thylakoid membrane", "ATP synthesis", "chloroplast"),
+        )
+    )
+
+    assert firecrawl.asked == ["thylakoid membrane ATP synthesis chloroplast"]
+
+
+async def test_a_question_with_no_english_representation_is_asked_as_written() -> None:
+    firecrawl = StubFirecrawl(hits=())
+
+    await rung(firecrawl).search(request(language="ar", query="كيف تعمل أغشية الثايلاكويد"))
+
+    assert firecrawl.asked == ["كيف تعمل أغشية الثايلاكويد"]
+
+
+async def test_an_english_question_is_asked_as_written_whatever_terms_came_with_it() -> None:
+    firecrawl = StubFirecrawl(hits=())
+
+    await rung(firecrawl).search(request(translated_terms=("thylakoid", "ATP")))
+
+    assert firecrawl.asked == ["how do thylakoid membranes drive ATP synthesis"]
 
 
 async def test_arabic_evidence_is_not_structurally_blocked(
@@ -264,7 +295,7 @@ async def test_a_pacing_refusal_on_search_is_not_checked_rather_than_empty() -> 
         database=None,  # type: ignore[arg-type]
         metering=RecordingCredits().as_service(),
         reranker=NoReranker(),
-        verifier=LanguageVerifier(arabic_ratio=0.25),
+        resolver=LanguageResolver(arabic_ratio=0.25),
         english_configuration="english",
         arabic_configuration="arabic",
         candidate_limit=20,
@@ -541,7 +572,7 @@ async def test_a_refused_read_leaves_the_papers_abstract_standing(
         database=database,  # type: ignore[arg-type]
         metering=RecordingCredits().as_service(),
         reranker=NoReranker(),
-        verifier=LanguageVerifier(arabic_ratio=0.25),
+        resolver=LanguageResolver(arabic_ratio=0.25),
         english_configuration="english",
         arabic_configuration="arabic",
         candidate_limit=20,

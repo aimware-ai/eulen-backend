@@ -59,6 +59,7 @@ import hashlib
 import json
 import logging
 import re
+import time
 import unicodedata
 from collections.abc import Sequence
 from datetime import timedelta
@@ -74,6 +75,7 @@ from eulen.inference.client import InferenceError, InferenceRequest
 from eulen.inference.metered import Turn
 from eulen.inference.reasoning import effort_for
 from eulen.inference.wire import Message
+from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.sources import SourceKind
 
 logger = logging.getLogger(__name__)
@@ -342,9 +344,27 @@ class Router:
     keyspace — which is what makes a resend on a *different* replica still a cache hit.
     """
 
-    def __init__(self, cache: Cache, *, ttl: timedelta) -> None:
+    def __init__(self, cache: Cache, *, ttl: timedelta, resolver: LanguageResolver) -> None:
         self._cache = cache
         self._ttl = ttl
+        self._resolver = resolver
+
+    def _with_language(self, decision: RoutingDecision, content: str) -> RoutingDecision:
+        """`decision`, with the language of the student's message filled in where the model left
+        it null.
+
+        **The model never populated it** — null on all 300 decisions the held-out round recorded —
+        so dialect mirroring (§22.2) never fired and the per-language metric (§25.3) was blind.
+        The message's script says what language it is written in, exactly and for free, so a
+        model's own answer is kept where it gave one and the deterministic reading fills the rest.
+        A message too short to measure stays null, as it always did.
+        """
+        if decision.detected_language:
+            return decision
+        detected = self._resolver.detect(content)
+        if detected is None:
+            return decision
+        return decision.model_copy(update={"detected_language": detected})
 
     async def cached(self, key: str) -> RoutingDecision | None:
         """A previous classification of these words in this thread, or `None`.
@@ -413,8 +433,9 @@ class Router:
         key = cache_key(thread_id, content, registered=frozenset(registered))
         remembered = await self.cached(key)
         if remembered is not None:
-            return remembered
+            return self._with_language(remembered, content)
 
+        started = time.monotonic()
         request = InferenceRequest(
             messages=(*replay, Message.user(instruction(registered, escalation=escalation))),
             purpose=Purpose.ROUTER,
@@ -426,7 +447,7 @@ class Router:
             logger.warning(
                 "Routing classification unavailable; retrieving without it", exc_info=True
             )
-            return RoutingDecision.unavailable()
+            return self._with_language(RoutingDecision.unavailable(), content)
 
         decision = result.value
         if not escalation and decision.deep_research_score:
@@ -437,7 +458,19 @@ class Router:
         decision = decision.model_copy(
             update={"sources": [kind for kind in decision.sources if kind in set(registered)]}
         )
+        decision = self._with_language(decision, content)
         await self.remember(key, decision)
+        logger.info(
+            "Routing classified",
+            extra={
+                "router_latency_ms": max(0, int((time.monotonic() - started) * 1000)),
+                "router_needs_retrieval": decision.needs_retrieval,
+                "router_retrieval_terms": len(decision.retrieval_terms),
+                "router_retrieval_phrases": len(decision.retrieval_phrases),
+                "router_language": decision.detected_language,
+                "router_language_from_model": bool(result.value.detected_language),
+            },
+        )
         return decision
 
 

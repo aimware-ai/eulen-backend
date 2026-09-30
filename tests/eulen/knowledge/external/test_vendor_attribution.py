@@ -146,7 +146,7 @@ class TestThePaperRung:
         """A call Eulen paced itself out of never left the harness, so it has no invoice
         line. Recording one would invent spend — the one direction §18.9's register cannot
         be corrected in, because the row is already in an append-only store."""
-        from eulen.knowledge.external.language import LanguageVerifier
+        from eulen.knowledge.external.language import LanguageResolver
         from eulen.knowledge.external.papers import PaperPassageSource
         from eulen.knowledge.rerank import NoReranker
         from tests.eulen.knowledge.external.test_papers import (
@@ -163,7 +163,7 @@ class TestThePaperRung:
             database=None,  # type: ignore[arg-type]
             metering=ledger.as_service(),
             reranker=NoReranker(),
-            verifier=LanguageVerifier(arabic_ratio=0.25),
+            resolver=LanguageResolver(arabic_ratio=0.25),
             english_configuration="english",
             arabic_configuration="arabic",
             candidate_limit=20,
@@ -187,7 +187,7 @@ class TestTheAcademicStack:
         """
         from eulen.knowledge.external import plans, query
         from eulen.knowledge.external.academic import AcademicSource
-        from eulen.knowledge.external.language import LanguageVerifier
+        from eulen.knowledge.external.language import LanguageResolver
         from eulen.knowledge.rerank import NoReranker
         from tests.eulen.knowledge.external.test_hierarchy import (
             StubProvider,
@@ -203,7 +203,7 @@ class TestTheAcademicStack:
             database=None,  # type: ignore[arg-type]
             metering=ledger.as_service(),
             reranker=NoReranker(),
-            verifier=LanguageVerifier(arabic_ratio=0.25),
+            resolver=LanguageResolver(arabic_ratio=0.25),
             english_configuration="english",
             arabic_configuration="arabic",
             candidate_limit=20,

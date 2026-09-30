@@ -21,7 +21,7 @@ them:
    provider's slowness can no longer consume the time the others need, and because they run
    concurrently the fan-out as a whole finishes inside that half.
 2. **Ranking gets whatever is left of the rung's deadline** — which is not a formality: the
-   ranking stage (language verification, two `source_records` round trips, materialisation
+   ranking stage (language resolution, two `source_records` round trips, materialisation
    and a cross-encoder pass) used to run *outside* any timeout at all, so the rung could
    overrun the descent's shared budget on its own.
 3. **The rung keeps one backstop at its full deadline.** With both stages bounded well
@@ -42,8 +42,9 @@ never looked (§10.11).
 2. **Deduplicate and fuse** by canonical identifier (`fusion.py`), because one paper reached
    through three providers is one paper — and the positions it held in each are summed onto it
    rather than counted as three independent observations.
-3. **Re-verify language** (§10.7.1) — mandatory, because both Arabic upstream flags are
-   demonstrably noisy.
+3. **Resolve language** (§10.7.1) — each candidate is labelled with the language its own text is
+   written in, because the upstream flags are demonstrably noisy and several providers publish
+   none. Nothing is dropped for being in a different language from the question.
 4. **Exclude retracted sources** (§32.40) — *before* ranking, because exclusion is not a
    penalty and a retracted paper must not be able to rank at all.
 5. **Materialise** into `corpus_chunks`, so a passage can be cited and §10.12 can verify
@@ -104,7 +105,7 @@ from eulen.knowledge.charging import charge_vendor
 from eulen.knowledge.external import candidate_ranking, plans, query
 from eulen.knowledge.external.credibility import CredibilityStore
 from eulen.knowledge.external.fusion import fuse
-from eulen.knowledge.external.language import LanguageVerifier
+from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.external.pacing import PacingRefusal, ProviderPacer
 from eulen.knowledge.external.plans import ProviderPlan
@@ -266,7 +267,7 @@ class AcademicSource:
         database: Database,
         metering: CreditService,
         reranker: Reranker,
-        verifier: LanguageVerifier,
+        resolver: LanguageResolver,
         english_configuration: str,
         arabic_configuration: str,
         candidate_limit: int,
@@ -282,7 +283,7 @@ class AcademicSource:
         # register has to be able to say how much (§18.9 Group F).
         self._credits = metering
         self._reranker = reranker
-        self._verifier = verifier
+        self._resolver = resolver
         self._english = english_configuration
         self._arabic = arabic_configuration
         self._candidate_limit = candidate_limit
@@ -663,7 +664,7 @@ class AcademicSource:
             database=self._database,
             store=self._store,
             reranker=self._reranker,
-            verifier=self._verifier,
+            resolver=self._resolver,
             candidates=candidates,
             query=request.query,
             wanted=request.wanted,

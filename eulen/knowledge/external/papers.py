@@ -35,19 +35,16 @@ kind of evidence, and neither is a prerequisite for the other:**
   paper's passage-level enrichment and nothing else. Its abstract-level candidate, already
   built from `search_papers`, is untouched.
 
-**No longer a blanket `absent` for Arabic.** §10.9 documents that the index has no Arabic
-coverage, and that claim is unchanged — but it was previously enforced as a short-circuit
-before any call was made, rather than let the same verification that catches this for every
-other source catch it here too. `candidate_ranking.rank` re-verifies each candidate's
-declared language against its actual text (§10.7.1) exactly as rung 3 already does for the
-identical problem — a source that is mostly English being asked an Arabic question — and an
-index with no Arabic content produces candidates that fail that check and contribute
-nothing, which is `empty`: searched, and nothing in it answered in the requested language.
+**The student's language does not constrain what this index is asked or what it returns**
+(C4). The index is English-native and holds no Arabic coverage (§10.9), and that is not a reason
+to skip an Arabic question: the question is asked in the English representation the router
+supplied (`SourceRequest.translated_terms`) and English papers ground the answer, which is then
+written in the student's language. Where no English representation exists — the router was
+unavailable, or found no concepts — the raw question is asked, as it always was. What comes back is
+kept whatever its language: `candidate_ranking.rank` labels each candidate with the language its
+own text is written in (§10.7.1) and drops nothing for the difference, exactly as rung 3 does.
 `absent` is for a scope that structurally cannot exist for this request (no silo for this
-university, no personal material at all); an index that could in principle contain Arabic
-content and currently does not is the same situation rung 3 already reports as `empty`, and
-reporting it differently here was the one place this rung's evidence path duplicated, rather
-than reused, how identical situations are already handled (§33.1 item 6).
+university, no personal material at all).
 
 **Unconfigured is an unavailable rung** (§32.44). Without a Firecrawl key this reports
 `not_checked` with `source_unavailable`, the descent continues, and nothing else in the
@@ -76,7 +73,7 @@ from eulen.knowledge.external.firecrawl import (
     PaperRead,
     PaperSearchHit,
 )
-from eulen.knowledge.external.language import LanguageVerifier
+from eulen.knowledge.external.language import ENGLISH_SUBTAG, LanguageResolver, primary
 from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.external.pacing import ProviderPacer
 from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
@@ -120,7 +117,7 @@ class PaperPassageSource:
         database: Database,
         metering: CreditService,
         reranker: Reranker,
-        verifier: LanguageVerifier,
+        resolver: LanguageResolver,
         english_configuration: str,
         arabic_configuration: str,
         candidate_limit: int,
@@ -134,7 +131,7 @@ class PaperPassageSource:
         # rung's calls — the discovery search and each per-paper read — are invoice lines.
         self._credits = metering
         self._reranker = reranker
-        self._verifier = verifier
+        self._resolver = resolver
         self._english = english_configuration
         self._arabic = arabic_configuration
         self._candidate_limit = candidate_limit
@@ -199,7 +196,7 @@ class PaperPassageSource:
                     database=self._database,
                     store=self._store,
                     reranker=self._reranker,
-                    verifier=self._verifier,
+                    resolver=self._resolver,
                     candidates=candidates,
                     query=request.query,
                     wanted=request.wanted,
@@ -243,7 +240,8 @@ class PaperPassageSource:
         `search_papers` found with something quotable, plus one passage per excerpt
         `read_paper` found inside the top few of them.
         """
-        question = request.hint.strip() if request.hint else request.query
+        asked = _asked(request)
+        question = request.hint.strip() if request.hint else asked
         async with self._pacer.reserve(
             FIRECRAWL, timeout_seconds=request.deadline_seconds, background=request.background
         ) as decision:
@@ -253,7 +251,7 @@ class PaperPassageSource:
                     extra={"retrieval_source": self.kind.value, "provider_vendor": FIRECRAWL},
                 )
                 raise _PacedOutError
-            hits = await self._firecrawl.search_papers(request.query, limit=self._candidate_limit)
+            hits = await self._firecrawl.search_papers(asked, limit=self._candidate_limit)
         # Nothing to charge: Firecrawl's research index bills no credits for either call
         # (`eval/launch/price_catalog_evidence.json`); the invoice reconciliation is what
         # would notice if it started to (`tools.reconcile_invoice --vendor`).
@@ -389,15 +387,15 @@ class PaperPassageSource:
         text = passage.text.strip()
         if not text:
             return None
-        verdict = self._verifier.verify(request.language, title=passage.title, abstract=text)
-        if not verdict.verified:
-            return None
+        language = self._resolver.resolve(
+            request.language, title=passage.title, abstract=text
+        ).language
         digest = f"{passage.paper_id}#{hash(text) & 0xFFFFFFFF:08x}"
         return ExternalCandidate(
             canonical_id=f"{FIRECRAWL}:{digest}",
             title=passage.title.strip() or passage.paper_id,
             text=text,
-            language=request.language,
+            language=language,
             kind=DocumentKind.PAPER,
             url=passage.url or _locator(signals),
             signals=signals,
@@ -405,6 +403,18 @@ class PaperPassageSource:
             external_ids={FIRECRAWL: passage.paper_id},
             disclosure=SourceKind.PAPER_PASSAGES.disclosure,
         )
+
+
+def _asked(request: SourceRequest) -> str:
+    """What this index is asked: the English representation where there is one, else the question.
+
+    The index is English-native, so a question in another language is asked as the concept terms
+    the router already derived in English (`translated_terms`, phrases first). A question already
+    in English is asked as written, and so is any question the router supplied nothing for.
+    """
+    if primary(request.language) != ENGLISH_SUBTAG and request.translated_terms:
+        return " ".join(dict.fromkeys(request.translated_terms))
+    return request.query
 
 
 class _PacedOutError(Exception):

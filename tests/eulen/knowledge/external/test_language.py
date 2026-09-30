@@ -1,19 +1,21 @@
-"""§10.7.1's mandatory local language re-verification.
+"""§10.7.1's language resolution: a candidate is labelled with the language its own text is
+written in, and nothing is dropped for being in a different language from the question (C4).
 
-Phase 8's fifth verification item: *"Arabic language re-verification suppresses known false
-positives from both upstream sources without dropping genuine Arabic results."* Both halves
-are load-bearing, and the second is the one a naive detector fails: a threshold tuned only
-to reject English would also reject the bilingual Arabic papers that carry an English title
-beside the Arabic one.
+**What the earlier check got wrong, and what these pin down.** Phase 8's fifth verification item
+required that *"Arabic language re-verification suppresses known false positives from both
+upstream sources without dropping genuine Arabic results."* The false positives were real — both
+records sampled from OpenAlex's `filter=language:ar` on 2026-08-21 were English works ("ggplot2",
+and a 2006 paper on electrical impedance tomography), and the first article sampled from a DOAJ
+Arabic-designated journal was Indonesian — but the remedy dropped them, and it applied the same
+test to every English abstract a provider that publishes no language had stamped with the turn's
+language. On the held-out Arabic questions that removed 3 401 of 3 401 PubMed works, 177 of 177
+arXiv works and 839 of 855 Crossref works. English scholarship is the ordinary evidence for an
+Arabic question; what has to be correct is the *label*, because the label selects the
+text-search configuration a candidate is chunked under.
 
-**The false positives here are the ones §10.7.1 actually documents**, not invented ones. Both
-records sampled at random from OpenAlex's `filter=language:ar` during the 2026-08-21
-verification were English-language false positives — one titled "ggplot2", one a 2006 paper
-on electrical impedance tomography — and the first article sampled from a DOAJ
-Arabic-designated journal was written in Indonesian.
-
-§33.1 item 8 is the standing instruction to tune the threshold against §10.13's gold set;
-these cases are the floor it must not fall below.
+So the same cases now pin the opposite outcome: the English work is kept and labelled `en`, the
+genuine Arabic work is kept and labelled `ar`, and the bilingual paper — the shape a naive
+threshold gets wrong — stays `ar`.
 """
 
 from __future__ import annotations
@@ -21,9 +23,12 @@ from __future__ import annotations
 import pytest
 
 from eulen.knowledge.external.language import (
+    LATIN_MAJORITY,
     MINIMUM_SAMPLE_LETTERS,
-    LanguageVerifier,
+    LanguageResolver,
+    latin_ratio,
     letter_count,
+    primary,
     script_ratio,
 )
 
@@ -54,12 +59,13 @@ ARABIC_WITH_CITATION_FURNITURE = (
     "تناولت الدراسة التحليل الإحصائي للبيانات التعليمية (Amman, Jordan, 2024) "
     "DOI: 10.1234/example.2024 وقد أظهرت النتائج فروقًا دالة إحصائيًا.",
 )
+CYRILLIC = ("Исследование образования", "Настоящее исследование посвящено вопросам образования.")
 
 
 @pytest.fixture
-def verifier() -> LanguageVerifier:
+def resolver() -> LanguageResolver:
     """The configured threshold, from `ARABIC_VERIFICATION_RATIO`'s default."""
-    return LanguageVerifier(arabic_ratio=0.25)
+    return LanguageResolver(arabic_ratio=0.25)
 
 
 # ------------------------------------------------- the false positives §10.7.1 names ---
@@ -70,20 +76,17 @@ def verifier() -> LanguageVerifier:
     [GGPLOT2, IMPEDANCE, INDONESIAN],
     ids=["openalex-ggplot2", "openalex-impedance-tomography", "doaj-indonesian"],
 )
-def test_the_documented_false_positives_are_suppressed(
-    title: str, abstract: str, verifier: LanguageVerifier
+def test_the_documented_mislabelled_records_are_relabelled_not_dropped(
+    title: str, abstract: str, resolver: LanguageResolver
 ) -> None:
-    """The records that made §10.7.1 mandatory rather than advisory.
+    """The records that made §10.7.1 mandatory: returned by an Arabic-scoped query, labelled
+    Arabic, and not Arabic. Under the principle that retrieval language is not constrained by
+    the student's, they are ordinary Latin-script works whose label was wrong — corrected."""
+    resolution = resolver.resolve("ar", title=title, abstract=abstract)
 
-    OpenAlex's `language` is `langdetect` over an abstract and DOAJ's article filter is the
-    *journal's* declared language — both of these were returned by an Arabic-scoped query and
-    neither is Arabic. §10.7.1 requires such a record dropped from the Arabic result set
-    rather than surfaced.
-    """
-    verdict = verifier.verify("ar", title=title, abstract=abstract)
-
-    assert verdict.checked
-    assert not verdict.verified
+    assert resolution.checked
+    assert resolution.language == "en"
+    assert resolution.relabelled
 
 
 @pytest.mark.parametrize(
@@ -91,21 +94,38 @@ def test_the_documented_false_positives_are_suppressed(
     [ARABIC_PAPER, BILINGUAL_ARABIC, ARABIC_WITH_CITATION_FURNITURE],
     ids=["arabic", "bilingual-arabic", "arabic-with-latin-furniture"],
 )
-def test_genuine_arabic_results_survive(
-    title: str, abstract: str, verifier: LanguageVerifier
+def test_genuine_arabic_results_stay_arabic(
+    title: str, abstract: str, resolver: LanguageResolver
 ) -> None:
     """**The half a naive threshold fails.**
 
     A genuine Arabic abstract routinely carries Latin script — an English title beside the
-    Arabic one, transliterated names, a DOI, a year, a chemical formula — while an English
-    false positive carries essentially no Arabic. A threshold set to require *mostly* Arabic
-    would reject the bilingual paper, which is a real and common shape in Jordanian
-    scholarship.
+    Arabic one, transliterated names, a DOI, a year, a chemical formula — while an English text
+    carries essentially no Arabic. A threshold set to require *mostly* Arabic would relabel the
+    bilingual paper `en`, which is a real and common shape in Jordanian scholarship.
     """
-    verdict = verifier.verify("ar", title=title, abstract=abstract)
+    resolution = resolver.resolve("ar", title=title, abstract=abstract)
 
-    assert verdict.checked
-    assert verdict.verified
+    assert resolution.checked
+    assert resolution.language == "ar"
+    assert not resolution.relabelled
+
+
+def test_an_english_abstract_stamped_with_the_questions_language_is_the_ordinary_case(
+    resolver: LanguageResolver,
+) -> None:
+    """PubMed and arXiv publish no language, so on an Arabic turn every record arrived labelled
+    `ar`. The label is the placeholder; the text decides."""
+    resolution = resolver.resolve("ar", title=IMPEDANCE[0], abstract=IMPEDANCE[1])
+
+    assert (resolution.declared, resolution.language) == ("ar", "en")
+
+
+def test_an_arabic_text_declared_english_is_relabelled_arabic(resolver: LanguageResolver) -> None:
+    resolution = resolver.resolve("en", title=ARABIC_PAPER[0], abstract=ARABIC_PAPER[1])
+
+    assert resolution.language == "ar"
+    assert resolution.relabelled
 
 
 # --------------------------------------------------------------- the measurement itself ---
@@ -120,12 +140,20 @@ def test_the_ratio_counts_letters_and_ignores_everything_else() -> None:
     assert script_ratio("") == pytest.approx(0.0)
 
 
+def test_the_latin_share_is_measured_on_the_same_terms() -> None:
+    assert latin_ratio("hello") == pytest.approx(1.0)
+    assert latin_ratio("مرحبا") == pytest.approx(0.0)
+    assert latin_ratio("2024 (10.1234/x) — [] !!") == pytest.approx(1.0)  # only the `x`
+    assert latin_ratio("") == pytest.approx(0.0)
+    assert latin_ratio("café naïve") == pytest.approx(1.0)
+
+
 def test_presentation_forms_count_as_arabic() -> None:
     """Plenty of scraped and OCR'd Arabic arrives as presentation forms rather than as the
     canonical letters.
 
     A detector that knew only `U+0600`–`U+06FF` would score genuine Arabic at zero on exactly
-    the sources most likely to be messy, and drop it.
+    the sources most likely to be messy, and label it English.
     """
     assert script_ratio("ﺍﻟﻄﺐ") == pytest.approx(1.0)
 
@@ -137,36 +165,21 @@ def test_letter_count_ignores_non_letters() -> None:
 # ----------------------------------------------------------------------- abstention ---
 
 
-def test_a_sample_too_short_to_measure_is_admitted_rather_than_dropped(
-    verifier: LanguageVerifier,
+def test_a_sample_too_short_to_measure_keeps_its_declared_label(
+    resolver: LanguageResolver,
 ) -> None:
-    """**The direction is chosen rather than defaulted.**
+    """**Abstention is a third state, not a guess in either direction.**
 
-    §10.7.1's aim is to suppress false positives *"without dropping genuine Arabic results"*,
-    and a short-abstract Arabic paper is exactly the genuine result a strict abstention would
-    discard. The cost of the other direction is one mislabelled English record surviving into
-    a set where the reranker scores it against an Arabic query and it ranks last anyway.
+    "Measured and Arabic", "measured and English" and "not enough text to say" are three
+    different facts. A three-word title is not evidence — one transliterated author name would
+    swing the ratio from one to zero — so the declared label stands and `checked` says why.
     """
-    verdict = verifier.verify("ar", title="مقال", abstract="")
+    short = resolver.resolve("ar", title="ab", abstract="")
+    long_english = resolver.resolve("ar", title=GGPLOT2[0], abstract=GGPLOT2[1])
 
-    assert not verdict.checked
-    assert verdict.verified
-
-
-def test_abstention_is_a_third_state_rather_than_a_collapsed_boolean(
-    verifier: LanguageVerifier,
-) -> None:
-    """§32.44's honesty, one more time: "checked and Arabic", "checked and not", and "not
-    enough text to check" are three different facts.
-
-    Which of the first two a boolean collapsed the third into would decide whether Eulen
-    silently drops short-abstract Arabic papers or silently admits English ones.
-    """
-    short = verifier.verify("ar", title="ab", abstract="")
-    long_english = verifier.verify("ar", title=GGPLOT2[0], abstract=GGPLOT2[1])
-
-    assert (short.checked, short.verified) == (False, True)
-    assert (long_english.checked, long_english.verified) == (True, False)
+    assert (short.checked, short.language) == (False, "ar")
+    assert (long_english.checked, long_english.language) == (True, "en")
+    assert not short.relabelled
 
 
 def test_the_minimum_sample_is_small_enough_to_admit_a_real_title() -> None:
@@ -177,29 +190,57 @@ def test_the_minimum_sample_is_small_enough_to_admit_a_real_title() -> None:
 # ------------------------------------------------------------------- other languages ---
 
 
-@pytest.mark.parametrize("language", ["en", "en-GB", "fr", "", "id"])
-def test_a_non_arabic_declaration_is_returned_unchecked(
-    language: str, verifier: LanguageVerifier
+def test_a_text_in_neither_script_keeps_its_declared_label(resolver: LanguageResolver) -> None:
+    """There is nothing to correct a Cyrillic abstract with, so the claim stands unchecked —
+    an unverifiable claim is not a false one, and it is still not dropped."""
+    resolution = resolver.resolve("ru", title=CYRILLIC[0], abstract=CYRILLIC[1])
+
+    assert resolution.language == "ru"
+    assert not resolution.checked
+
+
+@pytest.mark.parametrize(
+    ("declared", "expected"), [("ar-JO", "ar"), ("EN-gb", "en"), (" fr ", "fr"), ("", "")]
+)
+def test_a_subtag_is_compared_by_its_primary_part(declared: str, expected: str) -> None:
+    assert primary(declared) == expected
+
+
+def test_a_regional_declaration_of_the_resolved_language_is_not_a_relabel(
+    resolver: LanguageResolver,
 ) -> None:
-    """An unverifiable claim is not a false one.
+    """`ar-JO` over Arabic text is the same language: the label count that is logged per turn must
+    not fill with regional variants of a correct label."""
+    resolution = resolver.resolve("ar-JO", title=ARABIC_PAPER[0], abstract=ARABIC_PAPER[1])
 
-    §10.7.1's mandate is specific to the two Arabic surfaces whose flags were measured and
-    found noisy; asserting something about a French declaration Eulen has no script test for
-    would be inventing a signal.
-    """
-    verdict = verifier.verify(language, title=GGPLOT2[0], abstract=GGPLOT2[1])
-
-    assert verdict.verified
-    assert not verdict.checked
+    assert resolution.language == "ar"
+    assert not resolution.relabelled
 
 
 def test_the_threshold_is_configuration_rather_than_a_literal() -> None:
     """§33.1 item 8 is a standing instruction to tune this against the gold set, so the
     number has to be movable without a release."""
-    strict = LanguageVerifier(arabic_ratio=0.95)
-    lenient = LanguageVerifier(arabic_ratio=0.05)
+    strict = LanguageResolver(arabic_ratio=0.95)
+    lenient = LanguageResolver(arabic_ratio=0.05)
 
     title, abstract = BILINGUAL_ARABIC
 
-    assert not strict.verify("ar", title=title, abstract=abstract).verified
-    assert lenient.verify("ar", title=title, abstract=abstract).verified
+    assert strict.resolve("en", title=title, abstract=abstract).language != "ar"
+    assert lenient.resolve("en", title=title, abstract=abstract).language == "ar"
+    assert 0.0 < LATIN_MAJORITY <= 1.0
+
+
+# ---------------------------------------------------------------- a student's message ---
+
+
+def test_a_students_message_is_detected_by_script_without_a_model(
+    resolver: LanguageResolver,
+) -> None:
+    assert resolver.detect("ما هي أسباب الحرب العالمية الأولى وما نتائجها؟") == "ar"
+    assert resolver.detect("Why do plants need sunlight to grow?") == "en"
+
+
+def test_a_message_too_short_to_measure_is_not_guessed_at(resolver: LanguageResolver) -> None:
+    assert resolver.detect("مرحبا") is None
+    assert resolver.detect("hi") is None
+    assert resolver.detect("") is None

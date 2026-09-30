@@ -25,7 +25,7 @@ from eulen.data.engine import Database
 from eulen.knowledge.external import candidate_ranking
 from eulen.knowledge.external.credibility import CredibilitySignals, CredibilityStore
 from eulen.knowledge.external.fusion import fuse
-from eulen.knowledge.external.language import LanguageVerifier
+from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.models import DocumentKind
 from eulen.knowledge.rerank import NoReranker
@@ -36,7 +36,7 @@ from tools.free_stack_trace import Outcome
 
 YEAR = datetime.now(UTC).year
 """The year production reads the clock at when it ranks; the recency signal is relative to it."""
-VERIFIER = LanguageVerifier(arabic_ratio=0.25)
+RESOLVER = LanguageResolver(arabic_ratio=0.25)
 
 ENGLISH = (
     "Chloroplasts convert light energy into chemical energy during the light dependent "
@@ -84,7 +84,7 @@ def cells_of(
         name: data.Cell(
             provider=name,
             outcome=Outcome.ANSWERED,
-            works=campaign.refs_of(tuple(items), VERIFIER),
+            works=campaign.refs_of(tuple(items), RESOLVER),
         )
         for name, items in lists.items()
     }
@@ -100,7 +100,7 @@ async def production_titles(
         database=database,
         store=CredibilityStore(),
         reranker=NoReranker(),
-        verifier=VERIFIER,
+        resolver=RESOLVER,
         candidates=fused,
         query="photosynthesis light reactions",
         wanted=10_000,
@@ -116,7 +116,10 @@ async def production_titles(
 
 
 def replayed_titles(
-    lists: Mapping[str, Sequence[ExternalCandidate]], *, language: str
+    lists: Mapping[str, Sequence[ExternalCandidate]],
+    *,
+    language: str,
+    language_gate: bool = False,
 ) -> list[str]:
     cells = cells_of(lists)
     replay = data.Replay(cells, language=language, now_year=YEAR)
@@ -125,7 +128,8 @@ def replayed_titles(
         for name, items in lists.items()
         for item, ref in zip(items, cells[name].works, strict=True)
     }
-    return [title_of[ranked.key] for ranked in replay.order(tuple(lists), WEIGHTS)]
+    ordered = replay.order(tuple(lists), WEIGHTS, language_gate=language_gate)
+    return [title_of[ranked.key] for ranked in ordered]
 
 
 async def test_the_replay_orders_a_page_exactly_as_the_ranking_stage_does(
@@ -176,9 +180,11 @@ async def test_the_replay_breaks_exact_ties_by_credibility_exactly_as_production
     assert replay != sorted(replay)  # the signals moved something: this is not an identifier order
 
 
-async def test_the_replay_drops_what_the_language_check_drops(database: Database) -> None:
-    """An English abstract labelled Arabic: production removes it before ranking, at the price of
-    the position it took in fusion."""
+async def test_the_replay_keeps_a_relabelled_work_exactly_as_the_ranking_stage_does(
+    database: Database,
+) -> None:
+    """An English abstract labelled Arabic: production relabels it from its own text and keeps it
+    (C4), in the position it took in fusion."""
     lists = {
         "openalex": [
             candidate("Genuine Arabic", language="ar", text=ARABIC),
@@ -189,8 +195,25 @@ async def test_the_replay_drops_what_the_language_check_drops(database: Database
 
     expected = await production_titles(database, lists)
 
-    assert "Mislabelled" not in expected
-    assert replayed_titles(lists, language="ar") == expected == ["Genuine Arabic", "Another Arabic"]
+    assert expected == ["Genuine Arabic", "Mislabelled", "Another Arabic"]
+    assert replayed_titles(lists, language="ar") == expected
+
+
+def test_the_replay_can_still_apply_the_check_production_ran_before_c4() -> None:
+    """The held-out round was measured under a check that dropped an English abstract from an
+    Arabic turn, so its arms must stay reproducible: `language_gate=True` is that production."""
+    lists = {
+        "openalex": [
+            candidate("Genuine Arabic", language="ar", text=ARABIC),
+            candidate("Mislabelled", language="ar", text=ENGLISH),
+            candidate("Another Arabic", language="ar", text=ARABIC),
+        ]
+    }
+
+    assert replayed_titles(lists, language="ar", language_gate=True) == [
+        "Genuine Arabic",
+        "Another Arabic",
+    ]
 
 
 async def test_the_replay_drops_a_work_a_provider_reports_retracted(database: Database) -> None:

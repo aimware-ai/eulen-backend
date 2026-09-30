@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import Environment, load_settings
@@ -38,7 +39,7 @@ from eulen.knowledge import passages as passage_rendering
 from eulen.knowledge import retrieval
 from eulen.knowledge.external.academic import AcademicSource
 from eulen.knowledge.external.credibility import CredibilitySignals, CredibilityStore
-from eulen.knowledge.external.language import LanguageVerifier
+from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.external.models import SourceRecord
 from eulen.knowledge.external.pacing import (
@@ -51,7 +52,12 @@ from eulen.knowledge.external.pacing import (
 from eulen.knowledge.external.papers import PaperPassageSource
 from eulen.knowledge.external.plans import ProviderPlan
 from eulen.knowledge.external.query import QueryPlan
-from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
+from eulen.knowledge.models import (
+    CapabilityState,
+    CorpusDocument,
+    DocumentKind,
+    NotCheckedReason,
+)
 from eulen.knowledge.rerank import NoReranker
 from eulen.knowledge.sources import (
     DescentBudget,
@@ -153,7 +159,7 @@ def academic(
         database=database,  # type: ignore[arg-type]
         metering=RecordingCredits().as_service(),
         reranker=NoReranker(),
-        verifier=LanguageVerifier(arabic_ratio=0.25),
+        resolver=LanguageResolver(arabic_ratio=0.25),
         english_configuration="english",
         arabic_configuration="arabic",
         candidate_limit=20,
@@ -640,7 +646,7 @@ async def test_a_billed_call_whose_spend_cannot_be_recorded_still_grounds(
         database=database,  # type: ignore[arg-type]
         metering=RecordingCredits(fails=True).as_service(),
         reranker=NoReranker(),
-        verifier=LanguageVerifier(arabic_ratio=0.25),
+        resolver=LanguageResolver(arabic_ratio=0.25),
         english_configuration="english",
         arabic_configuration="arabic",
         candidate_limit=20,
@@ -652,25 +658,35 @@ async def test_a_billed_call_whose_spend_cannot_be_recorded_still_grounds(
     assert outcome.passages
 
 
-# --------------------------------------------------- the Arabic re-verification path ---
+# ------------------------------------------------------ the language-resolution path ---
 
 
 ARABIC_TEXT = (
     "هدفت هذه الدراسة إلى قياس أثر التعليم الإلكتروني على التحصيل الدراسي لدى طلبة "
     "الجامعات الأردنية خلال العام الدراسي الماضي."
 )
+ENGLISH_ABSTRACT = (
+    "We measure the effect of electronic learning on the academic achievement of university "
+    "students across two consecutive academic years."
+)
 
 
-async def test_a_mislabelled_english_record_is_dropped_from_an_arabic_result_set(
-    session: AsyncSession, database: object
+async def stored_language(database: Database, title: str) -> str | None:
+    async with database.session() as session:
+        found = await session.execute(
+            select(CorpusDocument.language).where(CorpusDocument.title == title)
+        )
+        return found.scalar_one_or_none()
+
+
+async def test_an_english_record_labelled_arabic_is_kept_and_stored_as_english(
+    session: AsyncSession, database: Database
 ) -> None:
-    """§10.7.1's mitigation, in the rung that applies it.
-
-    Both records sampled at random from OpenAlex's `filter=language:ar` during verification
-    were English-language false positives, so a candidate that fails its own language check is
-    dropped from the Arabic result set rather than surfaced.
-    """
-    false_positive = candidate(
+    """§10.7.1's label is resolved from the text, and nothing is dropped for the language it is
+    in (C4). The two records sampled from OpenAlex's `filter=language:ar` were English works with
+    a wrong label; an English work is ordinary evidence for an Arabic question, and what the
+    wrong label would have cost is the text-search configuration it is chunked under."""
+    mislabelled = candidate(
         "10.1/ggplot",
         "ggplot2",
         "Elegant graphics for data analysis using the grammar of graphics in R.",
@@ -679,13 +695,33 @@ async def test_a_mislabelled_english_record_is_dropped_from_an_arabic_result_set
     genuine = candidate("10.1/arabic", "أثر التعليم الإلكتروني", ARABIC_TEXT, language="ar")
 
     outcome = await academic(
-        StubProvider("openalex", candidates=(false_positive, genuine)), database=database
+        StubProvider("openalex", candidates=(mislabelled, genuine)), database=database
     ).search(request(language="ar"))
 
     assert outcome.state is CapabilityState.OK
     quoted = " ".join(passage.text for passage in outcome.passages)
-    assert "ggplot" not in quoted
+    assert "ggplot" in quoted
     assert "التعليم الإلكتروني" in quoted
+    assert await stored_language(database, "ggplot2") == "en"
+    assert await stored_language(database, "أثر التعليم الإلكتروني") == "ar"
+
+
+async def test_an_english_abstract_from_a_provider_with_no_language_grounds_an_arabic_turn(
+    session: AsyncSession, database: Database
+) -> None:
+    """**The defect the held-out evaluation exposed.** PubMed and arXiv publish no language, so
+    their candidates carried the turn's — `ar` — and every English abstract failed a check it
+    could not pass: an Arabic turn structurally could not be grounded by them. Here the only
+    provider asked returns exactly that, and the turn is grounded."""
+    english = candidate("10.1/elearning", "Electronic learning", ENGLISH_ABSTRACT, language="ar")
+
+    outcome = await academic(
+        StubProvider("openalex", candidates=(english,)), database=database
+    ).search(request(language="ar"))
+
+    assert outcome.state is CapabilityState.OK
+    assert [passage.document_title for passage in outcome.passages] == ["Electronic learning"]
+    assert await stored_language(database, "Electronic learning") == "en"
 
 
 # ---------------------------------------------------------------- deduplication ---
@@ -802,7 +838,7 @@ def paper_rung(firecrawl: StubFirecrawl, *, database: object) -> PaperPassageSou
         database=database,  # type: ignore[arg-type]
         metering=RecordingCredits().as_service(),
         reranker=NoReranker(),
-        verifier=LanguageVerifier(arabic_ratio=0.25),
+        resolver=LanguageResolver(arabic_ratio=0.25),
         english_configuration="english",
         arabic_configuration="arabic",
         candidate_limit=20,

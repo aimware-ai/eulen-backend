@@ -213,10 +213,10 @@ def _as_candidate(entry: Any, *, language: str) -> ExternalCandidate | None:
         canonical_id=canonical,
         title=_text(entry, f"{_ATOM}title") or identifier,
         text=abstract,
-        # arXiv declares no per-item language and its corpus is effectively English. The
-        # turn's language is carried so the rung's re-verification sees the claim Eulen
-        # actually made rather than an invented one — and for an Arabic turn the check then
-        # drops the record, which is correct: it is not an Arabic source.
+        # arXiv declares no per-item language and its corpus is effectively English. The turn's
+        # language is only a placeholder here: the rung's `LanguageResolver` overwrites it with
+        # the language the abstract is written in, so an English preprint found for an Arabic
+        # question is an English candidate, kept, and not an "Arabic" one that then fails a check.
         language=language,
         kind=DocumentKind.PAPER,
         url=f"https://arxiv.org/abs/{identifier}",

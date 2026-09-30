@@ -57,7 +57,13 @@ from config.base import AppSettings
 from eulen.analytics.activity import Activity
 from eulen.knowledge import routing
 from eulen.knowledge.external import plans, query
-from eulen.knowledge.external.language import LanguageVerifier
+from eulen.knowledge.external.language import (
+    MINIMUM_SAMPLE_LETTERS,
+    LanguageResolver,
+    letter_count,
+    primary,
+    script_ratio,
+)
 from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.external.plans import ProviderPlan
 from eulen.knowledge.external.providers import AcademicProvider
@@ -283,8 +289,24 @@ def measurement_policies(
     return production, extras
 
 
+def passes_the_pre_c4_gate(candidate: ExternalCandidate, resolver: LanguageResolver) -> bool:
+    """Whether the language check production ran until C4 would have kept `candidate`.
+
+    Reproduced here, exactly, because the held-out round was measured under it and the campaign
+    must still be able to say what it would have done to a list recorded now: an Arabic-labelled
+    candidate was dropped unless its own text was Arabic at the configured ratio, a sample too
+    short to measure was kept, and any other label was not checked.
+    """
+    if primary(candidate.language) != "ar":
+        return True
+    sample = f"{candidate.title} {candidate.text}".strip()
+    if letter_count(sample) < MINIMUM_SAMPLE_LETTERS:
+        return True
+    return script_ratio(sample) >= resolver.arabic_ratio
+
+
 def refs_of(
-    candidates: Sequence[ExternalCandidate], verifier: LanguageVerifier
+    candidates: Sequence[ExternalCandidate], resolver: LanguageResolver
 ) -> tuple[data.WorkRef, ...]:
     """A provider's raw list as `WorkRef`s, in the order it returned them.
 
@@ -297,10 +319,11 @@ def refs_of(
             canonical_id=candidate.canonical_id,
             rank=rank,
             chars=len(candidate.text),
-            verified=verifier.verify(
-                candidate.language, title=candidate.title, abstract=candidate.text
-            ).verified,
+            verified=passes_the_pre_c4_gate(candidate, resolver),
             signals=data.Signals.of(candidate.signals),
+            language=resolver.resolve(
+                candidate.language, title=candidate.title, abstract=candidate.text
+            ).language,
         )
         for rank, candidate in enumerate(candidates)
     )
@@ -376,7 +399,7 @@ class Campaign:
     providers: dict[str, AcademicProvider]
     pacer: trace.Pacer
     circuit: trace.Circuit
-    verifier: LanguageVerifier
+    resolver: LanguageResolver
     split_: data.Split
     run: str
     retry: trace.Retry
@@ -428,7 +451,7 @@ async def ask_after(
                 retry=campaign.retry,
             )
             campaign.circuit.record(name, record.outcome)
-        refs = refs_of(record.candidates, campaign.verifier)
+        refs = refs_of(record.candidates, campaign.resolver)
         event = call_event(
             record,
             run=campaign.run,
@@ -631,7 +654,7 @@ async def discover(
                 {name: name in authenticated_providers(settings) for name in providers}
             ),
             circuit=trace.Circuit(),
-            verifier=LanguageVerifier(arabic_ratio=settings.arabic_verification_ratio),
+            resolver=LanguageResolver(arabic_ratio=settings.arabic_verification_ratio),
             split_=split_,
             run=str(head["run"]),
             retry=retry,

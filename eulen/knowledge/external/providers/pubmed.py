@@ -289,6 +289,8 @@ def _as_candidate(article: Any, *, language: str) -> ExternalCandidate | None:
         canonical_id=canonical,
         title=title or canonical,
         text=abstract,
+        # PubMed publishes no per-record language; the turn's is a placeholder that the rung's
+        # `LanguageResolver` replaces with the language the abstract is written in.
         language=language,
         kind=DocumentKind.PAPER,
         url=(
