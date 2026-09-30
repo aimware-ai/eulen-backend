@@ -938,6 +938,89 @@ async def test_springer_never_asks_for_a_page_larger_than_twenty() -> None:
     assert int(seen[0]["p"]) <= 20
 
 
+async def test_springer_answering_404_no_data_is_an_empty_answer_not_a_failed_provider() -> None:
+    """Measured live: a query Springer's open-access collection holds nothing for is answered
+    `404` with `"No data was found for the given query."`, not `200` with an empty list.
+
+    Reading that as a failure recorded a legitimate empty result as an outage, and counted it
+    towards the pacer's failure threshold — a strict query over a narrow topic returns nothing
+    routinely, so a healthy vendor could be cooled down by its own honesty.
+    """
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            404,
+            json={
+                "status": "Fail",
+                "message": "No data was found for the given query.",
+                "error": {
+                    "error": "Not Found",
+                    "error_description": "No matching data is available for the requested query.",
+                },
+            },
+        )
+
+    provider = SpringerProvider(client(handler), api_key="k")
+
+    found = await provider.search(
+        plan("zzqxjvv qqwwkk"), policy=one_rung(provider), language="en", limit=5, timeout=1.0
+    )
+
+    assert found == ()
+
+
+async def test_springer_404_for_any_other_reason_is_still_a_failure() -> None:
+    """The exemption is the body as well as the status: a `404` for a path that does not exist is
+    a broken request, and must not be filed as a provider with nothing to say."""
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(404, json={"message": "Route not found"})
+
+    provider = SpringerProvider(client(handler), api_key="k")
+
+    with pytest.raises(ProviderError):
+        await provider.search(
+            plan("biology"), policy=one_rung(provider), language="en", limit=5, timeout=1.0
+        )
+
+
+async def test_a_no_data_404_falls_through_to_the_next_rung() -> None:
+    """A strict rung that matched nothing hands over to the broader one, exactly as an empty
+    `200` does — the ladder is the point of asking twice."""
+    seen: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request.url.params["q"])
+        if len(seen) == 1:
+            return httpx2.Response(404, json={"message": "No data was found for the given query."})
+        return httpx2.Response(
+            200,
+            json={
+                "records": [
+                    {
+                        "title": "A Springer paper",
+                        "abstract": "An open-access abstract about biology.",
+                        "doi": "10.1007/s00000-024-2",
+                        "publicationDate": "2024-03-01",
+                    }
+                ]
+            },
+        )
+
+    provider = SpringerProvider(client(handler), api_key="k")
+
+    found = await provider.search(
+        plan("cell division stages"),
+        policy=plans.ProviderPlan(provider.name, "en", 1.0, ("strict", "broad"), max_calls=2),
+        language="en",
+        limit=5,
+        timeout=1.0,
+    )
+
+    assert len(seen) == 2
+    assert len(found) == 1
+
+
 # ------------------------------------------------------------- the named exclusions ---
 
 

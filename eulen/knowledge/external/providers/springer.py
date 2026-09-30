@@ -68,6 +68,21 @@ RATE_PER_MINUTE: Final = 100.0
 DAILY_CALLS_MAXIMUM: Final = 500
 """Springer's documented Basic-plan daily quota, per API key."""
 
+NO_DATA_MARKER: Final = "No data was found"
+"""What Springer's body says when a query matched nothing.
+
+Measured against the live endpoint: a query with no hits is answered `404` with
+`{"status": "Fail", "message": "No data was found for the given query."}`, not `200` with an empty
+`records` list. It is an answer — the collection was searched and holds nothing — and treating it as
+a failed request recorded a legitimate empty result as an outage and counted it towards
+`ProviderPolicy.failure_threshold`, three of which cool the vendor down.
+"""
+
+
+def _matched_nothing(response: httpx2.Response) -> bool:
+    """Whether a `404` is Springer saying no record matched, rather than a request that failed."""
+    return response.status_code == 404 and NO_DATA_MARKER in response.text
+
 
 class SpringerProvider:
     """Springer Nature open-access search (§10.7)."""
@@ -142,7 +157,10 @@ class SpringerProvider:
                 "api_key": self._api_key,
             },
             timeout=timeout,
+            empty_when=_matched_nothing,
         )
+        if payload is None:
+            return ()
         records = payload.get("records") if isinstance(payload, dict) else None
         if not isinstance(records, list):
             raise ProviderError(NAME, "the response carried no records array")

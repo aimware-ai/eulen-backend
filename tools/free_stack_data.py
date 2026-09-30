@@ -203,6 +203,38 @@ class WorkRef:
         )
 
 
+NO_MATCH_PROVIDERS: Final[Mapping[str, int]] = {"springer": 404}
+"""Providers that answer a query with no hits by an error status rather than an empty list, and
+the status. Springer's open-access API answers `404` with "No data was found for the given query"
+(measured 2026-09-30, `eulen/knowledge/external/providers/springer.py`)."""
+
+
+def interpreted(event: Mapping[str, Any]) -> tuple[Outcome, bool]:
+    """The outcome an event means, and whether that differs from the one it was recorded with.
+
+    The tuning campaign's `before` arm reads only the HTTP status of code it does not own, and that
+    code returns an empty list for any non-200. A provider that says "nothing matched" with an error
+    status was therefore recorded as `failed`, which is a missing cell, when it had answered — the
+    collection was searched and held nothing. The log is append-only and is not edited; this is
+    where the meaning is restored, in one place, and `Cell.reinterpreted` carries the fact so the
+    report can say how many cells were read this way.
+
+    Only an event whose every attempt ended in the provider's no-match status is reinterpreted: a
+    mixed history is a failure.
+    """
+    recorded = Outcome(event["outcome"])
+    status = NO_MATCH_PROVIDERS.get(str(event["provider"]))
+    attempts = event.get("attempts") or ()
+    if (
+        recorded is Outcome.FAILED
+        and status is not None
+        and attempts
+        and all(attempt.get("status") == status for attempt in attempts)
+    ):
+        return Outcome.EMPTY, True
+    return recorded, False
+
+
 @dataclass(frozen=True, slots=True)
 class Cell:
     """What one provider did for one query in one arm."""
@@ -218,6 +250,8 @@ class Cell:
     started_at: str | None = None
     attempts: tuple[Mapping[str, Any], ...] = ()
     note: str | None = None
+    reinterpreted: bool = False
+    """Whether `outcome` is what the event *means* rather than what it was recorded as."""
 
     @property
     def measured(self) -> bool:
@@ -225,9 +259,11 @@ class Cell:
 
     @classmethod
     def from_event(cls, event: Mapping[str, Any]) -> Cell:
+        outcome, reinterpreted = interpreted(event)
         return cls(
             provider=str(event["provider"]),
-            outcome=Outcome(event["outcome"]),
+            outcome=outcome,
+            reinterpreted=reinterpreted,
             works=tuple(WorkRef.from_dict(work) for work in event.get("works") or ()),
             extra=bool(event.get("extra")),
             wait_ms=int(event.get("wait_ms") or 0),

@@ -498,7 +498,10 @@ async def ask_before(
             )
             works = found.per_provider.get(name, [])
             outcome, status, retry_after = trace.outcome_of(
-                exchanges, produced=len(works), exception=found.failures.get(name)
+                exchanges,
+                produced=len(works),
+                exception=found.failures.get(name),
+                no_match_status=data.NO_MATCH_PROVIDERS.get(name),
             )
             campaign.circuit.record(name, outcome)
             record = trace.CallRecord(

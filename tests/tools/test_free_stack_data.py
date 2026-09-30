@@ -7,6 +7,7 @@ cases whose right answer is derivable by hand, one behaviour per test. Its equal
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -119,6 +120,62 @@ def test_a_work_survives_a_round_trip_through_json() -> None:
     )
 
     assert data.WorkRef.from_dict(original.as_dict()) == original
+
+
+def springer_event(*statuses: int | None, outcome: str = "failed") -> dict[str, object]:
+    found = event("q1", "springer", outcome=outcome)
+    found["attempts"] = [
+        {"outcome": outcome, "status": status, "exchanges": []} for status in statuses
+    ]
+    return found
+
+
+def test_a_no_match_status_recorded_as_a_failure_is_read_as_the_answer_it_was(
+    tmp_path: Path,
+) -> None:
+    """The tuning campaign's before arm reads only the HTTP status of code it does not own, and that
+    code returns an empty list for any non-200. Springer says "nothing matched" with a 404, so its
+    legacy calls were logged `failed` when they had answered. The log is not edited; the meaning
+    is restored where the log is read, and the cell says it was."""
+    path = tmp_path / "calls.jsonl"
+    write_lines(path, [springer_event(404)])
+
+    cell = data.load_calls(path)["q1"].cells("after")["springer"]
+
+    assert cell.outcome is Outcome.EMPTY
+    assert cell.measured and cell.reinterpreted
+    assert json.loads(path.read_text(encoding="utf-8"))["outcome"] == "failed"  # untouched
+
+
+@pytest.mark.parametrize(
+    ("statuses", "outcome"),
+    [
+        ((500,), "failed"),  # a real failure is still a failure
+        ((404, 500), "failed"),  # a mixed history is not an answer
+        ((), "failed"),  # nothing recorded, nothing to reinterpret
+        ((404,), "answered"),  # already an answer: nothing to do
+    ],
+)
+def test_only_a_uniformly_no_match_history_is_reinterpreted(
+    tmp_path: Path, statuses: tuple[int, ...], outcome: str
+) -> None:
+    path = tmp_path / "calls.jsonl"
+    write_lines(path, [springer_event(*statuses, outcome=outcome)])
+
+    cell = data.load_calls(path)["q1"].cells("after")["springer"]
+
+    assert cell.outcome is Outcome(outcome)
+    assert not cell.reinterpreted
+
+
+def test_another_provider_answering_404_is_still_a_failure(tmp_path: Path) -> None:
+    """The rule is Springer's alone: for anyone else a 404 is a request that went wrong."""
+    path = tmp_path / "calls.jsonl"
+    found = springer_event(404)
+    found["provider"] = "crossref"
+    write_lines(path, [found])
+
+    assert data.load_calls(path)["q1"].cells("after")["crossref"].outcome is Outcome.FAILED
 
 
 def test_paths_follow_the_split() -> None:

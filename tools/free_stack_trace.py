@@ -405,7 +405,11 @@ def capture() -> Iterator[Trace]:
 
 
 def outcome_of(
-    exchanges: Sequence[HttpExchange], *, produced: int, exception: str | None = None
+    exchanges: Sequence[HttpExchange],
+    *,
+    produced: int,
+    exception: str | None = None,
+    no_match_status: int | None = None,
 ) -> tuple[Outcome, int | None, str | None]:
     """`(outcome, status, retry-after)` for a provider whose calls were made by code that only
     reported a list — read from the HTTP it made rather than from what that code returned.
@@ -414,10 +418,15 @@ def outcome_of(
     refused was refused. `Retry-After` on a `5xx` is a request to slow down, exactly as
     `providers.raise_for_status` reads it. With no exchange at all the provider made no request —
     `unavailable`, because nothing was learned about it.
+
+    `no_match_status` is the status a provider answers a query with no hits by (Springer's `404`):
+    an exchange with it is an answer — the collection was searched — and is not read as a refusal.
     """
     last = exchanges[-1] if exchanges else None
     for exchange in exchanges:
         if exchange.status is None or exchange.status < 400:
+            continue
+        if exchange.status == no_match_status:
             continue
         if exchange.status in RATE_LIMIT_STATUSES or (
             exchange.status >= 500 and exchange.retry_after

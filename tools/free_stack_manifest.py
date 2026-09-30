@@ -56,6 +56,7 @@ V2_PATTERNS: Final[tuple[str, ...]] = (
     "eval/papers/FREE_STACK_HELDOUT_PREREGISTRATION.md",
     "eval/papers/free-stack-v2/*.json*",
     "eval/papers/free-stack-v2/*.gz",
+    "eval/papers/free-stack-v2/aborted/*.jsonl",
     "eval/launch/free-stack-v2/*.json",
 )
 EXCLUDED: Final[frozenset[str]] = frozenset({"eval/papers/free-stack-v2/MANIFEST.json"})

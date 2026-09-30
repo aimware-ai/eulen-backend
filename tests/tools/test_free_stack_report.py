@@ -445,6 +445,27 @@ def test_coverage_counts_a_provider_that_was_not_asked_for_lack_of_a_key_apart_f
     assert "measured" not in springer
 
 
+def test_cells_read_as_an_answer_are_counted_so_the_reading_is_visible(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Springer no-match logged as a failure is read as the empty answer it was; the coverage
+    section says how many cells were read that way rather than doing it silently."""
+    monkeypatch.setattr(data, "ROOT", tmp_path / "v2")
+    monkeypatch.setattr(report, "now", lambda: STAMP)
+    made = build(tmp_path / "v2", per_language=12)
+    for event in made.events:
+        if event["provider"] == "springer" and event["arm"] == "before":
+            event["outcome"], event["works"] = "failed", []
+            event["attempts"] = [{"outcome": "failed", "status": 404, "exchanges": []}]
+    write(made)
+
+    coverage = document()["coverage"]["en"]
+
+    assert coverage["before"]["springer"]["outcomes"] == {"empty": 12}
+    assert coverage["before"]["springer"]["cells_read_as_an_answer"] == 12
+    assert "cells_read_as_an_answer" not in coverage["after"]["springer"]
+
+
 # ------------------------------------------------------------------- observability ---
 
 

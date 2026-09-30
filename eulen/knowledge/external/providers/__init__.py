@@ -46,7 +46,7 @@ Arabic result set rather than surfaced.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any, Final, Protocol, runtime_checkable
 
 import httpx2
@@ -224,6 +224,7 @@ async def get_json(
     params: Mapping[str, Any] | None = None,
     headers: Mapping[str, str] | None = None,
     timeout: float,
+    empty_when: Callable[[httpx2.Response], bool] | None = None,
 ) -> Any:
     """One JSON `GET` against a provider, with its failures typed rather than leaked.
 
@@ -231,6 +232,13 @@ async def get_json(
     error document never reaches a JSON decoder and surfaces as a parse error that says
     nothing about what happened. The raised message names the provider and the status and
     carries no response text — see `ProviderError`.
+
+    **`empty_when` is for a provider that says "nothing matched" with an error status.**
+    Springer's open-access API does: a query with no hits is answered `404` with a body that says
+    so, not `200` with an empty list. A response for which the predicate is true is returned as
+    `None` — an empty answer, which is a measurement — instead of being raised as a failure, which
+    is what it would otherwise be recorded as and counted against the vendor's health. The
+    predicate must read the body as well as the status: a `404` for a wrong path is a failure.
     """
     try:
         response = await client.get(
@@ -238,6 +246,8 @@ async def get_json(
         )
     except Exception as error:
         raise ProviderError(provider, type(error).__name__) from error
+    if empty_when is not None and response.status_code >= 400 and empty_when(response):
+        return None
     raise_for_status(provider, response)
     try:
         return response.json()

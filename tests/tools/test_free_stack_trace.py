@@ -541,6 +541,16 @@ def test_the_outcome_is_read_from_the_http_when_code_reported_only_a_list(
     assert outcome is expected
 
 
+def test_a_providers_no_match_status_is_an_answer_and_only_that_providers() -> None:
+    """Springer answers a query with no hits by a 404. Read as a refusal it would be a missing
+    cell for every narrow query; read as an answer it is the empty result it is."""
+    no_match = (exchange(404),)
+
+    assert trace.outcome_of(no_match, produced=0, no_match_status=404)[0] is Outcome.EMPTY
+    assert trace.outcome_of(no_match, produced=0)[0] is Outcome.FAILED
+    assert trace.outcome_of((exchange(500),), produced=0, no_match_status=404)[0] is Outcome.FAILED
+
+
 def test_the_status_and_retry_after_of_the_deciding_exchange_are_returned() -> None:
     outcome, status, retry_after = trace.outcome_of(
         (exchange(200), exchange(429, retry_after="12")), produced=0

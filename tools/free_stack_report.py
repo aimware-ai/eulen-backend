@@ -444,16 +444,20 @@ def contributions(corpus: Corpus) -> dict[str, Any]:
 def coverage(corpus: Corpus) -> dict[str, Any]:
     """How every provider's calls ended, per language and arm, and how often it measured."""
     tally: dict[tuple[str, str, str], Counter[str]] = defaultdict(Counter)
+    reinterpreted: Counter[tuple[str, str, str]] = Counter()
     for query_id, arms in corpus.arms.items():
         language = corpus.queries[query_id].language
         for arm in data.ARMS:
             for provider, cell in arms.record.cells(arm).items():
                 tally[(language, arm, provider)][cell.outcome.value] += 1
+                reinterpreted[(language, arm, provider)] += cell.reinterpreted
     table: dict[str, Any] = {}
     for (language, arm, provider), counts in sorted(tally.items()):
         asked = sum(counts.values()) - counts[Outcome.UNAVAILABLE.value]
         measured = sum(counts[o.value] for o in MEASURED)
         entry: dict[str, Any] = {"outcomes": dict(sorted(counts.items())), "asked": asked}
+        if reinterpreted[(language, arm, provider)]:
+            entry["cells_read_as_an_answer"] = reinterpreted[(language, arm, provider)]
         if asked:
             rate, low, high = stats.wilson(measured, asked)
             entry["measured"] = {
