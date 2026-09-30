@@ -196,13 +196,25 @@ def _expression(members: tuple[str, ...], operator: str) -> str:
     return f" {operator} ".join(clauses)
 
 
+def _identifier(item: dict[str, Any], field: str) -> str:
+    """An identifier field as text. CORE sends its own `id` as a number (`4957874`) and PubMed's
+    as a string, and `text_field` reads only strings: a work whose only identifier was numeric had
+    none, and was dropped -- which took two thirds of a live Arabic page until this was measured."""
+    value = item.get(field)
+    if isinstance(value, bool):
+        return ""
+    if isinstance(value, int):
+        return str(value)
+    return value.strip() if isinstance(value, str) else ""
+
+
 def _identity(item: dict[str, Any]) -> CredibilitySignals:
-    core_id = text_field(item, "id")
+    core_id = _identifier(item, "id")
     external: dict[str, str] = {}
     if core_id:
         external["core"] = core_id
     for scheme, field in (("arxiv", "arxivId"), ("pmid", "pubmedId"), ("mag", "magId")):
-        value = text_field(item, field)
+        value = _identifier(item, field)
         if value:
             external[scheme] = value
     count = int_field(item, "citationCount")

@@ -68,6 +68,9 @@ as written; an Arabic question has `added-ar` (its own words) and, where the rou
 terms, `added-en` (those terms). A provider holds one cell per arm, so the two languages are two
 arms, exactly as OpenAlex's and DOAJ's are `after` and `english`."""
 
+ADDED_PROVIDERS: Final[tuple[str, ...]] = ("core", "semanticscholar")
+"""The providers the `added-en` and `added-ar` arms ask (`..._CORE_S2_PREREGISTRATION.md` §4)."""
+
 DEFAULT_ARMS: Final[tuple[str, ...]] = ("before", "after")
 """What `discover` asks when no arm is named: the two the held-out round was designed around."""
 
@@ -601,6 +604,7 @@ def chunks(items: Sequence[Any], size: int) -> Iterable[Sequence[Any]]:
 
 
 __all__ = [
+    "ADDED_PROVIDERS",
     "ARMS",
     "DEFAULT_ARMS",
     "PAGE",

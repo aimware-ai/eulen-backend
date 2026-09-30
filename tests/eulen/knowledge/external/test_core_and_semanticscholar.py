@@ -282,6 +282,27 @@ async def test_core_identifies_a_work_with_no_doi_by_its_own_id() -> None:
     assert found.url == "https://core.ac.uk/works/77"
 
 
+async def test_core_reads_the_numeric_ids_it_actually_sends() -> None:
+    """CORE's own `id` is a number in the live API. A fixture with string ids hid that for a day: a
+    work without a DOI had no identifier, was dropped, and two thirds of a live Arabic page went
+    with it."""
+    work = {**CORE_WORK, "doi": None, "id": 4957874, "pubmedId": 25228315, "magId": 77}
+    provider = CoreProvider(
+        client(lambda _r: httpx2.Response(200, json={"results": [work]})), api_key="k"
+    )
+
+    (found,) = await provider.search(
+        query.build("insulin", language="en"),
+        policy=one_rung(provider),
+        language="en",
+        limit=5,
+        timeout=1.0,
+    )
+
+    assert found.external_ids == {"core": "4957874", "pmid": "25228315", "mag": "77"}
+    assert found.canonical_id == "core:4957874"
+
+
 async def test_core_collapses_repeated_deposits_of_one_work() -> None:
     """The same thesis arrives two or three times with different CORE ids."""
     first = {

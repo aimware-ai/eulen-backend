@@ -723,24 +723,29 @@ def pending(
     arm: str,
     *,
     retry_unmeasured: bool,
+    redo: frozenset[str] = frozenset(),
 ) -> frozenset[str] | None:
     """Which providers still need asking for `(arm, row)`; `None` means all, empty means done.
 
     A first pass asks everything for a query it has no events for. A retry pass asks only the
     providers whose recorded cell is not a measurement (and is not merely unavailable — a missing
-    credential does not clear by asking again).
+    credential does not clear by asking again). `redo` names providers whose recorded cells are
+    asked again even though they are measurements — for a provider whose integration was corrected
+    after the cells were recorded. The old events stay in the file, and the later one is the cell:
+    the file is append-only, and the run header says which providers were redone.
     """
     record = calls.get(row.id)
     cells = record.cells(arm) if record else {}
     if not cells:
         return None if not retry_unmeasured else frozenset()
-    if not retry_unmeasured:
-        return frozenset()
-    return frozenset(
-        name
-        for name, cell in cells.items()
-        if not cell.measured and cell.outcome is not trace.Outcome.UNAVAILABLE
-    )
+    wanted = {name for name in redo if name in cells}
+    if retry_unmeasured:
+        wanted |= {
+            name
+            for name, cell in cells.items()
+            if not cell.measured and cell.outcome is not trace.Outcome.UNAVAILABLE
+        }
+    return frozenset(wanted)
 
 
 async def discover(
@@ -751,6 +756,7 @@ async def discover(
     arms: Sequence[str],
     retry_unmeasured: bool,
     retry: trace.Retry,
+    redo: frozenset[str] = frozenset(),
 ) -> int:
     settings = load_settings(Environment.LOCAL)
     queries = load_queries(split_, per_language=per_language)
@@ -772,6 +778,7 @@ async def discover(
             network=network,
             settings=settings,
             inputs={
+                "redo": ",".join(sorted(redo)),
                 "queries": split.digest(split.queries_of(split_.value)),
                 "router": provenance.input_digest(data.router_path(split_))
                 if data.router_path(split_).exists()
@@ -796,7 +803,7 @@ async def discover(
         tally: Counter[str] = Counter()
         for row in queries:
             for arm in arms:
-                todo = pending(calls, row, arm, retry_unmeasured=retry_unmeasured)
+                todo = pending(calls, row, arm, retry_unmeasured=retry_unmeasured, redo=redo)
                 if todo is not None and not todo:
                     continue
                 if arm == "after":
@@ -1204,6 +1211,13 @@ def main(argv: list[str] | None = None) -> int:
     discover_command.add_argument(
         "--retry-unmeasured", action="store_true", help="re-ask only the cells that are missing"
     )
+    discover_command.add_argument(
+        "--redo",
+        action="append",
+        choices=[*data.PROVIDERS, *data.ADDED_PROVIDERS],
+        help="re-ask this provider's cells though they were measured (an integration corrected "
+        "since); repeatable. The old events stay, and the later one is the cell",
+    )
 
     pool_command = sub.add_parser("pool", help="write the graded pool's texts")
     common(pool_command)
@@ -1256,6 +1270,7 @@ def main(argv: list[str] | None = None) -> int:
                 arms=tuple(arguments.arm or data.DEFAULT_ARMS),
                 retry_unmeasured=arguments.retry_unmeasured,
                 retry=trace.DEFAULT_RETRY,
+                redo=frozenset(arguments.redo or ()),
             )
         )
     if arguments.command == "pool":

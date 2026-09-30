@@ -1029,3 +1029,53 @@ def test_a_query_a_few_pairs_short_of_complete_is_finished_not_dropped(
     assert rest == {"ho-en-003"}
     assert campaign.query_scope(data.Split.HELD_OUT, frozenset({"en"}), "all") == complete | rest
     assert campaign.query_scope(data.Split.HELD_OUT, frozenset({"ar"}), "all") == set()
+
+
+async def test_a_redone_provider_is_asked_again_though_it_was_measured_and_the_later_cell_wins(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An integration corrected after its cells were recorded: the old events stay in the file, the
+    new ones are appended, and the record read back holds the later answer."""
+    write_decisions(per_language=1)
+    install(monkeypatch, RecordedWeb())
+    await run(arms=("added-en",))
+    first = by_cell(events())[("added-en", "ho-en-001", "core")]
+
+    await campaign.discover(
+        data.Split.HELD_OUT,
+        network="test-network",
+        per_language=1,
+        arms=("added-en",),
+        retry_unmeasured=False,
+        retry=FAST,
+        redo=frozenset({"core"}),
+    )
+
+    found = events()
+    assert sum(1 for e in found if e["provider"] == "core" and e["arm"] == "added-en") == 4
+    assert (
+        sum(1 for e in found if e["provider"] == "semanticscholar" and e["arm"] == "added-en") == 2
+    )
+    assert first["run"] != by_cell(found)[("added-en", "ho-en-001", "core")]["run"]
+    header = [
+        e
+        for e in data.load_events(data.runs_path())
+        if e.get("stage") == "discover" and e["inputs"].get("redo")
+    ]
+    assert header[-1]["inputs"]["redo"] == "core"
+
+
+def test_nothing_is_redone_unless_asked_and_a_redo_of_an_unasked_cell_asks_nothing() -> None:
+    from tests.tools.v2 import cell, record
+
+    row = campaign.split.Query("q1", "en", "law", "text", "concept")
+    calls = {"q1": record("q1", language="en", after={"core": cell("core", ["a"])})}
+
+    assert campaign.pending(calls, row, "after", retry_unmeasured=False) == frozenset()
+    assert campaign.pending(
+        calls, row, "after", retry_unmeasured=False, redo=frozenset({"core"})
+    ) == {"core"}
+    assert (
+        campaign.pending(calls, row, "after", retry_unmeasured=False, redo=frozenset({"arxiv"}))
+        == frozenset()
+    )
