@@ -30,6 +30,7 @@ def _page(
     bar_height: int = 4,
     ink: int = 0,
     blur: float = 0.0,
+    gradient: bool = False,
     fmt: str = "PNG",
     quality: int = 95,
     orientation: int | None = None,
@@ -39,14 +40,18 @@ def _page(
     Thin lines and a white ground, because a real page is mostly white — a fixture that filled
     half the frame would be a page of solid ink, which is not the shape any threshold here is
     about. `ink` sets how dark the lines are, so a washed-out page can be produced by drawing
-    them almost white.
+    them almost white. `gradient` replaces the ruled lines with a smooth full-range ramp, which
+    is the limit an out-of-focus edge approaches: high contrast, no high-frequency detail.
     """
-    image = Image.new("L", (width, height), WHITE)
-    draw = ImageDraw.Draw(image)
-    spacing = max(bar_height + 1, height // (bars + 1))
-    for index in range(bars):
-        top = spacing * (index + 1)
-        draw.rectangle((width // 10, top, width - width // 10, top + bar_height), fill=ink)
+    if gradient:
+        image = Image.linear_gradient("L").resize((width, height))
+    else:
+        image = Image.new("L", (width, height), WHITE)
+        draw = ImageDraw.Draw(image)
+        spacing = max(bar_height + 1, height // (bars + 1))
+        for index in range(bars):
+            top = spacing * (index + 1)
+            draw.rectangle((width // 10, top, width - width // 10, top + bar_height), fill=ink)
     if blur:
         image = image.filter(ImageFilter.GaussianBlur(blur))
     # `exif` is passed only when one was asked for: handing Pillow `exif=None` sets an encoder
@@ -97,16 +102,19 @@ def test_a_page_below_the_resolution_floor_is_a_retry() -> None:
     assert any("long edge" in reason for reason in assessment.reasons)
 
 
-def test_a_blurred_page_is_a_retry() -> None:
+def test_a_capture_with_no_edge_energy_is_a_retry() -> None:
     """Blur is the defect a resolution check cannot see: a large out-of-focus capture passes
     every size floor and reads as nothing.
 
-    The radius is heavy on purpose — the measured collapse is at a Gaussian radius of 2 on a
-    ~790 px page, and this fixture is a quarter that size, so a light blur would leave edge
-    energy the standard is right not to refuse.
+    A smooth full-range ramp is the limit an out-of-focus edge approaches — plenty of contrast,
+    no high-frequency detail — which isolates the sharpness floor from the contrast one. A
+    Gaussian blur of an ordinary ruled page is not a reliable fixture here: at these page sizes
+    the edges survive well past the radius the standard was measured at.
     """
-    assessment = capture.assess(_accepted_page(blur=12.0))
+    assessment = capture.assess(_accepted_page(gradient=True))
 
+    assert assessment.metrics is not None
+    assert assessment.metrics.contrast > capture.MINIMUM_CONTRAST
     assert assessment.verdict is capture.Verdict.RETRY
     assert any("sharpness" in reason for reason in assessment.reasons)
 
@@ -151,8 +159,12 @@ def test_a_lossless_page_is_not_refused_for_its_compression() -> None:
 
 def test_a_hard_compressed_jpeg_is_a_retry() -> None:
     """A page compressed hard enough to destroy its Arabic ligatures is a page to re-capture,
-    and the byte count is the only signal a decoder gives without re-encoding."""
-    content = _accepted_page(fmt="JPEG", quality=5, blur=1.0)
+    and the byte count is the only signal a decoder gives without re-encoding.
+
+    A page-sized fixture rather than one at the resolution floors: at the smallest size the
+    JPEG's own header dominates the byte count, so the ratio stops describing the compression.
+    """
+    content = _page(1_000, 1_400, fmt="JPEG", quality=1, blur=1.0)
 
     assert capture.measure(content).bytes_per_pixel < capture.MINIMUM_BYTES_PER_PIXEL
     assert "JPEG" in capture.LOSSY_IMAGE_FORMATS
