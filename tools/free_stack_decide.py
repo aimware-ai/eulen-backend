@@ -806,8 +806,27 @@ def english_guard(
     chosen_vector = vectors[chosen]
     against_best = stats.paired_bootstrap(vectors[best], chosen_vector)
     against_shipped = stats.paired_bootstrap(chosen_vector, vectors["A3"])
+    shown = {name: reranked_vectors(evidence, scored, name, "question") for name in (chosen, "A3")}
+    together = [q for q in scored if all(q in (found or {}) for found in shown.values())]
+    reranked: dict[str, Any] = {"measured": False}
+    if len(together) >= 2:
+        pages = {name: shown[name] or {} for name in shown}
+        mine = [float(evidence.grades.score(q, pages[chosen][q]).get(PRIMARY)) for q in together]
+        theirs = [float(evidence.grades.score(q, pages["A3"][q]).get(PRIMARY)) for q in together]
+        reranked = {
+            "measured": True,
+            "queries": len(together),
+            "chosen_minus_the_english_plan_as_shipped": interval(
+                stats.paired_bootstrap(mine, theirs)
+            ),
+            "means": {
+                "chosen": rounded(statistics.fmean(mine)),
+                "shipped_english_plan_A3": rounded(statistics.fmean(theirs)),
+            },
+        }
     return {
         **report,
+        "reranked": reranked,
         "best_english_configuration": best,
         "best_minus_chosen": interval(against_best),
         "chosen_minus_the_english_plan_as_shipped": interval(against_shipped),
