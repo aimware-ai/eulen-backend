@@ -682,3 +682,66 @@ def test_the_recorder_says_what_the_pre_c4_gate_would_have_done_and_what_languag
         (True, "ar"),
         (True, "en"),
     ]
+
+
+# --------------------------------------------------------------- the english arm ---
+
+
+async def test_the_english_arm_asks_openalex_and_doaj_in_english_for_an_arabic_question(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every provider needs an English-language list for every Arabic question, whatever the plan
+    asked: OpenAlex and DOAJ were asked in Arabic by the `after` arm, so this asks them again in the
+    router's English terms — the arm the language-agnostic decision cannot be made without."""
+    write_decisions(terms=("thylakoid membrane", "atp synthesis"), per_language=1)
+    web = RecordedWeb()
+    install(monkeypatch, web)
+
+    assert await run(arms=("english",)) == 0
+
+    cells = by_cell(events())
+    assert {(arm, provider) for arm, query_id, provider in cells if query_id == "ho-ar-001"} == {
+        ("english", "openalex"),
+        ("english", "doaj"),
+    }
+    english = cells[("english", "ho-ar-001", "openalex")]
+    assert english["policy"]["language"] == "en"
+    assert english["asked_language"] == "ar"
+    assert english["extra"] is False
+
+
+async def test_the_english_arm_has_nothing_to_ask_for_an_english_question(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The `after` arm already asked every provider in English."""
+    write_decisions(per_language=1)
+    install(monkeypatch, RecordedWeb())
+
+    await run(arms=("english",))
+
+    assert not [e for e in events() if e["query_id"] == "ho-en-001"]
+
+
+async def test_the_english_arm_does_not_ask_an_english_index_an_arabic_question_with_no_terms(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No English representation, nothing to ask: this is the case the plan's Arabic-native fallback
+    is for, and asking English indexes the raw Arabic question is what the probes measured returning
+    `404`, `406` or an arbitrary slice of a whole subset."""
+    write_decisions(terms=(), per_language=1)
+    web = RecordedWeb()
+    install(monkeypatch, web)
+
+    await run(arms=("english",))
+
+    assert events() == []
+    assert web.hosts() == []
+
+
+def test_the_english_arm_is_named_and_the_default_arms_are_the_two_the_round_was_built_around() -> (
+    None
+):
+    assert "english" in data.ARMS
+    assert data.DEFAULT_ARMS == ("before", "after")
+    assert {policy.provider for policy in campaign.ENGLISH_ARM_POLICIES} == {"openalex", "doaj"}
+    assert all(policy.language == "en" for policy in campaign.ENGLISH_ARM_POLICIES)

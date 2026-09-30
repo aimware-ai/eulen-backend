@@ -54,7 +54,16 @@ SCRATCH: Final = ROOT / "scratch"
 """Uncommitted working files: the full text of every work any provider returned. Only the graded
 pool's text is kept, in `works-*.jsonl.gz`."""
 
-ARMS: Final[tuple[str, ...]] = ("before", "after")
+ARMS: Final[tuple[str, ...]] = ("before", "after", "english")
+"""The arms a calls file can hold, in the order they were introduced.
+
+`before` is the tuning campaign's legacy request; `after` is the production request as it stood when
+the held-out round ran; `english` (C4 close-out) is the English representation of an Arabic question
+asked of OpenAlex and DOAJ, the two providers the `after` arm asked in Arabic — so that every
+provider has an English-language list for every Arabic question, whatever the plan asked."""
+
+DEFAULT_ARMS: Final[tuple[str, ...]] = ("before", "after")
+"""What `discover` asks when no arm is named: the two the held-out round was designed around."""
 
 PROVIDERS: Final[tuple[str, ...]] = ("openalex", "doaj", "crossref", "pubmed", "arxiv", "springer")
 """Every provider the campaign can ask, in `free_stack_contribution.ALL_PROVIDERS`' order."""
@@ -523,6 +532,7 @@ def chunks(items: Sequence[Any], size: int) -> Iterable[Sequence[Any]]:
 
 __all__ = [
     "ARMS",
+    "DEFAULT_ARMS",
     "PAGE",
     "PROVIDERS",
     "ROOT",

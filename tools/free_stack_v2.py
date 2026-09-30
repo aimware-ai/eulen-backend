@@ -99,6 +99,17 @@ ENGLISH_EXTRAS: Final = ("pubmed",)
 ARABIC_EXTRAS: Final = ("pubmed", "springer", "arxiv")
 """The providers a plan does not consult that the campaign asks anyway, per query language."""
 
+ENGLISH_ARM_POLICIES: Final[tuple[ProviderPlan, ...]] = (
+    ProviderPlan("openalex", "en", 1.0, ("strict", "broad"), max_calls=2),
+    ProviderPlan("doaj", "en", 1.0, ("strict", "broad"), max_calls=2),
+)
+"""What the `english` arm asks of an Arabic question, frozen here rather than read from `plans`.
+
+The plan tables are about to change on the strength of this arm's evidence, and an arm whose
+definition moved with them could not be reproduced. These are the English plan's own OpenAlex and
+DOAJ entries as they stood when the arm was designed
+(`FREE_STACK_LANGUAGE_AGNOSTIC_PREREGISTRATION.md` §4)."""
+
 
 @dataclass(frozen=True, slots=True)
 class Decision:
@@ -409,6 +420,53 @@ class Campaign:
         return frozenset(name for name, provider in self.providers.items() if provider.available())
 
 
+async def ask_policy(
+    campaign: Campaign,
+    row: split.Query,
+    question: query.QueryPlan,
+    language: str,
+    policy: ProviderPlan,
+    *,
+    arm: str,
+    extra: bool,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """One provider asked one planned question, observed, as `(call event, text lines)`."""
+    name = policy.provider
+    provider = campaign.providers[name]
+    if not campaign.circuit.allow(name):
+        record = trace.skipped(
+            name,
+            trace.Outcome.UNMEASURED,
+            "the provider's circuit is open after repeated refusals",
+            at=datetime.now(UTC),
+        )
+    else:
+        record = await trace.observe(
+            provider,
+            question,
+            policy=policy,
+            language=language,
+            limit=campaign.settings.retrieval_candidate_limit,
+            timeout=TIMEOUT,
+            pacer=campaign.pacer,
+            retry=campaign.retry,
+        )
+        campaign.circuit.record(name, record.outcome)
+    refs = refs_of(record.candidates, campaign.resolver)
+    event = call_event(
+        record,
+        run=campaign.run,
+        split_=campaign.split_,
+        arm=arm,
+        row=row,
+        asked_language=language,
+        policy=policy,
+        extra=extra,
+        refs=refs,
+    )
+    return event, text_lines(row.id, record.candidates)
+
+
 async def ask_after(
     campaign: Campaign,
     row: split.Query,
@@ -426,50 +484,46 @@ async def ask_after(
     production, extras = measurement_policies(
         language, available=campaign.available, translated=bool(question.translated)
     )
-
-    async def one(
-        policy: ProviderPlan, *, extra: bool
-    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-        name = policy.provider
-        provider = campaign.providers[name]
-        if not campaign.circuit.allow(name):
-            record = trace.skipped(
-                name,
-                trace.Outcome.UNMEASURED,
-                "the provider's circuit is open after repeated refusals",
-                at=datetime.now(UTC),
-            )
-        else:
-            record = await trace.observe(
-                provider,
-                question,
-                policy=policy,
-                language=language,
-                limit=campaign.settings.retrieval_candidate_limit,
-                timeout=TIMEOUT,
-                pacer=campaign.pacer,
-                retry=campaign.retry,
-            )
-            campaign.circuit.record(name, record.outcome)
-        refs = refs_of(record.candidates, campaign.resolver)
-        event = call_event(
-            record,
-            run=campaign.run,
-            split_=campaign.split_,
-            arm="after",
-            row=row,
-            asked_language=language,
-            policy=policy,
-            extra=extra,
-            refs=refs,
-        )
-        return event, text_lines(row.id, record.candidates)
-
     jobs = [
-        one(policy, extra=extra)
+        ask_policy(campaign, row, question, language, policy, arm="after", extra=extra)
         for extra, group in ((False, production), (True, extras))
         for policy in group
         if only is None or policy.provider in only
+    ]
+    events: list[dict[str, Any]] = []
+    texts: list[dict[str, Any]] = []
+    for event, lines in await asyncio.gather(*jobs):
+        events.append(event)
+        texts.extend(lines)
+    return events, texts
+
+
+async def ask_english(
+    campaign: Campaign,
+    row: split.Query,
+    decision: Decision,
+    *,
+    only: frozenset[str] | None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The English representation of an Arabic question, asked of OpenAlex and DOAJ.
+
+    Nothing for an English question — its `after` arm already asked every provider in English — and
+    nothing for an Arabic one the router supplied no English terms for, which has no English
+    representation to ask with. That is the case the plan's fallback exists for, and asking an
+    English index the raw Arabic question is what the probes showed returns `404`, `406` or an
+    arbitrary slice of a whole subset.
+    """
+    language = decision.asked_language
+    if primary(language) != "ar":
+        return [], []
+    text = row.text if not decision.hint else f"{row.text} {decision.hint}"
+    question = query.build(text, language=language, translated=decision.translated)
+    if not question.translated:
+        return [], []
+    jobs = [
+        ask_policy(campaign, row, question, language, policy, arm="english", extra=False)
+        for policy in ENGLISH_ARM_POLICIES
+        if policy.provider in campaign.available and (only is None or policy.provider in only)
     ]
     events: list[dict[str, Any]] = []
     texts: list[dict[str, Any]] = []
@@ -620,8 +674,9 @@ async def discover(
 ) -> int:
     settings = load_settings(Environment.LOCAL)
     queries = load_queries(split_, per_language=per_language)
-    decisions = load_decisions(split_) if "after" in arms else {}
-    missing = [row.id for row in queries if "after" in arms and row.id not in decisions]
+    needs_router = "after" in arms or "english" in arms
+    decisions = load_decisions(split_) if needs_router else {}
+    missing = [row.id for row in queries if needs_router and row.id not in decisions]
     if missing:
         print(  # noqa: T201 — this is a CLI
             f"unrunnable: no router decision for {len(missing)} queries "
@@ -668,6 +723,8 @@ async def discover(
                     continue
                 if arm == "after":
                     events, texts = await ask_after(campaign, row, decisions[row.id], only=todo)
+                elif arm == "english":
+                    events, texts = await ask_english(campaign, row, decisions[row.id], only=todo)
                 else:
                     events, texts = await ask_before(campaign, row, only=todo)
                 append(data.calls_path(split_), events)
@@ -871,7 +928,10 @@ def main(argv: list[str] | None = None) -> int:
     common(discover_command)
     discover_command.add_argument("--limit-queries", type=int, default=0, help="per language")
     discover_command.add_argument(
-        "--arm", action="append", choices=list(data.ARMS), help="repeatable; default both"
+        "--arm",
+        action="append",
+        choices=list(data.ARMS),
+        help="repeatable; default the two the held-out round was designed around",
     )
     discover_command.add_argument(
         "--retry-unmeasured", action="store_true", help="re-ask only the cells that are missing"
@@ -894,7 +954,7 @@ def main(argv: list[str] | None = None) -> int:
                 chosen,
                 network=arguments.network,
                 per_language=arguments.limit_queries,
-                arms=tuple(arguments.arm or data.ARMS),
+                arms=tuple(arguments.arm or data.DEFAULT_ARMS),
                 retry_unmeasured=arguments.retry_unmeasured,
                 retry=trace.DEFAULT_RETRY,
             )
@@ -914,6 +974,8 @@ __all__ = [
     "PacerLimiter",
     "ask_after",
     "ask_before",
+    "ask_english",
+    "ask_policy",
     "discover",
     "gate",
     "grade",
