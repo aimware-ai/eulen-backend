@@ -688,6 +688,83 @@ def reranked_section(evidence: HasRankings, ids: Sequence[str], chosen: str) -> 
     return section
 
 
+def reranked_selection(
+    evidence: HasRankings,
+    ids: Sequence[str],
+    disciplines: Sequence[str],
+    catalogue: Mapping[str, Config],
+    allowed: frozenset[str],
+    operations: Mapping[str, Mapping[str, Any]],
+    *,
+    resamples: int = stats.BOOTSTRAP,
+) -> dict[str, Any] | None:
+    """§6 applied to the reranked pages, which is the page a student sees and so governs.
+
+    The configurations the ranking stage was run for, on the queries every one of them has a
+    reranked page for (and A0's, from the held-out round's own ranking stage): the fewest sources
+    among those non-inferior to the best, with leave-one-discipline-out cross-validation beside it
+    and the chosen configuration's difference from A0 on the same page. A configuration with a
+    source the operational gates removed is scored but not selectable, as on the fused page.
+    """
+    names = sorted({config for config, variant, _q in evidence.ranked if variant == "question"})
+    pages = {name: reranked_vectors(evidence, ids, name, "question") for name in names}
+    baseline = reranked_vectors(evidence, ids, "A0", "question")
+    if not baseline or not names or any(found is None for found in pages.values()):
+        return None
+    shared = [q for q in ids if q in baseline and all(q in (pages[n] or {}) for n in names)]
+    if len(shared) < 2:
+        return None
+    grades = evidence.grades
+    vectors = {
+        name: [float(grades.score(q, (pages[name] or {})[q]).get(PRIMARY)) for q in shared]
+        for name in names
+    }
+    vectors["A0"] = [float(grades.score(q, baseline[q]).get(PRIMARY)) for q in shared]
+    selectable = {
+        name: catalogue[name]
+        for name in names
+        if name != "A5" and catalogue[name].sources <= allowed
+    }
+    if not selectable:
+        return None
+    picked = select(
+        {n: vectors[n] for n in selectable}, selectable, operations, resamples=resamples
+    )
+    folds_disciplines = [disciplines[list(ids).index(q)] for q in shared]
+    cv = cross_validated(
+        {n: vectors[n] for n in selectable},
+        shared,
+        folds_disciplines,
+        selectable,
+        operations,
+        resamples=resamples,
+    )
+    agreement = sum(1 for name in cv["folds"].values() if name == picked.chosen) / len(cv["folds"])
+    chosen = picked.chosen
+    if agreement < AGREEMENT_FLOOR:
+        agreed = Counter(name for name in cv["folds"].values() if name in picked.non_inferior)
+        if agreed:
+            chosen = min(agreed, key=lambda name: (-agreed[name], selectable[name].size, name))
+    versus = stats.paired_bootstrap(vectors[chosen], vectors["A0"], resamples=resamples)
+    return {
+        "queries": len(shared),
+        "best": picked.best,
+        "non_inferior": list(picked.non_inferior),
+        "chosen": chosen,
+        "agreement": rounded(agreement),
+        "fold_selections": cv["folds"],
+        "chosen_minus_A0": interval(versus),
+        "means": {
+            name: rounded(statistics.fmean(values)) for name, values in sorted(vectors.items())
+        },
+        "against_A0": {
+            name: interval(stats.paired_bootstrap(values, vectors["A0"], resamples=resamples))
+            for name, values in sorted(vectors.items())
+            if name != "A0"
+        },
+    }
+
+
 def replication_v1() -> dict[str, Any]:
     """R1 (§7): OpenAlex asked in English against in Arabic, on the 50 Arabic tuning questions.
 
@@ -843,7 +920,20 @@ def build(split_: data.Split) -> dict[str, Any]:
     document["topic_routing"] = contribution_by_discipline(
         evidence, scored, selectable[chosen], catalogue, pages
     )
-    document["reranked"] = reranked_section(evidence, scored, chosen)
+    final = reranked_selection(evidence, scored, disciplines, catalogue, allowed, operations)
+    governing = final["chosen"] if final else chosen
+    document["reranked_selection"] = final
+    document["reranked"] = reranked_section(evidence, scored, governing)
+    if final:
+        document["decision"] = {
+            "decided": True,
+            "chosen": governing,
+            "chosen_on_the_fused_page": chosen,
+            "the_reranked_page_governs": True,
+            "D1_language_agnostic_retrieval": bool(final["chosen_minus_A0"]["low"] > -DELTA),
+            "D2_sources": sorted(catalogue[governing].primary),
+            "fallback": sorted(catalogue[governing].fallback),
+        }
     return document
 
 
@@ -865,6 +955,7 @@ __all__ = [
     "provenance",
     "replication_v1",
     "reranked_section",
+    "reranked_selection",
     "reranked_vectors",
     "scorecard",
     "select",
