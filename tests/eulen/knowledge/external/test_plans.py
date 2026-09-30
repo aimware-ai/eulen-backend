@@ -13,7 +13,7 @@ from __future__ import annotations
 import pytest
 
 from eulen.knowledge.external import plans, query
-from eulen.knowledge.external.plans import FALLBACK, PARKED, PRIMARY, ProviderPlan, select
+from eulen.knowledge.external.plans import NATIVE, PARKED, PRIMARY, ProviderPlan, select
 
 EVERYTHING = frozenset({"openalex", "crossref", "doaj", "pubmed", "arxiv", "springer"})
 
@@ -29,50 +29,61 @@ def test_an_english_question_is_asked_the_primary_providers_in_english() -> None
     assert {policy.language for policy in chosen} == {"en"}
 
 
-def test_an_arabic_question_with_english_terms_is_asked_exactly_what_an_english_one_is() -> None:
-    """The student's language does not decide the plan: the same providers are asked, in English."""
+def test_an_arabic_question_with_english_terms_adds_one_native_source() -> None:
+    """The student's language does not decide the plan: the same providers are asked, in English.
+    What an Arabic question adds is one Arabic-native source, asked once more in Arabic."""
     arabic = select("ar", available=EVERYTHING, translated=True)
 
-    assert arabic == select("en", available=EVERYTHING, translated=False)
-    assert {policy.language for policy in arabic} == {"en"}
+    assert arabic == (*PRIMARY, *NATIVE)
+    assert [policy.language for policy in arabic] == ["en", "en", "ar"]
+    assert names(arabic) == ["openalex", "crossref", "openalex"]
 
 
-def test_an_arabic_question_with_no_english_terms_is_asked_the_arabic_native_fallback() -> None:
+def test_an_arabic_question_with_no_english_terms_is_asked_only_the_native_source() -> None:
     """Asking an English index the raw Arabic question is what the probes measured returning a
     `404`, a `406` or an arbitrary slice of a whole subset."""
     chosen = select("ar", available=EVERYTHING, translated=False)
 
-    assert chosen == FALLBACK
+    assert chosen == NATIVE
     assert {policy.language for policy in chosen} == {"ar"}
 
 
 @pytest.mark.parametrize("language", ["fr", "tr", "de-CH", "xx", ""])
 def test_another_language_is_planned_like_english_even_without_terms(language: str) -> None:
     """An unrecognised language is a detection failure, and the honest response to it is the widest
-    plan, not none: there is no Arabic-native surface to fall back to for a French question."""
+    plan, not none: there is no Arabic-native surface to add for a French question."""
     assert select(language, available=EVERYTHING, translated=False) == PRIMARY
     assert select(language, available=EVERYTHING, translated=True) == PRIMARY
 
 
-@pytest.mark.parametrize(("declared", "expected"), [("ar-JO", "ar"), ("AR", "ar"), ("en-GB", "en")])
-def test_a_regional_subtag_is_planned_by_its_primary_part(declared: str, expected: str) -> None:
-    chosen = select(declared, available=EVERYTHING, translated=False)
+@pytest.mark.parametrize(
+    ("declared", "expected"),
+    [("ar-JO", ["en", "en", "ar"]), ("AR", ["en", "en", "ar"]), ("en-GB", ["en", "en"])],
+)
+def test_a_regional_subtag_is_planned_by_its_primary_part(
+    declared: str, expected: list[str]
+) -> None:
+    chosen = select(declared, available=EVERYTHING, translated=True)
 
-    assert {policy.language for policy in chosen} == {expected}
+    assert [policy.language for policy in chosen] == expected
 
 
-def test_a_plan_is_one_table_or_the_other_never_both() -> None:
-    for language in ("en", "ar", "fr"):
-        for translated in (True, False):
-            chosen = select(language, available=EVERYTHING, translated=translated)
-            assert chosen in (PRIMARY, FALLBACK)
+def test_a_source_is_the_provider_and_the_language_it_is_asked_in() -> None:
+    """OpenAlex asked twice on an Arabic turn is two sources: keyed by provider alone, the second
+    answer would overwrite the first in the fusion and in the log."""
+    sources = [policy.source for policy in select("ar", available=EVERYTHING, translated=True)]
+
+    assert sources == ["openalex-en", "crossref-en", "openalex-ar"]
+    assert len(set(sources)) == len(sources)
 
 
 def test_selection_only_narrows_what_the_deployment_can_call() -> None:
     assert names(select("en", available=frozenset({"openalex"}), translated=False)) == ["openalex"]
     assert names(select("en", available=frozenset({"crossref"}), translated=False)) == ["crossref"]
     assert select("en", available=frozenset(), translated=False) == ()
-    assert select("ar", available=frozenset({"crossref"}), translated=False) == ()  # no fallback
+    assert (
+        select("ar", available=frozenset({"crossref"}), translated=False) == ()
+    )  # no native source
 
 
 def test_a_parked_provider_is_never_selected_for_any_question() -> None:
@@ -85,7 +96,7 @@ def test_a_parked_provider_is_never_selected_for_any_question() -> None:
 
 
 def test_every_provider_is_named_by_a_plan_or_parked_never_neither_and_never_both() -> None:
-    planned = set(names(PRIMARY)) | set(names(FALLBACK))
+    planned = set(names(PRIMARY)) | set(names(NATIVE))
     parked = set(names(PARKED))
 
     assert planned | parked == EVERYTHING
@@ -96,13 +107,13 @@ def test_the_shipping_providers_are_the_ones_the_evidence_supports() -> None:
     """The selection rule is pre-registered: among the configurations non-inferior to the best, the
     one with the fewest providers. Changing this set is a decision with a measurement behind it."""
     assert names(PRIMARY) == ["openalex", "crossref"]
-    assert names(FALLBACK) == ["openalex"]
+    assert names(NATIVE) == ["openalex"]
     assert {"doaj", "pubmed", "arxiv", "springer"} == set(names(PARKED))
 
 
 def test_every_weight_is_neutral() -> None:
     """Under rank decay a weight below about 0.87 is an elimination, not a preference."""
-    assert {policy.weight for policy in (*PRIMARY, *FALLBACK, *PARKED)} == {1.0}
+    assert {policy.weight for policy in (*PRIMARY, *NATIVE, *PARKED)} == {1.0}
 
 
 @pytest.mark.parametrize(
@@ -145,11 +156,11 @@ def test_an_english_policy_searches_the_english_terms_of_an_arabic_question() ->
     assert all(term.isascii() for term in members)
 
 
-def test_the_arabic_fallback_searches_the_students_own_terms() -> None:
-    plan = query.build(ARABIC_QUESTION, language="ar")
-    (strict, *_) = plans.rungs_for(plan, FALLBACK[0])
+def test_the_arabic_native_source_searches_the_students_own_terms() -> None:
+    plan = query.build(ARABIC_QUESTION, language="ar", translated=ENGLISH_TERMS)
+    (strict, *_) = plans.rungs_for(plan, NATIVE[0])
 
-    members = plans.members_for(plan, FALLBACK[0], strict, question_language="ar")
+    members = plans.members_for(plan, NATIVE[0], strict, question_language="ar")
 
     assert members == plan.phrases + plan.terms
     assert not any(term.isascii() for term in members)

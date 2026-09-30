@@ -77,6 +77,7 @@ from tools.free_stack_v2 import (
     load_queries,
     load_scratch,
     load_works,
+    query_scope,
 )
 from tools.scratch import ScratchDatabase
 
@@ -461,6 +462,7 @@ async def run_lattice(
     variants: Sequence[str],
     languages: frozenset[str],
     resume: bool,
+    scope: str = "all",
 ) -> int:
     """Rank named configurations of the language-agnostic family through the real ranking stage.
 
@@ -482,7 +484,8 @@ async def run_lattice(
     calls = data.load_calls(data.calls_path(split_))
     texts = load_scratch(split_)
     decisions = load_decisions(split_)
-    queries = [row for row in load_queries(split_) if row.language in languages and row.id in calls]
+    covered = query_scope(split_, languages, scope)
+    queries = [row for row in load_queries(split_) if row.id in covered and row.id in calls]
     done = lattice_settled(split_) if resume else set()
 
     async with clients.web(timeout=settings.retrieval_reranker_timeout_seconds) as client:
@@ -580,6 +583,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--languages", choices=["ar", "en", "both"], default="ar")
     parser.add_argument(
+        "--scope",
+        choices=["all", "complete", "rest"],
+        default="all",
+        help="with --lattice: every question, the nearly fully graded ones, or the others",
+    )
+    parser.add_argument(
         "--resume",
         action="store_true",
         help="skip queries already ranked; ask again those whose reranker call degraded",
@@ -600,6 +609,7 @@ def main(argv: list[str] | None = None) -> int:
                     {"ar", "en"} if arguments.languages == "both" else {arguments.languages}
                 ),
                 resume=arguments.resume,
+                scope=arguments.scope,
             )
         )
     return asyncio.run(

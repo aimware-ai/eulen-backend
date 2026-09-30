@@ -1,13 +1,19 @@
 """Which provider gets asked what: the rung's retrieval plan (§10.7).
 
-**One plan, whatever language the student writes in.** The student's language decides how Eulen
-understands the question and how it answers; it does not decide what language the strongest
-scholarship is written in, and most of it is English. So an Arabic question is not sent to Arabic
-indexes because it is Arabic. The router derives the English representation of the question
+**The student's language does not constrain the retrieval language or the source language.** It
+decides how Eulen understands the question and how it answers; it does not decide what language
+the strongest scholarship is written in, and most of it is English. So the plan is the same for
+every question language: the router derives the English representation of the question
 (`RoutingDecision.retrieval_terms`, `retrieval_phrases`), the same providers are asked in English
-that an English question would ask, the best papers are retrieved wherever they are written, and the
-*answer* is written in the student's language. Arabic-native retrieval survives in one place only:
-as the fallback for an Arabic question the router could give no English terms for (below).
+that an English question would ask, the best papers are retrieved wherever they are written, and
+the *answer* is written in the student's language.
+
+**An Arabic question also keeps one Arabic-native source.** Not because Arabic questions need
+Arabic papers, but because the evidence says the Arabic surface finds relevant work the English
+representation does not reach — for topics whose literature is regional or Arabic-language — and
+the reranker, which reads the student's own question, places it well. It is one provider asked once
+more, in Arabic (`NATIVE`), beside the English plan; it is the whole plan for an Arabic question
+the router could give no English terms for.
 
 **Which providers, and why only those.** No provider is here by right. Each is named by this file
 only if the held-out evidence (`eval/launch/free-stack-v2/decision.json`, pre-registered in
@@ -51,8 +57,7 @@ class ProviderPlan:
 
     `en` for every provider in `PRIMARY`: an English-native index is asked the English
     representation of the question whatever language it was written in. `ar` is used by exactly one
-    entry, the fallback, which asks the Arabic surface an Arabic question when there is no English
-    representation to ask with.
+    entry, the native source, which asks the Arabic surface an Arabic question.
     """
 
     weight: float
@@ -62,6 +67,15 @@ class ProviderPlan:
     """Ladder rungs to walk, in order, until one answers. Names match `query.Rung.name`."""
 
     max_calls: int = 1
+
+    @property
+    def source(self) -> str:
+        """The provider asked in one language: what fusion, logs and outcomes are keyed by.
+
+        Keyed by provider alone, an Arabic question's two questions to OpenAlex — its English
+        representation and its own words — would be one entry that overwrote the other.
+        """
+        return f"{self.provider}-{self.language}"
 
     def __post_init__(self) -> None:
         if self.weight < 0.0:
@@ -86,14 +100,15 @@ PRIMARY: Final[tuple[ProviderPlan, ...]] = (
 )
 """The plan for every question that has, or is written in, English."""
 
-FALLBACK: Final[tuple[ProviderPlan, ...]] = (
-    # The Arabic-native surface, for an Arabic question with no English representation — the router
-    # was unavailable or found no concepts. Asked in Arabic because there is nothing else to ask;
-    # measured alone it beat asking it beside DOAJ, which is why DOAJ is not here.
+NATIVE: Final[tuple[ProviderPlan, ...]] = (
+    # The Arabic-native surface, asked in Arabic. Beside the English plan it is the configuration
+    # that scored best on the page a student sees, by a margin no other configuration came within;
+    # alone it is the plan for an Arabic question with no English representation (the router was
+    # unavailable or found no concepts), where there is nothing else to ask.
     ProviderPlan("openalex", "ar", 1.0, ("strict", "broad"), max_calls=2),
 )
-"""What an Arabic question with no English terms is asked instead. Never a second opinion beside
-`PRIMARY` — the plan is one or the other — and never consulted when English terms exist."""
+"""What an Arabic question is asked in Arabic, in addition to `PRIMARY` where English terms exist
+and instead of it where they do not. Another language has no native surface here."""
 
 PARKED: Final[tuple[ProviderPlan, ...]] = (
     # DOAJ: negative in both languages on held-out questions — the page is worse with it fused
@@ -181,23 +196,25 @@ def select(
     `disabled_retrieval_providers` and each provider's own `available()` already decide. This
     function never overrides that; it only narrows it.
 
-    `translated` reports whether English terms exist for this turn. **The plan is the same for
-    every question language**: `PRIMARY`, whether the question is in English or in Arabic with an
-    English representation. The one exception is an Arabic question with no English terms — asking
-    an English index the raw Arabic question is what the probes measured returning a `404`, a `406`
-    or an arbitrary slice of a whole subset — which is asked the Arabic-native `FALLBACK` instead.
+    `translated` reports whether English terms exist for this turn. **The plan is `PRIMARY` for
+    every question language**, asked in English: the question as written if it is English, the
+    router's English representation if it is not. An Arabic question adds `NATIVE`, and when it has
+    no English terms `NATIVE` is all it gets — asking an English index the raw Arabic question is
+    what the probes measured returning a `404`, a `406` or an arbitrary slice of a whole subset.
     A question in any other language with no English terms is asked as written, as it always was:
     an unrecognised language is a detection failure, and the honest response is the widest plan,
     not none.
     """
-    subtag = primary(language)
-    table = FALLBACK if subtag == "ar" and not translated else PRIMARY
+    arabic = primary(language) == "ar"
+    table = PRIMARY if translated or not arabic else ()
+    if arabic:
+        table = (*table, *NATIVE)
     return tuple(plan for plan in table if plan.provider in available)
 
 
 __all__ = [
-    "FALLBACK",
     "MAX_CALLS_CEILING",
+    "NATIVE",
     "PARKED",
     "PRIMARY",
     "ProviderPlan",

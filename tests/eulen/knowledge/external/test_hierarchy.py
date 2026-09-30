@@ -93,6 +93,10 @@ class StubProvider:
     is_available: bool = True
     fails: bool = False
     calls: list[str] = field(default_factory=list)
+    by_language: dict[str, tuple[ExternalCandidate, ...]] = field(default_factory=dict)
+    """What the provider returns when asked in a given language, overriding `candidates`."""
+    asked_in: list[str] = field(default_factory=list)
+    """The language each call was planned in, in call order."""
 
     @property
     def name(self) -> str:
@@ -111,9 +115,10 @@ class StubProvider:
         timeout: float,
     ) -> tuple[ExternalCandidate, ...]:
         self.calls.append(plan.original)
+        self.asked_in.append(policy.language)
         if self.fails:
             raise RuntimeError(f"{self.provider_name} is down")
-        return self.candidates
+        return self.by_language.get(policy.language, self.candidates)
 
 
 REAL_PRIMARY = plans.PRIMARY
@@ -731,6 +736,68 @@ async def test_an_english_abstract_from_a_provider_with_no_language_grounds_an_a
     assert outcome.state is CapabilityState.OK
     assert [passage.document_title for passage in outcome.passages] == ["Electronic learning"]
     assert await stored_language(database, "Electronic learning") == "en"
+
+
+async def test_an_arabic_question_asks_openalex_in_english_and_in_arabic_and_fuses_both(
+    session: AsyncSession,
+    database: Database,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The same provider is asked twice and both answers reach the page: its key in the fusion, the
+    outcomes and the log is the provider **and the language**, because keyed by provider alone the
+    second answer would have overwritten the first."""
+    monkeypatch.setattr(plans, "PRIMARY", REAL_PRIMARY)
+    english = candidate("10.1/en", "Thylakoid membranes", SOUND_TEXT)
+    arabic = candidate("10.1/ar", "أغشية الثايلاكويد", ARABIC_TEXT, language="ar")
+    openalex = StubProvider("openalex", by_language={"en": (english,), "ar": (arabic,)})
+
+    with caplog.at_level("INFO", logger="eulen.knowledge.external.academic"):
+        outcome = await academic(openalex, database=database).search(
+            request(
+                language="ar",
+                query="كيف تعمل أغشية الثايلاكويد",
+                translated_terms=("thylakoid membrane", "photosynthesis"),
+            )
+        )
+
+    assert outcome.state is CapabilityState.OK
+    assert sorted(openalex.asked_in) == ["ar", "en"]
+    assert {p.document_title for p in outcome.passages} == {
+        "Thylakoid membranes",
+        "أغشية الثايلاكويد",
+    }
+    (record,) = [r for r in caplog.records if r.getMessage() == "Academic fan-out complete"]
+    assert set(record.__dict__["academic_dispositions"]) == {"openalex-en", "openalex-ar"}
+
+
+async def test_an_arabic_question_with_no_english_terms_is_asked_only_the_native_source(
+    session: AsyncSession, database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(plans, "PRIMARY", REAL_PRIMARY)
+    openalex = StubProvider("openalex", candidates=(candidate("10.1/ar", "عنوان", ARABIC_TEXT),))
+    crossref = StubProvider("crossref", candidates=(candidate("10.1/cr", "A title", SOUND_TEXT),))
+
+    outcome = await academic(openalex, crossref, database=database).search(
+        request(language="ar", query="كيف تعمل أغشية الثايلاكويد")
+    )
+
+    assert outcome.state is CapabilityState.OK
+    assert openalex.asked_in == ["ar"]
+    assert crossref.asked_in == []  # an English index is not asked a question it cannot read
+
+
+async def test_an_english_question_is_not_asked_the_arabic_native_source(
+    session: AsyncSession, database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(plans, "PRIMARY", REAL_PRIMARY)
+    openalex = StubProvider(
+        "openalex", candidates=(candidate(SOUND_DOI, "A replication", SOUND_TEXT),)
+    )
+
+    await academic(openalex, database=database).search(request())
+
+    assert openalex.asked_in == ["en"]
 
 
 # ---------------------------------------------------------------- deduplication ---

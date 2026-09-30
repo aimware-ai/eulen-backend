@@ -765,6 +765,62 @@ def reranked_selection(
     }
 
 
+def english_guard(
+    evidence: Evidence,
+    catalogue: Mapping[str, Config],
+    chosen: str,
+    allowed: frozenset[str],
+    operations: Mapping[str, Mapping[str, Any]],
+) -> dict[str, Any]:
+    """§8: does the chosen plan leave English students worse off, and can the data say?
+
+    The chosen configuration is scored on the English questions beside the English plan as shipped
+    (A3) and the best English configuration in the lattice, on the fused page, over the English
+    questions whose pages are all graded. **The pre-registered trigger:** if the upper 95 % bound of
+    (best English configuration minus chosen) is at least `DELTA`, the data cannot rule out that the
+    chosen plan is materially worse for English, and the remaining English questions are to be
+    graded; otherwise the English questions stay as they are and the report says how many that is.
+    """
+    configs = list(catalogue.values())
+    ids = evidence.ids("en")
+    pages = fused_pages(evidence, ids, configs)
+    scored, left_out = analysis_set(evidence, ids, pages)
+    report: dict[str, Any] = {
+        "discovered": len(ids),
+        "scored": len(scored),
+        "left_out": left_out,
+    }
+    if len(scored) < 2:
+        return {
+            **report,
+            "trigger": True,
+            "reason": "fewer than two English questions are scoreable",
+        }
+    vectors = {name: vector(evidence, scored, pages[name]) for name in pages}
+    selectable = {
+        name: config
+        for name, config in catalogue.items()
+        if name not in {"A0", "A5"} and config.sources <= allowed
+    }
+    best = select({n: vectors[n] for n in selectable}, selectable, operations).best
+    chosen_vector = vectors[chosen]
+    against_best = stats.paired_bootstrap(vectors[best], chosen_vector)
+    against_shipped = stats.paired_bootstrap(chosen_vector, vectors["A3"])
+    return {
+        **report,
+        "best_english_configuration": best,
+        "best_minus_chosen": interval(against_best),
+        "chosen_minus_the_english_plan_as_shipped": interval(against_shipped),
+        "means": {
+            "chosen": rounded(statistics.fmean(chosen_vector)),
+            "best": rounded(statistics.fmean(vectors[best])),
+            "shipped_english_plan_A3": rounded(statistics.fmean(vectors["A3"])),
+        },
+        "disciplines": dict(sorted(Counter(evidence.discipline(q) for q in scored).items())),
+        "trigger": bool(against_best.high >= DELTA),
+    }
+
+
 def replication_v1() -> dict[str, Any]:
     """R1 (§7): OpenAlex asked in English against in Arabic, on the 50 Arabic tuning questions.
 
@@ -925,6 +981,9 @@ def build(split_: data.Split) -> dict[str, Any]:
     document["reranked_selection"] = final
     document["reranked"] = reranked_section(evidence, scored, governing)
     if final:
+        document["english_guard"] = english_guard(
+            evidence, catalogue, governing, allowed, operations
+        )
         document["decision"] = {
             "decided": True,
             "chosen": governing,
@@ -949,6 +1008,7 @@ __all__ = [
     "contribution_by_discipline",
     "cross_validated",
     "eligible_sources",
+    "english_guard",
     "fused_pages",
     "gates",
     "load_evidence",

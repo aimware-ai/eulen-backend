@@ -128,9 +128,9 @@ async def test_call_time_is_the_vendors_and_wait_time_is_the_pacers(
         await source.search(request())
 
     record = fan_out(caplog)
-    assert field_of(record, "academic_wait_ms") == {"arxiv": 250}
-    assert field_of(record, "academic_call_ms") == {"arxiv": 125}
-    assert field_of(record, "academic_dispositions") == {"arxiv": "answered"}
+    assert field_of(record, "academic_wait_ms") == {"arxiv-en": 250}
+    assert field_of(record, "academic_call_ms") == {"arxiv-en": 125}
+    assert field_of(record, "academic_dispositions") == {"arxiv-en": "answered"}
 
 
 async def test_the_vendor_spend_write_is_not_the_vendors_time(
@@ -149,7 +149,7 @@ async def test_the_vendor_spend_write_is_not_the_vendors_time(
     with caplog.at_level(logging.INFO, logger=LOGGER):
         await source.search(request())
 
-    assert field_of(fan_out(caplog), "academic_call_ms") == {"openalex": 125}
+    assert field_of(fan_out(caplog), "academic_call_ms") == {"openalex-en": 125}
 
 
 async def test_a_failed_provider_reports_its_time_and_its_exception_class(
@@ -173,9 +173,9 @@ async def test_a_failed_provider_reports_its_time_and_its_exception_class(
         await source.search(request())
 
     record = fan_out(caplog)
-    assert field_of(record, "academic_dispositions") == {"arxiv": "failed"}
-    assert field_of(record, "academic_call_ms") == {"arxiv": 125}
-    assert field_of(record, "academic_failures") == {"arxiv": "RuntimeError"}
+    assert field_of(record, "academic_dispositions") == {"arxiv-en": "failed"}
+    assert field_of(record, "academic_call_ms") == {"arxiv-en": 125}
+    assert field_of(record, "academic_failures") == {"arxiv-en": "RuntimeError"}
     assert "secret-token-abc" not in repr(record.__dict__["academic_failures"])
 
 
@@ -200,8 +200,8 @@ async def test_a_provider_that_outlasts_its_share_reports_the_time_it_held(
         await source.search(request(deadline_seconds=0.5))
 
     record = fan_out(caplog)
-    assert field_of(record, "academic_dispositions") == {"arxiv": "timed_out"}
-    assert field_of(record, "academic_call_ms") == {"arxiv": 250}
+    assert field_of(record, "academic_dispositions") == {"arxiv-en": "timed_out"}
+    assert field_of(record, "academic_call_ms") == {"arxiv-en": 250}
     assert field_of(record, "academic_failures") == {}
 
 
@@ -217,10 +217,10 @@ async def test_a_paced_out_provider_has_a_wait_and_no_call(
         await source.search(request())
 
     record = fan_out(caplog)
-    assert field_of(record, "academic_dispositions") == {"arxiv": "paced_out"}
+    assert field_of(record, "academic_dispositions") == {"arxiv-en": "paced_out"}
     assert field_of(record, "academic_call_ms") == {}
-    assert field_of(record, "academic_wait_ms") == {"arxiv": 0}
-    assert field_of(record, "academic_paced_out") == ["arxiv"]
+    assert field_of(record, "academic_wait_ms") == {"arxiv-en": 0}
+    assert field_of(record, "academic_paced_out") == ["arxiv-en"]
 
 
 async def test_a_clean_fan_out_is_logged_at_info_so_a_healthy_stacks_drift_is_visible(

@@ -152,7 +152,9 @@ class _ProviderOutcome:
     answered has no wait to report — which is not the same fact as zero.
     """
 
-    vendor: str
+    source: str
+    """The provider asked in one language (`ProviderPlan.source`): `openalex-en`, `openalex-ar`."""
+
     disposition: _Disposition
     wait_ms: int | None = None
     call_ms: int | None = None
@@ -424,25 +426,25 @@ class AcademicSource:
             extra={
                 "retrieval_source": self.kind.value,
                 "academic_dispositions": {
-                    outcome.vendor: outcome.disposition.value for outcome in harvest.outcomes
+                    outcome.source: outcome.disposition.value for outcome in harvest.outcomes
                 },
                 "academic_call_ms": {
-                    outcome.vendor: outcome.call_ms
+                    outcome.source: outcome.call_ms
                     for outcome in harvest.outcomes
                     if outcome.call_ms is not None
                 },
                 "academic_wait_ms": {
-                    outcome.vendor: outcome.wait_ms
+                    outcome.source: outcome.wait_ms
                     for outcome in harvest.outcomes
                     if outcome.wait_ms is not None
                 },
                 "academic_failures": {
-                    outcome.vendor: outcome.failure
+                    outcome.source: outcome.failure
                     for outcome in harvest.outcomes
                     if outcome.failure is not None
                 },
                 "academic_paced_out": [
-                    outcome.vendor for outcome in harvest.outcomes if outcome.refusal is not None
+                    outcome.source for outcome in harvest.outcomes if outcome.refusal is not None
                 ],
             },
         )
@@ -492,12 +494,12 @@ class AcademicSource:
         per_provider: dict[str, tuple[ExternalCandidate, ...]] = {}
         outcomes: list[_ProviderOutcome] = []
         for policy, (candidates, outcome) in zip(policies, results, strict=True):
-            per_provider[policy.provider] = candidates
+            per_provider[policy.source] = candidates
             outcomes.append(outcome)
         return _Harvest(
             candidates=fuse(
                 per_provider,
-                weights={policy.provider: policy.weight for policy in policies},
+                weights={policy.source: policy.weight for policy in policies},
             ),
             outcomes=tuple(outcomes),
         )
@@ -545,7 +547,7 @@ class AcademicSource:
             return await self._fetch(provider, plan, policy, request, budget, timing)
         except _ProviderTimeoutError:
             return (), _ProviderOutcome(
-                vendor=provider.name,
+                source=policy.source,
                 disposition=_Disposition.TIMED_OUT,
                 wait_ms=timing.wait_ms,
                 call_ms=timing.call_ms,
@@ -557,7 +559,7 @@ class AcademicSource:
                 extra={"academic_provider": provider.name},
             )
             return (), _ProviderOutcome(
-                vendor=provider.name,
+                source=policy.source,
                 disposition=_Disposition.FAILED,
                 wait_ms=timing.wait_ms,
                 call_ms=timing.call_ms,
@@ -584,7 +586,7 @@ class AcademicSource:
             timing.wait_ms = _elapsed(started)
             if not decision.allowed:
                 return (), _ProviderOutcome(
-                    vendor=provider.name,
+                    source=policy.source,
                     disposition=_Disposition.PACED_OUT,
                     wait_ms=timing.wait_ms,
                     refusal=decision.refusal,
@@ -613,7 +615,7 @@ class AcademicSource:
                 timing.call_ms = _elapsed(called)
             await self._record_vendor_call(provider.name, request)
             return candidates, _ProviderOutcome(
-                vendor=provider.name,
+                source=policy.source,
                 disposition=_Disposition.ANSWERED,
                 wait_ms=timing.wait_ms,
                 call_ms=timing.call_ms,
