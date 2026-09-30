@@ -20,11 +20,14 @@
   "calls_refused": 0,
   "seed": 20260921,
   "concurrency": 6,
+  "provider": "deepinfra",
+  "service_tier": "standard",
   "model": "deepseek-ai/DeepSeek-V4-Flash-0731",
   "rates_per_million": {
     "input": "0.06",
     "cached_input": "0.015",
     "output": "0.18"
   },
-  "failures": []
+  "failures": [],
+  "attribution": "provider and service_tier were added 2026-09-30 (B5): the run predates the tool recording them. Every one of the 1,089 calls' real_cost_usd in calls.jsonl equals, exactly, the cost at the catalogued deepinfra/standard rates (the priority tier bills 1.5x), and rates_per_million above are those rates."
 }

@@ -8,7 +8,7 @@ difference (`eulen.accounts.ledger.settle`), and `metering_max_concurrent_action
 far that can take a balance.
 
 **Calibration stores tokens, never dollars.** A calibration record is the per-turn token
-triple of every measured turn, for one model (`calibration/<provider>/<model>.json`,
+triple of every measured turn, for one model (`calibration/<provider>/<tier>/<model>.json`,
 written by `tools.economics_calibration derive`). Holds are priced from it at the instant
 they are taken, so a price change moves every hold with no re-measurement — and a *model*
 change, whose token behaviour is genuinely different, needs a new record.
@@ -17,6 +17,10 @@ change, whose token behaviour is genuinely different, needs a new record.
 the product cannot run without (`eulen.accounts.pricing.readiness`); a calibration only makes holds
 tighter. Without one, a turn holds the sum of every call it can make at its hard bound
 (`eulen.accounts.pricing.bounds`) — larger, refunded all the same, and correct from the first turn.
+Larger is a long way larger: tens of times a calibrated hold, enough to keep a student with a
+small balance from starting a turn they could afford. The process therefore says so when it
+starts beside such a model (`eulen.accounts.credits`), because nothing else would: a hold at its
+hard bound never overruns, so §25.3's overrun rate cannot notice it.
 """
 
 from __future__ import annotations
@@ -94,6 +98,11 @@ def calibration_path(key: ModelKey) -> Path:
         / key.service_tier
         / f"{key.model.replace('/', '--')}.json"
     )
+
+
+def committed_records() -> tuple[Path, ...]:
+    """Every calibration record the product ships, in a fixed order."""
+    return tuple(sorted(CALIBRATION_DIRECTORY.rglob("*.json")))
 
 
 def _shapes(raw: object, where: str) -> tuple[TokenShape, ...]:
@@ -245,6 +254,7 @@ __all__ = [
     "TokenShape",
     "calibration_for",
     "calibration_path",
+    "committed_records",
     "parse_calibration",
     "quantile",
 ]

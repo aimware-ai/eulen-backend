@@ -13,6 +13,7 @@ bucket moves by exactly what the action cost, whatever it held.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -38,6 +39,8 @@ from eulen.accounts.metering import (
     Window,
 )
 from eulen.accounts.models import User
+from eulen.accounts.pricing.catalog import CATALOG_PATH, PriceCatalog
+from eulen.accounts.pricing.catalog import parse as parse_catalog
 from eulen.accounts.pricing.readiness import UnpricedConfigurationError
 from eulen.accounts.pricing.units import charge_credits
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
@@ -161,6 +164,84 @@ def test_a_process_refuses_to_meter_beside_an_unpriced_model(
             database=database,
             overage_purchasable=False,
         )
+
+
+UNCALIBRATED_MODEL = "a-catalogued-model-nobody-has-measured"
+
+
+def _catalog_with_an_unmeasured_chat_model() -> PriceCatalog:
+    """The shipped catalog plus one more chat model — priced, and with no calibration record."""
+    return parse_catalog(
+        CATALOG_PATH.read_text(encoding="utf-8")
+        + f"""
+[[model]]
+provider = "deepinfra"
+model = "{UNCALIBRATED_MODEL}"
+service_tier = "standard"
+kind = "chat"
+effective_from = "2026-09-10T00:00:00Z"
+input_per_million = "0.06"
+cached_input_per_million = "0.015"
+output_per_million = "0.18"
+source = "a test entry"
+evidence = "a test entry"
+"""
+    )
+
+
+def _service(
+    settings: AppSettings,
+    redis: RedisConnection,
+    database: Database,
+    catalog: PriceCatalog | None = None,
+) -> CreditService:
+    stream = CostLedgerStream(httpx2.AsyncClient(), api_url=None, token=None, datasource="unused")
+    return CreditService(
+        settings,
+        BucketEngine(redis),
+        stream,
+        database=database,
+        overage_purchasable=False,
+        catalog=catalog,
+    )
+
+
+def test_a_process_beside_a_model_with_no_calibration_says_so(
+    api_settings: AppSettings,
+    redis: RedisConnection,
+    database: Database,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """§18.5 holds such a model at its hard bounds rather than refusing it, so the process
+    starts — and the one place anyone can learn that every student is now held tens of times
+    a measured turn is this line: a hold at its hard bound never overruns."""
+    settings = api_settings.model_copy(update={"inference_model": UNCALIBRATED_MODEL})
+
+    with caplog.at_level(logging.WARNING, logger="eulen.accounts.credits"):
+        _service(settings, redis, database, _catalog_with_an_unmeasured_chat_model())
+
+    [record] = [entry for entry in caplog.records if entry.name == "eulen.accounts.credits"]
+    assert record.levelno == logging.WARNING
+    fields = vars(record)
+    assert (fields["provider"], fields["model"], fields["service_tier"]) == (
+        settings.inference_provider,
+        UNCALIBRATED_MODEL,
+        settings.inference_service_tier,
+    )
+
+
+def test_a_process_beside_a_calibrated_model_is_silent(
+    api_settings: AppSettings,
+    redis: RedisConnection,
+    database: Database,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    settings = api_settings.model_copy(update={"inference_model": CHAT_MODEL})
+
+    with caplog.at_level(logging.DEBUG, logger="eulen.accounts.credits"):
+        _service(settings, redis, database)
+
+    assert [entry for entry in caplog.records if entry.name == "eulen.accounts.credits"] == []
 
 
 # ------------------------------------------------------------------- admission ---

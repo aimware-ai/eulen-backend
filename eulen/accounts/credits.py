@@ -82,7 +82,7 @@ from eulen.accounts.metering import (
 )
 from eulen.accounts.models import ReasoningTemperature
 from eulen.accounts.pricing.catalog import ModelPrice, PriceCatalog, UnpricedError, default_catalog
-from eulen.accounts.pricing.holds import HoldPolicy
+from eulen.accounts.pricing.holds import HoldPolicy, calibration_for
 from eulen.accounts.pricing.meter import Meter
 from eulen.accounts.pricing.readiness import meter_for, require_priced
 from eulen.accounts.pricing.units import charge_credits
@@ -261,6 +261,22 @@ class CreditService:
         require_priced(settings, resolved, datetime.now(UTC))
         self._meter = meter_for(settings, resolved)
         self._holds = HoldPolicy(settings)
+        if settings.inference_model is not None:
+            served = self._meter.key(settings.inference_model)
+            # Not a refusal — §18.5 decides that an uncalibrated model is held at its hard
+            # bounds — but the one place it can be seen: such a hold never overruns, so
+            # §25.3's overrun rate stays silent while students are held tens of times over.
+            if calibration_for(served) is None:
+                logger.warning(
+                    "The served model has no hold calibration, so every turn holds its calls' "
+                    "hard bounds, far more than a measured turn costs (§18.5). Measure it with "
+                    "`tools.economics_calibration` and commit the record it derives.",
+                    extra={
+                        "provider": served.provider,
+                        "model": served.model,
+                        "service_tier": served.service_tier,
+                    },
+                )
         self._fuse = SpendFuse(
             engine.connection,
             {account: Decimal(str(usd)) for account, usd in settings.spend_ceilings_usd.items()},

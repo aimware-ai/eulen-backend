@@ -3,6 +3,7 @@
 ```
 uv run --env-file .env python -m tools.economics_calibration measure
 uv run          python -m tools.economics_calibration derive
+uv run          python -m tools.economics_calibration derive --check
 ```
 
 **What a calibration is for.** A student is charged exactly what each call cost (§18.6);
@@ -22,6 +23,16 @@ priced from it at the instant they are taken, so a price change needs no re-meas
 a model change needs a new one. `derive` reproduces the shipped record byte for byte from
 the committed evidence, which is what makes the record checkable rather than trusted.
 
+**What `derive --check` proves, and what it does not.** Alone, it re-derives *every*
+committed record from the evidence the record itself names and fails on one that differs, is
+filed under the wrong served model, or has no evidence to derive from. The served model is
+read from the evidence's own `measure.json` — provider, model and tier — never from the
+configuration of the process that checks, so the answer is the same on every machine. That is
+a statement about a record and its evidence. It is not one about today's turns: evidence
+measured before a change to what a turn sends the model still derives, byte for byte, to a
+record that no longer describes the traffic. Re-measure after such a change; §25.3's hold
+overrun rate is what notices one that nobody re-measured for.
+
 **What `derive` does not do.** It sets nothing a student is charged. It writes the record
 the holds read and a report of what those holds are at today's prices.
 """
@@ -38,7 +49,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Final
 
 import httpx2
@@ -54,6 +65,7 @@ from eulen.accounts.pricing.holds import (
     HOLD_QUANTILE,
     HoldPolicy,
     calibration_path,
+    committed_records,
     parse_calibration,
     quantile,
 )
@@ -423,27 +435,32 @@ def serialise(record: dict[str, Any]) -> str:
     return json.dumps(record, indent=1) + "\n"
 
 
-def _measured_key(directory: Path) -> ModelKey | None:
-    """The model the evidence was measured on, from the measurement's own record.
-
-    Never the deriving process's configuration: a calibration re-derived after a model
-    change would otherwise claim the new model's name for the old model's turns. Provider and
-    tier fall back to the configured ones only for a measurement written before it recorded
-    them.
-    """
+def _measurement(directory: Path) -> dict[str, Any] | None:
+    """The measurement's own record of what it ran on, or `None` where there is none."""
     measured = directory / "measure.json"
     if not measured.exists():
         return None
-    document = json.loads(measured.read_text(encoding="utf-8"))
-    model = document.get("model")
-    if not isinstance(model, str) or not model:
-        return None
-    settings = load_settings(Environment.LOCAL)
-    return ModelKey(
-        provider=str(document.get("provider") or settings.inference_provider),
-        model=model,
-        service_tier=str(document.get("service_tier") or settings.inference_service_tier),
+    document: dict[str, Any] = json.loads(measured.read_text(encoding="utf-8"))
+    return document
+
+
+def _measured_key(document: dict[str, Any]) -> ModelKey | None:
+    """The served model the evidence was measured on, from the measurement's own record.
+
+    Never the deriving process's configuration, for any of the three parts: a calibration
+    re-derived after a model, provider or tier change would otherwise claim the new one's
+    name for the old one's turns, and what `derive --check` answers would depend on the
+    machine that asked. A measurement that does not state all three is attributable to no
+    served model, so it names none.
+    """
+    provider, model, tier = (
+        document.get("provider"),
+        document.get("model"),
+        document.get("service_tier"),
     )
+    if not all(isinstance(part, str) and part for part in (provider, model, tier)):
+        return None
+    return ModelKey(provider=str(provider), model=str(model), service_tier=str(tier))
 
 
 def hold_report(record: dict[str, Any], at: datetime) -> dict[str, Any]:
@@ -482,15 +499,30 @@ def hold_report(record: dict[str, Any], at: datetime) -> dict[str, Any]:
     }
 
 
-def derive(directory: Path) -> tuple[int, dict[str, Any], str | None]:
-    """The calibration record and its report, or why there is none."""
-    key = _measured_key(directory)
-    if key is None:
-        return EXIT_UNRUNNABLE, {"error": f"{directory / 'measure.json'} names no model"}, None
+def _derived(directory: Path) -> tuple[ModelKey, dict[str, Any]] | str:
+    """The served model and the record `directory`'s evidence yields, or why it yields none."""
+    where = directory / "measure.json"
+    document = _measurement(directory)
+    key = None if document is None else _measured_key(document)
+    if document is None or key is None:
+        return f"{where} names no provider, model and service tier"
+    if document.get("failures"):
+        # A run that lost units lost the turns that failed, which are not a random sample of
+        # them: a hold derived from what survived would sit below what the traffic costs.
+        return f"{where} records failed units, and an incomplete measurement is not calibrated from"
     record = calibration_record(directory, key)
     missing = [dial for dial, values in record["turns"].items() if not values]
     if missing:
-        return EXIT_UNRUNNABLE, {"error": f"no measured turns at dial(s): {missing}"}, None
+        return f"no measured turns at dial(s): {missing}"
+    return key, record
+
+
+def derive(directory: Path) -> tuple[int, dict[str, Any], str | None]:
+    """The calibration record and its report, or why there is none."""
+    derived = _derived(directory)
+    if isinstance(derived, str):
+        return EXIT_UNRUNNABLE, {"error": derived}, None
+    key, record = derived
     report = {
         "record": str(calibration_path(key).relative_to(REPOSITORY_ROOT).as_posix()),
         "measured_on": record["measured_on"],
@@ -498,6 +530,74 @@ def derive(directory: Path) -> tuple[int, dict[str, Any], str | None]:
         **hold_report(record, datetime.now(UTC)),
     }
     return EXIT_OK, report, serialise(record)
+
+
+EVIDENCE_FILES: Final = ("calls.jsonl", "turns.jsonl", "measure.json")
+"""What a measurement directory holds, and all `derive` reads from it."""
+
+
+def _evidence_directory(named: str) -> Path | None:
+    """The directory a record's `evidence` field names — the one `calibration_record`
+    derived it from — or `None` where the field names no single directory."""
+    items = [PurePosixPath(item.strip()) for item in named.split(",")]
+    if len(items) != 2 or {item.name for item in items} != set(EVIDENCE_FILES[:2]):
+        return None
+    if items[0].parent != items[1].parent or items[0].is_absolute():
+        return None
+    return REPOSITORY_ROOT / items[0].parent
+
+
+def _check_record(path: Path) -> dict[str, str]:
+    """One committed record against the evidence it names.
+
+    `current` where re-deriving from that evidence reproduces the file byte for byte and
+    names the served model the file is filed under; `stale` where it derives something else;
+    `unverifiable` where there is nothing to derive it from — a record nobody can reproduce
+    is not one anybody has checked.
+    """
+    shipped = path.read_text(encoding="utf-8")
+    try:
+        named = parse_calibration(json.loads(shipped))
+    except ValueError as error:
+        return {"status": "unverifiable", "reason": f"the record does not parse: {error}"}
+    directory = _evidence_directory(named.evidence)
+    if directory is None:
+        return {
+            "status": "unverifiable",
+            "reason": f"its evidence field names no single directory of this repository: "
+            f"{named.evidence!r}",
+        }
+    absent = [name for name in EVIDENCE_FILES if not (directory / name).exists()]
+    if absent:
+        return {"status": "unverifiable", "reason": f"its evidence lacks {absent}"}
+    derived = _derived(directory)
+    if isinstance(derived, str):
+        return {"status": "unverifiable", "reason": derived}
+    key, record = derived
+    if calibration_path(key) != path:
+        return {
+            "status": "stale",
+            "reason": f"its evidence measured {key.provider}/{key.service_tier}/{key.model}, "
+            "which is filed elsewhere",
+        }
+    if serialise(record) != shipped:
+        return {"status": "stale", "reason": "it differs from what its evidence yields"}
+    return {"status": "current"}
+
+
+def check_records() -> tuple[int, dict[str, Any]]:
+    """Every committed record against its own evidence (§25.2): exit 0 where all are
+    current, 1 where any is stale, 2 where none is stale but one cannot be checked."""
+    records = {
+        path.relative_to(REPOSITORY_ROOT).as_posix(): _check_record(path)
+        for path in committed_records()
+    }
+    statuses = {result["status"] for result in records.values()}
+    if "stale" in statuses:
+        return EXIT_INCOMPLETE, {"records": records}
+    if "unverifiable" in statuses:
+        return EXIT_UNRUNNABLE, {"records": records}
+    return EXIT_OK, {"records": records}
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -525,17 +625,25 @@ def _parser() -> argparse.ArgumentParser:
     derived = sub.add_parser(
         "derive", help="Write the calibration record the holds read, and report the holds."
     )
-    derived.add_argument("--directory", type=Path, default=DIRECTORY)
+    derived.add_argument(
+        "--directory",
+        type=Path,
+        default=None,
+        help="The measurement to derive from. Defaults to eval/economics/, except with --check.",
+    )
     derived.add_argument(
         "--check",
         action="store_true",
-        help="Write nothing; fail if the shipped record differs from what the evidence yields.",
+        help="Write nothing. Alone, fail if any committed record differs from what its own "
+        "evidence yields or cannot be re-derived; with --directory, fail if the shipped record "
+        "for the model that measurement names differs from what it yields.",
     )
     run.add_argument(
         "--directory",
         type=Path,
         default=DIRECTORY,
-        help="Where to write calls.jsonl and turns.jsonl. Defaults to eval/economics/. "
+        help="Where to write calls.jsonl, turns.jsonl and measure.json. Defaults to "
+        "eval/economics/. "
         "Point it outside the repository when the working tree is on a syncing filesystem: "
         "an untracked file there can be rewritten under a long run, and unlike a tracked "
         "one nothing would detect it.",
@@ -561,13 +669,22 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
         text = json.dumps(payload, indent=2, ensure_ascii=False)
+        # Beside the evidence it describes, whatever `--out` adds: `derive` names the served
+        # model from this file alone, so a measurement without it cannot be calibrated from.
+        destinations = set() if code == EXIT_UNRUNNABLE else {arguments.directory / "measure.json"}
         if arguments.out is not None:
-            arguments.out.parent.mkdir(parents=True, exist_ok=True)
-            arguments.out.write_text(text + "\n", encoding="utf-8")
+            destinations.add(arguments.out)
+        for destination in destinations:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text(text + "\n", encoding="utf-8")
         print(text)  # noqa: T201
         return code
     # The subparsers are required, so argparse admits only `measure` and `derive`.
-    code, payload, record = derive(arguments.directory)
+    if arguments.check and arguments.directory is None:
+        code, payload = check_records()
+        print(json.dumps(payload, indent=2, ensure_ascii=False))  # noqa: T201
+        return code
+    code, payload, record = derive(arguments.directory or DIRECTORY)
     if code == EXIT_OK and record is not None:
         target = REPOSITORY_ROOT / payload["record"]
         if arguments.check:
