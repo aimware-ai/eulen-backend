@@ -128,8 +128,8 @@ ADDED_ARM_POLICIES: Final[Mapping[str, tuple[ProviderPlan, ...]]] = {
     ),
 }
 """What the `added-en` and `added-ar` arms ask of CORE and Semantic Scholar, frozen here rather
-than read from `plans.ENRICHMENT`: the plan tables change on the strength of this arm's evidence, and
-an arm whose definition moved with them could not be reproduced."""
+than read from `plans.ENRICHMENT`: the plan tables change on the strength of this arm's evidence,
+and an arm whose definition moved with them could not be reproduced."""
 
 SEMANTIC_SCHOLAR_RETRY: Final = trace.Retry(
     rate_limited_attempts=6,
