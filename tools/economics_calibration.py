@@ -652,6 +652,14 @@ def _recorded_inputs(document: Mapping[str, Any]) -> Mapping[str, Any] | str:
             "the measurement does not record what it ran under (`inputs`), so a record from "
             "it could not be compared with the product it describes"
         )
+    if not isinstance(inputs.get("modules"), list) or not inputs["modules"]:
+        # The product never reads these — it compares settings against the record — but a
+        # record without them cannot be checked against the tree it came from, which is the
+        # other half of what makes it attributable.
+        return (
+            "the measurement records no module digests (`inputs.modules`), so a record from "
+            "it could not be told apart from one measured on different code"
+        )
     return inputs
 
 

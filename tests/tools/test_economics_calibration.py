@@ -458,6 +458,22 @@ def test_a_measurement_that_records_no_inputs_is_unrunnable(tmp_path: Path) -> N
     assert record is None
 
 
+def test_a_measurement_that_records_no_module_digests_is_unrunnable(tmp_path: Path) -> None:
+    """The settings are what a deployment is compared against; the module digests are what
+    the record is checked against the tree with. Without them a record is attributable to a
+    configuration and not to a product."""
+    _copy_evidence(tmp_path)
+    measured = json.loads((tmp_path / "measure.json").read_text(encoding="utf-8"))
+    del measured["inputs"]["modules"]
+    (tmp_path / "measure.json").write_text(json.dumps(measured), encoding="utf-8")
+
+    code, payload, record = calibration.derive(tmp_path)
+
+    assert code == calibration.EXIT_UNRUNNABLE
+    assert "no module digests" in payload["error"]
+    assert record is None
+
+
 def test_the_declared_environment_is_the_configuration_the_record_carries() -> None:
     """Every setting that decides a turn's tokens is stated by the file, so the job that
     measures and the test that checks cannot be looking at different products."""
