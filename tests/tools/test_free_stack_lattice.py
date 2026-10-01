@@ -228,9 +228,7 @@ def test_the_added_arms_are_named_by_provider_and_language_beside_the_original_l
         "core": cell("core", ["c-ar"]),
         "semanticscholar": cell("semanticscholar", ["s-ar"]),
     }
-    arabic = record("ho-ar-003", language="ar", after=after)
-    arabic.arms["added-en"] = added_en
-    arabic.arms["added-ar"] = added_ar
+    arabic = record("ho-ar-003", language="ar", after=after, added_en=added_en, added_ar=added_ar)
 
     cells = lattice.source_cells(arabic)
 
@@ -248,11 +246,15 @@ def test_the_added_arms_are_named_by_provider_and_language_beside_the_original_l
 
 def test_an_english_question_has_only_the_english_lists_of_the_added_providers() -> None:
     after = {name: cell(name, [f"{name}-1"]) for name in data.PROVIDERS}
-    english = record("ho-en-002", language="en", after=after)
-    english.arms["added-en"] = {
-        "core": cell("core", ["c"]),
-        "semanticscholar": cell("semanticscholar", ["s"]),
-    }
+    english = record(
+        "ho-en-002",
+        language="en",
+        after=after,
+        added_en={
+            "core": cell("core", ["c"]),
+            "semanticscholar": cell("semanticscholar", ["s"]),
+        },
+    )
 
     cells = lattice.source_cells(english)
 

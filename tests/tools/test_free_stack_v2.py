@@ -30,6 +30,7 @@ from tests.eulen.knowledge.external.test_core_and_semanticscholar import S2_PAPE
 from tests.tools.recorded import RecordedModel, RecordedWeb, install
 from tests.tools.v2 import write_lines
 from tools import free_stack_data as data
+from tools import free_stack_split as split
 from tools import free_stack_trace as trace
 from tools import free_stack_v2 as campaign
 from tools import paper_retrieval_comparison as grading
@@ -1072,13 +1073,13 @@ async def test_a_redone_provider_is_asked_again_though_it_was_measured_and_the_l
 def test_nothing_is_redone_unless_asked_and_a_redo_of_an_unasked_cell_asks_nothing() -> None:
     from tests.tools.v2 import cell, record
 
-    row = campaign.split.Query("q1", "en", "law", "text", "concept")
+    row = split.Query("q1", "en", "law", "text", "concept")
     calls = {"q1": record("q1", language="en", after={"core": cell("core", ["a"])})}
 
     assert campaign.pending(calls, row, "after", retry_unmeasured=False) == frozenset()
     assert campaign.pending(
         calls, row, "after", retry_unmeasured=False, redo=frozenset({"core"})
-    ) == {"core"}
+    ) == frozenset({"core"})
     assert (
         campaign.pending(calls, row, "after", retry_unmeasured=False, redo=frozenset({"arxiv"}))
         == frozenset()

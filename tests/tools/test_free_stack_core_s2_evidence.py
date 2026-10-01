@@ -8,7 +8,7 @@ pre-registration the choice was made under is held to the file the shortlist fro
 from __future__ import annotations
 
 import json
-from typing import Any
+from pathlib import Path
 
 import pytest
 
@@ -22,7 +22,7 @@ from tools.paths import fingerprint
 CONFIRM = data.Split.CONFIRM
 
 
-def committed(path: Any) -> str:
+def committed(path: Path) -> str:
     return path.read_text(encoding="utf-8").replace("\r\n", "\n")
 
 
