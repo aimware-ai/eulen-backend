@@ -244,6 +244,33 @@ def test_a_process_beside_a_calibrated_model_is_silent(
     assert [entry for entry in caplog.records if entry.name == "eulen.accounts.credits"] == []
 
 
+def test_a_deployment_configured_away_from_its_calibration_says_so(
+    api_settings: AppSettings,
+    redis: RedisConnection,
+    database: Database,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The model is the calibrated one but the turn is not: a setting that decides how many
+    tokens it sends has moved, so the holds predict a turn this process does not send. There
+    is no inventory of a deployed environment's variables, so the deployment reports the
+    difference itself — still serving, and named, rather than assumed correct."""
+    settings = api_settings.model_copy(
+        update={
+            "inference_model": CHAT_MODEL,
+            "context_budget_tokens": api_settings.context_budget_tokens - 1,
+        }
+    )
+
+    with caplog.at_level(logging.ERROR, logger="eulen.accounts.credits"):
+        _service(settings, redis, database)
+
+    [record] = [entry for entry in caplog.records if entry.name == "eulen.accounts.credits"]
+    assert record.levelno == logging.ERROR
+    [difference] = vars(record)["differences"]
+    assert difference.startswith("context_budget_tokens: measured ")
+    assert f"this deployment {api_settings.context_budget_tokens - 1}" in difference
+
+
 # ------------------------------------------------------------------- admission ---
 
 
