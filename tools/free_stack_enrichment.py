@@ -445,8 +445,14 @@ def depth_section(
     grace: int | None,
     language: str,
     seed: int,
+    *,
+    within_latency: Iterable[int] | None = None,
 ) -> dict[str, Any]:
-    """§7 and D1: the depth curve on the policy pages at `grace` (A4's alone if there is none)."""
+    """§7, D1 and D2: the depth curve on the policy pages at `grace` (A4's alone if there is none).
+
+    A depth qualifies only if it gains after correction **and** its reranker latency is inside the
+    bound (`within_latency`, from `rerank_latency`).
+    """
     grid = DEPTH_GRID[language]
     columns = {
         depth: (
@@ -465,7 +471,9 @@ def depth_section(
     qualifying = [
         int(name)
         for name, result in contrasts.items()
-        if result.difference > 0.0 and corrected[name].rejected
+        if result.difference > 0.0
+        and corrected[name].rejected
+        and (within_latency is None or int(name) in set(within_latency))
     ]
     means = {depth: statistics.fmean(columns[depth]) for depth in grid}
     chosen = (
@@ -486,25 +494,33 @@ def depth_section(
 
 
 def rerank_latency(evidence: decide.Evidence, language: str) -> dict[str, Any]:
-    """§7.3: the reranker's own p90 over every recorded call at its deepest shortlist."""
-    deepest = max(DEPTH_GRID[language])
-    variant = VARIANT_OF_DEPTH[deepest]
-    latencies = [
-        float(call["latency_ms"])
-        for (_config, kind, query_id), line in evidence.ranked.items()
-        if kind == variant and evidence.queries[query_id].language == language
-        for call in line.get("rerank_calls") or ()
-        if call.get("outcome") == "reordered" and call.get("latency_ms") is not None
-    ]
+    """§7.3 (deviation D2): the reranker's own p90 at each depth of the grid, over every recorded
+    call, and which depths stay inside the bound."""
     timeout = load_settings(Environment.TEST).retrieval_reranker_timeout_seconds
     bound = timeout * 1000.0 * RERANK_LATENCY_SHARE
-    p90 = stats.quantile(latencies, 0.9) if latencies else None
+    by_depth: dict[str, Any] = {}
+    for depth in DEPTH_GRID[language]:
+        variant = VARIANT_OF_DEPTH[depth]
+        latencies = [
+            float(call["latency_ms"])
+            for (_config, kind, query_id), line in evidence.ranked.items()
+            if kind == variant and evidence.queries[query_id].language == language
+            for call in line.get("rerank_calls") or ()
+            if call.get("outcome") == "reordered" and call.get("latency_ms") is not None
+        ]
+        p90 = stats.quantile(latencies, 0.9) if latencies else None
+        by_depth[str(depth)] = {
+            "calls": len(latencies),
+            "p90_ms": None if p90 is None else decide.rounded(p90, 1),
+            "within": p90 is not None and p90 <= bound,
+        }
     return {
-        "deepest_shortlist": deepest,
-        "calls": len(latencies),
-        "p90_ms": None if p90 is None else decide.rounded(p90, 1),
         "bound_ms": bound,
-        "within": p90 is not None and p90 <= bound,
+        "note": (
+            "taken with eight ranking jobs in parallel: an upper bound on one request's latency "
+            "(deviation D2)"
+        ),
+        "by_depth": by_depth,
     }
 
 
@@ -557,11 +573,16 @@ def build(split_: data.Split) -> dict[str, Any]:
         check[language] = derivation_check(evidence, language)
     selection = choose_grace(per_language)
     for language in LANGUAGES:
+        within = [
+            int(depth)
+            for depth, row in per_language[language]["reranker"]["by_depth"].items()
+            if row["within"]
+        ]
         per_language[language]["depth_curve"] = depth_section(
-            values[language], clocks, selection["chosen"], language, SEED
+            values[language], clocks, selection["chosen"], language, SEED, within_latency=within
         )
         per_language[language]["depth_curve_A4_alone"] = depth_section(
-            values[language], clocks, None, language, SEED
+            values[language], clocks, None, language, SEED, within_latency=within
         )
     depths = {language: per_language[language]["depth_curve"]["chosen"] for language in LANGUAGES}
     return {
@@ -577,8 +598,9 @@ def build(split_: data.Split) -> dict[str, Any]:
             "enrichment_default": "on" if selection["chosen"] is not None else "off",
             "grace_ms": selection["chosen"],
             "rerank_depth": depths,
-            "within_the_reranker_latency_bound": all(
-                per_language[language]["reranker"]["within"] for language in LANGUAGES
+            "chosen_depths_within_the_reranker_latency_bound": all(
+                per_language[language]["reranker"]["by_depth"][str(depths[language])]["within"]
+                for language in LANGUAGES
             ),
         },
         "languages": per_language,

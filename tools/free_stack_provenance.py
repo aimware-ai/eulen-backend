@@ -118,6 +118,9 @@ def settings_snapshot(settings: AppSettings) -> dict[str, Any]:
     return {
         "retrieval_candidate_limit": settings.retrieval_candidate_limit,
         "retrieval_rerank_candidates": settings.retrieval_rerank_candidates,
+        "retrieval_rerank_candidates_arabic": settings.retrieval_rerank_candidates_arabic,
+        "retrieval_enrichment_providers": list(settings.retrieval_enrichment_providers),
+        "retrieval_enrichment_grace_seconds": settings.retrieval_enrichment_grace_seconds,
         "retrieval_top_k": settings.retrieval_top_k,
         "retrieval_reranker_model": settings.retrieval_reranker_model,
         "retrieval_reranker_base_url": settings.retrieval_reranker_base_url,

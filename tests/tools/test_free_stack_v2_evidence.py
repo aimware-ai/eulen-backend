@@ -282,9 +282,11 @@ def test_the_plan_production_runs_is_the_plan_the_decision_chose() -> None:
 
     consulted = {(policy.provider, policy.language) for policy in (*plans.PRIMARY, *plans.NATIVE)}
     parked = {policy.provider for policy in plans.PARKED}
+    enrichment = {policy.provider for policy in plans.ENRICHMENT}
 
     assert consulted == chosen_by_language
-    assert parked == {*data.PROVIDERS, *data.ADDED_PROVIDERS} - chosen
+    assert parked | enrichment == {*data.PROVIDERS, *data.ADDED_PROVIDERS} - chosen
+    assert enrichment == set(data.ADDED_PROVIDERS)
     assert document["D1_language_agnostic_retrieval"] is True
 
 

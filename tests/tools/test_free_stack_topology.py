@@ -300,6 +300,30 @@ def test_an_answer_that_arrives_after_the_provider_s_share_does_not_count() -> N
     assert row["answered_within_policy"]["count"] == 0, "1.8 s x 3 tries + two waits exceeds 4 s"
 
 
+def test_a_cells_completion_is_the_summed_calls_and_the_waits_between_tries() -> None:
+    event = call("semanticscholar", ["rate_limited", "rate_limited", "answered"], call_ms=300)
+
+    elapsed, answered = topology.completion_ms(event, attempts=3, delay_ms=1100.0)
+
+    assert answered
+    assert elapsed == 3 * 300 + 2 * 1100.0
+
+
+def test_a_cell_that_never_answered_ends_at_its_last_permitted_try() -> None:
+    event = call("semanticscholar", ["rate_limited"] * 4, call_ms=300)
+
+    elapsed, answered = topology.completion_ms(event, attempts=3, delay_ms=1100.0)
+
+    assert not answered
+    assert elapsed == 3 * 300 + 2 * 1100.0, "the fourth try is not production's"
+
+
+def test_a_cell_with_no_attempts_ends_at_zero() -> None:
+    event = {**call("crossref", ["answered"]), "attempts": []}
+
+    assert topology.completion_ms(event, attempts=1, delay_ms=0.0) == (0.0, False)
+
+
 def test_the_legacy_arm_and_unavailable_cells_are_not_part_of_the_record() -> None:
     events = [
         call("openalex", ["answered"], arm="before"),

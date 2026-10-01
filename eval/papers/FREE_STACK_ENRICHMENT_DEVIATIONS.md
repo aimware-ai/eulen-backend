@@ -32,3 +32,20 @@ the new grid (three per language). **§7.4's condition is dropped** — depth 12
 outright, because the 70 → 80 step it was conditioned on can no longer be read. English at 80 is
 reported from A4's existing pages only, descriptively. Touches: §5.2, §7.1, §7.2, §7.4, and the
 number of reranker calls (about 2 100 against about 600).
+
+**D2 — 2026-10-01, the reranker's latency bound is read at each depth, not at the deepest.** §7.3 read
+it "at the largest candidate count recorded (80)"; D1 added 120, and the first run of the analysis
+read the bound at the deepest depth of each language's grid, which marked the whole Arabic grid
+as over the bound because 120 passages took a p90 of 2.2 s. The faithful reading is that **each depth
+must be inside the bound itself**, and `rerank_latency` now reports every depth's p90 and
+`depth_section` lets a depth qualify only if its own is within it. Made after seeing that first
+output; it can only *remove* a depth from qualifying, and no Arabic depth qualified on the gain
+alone (§7.2's corrected test), so it changes no result. Touches: `rerank_latency`, `depth_section`,
+the output's `reranker` and `decision` fields.
+
+**What the latencies are.** The enrichment ranking runs were made with eight jobs in parallel against
+the hosted route, so the p90s they record (1.2–2.2 s at depths 20–120) **overstate** what one request
+sees: the sequential figures are 798 ms at depth 40 on these pages and 868 ms at depth 80 on A4's
+(D7 of `FREE_STACK_CORE_S2_DEVIATIONS.md`). They are an upper bound, are labelled so in the output, and
+decide nothing here — no depth qualified on the gain — but a depth adopted later on a latency taken
+under that load would be adopted on a number that is too high, not too low.

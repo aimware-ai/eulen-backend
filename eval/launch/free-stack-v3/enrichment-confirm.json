@@ -1,0 +1,683 @@
+{
+  "_set": "free-stack-enrichment",
+  "split": "confirm",
+  "preregistration": {
+    "path": "eval/papers/FREE_STACK_ENRICHMENT_PREREGISTRATION.md",
+    "sha256": "84f98bc194a9e5e7bf62880b8c521037c4333c8fd7a1f5015b9195681f57a251",
+    "lines": 129
+  },
+  "deviations": {
+    "path": "eval/papers/FREE_STACK_ENRICHMENT_DEVIATIONS.md",
+    "sha256": "3c542c5335e5df0da42c1373459014df9016160c6cddd5c102ea70452054759c",
+    "lines": 45
+  },
+  "inputs": {
+    "calls": {
+      "path": "eval/papers/free-stack-v2/calls-confirm.jsonl",
+      "sha256": "97d6d46b869d6735842675e2b0f8a59fd18b4fc27a83f9acce35bd8781b41bc4",
+      "lines": 2147
+    },
+    "grades0": {
+      "path": "eval/papers/free-stack-v2/grades-confirm-added.jsonl",
+      "sha256": "e23ede94281a0b6ed15222855745c23f099cc7dd1a41aea0d4b6844438cac644",
+      "lines": 21160
+    },
+    "grades1": {
+      "path": "eval/papers/free-stack-v2/grades-confirm-enriched.jsonl",
+      "sha256": "e1d2c2843a70ff9023e76921e49915c29ac94fbe4908c0a20ff34a4ccbee15b3",
+      "lines": 226
+    },
+    "ranked_lattice": {
+      "path": "eval/papers/free-stack-v2/ranked-lattice-confirm-added.jsonl",
+      "sha256": "93d238a201305efd1862e601210639cd4b51f4c08f69a11bc6a52d5c8b6dec78",
+      "lines": 4600
+    },
+    "ranked_lattice1": {
+      "path": "eval/papers/free-stack-v2/ranked-lattice-confirm-enriched.jsonl",
+      "sha256": "6b10ae11e400adc297fc51cac8dc4bd459c058c72946b750211d168a4b1dac07",
+      "lines": 2121
+    },
+    "router": {
+      "path": "eval/papers/free-stack-v2/router-confirm.jsonl",
+      "sha256": "1bfc6fbbcc5c15c652efffffbf10281baced1999d8a89fd2e4c5f0fb1d8fb605",
+      "lines": 200
+    },
+    "worksworks-confirm-added": {
+      "path": "eval/papers/free-stack-v2/works-confirm-added.jsonl.gz",
+      "sha256": "b12bc2279d0a4ace2765bb3b841c3d38eab8b8677bfa02ebe68cfc622281c528",
+      "lines": 63496
+    },
+    "worksworks-confirm-added-reranked": {
+      "path": "eval/papers/free-stack-v2/works-confirm-added-reranked.jsonl.gz",
+      "sha256": "98fb2fef5bf6ffd712d58c6264ddad2b6ab4275babd11f2cd079486265e1ea34",
+      "lines": 28455
+    },
+    "worksworks-confirm-deep": {
+      "path": "eval/papers/free-stack-v2/works-confirm-deep.jsonl.gz",
+      "sha256": "e5b79f9191b27971b3c0857c021702322be36533e643927ef285fc179750cddc",
+      "lines": 866
+    },
+    "worksworks-confirm-enriched": {
+      "path": "eval/papers/free-stack-v2/works-confirm-enriched.jsonl.gz",
+      "sha256": "e3c96b9157846a951f05ff27044fd431449484ba7d5a95561d7bc41659bcc1f5",
+      "lines": 906
+    }
+  },
+  "units": [
+    "core",
+    "semanticscholar"
+  ],
+  "derivation_check": {
+    "ar": {
+      "compared": 100,
+      "derived_top_ten_identical": 8,
+      "derived_top_ten_differ_share": 0.92,
+      "holds": false,
+      "noise_floor": {
+        "same_input_pairs": 1,
+        "top_ten_identical": 1
+      }
+    },
+    "en": {
+      "compared": 99,
+      "derived_top_ten_identical": 18,
+      "derived_top_ten_differ_share": 0.8182,
+      "holds": false,
+      "noise_floor": {
+        "same_input_pairs": 13,
+        "top_ten_identical": 11
+      }
+    }
+  },
+  "selection": {
+    "admissible": [
+      0,
+      250,
+      500
+    ],
+    "means": {
+      "0": 0.6015,
+      "250": 0.6217,
+      "500": 0.6305
+    },
+    "chosen": 500
+  },
+  "decision": {
+    "enrichment_default": "on",
+    "grace_ms": 500,
+    "rerank_depth": {
+      "ar": 40,
+      "en": 40
+    },
+    "chosen_depths_within_the_reranker_latency_bound": true
+  },
+  "languages": {
+    "ar": {
+      "analysis_set": {
+        "questions": 100,
+        "analysed": 93,
+        "left_out": {
+          "pool_incomplete": 0,
+          "no_timing": 7,
+          "a_page_is_missing_or_ungraded": 0
+        }
+      },
+      "A4": 0.5286,
+      "n1_both_minus_A4": {
+        "n": 93,
+        "difference": 0.1234,
+        "low": 0.0903,
+        "high": 0.158,
+        "p_value": 0.0002,
+        "sd": 0.1644,
+        "minimum_detectable": 0.0478
+      },
+      "each_minus_A4": {
+        "core": {
+          "n": 93,
+          "difference": 0.0832,
+          "low": 0.0556,
+          "high": 0.1114,
+          "p_value": 0.0002,
+          "sd": 0.1364,
+          "minimum_detectable": 0.0396
+        },
+        "semanticscholar": {
+          "n": 93,
+          "difference": 0.0908,
+          "low": 0.0611,
+          "high": 0.1206,
+          "p_value": 0.0002,
+          "sd": 0.1475,
+          "minimum_detectable": 0.0428
+        }
+      },
+      "graces": {
+        "0": {
+          "mean": 0.5578,
+          "minus_A4": {
+            "n": 93,
+            "difference": 0.0292,
+            "low": 0.0124,
+            "high": 0.0486,
+            "p_value": 0.0004,
+            "sd": 0.0889,
+            "minimum_detectable": 0.0258
+          },
+          "added_wait_ms": {
+            "p50": 0.0,
+            "p90": 0.0
+          },
+          "delivered_share": {
+            "core": 0.1398,
+            "semanticscholar": 0.2043
+          },
+          "worse_than_A4_by_more_than_0.05": 0.0215,
+          "worst_loss": -0.1419
+        },
+        "250": {
+          "mean": 0.5831,
+          "minus_A4": {
+            "n": 93,
+            "difference": 0.0545,
+            "low": 0.0303,
+            "high": 0.0806,
+            "p_value": 0.0002,
+            "sd": 0.1243,
+            "minimum_detectable": 0.0361
+          },
+          "added_wait_ms": {
+            "p50": 250.0,
+            "p90": 250.0
+          },
+          "delivered_share": {
+            "core": 0.2581,
+            "semanticscholar": 0.3763
+          },
+          "worse_than_A4_by_more_than_0.05": 0.0645,
+          "worst_loss": -0.2327
+        },
+        "500": {
+          "mean": 0.6004,
+          "minus_A4": {
+            "n": 93,
+            "difference": 0.0718,
+            "low": 0.0453,
+            "high": 0.0992,
+            "p_value": 0.0002,
+            "sd": 0.1332,
+            "minimum_detectable": 0.0387
+          },
+          "added_wait_ms": {
+            "p50": 500.0,
+            "p90": 500.0
+          },
+          "delivered_share": {
+            "core": 0.3656,
+            "semanticscholar": 0.4409
+          },
+          "worse_than_A4_by_more_than_0.05": 0.0753,
+          "worst_loss": -0.2327
+        },
+        "1000": {
+          "mean": 0.6167,
+          "minus_A4": {
+            "n": 93,
+            "difference": 0.0881,
+            "low": 0.0601,
+            "high": 0.1169,
+            "p_value": 0.0002,
+            "sd": 0.1408,
+            "minimum_detectable": 0.0409
+          },
+          "added_wait_ms": {
+            "p50": 1000.0,
+            "p90": 1000.0
+          },
+          "delivered_share": {
+            "core": 0.5914,
+            "semanticscholar": 0.5161
+          },
+          "worse_than_A4_by_more_than_0.05": 0.0968,
+          "worst_loss": -0.2327
+        },
+        "1500": {
+          "mean": 0.6239,
+          "minus_A4": {
+            "n": 93,
+            "difference": 0.0953,
+            "low": 0.0645,
+            "high": 0.1265,
+            "p_value": 0.0002,
+            "sd": 0.152,
+            "minimum_detectable": 0.0442
+          },
+          "added_wait_ms": {
+            "p50": 1452.0,
+            "p90": 1500.0
+          },
+          "delivered_share": {
+            "core": 0.6667,
+            "semanticscholar": 0.6882
+          },
+          "worse_than_A4_by_more_than_0.05": 0.129,
+          "worst_loss": -0.2327
+        },
+        "2000": {
+          "mean": 0.6364,
+          "minus_A4": {
+            "n": 93,
+            "difference": 0.1078,
+            "low": 0.0761,
+            "high": 0.14,
+            "p_value": 0.0002,
+            "sd": 0.1564,
+            "minimum_detectable": 0.0454
+          },
+          "added_wait_ms": {
+            "p50": 1452.0,
+            "p90": 2000.0
+          },
+          "delivered_share": {
+            "core": 0.6774,
+            "semanticscholar": 0.7742
+          },
+          "worse_than_A4_by_more_than_0.05": 0.1183,
+          "worst_loss": -0.2327
+        }
+      },
+      "reranker": {
+        "bound_ms": 1500.0,
+        "note": "taken with eight ranking jobs in parallel: an upper bound on one request's latency (deviation D2)",
+        "by_depth": {
+          "40": {
+            "calls": 2590,
+            "p90_ms": 798.3,
+            "within": true
+          },
+          "60": {
+            "calls": 400,
+            "p90_ms": 1861.7,
+            "within": false
+          },
+          "80": {
+            "calls": 400,
+            "p90_ms": 1773.3,
+            "within": false
+          },
+          "120": {
+            "calls": 400,
+            "p90_ms": 2209.2,
+            "within": false
+          }
+        }
+      },
+      "held_out_corroboration": {
+        "measured": true,
+        "both_minus_A4_fused_page": {
+          "n": 100,
+          "difference": 0.0961,
+          "low": 0.0686,
+          "high": 0.1225,
+          "p_value": 0.0002,
+          "sd": 0.138,
+          "minimum_detectable": 0.0387
+        }
+      },
+      "depth_curve": {
+        "pages": "policy",
+        "means": {
+          "40": 0.6004,
+          "60": 0.6143,
+          "80": 0.6146,
+          "120": 0.6213
+        },
+        "minus_forty": {
+          "60": {
+            "n": 93,
+            "difference": 0.0138,
+            "low": 0.0007,
+            "high": 0.0276,
+            "p_value": 0.038,
+            "sd": 0.0656,
+            "minimum_detectable": 0.0191,
+            "holm_adjusted_p": 0.11399
+          },
+          "80": {
+            "n": 93,
+            "difference": 0.0141,
+            "low": -0.0045,
+            "high": 0.0336,
+            "p_value": 0.13659,
+            "sd": 0.0941,
+            "minimum_detectable": 0.0273,
+            "holm_adjusted_p": 0.14359
+          },
+          "120": {
+            "n": 93,
+            "difference": 0.0208,
+            "low": -0.0016,
+            "high": 0.0439,
+            "p_value": 0.07179,
+            "sd": 0.1128,
+            "minimum_detectable": 0.0328,
+            "holm_adjusted_p": 0.14359
+          }
+        },
+        "chosen": 40
+      },
+      "depth_curve_A4_alone": {
+        "pages": "A4 alone",
+        "means": {
+          "40": 0.5286,
+          "60": 0.5414,
+          "80": 0.5457,
+          "120": 0.5398
+        },
+        "minus_forty": {
+          "60": {
+            "n": 93,
+            "difference": 0.0128,
+            "low": -0.0015,
+            "high": 0.0282,
+            "p_value": 0.07999,
+            "sd": 0.0724,
+            "minimum_detectable": 0.021,
+            "holm_adjusted_p": 0.18958
+          },
+          "80": {
+            "n": 93,
+            "difference": 0.0171,
+            "low": -0.0009,
+            "high": 0.0364,
+            "p_value": 0.06319,
+            "sd": 0.0928,
+            "minimum_detectable": 0.027,
+            "holm_adjusted_p": 0.18958
+          },
+          "120": {
+            "n": 93,
+            "difference": 0.0112,
+            "low": -0.0114,
+            "high": 0.0352,
+            "p_value": 0.34097,
+            "sd": 0.1147,
+            "minimum_detectable": 0.0333,
+            "holm_adjusted_p": 0.34097
+          }
+        },
+        "chosen": 40
+      }
+    },
+    "en": {
+      "analysis_set": {
+        "questions": 100,
+        "analysed": 100,
+        "left_out": {
+          "pool_incomplete": 0,
+          "no_timing": 0,
+          "a_page_is_missing_or_ungraded": 0
+        }
+      },
+      "A4": 0.6191,
+      "n1_both_minus_A4": {
+        "n": 100,
+        "difference": 0.1062,
+        "low": 0.0697,
+        "high": 0.1451,
+        "p_value": 0.0002,
+        "sd": 0.1946,
+        "minimum_detectable": 0.0545
+      },
+      "each_minus_A4": {
+        "core": {
+          "n": 100,
+          "difference": 0.067,
+          "low": 0.0399,
+          "high": 0.0942,
+          "p_value": 0.0002,
+          "sd": 0.1408,
+          "minimum_detectable": 0.0394
+        },
+        "semanticscholar": {
+          "n": 100,
+          "difference": 0.0746,
+          "low": 0.0406,
+          "high": 0.1115,
+          "p_value": 0.0002,
+          "sd": 0.1811,
+          "minimum_detectable": 0.0507
+        }
+      },
+      "graces": {
+        "0": {
+          "mean": 0.6451,
+          "minus_A4": {
+            "n": 100,
+            "difference": 0.026,
+            "low": 0.0066,
+            "high": 0.0489,
+            "p_value": 0.0046,
+            "sd": 0.1108,
+            "minimum_detectable": 0.031
+          },
+          "added_wait_ms": {
+            "p50": 0.0,
+            "p90": 0.0
+          },
+          "delivered_share": {
+            "core": 0.14,
+            "semanticscholar": 0.14
+          },
+          "worse_than_A4_by_more_than_0.05": 0.04,
+          "worst_loss": -0.2512
+        },
+        "250": {
+          "mean": 0.6602,
+          "minus_A4": {
+            "n": 100,
+            "difference": 0.041,
+            "low": 0.0205,
+            "high": 0.0655,
+            "p_value": 0.0002,
+            "sd": 0.1155,
+            "minimum_detectable": 0.0324
+          },
+          "added_wait_ms": {
+            "p50": 250.0,
+            "p90": 250.0
+          },
+          "delivered_share": {
+            "core": 0.27,
+            "semanticscholar": 0.19
+          },
+          "worse_than_A4_by_more_than_0.05": 0.03,
+          "worst_loss": -0.1144
+        },
+        "500": {
+          "mean": 0.6606,
+          "minus_A4": {
+            "n": 100,
+            "difference": 0.0415,
+            "low": 0.0182,
+            "high": 0.0679,
+            "p_value": 0.0002,
+            "sd": 0.1304,
+            "minimum_detectable": 0.0365
+          },
+          "added_wait_ms": {
+            "p50": 500.0,
+            "p90": 500.0
+          },
+          "delivered_share": {
+            "core": 0.36,
+            "semanticscholar": 0.28
+          },
+          "worse_than_A4_by_more_than_0.05": 0.09,
+          "worst_loss": -0.2119
+        },
+        "1000": {
+          "mean": 0.6969,
+          "minus_A4": {
+            "n": 100,
+            "difference": 0.0778,
+            "low": 0.0444,
+            "high": 0.1129,
+            "p_value": 0.0002,
+            "sd": 0.1763,
+            "minimum_detectable": 0.0494
+          },
+          "added_wait_ms": {
+            "p50": 972.0,
+            "p90": 1000.0
+          },
+          "delivered_share": {
+            "core": 0.89,
+            "semanticscholar": 0.6
+          },
+          "worse_than_A4_by_more_than_0.05": 0.2,
+          "worst_loss": -0.2216
+        },
+        "1500": {
+          "mean": 0.7087,
+          "minus_A4": {
+            "n": 100,
+            "difference": 0.0895,
+            "low": 0.0533,
+            "high": 0.1283,
+            "p_value": 0.0002,
+            "sd": 0.1933,
+            "minimum_detectable": 0.0541
+          },
+          "added_wait_ms": {
+            "p50": 972.0,
+            "p90": 1500.0
+          },
+          "delivered_share": {
+            "core": 0.95,
+            "semanticscholar": 0.67
+          },
+          "worse_than_A4_by_more_than_0.05": 0.22,
+          "worst_loss": -0.2216
+        },
+        "2000": {
+          "mean": 0.7132,
+          "minus_A4": {
+            "n": 100,
+            "difference": 0.0941,
+            "low": 0.0578,
+            "high": 0.1326,
+            "p_value": 0.0002,
+            "sd": 0.1934,
+            "minimum_detectable": 0.0542
+          },
+          "added_wait_ms": {
+            "p50": 972.0,
+            "p90": 2000.0
+          },
+          "delivered_share": {
+            "core": 0.95,
+            "semanticscholar": 0.78
+          },
+          "worse_than_A4_by_more_than_0.05": 0.2,
+          "worst_loss": -0.2588
+        }
+      },
+      "reranker": {
+        "bound_ms": 1500.0,
+        "note": "taken with eight ranking jobs in parallel: an upper bound on one request's latency (deviation D2)",
+        "by_depth": {
+          "20": {
+            "calls": 400,
+            "p90_ms": 1225.7,
+            "within": true
+          },
+          "30": {
+            "calls": 400,
+            "p90_ms": 1181.3,
+            "within": true
+          },
+          "40": {
+            "calls": 1754,
+            "p90_ms": 710.8,
+            "within": true
+          }
+        }
+      },
+      "held_out_corroboration": {
+        "measured": true,
+        "both_minus_A4_fused_page": {
+          "n": 100,
+          "difference": 0.0339,
+          "low": 0.0057,
+          "high": 0.0622,
+          "p_value": 0.0198,
+          "sd": 0.1463,
+          "minimum_detectable": 0.041
+        }
+      },
+      "depth_curve": {
+        "pages": "policy",
+        "means": {
+          "20": 0.6268,
+          "30": 0.6497,
+          "40": 0.6606
+        },
+        "minus_forty": {
+          "20": {
+            "n": 100,
+            "difference": -0.0338,
+            "low": -0.0498,
+            "high": -0.0186,
+            "p_value": 0.0002,
+            "sd": 0.0799,
+            "minimum_detectable": 0.0224,
+            "holm_adjusted_p": 0.0004
+          },
+          "30": {
+            "n": 100,
+            "difference": -0.0109,
+            "low": -0.023,
+            "high": 0.0006,
+            "p_value": 0.06419,
+            "sd": 0.0596,
+            "minimum_detectable": 0.0167,
+            "holm_adjusted_p": 0.06419
+          }
+        },
+        "chosen": 40
+      },
+      "depth_curve_A4_alone": {
+        "pages": "A4 alone",
+        "means": {
+          "20": 0.5812,
+          "30": 0.5991,
+          "40": 0.6191
+        },
+        "minus_forty": {
+          "20": {
+            "n": 100,
+            "difference": -0.0379,
+            "low": -0.0538,
+            "high": -0.0223,
+            "p_value": 0.0002,
+            "sd": 0.0803,
+            "minimum_detectable": 0.0225,
+            "holm_adjusted_p": 0.0004
+          },
+          "30": {
+            "n": 100,
+            "difference": -0.0201,
+            "low": -0.0322,
+            "high": -0.0087,
+            "p_value": 0.0004,
+            "sd": 0.0593,
+            "minimum_detectable": 0.0166,
+            "holm_adjusted_p": 0.0004
+          }
+        },
+        "chosen": 40
+      }
+    }
+  }
+}

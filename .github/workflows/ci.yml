@@ -337,6 +337,11 @@ jobs:
       - name: Topology decision
         run: uv run --frozen python -m tools.free_stack_topology --split confirm
 
+      # The enrichment work: the arrival-state pages, the delivery window and the rerank depth per
+      # language, from the same committed evidence.
+      - name: Enrichment analysis
+        run: uv run --frozen python -m tools.free_stack_enrichment report --split confirm
+
       - name: Evidence manifest
         run: uv run --frozen python -m tools.free_stack_manifest check
 
@@ -352,6 +357,7 @@ jobs:
             eval/launch/free-stack-v2/blindspots-heldout.json
             eval/launch/free-stack-v2/blindspots-confirm.json
             eval/launch/free-stack-v3/decision-confirm.json
+            eval/launch/free-stack-v3/enrichment-confirm.json
           if-no-files-found: error
 
   build:

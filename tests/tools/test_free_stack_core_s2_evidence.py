@@ -14,6 +14,7 @@ import pytest
 
 from tools import free_stack_blindspots as blindspots
 from tools import free_stack_data as data
+from tools import free_stack_enrichment as enrichment
 from tools import free_stack_explore as explore
 from tools import free_stack_topology as topology
 from tools import free_stack_v2 as campaign
@@ -66,3 +67,21 @@ def test_the_committed_topology_decision_is_what_the_committed_evidence_gives() 
     regenerated = json.dumps(topology.build(CONFIRM), indent=2, ensure_ascii=False) + "\n"
 
     assert regenerated == committed(topology.OUTPUT_DIRECTORY / "decision-confirm.json")
+
+
+def test_the_enrichment_analysis_names_the_documents_it_was_made_under() -> None:
+    """The pre-registration is frozen and the deviations append-only: the output records the
+    fingerprint of each, so a deviation entered after the analysis means it is run again."""
+    document = json.loads(enrichment.output_path(CONFIRM).read_text(encoding="utf-8"))
+
+    assert document["preregistration"] == fingerprint(enrichment.PREREGISTRATION)
+    assert document["deviations"] == fingerprint(enrichment.DEVIATIONS)
+
+
+@pytest.mark.timeout(1500)
+def test_the_committed_enrichment_analysis_is_what_the_committed_evidence_gives() -> None:
+    """The prefix check, the arrival states' scores, the grace curve and the depth curves — every
+    figure the report quotes — from the recorded lists, timings, rankings and grades."""
+    regenerated = json.dumps(enrichment.build(CONFIRM), indent=2, ensure_ascii=False) + "\n"
+
+    assert regenerated == committed(enrichment.output_path(CONFIRM))

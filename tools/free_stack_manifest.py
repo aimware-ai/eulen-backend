@@ -60,6 +60,8 @@ V2_PATTERNS: Final[tuple[str, ...]] = (
     "eval/papers/FREE_STACK_HELDOUT_PREREGISTRATION.md",
     "eval/papers/FREE_STACK_CORE_S2_PREREGISTRATION.md",
     "eval/papers/FREE_STACK_CORE_S2_DEVIATIONS.md",
+    "eval/papers/FREE_STACK_ENRICHMENT_PREREGISTRATION.md",
+    "eval/papers/FREE_STACK_ENRICHMENT_DEVIATIONS.md",
     "eval/papers/free-stack-v2/*.json*",
     "eval/papers/free-stack-v2/*.gz",
     "eval/papers/free-stack-v2/aborted/*.jsonl",

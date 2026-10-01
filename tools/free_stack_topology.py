@@ -74,7 +74,7 @@ LANGUAGES: Final[tuple[str, ...]] = ("ar", "en")
 
 def attempts_allowed(provider: str) -> int:
     """How many tries the plan table gives `provider` (1 where no plan names it)."""
-    for table in (plans.PRIMARY, plans.NATIVE, plans.PARKED):
+    for table in (plans.PRIMARY, plans.NATIVE, plans.ENRICHMENT, plans.PARKED):
         for policy in table:
             if policy.provider == provider:
                 return policy.attempts
