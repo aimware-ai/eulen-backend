@@ -1,0 +1,49 @@
+{
+  "wrote": [
+    "/home/runner/work/eulen-backend/eulen-backend/eval/economics/holds/calls.jsonl",
+    "/home/runner/work/eulen-backend/eulen-backend/eval/economics/holds/turns.jsonl"
+  ],
+  "split": "all",
+  "dials": [
+    "low",
+    "medium",
+    "high"
+  ],
+  "languages": [
+    "en",
+    "ar"
+  ],
+  "scenarios": 18,
+  "units": 108,
+  "turns_indexed": 324,
+  "calls_collected": 1479,
+  "calls_refused": 0,
+  "seed": 20260921,
+  "concurrency": 10,
+  "provider": "deepinfra",
+  "service_tier": "standard",
+  "model": "deepseek-ai/DeepSeek-V4-Flash-0731",
+  "revision": {
+    "commit": "d0fa8485223ab3fdfa9b684fab33fab1d2b566fd",
+    "dirty": false
+  },
+  "configuration": {
+    "context_budget_tokens": 262144,
+    "output_bounds": {
+      "low": 16000,
+      "medium": 32000,
+      "high": 48000,
+      "max": 64000
+    },
+    "ladder": {
+      "internal": "low",
+      "low": "medium",
+      "medium": "high",
+      "high": "max"
+    },
+    "embedding_model": "BAAI/bge-m3",
+    "visual_embedding_model": "nvidia/llama-nemotron-embed-vl-1b-v2",
+    "retrieval_reranker_model": "Qwen/Qwen3-Reranker-0.6B"
+  },
+  "failures": []
+}

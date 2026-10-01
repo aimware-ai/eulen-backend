@@ -592,6 +592,16 @@ records a re-measurement carries the downloaded files unchanged. It needs the re
 `INFERENCE_API_KEY` and `WEB_SEARCH_API_KEY`; every other setting it runs with is in the job. The
 same commands run locally with `--env-file .env` and `--directory <outside the repository>`.
 
+**The measurement in force** — 2026-10-01, CI run 36799037141, from commit `d0fa848`: 108 units
+(18 scenarios × English and Arabic × the three dials), 324 turns, no unit failed, DeepInfra
+`deepseek-ai/DeepSeek-V4-Flash-0731` at the `standard` tier, concurrency 10. Holds at the catalog
+price then in force: Low 4, Medium 5, High 6 credits, retention 1; 3, 5 and 2 of 108 turns cost more
+than their hold. It replaced the 2026-09-22 record (3 / 3 / 5), which had been measured before the
+prompt layout moved passages behind the history (`49d9e21`) and before memory work that followed
+it: the layout change lowered what a turn costs, and what came after raised it by more, so the old
+holds sat below the traffic rather than above it. The superseded evidence is in history, and
+`eval/economics/{calls,turns}.jsonl` remain as the credit-model report's source.
+
 **A record belongs to a served model, and a served model is `INFERENCE_PROVIDER` ×
 `INFERENCE_MODEL` × `INFERENCE_SERVICE_TIER`** — the key of the price catalog. One record per key
 (`calibration/<provider>/<tier>/<model>.json`); a model with none is held at its hard bounds,
