@@ -304,11 +304,14 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen --all-groups
 
+      # The two v1 reports stamp the time they ran (`_at`), and the manifest pins their committed
+      # bytes, so they are recomputed into the runner's temp directory: the run proves they still
+      # compute from the committed evidence without rewriting the pinned files the check below holds.
       - name: Production-order record
-        run: uv run --frozen python -m tools.free_stack_production report
+        run: uv run --frozen python -m tools.free_stack_production report --out "$RUNNER_TEMP/free_stack_production.json"
 
       - name: Provider-contribution record
-        run: uv run --frozen python -m tools.free_stack_contribution report
+        run: uv run --frozen python -m tools.free_stack_contribution report --out "$RUNNER_TEMP/free_stack_contribution.json"
 
       # The held-out round's reports (C4), regenerated from the committed evidence and stamped
       # with the latest run they read, so the bytes are the bytes the commit carries. The manifest
