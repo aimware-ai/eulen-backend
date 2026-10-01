@@ -341,3 +341,48 @@ def test_attempts_allowed_is_the_plan_tables(provider: str) -> None:
     expected = {"semanticscholar": 3, "core": 1, "openalex": 1}[provider]
 
     assert topology.attempts_allowed(provider) == expected
+
+
+# ------------------------------------------------------------------ the evidence's own record ---
+
+
+def test_a_redone_providers_old_cells_are_not_part_of_the_operational_record(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    from tests.tools.v2 import event, write_lines
+    from tools import free_stack_data as data
+
+    monkeypatch.setattr(data, "ROOT", tmp_path / "v2")
+    old = {**event("q1", "core", arm="added-en"), "started_at": "2026-10-01T00:00:00+00:00"}
+    new = {**event("q1", "core", arm="added-en"), "started_at": "2026-10-01T02:00:00+00:00"}
+    other = {**event("q1", "openalex", arm="added-en"), "started_at": "2026-10-01T00:00:00+00:00"}
+    refused_then_asked = {
+        **event("q2", "semanticscholar", arm="added-en"),
+        "started_at": "2026-10-01T00:00:00+00:00",
+    }
+    write_lines(data.calls_path(data.Split.HELD_OUT), [old, other, refused_then_asked, new])
+    headers = [
+        {
+            "kind": "run",
+            "stage": "discover",
+            "split": "heldout",
+            "started_at": "2026-10-01T00:00:00+00:00",
+            "inputs": {"redo": ""},
+        },
+        {
+            "kind": "run",
+            "stage": "discover",
+            "split": "heldout",
+            "started_at": "2026-10-01T01:00:00+00:00",
+            "inputs": {"redo": "core"},
+        },
+    ]
+    write_lines(data.runs_path(), headers)
+
+    kept = topology.current_events(data.Split.HELD_OUT)
+
+    assert [(e["provider"], e["started_at"][11:13]) for e in kept] == [
+        ("openalex", "00"),
+        ("semanticscholar", "00"),
+        ("core", "02"),
+    ]

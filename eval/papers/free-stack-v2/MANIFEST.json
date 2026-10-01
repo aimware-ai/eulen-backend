@@ -93,20 +93,55 @@
     }
   },
   "v2": {
+    "eval/launch/free-stack-v2/blindspots-confirm.json": {
+      "bytes": 6397,
+      "lines": 240,
+      "sha256": "c26a7772a7cfb0a39fb9d45fdd85c17233fbf34f37c233acffc2af82790ef364"
+    },
+    "eval/launch/free-stack-v2/blindspots-heldout.json": {
+      "bytes": 6300,
+      "lines": 236,
+      "sha256": "f64a25f078fc7b794cfa8973ed8c8055aded2cd11e2a390b8efb27b981fa07ee"
+    },
     "eval/launch/free-stack-v2/decision.json": {
-      "bytes": 35386,
-      "lines": 1315,
-      "sha256": "25b2a775d83841a0960e2834310a3d9fed746e2455ea30ac06ef1d887db24edc"
+      "bytes": 35834,
+      "lines": 1325,
+      "sha256": "8fa184fe71312ecb126b8aa99f2f09f3643e2f3bedd11bce98f7eae57c9a3cc2"
     },
     "eval/launch/free-stack-v2/heldout.json": {
       "bytes": 102785,
       "lines": 4193,
-      "sha256": "35afd4f67bba0a15f39d4facaeefe84104cf68d3a4085f44b2c929a2502fd525"
+      "sha256": "4977070d02653e74297f3004c3f838b8f720b963c4f7b69bcf1d00526008aab8"
     },
     "eval/launch/free-stack-v2/tuning.json": {
       "bytes": 5090,
       "lines": 199,
       "sha256": "93ded01c4d59c4c80fb325df94922d416e120469007827fb8be198b88b363bdc"
+    },
+    "eval/launch/free-stack-v3/decision-confirm.json": {
+      "bytes": 26713,
+      "lines": 903,
+      "sha256": "2256e416799b5f68df5f04fb78d4ce66f548e10bc474ee3d964af07232c596f5"
+    },
+    "eval/launch/free-stack-v3/explore-heldout.json": {
+      "bytes": 1321935,
+      "lines": 56134,
+      "sha256": "7f7aa535ba99e1842d345a44b5344141a3651d2dc0da598d2d9a80772c5e6431"
+    },
+    "eval/launch/free-stack-v3/shortlist.json": {
+      "bytes": 11544,
+      "lines": 250,
+      "sha256": "2fd90f235d4aa9e1dfcf9bf7e154e7a4a5ebcad3b1317fcfdf2ceaf66d88a12d"
+    },
+    "eval/papers/FREE_STACK_CORE_S2_DEVIATIONS.md": {
+      "bytes": 4924,
+      "lines": 51,
+      "sha256": "51eb25c393dbebb874cb1457351214a4dec6f2fb61e642e5f0fbce0d530cd5a0"
+    },
+    "eval/papers/FREE_STACK_CORE_S2_PREREGISTRATION.md": {
+      "bytes": 17020,
+      "lines": 159,
+      "sha256": "6e992f1c9d1febc5cef7aa8e2c9e5e5141bec41455f3a8891bf430430f0eb5ca"
     },
     "eval/papers/FREE_STACK_HELDOUT_PREREGISTRATION.md": {
       "bytes": 20814,
@@ -118,15 +153,30 @@
       "lines": 132,
       "sha256": "9d47d49b7171ced00688cebcfdd7713061e4ecde71002768b00c9a373c302245"
     },
+    "eval/papers/free-stack-v2/calls-confirm.jsonl": {
+      "bytes": 18348133,
+      "lines": 2147,
+      "sha256": "97d6d46b869d6735842675e2b0f8a59fd18b4fc27a83f9acce35bd8781b41bc4"
+    },
     "eval/papers/free-stack-v2/calls-heldout.jsonl": {
-      "bytes": 13652032,
-      "lines": 3304,
-      "sha256": "ec2515d0e8406219c3ff579a7a111468b758c0f2caf73ac849d00874f509d5f7"
+      "bytes": 19574803,
+      "lines": 4173,
+      "sha256": "9ee94d4e7fa9cb85f604e0a47155fdd546c9a72f6de635d443c7702dd01aae8c"
     },
     "eval/papers/free-stack-v2/gates.jsonl": {
       "bytes": 9468,
       "lines": 16,
       "sha256": "fa8d1aaaf944f9afccab00790b73abc718d449a30626d5773e74b5c07e988810"
+    },
+    "eval/papers/free-stack-v2/grades-confirm-added.jsonl": {
+      "bytes": 6392951,
+      "lines": 21160,
+      "sha256": "e23ede94281a0b6ed15222855745c23f099cc7dd1a41aea0d4b6844438cac644"
+    },
+    "eval/papers/free-stack-v2/grades-heldout-added.jsonl": {
+      "bytes": 2608557,
+      "lines": 8622,
+      "sha256": "cd574b37bf5b7c7f227d90e1c76cd83dd75fd0c63bb22487f848f68be004ac81"
     },
     "eval/papers/free-stack-v2/grades-heldout-close-out.jsonl": {
       "bytes": 2948675,
@@ -143,10 +193,25 @@
       "lines": 129,
       "sha256": "c8115016884ac879c9a69a40827d6b5dc7d6e1ff55253e84584e115efd6d678e"
     },
+    "eval/papers/free-stack-v2/ranked-lattice-confirm-added.jsonl": {
+      "bytes": 5859467,
+      "lines": 4600,
+      "sha256": "93d238a201305efd1862e601210639cd4b51f4c08f69a11bc6a52d5c8b6dec78"
+    },
+    "eval/papers/free-stack-v2/ranked-lattice-heldout-added.jsonl": {
+      "bytes": 7090690,
+      "lines": 5700,
+      "sha256": "7ea18516898a7749d46a1594a7f6b9a5fd1bf865e1536428a066fd11a6f69153"
+    },
     "eval/papers/free-stack-v2/ranked-lattice-heldout.jsonl": {
       "bytes": 3120533,
       "lines": 2424,
       "sha256": "777fb23b369a492b543d50a5c5e80172192745d996a875d15bcfe352733ce7ce"
+    },
+    "eval/papers/free-stack-v2/router-confirm.jsonl": {
+      "bytes": 231276,
+      "lines": 200,
+      "sha256": "1bfc6fbbcc5c15c652efffffbf10281baced1999d8a89fd2e4c5f0fb1d8fb605"
     },
     "eval/papers/free-stack-v2/router-heldout.jsonl": {
       "bytes": 225178,
@@ -159,9 +224,29 @@
       "sha256": "401829b0a4f510a93ba39585e56756fe1e53387cb4fb4fcba66342a701612edb"
     },
     "eval/papers/free-stack-v2/runs.jsonl": {
-      "bytes": 63193,
-      "lines": 46,
-      "sha256": "573532940588dec4c8bf3710e1271a9b72e4a41b2c147e607983f60c593cd734"
+      "bytes": 97877,
+      "lines": 68,
+      "sha256": "3f14d397a22a5413cb37c8ff39c99f5859d2c66b407f558112c524301b5d3485"
+    },
+    "eval/papers/free-stack-v2/works-confirm-added-reranked.jsonl.gz": {
+      "bytes": 3840277,
+      "sha256": "ee4224f4547cbd91fb6570bebc68eeca910ca4e3242d30df89b703db3c4c8c68"
+    },
+    "eval/papers/free-stack-v2/works-confirm-added.jsonl.gz": {
+      "bytes": 8474969,
+      "sha256": "6b7db7f83c75707c9e891d4751ce7b75f5e97a8e0178d2e3ceebc31932199a09"
+    },
+    "eval/papers/free-stack-v2/works-confirm-deep.jsonl.gz": {
+      "bytes": 112887,
+      "sha256": "bf09b114f30c4532a00994089800ecbdb676524fcedfdbb518e9efc2a87f8a80"
+    },
+    "eval/papers/free-stack-v2/works-heldout-added-reranked.jsonl.gz": {
+      "bytes": 2436573,
+      "sha256": "aa3c2732fea79f638885db79163d150bc943a48b4b380ecfa29f9896c895df30"
+    },
+    "eval/papers/free-stack-v2/works-heldout-added.jsonl.gz": {
+      "bytes": 2628343,
+      "sha256": "53b1b28f4c26017b0320c2dc8d5c4621b925763db00abc84a73fbfd47b9bf2b8"
     },
     "eval/papers/free-stack-v2/works-heldout-lattice-english-rest.jsonl.gz": {
       "bytes": 5183,
@@ -188,6 +273,16 @@
       "bytes": 41898,
       "lines": 1417,
       "sha256": "f8bfed822083b3d543b6458f141b136c01fcf77bc7863bc513ac680fefc5a039"
+    },
+    "eval/websearch/queries-v3.freeze.json": {
+      "bytes": 520,
+      "lines": 9,
+      "sha256": "61a0da2d184fe117bcd3fb82c2d1f5fb27de86d24fa9a2a4793ea90f01bdabf2"
+    },
+    "eval/websearch/queries-v3.json": {
+      "bytes": 42410,
+      "lines": 1418,
+      "sha256": "fc4627c3466fb1e1848659e68bfd4a1f514f581a1cdd9f14bbc1878775567241"
     }
   }
 }

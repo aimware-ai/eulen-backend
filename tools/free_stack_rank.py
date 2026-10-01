@@ -49,6 +49,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, Final
 
 import httpx2
@@ -402,12 +403,23 @@ def query_for(variant: str, text: str, terms: Sequence[str]) -> str:
     return text
 
 
+def destination(split_: data.Split, config: str) -> Path:
+    """Where a configuration's ranked line is recorded: the larger family's (`F:` names) go to the
+    later close-out's file, so the language-agnostic decision's candidate set stays the one it was
+    chosen from."""
+    if config.startswith(lattice.FAMILY_PREFIX):
+        return data.added_ranked_path(split_)
+    return data.lattice_ranked_path(split_)
+
+
 def lattice_settled(split_: data.Split) -> set[tuple[str, str, str]]:
     """The `(config, variant, query)` triples whose latest ranking had every rerank call reorder."""
     latest: dict[tuple[str, str, str], dict[str, Any]] = {}
-    for event in data.load_events(data.lattice_ranked_path(split_)):
-        if event.get("kind") == "ranked":
-            latest[(str(event["config"]), str(event["variant"]), str(event["query_id"]))] = event
+    for path in data.lattice_ranked_paths(split_, added=True):
+        for event in data.load_events(path):
+            if event.get("kind") == "ranked":
+                key = (str(event["config"]), str(event["variant"]), str(event["query_id"]))
+                latest[key] = event
     return {
         triple
         for triple, event in latest.items()
@@ -541,7 +553,7 @@ async def run_lattice(
                                 variant=variant,
                             )
                             append(
-                                data.lattice_ranked_path(split_),
+                                destination(split_, name),
                                 [
                                     {
                                         "kind": "ranked",

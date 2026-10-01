@@ -110,6 +110,7 @@ POOL_STAGES: Final[tuple[str, ...]] = (
     "-reranked",
     "-added",
     "-added-reranked",
+    "-deep",
 )
 """The graded pool's files, in the order they were added. The first is the held-out round's; each
 later one holds only works the earlier ones did not, so once a file is committed it is never
@@ -148,11 +149,39 @@ def close_out_grades_path(split: Split) -> Path:
     return ROOT / f"grades-{split.value}-close-out.jsonl"
 
 
-def grades_paths(split: Split) -> tuple[Path, ...]:
-    """Every grades file that exists, earliest first."""
-    return tuple(
-        path for path in (grades_path(split), close_out_grades_path(split)) if path.exists()
-    )
+def added_grades_path(split: Split) -> Path:
+    """The grades the CORE / Semantic Scholar close-out added (see its pre-registration).
+
+    A file of its own, like `close_out_grades_path` before it, so the language-agnostic close-out's
+    decision — whose nDCG is normalised by the pool of graded works — is computed from the pool it
+    was published with. The pool grew when the new sources' pages were graded, which moves every
+    score's ideal; that is a property of the pool, and the earlier decision keeps the one it was
+    made on.
+    """
+    return ROOT / f"grades-{split.value}-added.jsonl"
+
+
+def grades_paths(split: Split, *, added: bool = False) -> tuple[Path, ...]:
+    """Every grades file that exists, earliest first. `added` includes the later close-out's."""
+    wanted = [grades_path(split), close_out_grades_path(split)]
+    if added:
+        wanted.append(added_grades_path(split))
+    return tuple(path for path in wanted if path.exists())
+
+
+def added_ranked_path(split: Split) -> Path:
+    """The ranking stage's orders for the larger family (CORE / Semantic Scholar close-out) and the
+    deeper shortlist: a file of its own, so the earlier decision's candidate set is the one it chose
+    from."""
+    return ROOT / f"ranked-lattice-{split.value}-added.jsonl"
+
+
+def lattice_ranked_paths(split: Split, *, added: bool = False) -> tuple[Path, ...]:
+    """Every lattice ranking file that exists, earliest first."""
+    wanted = [lattice_ranked_path(split)]
+    if added:
+        wanted.append(added_ranked_path(split))
+    return tuple(path for path in wanted if path.exists())
 
 
 def ranked_path(split: Split) -> Path:
@@ -416,10 +445,14 @@ def load_grades(path: Path) -> dict[tuple[str, str], int]:
     }
 
 
-def load_all_grades(split: Split) -> dict[tuple[str, str], int]:
-    """The held-out round's grades and the close-out's together; the latest line for a pair wins."""
+def load_all_grades(split: Split, *, added: bool = False) -> dict[tuple[str, str], int]:
+    """The held-out round's grades and the close-out's together; the latest line for a pair wins.
+
+    `added` also reads the later close-out's, which only the analyses that score the larger family
+    do: the earlier decision is computed from the pool it was published with.
+    """
     merged: dict[tuple[str, str], int] = {}
-    for path in grades_paths(split):
+    for path in grades_paths(split, added=added):
         merged.update(load_grades(path))
     return merged
 
@@ -620,6 +653,8 @@ __all__ = [
     "Signals",
     "Split",
     "WorkRef",
+    "added_grades_path",
+    "added_ranked_path",
     "calls_path",
     "chunks",
     "close_out_grades_path",
@@ -627,6 +662,7 @@ __all__ = [
     "grades_path",
     "grades_paths",
     "lattice_ranked_path",
+    "lattice_ranked_paths",
     "load_all_grades",
     "load_calls",
     "load_events",

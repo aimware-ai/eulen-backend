@@ -360,6 +360,8 @@ async def test_the_run_header_pins_the_code_the_inputs_and_the_machine_label(
         "openalex": True,
         "springer": True,
         "pubmed": True,
+        "core": True,
+        "semanticscholar": True,
         "contact_email": True,
     }
     assert {e["run"] for e in events()} == {header["run"]}
@@ -909,6 +911,7 @@ def test_the_pool_stages_are_named_in_the_order_they_were_added() -> None:
         "-reranked",
         "-added",
         "-added-reranked",
+        "-deep",
     )
     stage = data.works_path(data.Split.HELD_OUT, "-lattice")
     assert stage.name == "works-heldout-lattice.jsonl.gz"
@@ -980,9 +983,10 @@ async def test_the_close_out_grades_its_own_file_and_leaves_the_rounds_alone(
     )
 
     assert data.grades_path(data.Split.HELD_OUT).read_text(encoding="utf-8") == ""
-    written = data.load_events(data.close_out_grades_path(data.Split.HELD_OUT))
+    written = data.load_events(data.added_grades_path(data.Split.HELD_OUT))
     assert {e["query_id"] for e in written} == {"ho-en-001"}
-    merged = data.load_all_grades(data.Split.HELD_OUT)
+    assert not data.close_out_grades_path(data.Split.HELD_OUT).exists()
+    merged = data.load_all_grades(data.Split.HELD_OUT, added=True)
     assert merged and all(pair[0] == "ho-en-001" for pair in merged)
 
 

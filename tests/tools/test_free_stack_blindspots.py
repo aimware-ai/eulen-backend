@@ -1,19 +1,15 @@
-"""The blind-spot analysis: its arithmetic, and that its committed output is the evidence's.
+"""The blind-spot analysis: its arithmetic.
 
 The decomposition is a claim about where a retrieval plan loses — coverage, reach or ranking — and
 it decides what the next piece of work is, so each of its pieces is held to a case small enough to
-check by hand, and the committed figures to a byte-for-byte reproduction.
+check by hand. The committed figures are reproduced in `test_free_stack_core_s2_evidence.py`.
 """
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
-
 import pytest
 
 from tools import free_stack_blindspots as blindspots
-from tools import free_stack_data as data
 from tools.free_stack_metrics import Grades
 
 
@@ -56,16 +52,3 @@ def test_a_struggling_question_is_classified_by_the_first_place_it_lost_the_work
 def test_a_mean_of_no_rows_is_absent_not_zero() -> None:
     assert blindspots.mean_of([], "ndcg") is None
     assert blindspots.mean_of([{"ndcg": 0.25}, {"ndcg": 0.75}], "ndcg") == 0.5
-
-
-def test_the_committed_analysis_is_what_the_committed_evidence_gives(tmp_path: Path) -> None:
-    """Regenerated from the recorded lists, the pool and the grades, byte for byte."""
-    from tools import free_stack_v2 as campaign
-
-    document = blindspots.analyse(
-        data.Split.HELD_OUT, now_year=campaign.discovery_year(data.Split.HELD_OUT)
-    )
-    regenerated = json.dumps(document, indent=2, ensure_ascii=False) + "\n"
-
-    committed = blindspots.output_path(data.Split.HELD_OUT).read_text(encoding="utf-8")
-    assert regenerated == committed.replace("\r\n", "\n")

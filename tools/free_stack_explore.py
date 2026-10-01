@@ -373,7 +373,7 @@ def score(split_: data.Split) -> dict[str, Any]:
     from tools import free_stack_v2 as campaign
 
     calls = data.load_calls(data.calls_path(split_))
-    grades = Grades(data.load_all_grades(split_))
+    grades = Grades(data.load_all_grades(split_, added=True))
     now_year = campaign.discovery_year(split_)
     languages: dict[str, Any] = {}
     for language in split.LANGUAGES:
@@ -427,7 +427,7 @@ def build_shortlist(split_: data.Split) -> dict[str, Any]:
     from tools import free_stack_decide as decide
 
     explored = json.loads(output_path(split_, "explore").read_text(encoding="utf-8"))
-    evidence = decide.load_evidence(split_)
+    evidence = decide.load_evidence(split_, added=True)
     languages: dict[str, Any] = {}
     chosen: dict[str, list[str]] = {}
     for language in ("ar", "en"):

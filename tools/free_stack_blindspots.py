@@ -109,7 +109,7 @@ def classify(
 def analyse(split_: data.Split, *, now_year: int) -> dict[str, Any]:
     queries = {row.id: row for row in campaign.load_queries(split_)}
     calls = data.load_calls(data.calls_path(split_))
-    grades = Grades(data.load_all_grades(split_))
+    grades = Grades(data.load_all_grades(split_, added=True))
     incomplete = grades.incomplete()
     works = campaign.load_works(split_)
     resolver = LanguageResolver(

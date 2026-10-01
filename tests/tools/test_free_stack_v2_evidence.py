@@ -35,11 +35,13 @@ TEXT_EVIDENCE = sorted(
 
 SECRET_SHAPES = (
     re.compile(r"api[_-]?key", re.IGNORECASE),
-    re.compile(r"authorization", re.IGNORECASE),
+    re.compile(r"[\"']authorization[\"']\s*:", re.IGNORECASE),
     re.compile(r"bearer\s", re.IGNORECASE),
     re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+"),
 )
-"""What a credential, a contact address or an auth header looks like in text."""
+"""What a credential, a contact address or an auth header looks like in text. The header is the
+quoted key a recorded header would be (a paper titled "... Authorization Scheme" is not one); its
+value is caught by `bearer`."""
 
 HELD_OUT = Split.HELD_OUT
 
@@ -49,9 +51,17 @@ PUBLISHED: dict[str, str] = {
     "ranked-heldout.jsonl": "c8115016884ac879c9a69a40827d6b5dc7d6e1ff55253e84584e115efd6d678e",
     "router-heldout.jsonl": "59b810bd3e9c4a5a5eac6b30feb6d28859e5adb47eded2a3030ec346eff0dec0",
     "works-heldout.jsonl.gz": "ee11d8898576cb81ba56427fd5caa93e550169f5b5a9c64c50f220868e1c1130",
+    "grades-heldout-close-out.jsonl": (
+        "fea1ece1f66c92af4d550579e806a402752daa2b57b96d95bc6625c7244ba097"
+    ),
+    "ranked-lattice-heldout.jsonl": (
+        "777fb23b369a492b543d50a5c5e80172192745d996a875d15bcfe352733ce7ce"
+    ),
 }
-"""The held-out round's evidence files as they were published (commit `1da6b30`). The close-out adds
-to the round and never rewrites it, and these digests are what hold it to that."""
+"""The held-out round's evidence files as they were published (commit `1da6b30`), and the C4
+close-out's grades and ranked pages as they were when it closed (commit `7db663c`). Later work adds
+to them in files of its own (`*-added.jsonl`) and never rewrites them: the C4 decision is computed
+from the pool it was published with, and these digests are what hold it to that."""
 
 PUBLISHED_CALLS_LINES = 3132
 PUBLISHED_CALLS_SHA256 = "6715eaad84aba97e1710ddfb4759cfc4e7d9fd0e073fa568452c13f28c12fd7c"
@@ -84,7 +94,7 @@ def test_the_rounds_calls_file_was_only_appended_to() -> None:
     published = b"".join(lines[:PUBLISHED_CALLS_LINES])
     assert hashlib.sha256(published).hexdigest() == PUBLISHED_CALLS_SHA256
     for line in lines[PUBLISHED_CALLS_LINES:]:
-        # The only things appended: the close-out's English arm, and the CORE / Semantic Scholar arms.
+        # The only things appended: the close-out's English arm and the CORE / S2 arms.
         assert json.loads(line)["arm"] in {"english", "added-en", "added-ar"}
 
 
@@ -274,7 +284,7 @@ def test_the_plan_production_runs_is_the_plan_the_decision_chose() -> None:
     parked = {policy.provider for policy in plans.PARKED}
 
     assert consulted == chosen_by_language
-    assert parked == set(data.PROVIDERS) - chosen
+    assert parked == {*data.PROVIDERS, *data.ADDED_PROVIDERS} - chosen
     assert document["D1_language_agnostic_retrieval"] is True
 
 

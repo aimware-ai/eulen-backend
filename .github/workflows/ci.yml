@@ -324,6 +324,16 @@ jobs:
       - name: Language-agnostic decision
         run: uv run --frozen python -m tools.free_stack_decide --split heldout
 
+      # The CORE / Semantic Scholar close-out: where the plan loses (both sets), and the joint
+      # topology decision on the sealed set, from the committed evidence.
+      - name: Blind-spot analysis
+        run: |
+          uv run --frozen python -m tools.free_stack_blindspots --split heldout
+          uv run --frozen python -m tools.free_stack_blindspots --split confirm
+
+      - name: Topology decision
+        run: uv run --frozen python -m tools.free_stack_topology --split confirm
+
       - name: Evidence manifest
         run: uv run --frozen python -m tools.free_stack_manifest check
 
@@ -336,6 +346,9 @@ jobs:
             eval/launch/free-stack-v2/heldout.json
             eval/launch/free-stack-v2/tuning.json
             eval/launch/free-stack-v2/decision.json
+            eval/launch/free-stack-v2/blindspots-heldout.json
+            eval/launch/free-stack-v2/blindspots-confirm.json
+            eval/launch/free-stack-v3/decision-confirm.json
           if-no-files-found: error
 
   build:

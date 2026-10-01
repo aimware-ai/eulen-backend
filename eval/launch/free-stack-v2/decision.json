@@ -518,9 +518,9 @@
   "provenance": {
     "inputs": {
       "calls": {
-        "lines": 3304,
+        "lines": 4173,
         "path": "eval/papers/free-stack-v2/calls-heldout.jsonl",
-        "sha256": "ec2515d0e8406219c3ff579a7a111468b758c0f2caf73ac849d00874f509d5f7"
+        "sha256": "9ee94d4e7fa9cb85f604e0a47155fdd546c9a72f6de635d443c7702dd01aae8c"
       },
       "grades0": {
         "lines": 14530,
@@ -551,6 +551,16 @@
         "lines": 64605,
         "path": "eval/papers/free-stack-v2/works-heldout.jsonl.gz",
         "sha256": "e2531f2fbe4f9b8ff40f0c6a8da71c2f544ab3b462a395b1e8746ef65df44af6"
+      },
+      "works-added": {
+        "lines": 19927,
+        "path": "eval/papers/free-stack-v2/works-heldout-added.jsonl.gz",
+        "sha256": "d89227fc52ca1068707326fb822316822b382ee62269521d188ac30518d7eb4e"
+      },
+      "works-added-reranked": {
+        "lines": 17656,
+        "path": "eval/papers/free-stack-v2/works-heldout-added-reranked.jsonl.gz",
+        "sha256": "a661d9128e14420c05631eb7726a2371a07cdbfcc36cfa3bc08ad41290a8e37a"
       },
       "works-lattice": {
         "lines": 12268,

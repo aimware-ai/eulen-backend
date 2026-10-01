@@ -470,12 +470,40 @@ def reranked_matrix(
     return vectors, kept, disciplines
 
 
+def current_events(part: data.Split) -> list[dict[str, Any]]:
+    """The split's call events, less those a `discover --redo` superseded.
+
+    A provider redone after its integration was corrected has its old cells kept in the file and its
+    new ones appended; the old ones describe code that no longer exists (CORE's numeric-id defect
+    shaped its lists, not its timing, but the evidence should say what it is evidence of), so they
+    are not part of the operational record. Cells re-asked for being refused are *not* superseded:
+    the first attempt's refusal is exactly what availability measures.
+    """
+    redone: dict[str, str] = {}
+    for header in data.load_events(data.runs_path()):
+        if header.get("stage") != "discover" or header.get("split") != part.value:
+            continue
+        for provider in str((header.get("inputs") or {}).get("redo") or "").split(","):
+            if provider:
+                started = str(header["started_at"])
+                redone[provider] = min(started, redone.get(provider, started))
+    return [
+        event
+        for event in data.load_events(data.calls_path(part))
+        if event.get("kind") == "call"
+        and not (
+            str(event["provider"]) in redone
+            and str(event.get("started_at") or "") < redone[str(event["provider"])]
+        )
+    ]
+
+
 def build(split_: data.Split) -> dict[str, Any]:
     shortlist = json.loads(explore.shortlist_path().read_text(encoding="utf-8"))["languages"]
     names = {language: list(shortlist[language]["shortlist"]) for language in LANGUAGES}
     events: list[dict[str, Any]] = []
     for part in (data.Split.HELD_OUT, split_):
-        events.extend(e for e in data.load_events(data.calls_path(part)) if e.get("kind") == "call")
+        events.extend(current_events(part))
     card = scorecard(events)
     capacities = decide.capacity(
         {
@@ -485,7 +513,7 @@ def build(split_: data.Split) -> dict[str, Any]:
     )
     verdicts = gates(card, capacities)
     eligible = eligible_providers(verdicts)
-    evidence = decide.load_evidence(split_)
+    evidence = decide.load_evidence(split_, added=True)
     vectors, kept, disciplines = reranked_matrix(evidence, names)
     candidates = joint_plans(names["ar"], names["en"])
     shipping = explore.shipping("ar").name
@@ -499,6 +527,106 @@ def build(split_: data.Split) -> dict[str, Any]:
         "shipping": shipping,
         "operations": {"scorecard": card, "capacity": capacities, "gates": verdicts},
         "decision": result,
+        "if_the_gates_were_waived": waived(candidates, vectors, disciplines, card, shipping),
+        "rerank_depth": rerank_depth(evidence, candidates, result.get("chosen") or shipping),
+    }
+
+
+DEPTH_TIMEOUT_SHARE: Final = 0.5
+"""§10: the reranker's p90 at the deeper shortlist must stay under this share of its timeout."""
+
+
+def rerank_depth(
+    evidence: decide.Evidence, candidates: Sequence[Plan], chosen: str
+) -> dict[str, Any]:
+    """§10: the chosen plan reranked at forty and at eighty candidates, per language.
+
+    The deeper shortlist replaces the shipping one only if the lower 95 % bound of (80 - 40) is
+    above zero in **both** languages and the reranker's p90 at eighty stays within
+    `DEPTH_TIMEOUT_SHARE` of its timeout (`retrieval_reranker_timeout_seconds`). Queries are those
+    with both pages graded.
+    """
+    plan = next((p for p in candidates if p.name == chosen), None)
+    if plan is None:
+        return {"measured": False, "reason": "no plan was chosen"}
+    from config import Environment, load_settings
+
+    timeout_ms = load_settings(Environment.TEST).retrieval_reranker_timeout_seconds * 1000.0
+    section: dict[str, Any] = {"measured": True, "plan": chosen, "languages": {}}
+    adopt = True
+    for language, config in (("ar", plan.arabic), ("en", plan.english)):
+        ids = evidence.ids(language)
+        base = decide.reranked_vectors(evidence, ids, config.name, "question") or {}
+        deep = decide.reranked_vectors(evidence, ids, config.name, "deep") or {}
+        shared = [q for q in ids if q in base and q in deep]
+        if len(shared) < 2:
+            section["languages"][language] = {"measured": False}
+            adopt = False
+            continue
+        gap = stats.paired_bootstrap(
+            [float(evidence.grades.score(q, deep[q]).get(PRIMARY)) for q in shared],
+            [float(evidence.grades.score(q, base[q]).get(PRIMARY)) for q in shared],
+            seed=SEED,
+        )
+        latencies = [
+            float(call["latency_ms"])
+            for q in shared
+            for call in evidence.ranked[(config.name, "deep", q)].get("rerank_calls") or ()
+            if call.get("outcome") == "reordered" and call.get("latency_ms") is not None
+        ]
+        p90 = stats.quantile(latencies, 0.9) if latencies else None
+        within = p90 is not None and p90 <= timeout_ms * DEPTH_TIMEOUT_SHARE
+        section["languages"][language] = {
+            "configuration": config.name,
+            "measured": True,
+            "queries": len(shared),
+            "deep_minus_shipping_depth": decide.interval(gap),
+            "reranker_p90_ms_at_80": decide.rounded(p90, 1) if p90 is not None else None,
+            "within_the_latency_bound": within,
+            "better": gap.low > 0.0,
+        }
+        adopt = adopt and gap.low > 0.0 and within
+    section["adopt_the_deeper_shortlist"] = adopt
+    return section
+
+
+def waived(
+    candidates: Sequence[Plan],
+    vectors: Mapping[str, Mapping[str, Sequence[float]]],
+    disciplines: Mapping[str, Sequence[str]],
+    operations: Mapping[str, Mapping[str, Any]],
+    shipping: str,
+) -> dict[str, Any]:
+    """§11: what the rule would have chosen with every provider eligible, and what that is worth.
+
+    **Descriptive, never the decision.** A provider that fails a gate is removed before quality is
+    compared (§7), so a source that is good and unreliable is invisible to the rule that chooses.
+    This is the rule run again without that removal, with the chosen plan's margin over the shipping
+    plan in each language — the value at stake in the gate, which is the founders' to weigh against
+    what the gate protects.
+    """
+    verdict = decision(candidates, vectors, disciplines, operations, shipping=shipping)
+    by_name = {plan.name: plan for plan in candidates}
+    chosen = verdict.get("chosen")
+    if chosen is None or shipping not in by_name:
+        return {"chosen": chosen, "decided": verdict.get("decided"), "versus_shipping": None}
+    plan = by_name[chosen]
+    kept = by_name[shipping]
+    versus: dict[str, Any] = {}
+    for language, own, base in (
+        ("ar", plan.arabic.name, kept.arabic.name),
+        ("en", plan.english.name, kept.english.name),
+    ):
+        versus[language] = decide.interval(
+            stats.paired_bootstrap(vectors[language][own], vectors[language][base], seed=SEED)
+        )
+    return {
+        "decided": verdict.get("decided"),
+        "chosen": chosen,
+        "admissible": verdict.get("admissible"),
+        "means": verdict.get("means"),
+        "cross_validation": verdict.get("cross_validation"),
+        "versus_shipping": versus,
     }
 
 

@@ -189,7 +189,12 @@ def close_out_runs(split_: data.Split) -> set[str]:
     }
     closed = {
         str(e["run"])
-        for path in (data.close_out_grades_path(split_), data.lattice_ranked_path(split_))
+        for path in (
+            data.close_out_grades_path(split_),
+            data.lattice_ranked_path(split_),
+            data.added_grades_path(split_),
+            data.added_ranked_path(split_),
+        )
         for e in data.load_events(path)
         if "run" in e
     }

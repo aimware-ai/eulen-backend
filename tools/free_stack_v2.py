@@ -949,13 +949,22 @@ def pool(split_: data.Split, stage: str = "") -> int:
     elif stage == "-added":
         wanted = explore.pool_keys(split_, now_year=discovery_year(split_))
     else:
-        # `-reranked` is the C4 family's ranked pages and `-added-reranked` the larger family's, so
-        # the committed file of the first is never changed by ranking more of the second.
-        larger = stage == "-added-reranked"
-        for event in data.load_events(data.lattice_ranked_path(split_)):
+        # `-reranked` is the C4 family's ranked pages, `-added-reranked` the larger family's and
+        # `-deep` the deeper shortlist's, so the committed file of one is never changed by ranking
+        # more of another.
+        for event in (
+            e
+            for path in data.lattice_ranked_paths(split_, added=True)
+            for e in data.load_events(path)
+        ):
+            if event.get("kind") != "ranked":
+                continue
+            larger = str(event["config"]).startswith(lattice.FAMILY_PREFIX)
+            deep = str(event["variant"]) == "deep"
             if (
-                event.get("kind") == "ranked"
-                and str(event["config"]).startswith(lattice.FAMILY_PREFIX) == larger
+                (stage == "-deep" and deep)
+                or (stage == "-added-reranked" and larger and not deep)
+                or (stage == "-reranked" and not larger and not deep)
             ):
                 wanted.setdefault(str(event["query_id"]), set()).update(
                     list(event["reranked"])[: data.PAGE]
@@ -1060,7 +1069,7 @@ def needed_pairs(
                 pairs.update((query_id, key) for key in keys)
     # A query the held-out round left one or two pairs short of a complete pool costs less to finish
     # than to drop, so its own missing pairs are needed too.
-    grades = data.load_all_grades(split_)
+    grades = data.load_all_grades(split_, added=True)
     short: dict[str, list[tuple[str, str]]] = {}
     for pair, mark in grades.items():
         if mark < 0 and pair[0] in covered:
@@ -1068,7 +1077,9 @@ def needed_pairs(
     for missing in short.values():
         if len(missing) <= COMPLETION_LIMIT:
             pairs.update(missing)
-    for event in data.load_events(data.lattice_ranked_path(split_)):
+    for event in (
+        e for path in data.lattice_ranked_paths(split_, added=True) for e in data.load_events(path)
+    ):
         if event.get("kind") == "ranked" and str(event["query_id"]) in covered:
             pairs.update(
                 (str(event["query_id"]), key) for key in list(event["reranked"])[: data.PAGE]
@@ -1107,10 +1118,8 @@ async def grade(
     queries = {row.id: row for row in load_queries(split_)}
     # A pair the grader could not grade is recorded as -1 and is regraded, not skipped: -1 is
     # missing evidence, and the latest line for a pair is the one that counts.
-    done = {pair for pair, mark in data.load_all_grades(split_).items() if mark >= 0}
-    destination = (
-        data.grades_path(split_) if languages is None else data.close_out_grades_path(split_)
-    )
+    done = {pair for pair, mark in data.load_all_grades(split_, added=True).items() if mark >= 0}
+    destination = data.grades_path(split_) if languages is None else data.added_grades_path(split_)
     pools: dict[str, list[Work]] = {}
     for (query_id, key), work in sorted(works.items()):
         if (query_id, key) not in done:
@@ -1175,7 +1184,7 @@ async def grade(
         for start in range(0, len(tasks), max(1, concurrency) * 8):
             await asyncio.gather(*tasks[start : start + max(1, concurrency) * 8])
             print(f"graded {graded} pairs", flush=True)  # noqa: T201 — this is a CLI
-    final = data.load_all_grades(split_)
+    final = data.load_all_grades(split_, added=True)
     ungraded = sum(
         1 for pair, value in final.items() if value < 0 and (needed is None or pair in needed)
     )
@@ -1231,6 +1240,7 @@ def main(argv: list[str] | None = None) -> int:
             "reranked",
             "added",
             "added-reranked",
+            "deep",
         ],
         default="initial",
         help="which pool file to write; each holds only works the earlier ones do not",
@@ -1284,6 +1294,7 @@ def main(argv: list[str] | None = None) -> int:
                 "reranked": "-reranked",
                 "added": "-added",
                 "added-reranked": "-added-reranked",
+                "deep": "-deep",
             }[arguments.stage],
         )
     languages = (

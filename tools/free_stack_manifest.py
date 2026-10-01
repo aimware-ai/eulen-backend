@@ -13,10 +13,12 @@ uv run python -m tools.free_stack_manifest check
   with its own readers precisely so that a v1 row keeps the meaning it was recorded with. Its
   fingerprints here are the proof — a v1 file whose bytes changed fails `check` by name, and the
   only way to make it pass is to regenerate the manifest, which is a visible diff in review.
-- `v2` — the held-out campaign: the query set and its freeze, the pre-registration, and everything
-  under `eval/papers/free-stack-v2/` and `eval/launch/free-stack-v2/`. Here the manifest is what
-  makes the evidence a *set*: a reader can tell that the report was computed from exactly these
-  calls and these grades, not from a file that has since been appended to.
+- `v2` — the held-out campaign and its close-out: the query sets (held-out, and the sealed
+  confirmation set) and their freezes, the pre-registrations and the deviations log, and everything
+  under `eval/papers/free-stack-v2/`, `eval/launch/free-stack-v2/` and
+  `eval/launch/free-stack-v3/`. Here the manifest is what makes the evidence a *set*: a reader can
+  tell that the report was computed from exactly these calls and these grades, not from a file that
+  has since been appended to.
 
 **Text files are fingerprinted with line endings normalised** (the rule `tools.paths.fingerprint`
 follows, for the reason it gives: a Windows checkout of the same commit must have the same
@@ -53,11 +55,16 @@ V1_PATTERNS: Final[tuple[str, ...]] = (
 V2_PATTERNS: Final[tuple[str, ...]] = (
     "eval/websearch/queries-v2.json",
     "eval/websearch/queries-v2.freeze.json",
+    "eval/websearch/queries-v3.json",
+    "eval/websearch/queries-v3.freeze.json",
     "eval/papers/FREE_STACK_HELDOUT_PREREGISTRATION.md",
+    "eval/papers/FREE_STACK_CORE_S2_PREREGISTRATION.md",
+    "eval/papers/FREE_STACK_CORE_S2_DEVIATIONS.md",
     "eval/papers/free-stack-v2/*.json*",
     "eval/papers/free-stack-v2/*.gz",
     "eval/papers/free-stack-v2/aborted/*.jsonl",
     "eval/launch/free-stack-v2/*.json",
+    "eval/launch/free-stack-v3/*.json",
 )
 EXCLUDED: Final[frozenset[str]] = frozenset({"eval/papers/free-stack-v2/MANIFEST.json"})
 

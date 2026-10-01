@@ -595,4 +595,6 @@ def test_every_provider_has_a_host_and_only_the_campaigns_providers_do() -> None
         "pubmed",
         "arxiv",
         "springer",
+        "core",
+        "semanticscholar",
     }
