@@ -1,8 +1,8 @@
 """`.env.example` names real settings and can be copied as it stands.
 
 A template that drifted from the settings would send an operator to set a variable nothing reads,
-and one with a blank value would stop the boot (`BlankConfigurationValueError`). So every name in it —
-commented out or not — must be a setting, and every line left uncommented must load.
+and one with a blank value would stop the boot (`BlankConfigurationValueError`). So every name in
+it, commented out or not, must be a setting, and every line left uncommented must load.
 """
 
 from __future__ import annotations
