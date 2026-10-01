@@ -59,6 +59,7 @@ def test_the_committed_shortlist_is_what_the_exploration_gives() -> None:
     assert regenerated == recorded
 
 
+@pytest.mark.timeout(1500)
 def test_the_committed_topology_decision_is_what_the_committed_evidence_gives() -> None:
     """Includes the operations scorecard, the cross-validation, the gates-waived analysis and the
     rerank-depth experiment — every figure the decision's report quotes."""

@@ -216,7 +216,8 @@ async def test_a_query_whose_pool_is_not_fully_graded_is_not_ranked(
 def lattice_lines() -> list[dict[str, Any]]:
     return [
         e
-        for e in data.load_events(data.lattice_ranked_path(data.Split.HELD_OUT))
+        for path in data.lattice_ranked_paths(data.Split.HELD_OUT, added=True)
+        for e in data.load_events(path)
         if e["kind"] == "ranked"
     ]
 
@@ -277,6 +278,10 @@ async def test_a_family_configuration_is_ranked_by_its_own_name_and_the_deep_var
 
     lines = {line["variant"]: line for line in lattice_lines()}
     assert set(lines) == {"question", "deep"}
+    assert rank.destination(data.Split.HELD_OUT, name) == data.added_ranked_path(
+        data.Split.HELD_OUT
+    )
+    assert not data.lattice_ranked_path(data.Split.HELD_OUT).exists()
     assert lines["question"]["shortlist"] == 40
     assert lines["deep"]["shortlist"] == rank.DEEP_CANDIDATES == 80
     assert set(lines["deep"]["sources"]) == {"openalex-en", "crossref-en"}
