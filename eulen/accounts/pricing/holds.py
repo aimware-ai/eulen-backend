@@ -58,15 +58,18 @@ from eulen.accounts.pricing.units import charge_credits, hold_credits
 
 CALIBRATION_DIRECTORY: Final = Path(__file__).with_name("calibration")
 
-CALIBRATION_SCHEMA: Final = 2
-"""The record's format. 2 added `inputs` — the configuration and modules the evidence was
-measured under — because a record that names only its model describes a product that no
-longer has to exist.
+CALIBRATION_SCHEMA: Final = 1
+"""The record's format.
 
-A record of schema 1 is refused rather than read with its configuration taken on trust: there
-is one such record and it was re-measured (`tools.economics_calibration`), and a reader that
-accepted a record whose configuration it could not check would be the silent staleness this
-schema exists to end.
+`inputs` — the configuration and modules a record was measured under — was added without
+changing this number, because the addition is backward-compatible *in the reading direction
+only*: a record without them still loads and is treated as one whose configuration is
+unknown (`inputs` is then empty), so a deployment meets it as a report rather than a crash
+and the harness that produces the next record is not blocked by the one it replaces. Writing
+one without them is what is refused, by the tool (`tools.economics_calibration`) and by the
+pricing suite — see `tests/tools/test_economics_calibration.py`, which fails until a record
+carrying them is committed. The schema number guards against a change that could be *misread*,
+and this is not one.
 """
 
 COST_SETTINGS: Final[tuple[str, ...]] = (
@@ -205,10 +208,16 @@ def parse_calibration(document: Mapping[str, object]) -> Calibration:
     if not isinstance(measured_on, str) or not isinstance(evidence, str):
         raise CalibrationError("A calibration record states when and from what it was measured.")
     inputs = document.get("inputs")
-    if not isinstance(inputs, Mapping) or not isinstance(inputs.get("configuration"), Mapping):
+    if inputs is None:
+        # A record written before the configuration was recorded. Read as one whose
+        # configuration is unknown rather than refused: refusing it would stop the harness
+        # that produces the next record from parsing the one it replaces, and `divergences`
+        # reports the unknown either way. What it must not do is pass the pricing suite's
+        # comparison, which is what makes carrying `inputs` mandatory in practice.
+        inputs = {}
+    elif not isinstance(inputs, Mapping) or not isinstance(inputs.get("configuration"), Mapping):
         raise CalibrationError(
-            "A calibration record states the configuration it was measured under (`inputs`), "
-            "so a deployment can be compared against it."
+            "A calibration record's `inputs` state the configuration it was measured under."
         )
     return Calibration(
         key=ModelKey(provider=str(provider), model=str(model), service_tier=str(tier)),

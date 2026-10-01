@@ -243,13 +243,26 @@ def _record() -> dict[str, object]:
         {"turns": {dial.value: [[-1, 0, 1]] for dial in ReasoningTemperature}},
         {"post_turn": []},
         {"measured_on": None},
-        {"inputs": None},
         {"inputs": {"modules": []}},
+        {"inputs": {"configuration": "not a mapping"}},
     ],
 )
 def test_a_malformed_calibration_is_refused_at_load(change: dict[str, object]) -> None:
     with pytest.raises(CalibrationError):
         parse_calibration({**_record(), **change})
+
+
+def test_a_record_from_before_the_configuration_was_recorded_still_loads() -> None:
+    """Read as a record whose configuration is unknown rather than refused: it is one line of
+    `divergences` in every deployment, and refusing it would stop the harness that produces
+    the next record from parsing the one it replaces. The suite is what makes carrying
+    `inputs` mandatory."""
+    document = _record()
+    del document["inputs"]
+
+    calibration = parse_calibration(document)
+
+    assert calibration.inputs == {}
 
 
 # ------------------------------------------- a record against a live deployment ---

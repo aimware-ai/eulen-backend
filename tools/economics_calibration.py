@@ -377,6 +377,12 @@ async def measure(
             database = Database(settings)
             redis = RedisConnection(settings)
             async with httpx2.AsyncClient() as http:
+                # The product's own metering service, so a measured turn is priced, held and
+                # settled exactly as a student's is — including its startup comparison of the
+                # record it ships. That is why `parse_calibration` reads a record with no
+                # `inputs` as one whose configuration is unknown rather than refusing it: the
+                # harness runs beside the record it is about to replace, and a reader that
+                # refused the old shape could never produce the new one.
                 metering = CreditService(
                     settings,
                     BucketEngine(redis),

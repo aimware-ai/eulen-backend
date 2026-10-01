@@ -421,8 +421,20 @@ def test_the_shipped_record_describes_the_configuration_this_product_declares() 
     settings = load_settings(Environment.LOCAL).model_copy(update=declared)
     configuration = holds.serving_configuration(settings)
 
-    assert record["inputs"]["configuration"] == configuration
-    assert record["inputs"]["modules"] == calibration._modules()
+    assert "inputs" in record, (
+        "the shipped record names no configuration, so nothing can say which product its holds "
+        "were measured from: re-measure (`gh workflow run ci.yml -f calibrate=true`) and commit "
+        "the record it derives"
+    )
+    assert record["inputs"]["configuration"] == configuration, (
+        f"the shipped record was measured under {record['inputs']['configuration']} and this "
+        f"product is configured as {configuration}: re-measure and commit the record"
+    )
+    assert record["inputs"]["modules"] == calibration._modules(), (
+        "the modules a turn sends differ from the ones the shipped record was measured on "
+        "(a declared model-visible module, or the registry itself, has changed): re-measure and "
+        "commit the record"
+    )
 
     # The record's own key is the configuration's, so a reader cannot be told one model and
     # measured on another.
@@ -436,9 +448,10 @@ def test_the_shipped_record_describes_the_configuration_this_product_declares() 
     assert declared["INFERENCE_SERVICE_TIER"] == record["service_tier"]
 
 
-def test_the_record_states_the_configuration_it_was_measured_under() -> None:
-    """A record without `inputs` describes a turn that may no longer exist, so it is refused
-    rather than read with its configuration taken on trust."""
+def test_the_committed_measurement_states_what_it_ran_under() -> None:
+    """A measurement that records neither its configuration nor the commit it ran from
+    describes a turn that may no longer exist, and `derive` refuses one. This is the committed
+    evidence itself, so the refusal is not the only thing saying so."""
     measured = json.loads((calibration.DIRECTORY / "measure.json").read_text(encoding="utf-8"))
     assert measured["inputs"]["configuration"]["context_budget_tokens"] >= 1
     assert measured["revision"]["commit"] is not None
