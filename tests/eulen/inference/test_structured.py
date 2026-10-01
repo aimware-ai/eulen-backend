@@ -18,7 +18,7 @@ import pytest
 from pydantic import BaseModel
 
 from eulen.accounts.ledger import Purpose
-from eulen.inference.client import InferenceRequest
+from eulen.inference.client import InferenceError, InferenceRequest
 from eulen.inference.reasoning import INTERNAL_EFFORT
 from eulen.inference.structured import (
     SCHEMA_INSTRUCTION,
@@ -207,6 +207,38 @@ async def test_a_validation_failure_records_the_discarded_attempt_as_platform_co
     assert result.discarded[0].input_tokens == 120
     assert result.discarded[0].output_tokens == 30
     assert len(attempts) == 2
+
+
+async def test_a_response_cut_off_at_its_output_bound_is_a_typed_failure_with_its_cost() -> None:
+    """`max_tokens` counts reasoning, so a structured call can spend its whole bound and
+    return nothing complete. The library raises its own exception for that; it must reach
+    the caller as an `InferenceError` — the router and the memory judge degrade on those and
+    on nothing else — carrying the spent tokens so they are recorded as Eulen's (§18.9), and
+    without a second bound spent retrying the same prompt."""
+    attempts: list[int] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        attempts.append(1)
+        return httpx.Response(
+            200,
+            json=completion_payload(
+                content='{"needs_grounding": tr',
+                prompt_tokens=900,
+                completion_tokens=16_000,
+                finish_reason="length",
+            ),
+        )
+
+    client = build_client(respond)
+
+    with pytest.raises(StructuredOutputError) as failed:
+        await StructuredOutput(client).parse(router_request(), GroundingDecision)
+
+    assert isinstance(failed.value, InferenceError)
+    assert "output bound" in str(failed.value)
+    [spent] = failed.value.discarded
+    assert (spent.input_tokens, spent.output_tokens) == (900, 16_000)
+    assert len(attempts) == 1
 
 
 async def test_the_structured_call_carries_the_same_purpose_header_as_any_other() -> None:

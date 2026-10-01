@@ -520,6 +520,45 @@ def test_measure_never_puts_more_actions_on_a_student_than_the_product_allows(
     assert list(peak.values()) == [limit]
 
 
+@pytest.mark.parametrize(
+    ("failure", "attempts", "listed"),
+    [
+        ("chem turn 2: provider_unavailable", calibration.UNIT_ATTEMPTS, 1),
+        ("chem turn 2: rate_limited", 1, 1),
+    ],
+)
+def test_only_an_unavailable_provider_is_run_again(
+    api_settings: AppSettings,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    failure: str,
+    attempts: int,
+    listed: int,
+) -> None:
+    """A provider's bad minute must not cost a multi-hour measurement its unit; anything
+    else failed for a reason a second run would not change, and is listed as it was."""
+    from tests.tools.product_path import Provider, harness_settings, recorded_route
+
+    settings = harness_settings(api_settings)
+    monkeypatch.setattr(calibration, "load_settings", lambda environment: settings)
+    recorded_route(monkeypatch, Provider(needs_retrieval=False).respond)
+    runs: list[int] = []
+
+    async def always_fails(*args: Any, **kwargs: Any) -> Any:
+        runs.append(1)
+        return [], failure
+
+    monkeypatch.setattr(calibration, "_run_unit", always_fails)
+    out = tmp_path / "out.json"
+
+    arguments = ["measure", "--scenario", "chem-diprotic-titration", "--dial", "low"]
+    arguments += ["--language", "en", "--directory", str(tmp_path), "--out", str(out)]
+    assert calibration.main(arguments) == calibration.EXIT_INCOMPLETE
+
+    assert len(runs) == attempts
+    assert len(json.loads(out.read_text(encoding="utf-8"))["failures"]) == listed
+
+
 def test_measure_refuses_without_a_route_a_database_or_a_scenario(
     api_settings: AppSettings, monkeypatch: pytest.MonkeyPatch
 ) -> None:

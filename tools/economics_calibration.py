@@ -114,6 +114,16 @@ The internal rung is deliberately absent: it is not a dial position, and its cal
 of every turn's measured cost rather than a turn of their own.
 """
 
+UNIT_ATTEMPTS: Final = 2
+"""How many times a unit is run when the provider was unavailable for it.
+
+A multi-hour measurement must not be lost to a provider's bad minute, and a unit is a fresh
+thread, so running it again measures the same turns. Only that one error is repeated: a
+unit that failed any other way failed for a reason running it again would not change.
+Turns of an attempt that failed are never indexed, so they cannot reach a record."""
+
+PROVIDER_UNAVAILABLE: Final = "provider_unavailable"
+
 DEFAULT_SEED: Final = 20260921
 DEFAULT_CONCURRENCY: Final = 4
 
@@ -380,14 +390,21 @@ async def measure(
                                 unit.dial.value,
                             )
                             try:
+                                rows: list[dict[str, Any]] = []
+                                failure: str | None = None
                                 async with gates[students[key]]:
-                                    rows, failure = await _run_unit(
-                                        runtime,
-                                        database,
-                                        unit=unit,
-                                        scenario=scenario,
-                                        user_id=students[key],
-                                    )
+                                    for _ in range(UNIT_ATTEMPTS):
+                                        rows, failure = await _run_unit(
+                                            runtime,
+                                            database,
+                                            unit=unit,
+                                            scenario=scenario,
+                                            user_id=students[key],
+                                        )
+                                        if failure is None or not failure.endswith(
+                                            f": {PROVIDER_UNAVAILABLE}"
+                                        ):
+                                            break
                             except Exception as error:
                                 reason = f"{error!r}{_origin(error)}"
                                 failures.append(f"{unit.key}: {reason}")

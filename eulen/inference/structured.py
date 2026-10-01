@@ -58,7 +58,7 @@ from typing import Any, Final
 import instructor
 import json_repair
 import openai
-from instructor.core.exceptions import InstructorRetryException
+from instructor.core.exceptions import IncompleteOutputException, InstructorRetryException
 from pydantic import BaseModel, ValidationError
 
 from eulen.inference.client import (
@@ -207,6 +207,20 @@ class StructuredOutput:
                 extra={"model_purpose": request.purpose.value},
             )
             return await self._retry(request, response_model, discarded=discarded)
+        except IncompleteOutputException as truncated:
+            # The answer was cut off at the call's output bound — reasoning counts against
+            # it — so there is no complete instance to validate, and the tokens up to the
+            # bound were spent. A retry would put the same prompt in front of the same
+            # reasoning and spend a second bound on it, so there is none: the attempt is
+            # recorded as the discarded cost it is, and the caller meets an `InferenceError`
+            # like any other failure it already degrades on (the router retrieves without
+            # a classification; the memory judge remembers nothing). The library's own
+            # exception is not one of them, and left to escape it failed a turn.
+            raise StructuredOutputError(
+                f"The structured response was cut off at its output bound before it was "
+                f"a complete {response_model.__name__}.",
+                discarded=_discarded_usage(truncated),
+            ) from truncated
         except openai.OpenAIError as error:
             raise translate(error) from error
 
@@ -274,7 +288,9 @@ class StructuredOutput:
         )
 
 
-def _discarded_usage(error: InstructorRetryException) -> tuple[Usage, ...]:
+def _discarded_usage(
+    error: InstructorRetryException | IncompleteOutputException,
+) -> tuple[Usage, ...]:
     """Token counts from an attempt whose output was thrown away (§18.9 Group B).
 
     Read defensively: the attribute is the library's, not Eulen's, and an absent or
