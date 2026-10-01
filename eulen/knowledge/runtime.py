@@ -50,7 +50,7 @@ from eulen.inference.client import CredentialReference
 from eulen.inference.runtime import CREDENTIAL_ENTRY_POINT
 from eulen.inference.visual_embedding import VisualEmbeddingClient
 from eulen.knowledge import library, rerank
-from eulen.knowledge.external import pacing, websearch
+from eulen.knowledge.external import pacing, plans, websearch
 from eulen.knowledge.external.academic import AcademicSource
 from eulen.knowledge.external.cache import WebCache
 from eulen.knowledge.external.fetch import BrowserFetcher, FetchLadder, FetchPolicy
@@ -171,6 +171,21 @@ def disabled_providers(settings: AppSettings) -> frozenset[str]:
     if unknown:
         raise pacing.UnknownProviderError(min(unknown))
     return disabled
+
+
+def enrichment_providers(settings: AppSettings) -> frozenset[str]:
+    """The best-effort enrichment providers this deployment switched on, validated.
+
+    The mirror image of `disabled_providers` and with the same rule: a name that is not an
+    enrichment provider is a boot failure, because a deployment that believed it had switched one on
+    would otherwise be running without it, and nothing would say so. A provider both named here and
+    disabled is not asked — disabling is the stronger statement and is never overridden.
+    """
+    named = frozenset(settings.retrieval_enrichment_providers)
+    unknown = named - {policy.provider for policy in plans.ENRICHMENT}
+    if unknown:
+        raise pacing.UnknownProviderError(min(unknown))
+    return named - disabled_providers(settings)
 
 
 def authenticated_providers(settings: AppSettings) -> frozenset[str]:
@@ -382,6 +397,9 @@ def build_knowledge_runtime(
             disabled=disabled,
             authenticated=authenticated_providers(settings),
             rerank_ceiling=settings.retrieval_rerank_candidates,
+            arabic_rerank_ceiling=settings.retrieval_rerank_candidates_arabic,
+            enrichment=enrichment_providers(settings),
+            enrichment_grace_seconds=settings.retrieval_enrichment_grace_seconds,
         )
     )
     registry.register(

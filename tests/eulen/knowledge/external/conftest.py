@@ -94,7 +94,7 @@ def recording_credits() -> RecordingCredits:
 
 
 def widened_plan() -> tuple[plans.ProviderPlan, ...]:
-    """The shipping plan plus every parked provider, in that order.
+    """The shipping plan plus every enrichment and parked provider, in that order.
 
     A test of the rung's *mechanics* — fusion, pacing, retraction, degradation — needs several
     providers and has no interest in which ones production names. The plan names two, so those tests
@@ -102,7 +102,12 @@ def widened_plan() -> tuple[plans.ProviderPlan, ...]:
     the selection itself is `test_plans`'s business.
     """
     named = {policy.provider for policy in plans.PRIMARY}
-    return (*plans.PRIMARY, *(policy for policy in plans.PARKED if policy.provider not in named))
+    others = (
+        policy
+        for policy in (*plans.ENRICHMENT, *plans.PARKED)
+        if policy.language == "en" and policy.provider not in named
+    )
+    return (*plans.PRIMARY, *others)
 
 
 @pytest.fixture

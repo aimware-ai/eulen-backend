@@ -22,6 +22,16 @@ it, and a provider that is inferior, unreliable, slow, redundant or harmful is *
 rather than kept for its name. The selection rule is the pre-registered one: among the
 configurations that are statistically non-inferior to the best, the one with the fewest providers.
 
+**Two tiers: a baseline that is always asked, and enrichment that may be absent.** `PRIMARY` and
+`NATIVE` are the baseline (plan A4) — reliable providers, every one of which the turn waits for. A
+provider that is good but fails the availability gate is not parked for that: `ENRICHMENT` lists the
+ones the evidence says raise the page (`eval/launch/free-stack-v3/enrichment-confirm.json`), and
+`select_enrichment` offers them only if the deployment names them. They are asked beside the
+baseline and the turn waits for them only a bounded grace after it (`AcademicSource`); whatever
+happens to them — refused, slow, failing, abandoned — the page is then exactly the baseline's. **A
+deployment names none by default**: a provider's terms are the founders' to settle before it is
+switched on, and a credential's presence alone must never do it.
+
 **Weights are neutral; participation is the lever.** Every `weight` below is `1.0`, because under
 rank decay a lower weight does not express a preference — it removes a provider from the page
 entirely. The argument, and the measurement that forced it, are at the foot of this file. Which
@@ -151,26 +161,36 @@ PARKED: Final[tuple[ProviderPlan, ...]] = (
     # Springer: a daily allowance of 400 calls, which at any real load takes part in a few per cent
     # of turns; where it did take part its contribution was not positive.
     ProviderPlan("springer", "en", 1.0, ("strict",)),
-    # CORE: a candidate, not yet decided (`FREE_STACK_CORE_S2_PREREGISTRATION.md`). A conjunction
-    # over title and abstract, then a disjunction. Twenty results a search
+)
+"""Surfaces that are configured and tested but that no plan consults, and the measurement that
+parked each one.
+
+The distinction is the one `test_provider_guards` enforces: every registered provider is either
+named by a plan (`PRIMARY`, `NATIVE`, `ENRICHMENT`) or parked here, and never neither. A provider
+that quietly vanished from the tables would take its rung ladder, its pacing row and its tests out
+of the architecture without saying so. Parking is reversible by a line in `PRIMARY`; the evidence
+that would justify one is a measured per-discipline route (`tools.free_stack_decide`, decision D3).
+"""
+
+ENRICHMENT: Final[tuple[ProviderPlan, ...]] = (
+    # CORE: a conjunction over title and abstract, then a disjunction. Twenty results a search
     # (`core.PAGE_SIZE_MAXIMUM`): its latency is per result, and two rungs must fit the provider's
-    # four-second share.
+    # four-second share. Asked in English for every question and in Arabic as well for an Arabic one
+    # — the two lists together are what raised the Arabic page by 0.083 (nDCG@10, sealed set).
     ProviderPlan("core", "en", 1.0, ("strict", "broad"), max_calls=2),
+    ProviderPlan("core", "ar", 1.0, ("strict", "broad"), max_calls=2),
     # Semantic Scholar: one request over the leading words of the question, because its limit is one
     # request a second across everything (`pacing.POLICIES`) and its search is a conjunction that
     # empties on a full sentence. Up to three tries, because its `429` is load-shedding.
     ProviderPlan("semanticscholar", "en", 1.0, ("relaxed", "strict"), attempts=3),
+    ProviderPlan("semanticscholar", "ar", 1.0, ("relaxed", "strict"), attempts=3),
 )
-"""Surfaces that are configured and tested but that no plan consults, and the measurement that
-parked each one. (CORE and Semantic Scholar are parked only in the sense that no plan names them
-yet: they were added to be measured, and the row is here so that they are built, paced and tested
-before the campaign asks them.)
+"""Providers that raise the page and fail the availability gate: CORE and Semantic Scholar.
 
-The distinction is the one `test_provider_guards` enforces: every registered provider is either
-named by a plan or parked here, and never neither. A provider that quietly vanished from the tables
-would take its rung ladder, its pacing row and its tests out of the architecture without saying so.
-Parking is reversible by a line in `PRIMARY`; the evidence that would justify one is a measured
-per-discipline route (`tools.free_stack_decide`, decision D3).
+Each is a *unit*: its English consultation and, for an Arabic question, its Arabic one, which
+contribute **all or nothing** — a unit whose every consultation answered inside the grace is fused
+in, any other is left out whole (`AcademicSource._harvest`). The entries are the ones the campaign
+asked (`tools.free_stack_v2.ADDED_ARM_POLICIES`, frozen there), so the evidence is of exactly this.
 """
 
 
@@ -222,6 +242,34 @@ that silently became a filter.
 """
 
 
+def select_enrichment(
+    language: str,
+    *,
+    available: frozenset[str],
+    translated: bool,
+    enabled: frozenset[str],
+) -> dict[str, tuple[ProviderPlan, ...]]:
+    """The enrichment units to consult, by provider: those the deployment names and can call.
+
+    The same language rule as `select`: English consultations whenever the question has an English
+    representation (or is not Arabic), and an Arabic one in addition for an Arabic question. A
+    provider with no consultation left for this turn is absent rather than empty. `enabled` is the
+    deployment's own list (`retrieval_enrichment_providers`); a provider not in it is never asked,
+    whatever it holds a credential for.
+    """
+    arabic = primary(language) == "ar"
+    units: dict[str, list[ProviderPlan]] = {}
+    for policy in ENRICHMENT:
+        if policy.provider not in enabled or policy.provider not in available:
+            continue
+        if policy.language == "ar" and not arabic:
+            continue
+        if policy.language == "en" and arabic and not translated:
+            continue
+        units.setdefault(policy.provider, []).append(policy)
+    return {provider: tuple(group) for provider, group in units.items()}
+
+
 def select(
     language: str,
     *,
@@ -251,6 +299,7 @@ def select(
 
 
 __all__ = [
+    "ENRICHMENT",
     "MAX_ATTEMPTS_CEILING",
     "MAX_CALLS_CEILING",
     "NATIVE",
@@ -260,4 +309,5 @@ __all__ = [
     "members_for",
     "rungs_for",
     "select",
+    "select_enrichment",
 ]

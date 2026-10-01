@@ -621,6 +621,14 @@ class AppSettings(BaseSettings):
     callers: `ranking.rank` for the corpus rungs and `candidate_ranking.rank` for the external
     ones, and inert while no endpoint is configured."""
 
+    retrieval_rerank_candidates_arabic: int = Field(default=40, gt=0)
+    """The same bound for an Arabic question's academic rung, in passages.
+
+    A separate number because the evidence is: reranking a deeper shortlist helped Arabic questions
+    and not English ones (`FREE_STACK_ENRICHMENT_PREREGISTRATION.md` §7), and one setting for both
+    would be wrong for one of them. Read by the academic rung alone; the corpus rungs' and rung 4's
+    ceiling stays `retrieval_rerank_candidates`."""
+
     retrieval_reranker_type: str | None = None
     """Which `rerankers` backend loads `retrieval_reranker_model` on the **local** CPU path.
 
@@ -1056,6 +1064,29 @@ class AppSettings(BaseSettings):
     each, so disabling it makes the rung `source_unavailable`. A disabled academic provider is
     simply one fewer in rung 3's fan-out, which is the same fact §10.7 already expresses for
     an unset key — fewer providers answered."""
+
+    retrieval_enrichment_providers: tuple[str, ...] = ()
+    """The best-effort enrichment providers this deployment switches on (`plans.ENRICHMENT`).
+
+    **Empty by default, and a credential's presence never fills it.** CORE and Semantic Scholar
+    raise the page a student sees (`eval/launch/free-stack-v3/enrichment-confirm.json`) and are
+    the founders' to switch on once their terms are settled — attribution, commercial use and
+    what may be stored are in `FREE_STACK_RETRIEVAL_FINAL_REPORT.md` §15 — so naming one is an
+    explicit, auditable act and an unnamed one is never called, whatever keys the environment
+    holds. Names are `core` and `semanticscholar`; an unrecognised one is a boot failure
+    (§30.3). Supplied as a JSON array, e.g. `["core", "semanticscholar"]`. A named provider
+    still needs its own key and must not be in `disabled_retrieval_providers`; it is then asked
+    beside the baseline and never waited for beyond `retrieval_enrichment_grace_seconds`."""
+
+    retrieval_enrichment_grace_seconds: float = Field(default=0.5, ge=0.0, le=4.0)
+    """How long the academic rung waits for enrichment after the baseline has finished.
+
+    **The one number that trades quality for speed**, and it adds to the turn at most this much: the
+    curve measured on the sealed set (`enrichment-confirm.json`, `languages.*.graces`) gives each
+    value's gain in nDCG@10, the share of turns that get each provider, and the 90th percentile of
+    the wait it adds. An enrichment provider still running when it ends is cancelled and left out,
+    and the page is then the baseline's exactly. Zero waits for no one, keeping only what had
+    already arrived."""
 
     openalex_api_key: str | None = None
     """OpenAlex credential. Metered since February 2026, so this is a real cost line

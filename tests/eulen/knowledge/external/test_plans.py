@@ -13,7 +13,14 @@ from __future__ import annotations
 import pytest
 
 from eulen.knowledge.external import plans, query
-from eulen.knowledge.external.plans import NATIVE, PARKED, PRIMARY, ProviderPlan, select
+from eulen.knowledge.external.plans import (
+    ENRICHMENT,
+    NATIVE,
+    PARKED,
+    PRIMARY,
+    ProviderPlan,
+    select,
+)
 
 EVERYTHING = frozenset(
     {"openalex", "crossref", "doaj", "pubmed", "arxiv", "springer", "core", "semanticscholar"}
@@ -97,12 +104,25 @@ def test_a_parked_provider_is_never_selected_for_any_question() -> None:
             assert not parked & set(asked)
 
 
+def test_the_baseline_selection_never_returns_an_enrichment_provider() -> None:
+    """Enrichment is offered by `select_enrichment` alone, to a deployment that names it."""
+    enrichment = set(names(ENRICHMENT))
+
+    for language in ("en", "ar", "fr"):
+        for translated in (True, False):
+            asked = names(select(language, available=EVERYTHING, translated=translated))
+            assert not enrichment & set(asked)
+
+
 def test_every_provider_is_named_by_a_plan_or_parked_never_neither_and_never_both() -> None:
-    planned = set(names(PRIMARY)) | set(names(NATIVE))
+    baseline = set(names(PRIMARY)) | set(names(NATIVE))
+    enrichment = set(names(ENRICHMENT))
     parked = set(names(PARKED))
 
-    assert planned | parked == EVERYTHING
-    assert not planned & parked
+    assert baseline | enrichment | parked == EVERYTHING
+    assert not baseline & enrichment
+    assert not baseline & parked
+    assert not enrichment & parked
 
 
 def test_the_shipping_providers_are_the_ones_the_evidence_supports() -> None:
@@ -110,12 +130,13 @@ def test_the_shipping_providers_are_the_ones_the_evidence_supports() -> None:
     one with the fewest providers. Changing this set is a decision with a measurement behind it."""
     assert names(PRIMARY) == ["openalex", "crossref"]
     assert names(NATIVE) == ["openalex"]
-    assert {"doaj", "pubmed", "arxiv", "springer", "core", "semanticscholar"} == set(names(PARKED))
+    assert {"core", "semanticscholar"} == set(names(ENRICHMENT))
+    assert {"doaj", "pubmed", "arxiv", "springer"} == set(names(PARKED))
 
 
 def test_every_weight_is_neutral() -> None:
     """Under rank decay a weight below about 0.87 is an elimination, not a preference."""
-    assert {policy.weight for policy in (*PRIMARY, *NATIVE, *PARKED)} == {1.0}
+    assert {policy.weight for policy in (*PRIMARY, *NATIVE, *ENRICHMENT, *PARKED)} == {1.0}
 
 
 @pytest.mark.parametrize(

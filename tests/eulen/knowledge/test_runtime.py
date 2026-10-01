@@ -10,10 +10,13 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+import pytest
+
 from config import Environment, load_settings
 from eulen.data.redis import RedisConnection
+from eulen.knowledge.external.pacing import UnknownProviderError
 from eulen.knowledge.external.throttle import HOST_FETCH_BURST
-from eulen.knowledge.runtime import build_fetch_policy, build_host_throttle
+from eulen.knowledge.runtime import build_fetch_policy, build_host_throttle, enrichment_providers
 
 
 def unconfigured() -> RedisConnection:
@@ -63,3 +66,52 @@ def test_the_fetch_policy_is_built_from_configuration() -> None:
 
     assert policy.user_agent.startswith("TestBot")
     assert policy.timeout_seconds == 3.5
+
+
+def test_no_enrichment_provider_is_switched_on_by_default_or_by_a_credential() -> None:
+    """A credential's presence is not consent: the founders switch a provider on by naming it, once
+    its terms are settled."""
+    settings = load_settings(Environment.TEST).model_copy(
+        update={"core_api_key": "a-key", "semantic_scholar_api_key": "another"}
+    )
+
+    assert settings.retrieval_enrichment_providers == ()
+    assert enrichment_providers(settings) == frozenset()
+
+
+def test_the_named_enrichment_providers_are_the_ones_switched_on() -> None:
+    settings = load_settings(Environment.TEST).model_copy(
+        update={"retrieval_enrichment_providers": ("core", "semanticscholar")}
+    )
+
+    assert enrichment_providers(settings) == {"core", "semanticscholar"}
+
+
+@pytest.mark.parametrize("name", ["openalex", "corre", "Core", "brave"])
+def test_a_name_that_is_not_an_enrichment_provider_is_a_boot_failure(name: str) -> None:
+    """A typo would otherwise run a deployment that believed it had switched a provider on without
+    it, and nothing would say so — the rule `disabled_providers` already holds."""
+    settings = load_settings(Environment.TEST).model_copy(
+        update={"retrieval_enrichment_providers": (name,)}
+    )
+
+    with pytest.raises(UnknownProviderError):
+        enrichment_providers(settings)
+
+
+def test_disabling_a_provider_overrides_naming_it_as_enrichment() -> None:
+    settings = load_settings(Environment.TEST).model_copy(
+        update={
+            "retrieval_enrichment_providers": ("core", "semanticscholar"),
+            "disabled_retrieval_providers": ("core",),
+        }
+    )
+
+    assert enrichment_providers(settings) == {"semanticscholar"}
+
+
+def test_the_grace_and_the_arabic_depth_are_bounded_settings() -> None:
+    settings = load_settings(Environment.TEST)
+
+    assert 0.0 <= settings.retrieval_enrichment_grace_seconds <= 4.0
+    assert settings.retrieval_rerank_candidates_arabic > 0

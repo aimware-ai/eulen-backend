@@ -222,8 +222,9 @@ security boundary in front of all of them:
   reciprocal rank. PubMed/PMC's open-access subset stays registered in the stack
   but is not consulted: its measured English participation is net-negative
   (§10.7), so the plan excludes it. CORE and Semantic Scholar are built as
-  first-class providers, evaluated on a sealed set, and parked behind the
-  availability gate (`FREE_STACK_RETRIEVAL_FINAL_REPORT.md` §14). Credibility signals order only the ties fused
+  first-class providers and run as a best-effort enrichment tier above the plan
+  that ships — off until a founder names them, and never able to degrade the
+  baseline (`FREE_STACK_RETRIEVAL_FINAL_REPORT.md` §14–15). Credibility signals order only the ties fused
   relevance cannot separate. **JSTOR is excluded outright**; Semantic Scholar's
   use is the founders' to approve (§10.7).
 - **Language-agnostic retrieval** (§10.7.1, §10.7.3) — the student's language

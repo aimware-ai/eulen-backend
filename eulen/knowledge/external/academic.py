@@ -28,6 +28,18 @@ them:
    inside it, reaching it now means a defect in Eulen's own code or broker rather than a slow
    vendor, and it is logged as such.
 
+**Enrichment never delays or degrades the baseline.** The providers `plans.PRIMARY` and
+`plans.NATIVE` name are the baseline and the fan-out waits for all of them, as it always did. The
+ones `plans.ENRICHMENT` names — good but unreliable, so best-effort — are started at the same
+instant and waited for only `enrichment_grace_seconds` *after the baseline has finished* (and never
+past the providers' share of the turn). A unit that has not answered by then is **abandoned**:
+cancelled, its candidates left out, and not counted against the vendor, because a cancellation is
+Eulen's impatience and not a verdict. A unit contributes all or nothing — every consultation of it
+answered in time, or none of its lists is fused — so the page is always the page of one of the
+*arrival states* the evidence measured (`tools.free_stack_enrichment`), and with no unit delivered
+it is the baseline's page exactly: fusion is then a function of the baseline's lists alone, in the
+same order. Enrichment is only ever consulted beside a baseline; it is never the plan by itself.
+
 **Every provider also passes §32.73's pacing gate before it is asked.** A provider whose
 vendor is cooling down, whose day's allowance is spent, or whose single flight slot another
 replica holds is *not called* — and a provider that is not called is neither a success nor a
@@ -105,7 +117,7 @@ from eulen.knowledge.charging import charge_vendor
 from eulen.knowledge.external import candidate_ranking, plans, query
 from eulen.knowledge.external.credibility import CredibilityStore
 from eulen.knowledge.external.fusion import fuse
-from eulen.knowledge.external.language import LanguageResolver
+from eulen.knowledge.external.language import LanguageResolver, primary
 from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.external.pacing import PacingRefusal, ProviderPacer
 from eulen.knowledge.external.plans import ProviderPlan
@@ -139,6 +151,9 @@ class _Disposition(StrEnum):
     FAILED = "failed"
     TIMED_OUT = "timed_out"
     PACED_OUT = "paced_out"
+    ABANDONED = "abandoned"
+    """An enrichment provider still running when the grace ended: cancelled, and not a vendor's
+    failure. Neither answered nor failed, so it is in neither count `_Harvest` keeps."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,16 +220,38 @@ class _ProviderTimeoutError(ProviderError):
 
 
 @dataclass(frozen=True, slots=True)
+class _UnitResult:
+    """One enrichment provider's consultations: what each asked, returned and did, and whether the
+    unit as a whole may be fused in."""
+
+    delivered: bool
+    entries: tuple[tuple[ProviderPlan, tuple[ExternalCandidate, ...], _ProviderOutcome], ...]
+
+
+@dataclass(frozen=True, slots=True)
 class _Harvest:
     """What the fan-out produced, and what every provider did."""
 
     candidates: tuple[ExternalCandidate, ...]
     outcomes: tuple[_ProviderOutcome, ...]
+    delivered: tuple[str, ...] = ()
+    """The enrichment providers whose lists were fused in. An enrichment provider absent from here
+    and present in `outcomes` was consulted and left out."""
+    consulted: tuple[str, ...] = ()
+    """Every enrichment provider that was started this turn."""
 
     @property
     def asked(self) -> int:
-        """How many providers were actually called."""
-        return sum(1 for o in self.outcomes if o.disposition is not _Disposition.PACED_OUT)
+        """How many providers were called and gave a verdict: it answered or it failed.
+
+        A refused one was never called, and an abandoned one was called but is no evidence of
+        anything — the grace ended on it — so neither can make a rung look `empty` or `error`.
+        """
+        return sum(
+            1
+            for o in self.outcomes
+            if o.disposition not in (_Disposition.PACED_OUT, _Disposition.ABANDONED)
+        )
 
     @property
     def failed(self) -> int:
@@ -287,6 +324,9 @@ class AcademicSource:
         disabled: frozenset[str] = frozenset(),
         authenticated: frozenset[str] = frozenset(),
         rerank_ceiling: int = 0,
+        arabic_rerank_ceiling: int | None = None,
+        enrichment: frozenset[str] = frozenset(),
+        enrichment_grace_seconds: float = 0.0,
     ) -> None:
         self._providers = tuple(providers)
         self._pacer = pacer
@@ -303,6 +343,9 @@ class AcademicSource:
         self._disabled = disabled
         self._authenticated = authenticated
         self._rerank_ceiling = rerank_ceiling
+        self._arabic_rerank_ceiling = arabic_rerank_ceiling
+        self._enrichment = enrichment
+        self._grace = max(0.0, enrichment_grace_seconds)
         self._store = CredibilityStore()
 
     @property
@@ -462,6 +505,10 @@ class AcademicSource:
                 "academic_paced_out": [
                     outcome.source for outcome in harvest.outcomes if outcome.refusal is not None
                 ],
+                "academic_enrichment": {
+                    provider: "delivered" if provider in harvest.delivered else "left_out"
+                    for provider in harvest.consulted
+                },
             },
         )
 
@@ -500,25 +547,122 @@ class AcademicSource:
 
         by_name = {provider.name: provider for provider in usable}
         budget = request.deadline_seconds * _PROVIDER_SHARE
-        results = await asyncio.gather(
-            *(
-                self._consult_one(by_name[policy.provider], plan, policy, request, budget)
-                for policy in policies
+        started = time.monotonic()
+        # Interactive turns only: enrichment's capacity is a handful of requests a second across the
+        # fleet (Semantic Scholar's is one), the evidence is of turns a student waited on, and a
+        # background sweep or a Deep Research batch has no use for a wait it was not measured under.
+        units = (
+            {}
+            if request.background
+            else plans.select_enrichment(
+                request.language,
+                available=frozenset(by_name),
+                translated=bool(plan.translated),
+                enabled=self._enrichment,
             )
         )
+        # Started first and at once: an enrichment provider's clock is the baseline's, so its
+        # time is spent beside the baseline's and not after it.
+        tasks = {
+            provider: asyncio.create_task(
+                self._consult_unit(by_name[provider], plan, group, request, budget)
+            )
+            for provider, group in units.items()
+        }
+        try:
+            results = await asyncio.gather(
+                *(
+                    self._consult_one(by_name[policy.provider], plan, policy, request, budget)
+                    for policy in policies
+                )
+            )
+            settled = await self._settle_enrichment(
+                units, tasks, grace=min(self._grace, budget - (time.monotonic() - started))
+            )
+        finally:
+            # A backstop that cancelled this harvest, or an error in the baseline's own gather, must
+            # not leave a vendor call running with nobody to read it.
+            for task in tasks.values():
+                task.cancel()
+            await asyncio.gather(*tasks.values(), return_exceptions=True)
 
         per_provider: dict[str, tuple[ExternalCandidate, ...]] = {}
+        weights = {policy.source: policy.weight for policy in policies}
         outcomes: list[_ProviderOutcome] = []
         for policy, (candidates, outcome) in zip(policies, results, strict=True):
             per_provider[policy.source] = candidates
             outcomes.append(outcome)
+        for unit in settled.values():
+            for policy, candidates, outcome in unit.entries:
+                outcomes.append(outcome)
+                if unit.delivered:
+                    per_provider[policy.source] = candidates
+                    weights[policy.source] = policy.weight
         return _Harvest(
-            candidates=fuse(
-                per_provider,
-                weights={policy.source: policy.weight for policy in policies},
-            ),
+            candidates=fuse(per_provider, weights=weights),
             outcomes=tuple(outcomes),
+            delivered=tuple(provider for provider, unit in settled.items() if unit.delivered),
+            consulted=tuple(settled),
         )
+
+    async def _consult_unit(
+        self,
+        provider: AcademicProvider,
+        plan: query.QueryPlan,
+        group: tuple[ProviderPlan, ...],
+        request: SourceRequest,
+        budget: float,
+    ) -> _UnitResult:
+        """One enrichment provider's consultations, together. Never raises but to be cancelled.
+
+        Its English and Arabic consultations run at once, as a baseline provider's two do, and the
+        unit is *delivered* only if every one of them answered: the evidence measured whole units,
+        and a unit with one list missing is a page nobody graded.
+        """
+        results = await asyncio.gather(
+            *(self._consult_one(provider, plan, policy, request, budget) for policy in group)
+        )
+        entries = tuple(
+            (policy, candidates, outcome)
+            for policy, (candidates, outcome) in zip(group, results, strict=True)
+        )
+        delivered = all(outcome.disposition is _Disposition.ANSWERED for _p, _c, outcome in entries)
+        return _UnitResult(delivered=delivered, entries=entries)
+
+    async def _settle_enrichment(
+        self,
+        units: dict[str, tuple[ProviderPlan, ...]],
+        tasks: dict[str, asyncio.Task[_UnitResult]],
+        *,
+        grace: float,
+    ) -> dict[str, _UnitResult]:
+        """Wait up to `grace` for the enrichment still running, and abandon what is left.
+
+        The baseline has finished when this is called, so `grace` is how much longer the turn is
+        willing to wait for providers it can do without. A unit that finished by then is what it
+        reported; one that did not is cancelled and recorded as abandoned, with none of its lists.
+        """
+        pending = {task for task in tasks.values() if not task.done()}
+        if pending and grace > 0.0:
+            await asyncio.wait(pending, timeout=grace)
+        settled: dict[str, _UnitResult] = {}
+        for provider, task in tasks.items():
+            if task.done() and not task.cancelled():
+                settled[provider] = task.result()
+                continue
+            task.cancel()
+            settled[provider] = _UnitResult(
+                delivered=False,
+                entries=tuple(
+                    (
+                        policy,
+                        (),
+                        _ProviderOutcome(source=policy.source, disposition=_Disposition.ABANDONED),
+                    )
+                    for policy in units[provider]
+                ),
+            )
+        return settled
 
     def _policies(
         self,
@@ -743,8 +887,19 @@ class AcademicSource:
             disclosure=self.kind.disclosure,
             english_configuration=self._english,
             arabic_configuration=self._arabic,
-            rerank_ceiling=self._rerank_ceiling,
+            rerank_ceiling=self._ceiling_for(request.language),
         )
+
+    def _ceiling_for(self, language: str) -> int:
+        """How many passages the reranker is given: Arabic's own if one is set, else the shared one.
+
+        Per language because the evidence is (`FREE_STACK_ENRICHMENT_PREREGISTRATION.md` §7): a
+        deeper shortlist helped Arabic questions and not English ones, and a setting that cannot say
+        so would have to be wrong for one of them.
+        """
+        if self._arabic_rerank_ceiling is not None and primary(language) == "ar":
+            return self._arabic_rerank_ceiling
+        return self._rerank_ceiling
 
 
 def _elapsed(started: float) -> int:

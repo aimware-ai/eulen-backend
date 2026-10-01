@@ -49,7 +49,11 @@ CORE_WORK = {
 
 def s2_policy(language: str = "en") -> plans.ProviderPlan:
     """The plan entry S2 is actually asked with, in `language`."""
-    parked = next(policy for policy in plans.PARKED if policy.provider == "semanticscholar")
+    parked = next(
+        policy
+        for policy in plans.ENRICHMENT
+        if policy.provider == "semanticscholar" and policy.language == "en"
+    )
     return replace(parked, language=language)
 
 
@@ -469,7 +473,11 @@ async def test_s2_makes_exactly_one_request_per_search_whatever_the_policy_walks
         return httpx2.Response(200, json={"total": 0, "data": []})
 
     provider = SemanticScholarProvider(client(handler), api_key="k")
-    parked = next(policy for policy in plans.PARKED if policy.provider == "semanticscholar")
+    parked = next(
+        policy
+        for policy in plans.ENRICHMENT
+        if policy.provider == "semanticscholar" and policy.language == "en"
+    )
 
     found = await provider.search(
         query.build("insulin resistance obesity adolescents", language="en"),
@@ -674,7 +682,11 @@ async def test_s2_refuses_a_response_with_no_data_array() -> None:
 
 
 def test_the_parked_s2_plan_allows_retries_and_one_request_per_attempt() -> None:
-    parked = next(policy for policy in plans.PARKED if policy.provider == "semanticscholar")
+    parked = next(
+        policy
+        for policy in plans.ENRICHMENT
+        if policy.provider == "semanticscholar" and policy.language == "en"
+    )
 
     assert parked.attempts == 3
     assert parked.max_calls == 1

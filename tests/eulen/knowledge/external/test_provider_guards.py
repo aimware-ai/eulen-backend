@@ -61,7 +61,7 @@ def _policy(name: str) -> plans.ProviderPlan:
     A parked surface (`plans.PARKED`) is built, tested and configured but named by no plan, so a
     guard test cannot reach its policy through the tables alone.
     """
-    for policy in (*plans.PRIMARY, *plans.NATIVE, *plans.PARKED):
+    for policy in (*plans.PRIMARY, *plans.NATIVE, *plans.ENRICHMENT, *plans.PARKED):
         if policy.provider == name:
             return replace(policy, language="en")
     raise AssertionError(f"no plan names {name}")
