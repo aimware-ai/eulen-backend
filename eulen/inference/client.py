@@ -441,6 +441,13 @@ def translate(error: Exception) -> InferenceError:
     A rejected credential is deliberately in the second group and deliberately reworded:
     the provider's own message for a bad key sometimes echoes part of it back, so what
     propagates from here names the entry point instead.
+
+    The `httpx` errors are here because the SDK's own wrappers do not cover the whole
+    call. It wraps a failure to *make* the request, but a connection that dies while the
+    response body is being read raises from the byte stream instead, and a caller that saw
+    that raw would be seeing a transport's vocabulary where §20.5 promises a retryable
+    provider failure — a shape the measured corpus caught (`RemoteProtocolError` ending a
+    streamed turn) rather than one reasoned about.
     """
     if isinstance(error, openai.APITimeoutError):
         return ProviderTimeoutError("The provider did not answer within the request timeout.")
@@ -460,6 +467,10 @@ def translate(error: Exception) -> InferenceError:
         return ProviderError(f"The provider returned status {status}.")
     if isinstance(error, openai.APIError):
         return ProviderError("The provider call failed.")
+    if isinstance(error, httpx.TimeoutException):
+        return ProviderTimeoutError("The provider did not answer within the request timeout.")
+    if isinstance(error, httpx.HTTPError):
+        return ProviderError("The provider connection failed before the response was complete.")
     return ProviderError("The provider call failed.")
 
 
@@ -609,7 +620,7 @@ class InferenceClient:
         body = self.prepare(request)
         try:
             response: ChatCompletion = await self.sdk.chat.completions.create(stream=False, **body)
-        except openai.OpenAIError as error:
+        except (openai.OpenAIError, httpx.HTTPError) as error:
             raise translate(error) from error
 
         usage = usage_from(response.usage, model_served=response.model)
@@ -685,7 +696,7 @@ class InferenceClient:
             raise ProviderTimeoutError(
                 "The provider did not finish streaming within the configured deadline."
             ) from expired
-        except openai.OpenAIError as error:
+        except (openai.OpenAIError, httpx.HTTPError) as error:
             raise translate(error) from error
 
         if usage is None:
@@ -766,7 +777,7 @@ class InferenceClient:
         self._credential.resolve()
         try:
             response = await self.sdk.embeddings.create(model=model, input=list(texts))
-        except openai.OpenAIError as error:
+        except (openai.OpenAIError, httpx.HTTPError) as error:
             raise translate(error) from error
         if response.usage is None:
             raise WireContractViolationError(

@@ -9,6 +9,7 @@ attachment or network I/O" is a statement about order, and only order can falsif
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
 
 import httpx
 import openai
@@ -291,6 +292,46 @@ async def test_a_stream_inside_the_deadline_is_untouched() -> None:
     events = [event async for event in client.stream(chat())]
 
     assert any(isinstance(event, Finished) for event in events)
+
+
+class _TruncatedBody(httpx.AsyncByteStream):
+    """A response body that ends the way a dropped connection does."""
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield (
+            b'data: {"id":"gen-truncated","model":"'
+            + MODEL.encode()
+            + b'","choices":[{"index":0,"delta":{"content":"par"}}]}\n\n'
+        )
+        raise httpx.RemoteProtocolError(
+            "peer closed connection without sending complete message body (incomplete chunked read)"
+        )
+
+    async def aclose(self) -> None:
+        return None
+
+
+def _truncated(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(
+        200, headers={"content-type": "text/event-stream"}, stream=_TruncatedBody()
+    )
+
+
+async def test_a_stream_the_provider_cuts_short_is_a_provider_failure() -> None:
+    """A body that ends early is a failure the SDK's wrappers do not cover (§20.5).
+
+    It wraps a failure to *make* the request; a connection that dies while the body is
+    being read raises from the byte stream instead. Untranslated it reached the turn's
+    caller raw — the measured corpus lost a unit to exactly this — and a raw transport
+    error is not something §20.5's breaker or a retry can act on.
+    """
+    client = build_client(_truncated)
+
+    with pytest.raises(ProviderError) as raised:
+        async for _ in client.stream(chat()):
+            pass
+
+    assert not isinstance(raised.value, ProviderRejectedRequestError)
 
 
 async def test_a_completion_without_usage_is_a_contract_violation() -> None:
@@ -611,6 +652,24 @@ def test_a_rate_limit_is_transient_rather_than_a_rejected_request() -> None:
 
     assert isinstance(translated, ProviderError)
     assert not isinstance(translated, ProviderRejectedRequestError)
+
+
+def test_a_connection_that_dies_mid_response_is_transient_rather_than_raw() -> None:
+    """`httpx` errors reach `translate` because the SDK does not wrap every one of them.
+
+    A `RemoteProtocolError` is a transient provider failure like a refused connection, so
+    it must not be mistaken for a rejected request — one is retried or queued, the other
+    is deliberately not, and counting it as Eulen's fault would trip the breaker over the
+    provider's dropped socket.
+    """
+    translated = translate(httpx.RemoteProtocolError("peer closed connection"))
+
+    assert isinstance(translated, ProviderError)
+    assert not isinstance(translated, (ProviderRejectedRequestError, ProviderTimeoutError))
+
+
+def test_a_transport_timeout_that_escapes_the_sdk_is_still_a_timeout() -> None:
+    assert isinstance(translate(httpx.ConnectTimeout("slow")), ProviderTimeoutError)
 
 
 # --------------------------------------------------------------------- the probe ---

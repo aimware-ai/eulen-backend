@@ -153,13 +153,19 @@ The internal rung is deliberately absent: it is not a dial position, and its cal
 of every turn's measured cost rather than a turn of their own.
 """
 
-UNIT_ATTEMPTS: Final = 2
+UNIT_ATTEMPTS: Final = 3
 """How many times a unit is run when the provider was unavailable for it.
 
 A multi-hour measurement must not be lost to a provider's bad minute, and a unit is a fresh
 thread, so running it again measures the same turns. Only that one error is repeated: a
 unit that failed any other way failed for a reason running it again would not change.
-Turns of an attempt that failed are never indexed, so they cannot reach a record."""
+Turns of an attempt that failed are never indexed, so they cannot reach a record.
+
+Three rather than two because the first full run lost a unit to a transient availability
+failure twice in a row, and the cost of the third attempt is a rounding error against
+losing the run: 1,476 calls measured three units per attempt, so even every unit retrying
+twice would add a few percent, while a run that ends incomplete is four hours spent for
+nothing and a measurement that cannot be calibrated from (`derive` refuses it)."""
 
 PROVIDER_UNAVAILABLE: Final = "provider_unavailable"
 
