@@ -211,6 +211,7 @@ event. There is no second alerting system.
 | Spend fuse (`eulen.accounts.fuse`) | Half: `warning`; four-fifths and the ceiling: `error` | An account spending towards its daily ceiling (§18.11). A trip closes it until 00:00 UTC — the capabilities it serves degrade as if absent | Read the day's `ledger_lines` for the account by `purpose` and `cause`. Growth: raise `SPEND_CEILINGS_USD` for it. A loop or defect: fix it and let the day turn |
 | Retrieval `error`-state share | > 10% | A source failing quietly (§10.11) | Check the capability-state distribution in the snapshot; `error` is never `empty` |
 | Academic provider answer time | A provider's `academic_call_ms` drifting up | A vendor slowing before it fails (C4). The `Academic fan-out complete` line carries, per provider, `academic_call_ms` (the vendor's own answer time), `academic_wait_ms` (the time Eulen's pacer made it wait) and `academic_failures` (the exception class of each provider that failed — `ProviderRateLimitedError` is a vendor asking to be left alone, `ProviderRejectedError` a credential or identity fault). Every map is keyed `provider-language` (`openalex-en`, `openalex-ar`, `crossref-en`) — one key per call, since an Arabic question asks OpenAlex twice. `academic_paced_out` lists the calls Eulen's pacer refused. A provider absent from a map never reached that phase | Compare with the campaign's `latency` block (`eval/launch/free-stack-v2/heldout.json`). A rising `academic_wait_ms` with a flat `academic_call_ms` is Eulen's pacing, not the vendor |
+| Retrieval attempts | `academic_attempts` names a source that needed more than one | A provider that retried inside its share (Semantic Scholar's `attempts = 3`); a sustained rise is the vendor shedding load, not Eulen's rate | Nothing on its own; CORE and Semantic Scholar are parked, so this fires only after a plan change |
 | Candidate language relabels | A sustained rise in `language_corrections` (e.g. `{"ar->en": n}`) | A provider's language labels getting worse (C4). `Candidate languages resolved from their own text` is logged once per ranking with the count of works whose label was corrected, by `declared->resolved`. Nothing is dropped for language; a relabel only changes the text-search configuration a work is chunked under | Nothing on its own. Compare the rate against the campaign's `language_check_failed` counts; OpenAlex's `ar->en` is the known, expected one |
 | Routing decision | `router_latency_ms`, `router_needs_retrieval`, `router_language_from_model` | The router's own behaviour (C4). `Routing classified` carries its latency, whether it asked for retrieval, the terms and phrases it produced, the language it reported and whether the model or the script measure supplied it | A `router_needs_retrieval` false rate far above the 18.5 % the held-out round measured, or a p50 far above ≈ 7 s, is the router changing — `FREE_STACK_RETRIEVAL_FINAL_REPORT.md` §13.8 |
 | Cached-vs-uncached ratio | Falling | A prefix-cache regression — a silent cost increase (§9.4) | Look for a prepended message; §32.32 requires auxiliary calls to append |
@@ -341,7 +342,7 @@ presented — those rows say so.
 | `SENTRY_DSN` | all | Rotate, redeploy | Error reporting is disabled and nothing else changes |
 | `ANALYTICS_TOKEN` | `api`, workers | Rotate in Tinybird, redeploy | Every stream is a skipped sink; the Postgres ledger is unaffected (§25.2) |
 | `INGESTION_OCR_API_KEY` | ingest images | Rotate, redeploy | Scanned-document ingestion fails; born-digital is unaffected |
-| `FIRECRAWL_API_KEY`, `WEB_SEARCH_API_KEY`, `OPENALEX_API_KEY`, `SPRINGER_NATURE_API_KEY`, `PUBMED_API_KEY` | `api`, workers | Rotate, redeploy | A skipped rung of §10.1.1's hierarchy, never a failure |
+| `FIRECRAWL_API_KEY`, `WEB_SEARCH_API_KEY`, `OPENALEX_API_KEY`, `SPRINGER_NATURE_API_KEY`, `PUBMED_API_KEY`, `CORE_API_KEY`, `SEMANTIC_SCHOLAR_API_KEY` | `api`, workers | Rotate, redeploy | A skipped rung of §10.1.1's hierarchy, never a failure |
 | `ZOTERO_CLIENT_SECRET`, `MENDELEY_CLIENT_SECRET` | `api`, `worker-long-running` | Rotate at the vendor, redeploy | New connections fail; §16.1's file import is unaffected |
 | `DIAGRAM_BROWSER_TOKEN` (and `DIAGRAM_RENDER_BROWSER_URL`, which references it) | `diagram-browser`, `worker-long-running` | Set a new token on `diagram-browser`, redeploy it, then redeploy `worker-long-running` | Exports in the gap carry their Mermaid diagrams as labelled source; nothing fails |
 
@@ -895,7 +896,8 @@ sample-size arithmetic and the reading rules are fixed in
 `eval/papers/FREE_STACK_HELDOUT_PREREGISTRATION.md`; read that before reading a number.
 
 **The credentials it needs are the production settings' names** — `OPENALEX_API_KEY`,
-`SPRINGER_NATURE_API_KEY`, `PUBMED_API_KEY`, `CROSSREF_CONTACT_EMAIL` and the inference route — passed
+`SPRINGER_NATURE_API_KEY`, `PUBMED_API_KEY`, `CORE_API_KEY`, `SEMANTIC_SCHOLAR_API_KEY`,
+`CROSSREF_CONTACT_EMAIL` and the inference route — passed
 with `uv run --env-file`. A run records whether each is configured, never a value. A provider without
 its credential is `unavailable` and the gate says so; the campaign does not proceed as if it were
 measured.
@@ -913,6 +915,10 @@ measured.
 | Decision | `python -m tools.free_stack_decide --split heldout` | `eval/launch/free-stack-v2/decision.json` — the pre-registered selection, from committed evidence, offline; CI regenerates it and fails on a difference |
 | Report | `python -m tools.free_stack_report --split heldout` | `eval/launch/free-stack-v2/heldout.json` |
 | Fingerprints | `python -m tools.free_stack_manifest write` | `MANIFEST.json` |
+| CORE / Semantic Scholar | `… discover --split heldout --arm added-en --arm added-ar` (a provider corrected since is re-asked with `--redo core`), then `pool --stage added`, `grade --languages both`, `python -m tools.free_stack_rank --lattice …` | `calls-*.jsonl` (arms `added-en`, `added-ar`), `works-*-added*.jsonl.gz`, `grades-*-added.jsonl`, `ranked-lattice-*-added.jsonl` — files of their own, so C4's decision keeps the pool it was published with |
+| Exploration and shortlist | `python -m tools.free_stack_explore score\|shortlist --split heldout` | `eval/launch/free-stack-v3/explore-heldout.json`, `shortlist.json` — frozen before the sealed set is scored |
+| Blind spots | `python -m tools.free_stack_blindspots --split heldout\|confirm` | `eval/launch/free-stack-v2/blindspots-*.json` |
+| Topology decision | `python -m tools.free_stack_topology --split confirm` | `eval/launch/free-stack-v3/decision-confirm.json` — the sealed set, operational gates first; CI regenerates it |
 
 The order matters: the router runs first because the `after` arm asks retrieval what the router said.
 Every step but the report needs the network, and every step but the last three needs a credential.
@@ -988,6 +994,8 @@ as *background* and can never spend the reserve a turn needs.
 | PubMed | 3/s | 2 | — | their unkeyed 3/s |
 | arXiv | 1 per 3 s | 1 | — | their stated rule, plus one request in flight |
 | Springer | 100/min | 2 | 400 | their 100/min and 500/day, less 20% |
+| CORE | 1/s | 2 | — | no stated window for its `X-RateLimit-Limit` of 500; §21.4's norm |
+| Semantic Scholar | 1 per 1.1 s | 1 | — | their "1 RPS on all endpoints" with a 10 % margin; one row for every request to the host. A `429` costs 1.1 s, not a minute: the gateway sheds load whatever the spacing (report §14.2) |
 | Brave | 5/s | 5 | — | 50/s published, less an order of magnitude |
 | Tavily | 1/s | 2 | — | no published figure; §21.4's norm |
 | Firecrawl | 1/s | 5 | — | no published figure; §21.4's norm |
