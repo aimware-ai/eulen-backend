@@ -913,11 +913,49 @@ def test_the_pool_stages_are_named_in_the_order_they_were_added() -> None:
         "-added",
         "-added-reranked",
         "-deep",
+        "-enriched",
     )
     stage = data.works_path(data.Split.HELD_OUT, "-lattice")
     assert stage.name == "works-heldout-lattice.jsonl.gz"
     with pytest.raises(ValueError):
         data.works_path(data.Split.HELD_OUT, "-made-up")
+
+
+def test_each_later_work_is_read_only_by_the_analyses_that_ask_for_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every earlier output is computed from the pool it was published with: the CORE / Semantic
+    Scholar close-out's files and the enrichment work's join a read only when it asks for them."""
+    monkeypatch.setattr(data, "ROOT", tmp_path)
+    split_ = data.Split.CONFIRM
+    for path in (
+        data.grades_path(split_),
+        data.close_out_grades_path(split_),
+        data.added_grades_path(split_),
+        data.enriched_grades_path(split_),
+        data.lattice_ranked_path(split_),
+        data.added_ranked_path(split_),
+        data.enriched_ranked_path(split_),
+        data.works_path(split_),
+        data.works_path(split_, "-added"),
+        data.works_path(split_, "-enriched"),
+    ):
+        path.write_bytes(b"")
+
+    assert data.grades_paths(split_) == (
+        data.grades_path(split_),
+        data.close_out_grades_path(split_),
+    )
+    assert data.grades_paths(split_, added=True)[-1] == data.added_grades_path(split_)
+    assert data.grades_paths(split_, enriched=True)[-2:] == (
+        data.added_grades_path(split_),
+        data.enriched_grades_path(split_),
+    )
+    assert data.lattice_ranked_paths(split_) == (data.lattice_ranked_path(split_),)
+    assert data.lattice_ranked_paths(split_, added=True)[-1] == data.added_ranked_path(split_)
+    assert data.lattice_ranked_paths(split_, enriched=True)[-1] == data.enriched_ranked_path(split_)
+    assert data.works_path(split_, "-enriched") not in data.works_paths(split_)
+    assert data.works_path(split_, "-enriched") in data.works_paths(split_, enriched=True)
 
 
 def scratch(*works: tuple[str, str, int]) -> None:

@@ -111,6 +111,7 @@ POOL_STAGES: Final[tuple[str, ...]] = (
     "-added",
     "-added-reranked",
     "-deep",
+    "-enriched",
 )
 """The graded pool's files, in the order they were added. The first is the held-out round's; each
 later one holds only works the earlier ones did not, so once a file is committed it is never
@@ -125,9 +126,15 @@ def works_path(split: Split, stage: str = "") -> Path:
     return ROOT / f"works-{split.value}{stage}.jsonl.gz"
 
 
-def works_paths(split: Split) -> tuple[Path, ...]:
-    """Every pool file that exists, earliest stage first."""
-    return tuple(path for stage in POOL_STAGES if (path := works_path(split, stage)).exists())
+def works_paths(split: Split, *, enriched: bool = False) -> tuple[Path, ...]:
+    """Every pool file that exists, earliest stage first. `enriched` includes the stage the
+    enrichment work added (`FREE_STACK_ENRICHMENT_PREREGISTRATION.md` §5.1); every earlier output
+    is read, and fingerprinted, without it."""
+    return tuple(
+        path
+        for stage in POOL_STAGES
+        if (enriched or stage != "-enriched") and (path := works_path(split, stage)).exists()
+    )
 
 
 def lattice_ranked_path(split: Split) -> Path:
@@ -161,11 +168,22 @@ def added_grades_path(split: Split) -> Path:
     return ROOT / f"grades-{split.value}-added.jsonl"
 
 
-def grades_paths(split: Split, *, added: bool = False) -> tuple[Path, ...]:
-    """Every grades file that exists, earliest first. `added` includes the later close-out's."""
+def enriched_grades_path(split: Split) -> Path:
+    """The grades the enrichment work added (`FREE_STACK_ENRICHMENT_PREREGISTRATION.md` §5.1): pages
+    of the arrival states never graded before. A file of its own for the reason `added_grades_path`
+    is one — a score is normalised by the pool, and every earlier output keeps the pool it was
+    published with."""
+    return ROOT / f"grades-{split.value}-enriched.jsonl"
+
+
+def grades_paths(split: Split, *, added: bool = False, enriched: bool = False) -> tuple[Path, ...]:
+    """Every grades file that exists, earliest first. `added` includes the CORE / Semantic Scholar
+    close-out's, `enriched` the enrichment work's."""
     wanted = [grades_path(split), close_out_grades_path(split)]
-    if added:
+    if added or enriched:
         wanted.append(added_grades_path(split))
+    if enriched:
+        wanted.append(enriched_grades_path(split))
     return tuple(path for path in wanted if path.exists())
 
 
@@ -176,11 +194,21 @@ def added_ranked_path(split: Split) -> Path:
     return ROOT / f"ranked-lattice-{split.value}-added.jsonl"
 
 
-def lattice_ranked_paths(split: Split, *, added: bool = False) -> tuple[Path, ...]:
+def enriched_ranked_path(split: Split) -> Path:
+    """The ranking stage's orders for the enrichment work's pages: the arrival states nobody had
+    ranked, and the depths nobody had run."""
+    return ROOT / f"ranked-lattice-{split.value}-enriched.jsonl"
+
+
+def lattice_ranked_paths(
+    split: Split, *, added: bool = False, enriched: bool = False
+) -> tuple[Path, ...]:
     """Every lattice ranking file that exists, earliest first."""
     wanted = [lattice_ranked_path(split)]
-    if added:
+    if added or enriched:
         wanted.append(added_ranked_path(split))
+    if enriched:
+        wanted.append(enriched_ranked_path(split))
     return tuple(path for path in wanted if path.exists())
 
 
@@ -445,14 +473,17 @@ def load_grades(path: Path) -> dict[tuple[str, str], int]:
     }
 
 
-def load_all_grades(split: Split, *, added: bool = False) -> dict[tuple[str, str], int]:
+def load_all_grades(
+    split: Split, *, added: bool = False, enriched: bool = False
+) -> dict[tuple[str, str], int]:
     """The held-out round's grades and the close-out's together; the latest line for a pair wins.
 
     `added` also reads the later close-out's, which only the analyses that score the larger family
-    do: the earlier decision is computed from the pool it was published with.
+    do, and `enriched` the enrichment work's: every earlier decision is computed from the pool it
+    was published with.
     """
     merged: dict[tuple[str, str], int] = {}
-    for path in grades_paths(split, added=added):
+    for path in grades_paths(split, added=added, enriched=enriched):
         merged.update(load_grades(path))
     return merged
 
@@ -658,6 +689,8 @@ __all__ = [
     "calls_path",
     "chunks",
     "close_out_grades_path",
+    "enriched_grades_path",
+    "enriched_ranked_path",
     "gates_path",
     "grades_path",
     "grades_paths",

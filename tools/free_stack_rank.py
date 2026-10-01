@@ -45,7 +45,7 @@ import asyncio
 import json
 import logging
 from collections import defaultdict, deque
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -382,7 +382,16 @@ async def run(split_: data.Split, *, network: str, per_language: int, resume: bo
     return 0
 
 
-VARIANTS: Final[tuple[str, ...]] = ("question", "english", "unrefined", "deep")
+DEPTH_VARIANTS: Final[Mapping[str, int]] = {
+    "depth20": 20,
+    "depth30": 30,
+    "depth60": 60,
+    "depth120": 120,
+}
+"""The other shortlists the enrichment work measures (`FREE_STACK_ENRICHMENT_DEVIATIONS.md` D1), by
+the variant that records them. `deep` is eighty, and forty is `question`."""
+
+VARIANTS: Final[tuple[str, ...]] = ("question", "english", "unrefined", "deep", *DEPTH_VARIANTS)
 """What the reranker is asked with, and whether the credibility signals refine the order.
 
 `question` is production: the student's question (and hint) against every passage. `english` asks
@@ -390,10 +399,18 @@ with the router's English representation instead, which is the decision D4 makes
 production with the credibility signals withheld from the candidates, so `candidate_ranking.rank`
 has nothing to refine by — decision D5's counterfactual, made without touching the shipping code.
 `deep` is production with the reranker given `DEEP_CANDIDATES` fused works instead of the shipping
-forty (`FREE_STACK_CORE_S2_PREREGISTRATION.md` §10)."""
+forty (`FREE_STACK_CORE_S2_PREREGISTRATION.md` §10); `depth<N>` is production with an `N`-passage
+shortlist."""
 
 DEEP_CANDIDATES: Final = 80
 """The shortlist the `deep` variant hands the reranker: twice `retrieval_rerank_candidates`."""
+
+
+def shortlist_for(variant: str) -> int | None:
+    """The shortlist a variant hands the reranker, or `None` for the shipping one."""
+    if variant == "deep":
+        return DEEP_CANDIDATES
+    return DEPTH_VARIANTS.get(variant)
 
 
 def query_for(variant: str, text: str, terms: Sequence[str]) -> str:
@@ -403,10 +420,13 @@ def query_for(variant: str, text: str, terms: Sequence[str]) -> str:
     return text
 
 
-def destination(split_: data.Split, config: str) -> Path:
+def destination(split_: data.Split, config: str, *, enriched: bool = False) -> Path:
     """Where a configuration's ranked line is recorded: the larger family's (`F:` names) go to the
     later close-out's file, so the language-agnostic decision's candidate set stays the one it was
-    chosen from."""
+    chosen from, and the enrichment work's (`enriched`) to a file of their own for the same reason
+    one level up."""
+    if enriched:
+        return data.enriched_ranked_path(split_)
     if config.startswith(lattice.FAMILY_PREFIX):
         return data.added_ranked_path(split_)
     return data.lattice_ranked_path(split_)
@@ -415,7 +435,7 @@ def destination(split_: data.Split, config: str) -> Path:
 def lattice_settled(split_: data.Split) -> set[tuple[str, str, str]]:
     """The `(config, variant, query)` triples whose latest ranking had every rerank call reorder."""
     latest: dict[tuple[str, str, str], dict[str, Any]] = {}
-    for path in data.lattice_ranked_paths(split_, added=True):
+    for path in data.lattice_ranked_paths(split_, enriched=True):
         for event in data.load_events(path):
             if event.get("kind") == "ranked":
                 key = (str(event["config"]), str(event["variant"]), str(event["query_id"]))
@@ -447,8 +467,9 @@ async def rank_triple(
     its cost.
     """
     shown = production
-    if variant == "deep":
-        scratch = scratch.model_copy(update={"retrieval_rerank_candidates": DEEP_CANDIDATES})
+    shortlist = shortlist_for(variant)
+    if shortlist is not None:
+        scratch = scratch.model_copy(update={"retrieval_rerank_candidates": shortlist})
     if variant == "unrefined":
         shown = {
             source: tuple(replace(work, signals=None) for work in works)
@@ -483,6 +504,7 @@ async def run_lattice(
     languages: frozenset[str],
     resume: bool,
     scope: str = "all",
+    enriched: bool = False,
 ) -> int:
     """Rank named configurations of the language-agnostic family through the real ranking stage.
 
@@ -490,7 +512,8 @@ async def run_lattice(
     their text back from the local scratch file (the shortlist beneath a page is never graded, so
     its text is not in the committed pool), and run through the real `candidate_ranking.rank`, once
     with the hosted route. The reranked order is recorded at work level with the reranker's own
-    telemetry, in `ranked-lattice-<split>.jsonl`, one line per triple.
+    telemetry, in `ranked-lattice-<split>.jsonl`, one line per triple (`enriched`: in the enrichment
+    work's file of their own).
     """
     settings = load_settings(Environment.LOCAL)
     if settings.database_url is None:
@@ -553,7 +576,7 @@ async def run_lattice(
                                 variant=variant,
                             )
                             append(
-                                destination(split_, name),
+                                destination(split_, name, enriched=enriched),
                                 [
                                     {
                                         "kind": "ranked",
@@ -611,6 +634,11 @@ def main(argv: list[str] | None = None) -> int:
         help="with --lattice: every question, the nearly fully graded ones, or the others",
     )
     parser.add_argument(
+        "--enriched",
+        action="store_true",
+        help="with --lattice: record the lines in the enrichment work's file of their own",
+    )
+    parser.add_argument(
         "--resume",
         action="store_true",
         help="skip queries already ranked; ask again those whose reranker call degraded",
@@ -632,6 +660,7 @@ def main(argv: list[str] | None = None) -> int:
                 ),
                 resume=arguments.resume,
                 scope=arguments.scope,
+                enriched=arguments.enriched,
             )
         )
     return asyncio.run(

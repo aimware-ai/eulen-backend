@@ -81,21 +81,34 @@ def attempts_allowed(provider: str) -> int:
     return 1
 
 
-def answered_within_policy(event: Mapping[str, Any], *, attempts: int, delay_ms: float) -> bool:
-    """Whether production's policy would have had this cell answered within its share of the turn.
+def completion_ms(
+    event: Mapping[str, Any], *, attempts: int, delay_ms: float
+) -> tuple[float, bool]:
+    """`(elapsed, answered)` for one cell under production's policy.
 
     The provider's `attempts` tries, each after the pacing interval `delay_ms` (the wait production
-    makes between tries), and the answer no later than `SHARE_MS` after the first try began: the
-    summed call time of the tries before it, the waits between them, and its own call.
+    makes between tries): the answer's time is the summed call time of the tries up to and including
+    it and the waits between them. A cell that never answered within its tries ends at the time of
+    its last try.
     """
     elapsed = 0.0
+    last = 0.0
+    measured = {outcome.value for outcome in MEASURED}
     for index, attempt in enumerate(event.get("attempts") or ()):
         if index >= attempts:
-            return False
+            break
         elapsed += float(attempt.get("call_ms") or 0.0)
-        if attempt["outcome"] in {outcome.value for outcome in MEASURED}:
-            return elapsed + index * delay_ms <= SHARE_MS
-    return False
+        last = elapsed + index * delay_ms
+        if attempt["outcome"] in measured:
+            return last, True
+    return last, False
+
+
+def answered_within_policy(event: Mapping[str, Any], *, attempts: int, delay_ms: float) -> bool:
+    """Whether production's policy would have had this cell answered within its share of the turn:
+    answered, and no later than `SHARE_MS` after the first try began."""
+    elapsed, answered = completion_ms(event, attempts=attempts, delay_ms=delay_ms)
+    return answered and elapsed <= SHARE_MS
 
 
 def scorecard(events: Iterable[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:

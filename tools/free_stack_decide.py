@@ -121,6 +121,8 @@ class Evidence:
     """The language-agnostic ranking stage, latest line per `(config, variant, query)`."""
     added: bool = False
     """Whether the later close-out's grades and ranked pages are included (`load_evidence`)."""
+    enriched: bool = False
+    """Whether the enrichment work's are included as well."""
 
     def ids(self, language: str) -> list[str]:
         return sorted(q for q in self.calls if self.calls[q].language == language)
@@ -156,9 +158,10 @@ class HasRankings(Protocol):
     def ranked(self) -> Mapping[tuple[str, str, str], Mapping[str, Any]]: ...
 
 
-def load_evidence(split_: data.Split, *, added: bool = False) -> Evidence:
+def load_evidence(split_: data.Split, *, added: bool = False, enriched: bool = False) -> Evidence:
     """Everything the decision reads. `added` includes the later close-out's grades and ranked
-    pages (the CORE / Semantic Scholar work); the language-agnostic decision does not."""
+    pages (the CORE / Semantic Scholar work) and `enriched` the enrichment work's; the
+    language-agnostic decision includes neither."""
     calls = data.load_calls(data.calls_path(split_))
     events = [e for e in data.load_events(data.calls_path(split_)) if e.get("kind") == "call"]
     years = [
@@ -167,7 +170,7 @@ def load_evidence(split_: data.Split, *, added: bool = False) -> Evidence:
         if e.get("stage") == "discover" and e.get("split") == split_.value
     ]
     ranked: dict[tuple[str, str, str], dict[str, Any]] = {}
-    for path in data.lattice_ranked_paths(split_, added=added):
+    for path in data.lattice_ranked_paths(split_, added=added, enriched=enriched):
         for event in data.load_events(path):
             if event.get("kind") == "ranked":
                 key = (str(event["config"]), str(event["variant"]), str(event["query_id"]))
@@ -176,7 +179,7 @@ def load_evidence(split_: data.Split, *, added: bool = False) -> Evidence:
         part=split_,
         calls=calls,
         events=events,
-        grades=Grades(data.load_all_grades(split_, added=added)),
+        grades=Grades(data.load_all_grades(split_, added=added, enriched=enriched)),
         queries={q.id: q for q in split.queries_of(split_.value)},
         now_year=max(years) if years else 0,
         shipped={
@@ -186,6 +189,7 @@ def load_evidence(split_: data.Split, *, added: bool = False) -> Evidence:
         },
         ranked=ranked,
         added=added,
+        enriched=enriched,
     )
 
 
@@ -535,20 +539,26 @@ def provenance(evidence: Evidence) -> dict[str, Any]:
         "ranked": data.ranked_path(evidence.part),
         **{
             f"ranked_lattice{i or ''}": path
-            for i, path in enumerate(data.lattice_ranked_paths(evidence.part, added=evidence.added))
+            for i, path in enumerate(
+                data.lattice_ranked_paths(
+                    evidence.part, added=evidence.added, enriched=evidence.enriched
+                )
+            )
         },
         "router": data.router_path(evidence.part),
     }
     files.update(
         {
             f"grades{i}": path
-            for i, path in enumerate(data.grades_paths(evidence.part, added=evidence.added))
+            for i, path in enumerate(
+                data.grades_paths(evidence.part, added=evidence.added, enriched=evidence.enriched)
+            )
         }
     )
     files.update(
         {
             f"works{path.stem.removeprefix('works-heldout').removesuffix('.jsonl')}": path
-            for path in data.works_paths(evidence.part)
+            for path in data.works_paths(evidence.part, enriched=evidence.enriched)
         }
     )
     return {

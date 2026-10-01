@@ -948,6 +948,14 @@ def pool(split_: data.Split, stage: str = "") -> int:
             wanted[query_id] = lattice.keys_on_pages(calls[query_id], configs, now_year=year)
     elif stage == "-added":
         wanted = explore.pool_keys(split_, now_year=discovery_year(split_))
+    elif stage == "-enriched":
+        # The enrichment work's ranked pages (`FREE_STACK_ENRICHMENT_PREREGISTRATION.md` §5.1): the
+        # top ten of each, from the file of their own.
+        for event in data.load_events(data.enriched_ranked_path(split_)):
+            if event.get("kind") == "ranked":
+                wanted.setdefault(str(event["query_id"]), set()).update(
+                    list(event["reranked"])[: data.PAGE]
+                )
     else:
         # `-reranked` is the C4 family's ranked pages, `-added-reranked` the larger family's and
         # `-deep` the deeper shortlist's, so the committed file of one is never changed by ranking
@@ -994,10 +1002,10 @@ def work_of(event: Mapping[str, Any]) -> Work:
     )
 
 
-def load_works(split_: data.Split) -> dict[tuple[str, str], Work]:
+def load_works(split_: data.Split, *, enriched: bool = False) -> dict[tuple[str, str], Work]:
     """The pooled works, as the grader reads them, across every stage's file."""
     works: dict[tuple[str, str], Work] = {}
-    for path in data.works_paths(split_):
+    for path in data.works_paths(split_, enriched=enriched):
         with gzip.open(path, "rt", encoding="utf-8") as handle:
             for line in handle:
                 if line.strip():
@@ -1046,6 +1054,7 @@ def needed_pairs(
     scope: str = "all",
     *,
     whole_pool: bool = False,
+    enriched: bool = False,
 ) -> set[tuple[str, str]]:
     """The `(query, work)` pairs a score on the language-agnostic family reads, for these languages.
 
@@ -1069,7 +1078,7 @@ def needed_pairs(
                 pairs.update((query_id, key) for key in keys)
     # A query the held-out round left one or two pairs short of a complete pool costs less to finish
     # than to drop, so its own missing pairs are needed too.
-    grades = data.load_all_grades(split_, added=True)
+    grades = data.load_all_grades(split_, added=True, enriched=enriched)
     short: dict[str, list[tuple[str, str]]] = {}
     for pair, mark in grades.items():
         if mark < 0 and pair[0] in covered:
@@ -1078,14 +1087,16 @@ def needed_pairs(
         if len(missing) <= COMPLETION_LIMIT:
             pairs.update(missing)
     for event in (
-        e for path in data.lattice_ranked_paths(split_, added=True) for e in data.load_events(path)
+        e
+        for path in data.lattice_ranked_paths(split_, added=True, enriched=enriched)
+        for e in data.load_events(path)
     ):
         if event.get("kind") == "ranked" and str(event["query_id"]) in covered:
             pairs.update(
                 (str(event["query_id"]), key) for key in list(event["reranked"])[: data.PAGE]
             )
     if whole_pool:
-        pairs.update(pair for pair in load_works(split_) if pair[0] in covered)
+        pairs.update(pair for pair in load_works(split_, enriched=enriched) if pair[0] in covered)
     return pairs
 
 
@@ -1097,19 +1108,21 @@ async def grade(
     languages: frozenset[str] | None = None,
     scope: str = "all",
     whole_pool: bool = False,
+    enriched: bool = False,
 ) -> int:
     """Grade the pooled pairs that have no grade, blind, with the held-out round's grader.
 
     `languages` restricts grading to the pairs `needed_pairs` names for those question languages;
-    without it every pooled pair is graded, which is what the held-out round did.
+    without it every pooled pair is graded, which is what the held-out round did. `enriched` grades
+    the enrichment work's pages, into the file of their own.
     """
     settings = load_settings(Environment.LOCAL)
     if not settings.inference_api_key:
         print("unrunnable: INFERENCE_API_KEY is not set, so there is no grader")  # noqa: T201
         return 2
-    works = load_works(split_)
+    works = load_works(split_, enriched=enriched)
     needed = (
-        needed_pairs(split_, languages, scope, whole_pool=whole_pool)
+        needed_pairs(split_, languages, scope, whole_pool=whole_pool, enriched=enriched)
         if languages is not None
         else None
     )
@@ -1118,8 +1131,17 @@ async def grade(
     queries = {row.id: row for row in load_queries(split_)}
     # A pair the grader could not grade is recorded as -1 and is regraded, not skipped: -1 is
     # missing evidence, and the latest line for a pair is the one that counts.
-    done = {pair for pair, mark in data.load_all_grades(split_, added=True).items() if mark >= 0}
-    destination = data.grades_path(split_) if languages is None else data.added_grades_path(split_)
+    done = {
+        pair
+        for pair, mark in data.load_all_grades(split_, added=True, enriched=enriched).items()
+        if mark >= 0
+    }
+    if languages is None:
+        destination = data.grades_path(split_)
+    elif enriched:
+        destination = data.enriched_grades_path(split_)
+    else:
+        destination = data.added_grades_path(split_)
     pools: dict[str, list[Work]] = {}
     for (query_id, key), work in sorted(works.items()):
         if (query_id, key) not in done:
@@ -1184,7 +1206,7 @@ async def grade(
         for start in range(0, len(tasks), max(1, concurrency) * 8):
             await asyncio.gather(*tasks[start : start + max(1, concurrency) * 8])
             print(f"graded {graded} pairs", flush=True)  # noqa: T201 — this is a CLI
-    final = data.load_all_grades(split_, added=True)
+    final = data.load_all_grades(split_, added=True, enriched=enriched)
     ungraded = sum(
         1 for pair, value in final.items() if value < 0 and (needed is None or pair in needed)
     )
@@ -1241,6 +1263,7 @@ def main(argv: list[str] | None = None) -> int:
             "added",
             "added-reranked",
             "deep",
+            "enriched",
         ],
         default="initial",
         help="which pool file to write; each holds only works the earlier ones do not",
@@ -1265,6 +1288,11 @@ def main(argv: list[str] | None = None) -> int:
         "--languages",
         choices=["ar", "en", "both"],
         help="grade only the pairs the language-agnostic family reads, for these questions",
+    )
+    grade_command.add_argument(
+        "--enriched",
+        action="store_true",
+        help="with --languages: grade the enrichment work's pages, into the file of their own",
     )
 
     arguments = parser.parse_args(argv)
@@ -1295,6 +1323,7 @@ def main(argv: list[str] | None = None) -> int:
                 "added": "-added",
                 "added-reranked": "-added-reranked",
                 "deep": "-deep",
+                "enriched": "-enriched",
             }[arguments.stage],
         )
     languages = (
@@ -1310,6 +1339,7 @@ def main(argv: list[str] | None = None) -> int:
             languages=languages,
             scope=arguments.scope,
             whole_pool=arguments.whole_pool,
+            enriched=arguments.enriched,
         )
     )
 
