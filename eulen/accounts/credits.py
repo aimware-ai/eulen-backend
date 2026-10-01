@@ -82,7 +82,7 @@ from eulen.accounts.metering import (
 )
 from eulen.accounts.models import ReasoningTemperature
 from eulen.accounts.pricing.catalog import ModelPrice, PriceCatalog, UnpricedError, default_catalog
-from eulen.accounts.pricing.holds import HoldPolicy, calibration_for
+from eulen.accounts.pricing.holds import HoldPolicy, calibration_for, divergences
 from eulen.accounts.pricing.meter import Meter
 from eulen.accounts.pricing.readiness import meter_for, require_priced
 from eulen.accounts.pricing.units import charge_credits
@@ -263,10 +263,11 @@ class CreditService:
         self._holds = HoldPolicy(settings)
         if settings.inference_model is not None:
             served = self._meter.key(settings.inference_model)
+            calibration = calibration_for(served)
             # Not a refusal — §18.5 decides that an uncalibrated model is held at its hard
             # bounds — but the one place it can be seen: such a hold never overruns, so
             # §25.3's overrun rate stays silent while students are held tens of times over.
-            if calibration_for(served) is None:
+            if calibration is None:
                 logger.warning(
                     "The served model has no hold calibration, so every turn holds its calls' "
                     "hard bounds, far more than a measured turn costs (§18.5). Measure it with "
@@ -275,6 +276,24 @@ class CreditService:
                         "provider": served.provider,
                         "model": served.model,
                         "service_tier": served.service_tier,
+                    },
+                )
+            elif differences := divergences(calibration, settings):
+                # This deployment is not the one the holds were measured on. Still served —
+                # §18.5 lets a model whose configuration moved on be held from the record it
+                # has — but said out loud, because the record cannot describe a turn this
+                # process does not send and nothing downstream could tell.
+                logger.error(
+                    "This deployment's configuration is not the one the hold calibration was "
+                    "measured under, so its holds predict a turn this process does not send. "
+                    "Re-measure with `tools.economics_calibration` or compare the difference "
+                    "against what was intended.",
+                    extra={
+                        "provider": served.provider,
+                        "model": served.model,
+                        "service_tier": served.service_tier,
+                        "measured_on": calibration.measured_on,
+                        "differences": list(differences),
                     },
                 )
         self._fuse = SpendFuse(

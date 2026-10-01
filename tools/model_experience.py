@@ -173,6 +173,20 @@ def iter_python_files(roots: Iterable[Path]) -> list[Path]:
     return sorted(found)
 
 
+def declared_modules(base: Path) -> tuple[Path, ...]:
+    """Every module the registry declares model-visible, sorted and absolute.
+
+    The one reader of `[tool.eulen.model_experience]` outside this rule's own check, kept
+    here rather than copied: `tools.economics_calibration` hashes exactly this set into a
+    calibration record, so a module added to the registry enters the calibration fingerprint
+    in the same commit that requires it to declare its token cost — the two cannot drift.
+    """
+    found: set[Path] = set()
+    for pattern in load_declared_globs(base / "pyproject.toml"):
+        found.update(path for path in base.glob(pattern) if path.suffix == ".py")
+    return tuple(sorted(found))
+
+
 def check(base: Path, scan_roots: Sequence[str] = DEFAULT_SCAN_ROOTS) -> list[Violation]:
     """Run both checks against the project rooted at `base`."""
     violations: list[Violation] = []

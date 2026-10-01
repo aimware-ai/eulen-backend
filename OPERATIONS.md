@@ -583,44 +583,64 @@ the first, and this one runs for hours):
 
 ```
 gh workflow run ci.yml --ref <branch> -f calibrate=true -f tests="tests/eulen/accounts/pricing"
-gh run download <run> --name hold-calibration
+git fetch origin 'refs/heads/calibration-evidence/*:refs/remotes/origin/calibration-evidence/*'
 ```
 
 The `calibrate` job runs `measure` into `eval/economics/holds/`, `derive` into
-`eulen/accounts/pricing/calibration/`, and `derive --check` over every record. The commit that
-records a re-measurement carries the downloaded files unchanged. It needs the repository secrets
-`INFERENCE_API_KEY` and `WEB_SEARCH_API_KEY`; every other setting it runs with is in the job. The
-same commands run locally with `--env-file .env` and `--directory <outside the repository>`.
+`eulen/accounts/pricing/calibration/`, and `derive --check` over every record. It needs the
+repository secrets `INFERENCE_API_KEY` and `WEB_SEARCH_API_KEY`; **every other setting it runs with
+is `eval/economics/calibration.env`**, the committed statement of what a record is measured under,
+passed to `uv run --env-file`. The same file is what the suite builds its settings from and what
+the record carries, so the configuration a measurement used is not the machine's.
 
-**The measurement in force** — 2026-10-01, CI run 36799037141, from commit `d0fa848`: 108 units
-(18 scenarios × English and Arabic × the three dials), 324 turns, no unit failed, DeepInfra
-`deepseek-ai/DeepSeek-V4-Flash-0731` at the `standard` tier, concurrency 10. Holds at the catalog
-price then in force: Low 4, Medium 5, High 6 credits, retention 1; 3, 5 and 2 of 108 turns cost more
-than their hold. It replaced the 2026-09-22 record (3 / 3 / 5), which had been measured before the
-prompt layout moved passages behind the history (`49d9e21`) and before memory work that followed
-it: the layout change lowered what a turn costs, and what came after raised it by more, so the old
-holds sat below the traffic rather than above it. The superseded evidence is in history, and
-`eval/economics/{calls,turns}.jsonl` remain as the credit-model report's source.
+**The evidence leaves the runner as a commit, not an artifact.** The job commits
+`eval/economics/holds/` and the record to `calibration-evidence/<run id>`, whether the measurement,
+the derivation or the check failed — a failed run is evidence of why. A long measurement cannot be
+lost to the organisation's Actions storage quota, which is what an artifact upload is subject to.
+The commit that records a re-measurement carries those bytes; `git show <that branch>:<path>`
+against the working tree proves they arrived unaltered. Delete the evidence branch once the record
+it produced is committed here.
 
-**A record belongs to a served model, and a served model is `INFERENCE_PROVIDER` ×
-`INFERENCE_MODEL` × `INFERENCE_SERVICE_TIER`** — the key of the price catalog. One record per key
-(`calibration/<provider>/<tier>/<model>.json`); a model with none is held at its hard bounds,
-which is decided (§18.5) and is tens of times a measured turn, so the process logs a warning at
-startup naming it (`eulen.accounts.credits`). A new model, provider or tier needs a new
-measurement and a new record.
+**A record belongs to a configuration, not only to a model.** The key is `INFERENCE_PROVIDER` ×
+`INFERENCE_MODEL` × `INFERENCE_SERVICE_TIER` — the price catalog's key — and the record carries
+`inputs`: that configuration's cost-shaping settings and a digest of every declared model-visible
+module. One record per key (`calibration/<provider>/<tier>/<model>.json`); a model with none is
+held at its hard bounds, which is decided (§18.5) and is tens of times a measured turn, so the
+process logs a warning at startup naming it (`eulen.accounts.credits`). A new model, provider or
+tier needs a new measurement and a new record.
 
-**What `derive --check` proves, and what it does not.** It proves every committed record is
-exactly what the evidence it names yields, for the served model that evidence's `measure.json`
-says it ran on — on any machine, whatever it configures. It cannot prove the evidence still
-describes today's turns, because a change to what a turn sends the model moves the token shapes
-without touching the evidence. Re-measure after one: the model-visible modules
-(`[tool.eulen.model_experience]` in `pyproject.toml`), the context budget, the output caps, the
-reasoning ladder. The hold overrun rate above is the net for one nobody re-measured for.
+**A deployment that is not the one the holds were measured on says so at startup.** `CreditService`
+compares its own configuration with the record's and logs an `error` naming each difference —
+`context_budget_tokens`, an output cap, a retrieval model, the ladder. That is what stands in for
+reaching into a deployed environment: there is no inventory of Railway's variables (no `railway`
+CLI in CI, no token), so the deployment reports itself, and the line is expected in the startup log
+of every process that meters. It is not a refusal: §18.5 serves a model whose configuration moved
+on, held from the record it has.
 
-**Write the run's output outside the working tree.** The first attempt wrote into the repo,
+**What enforces re-measurement.** Three things read the record's `inputs`, and a change to any
+input makes a record self-consistent and wrong — so `derive --check`, which only compares a record
+with its evidence, cannot be the whole gate:
+
+- `tests/tools/test_economics_calibration.py` compares the shipped record's `configuration` against
+  `calibration.env` and its `modules` against the current tree, and fails naming the record to
+  re-measure. **This is the gate that fires on an ordinary pull request**: change a model-visible
+  module, the registry (`[tool.eulen.model_experience]`), the context budget, an output cap, the
+  reasoning ladder or a retrieval model, and re-measure or the suite stays red.
+- The startup comparison above covers a *deployment* that differs from the record, which no test can
+  reach.
+- §25.3's hold overrun rate stays the net under both: a record that is stale but somehow uncompared
+  still shows up as turns charged beyond their hold.
+
+**What `derive --check` proves, and what it does not.** It proves every committed record is exactly
+what the evidence it names yields, for the served model that evidence's `measure.json` says it ran
+on — on any machine, whatever it configures. It says nothing about whether that evidence still
+describes today's product; the `inputs` comparison and the startup report are what do.
+
+**Write a local run's output outside the working tree.** The first attempt wrote into the repo,
 which lives under OneDrive, and lost 13 of 317 turns and 42 of 1,063 calls between two reads
 minutes apart with the file's mtime unchanged. Git-tracked evidence is safe because git
-detects exactly this; an untracked file is not. That run was discarded, not repaired.
+detects exactly this; an untracked file is not. That run was discarded, not repaired. In CI the
+runner's `eval/economics/holds/` is written and committed, which is the same protection.
 
 ### The production thinking level — measured 2026-09-20, default unchanged
 

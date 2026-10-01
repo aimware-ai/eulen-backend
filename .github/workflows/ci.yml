@@ -363,22 +363,23 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen --all-groups
 
+      # The non-secret configuration is `eval/economics/calibration.env` — one committed
+      # statement of what a record is measured under, the same file the suite builds its
+      # settings from — rather than a copy here that could drift from it. Only credentials
+      # arrive as secrets: they decide who may call the provider, not how many tokens a turn
+      # sends, so the record does not carry them.
       - name: Measure
         env:
-          INFERENCE_BASE_URL: https://api.deepinfra.com/v1/openai
-          INFERENCE_MODEL: deepseek-ai/DeepSeek-V4-Flash-0731
           INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
-          EMBEDDING_MODEL: BAAI/bge-m3
-          VISUAL_EMBEDDING_MODEL: nvidia/llama-nemotron-embed-vl-1b-v2
-          VISUAL_EMBEDDING_BASE_URL: https://api.deepinfra.com/v1/inference
-          RETRIEVAL_RERANKER_BASE_URL: https://api.deepinfra.com/v1/inference
-          RETRIEVAL_RERANKER_MODEL: Qwen/Qwen3-Reranker-0.6B
-          WEB_SEARCH_PROVIDER: brave
           WEB_SEARCH_API_KEY: ${{ secrets.WEB_SEARCH_API_KEY }}
-        run: uv run --frozen python -m tools.economics_calibration measure --split all --concurrency 10
+        run: |
+          uv run --frozen --env-file eval/economics/calibration.env \
+            python -m tools.economics_calibration measure --split all --concurrency 10
 
       - name: Derive
-        run: uv run --frozen python -m tools.economics_calibration derive
+        run: |
+          uv run --frozen --env-file eval/economics/calibration.env \
+            python -m tools.economics_calibration derive
 
       - name: Check every record against its evidence
         run: uv run --frozen python -m tools.economics_calibration derive --check

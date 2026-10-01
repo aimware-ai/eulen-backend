@@ -23,15 +23,23 @@ priced from it at the instant they are taken, so a price change needs no re-meas
 a model change needs a new one. `derive` reproduces the shipped record byte for byte from
 the committed evidence, which is what makes the record checkable rather than trusted.
 
-**What `derive --check` proves, and what it does not.** Alone, it re-derives *every*
-committed record from the evidence the record itself names and fails on one that differs, is
-filed under the wrong served model, or has no evidence to derive from. The served model is
-read from the evidence's own `measure.json` — provider, model and tier — never from the
-configuration of the process that checks, so the answer is the same on every machine. That is
-a statement about a record and its evidence. It is not one about today's turns: evidence
-measured before a change to what a turn sends the model still derives, byte for byte, to a
-record that no longer describes the traffic. Re-measure after such a change; §25.3's hold
-overrun rate is what notices one that nobody re-measured for.
+**What the record was measured under is part of the record.** `measure` records the
+configuration the run used — `serving_configuration`'s settings and a digest of every
+declared model-visible module (`_inputs`) — and `derive` copies it in unchanged. The
+configuration is stated in `eval/economics/calibration.env`, which this job runs with
+(`--env-file`) and `declared_environment` reads back, so a record names the product it
+describes rather than the machine that happened to produce it. A later change to any of
+those inputs leaves the record self-consistent and wrong, which is why the suite compares
+the record against the current tree and fails naming the record to re-measure.
+
+**`derive --check` proves a record matches its evidence; the suite proves it matches the
+product.** Alone, `--check` re-derives every committed record from the evidence the record
+itself names and fails on one that differs, is filed under the wrong served model, or has no
+evidence to derive from — with the served model read from the evidence's own `measure.json`,
+never from the process's configuration, so the answer is the same on every machine. That
+says nothing about whether the evidence still describes today's turns, which is what the
+`inputs` comparison in `tests/` and the startup divergence report in `eulen.accounts.credits`
+are for. §25.3's hold overrun rate remains the net under both.
 
 **What `derive` does not do.** It sets nothing a student is charged. It writes the record
 the holds read and a report of what those holds are at today's prices.
@@ -41,13 +49,16 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
+import os
 import random
 import subprocess
 import sys
 import traceback
 import uuid
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -57,6 +68,7 @@ from typing import Any, Final
 import httpx2
 
 from config import Environment, load_settings
+from config.base import AppSettings
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
 from eulen.accounts.ledger import POST_TURN_PURPOSES
@@ -70,6 +82,7 @@ from eulen.accounts.pricing.holds import (
     committed_records,
     parse_calibration,
     quantile,
+    serving_configuration,
 )
 from eulen.accounts.pricing.readiness import meter_for
 from eulen.accounts.pricing.units import charge_credits, hold_credits
@@ -83,13 +96,12 @@ from eulen.chat.streaming import EventKind
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
 from eulen.data.redis import RedisConnection
-from eulen.inference.reasoning import INTERNAL_EFFORT, WIRE_EFFORT
 from eulen.inference.runtime import build_inference_runtime
 from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.evaluation import tier1
 from eulen.knowledge.ingestion.runtime import build_ingestion_runtime
 from eulen.knowledge.runtime import build_knowledge_runtime
-from tools import thinking_effort
+from tools import model_experience, thinking_effort
 from tools.collector import COLLECTOR_TOKEN, Collector
 from tools.scratch import ScratchDatabase
 
@@ -98,6 +110,33 @@ DIRECTORY: Final = REPOSITORY_ROOT / "eval" / "economics" / "holds"
 """Where the measurement the shipped record derives from lives. `eval/economics/` itself holds
 the credit-model measurement (`REPORT.md`) that the holds replaced, which stays as it was
 cited; a re-measurement replaces the files here, and the superseded ones are in history."""
+
+ENVIRONMENT_FILE: Final = REPOSITORY_ROOT / "eval" / "economics" / "calibration.env"
+"""The committed statement of the serving configuration a record is measured under.
+
+The `calibrate` job runs `measure` and `derive` with `--env-file` pointed at it, and
+`declared_environment` is how the suite reads the same file to check the shipped record
+against this product. One statement, two readers, so a calibration cannot be measured under
+a configuration nobody can name afterwards.
+"""
+
+
+def declared_environment(path: Path = ENVIRONMENT_FILE) -> dict[str, str]:
+    """`path`'s `KEY=VALUE` lines, blank lines and `#` comments skipped.
+
+    A reader rather than a second copy of the values: what the file says is what the job
+    runs with, so a test that compares a record against this cannot pass while the job that
+    produced it ran on something else.
+    """
+    declared: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        name, _, value = stripped.partition("=")
+        declared[name.strip()] = value.strip()
+    return declared
+
 
 EXIT_OK: Final = 0
 EXIT_INCOMPLETE: Final = 1
@@ -252,23 +291,32 @@ def _origin(error: BaseException) -> str:
     return ""
 
 
-def _configuration(settings: Any) -> dict[str, Any]:
-    """What besides the served model decides how many tokens a turn spends: the context
-    budget, every output bound, the dial's ladder onto the wire and the retrieval models."""
-    return {
-        "context_budget_tokens": settings.context_budget_tokens,
-        "output_bounds": {
-            effort: getattr(settings, f"inference_max_output_tokens_{effort}")
-            for effort in ("low", "medium", "high", "max")
-        },
-        "ladder": {
-            "internal": INTERNAL_EFFORT.value,
-            **{dial.value: effort.value for dial, effort in WIRE_EFFORT.items()},
-        },
-        "embedding_model": settings.embedding_model,
-        "visual_embedding_model": settings.visual_embedding_model,
-        "retrieval_reranker_model": settings.retrieval_reranker_model,
-    }
+def _modules() -> list[dict[str, str]]:
+    """Every declared model-visible module and its digest, read from the working tree.
+
+    The registry `[tool.eulen.model_experience]` already names exactly the modules that
+    author or size what reaches a model, and `tools.model_experience` is what reads it, so a
+    module added there enters this fingerprint in the same commit that requires it to declare
+    its token cost. Taken over LF-normalised bytes, as `tools.paths.fingerprint` is, so a
+    Windows checkout hashes a committed file the same as every other.
+    """
+    return [
+        {
+            "path": module.relative_to(REPOSITORY_ROOT).as_posix(),
+            "sha256": hashlib.sha256(module.read_bytes().replace(b"\r\n", b"\n")).hexdigest(),
+        }
+        for module in model_experience.declared_modules(REPOSITORY_ROOT)
+    ]
+
+
+def _inputs(settings: AppSettings) -> dict[str, Any]:
+    """What the evidence was measured under: the serving configuration, and the modules.
+
+    Recorded by `measure` into `measure.json` and copied verbatim into the record by
+    `derive`, so the record describes the product it was measured from and a later change
+    to either half is a fact a reader can check rather than a hope.
+    """
+    return {"configuration": serving_configuration(settings), "modules": _modules()}
 
 
 async def measure(
@@ -454,7 +502,8 @@ async def measure(
         "service_tier": settings.inference_service_tier,
         "model": settings.inference_model,
         "revision": revision,
-        "configuration": _configuration(settings),
+        "run": os.environ.get("GITHUB_RUN_ID"),
+        "inputs": _inputs(settings),
         "failures": failures,
     }
     return (EXIT_INCOMPLETE if failures else EXIT_OK), payload
@@ -467,13 +516,17 @@ def _lines(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
 
 
-def calibration_record(directory: Path, key: ModelKey) -> dict[str, Any]:
+def calibration_record(directory: Path, key: ModelKey, inputs: Mapping[str, Any]) -> dict[str, Any]:
     """The calibration record `directory`'s evidence supports, for `key`.
 
     Every turn in `turns.jsonl`, in its order: the sum of every call the turn caused — the
     answer, the router, the memory judge, the title — and, separately, the sum of the two
-    that run after it, which its retention pays for. Dated by the last call measured, so
-    the same evidence always yields the same record.
+    that run after it, which its retention pays for. Dated by the last call measured, so the
+    same evidence always yields the same record.
+
+    `inputs` is the measurement's own record of what it ran under, copied in unchanged. It is
+    a parameter rather than read here so that the record is a function of its evidence and
+    nothing else — the caller has already had to decide what a measurement without one means.
     """
     index = _lines(directory / "turns.jsonl")
     calls = _lines(directory / "calls.jsonl")
@@ -516,6 +569,7 @@ def calibration_record(directory: Path, key: ModelKey) -> dict[str, Any]:
         "service_tier": key.service_tier,
         "measured_on": None if measured_on is None else measured_on.date().isoformat(),
         "evidence": f"{where}/calls.jsonl, {where}/turns.jsonl",
+        "inputs": inputs,
         "turns": turns,
         "post_turn": post_turn,
     }
@@ -590,6 +644,17 @@ def hold_report(record: dict[str, Any], at: datetime) -> dict[str, Any]:
     }
 
 
+def _recorded_inputs(document: Mapping[str, Any]) -> Mapping[str, Any] | str:
+    """What the measurement says it ran under, or why that cannot be told from it."""
+    inputs = document.get("inputs")
+    if not isinstance(inputs, Mapping) or not isinstance(inputs.get("configuration"), Mapping):
+        return (
+            "the measurement does not record what it ran under (`inputs`), so a record from "
+            "it could not be compared with the product it describes"
+        )
+    return inputs
+
+
 def _derived(directory: Path) -> tuple[ModelKey, dict[str, Any]] | str:
     """The served model and the record `directory`'s evidence yields, or why it yields none."""
     where = directory / "measure.json"
@@ -601,7 +666,10 @@ def _derived(directory: Path) -> tuple[ModelKey, dict[str, Any]] | str:
         # A run that lost units lost the turns that failed, which are not a random sample of
         # them: a hold derived from what survived would sit below what the traffic costs.
         return f"{where} records failed units, and an incomplete measurement is not calibrated from"
-    record = calibration_record(directory, key)
+    inputs = _recorded_inputs(document)
+    if isinstance(inputs, str):
+        return f"{where}: {inputs}"
+    record = calibration_record(directory, key, inputs)
     missing = [dial for dial, values in record["turns"].items() if not values]
     if missing:
         return f"no measured turns at dial(s): {missing}"

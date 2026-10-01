@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from config import Environment, load_settings
 from config.base import AppSettings
 from eulen.accounts.models import ReasoningTemperature
 from eulen.accounts.pricing import holds
@@ -140,7 +141,8 @@ def test_the_record_sums_every_call_of_a_turn_and_keeps_post_turn_work_apart(
     )
     key = ModelKey(provider="p", model="m", service_tier="t")
 
-    record = calibration.calibration_record(tmp_path, key)
+    inputs = {"configuration": {"model": "m"}, "modules": []}
+    record = calibration.calibration_record(tmp_path, key, inputs)
 
     assert record["turns"] == {
         "low": [[117, 5, 54]],
@@ -149,6 +151,7 @@ def test_the_record_sums_every_call_of_a_turn_and_keeps_post_turn_work_apart(
     }
     assert record["post_turn"] == [[7, 0, 3], [20, 0, 4], [0, 0, 0]]
     assert record["measured_on"] == "2026-09-26"
+    assert record["inputs"] == inputs
     assert parse_calibration(record).key == key
 
 
@@ -272,7 +275,11 @@ def _repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *models: str) -
         key = ModelKey(provider="deepinfra", model=model, service_tier="standard")
         path = calibration_path(key)
         path.parent.mkdir(parents=True, exist_ok=True)
-        record = calibration.calibration_record(directory, key)
+        record = calibration.calibration_record(
+            directory,
+            key,
+            json.loads((directory / "measure.json").read_text(encoding="utf-8"))["inputs"],
+        )
         path.write_text(calibration.serialise(record), encoding="utf-8", newline="\n")
     return root
 
@@ -396,6 +403,81 @@ def test_a_repository_with_no_records_has_nothing_to_check(
     assert _statuses(capsys) == {}
 
 
+# ------------------------------- the record against the product it describes ---
+
+
+def test_the_shipped_record_describes_the_configuration_this_product_declares() -> None:
+    """The gate §25.2 asks for and `derive --check` cannot be.
+
+    `--check` proves a record matches its own evidence; it cannot see that the evidence was
+    gathered under a configuration this product no longer has, because such a record still
+    derives byte for byte. This compares both halves of the record's `inputs` against the
+    committed configuration and the current tree — so a change to a model-visible module, to
+    the registry itself, or to a setting that decides a turn's tokens fails here and names
+    the record to re-measure, rather than leaving holds sized for a turn nobody sends.
+    """
+    record = json.loads(SHIPPED.read_text(encoding="utf-8"))
+    declared = calibration.declared_environment()
+    settings = load_settings(Environment.LOCAL).model_copy(update=declared)
+    configuration = holds.serving_configuration(settings)
+
+    assert record["inputs"]["configuration"] == configuration
+    assert record["inputs"]["modules"] == calibration._modules()
+
+    # The record's own key is the configuration's, so a reader cannot be told one model and
+    # measured on another.
+    assert (configuration["provider"], configuration["model"], configuration["service_tier"]) == (
+        record["provider"],
+        record["model"],
+        record["service_tier"],
+    )
+    assert declared["INFERENCE_PROVIDER"] == record["provider"]
+    assert declared["INFERENCE_MODEL"] == record["model"]
+    assert declared["INFERENCE_SERVICE_TIER"] == record["service_tier"]
+
+
+def test_the_record_states_the_configuration_it_was_measured_under() -> None:
+    """A record without `inputs` describes a turn that may no longer exist, so it is refused
+    rather than read with its configuration taken on trust."""
+    measured = json.loads((calibration.DIRECTORY / "measure.json").read_text(encoding="utf-8"))
+    assert measured["inputs"]["configuration"]["context_budget_tokens"] >= 1
+    assert measured["revision"]["commit"] is not None
+    assert measured["revision"]["dirty"] is False
+
+
+def test_a_measurement_that_records_no_inputs_is_unrunnable(tmp_path: Path) -> None:
+    _copy_evidence(tmp_path)
+    measured = json.loads((tmp_path / "measure.json").read_text(encoding="utf-8"))
+    del measured["inputs"]
+    (tmp_path / "measure.json").write_text(json.dumps(measured), encoding="utf-8")
+
+    code, payload, record = calibration.derive(tmp_path)
+
+    assert code == calibration.EXIT_UNRUNNABLE
+    assert "does not record what it ran under" in payload["error"]
+    assert record is None
+
+
+def test_the_declared_environment_is_the_configuration_the_record_carries() -> None:
+    """Every setting that decides a turn's tokens is stated by the file, so the job that
+    measures and the test that checks cannot be looking at different products."""
+    declared = calibration.declared_environment()
+
+    assert set(declared) >= {
+        "INFERENCE_BASE_URL",
+        "INFERENCE_MODEL",
+        "INFERENCE_PROVIDER",
+        "INFERENCE_SERVICE_TIER",
+        "EMBEDDING_MODEL",
+        "VISUAL_EMBEDDING_MODEL",
+        "RETRIEVAL_RERANKER_MODEL",
+        "WEB_SEARCH_PROVIDER",
+    }
+    # The secrets are exactly the ones deliberately absent: they decide who may call, not
+    # how many tokens a turn sends, and a record must never carry one.
+    assert not {"INFERENCE_API_KEY", "WEB_SEARCH_API_KEY"} & set(declared)
+
+
 def test_no_command_is_unrunnable() -> None:
     with pytest.raises(SystemExit):
         calibration.main([])
@@ -463,12 +545,17 @@ def test_measure_writes_the_record_derive_reads_beside_its_evidence(
         service_tier=settings.inference_service_tier,
     )
     # What the measurement ran from and with, so a record is attributable to more than a name.
-    assert measured["configuration"]["context_budget_tokens"] == settings.context_budget_tokens
-    assert measured["configuration"]["ladder"]["internal"] == INTERNAL_EFFORT.value
-    assert measured["configuration"]["ladder"]["low"] == WIRE_EFFORT[ReasoningTemperature.LOW].value
-    assert measured["configuration"]["output_bounds"]["low"] == (
+    configuration = measured["inputs"]["configuration"]
+    assert configuration["context_budget_tokens"] == settings.context_budget_tokens
+    assert configuration["ladder"]["internal"] == INTERNAL_EFFORT.value
+    assert configuration["ladder"]["low"] == WIRE_EFFORT[ReasoningTemperature.LOW].value
+    assert configuration["inference_max_output_tokens_low"] == (
         settings.inference_max_output_tokens_low
     )
+    assert configuration["model"] == settings.inference_model
+    # Every declared model-visible module, hashed from the tree the run read.
+    assert measured["inputs"]["modules"] == calibration._modules()
+    assert len(measured["inputs"]["modules"]) >= 12
     commit = measured["revision"]["commit"]
     assert commit is None or re.fullmatch(r"[0-9a-f]{40}", commit)
     assert isinstance(measured["revision"]["dirty"], bool | None)
