@@ -1,24 +1,34 @@
 """The hold calibration, re-derived from the committed evidence byte for byte (§18.5).
 
-`derive` turns `eval/economics/`'s measured turns into the record the product's holds read
+`derive` turns `eval/economics/holds/`'s measured turns into the record the product's holds read
 (`eulen/accounts/pricing/calibration/...`). The record holds tokens, never dollars, so it must come
-out of the evidence identically whatever this machine configures — and the shipped file must
-be exactly what the evidence yields, which `derive --check` states and this suite enforces.
-`measure` is exercised through the shipping turn path with a recorded provider.
+out of the evidence identically whatever this machine configures — and every shipped file must
+be exactly what its own evidence yields, which `derive --check` states and this suite enforces.
+The served model a record belongs to is whatever its evidence's `measure.json` says it ran on,
+and never the configuration of the machine that derives. `measure` is exercised through the
+shipping turn path with a recorded provider.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
+import re
+import uuid
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from config import Environment, load_settings
 from config.base import AppSettings
+from eulen.accounts.models import ReasoningTemperature
+from eulen.accounts.pricing import holds
 from eulen.accounts.pricing.catalog import ModelKey
-from eulen.accounts.pricing.holds import calibration_path, parse_calibration
+from eulen.accounts.pricing.holds import calibration_path, committed_records, parse_calibration
+from eulen.inference.reasoning import INTERNAL_EFFORT, WIRE_EFFORT
 from tools import economics_calibration as calibration
+from tools import thinking_effort
 
 SHIPPED = calibration_path(
     ModelKey(
@@ -38,21 +48,42 @@ def _copy_evidence(target: Path, *, transform: Any = None) -> None:
         (target / name).write_text(text, encoding="utf-8")
 
 
-def test_the_shipped_record_is_what_the_evidence_yields(
+def test_every_shipped_record_is_what_its_evidence_yields(
     settings: AppSettings, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Byte for byte, with a different model configured than the one the evidence ran on:
-    the record names the model the measurement recorded, never the deriving process's."""
-    configured = settings.model_copy(update={"inference_model": "some-later-model"})
+    """Byte for byte, with another model, provider and tier configured than the ones the
+    evidence ran on: the record names what the measurement recorded, never the deriving
+    process's configuration, so the answer is the same on every machine."""
+    configured = settings.model_copy(
+        update={
+            "inference_model": "some-later-model",
+            "inference_provider": "some-other-provider",
+            "inference_service_tier": "priority",
+        }
+    )
     monkeypatch.setattr(calibration, "load_settings", lambda environment: configured)
 
     assert calibration.main(["derive", "--check"]) == calibration.EXIT_OK
 
     report = json.loads(capsys.readouterr().out)
-    assert report["matches_shipped_record"] is True
+    shipped = {
+        path.relative_to(calibration.REPOSITORY_ROOT).as_posix() for path in committed_records()
+    }
+    assert SHIPPED.relative_to(calibration.REPOSITORY_ROOT).as_posix() in shipped
+    assert report == {"records": {name: {"status": "current"} for name in sorted(shipped)}}
+
+
+def test_the_shipped_record_belongs_to_the_model_its_evidence_names(
+    settings: AppSettings,
+) -> None:
+    code, report, record = calibration.derive(calibration.DIRECTORY)
+
+    assert code == calibration.EXIT_OK
+    assert record is not None
     assert report["record"] == SHIPPED.relative_to(calibration.REPOSITORY_ROOT).as_posix()
     shipped = parse_calibration(json.loads(SHIPPED.read_text(encoding="utf-8")))
     assert report["turns_measured"] == sum(len(turns) for turns in shipped.turns.values())
+    assert (shipped.key.provider, shipped.key.service_tier) == ("deepinfra", "standard")
 
 
 def test_the_report_states_every_dials_hold_at_todays_prices(settings: AppSettings) -> None:
@@ -110,7 +141,8 @@ def test_the_record_sums_every_call_of_a_turn_and_keeps_post_turn_work_apart(
     )
     key = ModelKey(provider="p", model="m", service_tier="t")
 
-    record = calibration.calibration_record(tmp_path, key)
+    inputs = {"configuration": {"model": "m"}, "modules": []}
+    record = calibration.calibration_record(tmp_path, key, inputs)
 
     assert record["turns"] == {
         "low": [[117, 5, 54]],
@@ -119,6 +151,7 @@ def test_the_record_sums_every_call_of_a_turn_and_keeps_post_turn_work_apart(
     }
     assert record["post_turn"] == [[7, 0, 3], [20, 0, 4], [0, 0, 0]]
     assert record["measured_on"] == "2026-09-26"
+    assert record["inputs"] == inputs
     assert parse_calibration(record).key == key
 
 
@@ -153,14 +186,14 @@ def test_check_fails_where_the_shipped_record_no_longer_matches_its_evidence(
     assert SHIPPED.read_bytes() == before  # --check writes nothing
 
 
-def test_a_directory_without_a_measurement_record_names_no_model(tmp_path: Path) -> None:
+def test_a_directory_without_a_measurement_record_names_no_served_model(tmp_path: Path) -> None:
     for name in ("turns.jsonl", "calls.jsonl"):
         (tmp_path / name).write_bytes((calibration.DIRECTORY / name).read_bytes())
 
     code, payload, record = calibration.derive(tmp_path)
 
     assert code == calibration.EXIT_UNRUNNABLE
-    assert "names no model" in payload["error"]
+    assert "names no provider, model and service tier" in payload["error"]
     assert record is None
 
 
@@ -179,6 +212,304 @@ def test_a_dial_with_no_measured_turns_is_unrunnable_and_writes_nothing(tmp_path
     assert record is None
     assert calibration.main(["derive", "--directory", str(tmp_path)]) == 2
     assert SHIPPED.read_bytes() == before
+
+
+@pytest.mark.parametrize("missing", ["provider", "model", "service_tier"])
+def test_a_measurement_that_does_not_state_its_served_model_names_none(
+    tmp_path: Path,
+    settings: AppSettings,
+    monkeypatch: pytest.MonkeyPatch,
+    missing: str,
+) -> None:
+    """The deriving machine's configuration is never a stand-in for any of the three: a
+    record derived from it would claim one served model for another's turns, and `--check`
+    would answer differently depending on where it ran."""
+    _copy_evidence(tmp_path)
+    measured = json.loads((tmp_path / "measure.json").read_text(encoding="utf-8"))
+    del measured[missing]
+    (tmp_path / "measure.json").write_text(json.dumps(measured), encoding="utf-8")
+    monkeypatch.setattr(calibration, "load_settings", lambda environment: settings)
+
+    code, payload, record = calibration.derive(tmp_path)
+
+    assert code == calibration.EXIT_UNRUNNABLE
+    assert "names no provider, model and service tier" in payload["error"]
+    assert record is None
+
+
+def test_an_incomplete_measurement_is_not_calibrated_from(tmp_path: Path) -> None:
+    """A run that lost units lost the turns that failed, which are not a random sample: a
+    hold derived from the survivors would sit below what the traffic costs."""
+    _copy_evidence(tmp_path)
+    measured = json.loads((tmp_path / "measure.json").read_text(encoding="utf-8"))
+    measured["failures"] = ["bio-crispr-offtarget|en|high: provider_unavailable"]
+    (tmp_path / "measure.json").write_text(json.dumps(measured), encoding="utf-8")
+
+    code, payload, record = calibration.derive(tmp_path)
+
+    assert code == calibration.EXIT_UNRUNNABLE
+    assert "incomplete measurement" in payload["error"]
+    assert record is None
+    assert calibration.main(["derive", "--directory", str(tmp_path), "--check"]) == 2
+
+
+# ------------------------------------------ every record, against its own evidence ---
+
+
+def _repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *models: str) -> Path:
+    """A repository of its own: one evidence directory and one shipped record per model.
+
+    Each model's evidence is the committed measurement with `measure.json` naming that model,
+    and its record is what that evidence yields — so every record starts out current.
+    """
+    root = tmp_path.resolve()
+    monkeypatch.setattr(calibration, "REPOSITORY_ROOT", root)
+    monkeypatch.setattr(holds, "CALIBRATION_DIRECTORY", root / "calibration")
+    for model in models:
+        directory = root / "evidence" / model
+        _copy_evidence(directory)
+        measured = json.loads((directory / "measure.json").read_text(encoding="utf-8"))
+        (directory / "measure.json").write_text(
+            json.dumps({**measured, "model": model}), encoding="utf-8"
+        )
+        key = ModelKey(provider="deepinfra", model=model, service_tier="standard")
+        path = calibration_path(key)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        record = calibration.calibration_record(
+            directory,
+            key,
+            json.loads((directory / "measure.json").read_text(encoding="utf-8"))["inputs"],
+        )
+        path.write_text(calibration.serialise(record), encoding="utf-8", newline="\n")
+    return root
+
+
+def _record_path(model: str) -> Path:
+    return calibration_path(ModelKey(provider="deepinfra", model=model, service_tier="standard"))
+
+
+def _edit(path: Path, change: Any) -> None:
+    document = json.loads(path.read_text(encoding="utf-8"))
+    change(document)
+    path.write_text(calibration.serialise(document), encoding="utf-8", newline="\n")
+
+
+def _statuses(capsys: pytest.CaptureFixture[str]) -> dict[str, str]:
+    report = json.loads(capsys.readouterr().out)["records"]
+    return {Path(name).stem: result["status"] for name, result in report.items()}
+
+
+def test_check_covers_every_record_not_only_the_default_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """§25.2: `derive --check` re-derives every committed record. Two served models, two
+    evidence directories — a check that read only `eval/economics/holds/` would never see the
+    second record go stale."""
+    _repository(tmp_path, monkeypatch, "model-a", "model-b")
+
+    assert calibration.main(["derive", "--check"]) == calibration.EXIT_OK
+    assert _statuses(capsys) == {"model-a": "current", "model-b": "current"}
+
+    _edit(_record_path("model-b"), lambda document: document["post_turn"][0].__setitem__(0, 10**9))
+
+    assert calibration.main(["derive", "--check"]) == calibration.EXIT_INCOMPLETE
+    assert _statuses(capsys) == {"model-a": "current", "model-b": "stale"}
+
+
+def test_a_record_with_nothing_to_derive_it_from_is_unverifiable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _repository(tmp_path, monkeypatch, "model-a", "model-b")
+    (root / "evidence" / "model-b" / "calls.jsonl").unlink()
+
+    assert calibration.main(["derive", "--check"]) == calibration.EXIT_UNRUNNABLE
+
+    assert _statuses(capsys) == {"model-a": "current", "model-b": "unverifiable"}
+
+
+def test_a_stale_record_outranks_an_unverifiable_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Exit 1 is a regression and exit 2 a gate that could not run; both fail, and the
+    regression is the one to read first."""
+    root = _repository(tmp_path, monkeypatch, "model-a", "model-b")
+    (root / "evidence" / "model-b" / "turns.jsonl").unlink()
+    _edit(
+        _record_path("model-a"), lambda document: document.__setitem__("measured_on", "2020-01-01")
+    )
+
+    assert calibration.main(["derive", "--check"]) == calibration.EXIT_INCOMPLETE
+
+    assert _statuses(capsys) == {"model-a": "stale", "model-b": "unverifiable"}
+
+
+def test_a_record_filed_under_another_served_model_is_stale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The record's own key, its evidence's `measure.json` and its path must all agree, or
+    `calibration_for` would hand one model another's turns."""
+    _repository(tmp_path, monkeypatch, "model-a")
+    _record_path("model-a").rename(_record_path("model-elsewhere"))
+
+    assert calibration.main(["derive", "--check"]) == calibration.EXIT_INCOMPLETE
+
+    assert _statuses(capsys) == {"model-elsewhere": "stale"}
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        "somewhere else entirely",
+        "evidence/model-a/calls.jsonl",
+        "evidence/model-a/calls.jsonl, evidence/model-b/turns.jsonl",
+        "/evidence/model-a/calls.jsonl, /evidence/model-a/turns.jsonl",
+        "evidence/model-a/calls.jsonl, evidence/model-a/measure.json",
+    ],
+)
+def test_a_record_whose_evidence_field_names_no_directory_is_unverifiable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    evidence: str,
+) -> None:
+    _repository(tmp_path, monkeypatch, "model-a")
+    _edit(_record_path("model-a"), lambda document: document.__setitem__("evidence", evidence))
+
+    assert calibration.main(["derive", "--check"]) == calibration.EXIT_UNRUNNABLE
+
+    assert _statuses(capsys) == {"model-a": "unverifiable"}
+
+
+def test_a_malformed_record_is_unverifiable_rather_than_a_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _repository(tmp_path, monkeypatch, "model-a")
+    _edit(_record_path("model-a"), lambda document: document.__setitem__("turns", {"low": []}))
+
+    assert calibration.main(["derive", "--check"]) == calibration.EXIT_UNRUNNABLE
+
+    assert _statuses(capsys) == {"model-a": "unverifiable"}
+
+
+def test_a_repository_with_no_records_has_nothing_to_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Holding a model at its hard bounds is decided (§18.5), so an empty directory is a
+    state rather than a failure; the process says so at startup instead."""
+    _repository(tmp_path, monkeypatch)
+
+    assert calibration.main(["derive", "--check"]) == calibration.EXIT_OK
+
+    assert _statuses(capsys) == {}
+
+
+# ------------------------------- the record against the product it describes ---
+
+
+def test_the_shipped_record_describes_the_configuration_this_product_declares() -> None:
+    """The gate §25.2 asks for and `derive --check` cannot be.
+
+    `--check` proves a record matches its own evidence; it cannot see that the evidence was
+    gathered under a configuration this product no longer has, because such a record still
+    derives byte for byte. This compares both halves of the record's `inputs` against the
+    committed configuration and the current tree — so a change to a model-visible module, to
+    the registry itself, or to a setting that decides a turn's tokens fails here and names
+    the record to re-measure, rather than leaving holds sized for a turn nobody sends.
+    """
+    record = json.loads(SHIPPED.read_text(encoding="utf-8"))
+    declared = calibration.declared_configuration()
+    settings = load_settings(Environment.LOCAL).model_copy(update=declared)
+    configuration = holds.serving_configuration(settings)
+
+    assert "inputs" in record, (
+        "the shipped record names no configuration, so nothing can say which product its holds "
+        "were measured from: re-measure (`gh workflow run ci.yml -f calibrate=true`) and commit "
+        "the record it derives"
+    )
+    assert record["inputs"]["configuration"] == configuration, (
+        f"the shipped record was measured under {record['inputs']['configuration']} and this "
+        f"product is configured as {configuration}: re-measure and commit the record"
+    )
+    assert record["inputs"]["modules"] == calibration._modules(), (
+        "the modules a turn sends differ from the ones the shipped record was measured on "
+        "(a declared model-visible module, or the registry itself, has changed): re-measure and "
+        "commit the record"
+    )
+
+    # The record's own key is the configuration's, so a reader cannot be told one model and
+    # measured on another.
+    assert (configuration["provider"], configuration["model"], configuration["service_tier"]) == (
+        record["provider"],
+        record["model"],
+        record["service_tier"],
+    )
+    assert declared["inference_provider"] == record["provider"]
+    assert declared["inference_model"] == record["model"]
+    assert declared["inference_service_tier"] == record["service_tier"]
+
+
+def test_the_committed_measurement_states_what_it_ran_under() -> None:
+    """A measurement that records neither its configuration nor the commit it ran from
+    describes a turn that may no longer exist, and `derive` refuses one. This is the committed
+    evidence itself, so the refusal is not the only thing saying so."""
+    measured = json.loads((calibration.DIRECTORY / "measure.json").read_text(encoding="utf-8"))
+    assert measured["inputs"]["configuration"]["context_budget_tokens"] >= 1
+    assert measured["revision"]["commit"] is not None
+    assert measured["revision"]["dirty"] is False
+
+
+def test_a_measurement_that_records_no_inputs_is_unrunnable(tmp_path: Path) -> None:
+    _copy_evidence(tmp_path)
+    measured = json.loads((tmp_path / "measure.json").read_text(encoding="utf-8"))
+    del measured["inputs"]
+    (tmp_path / "measure.json").write_text(json.dumps(measured), encoding="utf-8")
+
+    code, payload, record = calibration.derive(tmp_path)
+
+    assert code == calibration.EXIT_UNRUNNABLE
+    assert "does not record what it ran under" in payload["error"]
+    assert record is None
+
+
+def test_a_measurement_that_records_no_module_digests_is_unrunnable(tmp_path: Path) -> None:
+    """The settings are what a deployment is compared against; the module digests are what
+    the record is checked against the tree with. Without them a record is attributable to a
+    configuration and not to a product."""
+    _copy_evidence(tmp_path)
+    measured = json.loads((tmp_path / "measure.json").read_text(encoding="utf-8"))
+    del measured["inputs"]["modules"]
+    (tmp_path / "measure.json").write_text(json.dumps(measured), encoding="utf-8")
+
+    code, payload, record = calibration.derive(tmp_path)
+
+    assert code == calibration.EXIT_UNRUNNABLE
+    assert "no module digests" in payload["error"]
+    assert record is None
+
+
+def test_the_declared_configuration_is_the_configuration_the_record_carries() -> None:
+    """Every setting that decides a turn's tokens is stated by the file, so the job that
+    measures and the test that checks cannot be looking at different products.
+
+    The keys are `AppSettings` field names, because the readers apply them to a settings
+    object — a name that is not a field would be ignored in silence, which is the failure
+    this test exists to make impossible.
+    """
+    declared = calibration.declared_configuration()
+
+    assert set(declared) >= {
+        "inference_base_url",
+        "inference_model",
+        "inference_provider",
+        "inference_service_tier",
+        "embedding_model",
+        "visual_embedding_model",
+        "retrieval_reranker_model",
+        "web_search_provider",
+    }
+    # The secrets are exactly the ones deliberately absent: they decide who may call, not
+    # how many tokens a turn sends, and a record must never carry one.
+    assert not {"inference_api_key", "web_search_api_key"} & set(declared)
 
 
 def test_no_command_is_unrunnable() -> None:
@@ -225,6 +556,130 @@ def test_measure_collects_every_call_a_turn_causes(
     assert purposes & {"memory_lifecycle", "title"}, purposes
 
 
+def test_measure_writes_the_record_derive_reads_beside_its_evidence(
+    api_settings: AppSettings, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The procedure `OPERATIONS.md` gives — `measure --directory X`, then `derive
+    --directory X` — with no `--out`: `derive` names the served model from `X/measure.json`
+    alone, so a measurement that did not leave one there could never be calibrated from."""
+    from tests.tools.product_path import Provider, harness_settings, recorded_route
+
+    settings = harness_settings(api_settings)
+    monkeypatch.setattr(calibration, "load_settings", lambda environment: settings)
+    recorded_route(monkeypatch, Provider(needs_retrieval=False).respond)
+
+    arguments = ["measure", "--scenario", "chem-diprotic-titration", "--dial", "low"]
+    arguments += ["--language", "en", "--directory", str(tmp_path)]
+    assert calibration.main(arguments) == 0
+
+    measured = json.loads((tmp_path / "measure.json").read_text(encoding="utf-8"))
+    assert calibration._measured_key(measured) == ModelKey(
+        provider=settings.inference_provider,
+        model=str(settings.inference_model),
+        service_tier=settings.inference_service_tier,
+    )
+    # What the measurement ran from and with, so a record is attributable to more than a name.
+    configuration = measured["inputs"]["configuration"]
+    assert configuration["context_budget_tokens"] == settings.context_budget_tokens
+    assert configuration["ladder"]["internal"] == INTERNAL_EFFORT.value
+    assert configuration["ladder"]["low"] == WIRE_EFFORT[ReasoningTemperature.LOW].value
+    assert configuration["inference_max_output_tokens_low"] == (
+        settings.inference_max_output_tokens_low
+    )
+    assert configuration["model"] == settings.inference_model
+    # Every declared model-visible module, hashed from the tree the run read.
+    assert measured["inputs"]["modules"] == calibration._modules()
+    assert len(measured["inputs"]["modules"]) >= 12
+    commit = measured["revision"]["commit"]
+    assert commit is None or re.fullmatch(r"[0-9a-f]{40}", commit)
+    assert isinstance(measured["revision"]["dirty"], bool | None)
+    # One dial was measured, so there is no record to derive — and it says that, rather
+    # than that the measurement names no served model.
+    code, payload, _ = calibration.derive(tmp_path)
+    assert code == calibration.EXIT_UNRUNNABLE
+    assert "no measured turns at dial(s)" in payload["error"]
+
+
+def test_measure_never_puts_more_actions_on_a_student_than_the_product_allows(
+    api_settings: AppSettings, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Most of the corpus sits under one account. `metering_max_concurrent_actions` is what
+    a student may have in flight (§18.5); more workers than that on one account would be
+    refused by the product, and the refusal would be the harness's rather than a turn's."""
+    from tests.tools.product_path import Provider, harness_settings, recorded_route
+
+    limit = 2
+    settings = harness_settings(api_settings).model_copy(
+        update={"metering_max_concurrent_actions": limit}
+    )
+    monkeypatch.setattr(calibration, "load_settings", lambda environment: settings)
+    recorded_route(monkeypatch, Provider(needs_retrieval=False).respond)
+    scopes: dict[tuple[str, str], list[str]] = {}
+    for scenario in thinking_effort.load_corpus()["scenarios"]:
+        scopes.setdefault((scenario["university"], scenario["major"]), []).append(scenario["id"])
+    shared = max(scopes.values(), key=len)[:5]
+    assert len(shared) > limit
+
+    running: dict[uuid.UUID, int] = {}
+    peak: dict[uuid.UUID, int] = {}
+
+    async def observed(*args: Any, user_id: uuid.UUID, **kwargs: Any) -> Any:
+        running[user_id] = running.get(user_id, 0) + 1
+        peak[user_id] = max(peak.get(user_id, 0), running[user_id])
+        await asyncio.sleep(0.2)
+        running[user_id] -= 1
+        return [], None
+
+    monkeypatch.setattr(calibration, "_run_unit", observed)
+
+    arguments = ["measure", "--dial", "low", "--language", "en", "--concurrency", "5"]
+    for scenario_id in shared:
+        arguments += ["--scenario", scenario_id]
+    arguments += ["--directory", str(tmp_path)]
+    assert calibration.main(arguments) == 0
+
+    assert list(peak.values()) == [limit]
+
+
+@pytest.mark.parametrize(
+    ("failure", "attempts", "listed"),
+    [
+        ("chem turn 2: provider_unavailable", calibration.UNIT_ATTEMPTS, 1),
+        ("chem turn 2: rate_limited", 1, 1),
+    ],
+)
+def test_only_an_unavailable_provider_is_run_again(
+    api_settings: AppSettings,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    failure: str,
+    attempts: int,
+    listed: int,
+) -> None:
+    """A provider's bad minute must not cost a multi-hour measurement its unit; anything
+    else failed for a reason a second run would not change, and is listed as it was."""
+    from tests.tools.product_path import Provider, harness_settings, recorded_route
+
+    settings = harness_settings(api_settings)
+    monkeypatch.setattr(calibration, "load_settings", lambda environment: settings)
+    recorded_route(monkeypatch, Provider(needs_retrieval=False).respond)
+    runs: list[int] = []
+
+    async def always_fails(*args: Any, **kwargs: Any) -> Any:
+        runs.append(1)
+        return [], failure
+
+    monkeypatch.setattr(calibration, "_run_unit", always_fails)
+    out = tmp_path / "out.json"
+
+    arguments = ["measure", "--scenario", "chem-diprotic-titration", "--dial", "low"]
+    arguments += ["--language", "en", "--directory", str(tmp_path), "--out", str(out)]
+    assert calibration.main(arguments) == calibration.EXIT_INCOMPLETE
+
+    assert len(runs) == attempts
+    assert len(json.loads(out.read_text(encoding="utf-8"))["failures"]) == listed
+
+
 def test_measure_refuses_without_a_route_a_database_or_a_scenario(
     api_settings: AppSettings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -236,6 +691,24 @@ def test_measure_refuses_without_a_route_a_database_or_a_scenario(
         unusable = settings.model_copy(update=broken)
         monkeypatch.setattr(calibration, "load_settings", lambda environment, s=unusable: s)
         assert calibration.main(["measure", "--scenario", "chem-diprotic-titration"]) == 2
+
+
+def test_a_failed_unit_names_the_product_call_that_raised() -> None:
+    """A unit that failed on a length bound says which call hit it, not only what it raised
+    — the difference between a retry and a finding."""
+    from decimal import Decimal
+
+    from eulen.accounts.pricing.units import hold_credits
+
+    with pytest.raises(ValueError) as inside:
+        hold_credits(Decimal(-1))
+    with pytest.raises(RuntimeError) as outside:
+        raise RuntimeError("raised by nothing of the product's")
+
+    origin = calibration._origin(inside.value)
+    assert origin.startswith(" (at eulen/accounts/pricing/units.py:")
+    assert origin.endswith(" in hold_credits)")
+    assert calibration._origin(outside.value) == ""
 
 
 def test_a_unit_that_raises_or_fails_a_turn_is_listed_and_the_run_is_incomplete(

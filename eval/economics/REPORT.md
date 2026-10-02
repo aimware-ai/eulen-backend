@@ -5,8 +5,8 @@
 > weights, `w_aux`, `credit_cost_usd` and the safety margin this report derives no longer exist
 > in the product. The measurement stands as evidence, and its per-turn token shapes are what
 > §18.5's holds are now calibrated from: `tools.economics_calibration derive` writes
-> `eulen/accounts/pricing/calibration/<provider>/<model>.json` and `--check` fails when a committed
-> record is stale. `calibration.json` beside this report is the peg-era `derive` output, kept as
+> `eulen/accounts/pricing/calibration/<provider>/<tier>/<model>.json` and `--check` fails when a
+> committed record is stale. `calibration.json` beside this report is the peg-era `derive` output, kept as
 > the record of this report's numbers.
 
 **Status: complete. Methodology fixed before the numbers were read; every figure below is

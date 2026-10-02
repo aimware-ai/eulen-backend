@@ -3,6 +3,7 @@
 ```
 uv run --env-file .env python -m tools.economics_calibration measure
 uv run          python -m tools.economics_calibration derive
+uv run          python -m tools.economics_calibration derive --check
 ```
 
 **What a calibration is for.** A student is charged exactly what each call cost (§18.6);
@@ -22,6 +23,24 @@ priced from it at the instant they are taken, so a price change needs no re-meas
 a model change needs a new one. `derive` reproduces the shipped record byte for byte from
 the committed evidence, which is what makes the record checkable rather than trusted.
 
+**What the record was measured under is part of the record.** `measure` records the
+configuration the run used — `serving_configuration`'s settings and a digest of every
+declared model-visible module (`_inputs`) — and `derive` copies it in unchanged. The
+configuration is stated in `eval/economics/calibration.env`, which this job runs with
+(`--env-file`) and `declared_configuration` reads back, so a record names the product it
+describes rather than the machine that happened to produce it. A later change to any of
+those inputs leaves the record self-consistent and wrong, which is why the suite compares
+the record against the current tree and fails naming the record to re-measure.
+
+**`derive --check` proves a record matches its evidence; the suite proves it matches the
+product.** Alone, `--check` re-derives every committed record from the evidence the record
+itself names and fails on one that differs, is filed under the wrong served model, or has no
+evidence to derive from — with the served model read from the evidence's own `measure.json`,
+never from the process's configuration, so the answer is the same on every machine. That
+says nothing about whether the evidence still describes today's turns, which is what the
+`inputs` comparison in `tests/` and the startup divergence report in `eulen.accounts.credits`
+are for. §25.3's hold overrun rate remains the net under both.
+
 **What `derive` does not do.** It sets nothing a student is charged. It writes the record
 the holds read and a report of what those holds are at today's prices.
 """
@@ -30,20 +49,25 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import random
+import subprocess
 import sys
+import traceback
 import uuid
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Final
 
 import httpx2
 
 from config import Environment, load_settings
+from config.base import AppSettings
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
 from eulen.accounts.ledger import POST_TURN_PURPOSES
@@ -54,8 +78,10 @@ from eulen.accounts.pricing.holds import (
     HOLD_QUANTILE,
     HoldPolicy,
     calibration_path,
+    committed_records,
     parse_calibration,
     quantile,
+    serving_configuration,
 )
 from eulen.accounts.pricing.readiness import meter_for
 from eulen.accounts.pricing.units import charge_credits, hold_credits
@@ -74,12 +100,47 @@ from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.evaluation import tier1
 from eulen.knowledge.ingestion.runtime import build_ingestion_runtime
 from eulen.knowledge.runtime import build_knowledge_runtime
-from tools import thinking_effort
+from tools import model_experience, thinking_effort
 from tools.collector import COLLECTOR_TOKEN, Collector
 from tools.scratch import ScratchDatabase
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent
-DIRECTORY: Final = REPOSITORY_ROOT / "eval" / "economics"
+DIRECTORY: Final = REPOSITORY_ROOT / "eval" / "economics" / "holds"
+"""Where the measurement the shipped record derives from lives. `eval/economics/` itself holds
+the credit-model measurement (`REPORT.md`) that the holds replaced, which stays as it was
+cited; a re-measurement replaces the files here, and the superseded ones are in history."""
+
+ENVIRONMENT_FILE: Final = REPOSITORY_ROOT / "eval" / "economics" / "calibration.env"
+"""The committed statement of the serving configuration a record is measured under.
+
+The `calibrate` job runs `measure` and `derive` with `--env-file` pointed at it, and
+`declared_configuration` is how the suite reads the same file to check the shipped record
+against this product. One statement, two readers, so a calibration cannot be measured under
+a configuration nobody can name afterwards.
+"""
+
+
+def declared_configuration(path: Path = ENVIRONMENT_FILE) -> dict[str, str]:
+    """What `path` declares, as `AppSettings` field names, blank lines and `#` comments skipped.
+
+    A reader rather than a second copy of the values: what the file says is what the job runs
+    with, so a test that compares a record against this cannot pass while the job that produced
+    it ran on something else.
+
+    Field names rather than the file's variable names, because the caller applies this to a
+    settings object — `model_copy` ignores a key that names no field, so returning `INFERENCE_MODEL`
+    would silently check nothing. The two forms are the same word, which is what makes lowering the
+    name here faithful rather than a translation.
+    """
+    declared: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        name, _, value = stripped.partition("=")
+        declared[name.strip().lower()] = value.strip()
+    return declared
+
 
 EXIT_OK: Final = 0
 EXIT_INCOMPLETE: Final = 1
@@ -95,6 +156,22 @@ DIALS: Final[tuple[ReasoningTemperature, ...]] = (
 The internal rung is deliberately absent: it is not a dial position, and its calls are part
 of every turn's measured cost rather than a turn of their own.
 """
+
+UNIT_ATTEMPTS: Final = 3
+"""How many times a unit is run when the provider was unavailable for it.
+
+A multi-hour measurement must not be lost to a provider's bad minute, and a unit is a fresh
+thread, so running it again measures the same turns. Only that one error is repeated: a
+unit that failed any other way failed for a reason running it again would not change.
+Turns of an attempt that failed are never indexed, so they cannot reach a record.
+
+Three rather than two because the first full run lost a unit to a transient availability
+failure twice in a row, and the cost of the third attempt is a rounding error against
+losing the run: 1,476 calls measured three units per attempt, so even every unit retrying
+twice would add a few percent, while a run that ends incomplete is four hours spent for
+nothing and a measurement that cannot be calibrated from (`derive` refuses it)."""
+
+PROVIDER_UNAVAILABLE: Final = "provider_unavailable"
 
 DEFAULT_SEED: Final = 20260921
 DEFAULT_CONCURRENCY: Final = 4
@@ -188,6 +265,70 @@ async def _run_unit(
     return index, None
 
 
+def _revision() -> dict[str, Any]:
+    """The commit a measurement ran from, and whether the tree differed from it.
+
+    Read before the run writes anything into the tree, so the evidence's own files are not
+    what makes it `dirty`. `None` where git cannot say, which a reader must not mistake for
+    a clean tree.
+    """
+
+    def git(*arguments: str) -> str:
+        return subprocess.run(
+            ["git", *arguments],
+            cwd=REPOSITORY_ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+
+    try:
+        return {"commit": git("rev-parse", "HEAD"), "dirty": bool(git("status", "--porcelain"))}
+    except (OSError, subprocess.CalledProcessError):
+        return {"commit": None, "dirty": None}
+
+
+def _origin(error: BaseException) -> str:
+    """Where in the product an exception came from, so a failed unit names the call that
+    failed and not only what it raised; empty where no frame is the product's."""
+    for frame in reversed(traceback.extract_tb(error.__traceback__)):
+        try:
+            relative = Path(frame.filename).resolve().relative_to(REPOSITORY_ROOT)
+        except ValueError:
+            continue
+        if relative.parts[0] == "eulen":
+            return f" (at {relative.as_posix()}:{frame.lineno} in {frame.name})"
+    return ""
+
+
+def _modules() -> list[dict[str, str]]:
+    """Every declared model-visible module and its digest, read from the working tree.
+
+    The registry `[tool.eulen.model_experience]` already names exactly the modules that
+    author or size what reaches a model, and `tools.model_experience` is what reads it, so a
+    module added there enters this fingerprint in the same commit that requires it to declare
+    its token cost. Taken over LF-normalised bytes, as `tools.paths.fingerprint` is, so a
+    Windows checkout hashes a committed file the same as every other.
+    """
+    return [
+        {
+            "path": module.relative_to(REPOSITORY_ROOT).as_posix(),
+            "sha256": hashlib.sha256(module.read_bytes().replace(b"\r\n", b"\n")).hexdigest(),
+        }
+        for module in model_experience.declared_modules(REPOSITORY_ROOT)
+    ]
+
+
+def _inputs(settings: AppSettings) -> dict[str, Any]:
+    """What the evidence was measured under: the serving configuration, and the modules.
+
+    Recorded by `measure` into `measure.json` and copied verbatim into the record by
+    `derive`, so the record describes the product it was measured from and a later change
+    to either half is a fact a reader can check rather than a hope.
+    """
+    return {"configuration": serving_configuration(settings), "modules": _modules()}
+
+
 async def measure(
     *,
     dials: tuple[ReasoningTemperature, ...],
@@ -197,9 +338,15 @@ async def measure(
     seed: int,
     concurrency: int,
     limit: int | None,
+    run: str | None = None,
     directory: Path = DIRECTORY,
 ) -> tuple[int, dict[str, Any]]:
-    """Run the corpus and keep every model call §25.2's stream carries."""
+    """Run the corpus and keep every model call §25.2's stream carries.
+
+    `run` is the CI run that produced the measurement, passed in rather than read from the
+    environment: `config/` is the only package that may touch `os.environ` (§30.3), and this
+    tool is not it. The workflow knows its own run id and states it.
+    """
     corpus = thinking_effort.load_corpus()
     # "all" is the calibration default rather than a split: the held-out/primary division
     # exists to keep a *selection* honest, and nothing is being selected here. Estimating a
@@ -226,6 +373,7 @@ async def measure(
     if limit is not None:
         units = units[:limit]
 
+    revision = _revision()
     by_id = {s["id"]: s for s in scenarios}
     scratch_database = ScratchDatabase(base.database_url, prefix="eulen_calibration")
     failures: list[str] = []
@@ -245,6 +393,12 @@ async def measure(
             database = Database(settings)
             redis = RedisConnection(settings)
             async with httpx2.AsyncClient() as http:
+                # The product's own metering service, so a measured turn is priced, held and
+                # settled exactly as a student's is — including its startup comparison of the
+                # record it ships. That is why `parse_calibration` reads a record with no
+                # `inputs` as one whose configuration is unknown rather than refusing it: the
+                # harness runs beside the record it is about to replace, and a reader that
+                # refused the old shape could never produce the new one.
                 metering = CreditService(
                     settings,
                     BucketEngine(redis),
@@ -283,6 +437,14 @@ async def measure(
                     for unit in units:
                         queue.put_nowait(unit)
                     lock = asyncio.Lock()
+                    # A student may have `metering_max_concurrent_actions` in flight and no
+                    # more (§18.5), and the corpus puts most scenarios under one account: a
+                    # worker that took a fourth unit of it would be refused, and the refusal
+                    # would be the harness's, not a turn's. Each unit is one action at a time.
+                    gates = {
+                        account: asyncio.Semaphore(settings.metering_max_concurrent_actions)
+                        for account in students.values()
+                    }
 
                     async def worker(worker_index: int) -> None:
                         while True:
@@ -298,16 +460,25 @@ async def measure(
                                 unit.dial.value,
                             )
                             try:
-                                rows, failure = await _run_unit(
-                                    runtime,
-                                    database,
-                                    unit=unit,
-                                    scenario=scenario,
-                                    user_id=students[key],
-                                )
+                                rows: list[dict[str, Any]] = []
+                                failure: str | None = None
+                                async with gates[students[key]]:
+                                    for _ in range(UNIT_ATTEMPTS):
+                                        rows, failure = await _run_unit(
+                                            runtime,
+                                            database,
+                                            unit=unit,
+                                            scenario=scenario,
+                                            user_id=students[key],
+                                        )
+                                        if failure is None or not failure.endswith(
+                                            f": {PROVIDER_UNAVAILABLE}"
+                                        ):
+                                            break
                             except Exception as error:
-                                failures.append(f"{unit.key}: {error!r}")
-                                print(f"[{worker_index}] FAILED {unit.key}: {error!r}", flush=True)  # noqa: T201
+                                reason = f"{error!r}{_origin(error)}"
+                                failures.append(f"{unit.key}: {reason}")
+                                print(f"[{worker_index}] FAILED {unit.key}: {reason}", flush=True)  # noqa: T201
                                 continue
                             async with lock:
                                 index.extend(rows)
@@ -352,6 +523,9 @@ async def measure(
         "provider": settings.inference_provider,
         "service_tier": settings.inference_service_tier,
         "model": settings.inference_model,
+        "revision": revision,
+        "run": run,
+        "inputs": _inputs(settings),
         "failures": failures,
     }
     return (EXIT_INCOMPLETE if failures else EXIT_OK), payload
@@ -364,13 +538,17 @@ def _lines(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
 
 
-def calibration_record(directory: Path, key: ModelKey) -> dict[str, Any]:
+def calibration_record(directory: Path, key: ModelKey, inputs: Mapping[str, Any]) -> dict[str, Any]:
     """The calibration record `directory`'s evidence supports, for `key`.
 
     Every turn in `turns.jsonl`, in its order: the sum of every call the turn caused — the
     answer, the router, the memory judge, the title — and, separately, the sum of the two
-    that run after it, which its retention pays for. Dated by the last call measured, so
-    the same evidence always yields the same record.
+    that run after it, which its retention pays for. Dated by the last call measured, so the
+    same evidence always yields the same record.
+
+    `inputs` is the measurement's own record of what it ran under, copied in unchanged. It is
+    a parameter rather than read here so that the record is a function of its evidence and
+    nothing else — the caller has already had to decide what a measurement without one means.
     """
     index = _lines(directory / "turns.jsonl")
     calls = _lines(directory / "calls.jsonl")
@@ -413,6 +591,7 @@ def calibration_record(directory: Path, key: ModelKey) -> dict[str, Any]:
         "service_tier": key.service_tier,
         "measured_on": None if measured_on is None else measured_on.date().isoformat(),
         "evidence": f"{where}/calls.jsonl, {where}/turns.jsonl",
+        "inputs": inputs,
         "turns": turns,
         "post_turn": post_turn,
     }
@@ -423,27 +602,32 @@ def serialise(record: dict[str, Any]) -> str:
     return json.dumps(record, indent=1) + "\n"
 
 
-def _measured_key(directory: Path) -> ModelKey | None:
-    """The model the evidence was measured on, from the measurement's own record.
-
-    Never the deriving process's configuration: a calibration re-derived after a model
-    change would otherwise claim the new model's name for the old model's turns. Provider and
-    tier fall back to the configured ones only for a measurement written before it recorded
-    them.
-    """
+def _measurement(directory: Path) -> dict[str, Any] | None:
+    """The measurement's own record of what it ran on, or `None` where there is none."""
     measured = directory / "measure.json"
     if not measured.exists():
         return None
-    document = json.loads(measured.read_text(encoding="utf-8"))
-    model = document.get("model")
-    if not isinstance(model, str) or not model:
-        return None
-    settings = load_settings(Environment.LOCAL)
-    return ModelKey(
-        provider=str(document.get("provider") or settings.inference_provider),
-        model=model,
-        service_tier=str(document.get("service_tier") or settings.inference_service_tier),
+    document: dict[str, Any] = json.loads(measured.read_text(encoding="utf-8"))
+    return document
+
+
+def _measured_key(document: dict[str, Any]) -> ModelKey | None:
+    """The served model the evidence was measured on, from the measurement's own record.
+
+    Never the deriving process's configuration, for any of the three parts: a calibration
+    re-derived after a model, provider or tier change would otherwise claim the new one's
+    name for the old one's turns, and what `derive --check` answers would depend on the
+    machine that asked. A measurement that does not state all three is attributable to no
+    served model, so it names none.
+    """
+    provider, model, tier = (
+        document.get("provider"),
+        document.get("model"),
+        document.get("service_tier"),
     )
+    if not all(isinstance(part, str) and part for part in (provider, model, tier)):
+        return None
+    return ModelKey(provider=str(provider), model=str(model), service_tier=str(tier))
 
 
 def hold_report(record: dict[str, Any], at: datetime) -> dict[str, Any]:
@@ -482,15 +666,52 @@ def hold_report(record: dict[str, Any], at: datetime) -> dict[str, Any]:
     }
 
 
-def derive(directory: Path) -> tuple[int, dict[str, Any], str | None]:
-    """The calibration record and its report, or why there is none."""
-    key = _measured_key(directory)
-    if key is None:
-        return EXIT_UNRUNNABLE, {"error": f"{directory / 'measure.json'} names no model"}, None
-    record = calibration_record(directory, key)
+def _recorded_inputs(document: Mapping[str, Any]) -> Mapping[str, Any] | str:
+    """What the measurement says it ran under, or why that cannot be told from it."""
+    inputs = document.get("inputs")
+    if not isinstance(inputs, Mapping) or not isinstance(inputs.get("configuration"), Mapping):
+        return (
+            "the measurement does not record what it ran under (`inputs`), so a record from "
+            "it could not be compared with the product it describes"
+        )
+    if not isinstance(inputs.get("modules"), list) or not inputs["modules"]:
+        # The product never reads these — it compares settings against the record — but a
+        # record without them cannot be checked against the tree it came from, which is the
+        # other half of what makes it attributable.
+        return (
+            "the measurement records no module digests (`inputs.modules`), so a record from "
+            "it could not be told apart from one measured on different code"
+        )
+    return inputs
+
+
+def _derived(directory: Path) -> tuple[ModelKey, dict[str, Any]] | str:
+    """The served model and the record `directory`'s evidence yields, or why it yields none."""
+    where = directory / "measure.json"
+    document = _measurement(directory)
+    key = None if document is None else _measured_key(document)
+    if document is None or key is None:
+        return f"{where} names no provider, model and service tier"
+    if document.get("failures"):
+        # A run that lost units lost the turns that failed, which are not a random sample of
+        # them: a hold derived from what survived would sit below what the traffic costs.
+        return f"{where} records failed units, and an incomplete measurement is not calibrated from"
+    inputs = _recorded_inputs(document)
+    if isinstance(inputs, str):
+        return f"{where}: {inputs}"
+    record = calibration_record(directory, key, inputs)
     missing = [dial for dial, values in record["turns"].items() if not values]
     if missing:
-        return EXIT_UNRUNNABLE, {"error": f"no measured turns at dial(s): {missing}"}, None
+        return f"no measured turns at dial(s): {missing}"
+    return key, record
+
+
+def derive(directory: Path) -> tuple[int, dict[str, Any], str | None]:
+    """The calibration record and its report, or why there is none."""
+    derived = _derived(directory)
+    if isinstance(derived, str):
+        return EXIT_UNRUNNABLE, {"error": derived}, None
+    key, record = derived
     report = {
         "record": str(calibration_path(key).relative_to(REPOSITORY_ROOT).as_posix()),
         "measured_on": record["measured_on"],
@@ -498,6 +719,74 @@ def derive(directory: Path) -> tuple[int, dict[str, Any], str | None]:
         **hold_report(record, datetime.now(UTC)),
     }
     return EXIT_OK, report, serialise(record)
+
+
+EVIDENCE_FILES: Final = ("calls.jsonl", "turns.jsonl", "measure.json")
+"""What a measurement directory holds, and all `derive` reads from it."""
+
+
+def _evidence_directory(named: str) -> Path | None:
+    """The directory a record's `evidence` field names — the one `calibration_record`
+    derived it from — or `None` where the field names no single directory."""
+    items = [PurePosixPath(item.strip()) for item in named.split(",")]
+    if len(items) != 2 or {item.name for item in items} != set(EVIDENCE_FILES[:2]):
+        return None
+    if items[0].parent != items[1].parent or items[0].is_absolute():
+        return None
+    return REPOSITORY_ROOT / items[0].parent
+
+
+def _check_record(path: Path) -> dict[str, str]:
+    """One committed record against the evidence it names.
+
+    `current` where re-deriving from that evidence reproduces the file byte for byte and
+    names the served model the file is filed under; `stale` where it derives something else;
+    `unverifiable` where there is nothing to derive it from — a record nobody can reproduce
+    is not one anybody has checked.
+    """
+    shipped = path.read_text(encoding="utf-8")
+    try:
+        named = parse_calibration(json.loads(shipped))
+    except ValueError as error:
+        return {"status": "unverifiable", "reason": f"the record does not parse: {error}"}
+    directory = _evidence_directory(named.evidence)
+    if directory is None:
+        return {
+            "status": "unverifiable",
+            "reason": f"its evidence field names no single directory of this repository: "
+            f"{named.evidence!r}",
+        }
+    absent = [name for name in EVIDENCE_FILES if not (directory / name).exists()]
+    if absent:
+        return {"status": "unverifiable", "reason": f"its evidence lacks {absent}"}
+    derived = _derived(directory)
+    if isinstance(derived, str):
+        return {"status": "unverifiable", "reason": derived}
+    key, record = derived
+    if calibration_path(key) != path:
+        return {
+            "status": "stale",
+            "reason": f"its evidence measured {key.provider}/{key.service_tier}/{key.model}, "
+            "which is filed elsewhere",
+        }
+    if serialise(record) != shipped:
+        return {"status": "stale", "reason": "it differs from what its evidence yields"}
+    return {"status": "current"}
+
+
+def check_records() -> tuple[int, dict[str, Any]]:
+    """Every committed record against its own evidence (§25.2): exit 0 where all are
+    current, 1 where any is stale, 2 where none is stale but one cannot be checked."""
+    records = {
+        path.relative_to(REPOSITORY_ROOT).as_posix(): _check_record(path)
+        for path in committed_records()
+    }
+    statuses = {result["status"] for result in records.values()}
+    if "stale" in statuses:
+        return EXIT_INCOMPLETE, {"records": records}
+    if "unverifiable" in statuses:
+        return EXIT_UNRUNNABLE, {"records": records}
+    return EXIT_OK, {"records": records}
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -521,21 +810,36 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--concurrency", type=int, default=DEFAULT_CONCURRENCY)
     run.add_argument("--limit", type=int, default=None)
     run.add_argument("--out", type=Path, default=None)
+    run.add_argument(
+        "--run",
+        default=None,
+        help="The CI run this measurement belongs to, recorded as its provenance. The workflow "
+        "passes $GITHUB_RUN_ID; a local run leaves it unset.",
+    )
 
     derived = sub.add_parser(
         "derive", help="Write the calibration record the holds read, and report the holds."
     )
-    derived.add_argument("--directory", type=Path, default=DIRECTORY)
+    derived.add_argument(
+        "--directory",
+        type=Path,
+        default=None,
+        help="The measurement to derive from. Defaults to eval/economics/holds/, "
+        "except with --check.",
+    )
     derived.add_argument(
         "--check",
         action="store_true",
-        help="Write nothing; fail if the shipped record differs from what the evidence yields.",
+        help="Write nothing. Alone, fail if any committed record differs from what its own "
+        "evidence yields or cannot be re-derived; with --directory, fail if the shipped record "
+        "for the model that measurement names differs from what it yields.",
     )
     run.add_argument(
         "--directory",
         type=Path,
         default=DIRECTORY,
-        help="Where to write calls.jsonl and turns.jsonl. Defaults to eval/economics/. "
+        help="Where to write calls.jsonl, turns.jsonl and measure.json. Defaults to "
+        "eval/economics/holds/. "
         "Point it outside the repository when the working tree is on a syncing filesystem: "
         "an untracked file there can be rewritten under a long run, and unlike a tracked "
         "one nothing would detect it.",
@@ -557,17 +861,27 @@ def main(argv: list[str] | None = None) -> int:
                 seed=arguments.seed,
                 concurrency=arguments.concurrency,
                 limit=arguments.limit,
+                run=arguments.run,
                 directory=arguments.directory,
             )
         )
         text = json.dumps(payload, indent=2, ensure_ascii=False)
+        # Beside the evidence it describes, whatever `--out` adds: `derive` names the served
+        # model from this file alone, so a measurement without it cannot be calibrated from.
+        destinations = set() if code == EXIT_UNRUNNABLE else {arguments.directory / "measure.json"}
         if arguments.out is not None:
-            arguments.out.parent.mkdir(parents=True, exist_ok=True)
-            arguments.out.write_text(text + "\n", encoding="utf-8")
+            destinations.add(arguments.out)
+        for destination in destinations:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text(text + "\n", encoding="utf-8")
         print(text)  # noqa: T201
         return code
     # The subparsers are required, so argparse admits only `measure` and `derive`.
-    code, payload, record = derive(arguments.directory)
+    if arguments.check and arguments.directory is None:
+        code, payload = check_records()
+        print(json.dumps(payload, indent=2, ensure_ascii=False))  # noqa: T201
+        return code
+    code, payload, record = derive(arguments.directory or DIRECTORY)
     if code == EXIT_OK and record is not None:
         target = REPOSITORY_ROOT / payload["record"]
         if arguments.check:

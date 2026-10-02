@@ -205,7 +205,7 @@ event. There is no second alerting system.
 |---|---|---|---|
 | Citation verification failure rate | > 5% | Retrieval or prompt regression (§10.12) | Run `tools.retrieval_eval --tier 1`; compare against the gold set's own floors |
 | Same, **per language** | > 5% on `ar` | An Arabic regression English numbers hide (§22.1) | Same, restricted to `--language ar` |
-| Hold overrun share | Rising | A calibration record no longer describes the model's real turns (§18.5) — charges stay exact, but more actions go briefly negative | Re-measure and re-derive: `tools.economics_calibration measure`, then `derive`, then `derive --check` in CI |
+| Hold overrun share | Rising | A calibration record no longer describes the model's real turns (§18.5) — charges stay exact, but more actions go briefly negative | Re-measure and re-derive: `tools.economics_calibration measure`, then `derive`; the suite then holds the committed record to `derive --check` |
 | Absorbed cost by `cause` | Rising | Eulen's own error rate rising (§18.9): `citation_regeneration`, `structured_retry` or `failed_action` | The cause names the subsystem; a rising `failed_action` is usually §5's provider incident — or, on `purpose = agent_task`, monitoring checks that cannot read their page (§14.3, §32.78): a restyled or blocking site, or one student's tasks pointed at a page that never reads, which the absorbed budget stops |
 | Cost-ledger reconciliation | Any `error` | Tinybird lost appends, or a line was written outside the ledger (§25.2) | `tools.reconcile_invoice` for the month, then compare the day's `ledger_lines` with the stream by `purpose` |
 | Spend fuse (`eulen.accounts.fuse`) | Half: `warning`; four-fifths and the ceiling: `error` | An account spending towards its daily ceiling (§18.11). A trip closes it until 00:00 UTC — the capabilities it serves degrade as if absent | Read the day's `ledger_lines` for the account by `purpose` and `cause`. Growth: raise `SPEND_CEILINGS_USD` for it. A loop or defect: fix it and let the day turn |
@@ -370,8 +370,8 @@ with no configured price is reported as **unpriced units**, never as zero: `regi
 |---|---|---|
 | 33.1/3 — 256K input point | `uv run --env-file .env python -m tools.load_test --arm control:1:24000:40 --arm primary:1:262144:100 --arm load:8:262144:100 --stream --unique --max-tokens 64 --max-spend-usd 3.8 --evidence-dir eval/launch/load_test_256k` | Whether the 262,144-token input point is served, and at what latency. Verify offline with `uv run python -m tools.load_test --verify-evidence eval/launch/load_test_256k`. **Measured 2026-09-30** — `eval/launch/load_test_256k/`. It does **not** size §20.2's semaphore: two levels cannot show a knee |
 | 33.1/4 — prefix cache | `uv run python -m tools.prefix_cache --replays 4 --panelists 3` | **Measured 2026-09-10** — `eval/launch/prefix_cache.json`. Council's trailing-role layout caches **62.4%** of input; a per-panelist system prompt caches **0%**. Cached input is priced at **$0.015/M against $0.06/M** (`eval/launch/deepinfra_cached_pricing.json`), so the trailing-role layout cuts a fan-out's input cost by **46.8%** |
-| Holds — calibration | `uv run --env-file .env python -m tools.economics_calibration measure --split all --concurrency 6 --directory <outside the repository>`, then `... derive --directory <the same>` | §18.5's hold records: each served model's measured per-turn token shapes, written to `eulen/accounts/pricing/calibration/`. Tokens, never dollars — a price change moves every hold with no re-run |
-| Holds — staleness | `uv run python -m tools.economics_calibration derive --directory <the same> --check` | Exits non-zero if a committed calibration record differs from what the measured turns derive |
+| Holds — calibration | `gh workflow run ci.yml --ref <branch> -f calibrate=true -f tests=<a short selection>` (see *Re-measuring*) | §18.5's hold records: each served model's measured per-turn token shapes, written to `eulen/accounts/pricing/calibration/<provider>/<tier>/<model>.json` from `eval/economics/holds/`. `measure` leaves `measure.json` beside the evidence — the served model, the commit and the configuration it ran with — and `derive` names the served model from that file alone. Tokens, never dollars — a price change moves every hold with no re-run |
+| Holds — staleness | `uv run python -m tools.economics_calibration derive --check` (the suite runs it) | Re-derives **every** committed record from the evidence the record names; exit 1 where one differs or is filed under the wrong served model, 2 where one has no evidence to derive from. `--directory <the same>` instead checks one measurement against the record for the model it names — what to run before committing a fresh one |
 | Auxiliary share, from traffic | `uv run python -m tools.ledger --report overhead --days 30` | What the router, the memory judge and the title cost per turn beside the answer, from Tinybird — a share, not a coefficient: they are charged exactly (§18.6) |
 | The invoice | `uv run python -m tools.reconcile_invoice --month 2026-10 --invoice deepseek-ai/DeepSeek-V4-Flash-0731=412.07 --tolerance 0.02` | The provider's invoice beside what Eulen priced, per model; exit 0 agreed, 1 diverged, 2 unmeasured |
 | The price catalog | `uv run python -m eulen.accounts.pricing --check` | Every entry's content hash against `catalog.lock`. After appending a price: `--lock` |
@@ -652,18 +652,79 @@ a browser session a crashed process left open. Below it, usually a free allowanc
    See `EULEN_UNIT_ECONOMICS.md` §5.1 and §5.1.1. **Falsifier: if real conversion lands
    below 5%, Idle's ceiling should fall to $0.50.**
 
-**Re-measuring** — the same two commands now write §18.5's hold calibration records rather than
-weights (§7's table above):
+**Re-measuring** — in CI, where the provider credential is, and never by hand: dispatch the
+workflow with `calibrate` on, on a branch of its own (a second dispatch on the same ref cancels
+the first, and this one runs for hours):
 
 ```
-uv run --env-file .env python -m tools.economics_calibration measure     --split all --concurrency 6 --directory <outside the repository>
-uv run --env-file .env python -m tools.economics_calibration derive --directory <the same>
+gh workflow run ci.yml --ref <branch> -f calibrate=true -f tests="tests/eulen/accounts/pricing"
+git fetch origin 'refs/heads/calibration-evidence/*:refs/remotes/origin/calibration-evidence/*'
 ```
 
-**Write the run's output outside the working tree.** The first attempt wrote into the repo,
+The `calibrate` job runs `measure` into `eval/economics/holds/`, `derive` into
+`eulen/accounts/pricing/calibration/`, and `derive --check` over every record. It needs the
+repository secrets `INFERENCE_API_KEY` and `WEB_SEARCH_API_KEY`; **every other setting it runs with
+is `eval/economics/calibration.env`**, the committed statement of what a record is measured under,
+passed to `uv run --env-file`. The same file is what the suite builds its settings from and what
+the record carries, so the configuration a measurement used is not the machine's.
+
+**The evidence leaves the runner as a commit, not an artifact.** The job commits
+`eval/economics/holds/` and the record to `calibration-evidence/<run id>`, whether the measurement,
+the derivation or the check failed — a failed run is evidence of why. A long measurement cannot be
+lost to the organisation's Actions storage quota, which is what an artifact upload is subject to.
+The commit that records a re-measurement carries those bytes; `git show <that branch>:<path>`
+against the working tree proves they arrived unaltered. Delete the evidence branch once the record
+it produced is committed here.
+
+**The measurement in force** is run `36949559917` — measured 2026-10-02 at `b6b49fc` with a clean
+tree, 108 units and 324 turns, 1,484 of the model calls §25.2's stream carries, **no failed unit** —
+for provider `deepinfra`, model `deepseek-ai/DeepSeek-V4-Flash-0731`, tier `standard`. It derives to
+holds of **3 / 5 / 6** credits at Low / Medium / High against 94 / 96 / 99 uncalibrated, and
+supersedes run `36799037141` (2026-10-01), whose Low hold was 4. The difference is the measured
+distribution and not a price: 108 real turns per dial put the 95th percentile between two of them,
+so it moves by up to a credit from one run to the next, and the committed record is the number in
+force rather than any figure quoted here.
+
+**A record belongs to a configuration, not only to a model.** The key is `INFERENCE_PROVIDER` ×
+`INFERENCE_MODEL` × `INFERENCE_SERVICE_TIER` — the price catalog's key — and the record carries
+`inputs`: that configuration's cost-shaping settings and a digest of every declared model-visible
+module. One record per key (`calibration/<provider>/<tier>/<model>.json`); a model with none is
+held at its hard bounds, which is decided (§18.5) and is tens of times a measured turn, so the
+process logs a warning at startup naming it (`eulen.accounts.credits`). A new model, provider or
+tier needs a new measurement and a new record.
+
+**A deployment that is not the one the holds were measured on says so at startup.** `CreditService`
+compares its own configuration with the record's and logs an `error` naming each difference —
+`context_budget_tokens`, an output cap, a retrieval model, the ladder. That is what stands in for
+reaching into a deployed environment: there is no inventory of Railway's variables (no `railway`
+CLI in CI, no token), so the deployment reports itself, and the line is expected in the startup log
+of every process that meters. It is not a refusal: §18.5 serves a model whose configuration moved
+on, held from the record it has.
+
+**What enforces re-measurement.** Three things read the record's `inputs`, and a change to any
+input makes a record self-consistent and wrong — so `derive --check`, which only compares a record
+with its evidence, cannot be the whole gate:
+
+- `tests/tools/test_economics_calibration.py` compares the shipped record's `configuration` against
+  `calibration.env` and its `modules` against the current tree, and fails naming the record to
+  re-measure. **This is the gate that fires on an ordinary pull request**: change a model-visible
+  module, the registry (`[tool.eulen.model_experience]`), the context budget, an output cap, the
+  reasoning ladder or a retrieval model, and re-measure or the suite stays red.
+- The startup comparison above covers a *deployment* that differs from the record, which no test can
+  reach.
+- §25.3's hold overrun rate stays the net under both: a record that is stale but somehow uncompared
+  still shows up as turns charged beyond their hold.
+
+**What `derive --check` proves, and what it does not.** It proves every committed record is exactly
+what the evidence it names yields, for the served model that evidence's `measure.json` says it ran
+on — on any machine, whatever it configures. It says nothing about whether that evidence still
+describes today's product; the `inputs` comparison and the startup report are what do.
+
+**Write a local run's output outside the working tree.** The first attempt wrote into the repo,
 which lives under OneDrive, and lost 13 of 317 turns and 42 of 1,063 calls between two reads
 minutes apart with the file's mtime unchanged. Git-tracked evidence is safe because git
-detects exactly this; an untracked file is not. That run was discarded, not repaired.
+detects exactly this; an untracked file is not. That run was discarded, not repaired. In CI the
+runner's `eval/economics/holds/` is written and committed, which is the same protection.
 
 ### The production thinking level — measured 2026-09-20, default unchanged
 

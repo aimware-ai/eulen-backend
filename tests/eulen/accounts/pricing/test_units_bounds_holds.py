@@ -221,12 +221,13 @@ def test_the_typical_turn_is_the_median_and_below_the_hold() -> None:
 
 def _record() -> dict[str, object]:
     return {
-        "schema": 1,
+        "schema": holds.CALIBRATION_SCHEMA,
         "provider": "p",
         "model": "m",
         "service_tier": "t",
         "measured_on": "2026-09-22",
         "evidence": "e",
+        "inputs": {"configuration": {"model": "m"}, "modules": []},
         "turns": {dial.value: [[1, 0, 1]] for dial in ReasoningTemperature},
         "post_turn": [[1, 0, 1]],
     }
@@ -235,18 +236,112 @@ def _record() -> dict[str, object]:
 @pytest.mark.parametrize(
     "change",
     [
-        {"schema": 2},
+        {"schema": holds.CALIBRATION_SCHEMA + 1},
         {"model": ""},
         {"turns": {"low": [[1, 0, 1]]}},
         {"turns": {dial.value: [[1, 0]] for dial in ReasoningTemperature}},
         {"turns": {dial.value: [[-1, 0, 1]] for dial in ReasoningTemperature}},
         {"post_turn": []},
         {"measured_on": None},
+        {"inputs": {"modules": []}},
+        {"inputs": {"configuration": "not a mapping"}},
     ],
 )
 def test_a_malformed_calibration_is_refused_at_load(change: dict[str, object]) -> None:
     with pytest.raises(CalibrationError):
         parse_calibration({**_record(), **change})
+
+
+def test_a_record_from_before_the_configuration_was_recorded_still_loads() -> None:
+    """Read as a record whose configuration is unknown rather than refused: it is one line of
+    `divergences` in every deployment, and refusing it would stop the harness that produces
+    the next record from parsing the one it replaces. The suite is what makes carrying
+    `inputs` mandatory."""
+    document = _record()
+    del document["inputs"]
+
+    calibration = parse_calibration(document)
+
+    assert calibration.inputs == {}
+
+
+# ------------------------------------------- a record against a live deployment ---
+
+
+def test_every_declared_cost_setting_still_exists() -> None:
+    """The fingerprint names settings by field name, so a rename would silently drop one out
+    of the comparison rather than fail — this is the tripwire that stops that."""
+    settings = load_settings(Environment.TEST)
+
+    for name in holds.COST_SETTINGS:
+        assert hasattr(settings, name), name
+
+
+def test_the_serving_configuration_carries_the_key_the_ladder_and_the_cost_settings() -> None:
+    settings = load_settings(Environment.TEST).model_copy(
+        update={"inference_model": "a-model", "inference_service_tier": "priority"}
+    )
+
+    configuration = holds.serving_configuration(settings)
+
+    assert (configuration["provider"], configuration["model"]) == ("deepinfra", "a-model")
+    assert configuration["service_tier"] == "priority"
+    assert configuration["ladder"]["internal"] == INTERNAL_EFFORT.value
+    assert configuration["ladder"]["low"] == WIRE_EFFORT[ReasoningTemperature.LOW].value
+    assert set(holds.COST_SETTINGS) <= set(configuration)
+    # Settings the key already states, and secrets, are not repeated.
+    assert "inference_api_key" not in configuration
+
+
+def test_a_deployment_is_compared_with_the_record_it_holds() -> None:
+    """`divergences` is what a deployed environment reports at startup: the same model, run
+    under a configuration the record was not measured under, is named rather than assumed."""
+    calibration = calibration_for(CHAT)
+    assert calibration is not None
+    declared = {
+        name: getattr(load_settings(Environment.TEST), name) for name in holds.COST_SETTINGS
+    }
+    matched = load_settings(Environment.TEST).model_copy(
+        update={"inference_model": CHAT.model, **declared}
+    )
+    record_inputs = {
+        **calibration.inputs,
+        "configuration": holds.serving_configuration(matched),
+    }
+    restated = holds.Calibration(
+        key=calibration.key,
+        measured_on=calibration.measured_on,
+        evidence=calibration.evidence,
+        inputs=record_inputs,
+        turns=calibration.turns,
+        post_turn=calibration.post_turn,
+    )
+
+    assert holds.divergences(restated, matched) == ()
+
+    changed = matched.model_copy(
+        update={"context_budget_tokens": matched.context_budget_tokens + 1}
+    )
+    [reported] = holds.divergences(restated, changed)
+    assert reported.startswith("context_budget_tokens: measured ")
+    assert "this deployment" in reported
+
+
+def test_a_record_that_names_no_configuration_is_reported_rather_than_compared() -> None:
+    calibration = calibration_for(CHAT)
+    assert calibration is not None
+    without = holds.Calibration(
+        key=calibration.key,
+        measured_on=calibration.measured_on,
+        evidence=calibration.evidence,
+        inputs={},
+        turns=calibration.turns,
+        post_turn=calibration.post_turn,
+    )
+
+    assert holds.divergences(without, load_settings(Environment.TEST)) == (
+        "the record names no configuration to compare this deployment against",
+    )
 
 
 def test_a_shape_is_priced_by_the_model_price() -> None:

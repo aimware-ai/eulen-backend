@@ -13,6 +13,7 @@ bucket moves by exactly what the action cost, whatever it held.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -38,17 +39,34 @@ from eulen.accounts.metering import (
     Window,
 )
 from eulen.accounts.models import User
+from eulen.accounts.pricing.catalog import CATALOG_PATH, PriceCatalog
+from eulen.accounts.pricing.catalog import parse as parse_catalog
 from eulen.accounts.pricing.readiness import UnpricedConfigurationError
 from eulen.accounts.pricing.units import charge_credits
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 from eulen.analytics.tinybird import CostLedgerStream
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
+from tools import economics_calibration as calibration
 
 pytestmark = pytest.mark.usefixtures("database", "redis")
 
 CHAT_MODEL = "deepseek-ai/DeepSeek-V4-Flash-0731"
 """The catalogued chat model — what a deployment's `INFERENCE_MODEL` names."""
+
+
+def _the_calibrated_deployment(settings: AppSettings) -> AppSettings:
+    """The deployment the shipped record describes.
+
+    A record is measured under `eval/economics/calibration.env`, so a settings object that does
+    not carry that file describes a *different* deployment. In this suite it is the retrieval
+    models that differ, because nothing sets them here — which the startup report is right to
+    name, and which is not what these two tests are about: one is about silence for a deployment
+    that *is* the record's, the other about the difference being named.
+    """
+    return settings.model_copy(
+        update={**calibration.declared_configuration(), "inference_model": CHAT_MODEL}
+    )
 
 
 @pytest.fixture
@@ -161,6 +179,109 @@ def test_a_process_refuses_to_meter_beside_an_unpriced_model(
             database=database,
             overage_purchasable=False,
         )
+
+
+UNCALIBRATED_MODEL = "a-catalogued-model-nobody-has-measured"
+
+
+def _catalog_with_an_unmeasured_chat_model() -> PriceCatalog:
+    """The shipped catalog plus one more chat model — priced, and with no calibration record."""
+    return parse_catalog(
+        CATALOG_PATH.read_text(encoding="utf-8")
+        + f"""
+[[model]]
+provider = "deepinfra"
+model = "{UNCALIBRATED_MODEL}"
+service_tier = "standard"
+kind = "chat"
+effective_from = "2026-09-10T00:00:00Z"
+input_per_million = "0.06"
+cached_input_per_million = "0.015"
+output_per_million = "0.18"
+source = "a test entry"
+evidence = "a test entry"
+"""
+    )
+
+
+def _service(
+    settings: AppSettings,
+    redis: RedisConnection,
+    database: Database,
+    catalog: PriceCatalog | None = None,
+) -> CreditService:
+    stream = CostLedgerStream(httpx2.AsyncClient(), api_url=None, token=None, datasource="unused")
+    return CreditService(
+        settings,
+        BucketEngine(redis),
+        stream,
+        database=database,
+        overage_purchasable=False,
+        catalog=catalog,
+    )
+
+
+def test_a_process_beside_a_model_with_no_calibration_says_so(
+    api_settings: AppSettings,
+    redis: RedisConnection,
+    database: Database,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """§18.5 holds such a model at its hard bounds rather than refusing it, so the process
+    starts — and the one place anyone can learn that every student is now held tens of times
+    a measured turn is this line: a hold at its hard bound never overruns."""
+    settings = api_settings.model_copy(update={"inference_model": UNCALIBRATED_MODEL})
+
+    with caplog.at_level(logging.WARNING, logger="eulen.accounts.credits"):
+        _service(settings, redis, database, _catalog_with_an_unmeasured_chat_model())
+
+    [record] = [entry for entry in caplog.records if entry.name == "eulen.accounts.credits"]
+    assert record.levelno == logging.WARNING
+    fields = vars(record)
+    assert (fields["provider"], fields["model"], fields["service_tier"]) == (
+        settings.inference_provider,
+        UNCALIBRATED_MODEL,
+        settings.inference_service_tier,
+    )
+
+
+def test_a_process_beside_a_calibrated_model_is_silent(
+    api_settings: AppSettings,
+    redis: RedisConnection,
+    database: Database,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    settings = _the_calibrated_deployment(api_settings)
+
+    with caplog.at_level(logging.DEBUG, logger="eulen.accounts.credits"):
+        _service(settings, redis, database)
+
+    assert [entry for entry in caplog.records if entry.name == "eulen.accounts.credits"] == []
+
+
+def test_a_deployment_configured_away_from_its_calibration_says_so(
+    api_settings: AppSettings,
+    redis: RedisConnection,
+    database: Database,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The model is the calibrated one but the turn is not: a setting that decides how many
+    tokens it sends has moved, so the holds predict a turn this process does not send. There
+    is no inventory of a deployed environment's variables, so the deployment reports the
+    difference itself — still serving, and named, rather than assumed correct."""
+    calibrated = _the_calibrated_deployment(api_settings)
+    settings = calibrated.model_copy(
+        update={"context_budget_tokens": calibrated.context_budget_tokens - 1}
+    )
+
+    with caplog.at_level(logging.ERROR, logger="eulen.accounts.credits"):
+        _service(settings, redis, database)
+
+    [record] = [entry for entry in caplog.records if entry.name == "eulen.accounts.credits"]
+    assert record.levelno == logging.ERROR
+    [difference] = vars(record)["differences"]
+    assert difference.startswith("context_budget_tokens: measured ")
+    assert f"this deployment {calibrated.context_budget_tokens - 1}" in difference
 
 
 # ------------------------------------------------------------------- admission ---

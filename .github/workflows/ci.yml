@@ -67,6 +67,14 @@ on:
         required: false
         default: ""
         type: string
+      calibrate:
+        description: >-
+          Also re-measure §18.5's hold calibration against the live provider and upload the
+          evidence and the record it derives. Spends provider credit (about a dollar) and
+          runs for hours, so it is never implied by a push or by a named test selection.
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -283,6 +291,110 @@ jobs:
           name: coverage
           path: coverage.xml
           if-no-files-found: error
+
+  # §18.5's hold calibration, on an explicit dispatch only (`calibrate`). It is the one job that
+  # reaches the live provider, so it spends money and takes hours, and it never runs because a
+  # push or a test selection happened to. Like the evidence job it is the tool that writes the
+  # bytes, in the environment the gate runs in, and the commit that records them carries the
+  # files as they came — `measure` into `eval/economics/holds/`, `derive` into
+  # `eulen/accounts/pricing/calibration/`, and `derive --check` over every record, so a
+  # measurement that does not reproduce its own record fails here rather than in a commit.
+  #
+  # **The evidence leaves the runner as a commit, not as an artifact.** A run of this length
+  # costs hours and provider credit and cannot be repeated on demand, and an artifact upload
+  # is subject to the organisation's Actions storage quota, which a run that has already
+  # spent its four hours cannot ask about beforehand. A commit to a branch of its own
+  # (`calibration-evidence/<run>`) is durable whatever the quota says, is written whether the
+  # measurement, the derivation or the check failed — a failed one is evidence of why — and
+  # reaches the repository with the tool's bytes untouched. `GITHUB_TOKEN` pushes start no
+  # workflow, so this triggers nothing.
+  #
+  # The served model is the catalogued one the deployment names — `INFERENCE_PROVIDER` and
+  # `INFERENCE_SERVICE_TIER` are left to their defaults, deepinfra and standard — and the
+  # retrieval models are the ones it configures. Only credentials are secrets; everything else
+  # is here, in the open, where a change to it is a change to a reviewed file.
+  calibrate:
+    name: Hold calibration
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.calibrate }}
+    needs: type-check
+    runs-on: namespace-profile-eulen
+    timeout-minutes: 360
+    permissions:
+      contents: write
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: eulen
+          POSTGRES_PASSWORD: eulen
+          POSTGRES_DB: eulen
+          POSTGRES_INITDB_ARGS: "--locale-provider=builtin --builtin-locale=C.UTF-8"
+        options: >-
+          --health-cmd "pg_isready -U eulen"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+        ports:
+          - 5432:5432
+
+      redis:
+        image: redis:8-alpine
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+        ports:
+          - 6379:6379
+
+    env:
+      DATABASE_URL: postgresql://eulen:eulen@127.0.0.1:5432/eulen
+      REDIS_URL: redis://127.0.0.1:6379
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen --all-groups
+
+      # The non-secret configuration is `eval/economics/calibration.env` — one committed
+      # statement of what a record is measured under, the same file the suite builds its
+      # settings from — rather than a copy here that could drift from it. Only credentials
+      # arrive as secrets: they decide who may call the provider, not how many tokens a turn
+      # sends, so the record does not carry them.
+      - name: Measure
+        env:
+          INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
+          WEB_SEARCH_API_KEY: ${{ secrets.WEB_SEARCH_API_KEY }}
+        run: |
+          uv run --frozen --env-file eval/economics/calibration.env \
+            python -m tools.economics_calibration measure --split all --concurrency 10 \
+              --run "$GITHUB_RUN_ID"
+
+      - name: Derive
+        run: |
+          uv run --frozen --env-file eval/economics/calibration.env \
+            python -m tools.economics_calibration derive
+
+      - name: Check every record against its evidence
+        run: uv run --frozen python -m tools.economics_calibration derive --check
+
+      - name: Preserve the evidence and the record
+        if: ${{ always() }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          branch="calibration-evidence/${GITHUB_RUN_ID}"
+          git checkout -b "$branch"
+          git add --force eval/economics/holds eulen/accounts/pricing/calibration
+          git commit --message "Hold calibration run ${GITHUB_RUN_ID} at ${GITHUB_SHA}: measure, derive, check"
+          git push origin "$branch"
 
   # Evidence, on dispatch only. The evaluation records a decision cites are produced by the
   # tools that own them, in the environment the gate runs in — never hand-assembled — and
