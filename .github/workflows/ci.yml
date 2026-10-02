@@ -75,6 +75,21 @@ on:
         required: false
         default: false
         type: boolean
+      memory_eval:
+        description: >-
+          Measure §10.13's memory arm against the live provider (B6, eval/memory/). `tune`
+          embeds the memory gold set with every candidate model, lexes it, times the memory
+          functions and puts the tuning cases to the judge; `holdout` scores the held-out
+          cases once. Spends provider credit, so it is never implied by a push.
+        required: false
+        default: none
+        type: choice
+        options: [none, tune, holdout]
+      memory_arms:
+        description: The extraction arms a memory evaluation runs (tools/memory_eval.py).
+        required: false
+        default: P0-recent,P0-similar
+        type: string
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -394,6 +409,83 @@ jobs:
           git checkout -b "$branch"
           git add --force eval/economics/holds eulen/accounts/pricing/calibration
           git commit --message "Hold calibration run ${GITHUB_RUN_ID} at ${GITHUB_SHA}: measure, derive, check"
+          git push origin "$branch"
+
+  # §10.13's memory arm, on an explicit dispatch only (`memory_eval`, B6). It reaches the live
+  # provider — embeddings for each candidate model and the extraction judge — so it spends money
+  # and never runs because a push did. Like `calibrate`, its evidence leaves the runner as a
+  # commit to a branch of its own (`memory-evidence/<run>`), written whether the measurement
+  # succeeded or not, and `report` derives the decision record from that evidence in the same
+  # job so the commit carries the tool's own bytes.
+  memory-eval:
+    name: Memory evaluation
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.memory_eval != 'none' }}
+    needs: type-check
+    runs-on: namespace-profile-eulen
+    timeout-minutes: 120
+    permissions:
+      contents: write
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: eulen
+          POSTGRES_PASSWORD: eulen
+          POSTGRES_DB: eulen
+          POSTGRES_INITDB_ARGS: "--locale-provider=builtin --builtin-locale=C.UTF-8"
+        options: >-
+          --health-cmd "pg_isready -U eulen"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+        ports:
+          - 5432:5432
+
+    env:
+      DATABASE_URL: postgresql://eulen:eulen@127.0.0.1:5432/eulen
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen --all-groups
+
+      # The serving configuration is the committed one the hold calibration also runs under,
+      # so the judge measured is the deployment's. The stage and arms reach the shell as
+      # environment variables, never as interpolated script.
+      - name: Measure
+        env:
+          INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
+          MEMORY_STAGE: ${{ inputs.memory_eval }}
+          MEMORY_ARMS: ${{ inputs.memory_arms }}
+        run: |
+          if [ "$MEMORY_STAGE" = "tune" ]; then
+            set -- --embeddings --lexemes --latency --extraction tune
+          else
+            set -- --extraction holdout
+          fi
+          uv run --frozen --env-file eval/economics/calibration.env \
+            python -m tools.memory_eval measure "$@" --arms "$MEMORY_ARMS" --run "$GITHUB_RUN_ID"
+
+      - name: Derive the decision record
+        run: uv run --frozen python -m tools.memory_eval report
+
+      - name: Preserve the evidence and the record
+        if: ${{ always() }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          branch="memory-evidence/${GITHUB_RUN_ID}"
+          git checkout -b "$branch"
+          git add --force eval/memory/v1/evidence
+          git add --force eval/launch/memory_parameters.json || true
+          git commit --message "Memory evaluation run ${GITHUB_RUN_ID} at ${GITHUB_SHA}: measure, report"
           git push origin "$branch"
 
   # Evidence, on dispatch only. The evaluation records a decision cites are produced by the

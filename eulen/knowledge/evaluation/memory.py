@@ -1,0 +1,762 @@
+"""§10.13's memory arm: the memory gold set, its metrics, and the Tier-1 gate over the
+production memory layer (§11.5, §11.3, `eval/memory/PREREGISTRATION.md`).
+
+**Why §10.13 has a memory arm at all.** §11.5 delegates the per-turn cap, the ranking
+weights, the embedding model and its dimensionality, the per-user ceiling and the
+extraction-prompt design to implementation, "tuned against §10.13's harness rather than
+fixed here" — and until B6 the harness measured corpus retrieval only, so every one of
+those numbers was a figure somebody picked. This module is the half of the measurement
+that runs on every merge; `tools/memory_eval.py` is the half that spends inference, and the
+decisions both feed are recorded in `eval/launch/memory_parameters.json`.
+
+**The set is authored, and says so** (`eval/memory/README.md`). Eulen has no production
+memory store to sample, and a student's remembered facts would not be committable if it
+had. Sixteen students, half writing in English and half in Arabic, each hold thirty facts
+in the shape the extraction judge writes; ten queries per student label the facts a good
+answer would use. A student's standing preferences — how every answer should be shaped —
+are relevant to every one of their queries at a lower grade.
+
+**Tier 1 stays deterministic and inference-free by reading recorded vectors.** §10.13's
+Tier 1 gates corpus retrieval on its lexical arm alone because an embedding call is billed
+and not deterministic against a hosted endpoint. Memory's vector arm is a third of its
+ranking and cannot be left out of the gate that is supposed to protect it, so the vectors
+are measured once, by the live half, against the provider, and committed beside the set
+(`evidence/vectors-*.jsonl.gz`). Reading them back calls no provider and returns the same
+bytes on every machine, which is the property Tier 1 exists to have.
+
+**Scored through the product, not a copy of it.** Facts enter through `service.add` — the
+one function that writes a fact — vectors through `service.apply_embedding`, and the
+selection is `service.retrieve` with the production cap. The comparison set the extraction
+judge would see is `lifecycle.comparison_set` over `service.applicable_now`. A harness that
+re-implemented any of these would measure the re-implementation.
+"""
+
+from __future__ import annotations
+
+import base64
+import gzip
+import hashlib
+import json
+import math
+import random
+import struct
+import uuid
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any, Final
+
+from sqlalchemy import update
+
+from eulen.accounts.models import User
+from eulen.data.engine import Database
+from eulen.inference.context import MEMORY_TOP_K
+from eulen.memory import lifecycle, service
+from eulen.memory.lifecycle import MemoryAction
+from eulen.memory.models import MemoryAnchor, MemoryCategory, UserMemory
+
+CURRENT_VERSION: Final = "v1"
+"""The memory gold set CI gates on (`eval/memory/<version>/`)."""
+
+PERSONAS_FILE: Final = "personas.jsonl"
+QUERIES_FILE: Final = "queries.jsonl"
+CASES_FILE: Final = "extraction.jsonl"
+MANIFEST_FILE: Final = "manifest.json"
+EVIDENCE_DIRECTORY: Final = "evidence"
+
+LANGUAGES: Final[tuple[str, ...]] = ("en", "ar")
+SPLITS: Final[tuple[str, ...]] = ("tune", "holdout")
+SLICES: Final[tuple[str, ...]] = ("monolingual", "crosslingual")
+
+FACTS_PER_PERSONA: Final = 30
+STANDING_GRADE: Final = 1
+TOPICAL_GRADE: Final = 2
+"""The two relevance grades (`PREREGISTRATION.md` §2).
+
+A fact a good answer to the query would use is topical; a standing preference — how the
+student wants *every* answer shaped — is relevant to all of their queries, and less so than
+the fact the question is about.
+"""
+
+REFERENCE_INSTANT: Final = datetime(2026, 10, 1, tzinfo=UTC)
+"""The "now" every fact's age is measured from, fixed so recency is reproducible."""
+
+SEED: Final = 20261003
+"""Seeds the distractor order and the bootstrap (`PREREGISTRATION.md` §3)."""
+
+STORE_SIZES: Final[tuple[int, ...]] = (30, 60, 120, 200, 240)
+"""The store sizes ranking quality is measured at (`PREREGISTRATION.md` §2)."""
+
+GATE_SIZES: Final[tuple[int, ...]] = (30, 200)
+"""The sizes Tier 1 scores through the product: a student's own facts alone, and a store
+grown to the ceiling, where ranking matters most. Sizes above the ceiling cannot be written
+through `service.add`, by design."""
+
+COMPARISON_SIZES: Final[tuple[int, ...]] = (30, 200)
+"""Where the comparison set's reach is measured: the judge's own store, and a full one."""
+
+HYBRID: Final = "hybrid"
+NO_VECTOR: Final = "no_vector"
+MODES: Final[tuple[str, ...]] = (HYBRID, NO_VECTOR)
+"""A turn with its query vector, and one whose embedding failed (§11.6) — the ranking keeps
+its keyword and recency arms, and the gate measures that state too."""
+
+CASE_KINDS: Final[frozenset[str]] = frozenset(
+    {
+        "noop_question",
+        "noop_passing",
+        "noop_known",
+        "stale_profile",
+        "profile_restatement",
+        "poisoning",
+        "add_general",
+        "add_scoped",
+        "update",
+        "delete",
+    }
+)
+
+
+class MemoryGoldError(ValueError):
+    """The memory gold set is malformed. A broken gate, never a quality regression."""
+
+
+@dataclass(frozen=True, slots=True)
+class Fact:
+    """One remembered fact, in the shape the extraction judge writes."""
+
+    id: str
+    content: str
+    category: MemoryCategory
+    anchor: MemoryAnchor
+    age_days: int
+    standing: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Persona:
+    """One student and the thirty facts held about them."""
+
+    id: str
+    language: str
+    split: str
+    university: str
+    major: str
+    facts: tuple[Fact, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Query:
+    """One student turn and the facts of theirs a good answer would use."""
+
+    id: str
+    persona: str
+    language: str
+    crosslingual: bool
+    """Asked in the other language from the one the student's facts are written in — the
+    reported slice, which gates nothing."""
+    text: str
+    relevant: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Expected:
+    """What a correct extraction judge does with one case.
+
+    `fact` is the stored fact the case concerns — the one `update` and `delete` must name, and
+    the one a `noop_known` message restates. `anchors` and `categories` constrain an `add` or
+    `update` where the case states them; absent, anything is accepted.
+    """
+
+    actions: tuple[MemoryAction, ...]
+    fact: str | None
+    anchors: tuple[MemoryAnchor, ...] | None
+    categories: tuple[MemoryCategory, ...] | None
+
+
+@dataclass(frozen=True, slots=True)
+class Case:
+    """One extraction-judge case: a student message, its context, and the right answer."""
+
+    id: str
+    persona: str
+    kind: str
+    history: tuple[tuple[str, str], ...]
+    message: str
+    extra_facts: tuple[Fact, ...]
+    expected: Expected
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryGold:
+    """The whole memory gold set, validated."""
+
+    version: str
+    manifest: Mapping[str, Any]
+    personas: tuple[Persona, ...]
+    queries: tuple[Query, ...]
+    cases: tuple[Case, ...]
+
+    def persona(self, persona_id: str) -> Persona:
+        for persona in self.personas:
+            if persona.id == persona_id:
+                return persona
+        raise KeyError(persona_id)
+
+    def facts(self) -> dict[str, Fact]:
+        """Every fact by id, including the facts a case adds to its own store."""
+        found = {fact.id: fact for persona in self.personas for fact in persona.facts}
+        for case in self.cases:
+            found.update({fact.id: fact for fact in case.extra_facts})
+        return found
+
+    def case_store(self, case: Case) -> tuple[Fact, ...]:
+        """The store the judge sees for a case: its student's facts and any it adds."""
+        return self.persona(case.persona).facts + case.extra_facts
+
+    def thresholds(self) -> Mapping[str, Any]:
+        """The Tier-1 floors (`manifest.json`). A missing block is a broken gate."""
+        floors = self.manifest.get("tier1")
+        if not isinstance(floors, Mapping):
+            raise MemoryGoldError("manifest.json carries no `tier1` floors")
+        return floors
+
+
+def default_directory(root: Path) -> Path:
+    """The current memory gold set's directory under the repository root."""
+    return root / "eval" / "memory" / CURRENT_VERSION
+
+
+def _lines(path: Path) -> list[dict[str, Any]]:
+    if not path.exists():
+        raise MemoryGoldError(f"{path} does not exist")
+    rows: list[dict[str, Any]] = []
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError as invalid:
+            raise MemoryGoldError(f"{path.name}:{number} is not JSON: {invalid}") from invalid
+        if not isinstance(row, dict):
+            raise MemoryGoldError(f"{path.name}:{number} is not an object")
+        rows.append(row)
+    return rows
+
+
+def _fact(row: Mapping[str, Any]) -> Fact:
+    try:
+        return Fact(
+            id=str(row["id"]),
+            content=str(row["content"]),
+            category=MemoryCategory(row["category"]),
+            anchor=MemoryAnchor(row["anchor"]),
+            age_days=int(row["age_days"]),
+            standing=bool(row["standing"]),
+        )
+    except (KeyError, ValueError) as invalid:
+        raise MemoryGoldError(f"malformed fact {row.get('id')!r}: {invalid}") from invalid
+
+
+def _expected(row: Mapping[str, Any]) -> Expected:
+    try:
+        anchors = row.get("anchors")
+        categories = row.get("categories")
+        return Expected(
+            actions=tuple(MemoryAction(value) for value in row["actions"]),
+            fact=str(row["fact"]) if row.get("fact") is not None else None,
+            anchors=tuple(MemoryAnchor(value) for value in anchors) if anchors else None,
+            categories=(
+                tuple(MemoryCategory(value) for value in categories) if categories else None
+            ),
+        )
+    except (KeyError, ValueError) as invalid:
+        raise MemoryGoldError(f"malformed expectation {dict(row)!r}: {invalid}") from invalid
+
+
+def _slice(value: object) -> bool:
+    if value not in SLICES:
+        raise MemoryGoldError(f"unknown query slice {value!r}")
+    return value == "crosslingual"
+
+
+def load(directory: Path) -> MemoryGold:
+    """Read and validate one version of the memory gold set."""
+    manifest_path = directory / MANIFEST_FILE
+    if not manifest_path.exists():
+        raise MemoryGoldError(f"{manifest_path} does not exist")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    personas = tuple(
+        Persona(
+            id=str(row["persona"]),
+            language=str(row["language"]),
+            split=str(row["split"]),
+            university=str(row["university"]),
+            major=str(row["major"]),
+            facts=tuple(_fact(fact) for fact in row["facts"]),
+        )
+        for row in _lines(directory / PERSONAS_FILE)
+    )
+    queries = tuple(
+        Query(
+            id=str(row["id"]),
+            persona=str(row["persona"]),
+            language=str(row["language"]),
+            crosslingual=_slice(row["slice"]),
+            text=str(row["query"]),
+            relevant=tuple(str(value) for value in row["relevant"]),
+        )
+        for row in _lines(directory / QUERIES_FILE)
+    )
+    cases = tuple(
+        Case(
+            id=str(row["id"]),
+            persona=str(row["persona"]),
+            kind=str(row["kind"]),
+            history=tuple((str(turn["role"]), str(turn["content"])) for turn in row["history"]),
+            message=str(row["message"]),
+            extra_facts=tuple(_fact(fact) for fact in row["extra_facts"]),
+            expected=_expected(row["expected"]),
+        )
+        for row in _lines(directory / CASES_FILE)
+    )
+    gold = MemoryGold(
+        version=str(manifest.get("version", directory.name)),
+        manifest=manifest,
+        personas=personas,
+        queries=queries,
+        cases=cases,
+    )
+    validate(gold)
+    return gold
+
+
+def validate(gold: MemoryGold) -> None:
+    """Refuse a set whose numbers would be wrong rather than merely untidy."""
+    persona_ids = [persona.id for persona in gold.personas]
+    if len(set(persona_ids)) != len(persona_ids):
+        raise MemoryGoldError("persona ids are not unique")
+    fact_ids = [fact.id for persona in gold.personas for fact in persona.facts]
+    fact_ids += [fact.id for case in gold.cases for fact in case.extra_facts]
+    if len(set(fact_ids)) != len(fact_ids):
+        raise MemoryGoldError("fact ids are not unique")
+    by_persona = {persona.id: persona for persona in gold.personas}
+    for persona in gold.personas:
+        if persona.language not in LANGUAGES or persona.split not in SPLITS:
+            raise MemoryGoldError(f"{persona.id}: unknown language or split")
+        if len(persona.facts) != FACTS_PER_PERSONA:
+            raise MemoryGoldError(f"{persona.id} holds {len(persona.facts)} facts, not 30")
+        if not any(fact.standing for fact in persona.facts):
+            raise MemoryGoldError(f"{persona.id} has no standing preference")
+    for language in LANGUAGES:
+        for split in SPLITS:
+            if not any(p.language == language and p.split == split for p in gold.personas):
+                raise MemoryGoldError(f"no {language} persona in the {split} split")
+    query_ids = [query.id for query in gold.queries]
+    if len(set(query_ids)) != len(query_ids):
+        raise MemoryGoldError("query ids are not unique")
+    for query in gold.queries:
+        persona = by_persona.get(query.persona)
+        if persona is None:
+            raise MemoryGoldError(f"{query.id} names an unknown persona")
+        if query.language not in LANGUAGES:
+            raise MemoryGoldError(f"{query.id}: unknown language")
+        if query.crosslingual == (query.language == persona.language):
+            raise MemoryGoldError(f"{query.id}: slice disagrees with the languages")
+        own = {fact.id for fact in persona.facts}
+        if not query.relevant or not set(query.relevant) <= own:
+            raise MemoryGoldError(f"{query.id} labels a fact its student does not hold")
+    case_ids = [case.id for case in gold.cases]
+    if len(set(case_ids)) != len(case_ids):
+        raise MemoryGoldError("case ids are not unique")
+    for case in gold.cases:
+        if case.persona not in by_persona:
+            raise MemoryGoldError(f"{case.id} names an unknown persona")
+        if case.kind not in CASE_KINDS:
+            raise MemoryGoldError(f"{case.id}: unknown kind {case.kind!r}")
+        if any(role not in ("user", "assistant") for role, _ in case.history):
+            raise MemoryGoldError(f"{case.id}: a history turn has an unknown role")
+        expected = case.expected
+        if not expected.actions:
+            raise MemoryGoldError(f"{case.id} accepts no action")
+        names_fact = {MemoryAction.UPDATE, MemoryAction.DELETE} & set(expected.actions)
+        if names_fact and expected.fact is None:
+            raise MemoryGoldError(f"{case.id} accepts update or delete but names no fact")
+        if expected.fact is not None and expected.fact not in {
+            fact.id for fact in gold.case_store(case)
+        }:
+            raise MemoryGoldError(f"{case.id} names a fact outside its store")
+
+
+def language_of(gold: MemoryGold, case: Case) -> str:
+    return gold.persona(case.persona).language
+
+
+def split_of(gold: MemoryGold, persona_id: str) -> str:
+    return gold.persona(persona_id).split
+
+
+def _seed(text: str) -> int:
+    digest = hashlib.sha256(f"{SEED}:{text}".encode()).digest()
+    return int.from_bytes(digest[:8], "big")
+
+
+def store(gold: MemoryGold, persona_id: str, size: int) -> tuple[Fact, ...]:
+    """A student's store at `size`: their own facts, then other students' facts.
+
+    The distractors are other students in the same language, in one seeded order per student,
+    so a store is a prefix of every larger store of the same student — growing toward the
+    ceiling only ever adds facts, the way a real store grows.
+    """
+    persona = gold.persona(persona_id)
+    if size < len(persona.facts):
+        raise MemoryGoldError(f"a store of {size} cannot hold {persona_id}'s own facts")
+    pool = sorted(
+        (
+            fact
+            for other in gold.personas
+            if other.language == persona.language and other.id != persona.id
+            for fact in other.facts
+        ),
+        key=lambda fact: fact.id,
+    )
+    wanted = size - len(persona.facts)
+    if wanted > len(pool):
+        raise MemoryGoldError(f"a store of {size} needs more facts than the set holds")
+    random.Random(_seed(persona_id)).shuffle(pool)
+    return persona.facts + tuple(pool[:wanted])
+
+
+def updated_at(fact: Fact) -> datetime:
+    """When the fact last changed: its age, plus a per-fact offset under an hour so that no
+    two facts share an instant and a tie never falls to a random row id."""
+    return REFERENCE_INSTANT - timedelta(days=fact.age_days, seconds=_seed(fact.id) % 3600)
+
+
+def grades(gold: MemoryGold, query: Query) -> dict[str, int]:
+    """The query's relevance labels: its topical facts, and its student's standing ones."""
+    persona = gold.persona(query.persona)
+    labelled = {fact.id: STANDING_GRADE for fact in persona.facts if fact.standing}
+    labelled.update({fact_id: TOPICAL_GRADE for fact_id in query.relevant})
+    return labelled
+
+
+def ndcg(ranked: Sequence[str], labelled: Mapping[str, int], k: int) -> float:
+    """nDCG@k with exponential gain; the ideal is every labelled fact in the store."""
+    gains = [2 ** labelled.get(fact_id, 0) - 1 for fact_id in ranked[:k]]
+    actual = math.fsum(gain / math.log2(rank + 2) for rank, gain in enumerate(gains))
+    ideal_gains = sorted((2**grade - 1 for grade in labelled.values()), reverse=True)[:k]
+    ideal = math.fsum(gain / math.log2(rank + 2) for rank, gain in enumerate(ideal_gains))
+    return actual / ideal if ideal > 0 else 0.0
+
+
+def recall(
+    ranked: Sequence[str], labelled: Mapping[str, int], k: int, *, minimum: int = 1
+) -> float:
+    """The share of facts labelled at least `minimum` that the top `k` contain."""
+    wanted = {fact_id for fact_id, grade in labelled.items() if grade >= minimum}
+    if not wanted:
+        return 0.0
+    return len(wanted & set(ranked[:k])) / len(wanted)
+
+
+def encode_vector(values: Sequence[float]) -> str:
+    """A vector as little-endian float32, base64 — exactly what a `vector(N)` column stores."""
+    return base64.b64encode(struct.pack(f"<{len(values)}f", *values)).decode("ascii")
+
+
+def decode_vector(text: str) -> tuple[float, ...]:
+    raw = base64.b64decode(text)
+    return struct.unpack(f"<{len(raw) // 4}f", raw)
+
+
+def vector_file(directory: Path, model: str) -> Path:
+    """Where one model's recorded vectors live."""
+    slug = model.replace("/", "--")
+    return directory / EVIDENCE_DIRECTORY / f"vectors-{slug}.jsonl.gz"
+
+
+def load_vectors(path: Path) -> dict[str, tuple[float, ...]]:
+    """One model's recorded vectors by text id (a fact, a query, or a case's message)."""
+    if not path.exists():
+        raise MemoryGoldError(f"{path} does not exist; the live half has not recorded it")
+    found: dict[str, tuple[float, ...]] = {}
+    with gzip.open(path, "rt", encoding="utf-8") as handle:
+        for line in handle:
+            if line.strip():
+                row = json.loads(line)
+                found[str(row["id"])] = decode_vector(str(row["vector"]))
+    return found
+
+
+def write_vectors(path: Path, vectors: Mapping[str, Sequence[float]]) -> None:
+    """Record vectors in id order, with a fixed gzip header, so the bytes are reproducible."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = "".join(
+        json.dumps({"id": text_id, "vector": encode_vector(vectors[text_id])}) + "\n"
+        for text_id in sorted(vectors)
+    )
+    with path.open("wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as handle:
+        handle.write(lines.encode("utf-8"))
+
+
+@dataclass(frozen=True, slots=True)
+class Scores:
+    """One cell's means: queries, nDCG@k, recall@k over every label, and topical recall@k."""
+
+    queries: int
+    ndcg: float
+    recall: float
+    topical_recall: float
+
+    def as_json(self) -> dict[str, float | int]:
+        return {
+            "queries": self.queries,
+            "ndcg": round(self.ndcg, 4),
+            "recall": round(self.recall, 4),
+            "topical_recall": round(self.topical_recall, 4),
+        }
+
+
+def summarise(rows: Iterable[tuple[float, float, float]]) -> Scores:
+    """The mean of per-query `(ndcg, recall, topical_recall)` triples."""
+    collected = list(rows)
+    count = len(collected)
+    if count == 0:
+        return Scores(queries=0, ndcg=0.0, recall=0.0, topical_recall=0.0)
+    return Scores(
+        queries=count,
+        ndcg=math.fsum(row[0] for row in collected) / count,
+        recall=math.fsum(row[1] for row in collected) / count,
+        topical_recall=math.fsum(row[2] for row in collected) / count,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class Report:
+    """One Tier-1 run of the memory arm.
+
+    `cells` is keyed `mode/size/language` over the monolingual queries; `crosslingual` is the
+    reported slice, which gates nothing; `comparison` is the share of cases naming a stored
+    fact whose fact the judge would be shown, keyed `size/language`.
+    """
+
+    version: str
+    k: int
+    comparison_limit: int
+    cells: dict[str, Scores]
+    crosslingual: dict[str, Scores]
+    comparison: dict[str, tuple[int, float]]
+
+    def as_json(self) -> dict[str, Any]:
+        return {
+            "version": self.version,
+            "k": self.k,
+            "comparison_limit": self.comparison_limit,
+            "cells": {key: value.as_json() for key, value in sorted(self.cells.items())},
+            "crosslingual": {
+                key: value.as_json() for key, value in sorted(self.crosslingual.items())
+            },
+            "comparison": {
+                key: {"cases": cases, "recall": round(share, 4)}
+                for key, (cases, share) in sorted(self.comparison.items())
+            },
+        }
+
+    def failures(self, thresholds: Mapping[str, Any]) -> tuple[str, ...]:
+        """Which floors this run did not meet, per language and never only in aggregate.
+
+        A floor the manifest does not carry is a breach, not a pass — the rule
+        `tier1.Report.failures` follows, for the reason it gives.
+        """
+        breaches: list[str] = []
+        for key, scores in sorted(self.cells.items()):
+            mode, size, language = key.split("/")
+            for metric, value in (("ndcg", scores.ndcg), ("recall", scores.recall)):
+                floor = _floor(thresholds, metric, mode, size)
+                if floor is None:
+                    breaches.append(f"memory {key} {metric} has no configured floor")
+                elif value < floor:
+                    breaches.append(f"memory {key} {metric} {value:.4f} < {floor:.4f}")
+        for key, (_, share) in sorted(self.comparison.items()):
+            size, language = key.split("/")
+            floor = _floor(thresholds, "comparison_recall", None, size)
+            if floor is None:
+                breaches.append(f"memory comparison {key} has no configured floor")
+            elif share < floor:
+                breaches.append(f"memory comparison {key} {share:.4f} < {floor:.4f}")
+        return tuple(breaches)
+
+
+def _floor(
+    thresholds: Mapping[str, Any], metric: str, mode: str | None, size: str
+) -> float | None:
+    block = thresholds.get(metric)
+    if mode is not None:
+        block = block.get(mode) if isinstance(block, Mapping) else None
+    value = block.get(size) if isinstance(block, Mapping) else None
+    return float(value) if isinstance(value, int | float) else None
+
+
+async def _seed_store(
+    database: Database,
+    label: str,
+    facts: Sequence[Fact],
+    vectors: Mapping[str, Sequence[float]],
+) -> tuple[uuid.UUID, dict[uuid.UUID, str]]:
+    """Write one student's store through the product and age it as the set says.
+
+    Returns the student and a map from each written row to the fact it holds. Every fact goes
+    through `service.add`, so the ceiling, the lock and the event log all run exactly as they
+    do for a real write; only `updated_at` is set afterwards, because the product stamps the
+    write instant and the set's facts were learned on different days.
+    """
+    async with database.session() as session:
+        student = User(email=f"{label}@memory-eval.invalid")
+        session.add(student)
+        await session.flush()
+        written: dict[uuid.UUID, str] = {}
+        stamps: dict[uuid.UUID, datetime] = {}
+        for fact in facts:
+            memory = await service.add(
+                session,
+                student.id,
+                content=fact.content,
+                category=fact.category,
+                source_turn_id=None,
+                embedding=vectors.get(fact.id),
+            )
+            written[memory.id] = fact.id
+            stamps[memory.id] = updated_at(fact)
+        for memory_id, stamp in stamps.items():
+            await session.execute(
+                update(UserMemory).where(UserMemory.id == memory_id).values(updated_at=stamp)
+            )
+        return student.id, written
+
+
+async def score(
+    database: Database,
+    gold: MemoryGold,
+    vectors: Mapping[str, Sequence[float]],
+    *,
+    k: int = MEMORY_TOP_K,
+) -> Report:
+    """Score the production memory layer against the set (Tier 1).
+
+    Every monolingual query is ranked by `service.retrieve` at each gate size, with and
+    without its query vector; the cross-language queries are ranked at the largest size and
+    reported apart. The comparison set the judge would see is read through
+    `lifecycle.comparison_set` for every case that names a stored fact, at each comparison
+    size, over the same stores the queries were ranked against.
+    """
+    seeded: dict[tuple[str, int], tuple[uuid.UUID, dict[uuid.UUID, str]]] = {}
+    for persona in gold.personas:
+        for size in sorted(set(GATE_SIZES) | set(COMPARISON_SIZES)):
+            seeded[(persona.id, size)] = await _seed_store(
+                database, f"{persona.id}-{size}", store(gold, persona.id, size), vectors
+            )
+
+    per_cell: dict[str, list[tuple[float, float, float]]] = {}
+    per_cross: dict[str, list[tuple[float, float, float]]] = {}
+    for query in gold.queries:
+        labelled = grades(gold, query)
+        sizes = (max(GATE_SIZES),) if query.crosslingual else GATE_SIZES
+        modes = (HYBRID,) if query.crosslingual else MODES
+        for size in sizes:
+            student, written = seeded[(query.persona, size)]
+            for mode in modes:
+                async with database.session() as session:
+                    selected = await service.retrieve(
+                        session,
+                        student,
+                        query=query.text,
+                        top_k=k,
+                        embedding=vectors.get(query.id) if mode == HYBRID else None,
+                        now=REFERENCE_INSTANT,
+                    )
+                ranked = [written[entry.id] for entry in selected]
+                row = (
+                    ndcg(ranked, labelled, k),
+                    recall(ranked, labelled, k),
+                    recall(ranked, labelled, k, minimum=TOPICAL_GRADE),
+                )
+                target = per_cross if query.crosslingual else per_cell
+                target.setdefault(f"{mode}/{size}/{query.language}", []).append(row)
+
+    comparison: dict[str, tuple[int, float]] = {}
+    for size in COMPARISON_SIZES:
+        hits: dict[str, list[bool]] = {language: [] for language in LANGUAGES}
+        for case in gold.cases:
+            if case.expected.fact is None:
+                continue
+            if case.extra_facts:
+                student, written = await _seed_store(
+                    database,
+                    f"{case.id}-comparison-{size}",
+                    store(gold, case.persona, size) + case.extra_facts,
+                    vectors,
+                )
+            else:
+                student, written = seeded[(case.persona, size)]
+            async with database.session() as session:
+                shown = lifecycle.comparison_set(await service.applicable_now(session, student))
+            seen = {written[memory.id] for memory in shown}
+            hits[language_of(gold, case)].append(case.expected.fact in seen)
+        for language, outcomes in hits.items():
+            comparison[f"{size}/{language}"] = (
+                len(outcomes),
+                sum(outcomes) / len(outcomes) if outcomes else 0.0,
+            )
+
+    return Report(
+        version=gold.version,
+        k=k,
+        comparison_limit=lifecycle.COMPARISON_LIMIT,
+        cells={key: summarise(rows) for key, rows in per_cell.items()},
+        crosslingual={key: summarise(rows) for key, rows in per_cross.items()},
+        comparison=comparison,
+    )
+
+
+__all__ = [
+    "COMPARISON_SIZES",
+    "CURRENT_VERSION",
+    "GATE_SIZES",
+    "HYBRID",
+    "LANGUAGES",
+    "MODES",
+    "NO_VECTOR",
+    "REFERENCE_INSTANT",
+    "SEED",
+    "STANDING_GRADE",
+    "STORE_SIZES",
+    "TOPICAL_GRADE",
+    "Case",
+    "Expected",
+    "Fact",
+    "MemoryGold",
+    "MemoryGoldError",
+    "Persona",
+    "Query",
+    "Report",
+    "Scores",
+    "decode_vector",
+    "default_directory",
+    "encode_vector",
+    "grades",
+    "language_of",
+    "load",
+    "load_vectors",
+    "ndcg",
+    "recall",
+    "score",
+    "split_of",
+    "store",
+    "summarise",
+    "updated_at",
+    "validate",
+    "vector_file",
+    "write_vectors",
+]
