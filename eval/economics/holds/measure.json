@@ -16,7 +16,7 @@
   "scenarios": 18,
   "units": 108,
   "turns_indexed": 324,
-  "calls_collected": 1479,
+  "calls_collected": 1484,
   "calls_refused": 0,
   "seed": 20260921,
   "concurrency": 10,
@@ -24,26 +24,84 @@
   "service_tier": "standard",
   "model": "deepseek-ai/DeepSeek-V4-Flash-0731",
   "revision": {
-    "commit": "d0fa8485223ab3fdfa9b684fab33fab1d2b566fd",
+    "commit": "b6b49fc4dbe8a6f77d19543d089480866e707ba0",
     "dirty": false
   },
-  "configuration": {
-    "context_budget_tokens": 262144,
-    "output_bounds": {
-      "low": 16000,
-      "medium": 32000,
-      "high": 48000,
-      "max": 64000
+  "run": "36949559917",
+  "inputs": {
+    "configuration": {
+      "provider": "deepinfra",
+      "model": "deepseek-ai/DeepSeek-V4-Flash-0731",
+      "service_tier": "standard",
+      "ladder": {
+        "internal": "low",
+        "low": "medium",
+        "medium": "high",
+        "high": "max"
+      },
+      "context_budget_tokens": 262144,
+      "inference_max_output_tokens_low": 16000,
+      "inference_max_output_tokens_medium": 32000,
+      "inference_max_output_tokens_high": 48000,
+      "inference_max_output_tokens_max": 64000,
+      "inference_attachment_byte_budget": 262144,
+      "retrieval_top_k": 8,
+      "ingestion_chunk_characters": 1400,
+      "ingestion_chunk_overlap_characters": 150,
+      "embedding_model": "BAAI/bge-m3",
+      "visual_embedding_model": "nvidia/llama-nemotron-embed-vl-1b-v2",
+      "retrieval_reranker_model": "Qwen/Qwen3-Reranker-0.6B"
     },
-    "ladder": {
-      "internal": "low",
-      "low": "medium",
-      "medium": "high",
-      "high": "max"
-    },
-    "embedding_model": "BAAI/bge-m3",
-    "visual_embedding_model": "nvidia/llama-nemotron-embed-vl-1b-v2",
-    "retrieval_reranker_model": "Qwen/Qwen3-Reranker-0.6B"
+    "modules": [
+      {
+        "path": "eulen/inference/context.py",
+        "sha256": "962582d8c3eb855b43b26446f74f2a5d7cd924c063032ee65597e447aaa952b5"
+      },
+      {
+        "path": "eulen/inference/prompt.py",
+        "sha256": "453dcbe9b6b99e4bb3082eb1aac983c594bb399d0f9a81b611c43bb7f6d70321"
+      },
+      {
+        "path": "eulen/inference/structured.py",
+        "sha256": "e156842ddfbfed097ce035677603b497e5c404c469e80ba14fa4ae3cc06db11b"
+      },
+      {
+        "path": "eulen/inference/tools.py",
+        "sha256": "f1d935e68e83697e2d23bd412339b5b32a9d56d736c07f5121aa09d8beab21ef"
+      },
+      {
+        "path": "eulen/inference/wire.py",
+        "sha256": "9b24c82458ee87703b82467bd3f99d14dce726eb92826cd4fe212f901b37e195"
+      },
+      {
+        "path": "eulen/knowledge/citations.py",
+        "sha256": "689e9a258745a5a2a53990cf69b4421a6cae1c7b1187d45b602fb19613be991a"
+      },
+      {
+        "path": "eulen/knowledge/external/boundary.py",
+        "sha256": "dd29d25d40bae736c2cbe558b64833fafd7776f364b3260787fb623cc2c35e93"
+      },
+      {
+        "path": "eulen/knowledge/ingestion/chunking.py",
+        "sha256": "b77073a54e38c41a39c9902e71be2f45e62bd6426e6aae4eb1d7376a286a6a5a"
+      },
+      {
+        "path": "eulen/knowledge/passages.py",
+        "sha256": "b7e7320504ac1fe75c31ddd5490e81e8be721047e531848bc15b4db65ac04f18"
+      },
+      {
+        "path": "eulen/knowledge/routing.py",
+        "sha256": "ffead4aa37461dcbede15f28081ff70a7941a05c8c4e9a0947078202d16f5784"
+      },
+      {
+        "path": "eulen/memory/lifecycle.py",
+        "sha256": "c1e1a754aeea33c00e1810c2b7a31a0eb4ce0bd58333044c5e1aac86c578ff2e"
+      },
+      {
+        "path": "eulen/retention/recap.py",
+        "sha256": "9d1d7dd13b88022e063351f8281401fbe8e6ec95131bd2d3f9e59ae6493d7650"
+      }
+    ]
   },
   "failures": []
 }
