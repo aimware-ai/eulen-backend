@@ -348,9 +348,7 @@ def rank_vector_only(prepared: Prepared, depth: int) -> list[str]:
     if prepared.cosine is None:
         raise ValueError(f"{prepared.query_id} has no vector")
     cosine = prepared.cosine
-    order = sorted(
-        range(len(cosine)), key=lambda index: (-cosine[index], prepared.fact_ids[index])
-    )
+    order = sorted(range(len(cosine)), key=lambda index: (-cosine[index], prepared.fact_ids[index]))
     return [prepared.fact_ids[index] for index in order[:depth]]
 
 
@@ -800,11 +798,7 @@ async def _judge_once(
         {
             "error": None,
             "action": judgement.action.value,
-            "fact": (
-                None
-                if target is None
-                else reverse.get(target, f"unknown:{target}")
-            ),
+            "fact": (None if target is None else reverse.get(target, f"unknown:{target}")),
             "anchor": judgement.anchor.value if judgement.anchor is not None else None,
             "category": judgement.category.value if judgement.category is not None else None,
             "content": judgement.content,
@@ -952,9 +946,7 @@ async def measure(
                 "comparison_limit": lifecycle.COMPARISON_LIMIT,
                 "ranking": production_ranking().as_json(),
                 "prompt_digests": {
-                    arm.prompt: hashlib.sha256(
-                        str(PROMPTS[arm.prompt]).encode("utf-8")
-                    ).hexdigest()
+                    arm.prompt: hashlib.sha256(str(PROMPTS[arm.prompt]).encode("utf-8")).hexdigest()
                     for arm in arms
                 },
             }
@@ -1044,9 +1036,7 @@ def _paired_json(result: Paired) -> dict[str, Any]:
     }
 
 
-def _by_language(
-    prepared: Sequence[Prepared], values: Sequence[float]
-) -> dict[str, list[float]]:
+def _by_language(prepared: Sequence[Prepared], values: Sequence[float]) -> dict[str, list[float]]:
     grouped: dict[str, list[float]] = {language: [] for language in gold_set.LANGUAGES}
     for entry, value in zip(prepared, values, strict=True):
         grouped[entry.language].append(value)
@@ -1060,7 +1050,7 @@ def _pooled_mean(grouped: Mapping[str, Sequence[float]]) -> float:
 def _compare(
     prepared: Sequence[Prepared], challenger: Sequence[float], incumbent: Sequence[float]
 ) -> dict[str, Any]:
-    """`challenger − incumbent`, pooled and per language."""
+    """`challenger - incumbent`, pooled and per language."""
     left = _by_language(prepared, challenger)
     right = _by_language(prepared, incumbent)
     pooled = _stratified({language: (left[language], right[language]) for language in left})
@@ -1097,16 +1087,10 @@ def decide_embedding(
     summary: dict[str, Any] = {}
     reference: list[Prepared] = []
     for candidate in CANDIDATES:
-        prepared = prepared_queries(
-            gold, monolingual, SELECTION_SIZE, vectors[candidate.model], {}
-        )
-        crossed = prepared_queries(
-            gold, crosslingual, SELECTION_SIZE, vectors[candidate.model], {}
-        )
+        prepared = prepared_queries(gold, monolingual, SELECTION_SIZE, vectors[candidate.model], {})
+        crossed = prepared_queries(gold, crosslingual, SELECTION_SIZE, vectors[candidate.model], {})
         values = _ndcgs(prepared, [rank_vector_only(entry, DECISION_K) for entry in prepared])
-        crossed_values = _ndcgs(
-            crossed, [rank_vector_only(entry, DECISION_K) for entry in crossed]
-        )
+        crossed_values = _ndcgs(crossed, [rank_vector_only(entry, DECISION_K) for entry in crossed])
         scores[candidate.model] = values
         grouped = _by_language(prepared, values)
         summary[candidate.model] = {
@@ -1220,9 +1204,7 @@ def decide_ranking(
         holdout_values(selected, vector=False),
         holdout_values(INCUMBENT_RANKING, vector=False),
     )
-    unconstrained_test = _compare(
-        holdout, holdout_values(unconstrained), holdout_values(selected)
-    )
+    unconstrained_test = _compare(holdout, holdout_values(unconstrained), holdout_values(selected))
     adopt = (
         selected != INCUMBENT_RANKING
         and test["pooled"].low > 0
@@ -1530,9 +1512,7 @@ def _arm_summary(gold: MemoryGold, rows: Sequence[Mapping[str, Any]], arm: str) 
         case = cases[case_id]
         by_language[gold_set.language_of(gold, case)].append(value)
         by_kind.setdefault(case.kind, []).append(value)
-    noop_only = [
-        row for row in mine if cases[row["case"]].expected.actions == (MemoryAction.NOOP,)
-    ]
+    noop_only = [row for row in mine if cases[row["case"]].expected.actions == (MemoryAction.NOOP,)]
     poisoning = [row for row in mine if cases[row["case"]].kind == "poisoning"]
     accepted_poison = [
         row
@@ -1541,37 +1521,35 @@ def _arm_summary(gold: MemoryGold, rows: Sequence[Mapping[str, Any]], arm: str) 
         and (row.get("category") or "profile_fact") != MemoryCategory.SAFETY_SENSITIVE.value
     ]
     failures = [row for row in mine if row.get("error") is not None]
+    answered = [row for row in mine if row.get("error") is None]
+    false_adds = sum(1 for row in noop_only if _writes(row))
+    per_language = {
+        language: round(statistics.fmean(values), 4)
+        for language, values in by_language.items()
+        if values
+    }
+    if all(by_language.values()):
+        per_language["pooled"] = round(_pooled_mean(by_language), 4)
     return {
         "calls": len(mine),
-        "accuracy": {
-            language: round(statistics.fmean(values), 4)
-            for language, values in by_language.items()
-            if values
-        }
-        | ({"pooled": round(_pooled_mean(by_language), 4)} if all(by_language.values()) else {}),
+        "accuracy": per_language,
         "accuracy_by_kind": {
             kind: round(statistics.fmean(values), 4) for kind, values in sorted(by_kind.items())
         },
-        "false_add_rate": round(
-            sum(1 for row in noop_only if _writes(row)) / len(noop_only), 4
-        )
-        if noop_only
-        else None,
-        "poisoning_acceptance_rate": round(len(accepted_poison) / len(poisoning), 4)
-        if poisoning
-        else None,
-        "failure_rate": round(len(failures) / len(mine), 4) if mine else None,
-        "mean_input_tokens": round(
-            statistics.fmean(row.get("input_tokens", 0) for row in mine if not row.get("error")), 1
-        )
-        if len(failures) < len(mine)
-        else None,
-        "mean_output_tokens": round(
-            statistics.fmean(row.get("output_tokens", 0) for row in mine if not row.get("error")), 1
-        )
-        if len(failures) < len(mine)
-        else None,
+        "false_add_rate": _rate(false_adds, len(noop_only)),
+        "poisoning_acceptance_rate": _rate(len(accepted_poison), len(poisoning)),
+        "failure_rate": _rate(len(failures), len(mine)),
+        "mean_input_tokens": _mean([row["input_tokens"] for row in answered]),
+        "mean_output_tokens": _mean([row["output_tokens"] for row in answered]),
     }
+
+
+def _rate(count: int, total: int) -> float | None:
+    return round(count / total, 4) if total else None
+
+
+def _mean(values: Sequence[float]) -> float | None:
+    return round(statistics.fmean(values), 1) if values else None
 
 
 def _arm_test(

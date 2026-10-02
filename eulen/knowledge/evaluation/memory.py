@@ -437,8 +437,8 @@ def updated_at(fact: Fact) -> datetime:
 def grades(gold: MemoryGold, query: Query) -> dict[str, int]:
     """The query's relevance labels: its topical facts, and its student's standing ones."""
     persona = gold.persona(query.persona)
-    labelled = {fact.id: STANDING_GRADE for fact in persona.facts if fact.standing}
-    labelled.update({fact_id: TOPICAL_GRADE for fact_id in query.relevant})
+    labelled = dict.fromkeys((fact.id for fact in persona.facts if fact.standing), STANDING_GRADE)
+    labelled.update(dict.fromkeys(query.relevant, TOPICAL_GRADE))
     return labelled
 
 
@@ -572,7 +572,7 @@ class Report:
         """
         breaches: list[str] = []
         for key, scores in sorted(self.cells.items()):
-            mode, size, language = key.split("/")
+            mode, size = key.split("/")[:2]
             for metric, value in (("ndcg", scores.ndcg), ("recall", scores.recall)):
                 floor = _floor(thresholds, metric, mode, size)
                 if floor is None:
@@ -580,7 +580,7 @@ class Report:
                 elif value < floor:
                     breaches.append(f"memory {key} {metric} {value:.4f} < {floor:.4f}")
         for key, (_, share) in sorted(self.comparison.items()):
-            size, language = key.split("/")
+            size = key.split("/")[0]
             floor = _floor(thresholds, "comparison_recall", None, size)
             if floor is None:
                 breaches.append(f"memory comparison {key} has no configured floor")
@@ -589,9 +589,7 @@ class Report:
         return tuple(breaches)
 
 
-def _floor(
-    thresholds: Mapping[str, Any], metric: str, mode: str | None, size: str
-) -> float | None:
+def _floor(thresholds: Mapping[str, Any], metric: str, mode: str | None, size: str) -> float | None:
     block = thresholds.get(metric)
     if mode is not None:
         block = block.get(mode) if isinstance(block, Mapping) else None

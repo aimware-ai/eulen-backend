@@ -25,9 +25,29 @@ from eulen.memory.models import EMBEDDING_DIMENSIONS, MemoryAnchor, MemoryCatego
 from tools import memory_eval
 
 WORDS = (
-    "thermodynamics exam rankine cycle statics beam load internship renewable energy laptop "
-    "matlab report lab partner gearbox conveyor laplace transform football bus commute"
-).split()
+    "thermodynamics",
+    "exam",
+    "rankine",
+    "cycle",
+    "statics",
+    "beam",
+    "load",
+    "internship",
+    "renewable",
+    "energy",
+    "laptop",
+    "matlab",
+    "report",
+    "lab",
+    "partner",
+    "gearbox",
+    "conveyor",
+    "laplace",
+    "transform",
+    "football",
+    "bus",
+    "commute",
+)
 
 
 def _vector(seed: int) -> list[float]:
