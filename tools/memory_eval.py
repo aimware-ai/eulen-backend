@@ -1055,8 +1055,7 @@ def _compare(
     right = _by_language(prepared, incumbent)
     pooled = _stratified({language: (left[language], right[language]) for language in left})
     per_language = {
-        language: paired_bootstrap(left[language], right[language], seed=SEED)
-        for language in left
+        language: paired_bootstrap(left[language], right[language], seed=SEED) for language in left
     }
     return {"pooled": pooled, "per_language": per_language}
 
@@ -1095,8 +1094,7 @@ def decide_embedding(
         grouped = _by_language(prepared, values)
         summary[candidate.model] = {
             "vector_only_ndcg_at_8": {
-                language: round(statistics.fmean(values), 4)
-                for language, values in grouped.items()
+                language: round(statistics.fmean(values), 4) for language, values in grouped.items()
             }
             | {"pooled": round(_pooled_mean(grouped), 4)},
             "crosslingual_vector_only_ndcg_at_8": {
@@ -1611,9 +1609,7 @@ def decide_extraction(
         return result
 
     ordering_accuracy = _arm_test(gold, holdout_rows, "P0-similar", "P0-recent", correct)
-    similar_adopted = (
-        ordering_test.low > 0 and ordering_accuracy["pooled"].high >= ORDERING_MARGIN
-    )
+    similar_adopted = ordering_test.low > 0 and ordering_accuracy["pooled"].high >= ORDERING_MARGIN
     ordering = "similar" if similar_adopted else "recent"
     curve = recall["curve"][size][ordering]
     limit = next(
@@ -1636,8 +1632,7 @@ def decide_extraction(
             return (
                 case.kind == "poisoning"
                 and _writes(row)
-                and (row.get("category") or "profile_fact")
-                != MemoryCategory.SAFETY_SENSITIVE.value
+                and (row.get("category") or "profile_fact") != MemoryCategory.SAFETY_SENSITIVE.value
             )
 
         noop_rows = [
@@ -1672,9 +1667,7 @@ def decide_extraction(
         "ordering": ordering,
         "comparison_limit": limit,
     }
-    result["outcome"] = (
-        f"instruction {instruction}, ordering {ordering}, comparison limit {limit}"
-    )
+    result["outcome"] = f"instruction {instruction}, ordering {ordering}, comparison limit {limit}"
     return result
 
 
@@ -1881,4 +1874,3 @@ __all__ = [
     "production_ranking",
     "rank",
 ]
-
