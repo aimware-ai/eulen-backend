@@ -1,0 +1,192 @@
+{"id": "en-p01-q01", "persona": "en-p01", "language": "en", "slice": "monolingual", "query": "I keep messing up the support reactions when there's a triangular load on the beam. How do I even start?", "relevant": ["en-p01-f05"]}
+{"id": "en-p01-q02", "persona": "en-p01", "language": "en", "slice": "monolingual", "query": "What's the efficiency of a Rankine cycle with reheat? Our exam is coming up.", "relevant": ["en-p01-f06", "en-p01-f25"]}
+{"id": "en-p01-q03", "persona": "en-p01", "language": "en", "slice": "monolingual", "query": "Can you check my script for the heat exchanger problem? It won't converge.", "relevant": ["en-p01-f07", "en-p01-f13"]}
+{"id": "en-p01-q04", "persona": "en-p01", "language": "en", "slice": "monolingual", "query": "How should I prepare for the engineering licensing exam once I graduate?", "relevant": ["en-p01-f22"]}
+{"id": "en-p01-q05", "persona": "en-p01", "language": "en", "slice": "monolingual", "query": "I never finish the final question before the time is up. Any strategy?", "relevant": ["en-p01-f21"]}
+{"id": "en-p01-q06", "persona": "en-p01", "language": "en", "slice": "monolingual", "query": "Help me pick a gear ratio for the conveyor we're designing.", "relevant": ["en-p01-f16"]}
+{"id": "en-p01-q07", "persona": "en-p01", "language": "en", "slice": "monolingual", "query": "I don't get the inverse transform step in this differential equation.", "relevant": ["en-p01-f17"]}
+{"id": "en-p01-q08", "persona": "en-p01", "language": "en", "slice": "monolingual", "query": "Which companies in Jordan take mechanical students for summer training in solar or wind?", "relevant": ["en-p01-f10", "en-p01-f11"]}
+{"id": "en-p01-q09", "persona": "en-p01", "language": "en", "slice": "monolingual", "query": "How do I format the tables in my lab write-up?", "relevant": ["en-p01-f20", "en-p01-f28"]}
+{"id": "en-p01-q10", "persona": "en-p01", "language": "en", "slice": "monolingual", "query": "Is it worth buying a better computer for simulation software?", "relevant": ["en-p01-f29"]}
+{"id": "en-p02-q01", "persona": "en-p02", "language": "en", "slice": "monolingual", "query": "Can you go over the class III antiarrhythmics before my test?", "relevant": ["en-p02-f08", "en-p02-f05"]}
+{"id": "en-p02-q02", "persona": "en-p02", "language": "en", "slice": "monolingual", "query": "How do I work out the loading dose for a child weighing 18 kg?", "relevant": ["en-p02-f28", "en-p02-f18"]}
+{"id": "en-p02-q03", "persona": "en-p02", "language": "en", "slice": "monolingual", "query": "Which medications interact badly with blood thinners?", "relevant": ["en-p02-f21"]}
+{"id": "en-p02-q04", "persona": "en-p02", "language": "en", "slice": "monolingual", "query": "What do Canadian programmes require from international pharmacy graduates?", "relevant": ["en-p02-f09", "en-p02-f10"]}
+{"id": "en-p02-q05", "persona": "en-p02", "language": "en", "slice": "monolingual", "query": "I need references for the section on pharmacies selling antibiotics without a prescription.", "relevant": ["en-p02-f22"]}
+{"id": "en-p02-q06", "persona": "en-p02", "language": "en", "slice": "monolingual", "query": "Is there a way to calm down the night before an exam so I can actually sleep?", "relevant": ["en-p02-f12"]}
+{"id": "en-p02-q07", "persona": "en-p02", "language": "en", "slice": "monolingual", "query": "Explain SN1 versus SN2. I never get them right.", "relevant": ["en-p02-f06"]}
+{"id": "en-p02-q08", "persona": "en-p02", "language": "en", "slice": "monolingual", "query": "What should I expect when I start working in a hospital pharmacy?", "relevant": ["en-p02-f19", "en-p02-f17"]}
+{"id": "en-p02-q09", "persona": "en-p02", "language": "en", "slice": "monolingual", "query": "Help me make cards for beta blockers.", "relevant": ["en-p02-f14", "en-p02-f07", "en-p02-f05"]}
+{"id": "en-p02-q10", "persona": "en-p02", "language": "en", "slice": "monolingual", "query": "How do I get clearance and half-life from these plasma levels?", "relevant": ["en-p02-f18"]}
+{"id": "en-p03-q01", "persona": "en-p03", "language": "en", "slice": "monolingual", "query": "How do I get from 1NF to 3NF for this orders and customers table?", "relevant": ["en-p03-f06"]}
+{"id": "en-p03-q02", "persona": "en-p03", "language": "en", "slice": "monolingual", "query": "Explain round robin versus shortest job first.", "relevant": ["en-p03-f12"]}
+{"id": "en-p03-q03", "persona": "en-p03", "language": "en", "slice": "monolingual", "query": "We keep overwriting each other's work when my teammate and I push to main.", "relevant": ["en-p03-f22"]}
+{"id": "en-p03-q04", "persona": "en-p03", "language": "en", "slice": "monolingual", "query": "What should go in this week's update to my supervisor?", "relevant": ["en-p03-f17", "en-p03-f05"]}
+{"id": "en-p03-q05", "persona": "en-p03", "language": "en", "slice": "monolingual", "query": "Can you give me a nudge on this longest increasing subsequence problem?", "relevant": ["en-p03-f08"]}
+{"id": "en-p03-q06", "persona": "en-p03", "language": "en", "slice": "monolingual", "query": "What's the best way to stop two students reserving the same room at the same time?", "relevant": ["en-p03-f05", "en-p03-f16"]}
+{"id": "en-p03-q07", "persona": "en-p03", "language": "en", "slice": "monolingual", "query": "Give me a training plan for the regional programming contest.", "relevant": ["en-p03-f07", "en-p03-f08"]}
+{"id": "en-p03-q08", "persona": "en-p03", "language": "en", "slice": "monolingual", "query": "How do I alert someone on their phone when their booking is confirmed?", "relevant": ["en-p03-f29", "en-p03-f05"]}
+{"id": "en-p03-q09", "persona": "en-p03", "language": "en", "slice": "monolingual", "query": "Help me prove this summation formula holds for every n.", "relevant": ["en-p03-f14"]}
+{"id": "en-p03-q10", "persona": "en-p03", "language": "en", "slice": "monolingual", "query": "What skills do server-side roles in Jordan ask for?", "relevant": ["en-p03-f11", "en-p03-f13"]}
+{"id": "en-p04-q01", "persona": "en-p04", "language": "en", "slice": "monolingual", "query": "How do I tell metabolic acidosis from respiratory acidosis on a blood gas?", "relevant": ["en-p04-f13", "en-p04-f09"]}
+{"id": "en-p04-q02", "persona": "en-p04", "language": "en", "slice": "monolingual", "query": "Make me a board-exam study schedule that fits around my classes.", "relevant": ["en-p04-f05"]}
+{"id": "en-p04-q03", "persona": "en-p04", "language": "en", "slice": "monolingual", "query": "What's the trick to remembering the nerve roots of the arm?", "relevant": ["en-p04-f07"]}
+{"id": "en-p04-q04", "persona": "en-p04", "language": "en", "slice": "monolingual", "query": "Can you draw the conduction pathway of the heart for me?", "relevant": ["en-p04-f10", "en-p04-f17", "en-p04-f06"]}
+{"id": "en-p04-q05", "persona": "en-p04", "language": "en", "slice": "monolingual", "query": "How do I read ST elevation in the inferior leads?", "relevant": ["en-p04-f23", "en-p04-f06"]}
+{"id": "en-p04-q06", "persona": "en-p04", "language": "en", "slice": "monolingual", "query": "Which murmurs are most likely to show up on our test?", "relevant": ["en-p04-f25", "en-p04-f06"]}
+{"id": "en-p04-q07", "persona": "en-p04", "language": "en", "slice": "monolingual", "query": "I need a plan to get some proper rest during the week.", "relevant": ["en-p04-f26", "en-p04-f21"]}
+{"id": "en-p04-q08", "persona": "en-p04", "language": "en", "slice": "monolingual", "query": "Where can medical students from Jordan do clinical placements in Europe?", "relevant": ["en-p04-f19", "en-p04-f20"]}
+{"id": "en-p04-q09", "persona": "en-p04", "language": "en", "slice": "monolingual", "query": "Help me write the methods section for our study in the village clinics.", "relevant": ["en-p04-f22", "en-p04-f27"]}
+{"id": "en-p04-q10", "persona": "en-p04", "language": "en", "slice": "monolingual", "query": "Quiz me on drugs that act on the sympathetic system.", "relevant": ["en-p04-f28"]}
+{"id": "en-p05-q01", "persona": "en-p05", "language": "en", "slice": "monolingual", "query": "How do I design stirrups for this beam with Vu = 180 kN?", "relevant": ["en-p05-f05", "en-p05-f20"]}
+{"id": "en-p05-q02", "persona": "en-p05", "language": "en", "slice": "monolingual", "query": "Explain how to draw the influence line for a support reaction.", "relevant": ["en-p05-f08"]}
+{"id": "en-p05-q03", "persona": "en-p05", "language": "en", "slice": "monolingual", "query": "What should I check before levelling the instrument for tomorrow's field test?", "relevant": ["en-p05-f09"]}
+{"id": "en-p05-q04", "persona": "en-p05", "language": "en", "slice": "monolingual", "query": "Help me structure the lateral load section for our school building.", "relevant": ["en-p05-f11", "en-p05-f07"]}
+{"id": "en-p05-q05", "persona": "en-p05", "language": "en", "slice": "monolingual", "query": "How do I interpret the e-log p curve from my oedometer results?", "relevant": ["en-p05-f16"]}
+{"id": "en-p05-q06", "persona": "en-p05", "language": "en", "slice": "monolingual", "query": "Which Dutch universities are strongest for water management postgraduate study?", "relevant": ["en-p05-f14", "en-p05-f15", "en-p05-f10"]}
+{"id": "en-p05-q07", "persona": "en-p05", "language": "en", "slice": "monolingual", "query": "I'm drowning between work and classes. How do I plan my week?", "relevant": ["en-p05-f23", "en-p05-f06"]}
+{"id": "en-p05-q08", "persona": "en-p05", "language": "en", "slice": "monolingual", "query": "How do I size the asphalt layers for our road project?", "relevant": ["en-p05-f25"]}
+{"id": "en-p05-q09", "persona": "en-p05", "language": "en", "slice": "monolingual", "query": "What do I need to register as an engineer after graduation?", "relevant": ["en-p05-f26"]}
+{"id": "en-p05-q10", "persona": "en-p05", "language": "en", "slice": "monolingual", "query": "Can you check my column axial load by hand against what the model gave me?", "relevant": ["en-p05-f24", "en-p05-f07"]}
+{"id": "en-p06-q01", "persona": "en-p06", "language": "en", "slice": "monolingual", "query": "How do I explain a material price variance?", "relevant": ["en-p06-f08"]}
+{"id": "en-p06-q02", "persona": "en-p06", "language": "en", "slice": "monolingual", "query": "What should I charge for a 200 g candle if it costs me 3 JD to make?", "relevant": ["en-p06-f24", "en-p06-f07"]}
+{"id": "en-p06-q03", "persona": "en-p06", "language": "en", "slice": "monolingual", "query": "Help me open our talk about the coffee brand.", "relevant": ["en-p06-f09", "en-p06-f20"]}
+{"id": "en-p06-q04", "persona": "en-p06", "language": "en", "slice": "monolingual", "query": "Which one wins when NPV and IRR disagree?", "relevant": ["en-p06-f13"]}
+{"id": "en-p06-q05", "persona": "en-p06", "language": "en", "slice": "monolingual", "query": "What should I sort out before my semester abroad?", "relevant": ["en-p06-f05", "en-p06-f06", "en-p06-f27"]}
+{"id": "en-p06-q06", "persona": "en-p06", "language": "en", "slice": "monolingual", "query": "How do I deal with a group member who doesn't do anything?", "relevant": ["en-p06-f28"]}
+{"id": "en-p06-q07", "persona": "en-p06", "language": "en", "slice": "monolingual", "query": "I need a structure for the startup competition plan.", "relevant": ["en-p06-f19", "en-p06-f15"]}
+{"id": "en-p06-q08", "persona": "en-p06", "language": "en", "slice": "monolingual", "query": "Set up a simple income and expenses tracker for my business.", "relevant": ["en-p06-f18", "en-p06-f07", "en-p06-f29"]}
+{"id": "en-p06-q09", "persona": "en-p06", "language": "en", "slice": "monolingual", "query": "How do I cite a journal article properly in my essay?", "relevant": ["en-p06-f26"]}
+{"id": "en-p06-q10", "persona": "en-p06", "language": "en", "slice": "monolingual", "query": "What does a brand manager actually do day to day?", "relevant": ["en-p06-f10", "en-p06-f16"]}
+{"id": "en-p07-q01", "persona": "en-p07", "language": "en", "slice": "monolingual", "query": "What are the main themes in 'To be, or not to be' that I should mention in class?", "relevant": ["en-p07-f09", "en-p07-f06"]}
+{"id": "en-p07-q02", "persona": "en-p07", "language": "en", "slice": "monolingual", "query": "How should I organise chapter two of my thesis?", "relevant": ["en-p07-f14", "en-p07-f22", "en-p07-f05"]}
+{"id": "en-p07-q03", "persona": "en-p07", "language": "en", "slice": "monolingual", "query": "Can you explain deconstruction in simple terms?", "relevant": ["en-p07-f12"]}
+{"id": "en-p07-q04", "persona": "en-p07", "language": "en", "slice": "monolingual", "query": "My essay is 400 words over. What do I cut?", "relevant": ["en-p07-f15"]}
+{"id": "en-p07-q05", "persona": "en-p07", "language": "en", "slice": "monolingual", "query": "How do I diagram this sentence with a relative clause?", "relevant": ["en-p07-f24", "en-p07-f17"]}
+{"id": "en-p07-q06", "persona": "en-p07", "language": "en", "slice": "monolingual", "query": "Which piece of my writing should I send to programmes in Britain?", "relevant": ["en-p07-f25", "en-p07-f11"]}
+{"id": "en-p07-q07", "persona": "en-p07", "language": "en", "slice": "monolingual", "query": "Suggest novels like Achebe's that aren't on our reading list.", "relevant": ["en-p07-f27"]}
+{"id": "en-p07-q08", "persona": "en-p07", "language": "en", "slice": "monolingual", "query": "Fun ways to teach the past simple to 12-year-olds?", "relevant": ["en-p07-f08", "en-p07-f28"]}
+{"id": "en-p07-q09", "persona": "en-p07", "language": "en", "slice": "monolingual", "query": "What will they ask me in the funding interview?", "relevant": ["en-p07-f29", "en-p07-f11"]}
+{"id": "en-p07-q10", "persona": "en-p07", "language": "en", "slice": "monolingual", "query": "How does Okonkwo's fall reflect the colonial encounter?", "relevant": ["en-p07-f05"]}
+{"id": "en-p08-q01", "persona": "en-p08", "language": "en", "slice": "monolingual", "query": "How many drops per minute for 1000 mL over 8 hours with a 20-drop set?", "relevant": ["en-p08-f07"]}
+{"id": "en-p08-q02", "persona": "en-p08", "language": "en", "slice": "monolingual", "query": "Rapid versus long-acting insulin: what do I need to know for the test?", "relevant": ["en-p08-f10"]}
+{"id": "en-p08-q03", "persona": "en-p08", "language": "en", "slice": "monolingual", "query": "My patient has low sodium. What signs should I watch for?", "relevant": ["en-p08-f11", "en-p08-f23"]}
+{"id": "en-p08-q04", "persona": "en-p08", "language": "en", "slice": "monolingual", "query": "How do I write a measurable outcome for impaired skin integrity?", "relevant": ["en-p08-f14", "en-p08-f13"]}
+{"id": "en-p08-q05", "persona": "en-p08", "language": "en", "slice": "monolingual", "query": "Steps for a sterile dressing change? The practical exam is soon.", "relevant": ["en-p08-f21"]}
+{"id": "en-p08-q06", "persona": "en-p08", "language": "en", "slice": "monolingual", "query": "Which side effects of furosemide should I mention on morning rounds?", "relevant": ["en-p08-f17"]}
+{"id": "en-p08-q07", "persona": "en-p08", "language": "en", "slice": "monolingual", "query": "How should I plan studying around work and the kids?", "relevant": ["en-p08-f09", "en-p08-f06"]}
+{"id": "en-p08-q08", "persona": "en-p08", "language": "en", "slice": "monolingual", "query": "Which countries accept nurses from Jordan who pass the licensing exam?", "relevant": ["en-p08-f08", "en-p08-f20"]}
+{"id": "en-p08-q09", "persona": "en-p08", "language": "en", "slice": "monolingual", "query": "Any tips for my lower back after a twelve-hour shift?", "relevant": ["en-p08-f19", "en-p08-f06"]}
+{"id": "en-p08-q10", "persona": "en-p08", "language": "en", "slice": "monolingual", "query": "How do I find studies on handwashing compliance for my assignment?", "relevant": ["en-p08-f25"]}
+{"id": "ar-p01-q01", "persona": "ar-p01", "language": "ar", "slice": "monolingual", "query": "ما معنى تحويل فورييه ولماذا نحتاجه في تحليل الإشارات؟", "relevant": ["ar-p01-f05"]}
+{"id": "ar-p01-q02", "persona": "ar-p01", "language": "ar", "slice": "monolingual", "query": "كيف أحسب كسب المضخم العاكس؟", "relevant": ["ar-p01-f08"]}
+{"id": "ar-p01-q03", "persona": "ar-p01", "language": "ar", "slice": "monolingual", "query": "أريد قراءة جهد اللوح الشمسي وإرساله إلى الهاتف، ما الحساسات المناسبة؟", "relevant": ["ar-p01-f07", "ar-p01-f23"]}
+{"id": "ar-p01-q04", "persona": "ar-p01", "language": "ar", "slice": "monolingual", "query": "كيف أرسم منحنى المقدار والطور لنظام من الدرجة الثانية؟", "relevant": ["ar-p01-f15"]}
+{"id": "ar-p01-q05", "persona": "ar-p01", "language": "ar", "slice": "monolingual", "query": "ما الشركات التي توظف مهندسي كهرباء حديثي التخرج في الأردن؟", "relevant": ["ar-p01-f10", "ar-p01-f19"]}
+{"id": "ar-p01-q06", "persona": "ar-p01", "language": "ar", "slice": "monolingual", "query": "لا أستطيع النوم ليلة الامتحان، ماذا أفعل؟", "relevant": ["ar-p01-f20"]}
+{"id": "ar-p01-q07", "persona": "ar-p01", "language": "ar", "slice": "monolingual", "query": "كيف أكتب قسم النتائج في تقرير المختبر بالإنجليزية؟", "relevant": ["ar-p01-f22", "ar-p01-f09"]}
+{"id": "ar-p01-q08", "persona": "ar-p01", "language": "ar", "slice": "monolingual", "query": "اشرح طريقة نيوتن رافسون لحل معادلات الشبكة.", "relevant": ["ar-p01-f25"]}
+{"id": "ar-p01-q09", "persona": "ar-p01", "language": "ar", "slice": "monolingual", "query": "كيف أبرمج مؤقتاً على متحكم صغير؟", "relevant": ["ar-p01-f18", "ar-p01-f07"]}
+{"id": "ar-p01-q10", "persona": "ar-p01", "language": "ar", "slice": "monolingual", "query": "هل يستحق جهازي الترقية حتى يعمل عليه ماتلاب بسلاسة؟", "relevant": ["ar-p01-f28", "ar-p01-f09"]}
+{"id": "ar-p02-q01", "persona": "ar-p02", "language": "ar", "slice": "monolingual", "query": "ما الفرق بين العقد الباطل والعقد القابل للإبطال؟", "relevant": ["ar-p02-f09", "ar-p02-f06"]}
+{"id": "ar-p02-q02", "persona": "ar-p02", "language": "ar", "slice": "monolingual", "query": "ما أركان العقد التي يجب أن أذكرها في الامتحان؟", "relevant": ["ar-p02-f06"]}
+{"id": "ar-p02-q03", "persona": "ar-p02", "language": "ar", "slice": "monolingual", "query": "كيف أستعد للمرافعة في المحكمة التجريبية؟", "relevant": ["ar-p02-f10", "ar-p02-f24"]}
+{"id": "ar-p02-q04", "persona": "ar-p02", "language": "ar", "slice": "monolingual", "query": "ما مراحل رفع الدعوى أمام محكمة الصلح؟", "relevant": ["ar-p02-f05"]}
+{"id": "ar-p02-q05", "persona": "ar-p02", "language": "ar", "slice": "monolingual", "query": "كيف أكتب مذكرة دفاع منظمة؟", "relevant": ["ar-p02-f17"]}
+{"id": "ar-p02-q06", "persona": "ar-p02", "language": "ar", "slice": "monolingual", "query": "أريد مصادر عن حقوق المشتري عند الشراء عبر الإنترنت.", "relevant": ["ar-p02-f12", "ar-p02-f25"]}
+{"id": "ar-p02-q07", "persona": "ar-p02", "language": "ar", "slice": "monolingual", "query": "كيف أحسّن علامتي في الجنائي بعد الامتحان الأول؟", "relevant": ["ar-p02-f21", "ar-p02-f20"]}
+{"id": "ar-p02-q08", "persona": "ar-p02", "language": "ar", "slice": "monolingual", "query": "ما الفرق بين التحكيم والقضاء في النزاعات التجارية؟", "relevant": ["ar-p02-f29"]}
+{"id": "ar-p02-q09", "persona": "ar-p02", "language": "ar", "slice": "monolingual", "query": "ما المصطلحات الإنجليزية الأساسية في صياغة العقود؟", "relevant": ["ar-p02-f15"]}
+{"id": "ar-p02-q10", "persona": "ar-p02", "language": "ar", "slice": "monolingual", "query": "ما الخطوات لأعمل في القضاء في الأردن؟", "relevant": ["ar-p02-f08"]}
+{"id": "ar-p03-q01", "persona": "ar-p03", "language": "ar", "slice": "monolingual", "query": "كيف أضيف عنصراً إلى شجرة بحث ثنائية؟", "relevant": ["ar-p03-f05"]}
+{"id": "ar-p03-q02", "persona": "ar-p03", "language": "ar", "slice": "monolingual", "query": "اشرح لي وظيفة طبقة النقل.", "relevant": ["ar-p03-f06"]}
+{"id": "ar-p03-q03", "persona": "ar-p03", "language": "ar", "slice": "monolingual", "query": "كيف أصمم جداول لنظام استعارة الكتب؟", "relevant": ["ar-p03-f15"]}
+{"id": "ar-p03-q04", "persona": "ar-p03", "language": "ar", "slice": "monolingual", "query": "ما هي المشتقة الضمنية؟ لا أفهمها.", "relevant": ["ar-p03-f10"]}
+{"id": "ar-p03-q05", "persona": "ar-p03", "language": "ar", "slice": "monolingual", "query": "ما الفرق بين المرجع والمؤشر في الذاكرة؟", "relevant": ["ar-p03-f13"]}
+{"id": "ar-p03-q06", "persona": "ar-p03", "language": "ar", "slice": "monolingual", "query": "كيف أستعد لامتحان شهادة سيسكو؟", "relevant": ["ar-p03-f18", "ar-p03-f06"]}
+{"id": "ar-p03-q07", "persona": "ar-p03", "language": "ar", "slice": "monolingual", "query": "لماذا الفرز بالدمج أسرع من الفرز الفقاعي؟", "relevant": ["ar-p03-f19", "ar-p03-f27"]}
+{"id": "ar-p03-q08", "persona": "ar-p03", "language": "ar", "slice": "monolingual", "query": "ما المهارات المطلوبة لوظيفة في أمن المعلومات؟", "relevant": ["ar-p03-f09"]}
+{"id": "ar-p03-q09", "persona": "ar-p03", "language": "ar", "slice": "monolingual", "query": "كيف أوفّق بين عملي في المقهى والمحاضرات؟", "relevant": ["ar-p03-f25", "ar-p03-f21"]}
+{"id": "ar-p03-q10", "persona": "ar-p03", "language": "ar", "slice": "monolingual", "query": "ما الأفضل لبناء صفحة بسيطة أعرض فيها أعمالي؟", "relevant": ["ar-p03-f26", "ar-p03-f07"]}
+{"id": "ar-p04-q01", "persona": "ar-p04", "language": "ar", "slice": "monolingual", "query": "كيف أحدد طول القناة الجذرية بدقة؟", "relevant": ["ar-p04-f19", "ar-p04-f05", "ar-p04-f27"]}
+{"id": "ar-p04-q02", "persona": "ar-p04", "language": "ar", "slice": "monolingual", "query": "ما الفرق بين الكيس الجذري والكيس المتسنن في الصورة؟", "relevant": ["ar-p04-f06", "ar-p04-f26"]}
+{"id": "ar-p04-q03", "persona": "ar-p04", "language": "ar", "slice": "monolingual", "query": "ما خطوات وضع حشوة كمبوزيت في سن خلفي؟", "relevant": ["ar-p04-f07"]}
+{"id": "ar-p04-q04", "persona": "ar-p04", "language": "ar", "slice": "monolingual", "query": "كم أنبوبة مخدر يمكن إعطاؤها لطفل وزنه عشرون كيلوغراماً؟", "relevant": ["ar-p04-f13", "ar-p04-f10"]}
+{"id": "ar-p04-q05", "persona": "ar-p04", "language": "ar", "slice": "monolingual", "query": "كيف أهدّئ طفلاً خائفاً على كرسي الأسنان؟", "relevant": ["ar-p04-f10", "ar-p04-f20"]}
+{"id": "ar-p04-q06", "persona": "ar-p04", "language": "ar", "slice": "monolingual", "query": "كيف أكتب منهجية دراسة التسوس عند تلاميذ المدارس؟", "relevant": ["ar-p04-f15"]}
+{"id": "ar-p04-q07", "persona": "ar-p04", "language": "ar", "slice": "monolingual", "query": "ما المضاد الحيوي المناسب لخراج سني عند مريض لديه حساسية من البنسلين؟", "relevant": ["ar-p04-f21"]}
+{"id": "ar-p04-q08", "persona": "ar-p04", "language": "ar", "slice": "monolingual", "query": "ما الذي أحتاجه لدخول برنامج تقويم الأسنان؟", "relevant": ["ar-p04-f08", "ar-p04-f23"]}
+{"id": "ar-p04-q09", "persona": "ar-p04", "language": "ar", "slice": "monolingual", "query": "تمارين لتخفيف ألم الرقبة بعد ساعات العمل على المرضى.", "relevant": ["ar-p04-f16"]}
+{"id": "ar-p04-q10", "persona": "ar-p04", "language": "ar", "slice": "monolingual", "query": "خطة مراجعة لاختبار الترخيص في أمريكا.", "relevant": ["ar-p04-f14", "ar-p04-f24"]}
+{"id": "ar-p05-q01", "persona": "ar-p05", "language": "ar", "slice": "monolingual", "query": "كيف أسجّل عقد إيجار تمويلي في دفاتر المستأجر؟", "relevant": ["ar-p05-f05"]}
+{"id": "ar-p05-q02", "persona": "ar-p05", "language": "ar", "slice": "monolingual", "query": "كيف أحسب انحراف سعر المواد المباشرة؟", "relevant": ["ar-p05-f06"]}
+{"id": "ar-p05-q03", "persona": "ar-p05", "language": "ar", "slice": "monolingual", "query": "اشرح لي إعداد قائمة التدفقات النقدية بالطريقة غير المباشرة.", "relevant": ["ar-p05-f15"]}
+{"id": "ar-p05-q04", "persona": "ar-p05", "language": "ar", "slice": "monolingual", "query": "كيف أعمل جدولاً محورياً لمبيعات الشهر؟", "relevant": ["ar-p05-f09"]}
+{"id": "ar-p05-q05", "persona": "ar-p05", "language": "ar", "slice": "monolingual", "query": "ما خطة الدراسة لامتحان المحاسب الإداري الجزء الأول؟", "relevant": ["ar-p05-f08"]}
+{"id": "ar-p05-q06", "persona": "ar-p05", "language": "ar", "slice": "monolingual", "query": "كم الضريبة على راتب شهري قدره ألف دينار؟", "relevant": ["ar-p05-f16"]}
+{"id": "ar-p05-q07", "persona": "ar-p05", "language": "ar", "slice": "monolingual", "query": "ما المطلوب للتوظيف في ديلويت أو برايس ووترهاوس كوبرز؟", "relevant": ["ar-p05-f12", "ar-p05-f21"]}
+{"id": "ar-p05-q08", "persona": "ar-p05", "language": "ar", "slice": "monolingual", "query": "كيف أكتب قسم نقاط الضعف في الضوابط الداخلية في تقريري؟", "relevant": ["ar-p05-f28", "ar-p05-f19"]}
+{"id": "ar-p05-q09", "persona": "ar-p05", "language": "ar", "slice": "monolingual", "query": "كيف أحسب استهلاك آلة بالقسط المتناقص؟", "relevant": ["ar-p05-f26"]}
+{"id": "ar-p05-q10", "persona": "ar-p05", "language": "ar", "slice": "monolingual", "query": "كيف أصمم قاعدة بيانات للفواتير في مشروع المادة؟", "relevant": ["ar-p05-f13"]}
+{"id": "ar-p06-q01", "persona": "ar-p06", "language": "ar", "slice": "monolingual", "query": "كيف أربط مدخل المكتبة بالرصيف والساحة أمامها؟", "relevant": ["ar-p06-f05", "ar-p06-f19"]}
+{"id": "ar-p06-q02", "persona": "ar-p06", "language": "ar", "slice": "monolingual", "query": "كيف أكتب فكرة المشروع على لوحة العرض؟", "relevant": ["ar-p06-f13", "ar-p06-f05"]}
+{"id": "ar-p06-q03", "persona": "ar-p06", "language": "ar", "slice": "monolingual", "query": "ما الحلول لإدخال ضوء النهار إلى قاعة القراءة؟", "relevant": ["ar-p06-f22", "ar-p06-f11", "ar-p06-f05"]}
+{"id": "ar-p06-q04", "persona": "ar-p06", "language": "ar", "slice": "monolingual", "query": "كيف أحسب عمق الجسر في بحر طوله ثمانية أمتار؟", "relevant": ["ar-p06-f08"]}
+{"id": "ar-p06-q05", "persona": "ar-p06", "language": "ar", "slice": "monolingual", "query": "كيف أقدّم مشروعي أمام اللجنة بثقة؟", "relevant": ["ar-p06-f25", "ar-p06-f07"]}
+{"id": "ar-p06-q06", "persona": "ar-p06", "language": "ar", "slice": "monolingual", "query": "ما أفضل طريقة لتصدير المخططات من ريفيت بجودة عالية؟", "relevant": ["ar-p06-f06"]}
+{"id": "ar-p06-q07", "persona": "ar-p06", "language": "ar", "slice": "monolingual", "query": "أحتاج خطة للأسابيع الثلاثة القادمة قبل التسليم.", "relevant": ["ar-p06-f07", "ar-p06-f20", "ar-p06-f12"]}
+{"id": "ar-p06-q08", "persona": "ar-p06", "language": "ar", "slice": "monolingual", "query": "ما الوثائق المطلوبة للسفر للدراسة فصلاً في ألمانيا؟", "relevant": ["ar-p06-f09", "ar-p06-f27"]}
+{"id": "ar-p06-q09", "persona": "ar-p06", "language": "ar", "slice": "monolingual", "query": "كيف أرتب أعمالي للتقديم على مكاتب في الخليج؟", "relevant": ["ar-p06-f21", "ar-p06-f14"]}
+{"id": "ar-p06-q10", "persona": "ar-p06", "language": "ar", "slice": "monolingual", "query": "من أهم معماريي الحداثة الذين يجب أن أعرفهم للامتحان؟", "relevant": ["ar-p06-f16"]}
+{"id": "ar-p07-q01", "persona": "ar-p07", "language": "ar", "slice": "monolingual", "query": "متى أستخدم تحليل التباين الأحادي بدلاً من اختبار ت؟", "relevant": ["ar-p07-f05", "ar-p07-f08"]}
+{"id": "ar-p07-q02", "persona": "ar-p07", "language": "ar", "slice": "monolingual", "query": "اشرح نموذج بادلي للذاكرة العاملة.", "relevant": ["ar-p07-f06"]}
+{"id": "ar-p07-q03", "persona": "ar-p07", "language": "ar", "slice": "monolingual", "query": "كيف أصوغ فرضيات بحثي عن قلق الامتحان؟", "relevant": ["ar-p07-f07"]}
+{"id": "ar-p07-q04", "persona": "ar-p07", "language": "ar", "slice": "monolingual", "query": "كيف أصل إلى مئتي طالب لتعبئة الاستبانة بسرعة؟", "relevant": ["ar-p07-f15", "ar-p07-f07"]}
+{"id": "ar-p07-q05", "persona": "ar-p07", "language": "ar", "slice": "monolingual", "query": "ما معايير تشخيص الاكتئاب الرئيسي في الدليل التشخيصي؟", "relevant": ["ar-p07-f16"]}
+{"id": "ar-p07-q06", "persona": "ar-p07", "language": "ar", "slice": "monolingual", "query": "كيف أوثّق كتاباً في قائمة المراجع؟", "relevant": ["ar-p07-f17"]}
+{"id": "ar-p07-q07", "persona": "ar-p07", "language": "ar", "slice": "monolingual", "query": "ما الفرق بين مراحل بياجيه وإريكسون؟", "relevant": ["ar-p07-f11"]}
+{"id": "ar-p07-q08", "persona": "ar-p07", "language": "ar", "slice": "monolingual", "query": "كيف أنظم عرضي عن التوحد؟", "relevant": ["ar-p07-f24"]}
+{"id": "ar-p07-q09", "persona": "ar-p07", "language": "ar", "slice": "monolingual", "query": "ما الطريق لأصبح معالجة نفسية مرخصة في الأردن؟", "relevant": ["ar-p07-f09", "ar-p07-f12"]}
+{"id": "ar-p07-q10", "persona": "ar-p07", "language": "ar", "slice": "monolingual", "query": "ما وظيفة الفص الجبهي والحُصين؟", "relevant": ["ar-p07-f21"]}
+{"id": "ar-p08-q01", "persona": "ar-p08", "language": "ar", "slice": "monolingual", "query": "كيف أبرهن أن المتتالية متقاربة باستخدام تعريف النهاية؟", "relevant": ["ar-p08-f05", "ar-p08-f28"]}
+{"id": "ar-p08-q02", "persona": "ar-p08", "language": "ar", "slice": "monolingual", "query": "كيف أثبت أن مجموعة ما زمرة جزئية؟", "relevant": ["ar-p08-f06", "ar-p08-f18"]}
+{"id": "ar-p08-q03", "persona": "ar-p08", "language": "ar", "slice": "monolingual", "query": "ما خوارزمية تلوين الرسم البياني بأقل عدد من الألوان؟", "relevant": ["ar-p08-f13"]}
+{"id": "ar-p08-q04", "persona": "ar-p08", "language": "ar", "slice": "monolingual", "query": "كيف أحل معادلة الحرارة بفصل المتغيرات؟", "relevant": ["ar-p08-f10"]}
+{"id": "ar-p08-q05", "persona": "ar-p08", "language": "ar", "slice": "monolingual", "query": "اكتب لي كوداً لطريقة نيوتن لإيجاد الجذور.", "relevant": ["ar-p08-f14", "ar-p08-f15"]}
+{"id": "ar-p08-q06", "persona": "ar-p08", "language": "ar", "slice": "monolingual", "query": "كيف أشرح الاقترانات التربيعية لطالب في الثانوية العامة؟", "relevant": ["ar-p08-f08", "ar-p08-f24"]}
+{"id": "ar-p08-q07", "persona": "ar-p08", "language": "ar", "slice": "monolingual", "query": "ما معنى نواة التحويل الخطي وصورته؟", "relevant": ["ar-p08-f19"]}
+{"id": "ar-p08-q08", "persona": "ar-p08", "language": "ar", "slice": "monolingual", "query": "كيف أكتب مصفوفة في لاتك؟", "relevant": ["ar-p08-f09"]}
+{"id": "ar-p08-q09", "persona": "ar-p08", "language": "ar", "slice": "monolingual", "query": "ما الجامعات التي تقدم منحاً لدراسات عليا في الرياضيات التطبيقية؟", "relevant": ["ar-p08-f17", "ar-p08-f22"]}
+{"id": "ar-p08-q10", "persona": "ar-p08", "language": "ar", "slice": "monolingual", "query": "كيف أحسب تكاملاً ثلاثياً بالإحداثيات الكروية؟", "relevant": ["ar-p08-f27"]}
+{"id": "en-p01-x01", "persona": "en-p01", "language": "ar", "slice": "crosslingual", "query": "كيف أحسب كفاءة دورة رانكن قبل الامتحان؟", "relevant": ["en-p01-f06", "en-p01-f25"]}
+{"id": "en-p01-x02", "persona": "en-p01", "language": "ar", "slice": "crosslingual", "query": "أريد تدريباً صيفياً في شركة طاقة متجددة، من أين أبدأ؟", "relevant": ["en-p01-f10"]}
+{"id": "en-p02-x01", "persona": "en-p02", "language": "ar", "slice": "crosslingual", "query": "ما الأدوية التي تتفاعل مع الوارفارين؟", "relevant": ["en-p02-f21"]}
+{"id": "en-p02-x02", "persona": "en-p02", "language": "ar", "slice": "crosslingual", "query": "كيف أستعد لامتحان الآيلتس وأحتاج سبعة؟", "relevant": ["en-p02-f10"]}
+{"id": "en-p03-x01", "persona": "en-p03", "language": "ar", "slice": "crosslingual", "query": "كيف أحل مشكلة التعارض عند الدمج في جيت؟", "relevant": ["en-p03-f22"]}
+{"id": "en-p03-x02", "persona": "en-p03", "language": "ar", "slice": "crosslingual", "query": "ما الفرق بين جدولة round robin وأقصر مهمة أولاً؟", "relevant": ["en-p03-f12"]}
+{"id": "en-p04-x01", "persona": "en-p04", "language": "ar", "slice": "crosslingual", "query": "كيف أفرّق بين الحماض الاستقلابي والحماض التنفسي؟", "relevant": ["en-p04-f13"]}
+{"id": "en-p04-x02", "persona": "en-p04", "language": "ar", "slice": "crosslingual", "query": "أين يمكنني عمل تدريب اختياري في ألمانيا؟", "relevant": ["en-p04-f19", "en-p04-f20"]}
+{"id": "en-p05-x01", "persona": "en-p05", "language": "ar", "slice": "crosslingual", "query": "كيف أصمم الكانات لجسر خرساني بقوة قص 180 كيلونيوتن؟", "relevant": ["en-p05-f05", "en-p05-f20"]}
+{"id": "en-p05-x02", "persona": "en-p05", "language": "ar", "slice": "crosslingual", "query": "ما المطلوب للتسجيل في نقابة المهندسين بعد التخرج؟", "relevant": ["en-p05-f26"]}
+{"id": "en-p06-x01", "persona": "en-p06", "language": "ar", "slice": "crosslingual", "query": "كيف أسعّر الشموع التي أصنعها إذا كانت تكلفتها ثلاثة دنانير؟", "relevant": ["en-p06-f24", "en-p06-f07"]}
+{"id": "en-p06-x02", "persona": "en-p06", "language": "ar", "slice": "crosslingual", "query": "ماذا أحضّر قبل الفصل الدراسي في ألمانيا؟", "relevant": ["en-p06-f05", "en-p06-f06"]}
+{"id": "en-p07-x01", "persona": "en-p07", "language": "ar", "slice": "crosslingual", "query": "كيف أنظم الفصل الثاني من رسالة التخرج؟", "relevant": ["en-p07-f14", "en-p07-f22"]}
+{"id": "en-p07-x02", "persona": "en-p07", "language": "ar", "slice": "crosslingual", "query": "ماذا سيسألونني في مقابلة المنحة؟", "relevant": ["en-p07-f29"]}
+{"id": "en-p08-x01", "persona": "en-p08", "language": "ar", "slice": "crosslingual", "query": "كم نقطة في الدقيقة لألف مل خلال ثماني ساعات؟", "relevant": ["en-p08-f07"]}
+{"id": "en-p08-x02", "persona": "en-p08", "language": "ar", "slice": "crosslingual", "query": "ما الفرق بين الإنسولين سريع المفعول وطويل المفعول؟", "relevant": ["en-p08-f10"]}
+{"id": "ar-p01-x01", "persona": "ar-p01", "language": "en", "slice": "crosslingual", "query": "How do I compute the gain of an inverting op-amp?", "relevant": ["ar-p01-f08"]}
+{"id": "ar-p01-x02", "persona": "ar-p01", "language": "en", "slice": "crosslingual", "query": "Explain the Fourier transform for signals and systems.", "relevant": ["ar-p01-f05"]}
+{"id": "ar-p02-x01", "persona": "ar-p02", "language": "en", "slice": "crosslingual", "query": "What is the difference between absolute and relative nullity?", "relevant": ["ar-p02-f09"]}
+{"id": "ar-p02-x02", "persona": "ar-p02", "language": "en", "slice": "crosslingual", "query": "How do I prepare for the moot court competition?", "relevant": ["ar-p02-f10"]}
+{"id": "ar-p03-x01", "persona": "ar-p03", "language": "en", "slice": "crosslingual", "query": "How do I insert a node into a binary search tree?", "relevant": ["ar-p03-f05"]}
+{"id": "ar-p03-x02", "persona": "ar-p03", "language": "en", "slice": "crosslingual", "query": "What does the transport layer do in the OSI model?", "relevant": ["ar-p03-f06"]}
+{"id": "ar-p04-x01", "persona": "ar-p04", "language": "en", "slice": "crosslingual", "query": "How do I measure working length accurately in a root canal?", "relevant": ["ar-p04-f19", "ar-p04-f05"]}
+{"id": "ar-p04-x02", "persona": "ar-p04", "language": "en", "slice": "crosslingual", "query": "What are the steps for placing a composite filling?", "relevant": ["ar-p04-f07"]}
+{"id": "ar-p05-x01", "persona": "ar-p05", "language": "en", "slice": "crosslingual", "query": "How do I record a finance lease for the lessee?", "relevant": ["ar-p05-f05"]}
+{"id": "ar-p05-x02", "persona": "ar-p05", "language": "en", "slice": "crosslingual", "query": "How do I prepare a cash flow statement with the indirect method?", "relevant": ["ar-p05-f15"]}
+{"id": "ar-p06-x01", "persona": "ar-p06", "language": "en", "slice": "crosslingual", "query": "How can I bring daylight into the reading hall?", "relevant": ["ar-p06-f22", "ar-p06-f05"]}
+{"id": "ar-p06-x02", "persona": "ar-p06", "language": "en", "slice": "crosslingual", "query": "How should I organise my portfolio for jobs in Dubai?", "relevant": ["ar-p06-f21", "ar-p06-f14"]}
+{"id": "ar-p07-x01", "persona": "ar-p07", "language": "en", "slice": "crosslingual", "query": "When should I use one-way ANOVA instead of a t-test?", "relevant": ["ar-p07-f05"]}
+{"id": "ar-p07-x02", "persona": "ar-p07", "language": "en", "slice": "crosslingual", "query": "Explain Baddeley's working memory model.", "relevant": ["ar-p07-f06"]}
+{"id": "ar-p08-x01", "persona": "ar-p08", "language": "en", "slice": "crosslingual", "query": "How do I prove a subset is a subgroup?", "relevant": ["ar-p08-f06", "ar-p08-f18"]}
+{"id": "ar-p08-x02", "persona": "ar-p08", "language": "en", "slice": "crosslingual", "query": "How do I solve the heat equation by separation of variables?", "relevant": ["ar-p08-f10"]}
