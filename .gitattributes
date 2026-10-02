@@ -11,3 +11,18 @@ deploy/diagram-browser/serve.sh text eol=lf
 eval/launch/load_test_256k/*.json text eol=lf
 eval/launch/load_test_256k/*.jsonl text eol=lf
 eval/launch/load_test_256k/SHA256SUMS text eol=lf
+
+# The v2 free-stack campaign's hash-verified evidence (C4). Its tests compare raw bytes and
+# `sha256` digests against the files as published, so a checkout must not rewrite their line
+# endings. Pinned to LF for the same reason the B2 evidence above is. Deliberately not a blanket
+# `eval/papers/free-stack-v2/**`: the graded pool's `*.jsonl.gz` is binary and must never be
+# treated as text.
+eval/papers/free-stack-v2/*.json text eol=lf
+eval/papers/free-stack-v2/*.jsonl text eol=lf
+eval/papers/free-stack-v2/aborted/*.jsonl text eol=lf
+eval/launch/free-stack-v2/*.json text eol=lf
+
+# The pre-registration the v2 decision pins by a raw `sha256` of its bytes
+# (`free_stack_decide.py`), read from the working tree. Pinned LF so a Windows checkout hashes the
+# committed file rather than a CRLF rewrite of it.
+eval/papers/FREE_STACK_LANGUAGE_AGNOSTIC_PREREGISTRATION.md text eol=lf
