@@ -175,13 +175,19 @@ def test_an_update_naming_a_fact_the_judge_was_not_shown_does_nothing() -> None:
 
 
 def test_a_failed_call_is_scored_as_remembering_nothing() -> None:
-    row = {"error": "ProviderError", "shown": []}
+    row: dict[str, object] = {"error": "ProviderError", "shown": []}
     assert memory_eval.correct(_case(actions=("noop",)), row)
     assert not memory_eval.correct(_case(actions=("add",)), row)
 
 
 def test_an_add_takes_production_s_default_dependency() -> None:
-    row = {"error": None, "action": "add", "content": "x", "anchor": None, "shown": []}
+    row: dict[str, object] = {
+        "error": None,
+        "action": "add",
+        "content": "x",
+        "anchor": None,
+        "shown": [],
+    }
     assert memory_eval.correct(_case(actions=("add",), anchors=("general",)), row)
     assert not memory_eval.correct(_case(actions=("add",), anchors=("major",)), row)
 

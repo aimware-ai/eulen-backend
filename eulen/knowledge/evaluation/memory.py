@@ -357,14 +357,14 @@ def validate(gold: MemoryGold) -> None:
     if len(set(query_ids)) != len(query_ids):
         raise MemoryGoldError("query ids are not unique")
     for query in gold.queries:
-        persona = by_persona.get(query.persona)
-        if persona is None:
+        owner = by_persona.get(query.persona)
+        if owner is None:
             raise MemoryGoldError(f"{query.id} names an unknown persona")
         if query.language not in LANGUAGES:
             raise MemoryGoldError(f"{query.id}: unknown language")
-        if query.crosslingual == (query.language == persona.language):
+        if query.crosslingual == (query.language == owner.language):
             raise MemoryGoldError(f"{query.id}: slice disagrees with the languages")
-        own = {fact.id for fact in persona.facts}
+        own = {fact.id for fact in owner.facts}
         if not query.relevant or not set(query.relevant) <= own:
             raise MemoryGoldError(f"{query.id} labels a fact its student does not hold")
     case_ids = [case.id for case in gold.cases]
