@@ -443,9 +443,9 @@ def test_the_shipped_record_describes_the_configuration_this_product_declares() 
         record["model"],
         record["service_tier"],
     )
-    assert declared["INFERENCE_PROVIDER"] == record["provider"]
-    assert declared["INFERENCE_MODEL"] == record["model"]
-    assert declared["INFERENCE_SERVICE_TIER"] == record["service_tier"]
+    assert declared["inference_provider"] == record["provider"]
+    assert declared["inference_model"] == record["model"]
+    assert declared["inference_service_tier"] == record["service_tier"]
 
 
 def test_the_committed_measurement_states_what_it_ran_under() -> None:
