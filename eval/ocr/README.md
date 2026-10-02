@@ -19,10 +19,12 @@ INGESTION_OCR_HANDWRITING_ACCEPTED=true
 ```
 
 **Azure AI Document Intelligence, `prebuilt-layout`, API version `2024-11-30`.** Five engines
-were scored on `acceptance-v1` — 86 cases, both languages, all three modalities, report
-fingerprint `32c80874da5d` — and the run is in `acceptance-v1/report.json`. Text fidelity is
-`1 - normalised character edit distance`; reading order is LCS over token streams; table is
-cell recall.
+were scored on the original `acceptance-v1` — 86 cases, both languages, all three modalities,
+report fingerprint `32c80874da5d`. **The set has since been extended to 120 cases** across ten
+buckets, every case labelled `native-digital` or `scan`, and the adopted engine re-scored over
+it (fingerprint `145f3790a858`); that run is now in `acceptance-v1/report.json` and is the one to
+quote. Text fidelity is `1 - normalised character edit distance`; reading order is LCS over token
+streams; table is cell recall.
 
 | | `rapidocr` | `easyocr` | `paddleocr` | `paddleocr-vl` | **`azure-document-intelligence`** |
 |---|---|---|---|---|---|
@@ -38,6 +40,48 @@ cell recall.
 | seconds/page | 1.92 | 12.70 | 27.36 | 12.16 | 8.66 |
 | cost/page | — | — | — | $0.00011 | — |
 | rectangles (§10.4) | yes | yes | yes | **no** | **yes** |
+
+### The acceptance re-run — 120 cases, capture-labelled (2026-09-30)
+
+The corpus was extended to ten buckets (below) and **every case labelled by capture** —
+`native-digital` or `scan` — so a page read from a text layer is never averaged into one read
+from paper (§10.3.2). The adopted engine was re-scored over all **120 cases: 0 failures,
+4.98 s/page**:
+
+| language | modality | text fidelity | 95% interval | n |
+|---|---|---|---|---|
+| ar | typeset | 0.929 | [0.905, 0.951] | 44 |
+| ar | handwritten | 0.848 | [0.785, 0.897] | 28 |
+| ar | table (cells) | 0.695 | [0.607, 0.784] | 10 |
+| en | typeset | 0.582 | [0.520, 0.647] | 12 |
+| en | handwritten | 0.808 | [0.667, 0.938] | 16 |
+| en | table (cells) | 0.549 | [0.415, 0.664] | 10 |
+
+**The handwriting bar is 0.808** — the *worse* of ar 0.848 and en 0.808, because §22.1 makes the
+languages equal — and it clears the 0.75 floor.
+
+**The capture split, which is why the label exists.** Capture on its own is confounded by
+modality: the born-digital cases are typeset and table pages while the scans include handwriting,
+so the report crosses capture with modality. Arabic typeset exists under **both** captures:
+
+| capture | ar typeset fidelity | 95% interval | n |
+|---|---|---|---|
+| `native-digital` | **0.972** | [0.960, 0.981] | 12 |
+| `scan` | **0.913** | [0.882, 0.941] | 32 |
+
+**The intervals do not overlap.** Recognising a genuine scan of an Arabic academic page costs
+about **6 fidelity points** against reproducing a born-digital one, and that gap *is* the
+capability §7.6 sells when it accepts a photographed page — the number §33.1 item 1's capture
+standard exists to protect, and the reason a mean over both would have been the wrong headline.
+
+**Statistics.** Every cell carries its `n` and a seeded 2,000-resample percentile bootstrap
+interval (`bakeoff.bootstrap_interval`), so a difference can be read against its sampling error
+rather than against zero. The original run's one failure was an oversized phone photograph; the
+extended set's English pages do not include it.
+
+**Where the corpus came from, and what could not be used**, is
+`doc/ARABIC_OCR_CORPUS_SOURCING.md`: e-Marefa's subscription text is excluded as impossible to
+reproduce lawfully, and Arcif frames the Arabic journals and disciplines the buckets represent.
 
 Four findings decided it, and only the first is a ranking.
 
@@ -128,7 +172,9 @@ Stated here rather than left to be discovered:
    than 4 MB. That is the **F0 free tier's** input cap, not the service's — S0 allows 500 MB —
    but it scores zero, which is why English typeset reads 0.533 rather than the 0.581 the other
    eleven pages average. `paddleocr-vl` failed the same page for the same reason, and the local
-   engines only survived it by downscaling to 4000 pixels first.
+   engines only survived it by downscaling to 4000 pixels first. **The extended re-run scores
+   0 failures out of 120** — the English pages it draws do not include that photograph, so the
+   cap is real but is not currently exercised.
 2. **English is its weaker language, and `paddleocr-vl` beats it there.** English typeset
    0.533 against 0.619, English handwriting 0.808 against 0.968 — phone photographs of printed
    pages and IAM lines. Arabic is unaffected and §22.1's equality is satisfied in the direction
@@ -185,18 +231,27 @@ versioned API rather than a community checkpoint on an aggregator.
 
 ## Where the corpus comes from
 
-`tools/ocr_corpus.py` assembles it from public datasets — seven buckets, balanced across both
-languages and all three modalities that §33.1 item 1 requires:
+`tools/ocr_corpus.py` assembles it from public datasets — ten buckets, balanced across both
+languages and all three modalities that §33.1 item 1 requires. **The sourcing decision behind
+them, including why e-Marefa's subscription text is excluded and how Arcif frames the Arabic
+academic journals they represent, is `doc/ARABIC_OCR_CORPUS_SOURCING.md`:**
 
-| bucket | n | dataset | why |
-|---|---|---|---|
-| `ar-digital` | 12 | `ahmedheakl/arocrbench_hindawi` | clean born-digital MSA typesetting |
-| `ar-scanned` | 10 | `ahmedheakl/arocrbench_historicalbooks` | degraded print, the book-library case |
-| `ar-tables` | 10 | `ahmedheakl/arocrbench_tables` | real Arabic table cells |
-| `ar-handwritten` | 16 | `ahmedheakl/arocrbench_khatt` | Arabic handwriting, §7.6's distinct capability |
-| `en-typeset` | 12 | `getomni-ai/ocr-benchmark` | English documents, incl. phone captures |
-| `en-tables` | 10 | `getomni-ai/ocr-benchmark` | English table cells |
-| `en-handwritten` | 16 | `Teklia/IAM-line` | English handwriting |
+| bucket | n | dataset | capture | why |
+|---|---|---|---|---|
+| `ar-digital` | 12 | `ahmedheakl/arocrbench_hindawi` | `native-digital` | clean born-digital MSA typesetting |
+| `ar-scanned` | 10 | `ahmedheakl/arocrbench_historicalbooks` | `scan` | degraded print, the book-library case |
+| `ar-print` | 12 | `ahmedheakl/arocrbench_arabicocr` | `scan` | Arabic print at region scale, a second collection |
+| `ar-history` | 10 | `ahmedheakl/arocrbench_historyar` | `scan` | historical print, Arcif's humanities/history |
+| `ar-tables` | 10 | `ahmedheakl/arocrbench_tables` | `native-digital` | real Arabic table cells |
+| `ar-handwritten` | 16 | `ahmedheakl/arocrbench_khatt` | `scan` | Arabic handwriting, §7.6's distinct capability |
+| `ar-handwritten-paragraph` | 12 | `ahmedheakl/arocrbench_khattparagraph` | `scan` | handwriting at paragraph rather than line scale |
+| `en-typeset` | 12 | `getomni-ai/ocr-benchmark` | `scan` | English documents, incl. phone captures |
+| `en-tables` | 10 | `getomni-ai/ocr-benchmark` | `scan` | English table cells |
+| `en-handwritten` | 16 | `Teklia/IAM-line` | `scan` | English handwriting |
+
+**Every case declares its `capture`** — `native-digital` or `scan` — and the report never
+averages across it. The label is provenance, set by the bucket rather than inferred from an
+image, and it travels into `cases.json` beside each case's pixel `sha256`.
 
 **Every Arabic bucket is KITAB-Bench**, which is the first asset §33.1 item 1 names —
 `arocrbench_*` are its published components (ACL 2025). Two of the four assets it names are
@@ -230,26 +285,33 @@ assets out somewhere else.
 ```json
 {
   "name": "acceptance-v1",
+  "sourcing": "doc/ARABIC_OCR_CORPUS_SOURCING.md",
   "cases": [
     {
       "id": "ar-scanned-004",
       "language": "ar",
       "modality": "typeset",
+      "capture": "scan",
       "source": "pages/ar-scanned-004.png",
+      "sha256": "<the digest of the PNG's own bytes>",
       "truth": "الميتوكوندريا هي موقع الفسفرة التأكسدية في الخلايا حقيقية النواة."
     },
     {
       "id": "ar-handwritten-002",
       "language": "ar",
       "modality": "handwritten",
+      "capture": "scan",
       "source": "pages/ar-handwritten-002.png",
+      "sha256": "...",
       "truth": "..."
     },
     {
       "id": "ar-tables-001",
       "language": "ar",
       "modality": "table",
+      "capture": "native-digital",
       "source": "pages/ar-tables-001.png",
+      "sha256": "...",
       "truth": "...",
       "truth_rows": [["العنصر", "الرمز"], ["هيدروجين", "H"]]
     }
@@ -325,7 +387,9 @@ The published run spent **$0.0094** in total, all of it on `paddleocr-vl`. The a
 was scored on the **F0 free tier**, which allows 500 pages a month and bills nothing, so its
 measured cost per page in that report is zero and is *not* the production figure. Production is
 S0 at **$10 per 1,000 pages** for `prebuilt-layout` — the number §18.9 Group C carries, against
-a corpus counted in `BatchReport.ocr_pages`. The local engines' zero is a measured answer rather
+a corpus counted in `BatchReport.ocr_pages`. **The 2026-09-30 re-run ran on the billed S0
+resource**, so the same pricing applies to it: 120 acceptance pages plus a 57-page capture sweep
+is $1.77 at the catalogued rate, and the ledger files both against `activity = ocr_bakeoff`. The local engines' zero is a measured answer rather
 than a missing one: their marginal cost is CPU on a machine the ingestion image already pays
 for, which the seconds-per-page column prices instead.
 

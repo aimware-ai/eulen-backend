@@ -518,7 +518,7 @@ Every section of `EULEN_BACKEND_ARCHITECTURE.md` maps to at least one phase. Thi
 
 | §33 item | Phase | Note |
 |---|---|---|
-| 33.1/1 Arabic OCR acceptance gate | **9** | Gates the engine choice. **Scan capture quality is the irreversible variable and should be standardised by the operation before the first university** — a re-OCR is only compute, since page images are retained |
+| 33.1/1 Arabic OCR acceptance gate | **9** | Gates the engine choice. **Scan capture quality is the irreversible variable and should be standardised by the operation before the first university** — a re-OCR is only compute, since page images are retained. Both halves are now implemented: the engine decision and the measured corpus are recorded in `eval/ocr/README.md`, the capture standard is `eulen/knowledge/ingestion/capture.py` with its evidence in `eval/ocr/capture-quality-v1/report.json`, and the corpus's sourcing (why e-Marefa is excluded, how Arcif frames it) is `doc/ARABIC_OCR_CORPUS_SOURCING.md` |
 | ~~33.1/2 `w_aux` calibration~~ | **Superseded 2026-09-27** | Auxiliary calls are charged exactly; hold calibration replaces it (§18.5) |
 | 33.1/3 256K load test | **12** | Assembler runs a lower practical budget until then |
 | 33.1/4 Prefix-cache measurement | **12** | Blocks nothing; the discipline is free either way |

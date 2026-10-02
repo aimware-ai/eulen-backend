@@ -409,7 +409,7 @@ item is only "settled" where something was measured.
 
 | # | Status | Result | Evidence |
 |---|---|---|---|
-| 1 — OCR gate | **Settled**; standing input outstanding | Azure Document Intelligence adopted: ar typeset 0.931, handwriting bar 0.793 ≥ 0.75, 1/86 failed. The Jordanian scans and ~10 digital Arabic PDFs are not in the set — produced by the scanning operation, non-gating by decision (limitation 3) | `eval/ocr/README.md`, `acceptance-v1/report.json` |
+| 1 — OCR gate | **Settled**; standing input outstanding | Azure Document Intelligence adopted: ar typeset 0.931, handwriting bar 0.793 ≥ 0.75, 1/86 failed. English is its weaker language and is recorded rather than hidden; both are split by `capture` (native-digital vs scan) with a 95% bootstrap interval per cell. The corpus's sourcing is recorded in `doc/ARABIC_OCR_CORPUS_SOURCING.md` — e-Marefa's subscription text is excluded as non-reproducible, Arcif frames the journal selection. The Jordanian scans and ~10 digital Arabic PDFs are not in the set — produced by the scanning operation, non-gating by decision | `eval/ocr/README.md`, `acceptance-v1/report.json`, `doc/ARABIC_OCR_CORPUS_SOURCING.md` |
 | 2 — `w_aux` | **Superseded 2026-09-27** — auxiliary calls are charged exactly (§18.6). Before that: **re-measured 2026-09-22; the whole credit model with it** | Superseded the 2026-09-11 calibration, which read `credit_ledger` and could therefore see only **half** the auxiliary work — the memory-lifecycle judge settles after the turn and never reaches that row. 324 multi-turn threads, both languages, all three dials, §25.2's per-call stream collected in process: auxiliary **$0.000597/turn**, `CREDIT_WEIGHT_AUXILIARY` **1.2 → 0.8075**. The same run re-pegged the credit itself: the unit was **4.25× too low** and the Medium/High multipliers roughly double, so every weight, `CREDIT_COST_USD` and every tier capacity moved. **Delivered turns per window are unchanged** — see the section below | `eval/economics/REPORT.md`, `calibration.json`, `calls.jsonl`, `turns.jsonl` |
 | 3 — 256K | **Measured at the input point; semaphore still open** | 262,144-token prompts: **200/200 requests, 0 failures** (100 at concurrency 1, 100 at 8). p50 13.4 s / 12.8 s, TTFT p50 ≈12 s; estimate reconciled at +1.94%. The earlier "Settled" read a 23,086-token run as the ceiling — see the section below. **Not** a semaphore measurement (two levels cannot show a knee), so §20.2 stays on the provider's published limit | `eval/launch/load_test_256k/` |
 | 4 — prefix cache | **Settled** | 62.4% of Council input cached; cached input $0.015/M; **46.8%** of a fan-out's input cost saved. `INFERENCE_INPUT_PRICE_PER_MILLION` corrected 0.08 → **0.06**, the published rate | `eval/launch/prefix_cache.json`, `deepinfra_cached_pricing.json` |
@@ -418,6 +418,81 @@ item is only "settled" where something was measured.
 | 7 — web-search provider | **Settled 2026-09-17; Brave primary, Tavily secondary** | 400 paired discovery calls, 50 Arabic + 50 English, two arms. Arabic `rung_yield` **saturated** (0.92–1.00) so the primary metric did not decide (+0.080 [+0.020, +0.160], under the pre-registered 0.15 bar); Tier 2 unavailable (no inference credential); **Arabic p95 decided it — Brave 728 ms vs Tavily 4,531 ms, 6.2×**. `reachable_at_3` +0.580 [+0.340, +0.820] corroborates. Brave is also cheaper ($0.0050/call flat vs $0.008 PAYG). Cost of the run: $0 (inside both free allowances). **Legal/commercial check cleared 2026-09-17 — both providers COMPATIBLE, no remaining precondition:** Brave attribution is *optional* (ToS 1 Sep 2026 §3(d)) and §10.10's cache is permitted because it holds fetched page text, not Search Results. **Internal-only:** Tavily ToS §3.2(x) bars disclosing its performance figures to third parties — do not publish the numbers in this row | `eval/launch/websearch_provider.json`, `eval/websearch/raw-v1.jsonl` (URLs hashed) |
 | 8 — language threshold | **Settled; 0.25 stands** | Zero errors at 0.25 on 216 gold records; clean interval 0.01–0.67. 59 of 150 live DOAJ "Arabic" records (39.3%) are not Arabic, all rejected | `eval/launch/language_threshold.json` |
 | 9 — OpenAlex | **Settled; stay metered** | 0.88 academic consultations per turn (187/212, counted); the $1/day allowance covers ~34,500 turns a month, so the snapshot cannot win on cost at launch volume | `eval/launch/openalex_metered_vs_snapshot.json` |
+
+### Capture quality — the acquisition standard (§33.1 item 1)
+
+**Why it exists.** §33.1 item 1 names scan capture quality the irreversible variable of the whole
+book-library programme: a wrong OCR engine costs re-OCR compute because the page images are
+retained (§4.3), while a poorly captured corpus is a re-scan or a permanently degraded index. So
+the standard is set **before the first university is scanned**, and it is a measurement rather
+than a preference.
+
+**The standard** is `eulen/knowledge/ingestion/capture.py`. `capture.assess(bytes)` returns a
+`Verdict` — `accept`, `retry` or `reject` — and the reasons behind it, from five locally computed
+signals: resolution (long and short edge in pixels), contrast, sharpness, underexposure, and — for
+lossy formats only — bytes-per-pixel as a compression proxy. `capture.measure(bytes)` returns the
+metrics alone. Nothing here needs the network or a model; it runs on bytes already in the process.
+
+**Every threshold is measured, not chosen.** `tools/ocr_capture_quality.py` degrades the densest
+Arabic pages along each axis — resolution, JPEG compression, skew, contrast, blur and
+underexposure — scores the adopted engine's text fidelity at every level, and writes the curves to
+`eval/ocr/capture-quality-v1/report.json`. Each constant in `capture.py` is the strictest level
+that still clears `capture.FIDELITY_FLOOR` (0.75, the same floor §10.3.4 sets for handwriting).
+Re-derive them when the corpus changes:
+
+```
+uv run --group ingest python -m tools.ocr_capture_quality \
+    --set eval/ocr/acceptance-v1 --out eval/ocr/capture-quality-v1/report.json
+```
+
+The measured values, and the curve each was read off (densest Arabic pages, n=3, 0 failures):
+
+| threshold | value | curve |
+|---|---|---|
+| `MINIMUM_LONG_EDGE_PIXELS` | 350 | 0.981 @700px → **0.921 @350** → 0.643 @250 |
+| `MINIMUM_SHORT_EDGE_PIXELS` | 250 | derived: 350 × A4 aspect (0.707) |
+| `MINIMUM_CONTRAST` | 0.0071 | 0.984 → 0.982 @factor 0.2 → **0.935 @0.05**, no collapse |
+| `MINIMUM_SHARPNESS` | 391 | 0.984 @r0 → 0.975 @r1 → **0.882 @r2** → 0.373 @r3 |
+| `MINIMUM_BYTES_PER_PIXEL` | 0.034 | 0.983 @q95 → 0.967 @q20 → **0.878 @q5** → 0.678 @q1 (lossy only) |
+
+**Three axes produced no threshold, and that is the finding rather than a gap.** Skew held at
+10°, underexposure held at 20% brightness, and contrast held at factor 0.05 — the engine reads
+through all three. So the standard *reports* those metrics and refuses nothing for them; a floor
+drawn where a curve never fell would be an arbitrary number, which is what §33.1 item 1's own
+insistence on standardising capture quality is meant to avoid. The whole experiment costs about
+**$0.57** on the production S0 tier (57 pages at $10/1,000).
+
+**Acquisition requirements for the scanning operation.** These are the ask of the operator, and
+each maps to a check the standard applies:
+
+1. **Resolution** — scan or photograph so the page's long edge clears the floor in `capture.py`
+   (well above the pipeline's own 200-DPI render, so the render never becomes the limiting
+   factor). Do not upscale a smaller capture to pass: an upscale adds pixels and no information,
+   and the sharpness check sees through it.
+2. **Framing and orientation** — the page fills the frame, upright. EXIF orientation is applied
+   automatically, but a capture that arrives rotated *and* cropped loses content at the edge.
+3. **Lighting and contrast** — even, diffuse light; no shadow across the page, no flash hotspot.
+   Measured, the engine reads through all three (contrast to factor 0.05, underexposure to 20%
+   brightness with fidelity intact), so the standard reports the metrics and refuses on none of
+   them — the ask stands for legibility and for the human reading the page, not as a gate.
+4. **Focus** — worth an explicit instruction because it is invisible to every size check: a large
+   out-of-focus capture passes every dimension and reads as nothing, so the sharpness floor is
+   the one that catches it.
+5. **Compression** — lossless (PNG/TIFF) or high-quality JPEG. A lossy capture is checked against
+   a bytes-per-pixel floor; a lossless one is not, because flat paper compresses to almost
+   nothing without losing a character.
+
+**Boundaries of preprocessing.** The ingestion path corrects orientation from EXIF and strips
+metadata; it does **not** deskew, descreen, binarise or resample a page that clears the resolution
+floor. Each is destructive and its effect on recognition was never measured, and §10.3.2's branch
+means a born-digital page never reaches the OCR path to be damaged by one. A capture that needs
+those transforms is a capture to re-acquire — which is what `retry` says.
+
+**Where it is applied, and where it deliberately is not.** The standard governs the **scanning
+operation's acquisition**, which is where §33.1 item 1 puts the irreversible decision. It is
+**not** wired as a hard gate on a student's upload: refusing a student's photo at the door is a
+user-visible product change, and §8.2 keeps that with the founders rather than in this change. The
+assessment is available to any caller that wants it.
 
 ### The prefix cache — region B reordered, 2026-09-22
 

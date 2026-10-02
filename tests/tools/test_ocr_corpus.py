@@ -14,6 +14,7 @@ they are the layer where a silent corruption becomes a visible assertion.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 import time
@@ -23,6 +24,7 @@ from typing import Any
 
 import pytest
 
+from eulen.knowledge.ingestion.bakeoff import Capture
 from tools import ocr_corpus
 from tools.ocr_corpus import (
     BUCKETS,
@@ -450,3 +452,63 @@ def test_a_corpus_that_could_not_be_built_is_unrunnable_rather_than_empty(
 
     assert code == ocr_corpus.EXIT_UNRUNNABLE
     assert "could not be built" in capsys.readouterr().err
+
+
+# ------------------------------------------------------------------------ capture ---
+
+
+def test_every_bucket_declares_a_capture_the_harness_understands() -> None:
+    """The report never averages across `Capture` (§10.3.2), so a bucket whose label the
+    harness cannot parse would break the one split the corpus exists to make."""
+    for bucket in BUCKETS:
+        assert bucket.capture in {capture.value for capture in Capture}
+
+
+def test_both_captures_are_present_among_the_buckets() -> None:
+    """A corpus with no born-digital pages could not tell reproduction from recognition, and one
+    with no scans could not describe the case Eulen actually accepts (§7.6)."""
+    declared = {bucket.capture for bucket in BUCKETS}
+
+    assert declared == {Capture.NATIVE_DIGITAL.value, Capture.SCAN.value}
+
+
+def test_a_case_carries_its_capture_and_the_digest_of_its_pixels(tmp_path: Path) -> None:
+    """The capture travels from the bucket; the digest ties a scored row to the exact bytes,
+    one layer below the case-set fingerprint."""
+    pages = tmp_path / "pages"
+    pages.mkdir()
+    cases: list[dict[str, Any]] = []
+    rows = [{"text": ARABIC, "image": _image()}]
+
+    taken, _ = _fill(_bucket(capture="native-digital"), pages, cases, _loader(rows))
+
+    assert taken == 1
+    assert cases[0]["capture"] == "native-digital"
+    written = (pages / "ar-test-000.png").read_bytes()
+    assert cases[0]["sha256"] == hashlib.sha256(written).hexdigest()
+
+
+def test_a_case_with_no_declared_capture_is_a_scan(tmp_path: Path) -> None:
+    """The default is the conservative one, matching `bakeoff.Case.capture`."""
+    pages = tmp_path / "pages"
+    pages.mkdir()
+    cases: list[dict[str, Any]] = []
+
+    _fill(_bucket(), pages, cases, _loader([{"text": ARABIC, "image": _image()}]))
+
+    assert cases[0]["capture"] == "scan"
+
+
+def test_the_build_records_where_its_sourcing_decision_is_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reader of a case set must be able to find the reasoning without searching, and a
+    future bucket change has to be measured against the document the set names."""
+    module = types.ModuleType("datasets")
+    module.load_dataset = _loader([{"text": ARABIC, "image": _image()}])  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "datasets", module)
+
+    document = ocr_corpus.build(tmp_path / "acceptance-test", buckets=(_bucket(),))
+
+    assert document["sourcing"] == ocr_corpus.SOURCING_FILE
+    assert (Path(ocr_corpus.SOURCING_FILE)).name == "ARABIC_OCR_CORPUS_SOURCING.md"

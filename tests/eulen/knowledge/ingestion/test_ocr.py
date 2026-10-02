@@ -129,6 +129,47 @@ def test_bytes_that_are_not_an_image_are_refused() -> None:
         single_image(b"certainly not an image")
 
 
+def _oriented_photo(width: int, height: int, orientation: int) -> bytes:
+    """A real JPEG carrying an EXIF orientation tag, as a phone writes one."""
+    from PIL import Image
+
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    buffer = io.BytesIO()
+    Image.new("RGB", (width, height), (255, 255, 255)).save(buffer, format="JPEG", exif=exif)
+    return buffer.getvalue()
+
+
+def test_a_rotated_phone_capture_is_turned_upright_before_ocr() -> None:
+    """§7.6 accepts phone captures, and a phone records its rotation in EXIF.
+
+    Read without transposing, an `Orientation=6` photograph reaches the engine sideways and OCR
+    returns nothing or confident nonsense — a capture-quality failure produced by the ingestion
+    path rather than by the capture, and one §33.1 item 1's orientation requirement names.
+    """
+    image = single_image(_oriented_photo(60, 30, 6))
+
+    assert (image.width, image.height) == (30, 60)
+
+
+def test_an_upright_capture_is_unchanged() -> None:
+    image = single_image(_oriented_photo(60, 30, 1))
+
+    assert (image.width, image.height) == (60, 30)
+
+
+def test_a_capture_carries_no_metadata_onto_the_bytes_that_leave_for_a_hosted_engine() -> None:
+    """Data minimisation: a phone capture's EXIF — its GPS and device model — is document
+    metadata the OCR operation does not need, and none of it may travel on the PNG."""
+    from PIL import Image
+
+    content = single_image(_oriented_photo(60, 30, 6)).content
+
+    with Image.open(io.BytesIO(content)) as opened:
+        assert not opened.getexif()
+        assert "exif" not in opened.info
+
+
 # ------------------------------------------------------------- handwriting capability ---
 
 

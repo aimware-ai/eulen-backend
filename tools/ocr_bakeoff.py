@@ -61,6 +61,7 @@ from eulen.analytics.activity import Activity
 from eulen.knowledge.ingestion.bakeoff import (
     DEFAULT_GROUNDING_LIMIT,
     DEFAULT_HANDWRITING_FLOOR,
+    Capture,
     Case,
     CaseSet,
     Modality,
@@ -98,6 +99,7 @@ def load_cases(directory: Path) -> CaseSet:
                 truth_rows=tuple(
                     tuple(str(cell) for cell in row) for row in entry.get("truth_rows") or ()
                 ),
+                capture=Capture(str(entry.get("capture") or Capture.SCAN.value)),
             )
             for entry in document["cases"]
         ),
@@ -171,6 +173,22 @@ def report_lines(report: RunReport) -> list[str]:
                     f"  {language} {modality.value:<12} order={order:.3f} "
                     f"fidelity={fidelity:.3f} table={table:.3f} (n={len(selected)})"
                 )
+        for capture in Capture:
+            for modality in Modality:
+                for language in ("ar", "en"):
+                    selected = engine.by(language=language, modality=modality, capture=capture)
+                    if not selected:
+                        continue
+                    low, high = engine.interval(
+                        "text_fidelity", language=language, modality=modality, capture=capture
+                    ) or (0.0, 0.0)
+                    mean = engine.mean(
+                        "text_fidelity", language=language, modality=modality, capture=capture
+                    )
+                    lines.append(
+                        f"  {language} {capture.value:<14} {modality.value:<12} "
+                        f"fidelity={mean:.3f} [{low:.3f}, {high:.3f}] (n={len(selected)})"
+                    )
         valid = engine.grounded("valid")
         if valid is None:
             lines.append(

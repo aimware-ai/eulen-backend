@@ -288,15 +288,25 @@ opposite latency, quality and cost profiles:
   `pdfplumber` as the measurement harness and a report that records the winner
   with its numbers.
 - **The gate was run, and it picked Azure AI Document Intelligence** —
-  `eval/ocr/acceptance-v1`, 86 cases, both languages, all three modalities.
-  Fourteen engines were scored; the adopted one reads Arabic typeset at 0.931
-  character fidelity against the previous default's 0.722, Arabic handwriting at
-  0.794 against 0.386, and is the **only engine ever to clear §7.6's handwriting
-  bar** — which is the *worse* of the two languages against a 0.75 floor, because
-  §22.1 makes them equal. Adopting it cost a settings value, an adapter and a
-  move between dependency groups; the pipeline did not change, which is the
-  property the engine-agnostic design was built to buy. `eval/ocr/README.md`
-  records the run, the losers and the four limitations the numbers carry.
+  `eval/ocr/acceptance-v1`, both languages, all three modalities, every case
+  labelled `native-digital` or `scan` so a page read from a text layer is never
+  averaged into one read from paper. Fourteen engines were scored; the adopted one
+  reads Arabic typeset at 0.931 character fidelity against the previous default's
+  0.722, Arabic handwriting at 0.793 against 0.386, and is the **only engine ever to
+  clear §7.6's handwriting bar** — which is the *worse* of the two languages
+  against a 0.75 floor, because §22.1 makes them equal. Adopting it cost a settings
+  value, an adapter and a move between dependency groups; the pipeline did not
+  change, which is the property the engine-agnostic design was built to buy.
+  `eval/ocr/README.md` records the run, the losers and the limitations the numbers
+  carry, and `doc/ARABIC_OCR_CORPUS_SOURCING.md` records where the corpus came from
+  — including why e-Marefa's subscription text is excluded as non-reproducible and
+  how Arcif frames the Arabic academic journals it represents.
+- **A measured capture-quality standard** (`eulen/knowledge/ingestion/capture.py`,
+  §33.1 item 1). §33.1 item 1 calls scan capture quality the irreversible variable of
+  the book-library programme; the standard applies locally — resolution, contrast,
+  sharpness, underexposure and lossy-format compression — before any hosted call, and
+  each threshold is read off the degradation curves in
+  `eval/ocr/capture-quality-v1/report.json` rather than chosen.
 - **`(document_id, page, bbox)` on every paginated chunk** (§10.4), with the
   structural parser's PDF points and the OCR engine's image pixels reconciled
   into one space, and a chunk that never spans a page break.

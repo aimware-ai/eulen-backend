@@ -126,7 +126,12 @@ class _Service:
 
     def begin_analyze_document(self, model_id: str, body: Any, **kwargs: Any) -> _Poller:
         self.calls.append(
-            {"model_id": model_id, "bytes": body.bytes_source, "key": self.credential.key}
+            {
+                "model_id": model_id,
+                "bytes": body.bytes_source,
+                "key": self.credential.key,
+                "kwargs": kwargs,
+            }
         )
         answer = self.results.pop(0) if self.results else _analysis()
         if isinstance(answer, Exception):
@@ -267,6 +272,24 @@ def test_the_measured_model_and_the_pinned_api_version_are_what_is_sent(
     assert service.constructed[0]["api_version"] == API_VERSION
     assert service.calls[0]["model_id"] == ANALYSIS_MODEL == "prebuilt-layout"
     assert service.calls[0]["bytes"] == page.content
+
+
+def test_nothing_but_the_page_pixels_is_sent_to_the_service(service: _Service) -> None:
+    """Data minimisation, held at the request rather than promised in prose.
+
+    Hosted OCR is approved on the condition that only what the operation needs may leave the
+    system, and what it needs is the image and the pinned model. A later change that attached a
+    filename, a `locale`, a page range or a document URL would move content or metadata out of
+    the process, and this is the assertion that would fail.
+    """
+    page = _page()
+
+    _engine().recognise((page,))
+
+    call = service.calls[0]
+    assert call["bytes"] == page.content
+    assert call["kwargs"] == {}
+    assert call["model_id"] == ANALYSIS_MODEL
 
 
 def test_one_analysis_per_rendered_page(service: _Service) -> None:

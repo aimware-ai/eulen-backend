@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from eulen.knowledge.ingestion.bakeoff import Modality
+from eulen.knowledge.ingestion.bakeoff import Capture, Modality
 from eulen.knowledge.ingestion.ocr import RAPIDOCR_ENGINE
 from tests.eulen.knowledge.ingestion.conftest import png
 from tools import ocr_bakeoff
@@ -71,6 +71,44 @@ def test_a_case_set_loads_with_paths_relative_to_its_own_directory(case_set: Pat
     assert len(loaded.cases) == 3
     assert loaded.cases[0].source.parent == case_set
     assert loaded.cases[0].source.exists()
+
+
+def test_a_case_loads_its_capture_and_a_silent_one_is_a_scan(tmp_path: Path) -> None:
+    """`capture` travels from `cases.json`, and a set old enough not to carry it defaults to the
+    conservative label — a scan scored as born-digital would hide a capture artefact inside the
+    easier number."""
+    directory = tmp_path / "capture"
+    directory.mkdir()
+    (directory / "page.png").write_bytes(png())
+    (directory / ocr_bakeoff.CASES_FILE).write_text(
+        json.dumps(
+            {
+                "cases": [
+                    {
+                        "id": "ar-1",
+                        "language": "ar",
+                        "modality": Modality.HANDWRITTEN.value,
+                        "source": "page.png",
+                        "truth": TRUTH,
+                        "capture": Capture.NATIVE_DIGITAL.value,
+                    },
+                    {
+                        "id": "en-1",
+                        "language": "en",
+                        "modality": Modality.TYPESET.value,
+                        "source": "page.png",
+                        "truth": TRUTH,
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    loaded = ocr_bakeoff.load_cases(directory)
+
+    assert loaded.cases[0].capture is Capture.NATIVE_DIGITAL
+    assert loaded.cases[1].capture is Capture.SCAN
 
 
 def test_a_missing_set_is_unrunnable_rather_than_a_failed_engine(tmp_path: Path) -> None:

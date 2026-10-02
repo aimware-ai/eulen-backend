@@ -1,32 +1,35 @@
 {
   "case_set": "acceptance-v1",
-  "fingerprint": "32c80874da5d94acf3a856df01cab8d4de29e3e44f7d868ab877111ec8f8d7eb",
-  "started_at": "2026-09-02T22:53:08.403408+00:00",
+  "fingerprint": "145f3790a8582895b2e7444b6b611b7f7d3cb1278690104f01a7f0307f9b7c8f",
+  "started_at": "2026-09-30T02:03:13.255951+00:00",
   "activity": "ocr_bakeoff",
   "handwriting_floor": 0.75,
+  "grounding_reference": null,
+  "grounding_limit": 6,
   "engines": [
     {
       "engine": "azure-document-intelligence",
       "activity": "ocr_bakeoff",
-      "pages": 86,
-      "seconds": 745.0527650999993,
+      "pages": 120,
+      "seconds": 597.5498073999988,
       "cost_usd": 0.0,
       "input_tokens": 0,
       "output_tokens": 0,
-      "failures": 1,
-      "seconds_per_page": 8.663,
+      "failures": 0,
+      "seconds_per_page": 4.98,
       "cost_per_page_usd": 0.0,
       "clears_handwriting": true,
+      "grounding": null,
       "summary": {
         "ar": {
           "typeset": {
-            "reading_order": 0.7516,
-            "text_fidelity": 0.9308,
+            "reading_order": 0.7417,
+            "text_fidelity": 0.9287,
             "table_structure": 0.0
           },
           "handwritten": {
-            "reading_order": 0.425,
-            "text_fidelity": 0.7928,
+            "reading_order": 0.5664,
+            "text_fidelity": 0.8481,
             "table_structure": 0.0
           },
           "table": {
@@ -37,8 +40,8 @@
         },
         "en": {
           "typeset": {
-            "reading_order": 0.4651,
-            "text_fidelity": 0.5332,
+            "reading_order": 0.4903,
+            "text_fidelity": 0.5817,
             "table_structure": 0.0
           },
           "handwritten": {
@@ -47,9 +50,222 @@
             "table_structure": 0.0
           },
           "table": {
-            "reading_order": 0.4531,
-            "text_fidelity": 0.5486,
-            "table_structure": 0.9651
+            "reading_order": 0.4529,
+            "text_fidelity": 0.5495,
+            "table_structure": 0.9646
+          }
+        }
+      },
+      "counts": {
+        "ar": {
+          "typeset": 44,
+          "handwritten": 28,
+          "table": 10
+        },
+        "en": {
+          "typeset": 12,
+          "handwritten": 16,
+          "table": 10
+        }
+      },
+      "intervals": {
+        "ar": {
+          "typeset": {
+            "reading_order": [
+              0.662,
+              0.8166
+            ],
+            "text_fidelity": [
+              0.9045,
+              0.9507
+            ],
+            "table_structure": [
+              0.0,
+              0.0
+            ]
+          },
+          "handwritten": {
+            "reading_order": [
+              0.4656,
+              0.6577
+            ],
+            "text_fidelity": [
+              0.7854,
+              0.8965
+            ],
+            "table_structure": [
+              0.0,
+              0.0
+            ]
+          },
+          "table": {
+            "reading_order": [
+              0.6585,
+              0.8775
+            ],
+            "text_fidelity": [
+              0.6071,
+              0.7841
+            ],
+            "table_structure": [
+              0.7124,
+              0.8499
+            ]
+          }
+        },
+        "en": {
+          "typeset": {
+            "reading_order": [
+              0.3915,
+              0.583
+            ],
+            "text_fidelity": [
+              0.5195,
+              0.6473
+            ],
+            "table_structure": [
+              0.0,
+              0.0
+            ]
+          },
+          "handwritten": {
+            "reading_order": [
+              0.5516,
+              0.8368
+            ],
+            "text_fidelity": [
+              0.6674,
+              0.938
+            ],
+            "table_structure": [
+              0.0,
+              0.0
+            ]
+          },
+          "table": {
+            "reading_order": [
+              0.3929,
+              0.5059
+            ],
+            "text_fidelity": [
+              0.4151,
+              0.6643
+            ],
+            "table_structure": [
+              0.9305,
+              0.9919
+            ]
+          }
+        }
+      },
+      "by_capture": {
+        "native-digital": {
+          "n": 22,
+          "text_fidelity": {
+            "ar": {
+              "mean": 0.846,
+              "n": 22,
+              "interval": [
+                0.7703,
+                0.9104
+              ]
+            },
+            "en": {
+              "mean": 0.0,
+              "n": 0,
+              "interval": null
+            }
+          },
+          "by_modality": {
+            "typeset": {
+              "ar": {
+                "mean": 0.9715,
+                "n": 12,
+                "interval": [
+                  0.9601,
+                  0.9809
+                ]
+              }
+            },
+            "table": {
+              "ar": {
+                "mean": 0.6954,
+                "n": 10,
+                "interval": [
+                  0.6071,
+                  0.7841
+                ]
+              }
+            }
+          }
+        },
+        "scan": {
+          "n": 98,
+          "text_fidelity": {
+            "ar": {
+              "mean": 0.8825,
+              "n": 60,
+              "interval": [
+                0.8487,
+                0.9108
+              ]
+            },
+            "en": {
+              "mean": 0.6685,
+              "n": 38,
+              "interval": [
+                0.5853,
+                0.7493
+              ]
+            }
+          },
+          "by_modality": {
+            "typeset": {
+              "ar": {
+                "mean": 0.9126,
+                "n": 32,
+                "interval": [
+                  0.882,
+                  0.9406
+                ]
+              },
+              "en": {
+                "mean": 0.5817,
+                "n": 12,
+                "interval": [
+                  0.5195,
+                  0.6473
+                ]
+              }
+            },
+            "handwritten": {
+              "ar": {
+                "mean": 0.8481,
+                "n": 28,
+                "interval": [
+                  0.7854,
+                  0.8965
+                ]
+              },
+              "en": {
+                "mean": 0.8081,
+                "n": 16,
+                "interval": [
+                  0.6674,
+                  0.938
+                ]
+              }
+            },
+            "table": {
+              "en": {
+                "mean": 0.5495,
+                "n": 10,
+                "interval": [
+                  0.4151,
+                  0.6643
+                ]
+              }
+            }
           }
         }
       },
@@ -58,4505 +274,1441 @@
           "case": "ar-digital-000",
           "language": "ar",
           "modality": "typeset",
+          "capture": "native-digital",
           "reading_order": 0.8518518518518519,
           "text_fidelity": 0.9653579676674365,
           "table_structure": 0.0,
-          "seconds": 7.639898499999617,
-          "failed": false
+          "seconds": 6.8845884000038495,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-digital-001",
           "language": "ar",
           "modality": "typeset",
+          "capture": "native-digital",
           "reading_order": 0.9015151515151515,
           "text_fidelity": 0.9745308310991957,
           "table_structure": 0.0,
-          "seconds": 4.8109834999995655,
-          "failed": false
+          "seconds": 4.694945800001733,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-digital-002",
           "language": "ar",
           "modality": "typeset",
+          "capture": "native-digital",
           "reading_order": 0.9096385542168675,
           "text_fidelity": 0.9790979097909791,
           "table_structure": 0.0,
-          "seconds": 5.224206999999296,
-          "failed": false
+          "seconds": 4.910054099993431,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-digital-003",
           "language": "ar",
           "modality": "typeset",
+          "capture": "native-digital",
           "reading_order": 0.9096385542168675,
           "text_fidelity": 0.9816700610997964,
           "table_structure": 0.0,
-          "seconds": 4.872675099999469,
-          "failed": false
+          "seconds": 4.823168700000679,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-digital-004",
           "language": "ar",
           "modality": "typeset",
+          "capture": "native-digital",
           "reading_order": 0.952755905511811,
           "text_fidelity": 0.9885350318471338,
           "table_structure": 0.0,
-          "seconds": 4.793340399999579,
-          "failed": false
+          "seconds": 4.760832699997991,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-digital-005",
           "language": "ar",
           "modality": "typeset",
+          "capture": "native-digital",
           "reading_order": 0.8807947019867549,
           "text_fidelity": 0.9334170854271356,
           "table_structure": 0.0,
-          "seconds": 4.79706459999943,
-          "failed": false
+          "seconds": 4.720735199996852,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-digital-006",
           "language": "ar",
           "modality": "typeset",
+          "capture": "native-digital",
           "reading_order": 0.8992248062015504,
           "text_fidelity": 0.9740420271940667,
           "table_structure": 0.0,
-          "seconds": 30.927729299999555,
-          "failed": false
+          "seconds": 4.704102799994871,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-digital-007",
           "language": "ar",
           "modality": "typeset",
+          "capture": "native-digital",
           "reading_order": 0.9699248120300752,
           "text_fidelity": 0.9949811794228356,
           "table_structure": 0.0,
-          "seconds": 4.749119599999176,
-          "failed": false
+          "seconds": 4.701870799995959,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-digital-008",
           "language": "ar",
           "modality": "typeset",
+          "capture": "native-digital",
           "reading_order": 0.8333333333333334,
           "text_fidelity": 0.9634146341463414,
           "table_structure": 0.0,
-          "seconds": 4.583949500000017,
-          "failed": false
+          "seconds": 4.527823099997477,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-digital-009",
           "language": "ar",
           "modality": "typeset",
+          "capture": "native-digital",
           "reading_order": 0.9606741573033708,
           "text_fidelity": 0.9917269906928645,
           "table_structure": 0.0,
-          "seconds": 7.831908000000112,
-          "failed": false
+          "seconds": 4.8090712999983225,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-digital-010",
           "language": "ar",
           "modality": "typeset",
+          "capture": "native-digital",
           "reading_order": 0.8707482993197279,
           "text_fidelity": 0.9703087885985748,
           "table_structure": 0.0,
-          "seconds": 5.4853884000003745,
-          "failed": false
+          "seconds": 4.724444599996787,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-digital-011",
           "language": "ar",
           "modality": "typeset",
+          "capture": "native-digital",
           "reading_order": 0.8244274809160306,
-          "text_fidelity": 0.9434482758620689,
+          "text_fidelity": 0.9406896551724138,
           "table_structure": 0.0,
-          "seconds": 4.769540699999197,
-          "failed": false
+          "seconds": 4.6635021999973105,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-scanned-000",
           "language": "ar",
           "modality": "typeset",
+          "capture": "scan",
           "reading_order": 0.6176470588235294,
           "text_fidelity": 0.8873239436619719,
           "table_structure": 0.0,
-          "seconds": 5.100829700000759,
-          "failed": false
+          "seconds": 4.752283900001203,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-scanned-001",
           "language": "ar",
           "modality": "typeset",
+          "capture": "scan",
           "reading_order": 0.5753424657534246,
           "text_fidelity": 0.8725761772853186,
           "table_structure": 0.0,
-          "seconds": 27.97270579999895,
-          "failed": false
+          "seconds": 4.624389700002212,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-scanned-002",
           "language": "ar",
           "modality": "typeset",
+          "capture": "scan",
           "reading_order": 0.5833333333333334,
           "text_fidelity": 0.8947368421052632,
           "table_structure": 0.0,
-          "seconds": 4.668393500000093,
-          "failed": false
+          "seconds": 4.650022900001204,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-scanned-003",
           "language": "ar",
           "modality": "typeset",
+          "capture": "scan",
           "reading_order": 0.6714285714285714,
           "text_fidelity": 0.8922651933701657,
           "table_structure": 0.0,
-          "seconds": 4.647565999999642,
-          "failed": false
+          "seconds": 4.582327900003293,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-scanned-004",
           "language": "ar",
           "modality": "typeset",
+          "capture": "scan",
           "reading_order": 0.4857142857142857,
           "text_fidelity": 0.8677685950413223,
           "table_structure": 0.0,
-          "seconds": 8.085937099998773,
-          "failed": false
+          "seconds": 4.660548699997889,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-scanned-005",
           "language": "ar",
           "modality": "typeset",
+          "capture": "scan",
           "reading_order": 0.6142857142857143,
           "text_fidelity": 0.9170854271356784,
           "table_structure": 0.0,
-          "seconds": 4.925582399999257,
-          "failed": false
+          "seconds": 4.8412460000035935,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-scanned-006",
           "language": "ar",
           "modality": "typeset",
+          "capture": "scan",
           "reading_order": 0.6172839506172839,
           "text_fidelity": 0.9025,
           "table_structure": 0.0,
-          "seconds": 4.688945599998988,
-          "failed": false
+          "seconds": 4.68208429999504,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-scanned-007",
           "language": "ar",
           "modality": "typeset",
+          "capture": "scan",
           "reading_order": 0.4342105263157895,
           "text_fidelity": 0.8304668304668305,
           "table_structure": 0.0,
-          "seconds": 6.98674629999914,
-          "failed": false
+          "seconds": 4.678973499998392,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-scanned-008",
           "language": "ar",
           "modality": "typeset",
+          "capture": "scan",
           "reading_order": 0.6419753086419753,
           "text_fidelity": 0.8987951807228916,
           "table_structure": 0.0,
-          "seconds": 25.98899800000072,
-          "failed": false
+          "seconds": 4.615468500000134,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-scanned-009",
           "language": "ar",
           "modality": "typeset",
+          "capture": "scan",
           "reading_order": 0.5294117647058824,
           "text_fidelity": 0.8542141230068337,
           "table_structure": 0.0,
-          "seconds": 5.262402000000293,
-          "failed": false
+          "seconds": 4.681028899998637,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-print-000",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.9736842105263158,
+          "text_fidelity": 0.9955555555555555,
+          "table_structure": 0.0,
+          "seconds": 4.594696799998928,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-print-001",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.9302325581395349,
+          "text_fidelity": 0.9913793103448276,
+          "table_structure": 0.0,
+          "seconds": 4.5538708999956725,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-print-002",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.9761904761904762,
+          "text_fidelity": 0.9957081545064378,
+          "table_structure": 0.0,
+          "seconds": 4.548589099998935,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-print-003",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 1.0,
+          "text_fidelity": 1.0,
+          "table_structure": 0.0,
+          "seconds": 4.558283800004574,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-print-004",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 1.0,
+          "text_fidelity": 1.0,
+          "table_structure": 0.0,
+          "seconds": 4.561068199996953,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-print-005",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.9482758620689655,
+          "text_fidelity": 0.9905956112852664,
+          "table_structure": 0.0,
+          "seconds": 4.56253629999992,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-print-006",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 1.0,
+          "text_fidelity": 1.0,
+          "table_structure": 0.0,
+          "seconds": 4.568037200006074,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-print-007",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 1.0,
+          "text_fidelity": 1.0,
+          "table_structure": 0.0,
+          "seconds": 4.576057600002969,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-print-008",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 1.0,
+          "text_fidelity": 1.0,
+          "table_structure": 0.0,
+          "seconds": 4.593829299999925,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-print-009",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 1.0,
+          "text_fidelity": 1.0,
+          "table_structure": 0.0,
+          "seconds": 4.59742059999553,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-print-010",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 1.0,
+          "text_fidelity": 1.0,
+          "table_structure": 0.0,
+          "seconds": 4.578361199994106,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-print-011",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 1.0,
+          "text_fidelity": 1.0,
+          "table_structure": 0.0,
+          "seconds": 4.5765762999944855,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-history-000",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.1875,
+          "text_fidelity": 0.7439024390243902,
+          "table_structure": 0.0,
+          "seconds": 4.888752899998508,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-history-001",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.5625,
+          "text_fidelity": 0.8970588235294118,
+          "table_structure": 0.0,
+          "seconds": 4.630969899997581,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-history-002",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.13333333333333333,
+          "text_fidelity": 0.7333333333333334,
+          "table_structure": 0.0,
+          "seconds": 4.9005326999977115,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-history-003",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.6666666666666666,
+          "text_fidelity": 0.9333333333333333,
+          "table_structure": 0.0,
+          "seconds": 4.621217499996419,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-history-004",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.6428571428571429,
+          "text_fidelity": 0.8873239436619719,
+          "table_structure": 0.0,
+          "seconds": 4.60247459999664,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-history-005",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.25,
+          "text_fidelity": 0.8372093023255813,
+          "table_structure": 0.0,
+          "seconds": 4.773558000000776,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-history-006",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.7142857142857143,
+          "text_fidelity": 0.9315068493150684,
+          "table_structure": 0.0,
+          "seconds": 4.8242171999954735,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-history-007",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.0,
+          "text_fidelity": 0.6799999999999999,
+          "table_structure": 0.0,
+          "seconds": 4.958587799999805,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-history-008",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.6470588235294118,
+          "text_fidelity": 0.9146341463414634,
+          "table_structure": 0.0,
+          "seconds": 4.671387100002903,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-history-009",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.4666666666666667,
+          "text_fidelity": 0.855072463768116,
+          "table_structure": 0.0,
+          "seconds": 4.648096600001736,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-tables-000",
           "language": "ar",
           "modality": "table",
+          "capture": "native-digital",
           "reading_order": 0.8421052631578947,
           "text_fidelity": 0.8142548596112311,
           "table_structure": 0.7,
-          "seconds": 4.685481599999548,
-          "failed": false
+          "seconds": 4.668975000000501,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-tables-001",
           "language": "ar",
           "modality": "table",
+          "capture": "native-digital",
           "reading_order": 0.8367346938775511,
           "text_fidelity": 0.8177083333333334,
           "table_structure": 0.7142857142857143,
-          "seconds": 8.996818800000256,
-          "failed": false
+          "seconds": 8.09933589999855,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-tables-002",
           "language": "ar",
           "modality": "table",
+          "capture": "native-digital",
           "reading_order": 0.7142857142857143,
           "text_fidelity": 0.6081871345029239,
           "table_structure": 0.7083333333333334,
-          "seconds": 4.64358859999993,
-          "failed": false
+          "seconds": 4.562792700002319,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-tables-003",
           "language": "ar",
           "modality": "table",
+          "capture": "native-digital",
           "reading_order": 0.4,
           "text_fidelity": 0.3693379790940766,
           "table_structure": 0.7333333333333333,
-          "seconds": 4.731384900000194,
-          "failed": false
+          "seconds": 4.5919329000025755,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-tables-004",
           "language": "ar",
           "modality": "table",
+          "capture": "native-digital",
           "reading_order": 0.8421052631578947,
           "text_fidelity": 0.563573883161512,
           "table_structure": 0.96875,
-          "seconds": 7.908837899998616,
-          "failed": false
+          "seconds": 4.578110000002198,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-tables-005",
           "language": "ar",
           "modality": "table",
+          "capture": "native-digital",
           "reading_order": 0.8076923076923077,
           "text_fidelity": 0.6176470588235294,
           "table_structure": 0.7222222222222222,
-          "seconds": 24.641548599998714,
-          "failed": false
+          "seconds": 4.588305500001297,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-tables-006",
           "language": "ar",
           "modality": "table",
+          "capture": "native-digital",
           "reading_order": 0.9090909090909091,
           "text_fidelity": 0.742798353909465,
           "table_structure": 0.8,
-          "seconds": 7.049576000001252,
-          "failed": false
+          "seconds": 4.705781700002262,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-tables-007",
           "language": "ar",
           "modality": "table",
+          "capture": "native-digital",
           "reading_order": 0.9210526315789473,
           "text_fidelity": 0.8125,
           "table_structure": 0.875,
-          "seconds": 2.601451200000156,
-          "failed": false
+          "seconds": 4.557732499997655,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-tables-008",
           "language": "ar",
           "modality": "table",
+          "capture": "native-digital",
           "reading_order": 0.9746835443037974,
           "text_fidelity": 0.8643326039387309,
           "table_structure": 0.9523809523809523,
-          "seconds": 9.754199799999697,
-          "failed": false
+          "seconds": 4.642406000006304,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-tables-009",
           "language": "ar",
           "modality": "table",
+          "capture": "native-digital",
           "reading_order": 0.509090909090909,
           "text_fidelity": 0.7440758293838863,
           "table_structure": 0.6190476190476191,
-          "seconds": 4.659493499999371,
-          "failed": false
+          "seconds": 4.60650909999822,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-handwritten-000",
           "language": "ar",
           "modality": "handwritten",
+          "capture": "scan",
           "reading_order": 0.26666666666666666,
           "text_fidelity": 0.7,
           "table_structure": 0.0,
-          "seconds": 4.732350500000393,
-          "failed": false
+          "seconds": 4.564916099996481,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-handwritten-001",
           "language": "ar",
           "modality": "handwritten",
+          "capture": "scan",
           "reading_order": 0.4166666666666667,
           "text_fidelity": 0.7543859649122807,
           "table_structure": 0.0,
-          "seconds": 6.7255621000003885,
-          "failed": false
+          "seconds": 4.559062299995276,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-handwritten-002",
           "language": "ar",
           "modality": "handwritten",
+          "capture": "scan",
           "reading_order": 0.15384615384615385,
           "text_fidelity": 0.8095238095238095,
           "table_structure": 0.0,
-          "seconds": 24.84177930000078,
-          "failed": false
+          "seconds": 4.5420802000007825,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-handwritten-003",
           "language": "ar",
           "modality": "handwritten",
+          "capture": "scan",
           "reading_order": 0.25,
           "text_fidelity": 0.78125,
           "table_structure": 0.0,
-          "seconds": 5.384609000000637,
-          "failed": false
+          "seconds": 4.58171179999772,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-handwritten-004",
           "language": "ar",
           "modality": "handwritten",
+          "capture": "scan",
           "reading_order": 0.8181818181818182,
           "text_fidelity": 0.9122807017543859,
           "table_structure": 0.0,
-          "seconds": 6.493187500000204,
-          "failed": false
+          "seconds": 4.537132099998416,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-handwritten-005",
           "language": "ar",
           "modality": "handwritten",
-          "reading_order": 0.1875,
-          "text_fidelity": 0.8714285714285714,
+          "capture": "scan",
+          "reading_order": 0.25,
+          "text_fidelity": 0.8857142857142857,
           "table_structure": 0.0,
-          "seconds": 8.566397000000507,
-          "failed": false
+          "seconds": 4.558306400002039,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-handwritten-006",
           "language": "ar",
           "modality": "handwritten",
+          "capture": "scan",
           "reading_order": 0.11764705882352941,
           "text_fidelity": 0.5974025974025974,
           "table_structure": 0.0,
-          "seconds": 4.723379399998521,
-          "failed": false
+          "seconds": 4.569575699999405,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-handwritten-007",
           "language": "ar",
           "modality": "handwritten",
+          "capture": "scan",
           "reading_order": 0.09090909090909091,
           "text_fidelity": 0.2295081967213115,
           "table_structure": 0.0,
-          "seconds": 4.5488148000004,
-          "failed": false
+          "seconds": 4.526078199996846,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-handwritten-008",
           "language": "ar",
           "modality": "handwritten",
+          "capture": "scan",
           "reading_order": 0.5454545454545454,
           "text_fidelity": 0.896551724137931,
           "table_structure": 0.0,
-          "seconds": 6.65765889999966,
-          "failed": false
+          "seconds": 4.554095999999845,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-handwritten-009",
           "language": "ar",
           "modality": "handwritten",
+          "capture": "scan",
           "reading_order": 0.9230769230769231,
           "text_fidelity": 0.9571428571428572,
           "table_structure": 0.0,
-          "seconds": 24.84951209999963,
-          "failed": false
+          "seconds": 4.650004499999341,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-handwritten-010",
           "language": "ar",
           "modality": "handwritten",
+          "capture": "scan",
           "reading_order": 0.2727272727272727,
           "text_fidelity": 0.8055555555555556,
           "table_structure": 0.0,
-          "seconds": 4.525150400000712,
-          "failed": false
+          "seconds": 4.533543700003065,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-handwritten-011",
           "language": "ar",
           "modality": "handwritten",
+          "capture": "scan",
           "reading_order": 0.5714285714285714,
           "text_fidelity": 0.8367346938775511,
           "table_structure": 0.0,
-          "seconds": 7.435488200000691,
-          "failed": false
+          "seconds": 4.546298200002639,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-handwritten-012",
           "language": "ar",
           "modality": "handwritten",
+          "capture": "scan",
           "reading_order": 0.3,
           "text_fidelity": 0.8148148148148149,
           "table_structure": 0.0,
-          "seconds": 8.60413139999946,
-          "failed": false
+          "seconds": 4.5556770999974106,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-handwritten-013",
           "language": "ar",
           "modality": "handwritten",
+          "capture": "scan",
           "reading_order": 0.5833333333333334,
           "text_fidelity": 0.8888888888888888,
           "table_structure": 0.0,
-          "seconds": 4.563775100001294,
-          "failed": false
+          "seconds": 4.541358999995282,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-handwritten-014",
           "language": "ar",
           "modality": "handwritten",
+          "capture": "scan",
           "reading_order": 0.6363636363636364,
           "text_fidelity": 0.9259259259259259,
           "table_structure": 0.0,
-          "seconds": 4.605807100000675,
-          "failed": false
+          "seconds": 4.521951099995931,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "ar-handwritten-015",
           "language": "ar",
           "modality": "handwritten",
+          "capture": "scan",
           "reading_order": 0.6666666666666666,
           "text_fidelity": 0.904109589041096,
           "table_structure": 0.0,
-          "seconds": 6.756820799999332,
-          "failed": false
+          "seconds": 4.546197700001358,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-paragraph-000",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.7358490566037735,
+          "text_fidelity": 0.8253424657534246,
+          "table_structure": 0.0,
+          "seconds": 6.997725499997614,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-paragraph-001",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.8913043478260869,
+          "text_fidelity": 0.9738805970149254,
+          "table_structure": 0.0,
+          "seconds": 4.711012600004324,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-paragraph-002",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.5584415584415584,
+          "text_fidelity": 0.9,
+          "table_structure": 0.0,
+          "seconds": 4.70911960000376,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-paragraph-003",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.8823529411764706,
+          "text_fidelity": 0.9739776951672863,
+          "table_structure": 0.0,
+          "seconds": 4.610293400000955,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-paragraph-004",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.5844155844155844,
+          "text_fidelity": 0.8647887323943662,
+          "table_structure": 0.0,
+          "seconds": 4.721067500002391,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-paragraph-005",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.7402597402597403,
+          "text_fidelity": 0.9281767955801105,
+          "table_structure": 0.0,
+          "seconds": 4.666063500000746,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-paragraph-006",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.72,
+          "text_fidelity": 0.9054441260744985,
+          "table_structure": 0.0,
+          "seconds": 4.6878364000003785,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-paragraph-007",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.9056603773584906,
+          "text_fidelity": 0.9611650485436893,
+          "table_structure": 0.0,
+          "seconds": 4.700438899999426,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-paragraph-008",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.7037037037037037,
+          "text_fidelity": 0.9171779141104295,
+          "table_structure": 0.0,
+          "seconds": 4.608629299997119,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-paragraph-009",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.7735849056603774,
+          "text_fidelity": 0.92578125,
+          "table_structure": 0.0,
+          "seconds": 4.616991599999892,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-paragraph-010",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.8,
+          "text_fidelity": 0.9616438356164384,
+          "table_structure": 0.0,
+          "seconds": 4.64047600000049,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-paragraph-011",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.7012987012987013,
+          "text_fidelity": 0.9085872576177285,
+          "table_structure": 0.0,
+          "seconds": 4.659353500006546,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-typeset-000",
           "language": "en",
           "modality": "typeset",
+          "capture": "scan",
           "reading_order": 0.5636363636363636,
           "text_fidelity": 0.505391804457225,
           "table_structure": 0.0,
-          "seconds": 24.569222800000716,
-          "failed": false
+          "seconds": 4.983931999995548,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-typeset-001",
           "language": "en",
           "modality": "typeset",
+          "capture": "scan",
           "reading_order": 0.5764331210191083,
           "text_fidelity": 0.7442335766423358,
           "table_structure": 0.0,
-          "seconds": 10.676113499999701,
-          "failed": false
+          "seconds": 10.625661799997033,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-typeset-002",
           "language": "en",
           "modality": "typeset",
+          "capture": "scan",
           "reading_order": 0.6976190476190476,
           "text_fidelity": 0.5566119273984442,
           "table_structure": 0.0,
-          "seconds": 6.552100499999142,
-          "failed": false
+          "seconds": 6.435897600000317,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-typeset-003",
           "language": "en",
           "modality": "typeset",
+          "capture": "scan",
           "reading_order": 0.5732484076433121,
           "text_fidelity": 0.6666666666666667,
           "table_structure": 0.0,
-          "seconds": 5.63550960000066,
-          "failed": false
+          "seconds": 5.288185800003703,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-typeset-004",
           "language": "en",
           "modality": "typeset",
+          "capture": "scan",
           "reading_order": 0.16091954022988506,
           "text_fidelity": 0.4326710816777042,
           "table_structure": 0.0,
-          "seconds": 4.776661399999284,
-          "failed": false
+          "seconds": 4.648057200000039,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-typeset-005",
           "language": "en",
           "modality": "typeset",
+          "capture": "scan",
           "reading_order": 0.6290322580645161,
           "text_fidelity": 0.7916666666666666,
           "table_structure": 0.0,
-          "seconds": 5.0471605000002455,
-          "failed": false
+          "seconds": 4.892531699995743,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-typeset-006",
           "language": "en",
           "modality": "typeset",
+          "capture": "scan",
           "reading_order": 0.7265625,
           "text_fidelity": 0.7012531328320801,
           "table_structure": 0.0,
-          "seconds": 5.668655399998897,
-          "failed": false
+          "seconds": 5.508561499998905,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-typeset-007",
           "language": "en",
           "modality": "typeset",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
+          "capture": "scan",
+          "reading_order": 0.3022598870056497,
+          "text_fidelity": 0.58264081255771,
           "table_structure": 0.0,
-          "seconds": 2.2423478000000614,
-          "failed": true
+          "seconds": 10.316054399998393,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-typeset-008",
           "language": "en",
           "modality": "typeset",
+          "capture": "scan",
           "reading_order": 0.352112676056338,
           "text_fidelity": 0.5789473684210527,
           "table_structure": 0.0,
-          "seconds": 25.77660190000097,
-          "failed": false
+          "seconds": 4.957430299997213,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-typeset-009",
           "language": "en",
           "modality": "typeset",
+          "capture": "scan",
           "reading_order": 0.42410714285714285,
           "text_fidelity": 0.5139581256231306,
           "table_structure": 0.0,
-          "seconds": 15.515027299999929,
-          "failed": false
+          "seconds": 5.227168600002187,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-typeset-010",
           "language": "en",
           "modality": "typeset",
+          "capture": "scan",
           "reading_order": 0.26785714285714285,
           "text_fidelity": 0.4029268292682927,
           "table_structure": 0.0,
-          "seconds": 7.197257699999682,
-          "failed": false
+          "seconds": 4.720511799998349,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-typeset-011",
           "language": "en",
           "modality": "typeset",
+          "capture": "scan",
           "reading_order": 0.6095380029806259,
           "text_fidelity": 0.503833253473886,
           "table_structure": 0.0,
-          "seconds": 9.69872629999918,
-          "failed": false
+          "seconds": 12.325794500000484,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-tables-000",
           "language": "en",
           "modality": "table",
+          "capture": "scan",
           "reading_order": 0.4108527131782946,
           "text_fidelity": 0.502145922746781,
           "table_structure": 1.0,
-          "seconds": 4.9476563000007445,
-          "failed": false
+          "seconds": 4.697789799996826,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-tables-001",
           "language": "en",
           "modality": "table",
+          "capture": "scan",
           "reading_order": 0.42962962962962964,
           "text_fidelity": 0.21571648690292755,
           "table_structure": 1.0,
-          "seconds": 18.017153400000097,
-          "failed": false
+          "seconds": 4.778418800000509,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-tables-002",
           "language": "en",
           "modality": "table",
-          "reading_order": 0.4114391143911439,
-          "text_fidelity": 0.677995642701525,
-          "table_structure": 0.9644670050761421,
-          "seconds": 10.222225399998933,
-          "failed": false
+          "capture": "scan",
+          "reading_order": 0.4095940959409594,
+          "text_fidelity": 0.677124183006536,
+          "table_structure": 0.9593908629441624,
+          "seconds": 5.688629000003857,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-tables-003",
           "language": "en",
           "modality": "table",
+          "capture": "scan",
           "reading_order": 0.5652173913043478,
           "text_fidelity": 0.7447392497712717,
           "table_structure": 0.9852941176470589,
-          "seconds": 6.243562100000418,
-          "failed": false
+          "seconds": 5.524573100003181,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-tables-004",
           "language": "en",
           "modality": "table",
+          "capture": "scan",
           "reading_order": 0.5387755102040817,
           "text_fidelity": 0.7266244057052298,
           "table_structure": 1.0,
-          "seconds": 3.9224260999999387,
-          "failed": false
+          "seconds": 4.895441300002858,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-tables-005",
           "language": "en",
           "modality": "table",
+          "capture": "scan",
           "reading_order": 0.4776536312849162,
           "text_fidelity": 0.6191950464396285,
           "table_structure": 0.9302325581395349,
-          "seconds": 8.987666299999546,
-          "failed": false
+          "seconds": 5.408747300003597,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-tables-006",
           "language": "en",
           "modality": "table",
+          "capture": "scan",
           "reading_order": 0.5906735751295337,
           "text_fidelity": 0.7834710743801653,
           "table_structure": 1.0,
-          "seconds": 5.059307600000466,
-          "failed": false
+          "seconds": 4.947545300005004,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-tables-007",
           "language": "en",
           "modality": "table",
+          "capture": "scan",
           "reading_order": 0.3971631205673759,
           "text_fidelity": 0.5307346326836582,
           "table_structure": 0.8333333333333334,
-          "seconds": 10.935640499999863,
-          "failed": false
+          "seconds": 5.323990999997477,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-tables-008",
           "language": "en",
           "modality": "table",
+          "capture": "scan",
           "reading_order": 0.2826086956521739,
-          "text_fidelity": 0.1393034825870647,
+          "text_fidelity": 0.14925373134328357,
           "table_structure": 0.9375,
-          "seconds": 15.417580400000588,
-          "failed": false
+          "seconds": 5.113393399995402,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-tables-009",
           "language": "en",
           "modality": "table",
+          "capture": "scan",
           "reading_order": 0.4272373540856031,
           "text_fidelity": 0.5460168233547749,
           "table_structure": 1.0,
-          "seconds": 17.934483900000487,
-          "failed": false
+          "seconds": 9.005981599999359,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-handwritten-000",
           "language": "en",
           "modality": "handwritten",
+          "capture": "scan",
           "reading_order": 1.0,
           "text_fidelity": 1.0,
           "table_structure": 0.0,
-          "seconds": 4.615351600001304,
-          "failed": false
+          "seconds": 4.557865600007062,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-handwritten-001",
           "language": "en",
           "modality": "handwritten",
+          "capture": "scan",
           "reading_order": 1.0,
           "text_fidelity": 1.0,
           "table_structure": 0.0,
-          "seconds": 1.6136666000002151,
-          "failed": false
+          "seconds": 4.7437633000008645,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-handwritten-002",
           "language": "en",
           "modality": "handwritten",
+          "capture": "scan",
           "reading_order": 0.8333333333333334,
           "text_fidelity": 0.972972972972973,
           "table_structure": 0.0,
-          "seconds": 9.820765700000265,
-          "failed": false
+          "seconds": 4.539589600004547,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-handwritten-003",
           "language": "en",
           "modality": "handwritten",
+          "capture": "scan",
           "reading_order": 0.2857142857142857,
           "text_fidelity": 0.4,
           "table_structure": 0.0,
-          "seconds": 5.737348900000143,
-          "failed": false
+          "seconds": 4.594366800003627,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-handwritten-004",
           "language": "en",
           "modality": "handwritten",
+          "capture": "scan",
           "reading_order": 0.42857142857142855,
           "text_fidelity": 0.9,
           "table_structure": 0.0,
-          "seconds": 5.629675500000303,
-          "failed": false
+          "seconds": 4.702741599998262,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-handwritten-005",
           "language": "en",
           "modality": "handwritten",
+          "capture": "scan",
           "reading_order": 1.0,
           "text_fidelity": 1.0,
           "table_structure": 0.0,
-          "seconds": 15.730239199998323,
-          "failed": false
+          "seconds": 4.545154899999034,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-handwritten-006",
           "language": "en",
           "modality": "handwritten",
+          "capture": "scan",
           "reading_order": 0.8571428571428571,
           "text_fidelity": 0.9393939393939394,
           "table_structure": 0.0,
-          "seconds": 8.718209700000443,
-          "failed": false
+          "seconds": 4.566268700000364,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-handwritten-007",
           "language": "en",
           "modality": "handwritten",
+          "capture": "scan",
           "reading_order": 0.16666666666666666,
           "text_fidelity": 0.4,
           "table_structure": 0.0,
-          "seconds": 4.655689299999722,
-          "failed": false
+          "seconds": 4.536307499998657,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-handwritten-008",
           "language": "en",
           "modality": "handwritten",
+          "capture": "scan",
           "reading_order": 0.25,
           "text_fidelity": 0.2954545454545454,
           "table_structure": 0.0,
-          "seconds": 10.473501899999974,
-          "failed": false
+          "seconds": 4.5787078000066685,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-handwritten-009",
           "language": "en",
           "modality": "handwritten",
+          "capture": "scan",
           "reading_order": 0.2222222222222222,
           "text_fidelity": 0.15217391304347827,
           "table_structure": 0.0,
-          "seconds": 4.739423999999417,
-          "failed": false
+          "seconds": 4.547829900002398,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-handwritten-010",
           "language": "en",
           "modality": "handwritten",
+          "capture": "scan",
           "reading_order": 1.0,
           "text_fidelity": 1.0,
           "table_structure": 0.0,
-          "seconds": 4.568151800000123,
-          "failed": false
+          "seconds": 4.562148800003342,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-handwritten-011",
           "language": "en",
           "modality": "handwritten",
+          "capture": "scan",
           "reading_order": 0.8888888888888888,
           "text_fidelity": 0.9777777777777777,
           "table_structure": 0.0,
-          "seconds": 6.597022599999036,
-          "failed": false
+          "seconds": 4.59427109999524,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-handwritten-012",
           "language": "en",
           "modality": "handwritten",
+          "capture": "scan",
           "reading_order": 0.8181818181818182,
           "text_fidelity": 0.9565217391304348,
           "table_structure": 0.0,
-          "seconds": 4.706719499999963,
-          "failed": false
+          "seconds": 4.563964900000428,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-handwritten-013",
           "language": "en",
           "modality": "handwritten",
+          "capture": "scan",
           "reading_order": 0.8,
           "text_fidelity": 0.9782608695652174,
           "table_structure": 0.0,
-          "seconds": 15.776719600000433,
-          "failed": false
+          "seconds": 4.568491199999698,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-handwritten-014",
           "language": "en",
           "modality": "handwritten",
+          "capture": "scan",
           "reading_order": 0.8888888888888888,
           "text_fidelity": 0.9795918367346939,
           "table_structure": 0.0,
-          "seconds": 10.569158099999186,
-          "failed": false
+          "seconds": 4.577508299997135,
+          "failed": false,
+          "grounding": null
         },
         {
           "case": "en-handwritten-015",
           "language": "en",
           "modality": "handwritten",
+          "capture": "scan",
           "reading_order": 0.75,
           "text_fidelity": 0.9767441860465116,
           "table_structure": 0.0,
-          "seconds": 3.555141700000604,
-          "failed": false
-        }
-      ]
-    },
-    {
-      "engine": "easyocr",
-      "activity": "ocr_bakeoff",
-      "pages": 86,
-      "seconds": 1092.591603500001,
-      "cost_usd": 0.0,
-      "input_tokens": 0,
-      "output_tokens": 0,
-      "failures": 0,
-      "seconds_per_page": 12.705,
-      "cost_per_page_usd": 0.0,
-      "clears_handwriting": false,
-      "summary": {
-        "ar": {
-          "typeset": {
-            "reading_order": 0.2348,
-            "text_fidelity": 0.4846,
-            "table_structure": 0.0
-          },
-          "handwritten": {
-            "reading_order": 0.0466,
-            "text_fidelity": 0.3005,
-            "table_structure": 0.0
-          },
-          "table": {
-            "reading_order": 0.2632,
-            "text_fidelity": 0.3264,
-            "table_structure": 0.2524
-          }
-        },
-        "en": {
-          "typeset": {
-            "reading_order": 0.3615,
-            "text_fidelity": 0.4629,
-            "table_structure": 0.0
-          },
-          "handwritten": {
-            "reading_order": 0.0294,
-            "text_fidelity": 0.295,
-            "table_structure": 0.0
-          },
-          "table": {
-            "reading_order": 0.2786,
-            "text_fidelity": 0.46,
-            "table_structure": 0.5598
-          }
-        }
-      },
-      "scores": [
-        {
-          "case": "ar-digital-000",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.16666666666666666,
-          "text_fidelity": 0.4168591224018475,
-          "table_structure": 0.0,
-          "seconds": 27.161058200001207,
-          "failed": false
-        },
-        {
-          "case": "ar-digital-001",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.24242424242424243,
-          "text_fidelity": 0.44504021447721176,
-          "table_structure": 0.0,
-          "seconds": 13.040098999999827,
-          "failed": false
-        },
-        {
-          "case": "ar-digital-002",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.4819277108433735,
-          "text_fidelity": 0.5610561056105611,
-          "table_structure": 0.0,
-          "seconds": 17.53130020000026,
-          "failed": false
-        },
-        {
-          "case": "ar-digital-003",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.463855421686747,
-          "text_fidelity": 0.6079429735234216,
-          "table_structure": 0.0,
-          "seconds": 19.484235500000068,
-          "failed": false
-        },
-        {
-          "case": "ar-digital-004",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.4881889763779528,
-          "text_fidelity": 0.6993630573248408,
-          "table_structure": 0.0,
-          "seconds": 14.743152899998677,
-          "failed": false
-        },
-        {
-          "case": "ar-digital-005",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.2781456953642384,
-          "text_fidelity": 0.4095477386934674,
-          "table_structure": 0.0,
-          "seconds": 14.547374099998706,
-          "failed": false
-        },
-        {
-          "case": "ar-digital-006",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.40310077519379844,
-          "text_fidelity": 0.5784919653893696,
-          "table_structure": 0.0,
-          "seconds": 15.55666569999994,
-          "failed": false
-        },
-        {
-          "case": "ar-digital-007",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.3684210526315789,
-          "text_fidelity": 0.5018820577164367,
-          "table_structure": 0.0,
-          "seconds": 16.294145599998956,
-          "failed": false
-        },
-        {
-          "case": "ar-digital-008",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.6666666666666666,
-          "text_fidelity": 0.9024390243902439,
-          "table_structure": 0.0,
-          "seconds": 3.059049400000731,
-          "failed": false
-        },
-        {
-          "case": "ar-digital-009",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.28651685393258425,
-          "text_fidelity": 0.4663908996897621,
-          "table_structure": 0.0,
-          "seconds": 16.695350499998312,
-          "failed": false
-        },
-        {
-          "case": "ar-digital-010",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.6258503401360545,
-          "text_fidelity": 0.6983372921615202,
-          "table_structure": 0.0,
-          "seconds": 15.299487300000692,
-          "failed": false
-        },
-        {
-          "case": "ar-digital-011",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.3511450381679389,
-          "text_fidelity": 0.5420689655172414,
-          "table_structure": 0.0,
-          "seconds": 24.79846650000036,
-          "failed": false
-        },
-        {
-          "case": "ar-scanned-000",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.04411764705882353,
-          "text_fidelity": 0.5577464788732394,
-          "table_structure": 0.0,
-          "seconds": 22.95045990000108,
-          "failed": false
-        },
-        {
-          "case": "ar-scanned-001",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.0410958904109589,
-          "text_fidelity": 0.39335180055401664,
-          "table_structure": 0.0,
-          "seconds": 18.319928799999616,
-          "failed": false
-        },
-        {
-          "case": "ar-scanned-002",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.0,
-          "text_fidelity": 0.3213296398891967,
-          "table_structure": 0.0,
-          "seconds": 16.591324900000473,
-          "failed": false
-        },
-        {
-          "case": "ar-scanned-003",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.04285714285714286,
-          "text_fidelity": 0.36187845303867405,
-          "table_structure": 0.0,
-          "seconds": 14.467382099999668,
-          "failed": false
-        },
-        {
-          "case": "ar-scanned-004",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.0,
-          "text_fidelity": 0.3911845730027548,
-          "table_structure": 0.0,
-          "seconds": 20.601112599999396,
-          "failed": false
-        },
-        {
-          "case": "ar-scanned-005",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.02857142857142857,
-          "text_fidelity": 0.3944723618090452,
-          "table_structure": 0.0,
-          "seconds": 11.852440299999216,
-          "failed": false
-        },
-        {
-          "case": "ar-scanned-006",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.04938271604938271,
-          "text_fidelity": 0.3275,
-          "table_structure": 0.0,
-          "seconds": 12.311575799998536,
-          "failed": false
-        },
-        {
-          "case": "ar-scanned-007",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.05263157894736842,
-          "text_fidelity": 0.40294840294840295,
-          "table_structure": 0.0,
-          "seconds": 19.894701400000486,
-          "failed": false
-        },
-        {
-          "case": "ar-scanned-008",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.04938271604938271,
-          "text_fidelity": 0.28915662650602414,
-          "table_structure": 0.0,
-          "seconds": 20.65366140000151,
-          "failed": false
-        },
-        {
-          "case": "ar-scanned-009",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.03529411764705882,
-          "text_fidelity": 0.39179954441913445,
-          "table_structure": 0.0,
-          "seconds": 12.063919799998985,
-          "failed": false
-        },
-        {
-          "case": "ar-tables-000",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.3157894736842105,
-          "text_fidelity": 0.25917926565874727,
-          "table_structure": 0.5333333333333333,
-          "seconds": 21.637354500000583,
-          "failed": false
-        },
-        {
-          "case": "ar-tables-001",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.2857142857142857,
-          "text_fidelity": 0.38802083333333337,
-          "table_structure": 0.2857142857142857,
-          "seconds": 15.451955700000326,
-          "failed": false
-        },
-        {
-          "case": "ar-tables-002",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.21428571428571427,
-          "text_fidelity": 0.29239766081871343,
-          "table_structure": 0.16666666666666666,
-          "seconds": 8.51641120000022,
-          "failed": false
-        },
-        {
-          "case": "ar-tables-003",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.26,
-          "text_fidelity": 0.32752613240418116,
-          "table_structure": 0.1,
-          "seconds": 14.663246300000537,
-          "failed": false
-        },
-        {
-          "case": "ar-tables-004",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.21052631578947367,
-          "text_fidelity": 0.2714776632302406,
-          "table_structure": 0.1875,
-          "seconds": 14.538967500000581,
-          "failed": false
-        },
-        {
-          "case": "ar-tables-005",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.34615384615384615,
-          "text_fidelity": 0.28823529411764703,
-          "table_structure": 0.4444444444444444,
-          "seconds": 12.697049200000038,
-          "failed": false
-        },
-        {
-          "case": "ar-tables-006",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.30303030303030304,
-          "text_fidelity": 0.3765432098765432,
-          "table_structure": 0.36,
-          "seconds": 24.844057799999064,
-          "failed": false
-        },
-        {
-          "case": "ar-tables-007",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.2631578947368421,
-          "text_fidelity": 0.29807692307692313,
-          "table_structure": 0.20833333333333334,
-          "seconds": 14.292077099999005,
-          "failed": false
-        },
-        {
-          "case": "ar-tables-008",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.21518987341772153,
-          "text_fidelity": 0.3194748358862144,
-          "table_structure": 0.19047619047619047,
-          "seconds": 25.8487083,
-          "failed": false
-        },
-        {
-          "case": "ar-tables-009",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.21818181818181817,
-          "text_fidelity": 0.443127962085308,
-          "table_structure": 0.047619047619047616,
-          "seconds": 16.304044799999247,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-000",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.35,
-          "table_structure": 0.0,
-          "seconds": 5.43894630000068,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-001",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.08333333333333333,
-          "text_fidelity": 0.24561403508771928,
-          "table_structure": 0.0,
-          "seconds": 5.80100130000028,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-002",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.07692307692307693,
-          "text_fidelity": 0.40476190476190477,
-          "table_structure": 0.0,
-          "seconds": 5.722723200000473,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-003",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.25,
-          "table_structure": 0.0,
-          "seconds": 2.320264899999529,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-004",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.18181818181818182,
-          "text_fidelity": 0.24561403508771928,
-          "table_structure": 0.0,
-          "seconds": 3.591014300000097,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-005",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.3857142857142857,
-          "table_structure": 0.0,
-          "seconds": 5.0150549999998475,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-006",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.2727272727272727,
-          "table_structure": 0.0,
-          "seconds": 5.812317899999471,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-007",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.16393442622950816,
-          "table_structure": 0.0,
-          "seconds": 4.608474099999512,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-008",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.09090909090909091,
-          "text_fidelity": 0.24137931034482762,
-          "table_structure": 0.0,
-          "seconds": 3.3891750999991928,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-009",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.22857142857142854,
-          "table_structure": 0.0,
-          "seconds": 5.14102129999992,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-010",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.09090909090909091,
-          "text_fidelity": 0.48611111111111116,
-          "table_structure": 0.0,
-          "seconds": 5.619522099999813,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-011",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.07142857142857142,
-          "text_fidelity": 0.30612244897959184,
-          "table_structure": 0.0,
-          "seconds": 5.231080200001088,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-012",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.2962962962962963,
-          "table_structure": 0.0,
-          "seconds": 4.347263300000122,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-013",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.08333333333333333,
-          "text_fidelity": 0.3194444444444444,
-          "table_structure": 0.0,
-          "seconds": 4.611573700000008,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-014",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.41975308641975306,
-          "table_structure": 0.0,
-          "seconds": 3.7096251000002667,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-015",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.06666666666666667,
-          "text_fidelity": 0.1917808219178082,
-          "table_structure": 0.0,
-          "seconds": 4.689368100000138,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-000",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.47878787878787876,
-          "text_fidelity": 0.41480948957584474,
-          "table_structure": 0.0,
-          "seconds": 25.142699800000628,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-001",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.321656050955414,
-          "text_fidelity": 0.2998540145985401,
-          "table_structure": 0.0,
-          "seconds": 34.25163969999994,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-002",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.5261904761904762,
-          "text_fidelity": 0.39282627484874677,
-          "table_structure": 0.0,
-          "seconds": 22.061611200000698,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-003",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.3503184713375796,
-          "text_fidelity": 0.44561403508771935,
-          "table_structure": 0.0,
-          "seconds": 11.314201399998637,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-004",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.09195402298850575,
-          "text_fidelity": 0.30022075055187636,
-          "table_structure": 0.0,
-          "seconds": 2.6951568000004045,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-005",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.41397849462365593,
-          "text_fidelity": 0.7225877192982456,
-          "table_structure": 0.0,
-          "seconds": 15.606758899999477,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-006",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.6953125,
-          "text_fidelity": 0.7393483709273183,
-          "table_structure": 0.0,
-          "seconds": 25.37204550000024,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-007",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.04519774011299435,
-          "text_fidelity": 0.34672206832871655,
-          "table_structure": 0.0,
-          "seconds": 59.72558670000035,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-008",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.2112676056338028,
-          "text_fidelity": 0.39628482972136225,
-          "table_structure": 0.0,
-          "seconds": 11.124993699999322,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-009",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.4017857142857143,
-          "text_fidelity": 0.49900299102691925,
-          "table_structure": 0.0,
-          "seconds": 29.55065939999986,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-010",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.25892857142857145,
-          "text_fidelity": 0.39902439024390246,
-          "table_structure": 0.0,
-          "seconds": 11.817205000001195,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-011",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.5424739195230999,
-          "text_fidelity": 0.5982271202683278,
-          "table_structure": 0.0,
-          "seconds": 41.133453100001134,
-          "failed": false
-        },
-        {
-          "case": "en-tables-000",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.3023255813953488,
-          "text_fidelity": 0.4721030042918455,
-          "table_structure": 0.9629629629629629,
-          "seconds": 4.010014800000135,
-          "failed": false
-        },
-        {
-          "case": "en-tables-001",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.28888888888888886,
-          "text_fidelity": 0.36055469953775043,
-          "table_structure": 0.10714285714285714,
-          "seconds": 7.9774895000009565,
-          "failed": false
-        },
-        {
-          "case": "en-tables-002",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.0,
-          "text_fidelity": 0.15076252723311545,
-          "table_structure": 0.025380710659898477,
-          "seconds": 10.048403799999505,
-          "failed": false
-        },
-        {
-          "case": "en-tables-003",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.34782608695652173,
-          "text_fidelity": 0.6916742909423605,
-          "table_structure": 0.5735294117647058,
-          "seconds": 29.167992599999707,
-          "failed": false
-        },
-        {
-          "case": "en-tables-004",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.3183673469387755,
-          "text_fidelity": 0.6220285261489699,
-          "table_structure": 0.32142857142857145,
-          "seconds": 7.2171579000005295,
-          "failed": false
-        },
-        {
-          "case": "en-tables-005",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.2206703910614525,
-          "text_fidelity": 0.48142414860681115,
-          "table_structure": 0.2558139534883721,
-          "seconds": 13.410253100000773,
-          "failed": false
-        },
-        {
-          "case": "en-tables-006",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.538860103626943,
-          "text_fidelity": 0.6809917355371901,
-          "table_structure": 0.8541666666666666,
-          "seconds": 27.063261799999964,
-          "failed": false
-        },
-        {
-          "case": "en-tables-007",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.3333333333333333,
-          "text_fidelity": 0.5397301349325337,
-          "table_structure": 0.8333333333333334,
-          "seconds": 26.50252360000013,
-          "failed": false
-        },
-        {
-          "case": "en-tables-008",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.1956521739130435,
-          "text_fidelity": 0.17412935323383083,
-          "table_structure": 0.75,
-          "seconds": 11.86922609999965,
-          "failed": false
-        },
-        {
-          "case": "en-tables-009",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.24046692607003892,
-          "text_fidelity": 0.4267689262741218,
-          "table_structure": 0.9142857142857143,
-          "seconds": 31.503288099998827,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-000",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.38888888888888884,
-          "table_structure": 0.0,
-          "seconds": 1.8545103000014933,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-001",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.20588235294117652,
-          "table_structure": 0.0,
-          "seconds": 1.8322898000005807,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-002",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.5135135135135135,
-          "table_structure": 0.0,
-          "seconds": 1.5290292000008776,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-003",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.5428571428571429,
-          "table_structure": 0.0,
-          "seconds": 1.3460099999992963,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-004",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.14285714285714285,
-          "text_fidelity": 0.375,
-          "table_structure": 0.0,
-          "seconds": 1.759222000000591,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-005",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.1111111111111111,
-          "text_fidelity": 0.36111111111111116,
-          "table_structure": 0.0,
-          "seconds": 1.6253085999996983,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-006",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.24242424242424243,
-          "table_structure": 0.0,
-          "seconds": 1.585298399999374,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-007",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.2666666666666667,
-          "table_structure": 0.0,
-          "seconds": 0.6213952999987669,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-008",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.125,
-          "text_fidelity": 0.20454545454545459,
-          "table_structure": 0.0,
-          "seconds": 0.9515455000000657,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-009",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.30434782608695654,
-          "table_structure": 0.0,
-          "seconds": 1.152006899999833,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-010",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.09090909090909091,
-          "text_fidelity": 0.3111111111111111,
-          "table_structure": 0.0,
-          "seconds": 1.0041529999998602,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-011",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.2222222222222222,
-          "table_structure": 0.0,
-          "seconds": 1.1844698000004428,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-012",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.28260869565217395,
-          "table_structure": 0.0,
-          "seconds": 1.3871082000005117,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-013",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.19565217391304346,
-          "table_structure": 0.0,
-          "seconds": 1.8187087000005704,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-014",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.16326530612244894,
-          "table_structure": 0.0,
-          "seconds": 1.433233100000507,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-015",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.13953488372093026,
-          "table_structure": 0.0,
-          "seconds": 1.179547100000491,
-          "failed": false
-        }
-      ]
-    },
-    {
-      "engine": "paddleocr",
-      "activity": "ocr_bakeoff",
-      "pages": 86,
-      "seconds": 2352.8850767999993,
-      "cost_usd": 0.0,
-      "input_tokens": 0,
-      "output_tokens": 0,
-      "failures": 0,
-      "seconds_per_page": 27.359,
-      "cost_per_page_usd": 0.0,
-      "clears_handwriting": false,
-      "summary": {
-        "ar": {
-          "typeset": {
-            "reading_order": 0.3806,
-            "text_fidelity": 0.7217,
-            "table_structure": 0.0
-          },
-          "handwritten": {
-            "reading_order": 0.0984,
-            "text_fidelity": 0.3855,
-            "table_structure": 0.0
-          },
-          "table": {
-            "reading_order": 0.3656,
-            "text_fidelity": 0.3268,
-            "table_structure": 0.4915
-          }
-        },
-        "en": {
-          "typeset": {
-            "reading_order": 0.3986,
-            "text_fidelity": 0.4765,
-            "table_structure": 0.0
-          },
-          "handwritten": {
-            "reading_order": 0.4919,
-            "text_fidelity": 0.7738,
-            "table_structure": 0.0
-          },
-          "table": {
-            "reading_order": 0.4424,
-            "text_fidelity": 0.5657,
-            "table_structure": 0.9023
-          }
-        }
-      },
-      "scores": [
-        {
-          "case": "ar-digital-000",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.2839506172839506,
-          "text_fidelity": 0.825635103926097,
-          "table_structure": 0.0,
-          "seconds": 34.66242410000086,
-          "failed": false
-        },
-        {
-          "case": "ar-digital-001",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.553030303030303,
-          "text_fidelity": 0.8994638069705094,
-          "table_structure": 0.0,
-          "seconds": 20.72128249999878,
-          "failed": false
-        },
-        {
-          "case": "ar-digital-002",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.7710843373493976,
-          "text_fidelity": 0.9438943894389439,
-          "table_structure": 0.0,
-          "seconds": 25.011607000000367,
-          "failed": false
-        },
-        {
-          "case": "ar-digital-003",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.6746987951807228,
-          "text_fidelity": 0.9276985743380856,
-          "table_structure": 0.0,
-          "seconds": 26.380128599999807,
-          "failed": false
-        },
-        {
-          "case": "ar-digital-004",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.7874015748031497,
-          "text_fidelity": 0.9452229299363057,
-          "table_structure": 0.0,
-          "seconds": 22.419347099999868,
-          "failed": false
-        },
-        {
-          "case": "ar-digital-005",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.5827814569536424,
-          "text_fidelity": 0.8655778894472361,
-          "table_structure": 0.0,
-          "seconds": 20.15980099999979,
-          "failed": false
-        },
-        {
-          "case": "ar-digital-006",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.6201550387596899,
-          "text_fidelity": 0.9048207663782447,
-          "table_structure": 0.0,
-          "seconds": 21.862182799999573,
-          "failed": false
-        },
-        {
-          "case": "ar-digital-007",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.9624060150375939,
-          "text_fidelity": 0.9937264742785445,
-          "table_structure": 0.0,
-          "seconds": 22.992967599999247,
-          "failed": false
-        },
-        {
-          "case": "ar-digital-008",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.5,
-          "text_fidelity": 0.8536585365853658,
-          "table_structure": 0.0,
-          "seconds": 19.5078711999995,
-          "failed": false
-        },
-        {
-          "case": "ar-digital-009",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.6853932584269663,
-          "text_fidelity": 0.9203722854188211,
-          "table_structure": 0.0,
-          "seconds": 21.891751200000726,
-          "failed": false
-        },
-        {
-          "case": "ar-digital-010",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.6870748299319728,
-          "text_fidelity": 0.9121140142517815,
-          "table_structure": 0.0,
-          "seconds": 20.257263699999385,
-          "failed": false
-        },
-        {
-          "case": "ar-digital-011",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.5267175572519084,
-          "text_fidelity": 0.8620689655172413,
-          "table_structure": 0.0,
-          "seconds": 22.261896199999683,
-          "failed": false
-        },
-        {
-          "case": "ar-scanned-000",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.11764705882352941,
-          "text_fidelity": 0.6563380281690141,
-          "table_structure": 0.0,
-          "seconds": 17.35391729999901,
-          "failed": false
-        },
-        {
-          "case": "ar-scanned-001",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.0958904109589041,
-          "text_fidelity": 0.556786703601108,
-          "table_structure": 0.0,
-          "seconds": 14.558125800000198,
-          "failed": false
-        },
-        {
-          "case": "ar-scanned-002",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.08333333333333333,
-          "text_fidelity": 0.5872576177285318,
-          "table_structure": 0.0,
-          "seconds": 17.305480200000602,
-          "failed": false
-        },
-        {
-          "case": "ar-scanned-003",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.07142857142857142,
-          "text_fidelity": 0.5441988950276243,
-          "table_structure": 0.0,
-          "seconds": 17.4864376000005,
-          "failed": false
-        },
-        {
-          "case": "ar-scanned-004",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.05714285714285714,
-          "text_fidelity": 0.5922865013774105,
-          "table_structure": 0.0,
-          "seconds": 12.659604700000273,
-          "failed": false
-        },
-        {
-          "case": "ar-scanned-005",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.14285714285714285,
-          "text_fidelity": 0.5301507537688442,
-          "table_structure": 0.0,
-          "seconds": 18.108571900000243,
-          "failed": false
-        },
-        {
-          "case": "ar-scanned-006",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.07407407407407407,
-          "text_fidelity": 0.5425,
-          "table_structure": 0.0,
-          "seconds": 15.632354699999269,
-          "failed": false
-        },
-        {
-          "case": "ar-scanned-007",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.013157894736842105,
-          "text_fidelity": 0.21130221130221127,
-          "table_structure": 0.0,
-          "seconds": 11.542070200001035,
-          "failed": false
-        },
-        {
-          "case": "ar-scanned-008",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.024691358024691357,
-          "text_fidelity": 0.2987951807228916,
-          "table_structure": 0.0,
-          "seconds": 16.763635399998748,
-          "failed": false
-        },
-        {
-          "case": "ar-scanned-009",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.058823529411764705,
-          "text_fidelity": 0.5034168564920274,
-          "table_structure": 0.0,
-          "seconds": 21.583163600000262,
-          "failed": false
-        },
-        {
-          "case": "ar-tables-000",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.3157894736842105,
-          "text_fidelity": 0.24622030237580994,
-          "table_structure": 0.7,
-          "seconds": 30.14054909999868,
-          "failed": false
-        },
-        {
-          "case": "ar-tables-001",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.3673469387755102,
-          "text_fidelity": 0.31510416666666663,
-          "table_structure": 0.4642857142857143,
-          "seconds": 29.02769249999983,
-          "failed": false
-        },
-        {
-          "case": "ar-tables-002",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.32142857142857145,
-          "text_fidelity": 0.2514619883040936,
-          "table_structure": 0.5,
-          "seconds": 28.59535700000015,
-          "failed": false
-        },
-        {
-          "case": "ar-tables-003",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.54,
-          "text_fidelity": 0.48083623693379796,
-          "table_structure": 0.3333333333333333,
-          "seconds": 24.22109089999867,
-          "failed": false
-        },
-        {
-          "case": "ar-tables-004",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.3684210526315789,
-          "text_fidelity": 0.36769759450171824,
-          "table_structure": 0.40625,
-          "seconds": 29.43644669999958,
-          "failed": false
-        },
-        {
-          "case": "ar-tables-005",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.46153846153846156,
-          "text_fidelity": 0.19999999999999996,
-          "table_structure": 0.6666666666666666,
-          "seconds": 24.973146199999974,
-          "failed": false
-        },
-        {
-          "case": "ar-tables-006",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.3181818181818182,
-          "text_fidelity": 0.3004115226337448,
-          "table_structure": 0.6,
-          "seconds": 22.75666690000071,
-          "failed": false
-        },
-        {
-          "case": "ar-tables-007",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.34210526315789475,
-          "text_fidelity": 0.3173076923076923,
-          "table_structure": 0.625,
-          "seconds": 21.405832800001008,
-          "failed": false
-        },
-        {
-          "case": "ar-tables-008",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.3670886075949367,
-          "text_fidelity": 0.2844638949671773,
-          "table_structure": 0.38095238095238093,
-          "seconds": 28.531312099999923,
-          "failed": false
-        },
-        {
-          "case": "ar-tables-009",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.2545454545454545,
-          "text_fidelity": 0.5047393364928909,
-          "table_structure": 0.23809523809523808,
-          "seconds": 22.780297400000563,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-000",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.25,
-          "table_structure": 0.0,
-          "seconds": 7.5664575999999215,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-001",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.08333333333333333,
-          "text_fidelity": 0.5087719298245614,
-          "table_structure": 0.0,
-          "seconds": 11.393156400001317,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-002",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.23076923076923078,
-          "text_fidelity": 0.5714285714285714,
-          "table_structure": 0.0,
-          "seconds": 14.000767600000472,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-003",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.25,
-          "text_fidelity": 0.4375,
-          "table_structure": 0.0,
-          "seconds": 3.7913072999999713,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-004",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.36363636363636365,
-          "text_fidelity": 0.7543859649122807,
-          "table_structure": 0.0,
-          "seconds": 4.671635900000183,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-005",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.0625,
-          "text_fidelity": 0.7285714285714286,
-          "table_structure": 0.0,
-          "seconds": 10.030573699999877,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-006",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 8.8454313000002,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-007",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.09090909090909091,
-          "text_fidelity": 0.2786885245901639,
-          "table_structure": 0.0,
-          "seconds": 5.374630700000125,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-008",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.5689655172413793,
-          "table_structure": 0.0,
-          "seconds": 5.913007300001482,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-009",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.15384615384615385,
-          "text_fidelity": 0.19999999999999996,
-          "table_structure": 0.0,
-          "seconds": 6.971639200000936,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-010",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 6.633860300000379,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-011",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 7.408339600000545,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-012",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.6296296296296297,
-          "table_structure": 0.0,
-          "seconds": 6.489310300001307,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-013",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.19444444444444442,
-          "table_structure": 0.0,
-          "seconds": 7.676217500000348,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-014",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.2727272727272727,
-          "text_fidelity": 0.7037037037037037,
-          "table_structure": 0.0,
-          "seconds": 4.744758200000433,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-015",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.06666666666666667,
-          "text_fidelity": 0.34246575342465757,
-          "table_structure": 0.0,
-          "seconds": 9.253053200000068,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-000",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.5333333333333333,
-          "text_fidelity": 0.4097771387491014,
-          "table_structure": 0.0,
-          "seconds": 74.38789019999967,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-001",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.3375796178343949,
-          "text_fidelity": 0.3039416058394161,
-          "table_structure": 0.0,
-          "seconds": 76.77297429999999,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-002",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.55,
-          "text_fidelity": 0.39369057908383753,
-          "table_structure": 0.0,
-          "seconds": 53.0511262,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-003",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.39490445859872614,
-          "text_fidelity": 0.41169590643274856,
-          "table_structure": 0.0,
-          "seconds": 31.796166500000254,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-004",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.14942528735632185,
-          "text_fidelity": 0.42825607064017657,
-          "table_structure": 0.0,
-          "seconds": 17.61762170000111,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-005",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.5913978494623656,
-          "text_fidelity": 0.7949561403508771,
-          "table_structure": 0.0,
-          "seconds": 36.05436379999992,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-006",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.73828125,
-          "text_fidelity": 0.7659147869674185,
-          "table_structure": 0.0,
-          "seconds": 53.444968199999494,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-007",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.2711864406779661,
-          "text_fidelity": 0.5152354570637119,
-          "table_structure": 0.0,
-          "seconds": 227.5823332,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-008",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.14084507042253522,
-          "text_fidelity": 0.35913312693498456,
-          "table_structure": 0.0,
-          "seconds": 34.22279770000023,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-009",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.41964285714285715,
-          "text_fidelity": 0.5134596211365903,
-          "table_structure": 0.0,
-          "seconds": 92.23507419999987,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-010",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.26785714285714285,
-          "text_fidelity": 0.40195121951219515,
-          "table_structure": 0.0,
-          "seconds": 43.491139899999325,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-011",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.3889716840536513,
-          "text_fidelity": 0.4204599904168663,
-          "table_structure": 0.0,
-          "seconds": 137.51026590000038,
-          "failed": false
-        },
-        {
-          "case": "en-tables-000",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.4108527131782946,
-          "text_fidelity": 0.5343347639484979,
-          "table_structure": 1.0,
-          "seconds": 24.26425779999954,
-          "failed": false
-        },
-        {
-          "case": "en-tables-001",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.42962962962962964,
-          "text_fidelity": 0.28967642526964565,
-          "table_structure": 0.6428571428571429,
-          "seconds": 32.42675340000096,
-          "failed": false
-        },
-        {
-          "case": "en-tables-002",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.4280442804428044,
-          "text_fidelity": 0.6827886710239651,
-          "table_structure": 0.9796954314720813,
-          "seconds": 64.37052140000014,
-          "failed": false
-        },
-        {
-          "case": "en-tables-003",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.5478260869565217,
-          "text_fidelity": 0.7310155535224154,
-          "table_structure": 0.9558823529411765,
-          "seconds": 78.354932799999,
-          "failed": false
-        },
-        {
-          "case": "en-tables-004",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.5469387755102041,
-          "text_fidelity": 0.7503961965134707,
-          "table_structure": 0.9642857142857143,
-          "seconds": 22.56706479999957,
-          "failed": false
-        },
-        {
-          "case": "en-tables-005",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.4776536312849162,
-          "text_fidelity": 0.5939112487100103,
-          "table_structure": 0.813953488372093,
-          "seconds": 34.558583,
-          "failed": false
-        },
-        {
-          "case": "en-tables-006",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.5544041450777202,
-          "text_fidelity": 0.6925619834710743,
-          "table_structure": 0.8958333333333334,
-          "seconds": 54.326763900000515,
-          "failed": false
-        },
-        {
-          "case": "en-tables-007",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.3404255319148936,
-          "text_fidelity": 0.5622188905547226,
-          "table_structure": 0.8333333333333334,
-          "seconds": 51.99525410000024,
-          "failed": false
-        },
-        {
-          "case": "en-tables-008",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.2608695652173913,
-          "text_fidelity": 0.2736318407960199,
-          "table_structure": 0.9375,
-          "seconds": 26.156977799999368,
-          "failed": false
-        },
-        {
-          "case": "en-tables-009",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.4272373540856031,
-          "text_fidelity": 0.5460168233547749,
-          "table_structure": 1.0,
-          "seconds": 207.32151299999896,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-000",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.7142857142857143,
-          "text_fidelity": 0.9444444444444444,
-          "table_structure": 0.0,
-          "seconds": 4.450204400000075,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-001",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.6666666666666666,
-          "text_fidelity": 0.9117647058823529,
-          "table_structure": 0.0,
-          "seconds": 4.680754799999704,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-002",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.8333333333333334,
-          "text_fidelity": 0.972972972972973,
-          "table_structure": 0.0,
-          "seconds": 3.754349500000899,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-003",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.5714285714285714,
-          "text_fidelity": 0.8857142857142857,
-          "table_structure": 0.0,
-          "seconds": 5.849808799999664,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-004",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.2857142857142857,
-          "text_fidelity": 0.8,
-          "table_structure": 0.0,
-          "seconds": 5.152680400000463,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-005",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.7777777777777778,
-          "text_fidelity": 0.9444444444444444,
-          "table_structure": 0.0,
-          "seconds": 4.055134899999757,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-006",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.7142857142857143,
-          "text_fidelity": 0.8787878787878788,
-          "table_structure": 0.0,
-          "seconds": 4.080247500000041,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-007",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.5,
-          "table_structure": 0.0,
-          "seconds": 1.713209800000186,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-008",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.375,
-          "text_fidelity": 0.5454545454545454,
-          "table_structure": 0.0,
-          "seconds": 2.2578573000009783,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-009",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.2222222222222222,
-          "text_fidelity": 0.6304347826086957,
-          "table_structure": 0.0,
-          "seconds": 2.5146217000001343,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-010",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.5454545454545454,
-          "text_fidelity": 0.8222222222222222,
-          "table_structure": 0.0,
-          "seconds": 2.3653349000014714,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-011",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.06666666666666665,
-          "table_structure": 0.0,
-          "seconds": 2.2267794999988837,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-012",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.2727272727272727,
-          "text_fidelity": 0.6086956521739131,
-          "table_structure": 0.0,
-          "seconds": 2.403564300000653,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-013",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.6,
-          "text_fidelity": 0.9565217391304348,
-          "table_structure": 0.0,
-          "seconds": 3.4026956999987306,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-014",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.6666666666666666,
-          "text_fidelity": 0.9591836734693877,
-          "table_structure": 0.0,
-          "seconds": 2.907281100000546,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-015",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.625,
-          "text_fidelity": 0.9534883720930233,
-          "table_structure": 0.0,
-          "seconds": 2.804247900001428,
-          "failed": false
-        }
-      ]
-    },
-    {
-      "engine": "paddleocr-vl",
-      "activity": "ocr_bakeoff",
-      "pages": 86,
-      "seconds": 1045.4413870000008,
-      "cost_usd": 0.009395539999999999,
-      "input_tokens": 25320,
-      "output_tokens": 16063,
-      "failures": 1,
-      "seconds_per_page": 12.156,
-      "cost_per_page_usd": 0.000109,
-      "clears_handwriting": false,
-      "summary": {
-        "ar": {
-          "typeset": {
-            "reading_order": 0.7083,
-            "text_fidelity": 0.8836,
-            "table_structure": 0.0
-          },
-          "handwritten": {
-            "reading_order": 0.3987,
-            "text_fidelity": 0.6796,
-            "table_structure": 0.0
-          },
-          "table": {
-            "reading_order": 0.7764,
-            "text_fidelity": 0.5674,
-            "table_structure": 0.7013
-          }
-        },
-        "en": {
-          "typeset": {
-            "reading_order": 0.5093,
-            "text_fidelity": 0.6189,
-            "table_structure": 0.0
-          },
-          "handwritten": {
-            "reading_order": 0.799,
-            "text_fidelity": 0.968,
-            "table_structure": 0.0
-          },
-          "table": {
-            "reading_order": 0.427,
-            "text_fidelity": 0.5361,
-            "table_structure": 0.8477
-          }
-        }
-      },
-      "scores": [
-        {
-          "case": "ar-digital-000",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.6975308641975309,
-          "text_fidelity": 0.8556581986143187,
-          "table_structure": 0.0,
-          "seconds": 6.643157399999836,
-          "failed": false
-        },
-        {
-          "case": "ar-digital-001",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.9166666666666666,
-          "text_fidelity": 0.9664879356568364,
-          "table_structure": 0.0,
-          "seconds": 4.510839200000191,
-          "failed": false
-        },
-        {
-          "case": "ar-digital-002",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.8012048192771084,
-          "text_fidelity": 0.9504950495049505,
-          "table_structure": 0.0,
-          "seconds": 6.472773200001029,
-          "failed": false
-        },
-        {
-          "case": "ar-digital-003",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.8614457831325302,
-          "text_fidelity": 0.9674134419551935,
-          "table_structure": 0.0,
-          "seconds": 5.399866100000509,
-          "failed": false
-        },
-        {
-          "case": "ar-digital-004",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.9212598425196851,
-          "text_fidelity": 0.9821656050955414,
-          "table_structure": 0.0,
-          "seconds": 4.676250900000014,
-          "failed": false
-        },
-        {
-          "case": "ar-digital-005",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.7880794701986755,
-          "text_fidelity": 0.9183417085427136,
-          "table_structure": 0.0,
-          "seconds": 5.095263100000011,
-          "failed": false
-        },
-        {
-          "case": "ar-digital-006",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.8527131782945736,
-          "text_fidelity": 0.957972805933251,
-          "table_structure": 0.0,
-          "seconds": 5.509747699999934,
-          "failed": false
-        },
-        {
-          "case": "ar-digital-007",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.9774436090225563,
-          "text_fidelity": 0.9962358845671268,
-          "table_structure": 0.0,
-          "seconds": 4.692056300000331,
-          "failed": false
-        },
-        {
-          "case": "ar-digital-008",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.9166666666666666,
-          "text_fidelity": 0.9878048780487805,
-          "table_structure": 0.0,
-          "seconds": 1.2812137999990227,
-          "failed": false
-        },
-        {
-          "case": "ar-digital-009",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.8595505617977528,
-          "text_fidelity": 0.9503619441571872,
-          "table_structure": 0.0,
-          "seconds": 5.533885599999849,
-          "failed": false
-        },
-        {
-          "case": "ar-digital-010",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.7891156462585034,
-          "text_fidelity": 0.9477434679334917,
-          "table_structure": 0.0,
-          "seconds": 4.964968300000692,
-          "failed": false
-        },
-        {
-          "case": "ar-digital-011",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.732824427480916,
-          "text_fidelity": 0.9075862068965517,
-          "table_structure": 0.0,
-          "seconds": 4.559182400000282,
-          "failed": false
-        },
-        {
-          "case": "ar-scanned-000",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.5588235294117647,
-          "text_fidelity": 0.819718309859155,
-          "table_structure": 0.0,
-          "seconds": 3.314406499999677,
-          "failed": false
-        },
-        {
-          "case": "ar-scanned-001",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.3972602739726027,
-          "text_fidelity": 0.736842105263158,
-          "table_structure": 0.0,
-          "seconds": 3.4116988999994646,
-          "failed": false
-        },
-        {
-          "case": "ar-scanned-002",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.4305555555555556,
-          "text_fidelity": 0.7562326869806094,
-          "table_structure": 0.0,
-          "seconds": 3.5971403000003193,
-          "failed": false
-        },
-        {
-          "case": "ar-scanned-003",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.5428571428571428,
-          "text_fidelity": 0.8038674033149171,
-          "table_structure": 0.0,
-          "seconds": 3.6305207000004884,
-          "failed": false
-        },
-        {
-          "case": "ar-scanned-004",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.5285714285714286,
-          "text_fidelity": 0.7548209366391184,
-          "table_structure": 0.0,
-          "seconds": 3.3888693999997486,
-          "failed": false
-        },
-        {
-          "case": "ar-scanned-005",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.6714285714285714,
-          "text_fidelity": 0.8819095477386935,
-          "table_structure": 0.0,
-          "seconds": 4.735199799999464,
-          "failed": false
-        },
-        {
-          "case": "ar-scanned-006",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.6172839506172839,
-          "text_fidelity": 0.845,
-          "table_structure": 0.0,
-          "seconds": 7.183559700000842,
-          "failed": false
-        },
-        {
-          "case": "ar-scanned-007",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.40789473684210525,
-          "text_fidelity": 0.7371007371007371,
-          "table_structure": 0.0,
-          "seconds": 3.2991735999985394,
-          "failed": false
-        },
-        {
-          "case": "ar-scanned-008",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.6419753086419753,
-          "text_fidelity": 0.8289156626506025,
-          "table_structure": 0.0,
-          "seconds": 4.099605500001417,
-          "failed": false
-        },
-        {
-          "case": "ar-scanned-009",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.6705882352941176,
-          "text_fidelity": 0.8861047835990888,
-          "table_structure": 0.0,
-          "seconds": 4.5297118999988015,
-          "failed": false
-        },
-        {
-          "case": "ar-tables-000",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.8070175438596491,
-          "text_fidelity": 0.8099352051835853,
-          "table_structure": 0.6333333333333333,
-          "seconds": 5.0132259000001795,
-          "failed": false
-        },
-        {
-          "case": "ar-tables-001",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.7959183673469388,
-          "text_fidelity": 0.5520833333333333,
-          "table_structure": 0.6428571428571429,
-          "seconds": 3.997954000000391,
-          "failed": false
-        },
-        {
-          "case": "ar-tables-002",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.7142857142857143,
-          "text_fidelity": 0.06432748538011701,
-          "table_structure": 0.7083333333333334,
-          "seconds": 3.8797959000003175,
-          "failed": false
-        },
-        {
-          "case": "ar-tables-003",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.66,
-          "text_fidelity": 0.5505226480836236,
-          "table_structure": 0.5,
-          "seconds": 3.329300700001113,
-          "failed": false
-        },
-        {
-          "case": "ar-tables-004",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.8421052631578947,
-          "text_fidelity": 0.563573883161512,
-          "table_structure": 0.96875,
-          "seconds": 3.6728078999985883,
-          "failed": false
-        },
-        {
-          "case": "ar-tables-005",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.8076923076923077,
-          "text_fidelity": 0.611764705882353,
-          "table_structure": 0.7222222222222222,
-          "seconds": 2.6849687000012636,
-          "failed": false
-        },
-        {
-          "case": "ar-tables-006",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.8939393939393939,
-          "text_fidelity": 0.7407407407407407,
-          "table_structure": 0.76,
-          "seconds": 6.528628300000491,
-          "failed": false
-        },
-        {
-          "case": "ar-tables-007",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.868421052631579,
-          "text_fidelity": 0.5240384615384616,
-          "table_structure": 0.7916666666666666,
-          "seconds": 3.9816554999997607,
-          "failed": false
-        },
-        {
-          "case": "ar-tables-008",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.9746835443037974,
-          "text_fidelity": 0.6433260393873086,
-          "table_structure": 0.9523809523809523,
-          "seconds": 5.707534999999552,
-          "failed": false
-        },
-        {
-          "case": "ar-tables-009",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.4,
-          "text_fidelity": 0.613744075829384,
-          "table_structure": 0.3333333333333333,
-          "seconds": 4.301604599999337,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-000",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.26666666666666666,
-          "text_fidelity": 0.6625,
-          "table_structure": 0.0,
-          "seconds": 1.865316499999608,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-001",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.16666666666666666,
-          "text_fidelity": 0.631578947368421,
-          "table_structure": 0.0,
-          "seconds": 1.9882195000009233,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-002",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.6153846153846154,
-          "text_fidelity": 0.7857142857142857,
-          "table_structure": 0.0,
-          "seconds": 1.8666850000008708,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-003",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.25,
-          "text_fidelity": 0.71875,
-          "table_structure": 0.0,
-          "seconds": 1.434566599999016,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-004",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.8181818181818182,
-          "text_fidelity": 0.9649122807017544,
-          "table_structure": 0.0,
-          "seconds": 1.9535307999994984,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-005",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.125,
-          "text_fidelity": 0.8,
-          "table_structure": 0.0,
-          "seconds": 2.7970789999999397,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-006",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.17647058823529413,
-          "text_fidelity": 0.5454545454545454,
-          "table_structure": 0.0,
-          "seconds": 2.4442049999997835,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-007",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.09090909090909091,
-          "text_fidelity": 0.21311475409836067,
-          "table_structure": 0.0,
-          "seconds": 2.7841534999988653,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-008",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.5454545454545454,
-          "text_fidelity": 0.7068965517241379,
-          "table_structure": 0.0,
-          "seconds": 4.387771499999872,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-009",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.6153846153846154,
-          "text_fidelity": 0.7857142857142857,
-          "table_structure": 0.0,
-          "seconds": 2.678280599999198,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-010",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.18181818181818182,
-          "text_fidelity": 0.625,
-          "table_structure": 0.0,
-          "seconds": 5.277739399998609,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-011",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.14285714285714285,
-          "text_fidelity": 0.04081632653061229,
-          "table_structure": 0.0,
-          "seconds": 1.930420900000172,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-012",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.5,
-          "text_fidelity": 0.7222222222222222,
-          "table_structure": 0.0,
-          "seconds": 2.127331100000447,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-013",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.3333333333333333,
-          "text_fidelity": 0.8194444444444444,
-          "table_structure": 0.0,
-          "seconds": 2.1393005999998422,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-014",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.8181818181818182,
-          "text_fidelity": 0.9753086419753086,
-          "table_structure": 0.0,
-          "seconds": 1.9981165000008332,
-          "failed": false
-        },
-        {
-          "case": "ar-handwritten-015",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.7333333333333333,
-          "text_fidelity": 0.8767123287671232,
-          "table_structure": 0.0,
-          "seconds": 2.360941599999933,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-000",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.5515151515151515,
-          "text_fidelity": 0.5061107117181883,
-          "table_structure": 0.0,
-          "seconds": 18.37335390000044,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-001",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.5621019108280255,
-          "text_fidelity": 0.743065693430657,
-          "table_structure": 0.0,
-          "seconds": 20.124515999999858,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-002",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.8547619047619047,
-          "text_fidelity": 0.9312878133102852,
-          "table_structure": 0.0,
-          "seconds": 25.737931800000297,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-003",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.5987261146496815,
-          "text_fidelity": 0.6994152046783626,
-          "table_structure": 0.0,
-          "seconds": 11.036094699999012,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-004",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.27586206896551724,
-          "text_fidelity": 0.45253863134657835,
-          "table_structure": 0.0,
-          "seconds": 6.060321100001602,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-005",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.6129032258064516,
-          "text_fidelity": 0.7149122807017544,
-          "table_structure": 0.0,
-          "seconds": 16.03484910000043,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-006",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.7421875,
-          "text_fidelity": 0.7614035087719299,
-          "table_structure": 0.0,
-          "seconds": 13.449759600000107,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-007",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.1647834274952919,
-          "text_fidelity": 0.340258541089566,
-          "table_structure": 0.0,
-          "seconds": 49.64778660000047,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-008",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.352112676056338,
-          "text_fidelity": 0.5789473684210527,
-          "table_structure": 0.0,
-          "seconds": 13.726453400000537,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-009",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.41517857142857145,
-          "text_fidelity": 0.5294117647058824,
-          "table_structure": 0.0,
-          "seconds": 57.40799820000029,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-010",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.29464285714285715,
-          "text_fidelity": 0.4009756097560976,
-          "table_structure": 0.0,
-          "seconds": 22.721953599999324,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-011",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.6870342771982116,
-          "text_fidelity": 0.768806899856253,
-          "table_structure": 0.0,
-          "seconds": 116.03994070000044,
-          "failed": false
-        },
-        {
-          "case": "en-tables-000",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.4108527131782946,
-          "text_fidelity": 0.5278969957081545,
-          "table_structure": 1.0,
-          "seconds": 12.360363800000414,
-          "failed": false
-        },
-        {
-          "case": "en-tables-001",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.5259259259259259,
-          "text_fidelity": 0.3174114021571649,
-          "table_structure": 1.0,
-          "seconds": 27.377615199999127,
-          "failed": false
-        },
-        {
-          "case": "en-tables-002",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.41697416974169743,
-          "text_fidelity": 0.6793028322440087,
-          "table_structure": 0.9644670050761421,
-          "seconds": 89.08288810000158,
-          "failed": false
-        },
-        {
-          "case": "en-tables-003",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.5608695652173913,
-          "text_fidelity": 0.6898444647758464,
-          "table_structure": 0.9852941176470589,
-          "seconds": 39.59070040000006,
-          "failed": false
-        },
-        {
-          "case": "en-tables-004",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.5387755102040817,
-          "text_fidelity": 0.7456418383518225,
-          "table_structure": 0.9285714285714286,
-          "seconds": 29.620067899999412,
-          "failed": false
-        },
-        {
-          "case": "en-tables-005",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.48324022346368717,
-          "text_fidelity": 0.609907120743034,
-          "table_structure": 0.813953488372093,
-          "seconds": 40.103742799999964,
-          "failed": false
-        },
-        {
-          "case": "en-tables-006",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.5595854922279793,
-          "text_fidelity": 0.7132231404958678,
-          "table_structure": 0.8958333333333334,
-          "seconds": 38.23615789999894,
-          "failed": false
-        },
-        {
-          "case": "en-tables-007",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.425531914893617,
-          "text_fidelity": 0.5307346326836582,
-          "table_structure": 0.8888888888888888,
-          "seconds": 22.280506799999785,
-          "failed": false
-        },
-        {
-          "case": "en-tables-008",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.34782608695652173,
-          "text_fidelity": 0.5472636815920398,
-          "table_structure": 1.0,
-          "seconds": 8.654007200000706,
-          "failed": false
-        },
-        {
-          "case": "en-tables-009",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 122.08019469999999,
-          "failed": true
-        },
-        {
-          "case": "en-handwritten-000",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 1.0,
-          "text_fidelity": 1.0,
-          "table_structure": 0.0,
-          "seconds": 6.282655099999829,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-001",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 1.0,
-          "text_fidelity": 1.0,
-          "table_structure": 0.0,
-          "seconds": 2.984437799999796,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-002",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 1.0,
-          "text_fidelity": 1.0,
-          "table_structure": 0.0,
-          "seconds": 3.850998800000525,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-003",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.7142857142857143,
-          "text_fidelity": 0.9714285714285714,
-          "table_structure": 0.0,
-          "seconds": 2.0812102999989293,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-004",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.42857142857142855,
-          "text_fidelity": 0.925,
-          "table_structure": 0.0,
-          "seconds": 4.165938100000858,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-005",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.8888888888888888,
-          "text_fidelity": 0.9444444444444444,
-          "table_structure": 0.0,
-          "seconds": 3.447195999999167,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-006",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 1.0,
-          "text_fidelity": 1.0,
-          "table_structure": 0.0,
-          "seconds": 10.224160400000983,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-007",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.5,
-          "text_fidelity": 0.9333333333333333,
-          "table_structure": 0.0,
-          "seconds": 2.274099099999148,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-008",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.875,
-          "text_fidelity": 0.9545454545454546,
-          "table_structure": 0.0,
-          "seconds": 5.953582300000562,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-009",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.5555555555555556,
-          "text_fidelity": 0.8913043478260869,
-          "table_structure": 0.0,
-          "seconds": 3.4074122000001807,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-010",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 1.0,
-          "text_fidelity": 1.0,
-          "table_structure": 0.0,
-          "seconds": 3.2476760999998078,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-011",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 1.0,
-          "text_fidelity": 1.0,
-          "table_structure": 0.0,
-          "seconds": 3.703924299999926,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-012",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.8181818181818182,
-          "text_fidelity": 0.9782608695652174,
-          "table_structure": 0.0,
-          "seconds": 2.371597600000314,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-013",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.6,
-          "text_fidelity": 0.9565217391304348,
-          "table_structure": 0.0,
-          "seconds": 3.4877601000007417,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-014",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.7777777777777778,
-          "text_fidelity": 0.9795918367346939,
-          "table_structure": 0.0,
-          "seconds": 2.3078715999999986,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-015",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.625,
-          "text_fidelity": 0.9534883720930233,
-          "table_structure": 0.0,
-          "seconds": 2.241990000000442,
-          "failed": false
-        }
-      ]
-    },
-    {
-      "engine": "rapidocr",
-      "activity": "ocr_bakeoff",
-      "pages": 86,
-      "seconds": 165.1637238000003,
-      "cost_usd": 0.0,
-      "input_tokens": 0,
-      "output_tokens": 0,
-      "failures": 48,
-      "seconds_per_page": 1.921,
-      "cost_per_page_usd": 0.0,
-      "clears_handwriting": false,
-      "summary": {
-        "ar": {
-          "typeset": {
-            "reading_order": 0.0,
-            "text_fidelity": 0.0,
-            "table_structure": 0.0
-          },
-          "handwritten": {
-            "reading_order": 0.0,
-            "text_fidelity": 0.0,
-            "table_structure": 0.0
-          },
-          "table": {
-            "reading_order": 0.0,
-            "text_fidelity": 0.0,
-            "table_structure": 0.0
-          }
-        },
-        "en": {
-          "typeset": {
-            "reading_order": 0.4049,
-            "text_fidelity": 0.4941,
-            "table_structure": 0.0
-          },
-          "handwritten": {
-            "reading_order": 0.3474,
-            "text_fidelity": 0.6533,
-            "table_structure": 0.0
-          },
-          "table": {
-            "reading_order": 0.4416,
-            "text_fidelity": 0.5817,
-            "table_structure": 0.8672
-          }
-        }
-      },
-      "scores": [
-        {
-          "case": "ar-digital-000",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.5454982999999629,
-          "failed": true
-        },
-        {
-          "case": "ar-digital-001",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.2337654000002658,
-          "failed": true
-        },
-        {
-          "case": "ar-digital-002",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.225527399999919,
-          "failed": true
-        },
-        {
-          "case": "ar-digital-003",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.22385880000001634,
-          "failed": true
-        },
-        {
-          "case": "ar-digital-004",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.21593059999941033,
-          "failed": true
-        },
-        {
-          "case": "ar-digital-005",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.22676750000027823,
-          "failed": true
-        },
-        {
-          "case": "ar-digital-006",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.21680349999951432,
-          "failed": true
-        },
-        {
-          "case": "ar-digital-007",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.2298041000012745,
-          "failed": true
-        },
-        {
-          "case": "ar-digital-008",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.20777540000017325,
-          "failed": true
-        },
-        {
-          "case": "ar-digital-009",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.2106937000007747,
-          "failed": true
-        },
-        {
-          "case": "ar-digital-010",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.22435779999977967,
-          "failed": true
-        },
-        {
-          "case": "ar-digital-011",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.208042000000205,
-          "failed": true
-        },
-        {
-          "case": "ar-scanned-000",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.226608999999371,
-          "failed": true
-        },
-        {
-          "case": "ar-scanned-001",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.2317573000000266,
-          "failed": true
-        },
-        {
-          "case": "ar-scanned-002",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.2396201999999903,
-          "failed": true
-        },
-        {
-          "case": "ar-scanned-003",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.2426739999991696,
-          "failed": true
-        },
-        {
-          "case": "ar-scanned-004",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.22636590000001888,
-          "failed": true
-        },
-        {
-          "case": "ar-scanned-005",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.24437620000026072,
-          "failed": true
-        },
-        {
-          "case": "ar-scanned-006",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.2615451000001485,
-          "failed": true
-        },
-        {
-          "case": "ar-scanned-007",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.2360238000001118,
-          "failed": true
-        },
-        {
-          "case": "ar-scanned-008",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.23167389999980514,
-          "failed": true
-        },
-        {
-          "case": "ar-scanned-009",
-          "language": "ar",
-          "modality": "typeset",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.262328200000411,
-          "failed": true
-        },
-        {
-          "case": "ar-tables-000",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.22744160000002012,
-          "failed": true
-        },
-        {
-          "case": "ar-tables-001",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.23204489999989164,
-          "failed": true
-        },
-        {
-          "case": "ar-tables-002",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.22665000000051805,
-          "failed": true
-        },
-        {
-          "case": "ar-tables-003",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.22419909999916854,
-          "failed": true
-        },
-        {
-          "case": "ar-tables-004",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.22447850000025937,
-          "failed": true
-        },
-        {
-          "case": "ar-tables-005",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.23002339999948163,
-          "failed": true
-        },
-        {
-          "case": "ar-tables-006",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.21693210000012186,
-          "failed": true
-        },
-        {
-          "case": "ar-tables-007",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.2325858000003791,
-          "failed": true
-        },
-        {
-          "case": "ar-tables-008",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.2214801999998599,
-          "failed": true
-        },
-        {
-          "case": "ar-tables-009",
-          "language": "ar",
-          "modality": "table",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.23425010000028124,
-          "failed": true
-        },
-        {
-          "case": "ar-handwritten-000",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.21995909999895957,
-          "failed": true
-        },
-        {
-          "case": "ar-handwritten-001",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.21333210000011604,
-          "failed": true
-        },
-        {
-          "case": "ar-handwritten-002",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.22900620000109484,
-          "failed": true
-        },
-        {
-          "case": "ar-handwritten-003",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.2288816999989649,
-          "failed": true
-        },
-        {
-          "case": "ar-handwritten-004",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.21398210000006657,
-          "failed": true
-        },
-        {
-          "case": "ar-handwritten-005",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.2227693000004365,
-          "failed": true
-        },
-        {
-          "case": "ar-handwritten-006",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.2057833999988361,
-          "failed": true
-        },
-        {
-          "case": "ar-handwritten-007",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.2129453999987163,
-          "failed": true
-        },
-        {
-          "case": "ar-handwritten-008",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.22092700000030163,
-          "failed": true
-        },
-        {
-          "case": "ar-handwritten-009",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.22841540000081295,
-          "failed": true
-        },
-        {
-          "case": "ar-handwritten-010",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.21591719999923953,
-          "failed": true
-        },
-        {
-          "case": "ar-handwritten-011",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.22221209999952407,
-          "failed": true
-        },
-        {
-          "case": "ar-handwritten-012",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.2299220000004425,
-          "failed": true
-        },
-        {
-          "case": "ar-handwritten-013",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.2193903000006685,
-          "failed": true
-        },
-        {
-          "case": "ar-handwritten-014",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.22027519999937795,
-          "failed": true
-        },
-        {
-          "case": "ar-handwritten-015",
-          "language": "ar",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.0,
-          "table_structure": 0.0,
-          "seconds": 0.22727169999961916,
-          "failed": true
-        },
-        {
-          "case": "en-typeset-000",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.49696969696969695,
-          "text_fidelity": 0.4076204169662113,
-          "table_structure": 0.0,
-          "seconds": 5.092921299999944,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-001",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.3343949044585987,
-          "text_fidelity": 0.3039416058394161,
-          "table_structure": 0.0,
-          "seconds": 9.68685319999895,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-002",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.5476190476190477,
-          "text_fidelity": 0.391961970613656,
-          "table_structure": 0.0,
-          "seconds": 5.972328899999411,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-003",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.4267515923566879,
-          "text_fidelity": 0.4666666666666667,
-          "table_structure": 0.0,
-          "seconds": 3.630178999999771,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-004",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.1724137931034483,
-          "text_fidelity": 0.42163355408388525,
-          "table_structure": 0.0,
-          "seconds": 2.0409111000008124,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-005",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.5161290322580645,
-          "text_fidelity": 0.7653508771929824,
-          "table_structure": 0.0,
-          "seconds": 3.477253799999744,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-006",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.6875,
-          "text_fidelity": 0.7258145363408521,
-          "table_structure": 0.0,
-          "seconds": 6.424659199999951,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-007",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.2768361581920904,
-          "text_fidelity": 0.551708217913204,
-          "table_structure": 0.0,
-          "seconds": 11.700839900000574,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-008",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.14084507042253522,
-          "text_fidelity": 0.35913312693498456,
-          "table_structure": 0.0,
-          "seconds": 1.896287100000336,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-009",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.41517857142857145,
-          "text_fidelity": 0.5169491525423728,
-          "table_structure": 0.0,
-          "seconds": 5.900968199999625,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-010",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.26785714285714285,
-          "text_fidelity": 0.4029268292682927,
-          "table_structure": 0.0,
-          "seconds": 3.298739999998361,
-          "failed": false
-        },
-        {
-          "case": "en-typeset-011",
-          "language": "en",
-          "modality": "typeset",
-          "reading_order": 0.5767511177347243,
-          "text_fidelity": 0.6149976042165788,
-          "table_structure": 0.0,
-          "seconds": 13.434801699999298,
-          "failed": false
-        },
-        {
-          "case": "en-tables-000",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.4108527131782946,
-          "text_fidelity": 0.5343347639484979,
-          "table_structure": 1.0,
-          "seconds": 2.168028599999161,
-          "failed": false
-        },
-        {
-          "case": "en-tables-001",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.3925925925925926,
-          "text_fidelity": 0.29429892141756553,
-          "table_structure": 0.5,
-          "seconds": 2.4272558000011486,
-          "failed": false
-        },
-        {
-          "case": "en-tables-002",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.4132841328413284,
-          "text_fidelity": 0.6636165577342048,
-          "table_structure": 0.9644670050761421,
-          "seconds": 5.966333800000939,
-          "failed": false
-        },
-        {
-          "case": "en-tables-003",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.5347826086956522,
-          "text_fidelity": 0.7044830741079597,
-          "table_structure": 0.9264705882352942,
-          "seconds": 6.989446200001112,
-          "failed": false
-        },
-        {
-          "case": "en-tables-004",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.49795918367346936,
-          "text_fidelity": 0.7369255150554674,
-          "table_structure": 0.7142857142857143,
-          "seconds": 3.2702046999984304,
-          "failed": false
-        },
-        {
-          "case": "en-tables-005",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.48324022346368717,
-          "text_fidelity": 0.5970072239422084,
-          "table_structure": 0.8372093023255814,
-          "seconds": 4.141984200001389,
-          "failed": false
-        },
-        {
-          "case": "en-tables-006",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.5544041450777202,
-          "text_fidelity": 0.6925619834710743,
-          "table_structure": 0.8958333333333334,
-          "seconds": 5.009923499999786,
-          "failed": false
-        },
-        {
-          "case": "en-tables-007",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.3971631205673759,
-          "text_fidelity": 0.5952023988005997,
-          "table_structure": 0.8333333333333334,
-          "seconds": 4.817263999999341,
-          "failed": false
-        },
-        {
-          "case": "en-tables-008",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.30434782608695654,
-          "text_fidelity": 0.45273631840796025,
-          "table_structure": 1.0,
-          "seconds": 1.99749939999856,
-          "failed": false
-        },
-        {
-          "case": "en-tables-009",
-          "language": "en",
-          "modality": "table",
-          "reading_order": 0.4272373540856031,
-          "text_fidelity": 0.5460168233547749,
-          "table_structure": 1.0,
-          "seconds": 14.644519699999364,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-000",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.7142857142857143,
-          "text_fidelity": 0.8888888888888888,
-          "table_structure": 0.0,
-          "seconds": 1.7995288000001892,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-001",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.5555555555555556,
-          "text_fidelity": 0.8235294117647058,
-          "table_structure": 0.0,
-          "seconds": 1.8113780000003317,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-002",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.8333333333333334,
-          "text_fidelity": 0.972972972972973,
-          "table_structure": 0.0,
-          "seconds": 1.7822589999996126,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-003",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.14285714285714285,
-          "text_fidelity": 0.7714285714285715,
-          "table_structure": 0.0,
-          "seconds": 1.9603170000009413,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-004",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.14285714285714285,
-          "text_fidelity": 0.8,
-          "table_structure": 0.0,
-          "seconds": 1.7555167999998957,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-005",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.7777777777777778,
-          "text_fidelity": 0.9444444444444444,
-          "table_structure": 0.0,
-          "seconds": 1.668814000000566,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-006",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.7142857142857143,
-          "text_fidelity": 0.8484848484848485,
-          "table_structure": 0.0,
-          "seconds": 1.8375180000002729,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-007",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.16666666666666666,
-          "text_fidelity": 0.4,
-          "table_structure": 0.0,
-          "seconds": 3.300461799999539,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-008",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.25,
-          "text_fidelity": 0.36363636363636365,
-          "table_structure": 0.0,
-          "seconds": 1.8518408999989333,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-009",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.2222222222222222,
-          "text_fidelity": 0.5869565217391304,
-          "table_structure": 0.0,
-          "seconds": 1.784145499999795,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-010",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.15555555555555556,
-          "table_structure": 0.0,
-          "seconds": 1.7729807999985496,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-011",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.5111111111111111,
-          "table_structure": 0.0,
-          "seconds": 1.7516651000005368,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-012",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.36363636363636365,
-          "text_fidelity": 0.26086956521739135,
-          "table_structure": 0.0,
-          "seconds": 1.6323534000002837,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-013",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.3,
-          "text_fidelity": 0.7391304347826086,
-          "table_structure": 0.0,
-          "seconds": 1.805853500000012,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-014",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.0,
-          "text_fidelity": 0.5714285714285714,
-          "table_structure": 0.0,
-          "seconds": 1.7668138000008184,
-          "failed": false
-        },
-        {
-          "case": "en-handwritten-015",
-          "language": "en",
-          "modality": "handwritten",
-          "reading_order": 0.375,
-          "text_fidelity": 0.813953488372093,
-          "table_structure": 0.0,
-          "seconds": 1.7178891000003205,
-          "failed": false
+          "seconds": 4.549321299993608,
+          "failed": false,
+          "grounding": null
         }
       ]
     }
