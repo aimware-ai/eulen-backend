@@ -436,7 +436,12 @@ class AppSettings(BaseSettings):
     Enforced in Redis rather than per process, because the bound belongs to the provider
     and `api` scales horizontally (§30.1): a per-process semaphore under N replicas is
     an N-times-larger bound that changes whenever the platform scales, which is not a
-    bound. Load beyond it is **absorbed by queueing, never a hard failure** (§20.1)."""
+    bound. Load beyond it is **absorbed by queueing, never a hard failure** (§20.1).
+
+    **This figure is still unmeasured.** §33.1 item 3's 2026-09-30 run tested the 256K input
+    point at concurrency 1 and 8 only — two levels cannot show a throughput knee — so it
+    neither confirms nor contradicts 200, and the bound stays on DeepInfra's published limit
+    until a run walks enough levels to locate the knee."""
 
     inference_admission_aging_seconds: float = Field(default=30.0, gt=0.0)
     """§32.59's wait-time aging, as the one number the mechanism needs.
@@ -462,12 +467,14 @@ class AppSettings(BaseSettings):
     as the safe default until the load test measures throughput and latency at that
     operating point. The decision was to operate at the ceiling rather than beneath it.
 
-    Recorded here rather than assumed, because the concern §33.1 item 3 raises is real and
-    unmeasured: **no throughput or latency benchmark exists at Eulen's actual 256K
-    operating point, for any provider** (§20.4), and every sourced figure was measured at
-    short prompt lengths. It is a variable so that Phase 12's load test moves it with a
-    configuration change rather than a release, in whichever direction the measurement
-    points.
+    **The measurement now exists** (§33.1 item 3, `eval/launch/load_test_256k/`, 2026-09-30).
+    At this estimate — provider counted 257,180 — 200/200 streamed requests succeeded with
+    zero failures (100 at concurrency 1, 100 at 8), TTFT p50 ≈12 s and far inside the 600 s
+    timeout, so the ceiling is practical and the earlier gap §20.4 named is closed for the
+    input point. Eulen's estimator over-counts the provider by a stable ~1.94%, inside §8.7's
+    tolerance and in the safe direction. It remains a variable so the value moves with a
+    configuration change rather than a release. What the run does **not** settle is §20.2's
+    semaphore size — see `inference_max_concurrency`.
 
     One shared total, never per-layer allocations (§8.1). What happens when it binds is
     §8.4's strict priority order, and region A is never what gives.
