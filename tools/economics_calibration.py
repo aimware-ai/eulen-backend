@@ -27,7 +27,7 @@ the committed evidence, which is what makes the record checkable rather than tru
 configuration the run used — `serving_configuration`'s settings and a digest of every
 declared model-visible module (`_inputs`) — and `derive` copies it in unchanged. The
 configuration is stated in `eval/economics/calibration.env`, which this job runs with
-(`--env-file`) and `declared_environment` reads back, so a record names the product it
+(`--env-file`) and `declared_configuration` reads back, so a record names the product it
 describes rather than the machine that happened to produce it. A later change to any of
 those inputs leaves the record self-consistent and wrong, which is why the suite compares
 the record against the current tree and fails naming the record to re-measure.
@@ -51,7 +51,6 @@ import argparse
 import asyncio
 import hashlib
 import json
-import os
 import random
 import subprocess
 import sys
@@ -115,18 +114,23 @@ ENVIRONMENT_FILE: Final = REPOSITORY_ROOT / "eval" / "economics" / "calibration.
 """The committed statement of the serving configuration a record is measured under.
 
 The `calibrate` job runs `measure` and `derive` with `--env-file` pointed at it, and
-`declared_environment` is how the suite reads the same file to check the shipped record
+`declared_configuration` is how the suite reads the same file to check the shipped record
 against this product. One statement, two readers, so a calibration cannot be measured under
 a configuration nobody can name afterwards.
 """
 
 
-def declared_environment(path: Path = ENVIRONMENT_FILE) -> dict[str, str]:
-    """`path`'s `KEY=VALUE` lines, blank lines and `#` comments skipped.
+def declared_configuration(path: Path = ENVIRONMENT_FILE) -> dict[str, str]:
+    """What `path` declares, as `AppSettings` field names, blank lines and `#` comments skipped.
 
-    A reader rather than a second copy of the values: what the file says is what the job
-    runs with, so a test that compares a record against this cannot pass while the job that
-    produced it ran on something else.
+    A reader rather than a second copy of the values: what the file says is what the job runs
+    with, so a test that compares a record against this cannot pass while the job that produced
+    it ran on something else.
+
+    Field names rather than the file's variable names, because the caller applies this to a
+    settings object — `model_copy` ignores a key that names no field, so returning `INFERENCE_MODEL`
+    would silently check nothing. The two forms are the same word, which is what makes lowering the
+    name here faithful rather than a translation.
     """
     declared: dict[str, str] = {}
     for line in path.read_text(encoding="utf-8").splitlines():
@@ -134,7 +138,7 @@ def declared_environment(path: Path = ENVIRONMENT_FILE) -> dict[str, str]:
         if not stripped or stripped.startswith("#"):
             continue
         name, _, value = stripped.partition("=")
-        declared[name.strip()] = value.strip()
+        declared[name.strip().lower()] = value.strip()
     return declared
 
 
@@ -334,9 +338,15 @@ async def measure(
     seed: int,
     concurrency: int,
     limit: int | None,
+    run: str | None = None,
     directory: Path = DIRECTORY,
 ) -> tuple[int, dict[str, Any]]:
-    """Run the corpus and keep every model call §25.2's stream carries."""
+    """Run the corpus and keep every model call §25.2's stream carries.
+
+    `run` is the CI run that produced the measurement, passed in rather than read from the
+    environment: `config/` is the only package that may touch `os.environ` (§30.3), and this
+    tool is not it. The workflow knows its own run id and states it.
+    """
     corpus = thinking_effort.load_corpus()
     # "all" is the calibration default rather than a split: the held-out/primary division
     # exists to keep a *selection* honest, and nothing is being selected here. Estimating a
@@ -514,7 +524,7 @@ async def measure(
         "service_tier": settings.inference_service_tier,
         "model": settings.inference_model,
         "revision": revision,
-        "run": os.environ.get("GITHUB_RUN_ID"),
+        "run": run,
         "inputs": _inputs(settings),
         "failures": failures,
     }
@@ -800,6 +810,12 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--concurrency", type=int, default=DEFAULT_CONCURRENCY)
     run.add_argument("--limit", type=int, default=None)
     run.add_argument("--out", type=Path, default=None)
+    run.add_argument(
+        "--run",
+        default=None,
+        help="The CI run this measurement belongs to, recorded as its provenance. The workflow "
+        "passes $GITHUB_RUN_ID; a local run leaves it unset.",
+    )
 
     derived = sub.add_parser(
         "derive", help="Write the calibration record the holds read, and report the holds."
@@ -845,6 +861,7 @@ def main(argv: list[str] | None = None) -> int:
                 seed=arguments.seed,
                 concurrency=arguments.concurrency,
                 limit=arguments.limit,
+                run=arguments.run,
                 directory=arguments.directory,
             )
         )

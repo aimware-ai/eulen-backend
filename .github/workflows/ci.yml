@@ -374,7 +374,8 @@ jobs:
           WEB_SEARCH_API_KEY: ${{ secrets.WEB_SEARCH_API_KEY }}
         run: |
           uv run --frozen --env-file eval/economics/calibration.env \
-            python -m tools.economics_calibration measure --split all --concurrency 10
+            python -m tools.economics_calibration measure --split all --concurrency 10 \
+              --run "$GITHUB_RUN_ID"
 
       - name: Derive
         run: |

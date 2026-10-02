@@ -417,7 +417,7 @@ def test_the_shipped_record_describes_the_configuration_this_product_declares() 
     the record to re-measure, rather than leaving holds sized for a turn nobody sends.
     """
     record = json.loads(SHIPPED.read_text(encoding="utf-8"))
-    declared = calibration.declared_environment()
+    declared = calibration.declared_configuration()
     settings = load_settings(Environment.LOCAL).model_copy(update=declared)
     configuration = holds.serving_configuration(settings)
 
@@ -487,24 +487,29 @@ def test_a_measurement_that_records_no_module_digests_is_unrunnable(tmp_path: Pa
     assert record is None
 
 
-def test_the_declared_environment_is_the_configuration_the_record_carries() -> None:
+def test_the_declared_configuration_is_the_configuration_the_record_carries() -> None:
     """Every setting that decides a turn's tokens is stated by the file, so the job that
-    measures and the test that checks cannot be looking at different products."""
-    declared = calibration.declared_environment()
+    measures and the test that checks cannot be looking at different products.
+
+    The keys are `AppSettings` field names, because the readers apply them to a settings
+    object — a name that is not a field would be ignored in silence, which is the failure
+    this test exists to make impossible.
+    """
+    declared = calibration.declared_configuration()
 
     assert set(declared) >= {
-        "INFERENCE_BASE_URL",
-        "INFERENCE_MODEL",
-        "INFERENCE_PROVIDER",
-        "INFERENCE_SERVICE_TIER",
-        "EMBEDDING_MODEL",
-        "VISUAL_EMBEDDING_MODEL",
-        "RETRIEVAL_RERANKER_MODEL",
-        "WEB_SEARCH_PROVIDER",
+        "inference_base_url",
+        "inference_model",
+        "inference_provider",
+        "inference_service_tier",
+        "embedding_model",
+        "visual_embedding_model",
+        "retrieval_reranker_model",
+        "web_search_provider",
     }
     # The secrets are exactly the ones deliberately absent: they decide who may call, not
     # how many tokens a turn sends, and a record must never carry one.
-    assert not {"INFERENCE_API_KEY", "WEB_SEARCH_API_KEY"} & set(declared)
+    assert not {"inference_api_key", "web_search_api_key"} & set(declared)
 
 
 def test_no_command_is_unrunnable() -> None:

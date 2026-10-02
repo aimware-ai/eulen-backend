@@ -47,11 +47,26 @@ from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 from eulen.analytics.tinybird import CostLedgerStream
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
+from tools import economics_calibration as calibration
 
 pytestmark = pytest.mark.usefixtures("database", "redis")
 
 CHAT_MODEL = "deepseek-ai/DeepSeek-V4-Flash-0731"
 """The catalogued chat model — what a deployment's `INFERENCE_MODEL` names."""
+
+
+def _the_calibrated_deployment(settings: AppSettings) -> AppSettings:
+    """The deployment the shipped record describes.
+
+    A record is measured under `eval/economics/calibration.env`, so a settings object that does
+    not carry that file describes a *different* deployment. In this suite it is the retrieval
+    models that differ, because nothing sets them here — which the startup report is right to
+    name, and which is not what these two tests are about: one is about silence for a deployment
+    that *is* the record's, the other about the difference being named.
+    """
+    return settings.model_copy(
+        update={**calibration.declared_configuration(), "inference_model": CHAT_MODEL}
+    )
 
 
 @pytest.fixture
@@ -236,7 +251,7 @@ def test_a_process_beside_a_calibrated_model_is_silent(
     database: Database,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    settings = api_settings.model_copy(update={"inference_model": CHAT_MODEL})
+    settings = _the_calibrated_deployment(api_settings)
 
     with caplog.at_level(logging.DEBUG, logger="eulen.accounts.credits"):
         _service(settings, redis, database)
@@ -254,11 +269,9 @@ def test_a_deployment_configured_away_from_its_calibration_says_so(
     tokens it sends has moved, so the holds predict a turn this process does not send. There
     is no inventory of a deployed environment's variables, so the deployment reports the
     difference itself — still serving, and named, rather than assumed correct."""
-    settings = api_settings.model_copy(
-        update={
-            "inference_model": CHAT_MODEL,
-            "context_budget_tokens": api_settings.context_budget_tokens - 1,
-        }
+    calibrated = _the_calibrated_deployment(api_settings)
+    settings = calibrated.model_copy(
+        update={"context_budget_tokens": calibrated.context_budget_tokens - 1}
     )
 
     with caplog.at_level(logging.ERROR, logger="eulen.accounts.credits"):
@@ -268,7 +281,7 @@ def test_a_deployment_configured_away_from_its_calibration_says_so(
     assert record.levelno == logging.ERROR
     [difference] = vars(record)["differences"]
     assert difference.startswith("context_budget_tokens: measured ")
-    assert f"this deployment {api_settings.context_budget_tokens - 1}" in difference
+    assert f"this deployment {calibrated.context_budget_tokens - 1}" in difference
 
 
 # ------------------------------------------------------------------- admission ---
