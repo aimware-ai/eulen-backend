@@ -16,12 +16,17 @@ Three properties carry the section:
 
 from __future__ import annotations
 
+import logging
+from dataclasses import dataclass
 from datetime import timedelta
+from typing import Any
 
 import pytest
 
 from eulen.accounts.entitlements import DeepResearchAccess
+from eulen.inference.client import InferenceError
 from eulen.knowledge import routing
+from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.routing import Router, RoutingDecision
 from eulen.knowledge.sources import SourceKind
 
@@ -202,7 +207,7 @@ class _Cache:
 
 
 def _router(cache: object) -> Router:
-    return Router(cache, ttl=timedelta(seconds=300))  # type: ignore[arg-type]
+    return Router(cache, ttl=timedelta(seconds=300), resolver=LanguageResolver(arabic_ratio=0.25))  # type: ignore[arg-type]
 
 
 async def test_a_cached_classification_is_returned() -> None:
@@ -232,3 +237,112 @@ async def test_a_cached_value_that_no_longer_validates_is_dropped() -> None:
     cache.values["router:key"] = '{"deep_research_score": "not a number"}'
 
     assert await _router(cache).cached("key") is None
+
+
+# ------------------------------------------------------ the language of the message ---
+
+ARABIC_QUESTION = "ما هي أسباب الحرب العالمية الأولى وما هي نتائجها على أوروبا؟"
+ENGLISH_QUESTION = "What were the causes of the First World War and its consequences in Europe?"
+
+
+@dataclass
+class _Result:
+    value: RoutingDecision
+
+
+class _Turn:
+    """A `Turn` whose classifier answers with a scripted decision, or fails."""
+
+    def __init__(self, decision: RoutingDecision | None) -> None:
+        self.decision = decision
+        self.calls = 0
+
+    async def parse(self, request: object, model: type, *, on_queued: object = None) -> Any:
+        self.calls += 1
+        if self.decision is None:
+            raise InferenceError("the classifier is down")
+        return _Result(self.decision)
+
+
+async def classify(router: Router, turn: _Turn, content: str) -> RoutingDecision:
+    return await router.classify(
+        turn,  # type: ignore[arg-type]
+        replay=(),
+        registered=REGISTERED,
+        escalation=False,
+        thread_id="thread",
+        content=content,
+    )
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"), [(ARABIC_QUESTION, "ar"), (ENGLISH_QUESTION, "en")]
+)
+async def test_a_language_the_model_left_null_is_read_from_the_message(
+    content: str, expected: str
+) -> None:
+    """The model never populated `detected_language` — null on all 300 decisions the held-out round
+    recorded — so dialect mirroring never fired and the per-language metric was blind."""
+    router = _router(_Cache())
+
+    decision = await classify(router, _Turn(RoutingDecision(needs_retrieval=True)), content)
+
+    assert decision.detected_language == expected
+
+
+async def test_a_language_the_model_did_report_is_kept() -> None:
+    decision = await classify(
+        _router(_Cache()),
+        _Turn(RoutingDecision(detected_language="fr")),
+        ENGLISH_QUESTION,
+    )
+
+    assert decision.detected_language == "fr"
+
+
+async def test_a_message_too_short_to_measure_stays_null() -> None:
+    decision = await classify(_router(_Cache()), _Turn(RoutingDecision()), "مرحبا")
+
+    assert decision.detected_language is None
+
+
+async def test_the_fallback_when_the_classifier_is_down_still_knows_the_language() -> None:
+    decision = await classify(_router(_Cache()), _Turn(None), ARABIC_QUESTION)
+
+    assert decision.needs_retrieval  # the fallback that preserves the product
+    assert decision.detected_language == "ar"
+
+
+async def test_a_cached_classification_without_a_language_is_filled_on_the_way_out() -> None:
+    cache = _Cache()
+    router = _router(cache)
+    key = routing.cache_key("thread", ARABIC_QUESTION, registered=frozenset(REGISTERED))
+    await router.remember(key, RoutingDecision(needs_retrieval=False))
+    turn = _Turn(RoutingDecision())
+
+    decision = await classify(router, turn, ARABIC_QUESTION)
+
+    assert turn.calls == 0  # served from the cache
+    assert decision.detected_language == "ar"
+    assert not decision.needs_retrieval
+
+
+async def test_a_classification_is_logged_with_its_latency_and_what_it_produced(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The router is the highest-volume model call and the one the retrieval terms ride on, so its
+    latency and yield are read from a log line rather than from a one-off evaluation."""
+    decision = RoutingDecision(
+        retrieval_terms=["world war", "causes"], retrieval_phrases=["First World War"]
+    )
+
+    with caplog.at_level(logging.INFO, logger="eulen.knowledge.routing"):
+        await classify(_router(_Cache()), _Turn(decision), ARABIC_QUESTION)
+
+    (record,) = [r for r in caplog.records if r.getMessage() == "Routing classified"]
+    extras = record.__dict__
+    assert extras["router_latency_ms"] >= 0
+    assert extras["router_retrieval_terms"] == 2
+    assert extras["router_retrieval_phrases"] == 1
+    assert extras["router_language"] == "ar"
+    assert extras["router_language_from_model"] is False

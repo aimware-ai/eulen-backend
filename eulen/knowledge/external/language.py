@@ -1,50 +1,53 @@
-"""§10.7.1's mandatory local language re-verification (§10.3.3, §10.7.1, §22.1, §33.1
-item 8).
+"""The language a candidate is actually written in, resolved from its own text (§10.7.1, C4).
 
-**Both upstream Arabic flags are demonstrably noisy, and §10.7.1 says so with evidence
-rather than as a caution.** The verification carried out on 2026-08-21 found:
+**A candidate's language is a property of its text, not of the question that found it.** The
+student's language decides what Eulen understands and how it answers; it does not decide what
+language the strongest scholarship is written in. Most of it is English, so an Arabic question is
+answered from English papers whenever those are the best evidence, and the answer — not the
+retrieval — is what is written in the student's language. Nothing here may therefore drop a
+candidate for being in a different language from the question.
 
-- **OpenAlex's `language` field is auto-detected** — `langdetect` over the abstract, or the
-  title where there is no abstract. **Both records sampled at random from
-  `filter=language:ar` were English-language false positives**: one titled "ggplot2", one a
-  2006 paper on electrical impedance tomography. A peer-reviewed assessment of OpenAlex's
-  linguistic metadata (arXiv:2409.10633, manual validation of 6,836 articles) concludes it
-  "is not always accurate."
-- **DOAJ's article-level filter is the *journal's* declared language, not the article's.**
-  The first sampled article from an Arabic-designated journal was written in Indonesian. The
-  journal-level signal is reliable; the article-level one is a proxy.
+**What this replaces, and why.** §10.7.1 originally *verified* a candidate's declared language and
+dropped an Arabic-labelled candidate whose text was not Arabic. That check was built to suppress
+false positives from the two Arabic-scoped surfaces, and both upstream flags really are noisy
+(2026-08-21):
 
-So §10.7.1's mitigation is *"cheap and mandatory: Eulen re-verifies language itself."* Every
-candidate returned by an Arabic-scoped query is checked against **its own title and
-abstract** before it can ground an answer, and one that fails is dropped from the Arabic
-result set rather than surfaced. That converts a noisy upstream flag into a usable signal at
-the cost of a local check.
+- **OpenAlex's `language` field is auto-detected** — `langdetect` over the abstract, or the title
+  where there is no abstract. Both records sampled at random from `filter=language:ar` were English
+  works ("ggplot2", and a 2006 paper on electrical impedance tomography).
+- **DOAJ's article-level filter is the *journal's* declared language, not the article's.** The
+  first article sampled from an Arabic-designated journal was written in Indonesian.
 
-**Why script rather than a language-detection library.** §10.3.3 specifies a *script* check
-— "a page whose detected script does not match the document's declared language is flagged"
-— and §27's dependency manifest names no language-detection package. It is also the check
-that actually discriminates here: the false positives §10.7.1 documents are English text
-mislabelled Arabic, and Arabic and Latin are different scripts, so the measurement is exact
-where a probabilistic detector would be another noisy flag stacked on the first two. It
-would not distinguish Arabic from Persian or Urdu, which share the script — and it does not
-need to, because neither is what OpenAlex's mislabelling produces.
+But the check could not tell a mislabelled English *work* from an English *work that was never
+labelled*: PubMed and arXiv publish no per-record language, and Crossref and Springer omit it on
+most records, so the providers stamped the turn's language onto them — and on an Arabic turn every
+such English abstract failed a test it had no way to pass. The held-out evaluation measured what
+that cost (`eval/papers/FREE_STACK_LANGUAGE_AGNOSTIC_PREREGISTRATION.md`): on Arabic questions
+3 401 of 3 401 PubMed works, 177 of 177 arXiv works and 839 of 855 Crossref works were dropped, so
+the English providers were structurally unable to contribute and every conclusion about their
+value for Arabic questions was a conclusion about the gate.
 
-**The ratio ignores everything that is not a letter, and that is what makes the threshold
-sane.** A genuine Arabic abstract routinely carries Latin script — an English title beside
-the Arabic one, transliterated author names, a DOI, a chemical formula, a citation — while
-an English false positive carries essentially no Arabic. Counting digits, punctuation and
-whitespace would make the measurement mostly about formatting.
+**So the label is resolved, not policed.** `LanguageResolver.resolve` reads a candidate's own title
+and abstract and returns the language they are written in. A wrong upstream label is corrected and
+the candidate is kept; the corrected label is what selects the text-search configuration the
+candidate is chunked and lexed under (`knowledge/text.py`), which is the one place a wrong label
+still matters.
 
-**The threshold is configuration because §33.1 item 8 is a standing instruction to tune
-it**: *"tune the detector's accept threshold against the gold set until Arabic false
-positives from OpenAlex and DOAJ are suppressed without dropping genuine Arabic results."*
-This module supplies the measurement; `ARABIC_VERIFICATION_RATIO` in the settings supplies
-the number.
+**Script, not a detection library.** The distinction that matters is Arabic script against Latin
+script, and script is exact where a probabilistic detector would be another noisy flag stacked on
+the first two. It does not tell English from Indonesian or Arabic from Persian, and does not need
+to: a Latin-script text is labelled `en` and an Arabic-script one `ar`, and a text in any other
+script keeps its declared label because there is nothing to correct it with.
 
-**This module is `knowledge`'s, not just `external`'s.** §10.3.3's third quality gate is the
-same check over an ingested page, and Phase 9 calls `script_ratio` for it. Building a second
-detector there would mean an Arabic page could pass ingestion and fail retrieval, or the
-reverse, for reasons nobody could reconcile.
+**The ratio ignores everything that is not a letter, and that is what makes the threshold sane.**
+A genuine Arabic abstract routinely carries Latin script — an English title beside the Arabic one,
+transliterated names, a DOI, a formula, a citation — while an English text carries essentially no
+Arabic. Counting digits, punctuation and whitespace would make the measurement mostly about
+formatting. The threshold is configuration (`ARABIC_VERIFICATION_RATIO`, §33.1 item 8); this
+module supplies the measurement.
+
+**This module is `knowledge`'s, not just `external`'s.** §10.3.3's third quality gate is the same
+script check over an ingested page, and Phase 9 calls `script_ratio` for it.
 """
 
 from __future__ import annotations
@@ -54,6 +57,9 @@ from dataclasses import dataclass
 from typing import Final
 
 from eulen.knowledge.text import ARABIC_SUBTAG
+
+ENGLISH_SUBTAG: Final = "en"
+"""The label a Latin-script text resolves to."""
 
 _ARABIC_BLOCKS: Final[tuple[tuple[int, int], ...]] = (
     (0x0600, 0x06FF),  # Arabic
@@ -68,16 +74,29 @@ _ARABIC_BLOCKS: Final[tuple[tuple[int, int], ...]] = (
 The presentation-form blocks are included because plenty of scraped and OCR'd Arabic arrives
 as presentation forms rather than as the canonical letters — a detector that knew only
 `U+0600`–`U+06FF` would score genuine Arabic at zero on exactly the sources most likely to
-be messy, and drop it.
+be messy.
 """
+
+_LATIN_BLOCKS: Final[tuple[tuple[int, int], ...]] = (
+    (0x0041, 0x005A),  # Basic Latin, upper case
+    (0x0061, 0x007A),  # Basic Latin, lower case
+    (0x00C0, 0x024F),  # Latin-1 Supplement letters through Latin Extended-B
+    (0x1E00, 0x1EFF),  # Latin Extended Additional
+)
 
 MINIMUM_SAMPLE_LETTERS: Final = 12
 """The fewest letters a sample must hold before its ratio means anything.
 
-A three-word title is not evidence: one transliterated author name would swing the ratio
-from one to zero. Below this the verifier abstains rather than guessing, and abstention is
-resolved in favour of keeping the candidate — see `verify`.
+A three-word title is not evidence: one transliterated author name would swing the ratio from one
+to zero. Below this the resolver abstains and the declared label stands.
 """
+
+LATIN_MAJORITY: Final = 0.5
+"""The share of letters that must be Latin for a text that is not Arabic to be labelled English."""
+
+
+def _in(codepoint: int, blocks: tuple[tuple[int, int], ...]) -> bool:
+    return any(start <= codepoint <= end for start, end in blocks)
 
 
 def script_ratio(text: str) -> float:
@@ -97,10 +116,22 @@ def script_ratio(text: str) -> float:
         if not unicodedata.category(character).startswith("L"):
             continue
         letters += 1
-        codepoint = ord(character)
-        if any(start <= codepoint <= end for start, end in _ARABIC_BLOCKS):
+        if _in(ord(character), _ARABIC_BLOCKS):
             arabic += 1
     return arabic / letters if letters else 0.0
+
+
+def latin_ratio(text: str) -> float:
+    """The share of `text`'s letters that are Latin script, on the same terms as `script_ratio`."""
+    latin = 0
+    letters = 0
+    for character in text:
+        if not unicodedata.category(character).startswith("L"):
+            continue
+        letters += 1
+        if _in(ord(character), _LATIN_BLOCKS):
+            latin += 1
+    return latin / letters if letters else 0.0
 
 
 def letter_count(text: str) -> int:
@@ -108,25 +139,41 @@ def letter_count(text: str) -> int:
     return sum(1 for character in text if unicodedata.category(character).startswith("L"))
 
 
+def primary(language: str) -> str:
+    """A BCP-47 tag's primary subtag, lower-cased: `ar-JO` is `ar`."""
+    return language.strip().casefold().split("-")[0]
+
+
 @dataclass(frozen=True, slots=True)
-class LanguageVerdict:
-    """The outcome of checking a candidate's declared language against its own text."""
+class LanguageResolution:
+    """The language a candidate's own text is written in, beside what it was declared as."""
 
-    verified: bool
+    language: str
+    """The label to use from here on: the text's own language where it could be measured, else the
+    declared one."""
+
+    declared: str
+    """What the provider (or the turn, for a provider that says nothing) claimed."""
+
     ratio: float
-    checked: bool
-    """Whether there was enough text to measure at all.
+    """The Arabic-script share of the sample's letters; `0.0` where nothing was measured."""
 
-    Separate from `verified` deliberately, and it is §32.44's honesty applied one more time:
-    "we checked and it is Arabic", "we checked and it is not", and "there was not enough text
-    to check" are three different facts, and a boolean would collapse the third into one of
-    the first two. Which one it collapsed into would decide whether Eulen silently drops
-    short-abstract Arabic papers or silently admits English ones.
+    checked: bool
+    """Whether there was enough text in a script this module can name to measure at all.
+
+    Separate from `language` deliberately: "we measured and it is Arabic", "we measured and it is
+    English" and "there was not enough text to say" are three facts, and the third must not be
+    mistaken for either of the others.
     """
 
+    @property
+    def relabelled(self) -> bool:
+        """Whether resolving changed the label — the count worth watching per provider."""
+        return primary(self.language) != primary(self.declared)
 
-class LanguageVerifier:
-    """§10.7.1's re-verification, with the threshold §33.1 item 8 tunes.
+
+class LanguageResolver:
+    """§10.7.1's language handling, with the threshold §33.1 item 8 tunes.
 
     Stateless apart from the threshold, so one instance serves every turn.
     """
@@ -134,41 +181,58 @@ class LanguageVerifier:
     def __init__(self, *, arabic_ratio: float) -> None:
         self._arabic_ratio = arabic_ratio
 
-    def verify(self, language: str, *, title: str = "", abstract: str = "") -> LanguageVerdict:
-        """Whether a candidate's own text supports its declared language (§10.7.1).
+    @property
+    def arabic_ratio(self) -> float:
+        """The share of letters that must be Arabic script for a text to be labelled Arabic."""
+        return self._arabic_ratio
 
-        **Title and abstract together**, exactly as §10.7.1 specifies. Either alone is worse:
-        a title is often too short to measure and is the field OpenAlex falls back to when
-        detecting, so checking only the title would re-run the same flawed measurement that
-        produced the flag; an abstract alone is missing for a large share of records.
+    def resolve(self, declared: str, *, title: str = "", abstract: str = "") -> LanguageResolution:
+        """The language `title` and `abstract` are written in, or `declared` where they cannot say.
 
-        **A sample too short to measure is admitted, not dropped**, and that direction is
-        chosen rather than defaulted. §10.7.1's stated aim is to suppress false positives
-        *"without dropping genuine Arabic results"*, and a short-abstract Arabic paper is
-        exactly the genuine result a strict abstention would discard. The cost of the other
-        direction is one mislabelled English record surviving into a result set where the
-        reranker scores it against an Arabic query and it ranks last anyway.
+        **Title and abstract together.** Either alone is worse: a title is often too short to
+        measure and is the field OpenAlex falls back to when detecting, so checking only the title
+        would re-run the flawed measurement that produced the flag; an abstract alone is missing
+        for a large share of records.
 
-        Only Arabic is verified against a ratio. A declared language this module has no
-        script test for is returned unchecked rather than guessed at — an unverifiable claim
-        is not a false one, and §10.7.1's mandate is specific to the two Arabic surfaces
-        whose flags were measured and found noisy.
+        **A sample too short to measure keeps its declared label**, and nothing is dropped
+        either way. A text in neither Arabic nor Latin script (there is nothing to correct it
+        with) does the same.
         """
-        if language.strip().casefold().split("-")[0] != ARABIC_SUBTAG:
-            return LanguageVerdict(verified=True, ratio=0.0, checked=False)
-
         sample = f"{title} {abstract}".strip()
         if letter_count(sample) < MINIMUM_SAMPLE_LETTERS:
-            return LanguageVerdict(verified=True, ratio=0.0, checked=False)
+            return LanguageResolution(
+                language=declared, declared=declared, ratio=0.0, checked=False
+            )
 
-        ratio = script_ratio(sample)
-        return LanguageVerdict(verified=ratio >= self._arabic_ratio, ratio=ratio, checked=True)
+        arabic = script_ratio(sample)
+        if arabic >= self._arabic_ratio:
+            return LanguageResolution(
+                language=ARABIC_SUBTAG, declared=declared, ratio=arabic, checked=True
+            )
+        if latin_ratio(sample) >= LATIN_MAJORITY:
+            return LanguageResolution(
+                language=ENGLISH_SUBTAG, declared=declared, ratio=arabic, checked=True
+            )
+        return LanguageResolution(language=declared, declared=declared, ratio=arabic, checked=False)
+
+    def detect(self, text: str) -> str | None:
+        """The language a student's own message is written in, or `None` where it cannot be told.
+
+        Deterministic and free: the same script measurement, with no model in the loop. A message
+        too short to measure returns `None`, and the caller keeps whatever it already knew.
+        """
+        resolution = self.resolve("", abstract=text)
+        return resolution.language if resolution.checked else None
 
 
 __all__ = [
+    "ENGLISH_SUBTAG",
+    "LATIN_MAJORITY",
     "MINIMUM_SAMPLE_LETTERS",
-    "LanguageVerdict",
-    "LanguageVerifier",
+    "LanguageResolution",
+    "LanguageResolver",
+    "latin_ratio",
     "letter_count",
+    "primary",
     "script_ratio",
 ]

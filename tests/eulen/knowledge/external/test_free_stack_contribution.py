@@ -213,7 +213,7 @@ def test_leave_one_out_separates_essential_from_redundant(tmp_path: Path) -> Non
     # with no activity. The Arabic plan names three rather than six, because PubMed, Springer and
     # arXiv measured 3.4%, 3.0% and unmeasurably on translated Arabic questions and their volume
     # displaced the Arabic evidence that worked.
-    from eulen.knowledge.external import plans
+    from tools import free_stack_plans_v1 as plans
 
     for language in ("en", "ar"):
         expected = {policy.provider for policy in plans.plans_for(language)}

@@ -1,11 +1,11 @@
-"""The six academic providers' shared guards, and their parsers' refusals, in one place.
+"""The eight academic providers' shared guards, and their parsers' refusals, in one place.
 
 Every provider walks the same ladder the same way: a plan with nothing searchable asks
 nothing, a policy naming no rung the analysis produced asks nothing, an exhausted deadline
 stops the walk before the next request, and a rung with no members for this provider's
 language is skipped rather than sent empty. Each parser refuses a record it cannot turn into
-a groundable, identifiable candidate rather than inventing one. Held for all six at once so a
-seventh provider is one row here.
+a groundable, identifiable candidate rather than inventing one. Held for all eight at once so a
+ninth provider is one row here.
 """
 
 from __future__ import annotations
@@ -19,15 +19,19 @@ import pytest
 
 from eulen.knowledge.external import plans, query
 from eulen.knowledge.external.providers import AcademicProvider
+from eulen.knowledge.external.providers import core as core_module
 from eulen.knowledge.external.providers import crossref as crossref_module
 from eulen.knowledge.external.providers import doaj as doaj_module
 from eulen.knowledge.external.providers import openalex as openalex_module
+from eulen.knowledge.external.providers import semanticscholar as s2_module
 from eulen.knowledge.external.providers import springer as springer_module
 from eulen.knowledge.external.providers.arxiv import ArxivProvider
+from eulen.knowledge.external.providers.core import CoreProvider
 from eulen.knowledge.external.providers.crossref import CrossrefProvider
 from eulen.knowledge.external.providers.doaj import DoajProvider
 from eulen.knowledge.external.providers.openalex import OpenAlexProvider
 from eulen.knowledge.external.providers.pubmed import PubMedProvider
+from eulen.knowledge.external.providers.semanticscholar import SemanticScholarProvider
 from eulen.knowledge.external.providers.springer import SpringerProvider
 
 BUILDERS: dict[str, Callable[[httpx2.AsyncClient], AcademicProvider]] = {
@@ -37,6 +41,8 @@ BUILDERS: dict[str, Callable[[httpx2.AsyncClient], AcademicProvider]] = {
     "pubmed": lambda http: PubMedProvider(http, api_key=None, contact_email="r@eulen.test"),
     "arxiv": ArxivProvider,
     "springer": lambda http: SpringerProvider(http, api_key="key"),
+    "core": lambda http: CoreProvider(http, api_key="key"),
+    "semanticscholar": lambda http: SemanticScholarProvider(http, api_key="key"),
 }
 
 
@@ -55,8 +61,7 @@ def _policy(name: str) -> plans.ProviderPlan:
     A parked surface (`plans.PARKED`) is built, tested and configured but named by no plan, so a
     guard test cannot reach its policy through the tables alone.
     """
-    tables = tuple(p for language in ("en", "ar") for p in plans.plans_for(language))
-    for policy in tables + plans.PARKED:
+    for policy in (*plans.PRIMARY, *plans.NATIVE, *plans.ENRICHMENT, *plans.PARKED):
         if policy.provider == name:
             return replace(policy, language="en")
     raise AssertionError(f"no plan names {name}")
@@ -114,6 +119,8 @@ JSON_PARSERS: dict[str, Callable[..., Any]] = {
     "doaj": doaj_module._as_candidate,
     "crossref": crossref_module._as_candidate,
     "springer": springer_module._as_candidate,
+    "core": core_module._as_candidate,
+    "semanticscholar": s2_module._as_candidate,
 }
 
 

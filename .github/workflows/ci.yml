@@ -416,11 +416,46 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen --all-groups
 
+      # The two v1 reports stamp the time they ran (`_at`), and the manifest pins their committed
+      # bytes, so they are recomputed into the runner's temp directory: the run proves they still
+      # compute from the committed evidence without rewriting the pinned files the check below holds.
       - name: Production-order record
-        run: uv run --frozen python -m tools.free_stack_production report
+        run: uv run --frozen python -m tools.free_stack_production report --out "$RUNNER_TEMP/free_stack_production.json"
 
       - name: Provider-contribution record
-        run: uv run --frozen python -m tools.free_stack_contribution report
+        run: uv run --frozen python -m tools.free_stack_contribution report --out "$RUNNER_TEMP/free_stack_contribution.json"
+
+      # The held-out round's reports (C4), regenerated from the committed evidence and stamped
+      # with the latest run they read, so the bytes are the bytes the commit carries. The manifest
+      # check is what proves no v1 evidence was rewritten and no v2 file was appended to unseen.
+      - name: Held-out report
+        run: uv run --frozen python -m tools.free_stack_report --split heldout
+
+      - name: Tuning-split router report
+        run: uv run --frozen python -m tools.free_stack_report --split tuning
+
+      # The language-agnostic decision (C4 close-out): the contrasts, the selection with its
+      # cross-validation, the operational scorecard and the capacity model, from the same evidence.
+      - name: Language-agnostic decision
+        run: uv run --frozen python -m tools.free_stack_decide --split heldout
+
+      # The CORE / Semantic Scholar close-out: where the plan loses (both sets), and the joint
+      # topology decision on the sealed set, from the committed evidence.
+      - name: Blind-spot analysis
+        run: |
+          uv run --frozen python -m tools.free_stack_blindspots --split heldout
+          uv run --frozen python -m tools.free_stack_blindspots --split confirm
+
+      - name: Topology decision
+        run: uv run --frozen python -m tools.free_stack_topology --split confirm
+
+      # The enrichment work: the arrival-state pages, the delivery window and the rerank depth per
+      # language, from the same committed evidence.
+      - name: Enrichment analysis
+        run: uv run --frozen python -m tools.free_stack_enrichment report --split confirm
+
+      - name: Evidence manifest
+        run: uv run --frozen python -m tools.free_stack_manifest check
 
       - uses: actions/upload-artifact@v6
         with:
@@ -428,6 +463,13 @@ jobs:
           path: |
             eval/launch/free_stack_production.json
             eval/launch/free_stack_contribution.json
+            eval/launch/free-stack-v2/heldout.json
+            eval/launch/free-stack-v2/tuning.json
+            eval/launch/free-stack-v2/decision.json
+            eval/launch/free-stack-v2/blindspots-heldout.json
+            eval/launch/free-stack-v2/blindspots-confirm.json
+            eval/launch/free-stack-v3/decision-confirm.json
+            eval/launch/free-stack-v3/enrichment-confirm.json
           if-no-files-found: error
 
   build:

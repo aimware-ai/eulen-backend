@@ -51,7 +51,7 @@ import httpx2
 
 from config import load_settings
 from eulen.analytics.activity import Activity
-from eulen.knowledge.external import plans, query
+from eulen.knowledge.external import query
 from eulen.knowledge.external.fusion import fuse
 from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.external.providers import AcademicProvider
@@ -62,6 +62,7 @@ from eulen.knowledge.external.providers.openalex import OpenAlexProvider
 from eulen.knowledge.external.providers.pubmed import PubMedProvider
 from eulen.knowledge.external.providers.springer import SpringerProvider
 from tools import clients
+from tools import free_stack_plans_v1 as plans
 from tools.paper_retrieval_comparison import (
     GRADE_BATCH,
     Limiter,
@@ -194,8 +195,13 @@ async def discover_before(
     text: str,
     language: str,
     limiters: dict[str, Limiter],
+    only: frozenset[str] | None = None,
 ) -> Discovery:
     """Every provider asked the way it was asked before this change.
+
+    `only` restricts the harvest to the named providers, which is how a later pass re-asks the
+    ones a first pass was refused by without spending another OpenAlex search on the rest. Absent,
+    all six are asked, as the tuning campaign asked them.
 
     One call per provider, the student's sentence in whichever parameter that provider's module
     used, and no fusion: the works are concatenated in provider order and cut at `LIMIT`, which
@@ -365,10 +371,16 @@ async def discover_before(
         )
 
     started = time.perf_counter()
-    harvest = await asyncio.gather(
-        openalex(), doaj(), crossref(), pubmed(), arxiv(), springer(), return_exceptions=True
-    )
-    names = ("openalex", "doaj", "crossref", "pubmed", "arxiv", "springer")
+    asked = {
+        "openalex": openalex,
+        "doaj": doaj,
+        "crossref": crossref,
+        "pubmed": pubmed,
+        "arxiv": arxiv,
+        "springer": springer,
+    }
+    names = tuple(name for name in asked if only is None or name in only)
+    harvest = await asyncio.gather(*(asked[name]() for name in names), return_exceptions=True)
     errors = 0
     ranked: dict[str, tuple[ExternalCandidate, ...]] = {}
     failures: dict[str, str] = {}

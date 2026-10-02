@@ -1,0 +1,9 @@
+{
+  "set": "websearch-queries-v2-heldout",
+  "file": "eval/websearch/queries-v2.json",
+  "queries": 200,
+  "content_sha256": "d282615cbbfd1a1287838a334156820ff0eff87f30295a98dd9ac8aa12a5f72f",
+  "per_cell": 10,
+  "max_similarity_to_tuning": 0.3582,
+  "note": "The digest is over the canonical JSON of (id, language, discipline, shape, text) for every query, in file order. It changes if any question is edited, added, removed or reordered. A change after this pin is a new held-out set (v3), never an edit."
+}

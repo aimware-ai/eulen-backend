@@ -1,6 +1,14 @@
 # Free Academic Stack — final report
 
-**Status: CLOSED — amended 2026-09-29 (C1).**
+**Status: CLOSED — amended 2026-09-29 (C1) and 2026-09-30 (C4, closed out the same day — see §13); re-opened 2026-10-01 for CORE and Semantic Scholar — §14: the plan stands, by rule, on a sealed set; §15: they are a best-effort enrichment tier above it, off until the founders settle the vendors' terms.**
+
+**C4 (2026-09-30) ran the held-out round this report said did not exist — §12 — and it did not reproduce
+the Arabic result below. §13 resolves it.** The production plan scored nDCG@10 0.285 against 0.431 for the
+stack it replaced on 96 held-out Arabic queries. The cause was not the providers: a language check
+dropped every English work from an Arabic question's results. Retrieval is now language-agnostic — the
+student's language no longer constrains the language of the sources — and on the held-out questions the
+shipping plan scores 0.437 against 0.233 (fused page) and 0.657 against 0.468 (the page a student sees).
+Every figure in §1–§11 is unchanged and is a tuning-set figure.
 
 **One item this report left open has since been investigated to a root cause and fixed.** DOAJ
 retrieval (§3, §10.2) is resolved: the refusal was this repository's own `User-Agent`, not a
@@ -220,7 +228,7 @@ the nulls are preserved: Arabic reranker quality (+0.064 [−0.007, +0.145]), Ar
 all-four translated arm (−0.075 [−0.142, +0.001]), and English nDCG@20 (+0.077 [−0.019, +0.176]).
 
 **No held-out split** — a founder decision recorded in the pre-registration. Every number is a tuning
-number. The compensations: the implementation was frozen before each graded run, the ablation's `L0`
+number. *(C4, 2026-09-30: a held-out split now exists and was run — §12.)* The compensations: the implementation was frozen before each graded run, the ablation's `L0`
 reproduces the recorded `before` arm on 100/100 queries, the weight fix was justified algebraically
 before its effect was measured, and the Arabic subset's direction was argued from per-provider
 relevance rates before the subset ablation ran. The one place a magnitude should be treated as soft
@@ -313,26 +321,36 @@ closed by it, and `plans.py` no longer consults PubMed.
 ## 10. Remaining limitations
 
 1. **No held-out split**, so every magnitude is a tuning estimate. The Arabic subset in §1 is the
-   number most exposed to this.
+   number most exposed to this. *(C4: built and run; Arabic 96 of 100 queries scored, English 21 of
+   100 — §12.1. The Arabic magnitude did not hold: §12.2.)*
 2. **DOAJ's page contribution is unmeasured.** It is no longer blocked (C1, §3): the refusal was our
    own `User-Agent`, now corrected, and the provider answers in both languages. What is owed is a
    graded campaign run *with it answering* — the previous one never had it. `curl_cffi` was never the
-   remedy: the block was a header match a TLS fingerprint cannot touch.
+   remedy: the block was a header match a TLS fingerprint cannot touch. *(C4: measured on the held-out
+   set — negative in both languages, −0.157 Arabic and −0.112 English — §12.2.)*
 3. **arXiv is unmeasurable from this network** (`429`), so its English slot is inherited rather than
-   confirmed.
+   confirmed. *(C4: reachable — measured on 386 of 386 asked cells; English contribution +0.015
+   [+0.0002, +0.031] on 21 queries — §12.3.)*
 4. **The reranker's quality sample is n = 12 per language.** The latency result is solid across
-   candidate counts; the Arabic nDCG interval does not resolve at this size.
+   candidate counts; the Arabic nDCG interval does not resolve at this size. *(C4: the shipping model
+   and shortlist measured at n = 96 Arabic / 21 English: +0.282 [+0.242, +0.323] and +0.350 [+0.272,
+   +0.431] — §12.2.)*
 5. **Springer's fix is not in the measured numbers** — the campaign preceded it; its live behaviour is
-   verified (kept 0 of 10 → 10 of 10) but its contribution to a page is unquantified.
+   verified (kept 0 of 10 → 10 of 10) but its contribution to a page is unquantified. *(C4:
+   quantified — English −0.014 [−0.031, +0.002], Arabic extra −0.038 [−0.053, −0.023]; and its
+   no-hit `404` was found to be recorded as an outage and fixed — §12.3, §12.4.)*
 6. **The router's term extraction was measured through its instruction and schema, not through
    `MetredInference.Turn`**, and without region A or conversation history. That affects cost
-   accounting and style, not the terms produced.
-7. **Per-provider latency is still not captured** — arms are timed, not providers.
+   accounting and style, not the terms produced. *(C4: measured inside the turn, 300 decisions —
+   §12.5. The terms it produces do differ from the ad hoc prompt's: Jaccard 0.435 — §12.6.)*
+7. **Per-provider latency is still not captured** — arms are timed, not providers. *(C4: captured and
+   logged in production; per-provider p50/p90 in §12.3.)*
 8. **The credibility signals are not in the campaign**, so the tie order production produces cannot be
    replayed from the record, only bounded. `tools/free_stack_production.py` computes the best and
    worst order over every exact tie (each tie group sorted by the grade the work was given), and the
    2026-09-27 topology decision holds across that envelope; a campaign that recorded `source_records`
-   would turn the bound into the order itself.
+   would turn the bound into the order itself. *(C4: recorded on every work and the order replayed
+   exactly — §12.3.)*
 
 ## 11. Evidence
 
@@ -352,6 +370,11 @@ closed by it, and `plans.py` no longer consults PubMed.
 | `eval/launch/free_stack_translation.json` | translated arm vs current |
 | `eval/launch/free_stack_translation_subsets.json` | the Arabic subset ablation |
 | `eval/launch/free_stack_rerank.json` | reranker quality, latency, resources |
+| `eval/papers/FREE_STACK_HELDOUT_PREREGISTRATION.md` | the held-out round's design, contrasts, rules and deviations D1–D8 (C4) |
+| `eval/websearch/queries-v2.json`, `queries-v2.freeze.json` | the 200 frozen held-out queries and their pin (C4) |
+| `eval/papers/free-stack-v2/*.jsonl`, `works-heldout.jsonl.gz` | every held-out call, grade, router decision and ranked order; `aborted/` keeps the discarded first sweep (C4) |
+| `eval/papers/free-stack-v2/MANIFEST.json` | fingerprints of the v1 and v2 evidence; CI fails if a file changes unseen (C4) |
+| `eval/launch/free-stack-v2/heldout.json`, `tuning.json` | the regenerable held-out report and the tuning-split router report (C4) |
 
 Rebuild: `tools/free_stack_{retrieval,probe,ablation,ndcg,contribution,production,translation,translation_subsets,rerank_bounded}.py`.
 
@@ -380,3 +403,504 @@ tool is deterministic and network-free — it reads only the committed campaign 
 `tests/tools/test_free_stack_reproduction.py::test_the_production_order_record_is_reproduced`
 regenerates these bytes; that test, and the record with it, were re-run in CI as soon as the quota
 reset.
+
+## 12. C4 — the held-out round (2026-09-30)
+
+**What this adds.** Sections 1–11 are tuning-set evidence. C4 built the held-out round §6 said did not
+exist, made the campaign observable (per-call HTTP record, per-provider latency, credibility signals,
+the router measured inside its turn), and ran it. **It does not reproduce the tuning result for the
+Arabic plan.** Two of the seven pre-registered contrasts came back *contradicted*, and by the
+pre-registration (§9) nothing in the plan changes until the founders decide.
+
+Everything below is regenerated from committed evidence by `uv run python -m tools.free_stack_report
+--split heldout` (`eval/launch/free-stack-v2/heldout.json`); the design, the seven contrasts, the
+missing-provider rules and eight dated deviations are in
+`eval/papers/FREE_STACK_HELDOUT_PREREGISTRATION.md`. The v1 evidence and every figure above are
+untouched and fingerprinted by `eval/papers/free-stack-v2/MANIFEST.json`.
+
+### 12.1 The held-out set and its limit
+
+200 queries (100 English, 100 Arabic; 10 disciplines × 10), authored and frozen before any provider
+was asked (`eval/websearch/queries-v2.json`, digest pinned in `queries-v2.freeze.json`), disjoint from
+the tuning set by an enforced check. All 200 were asked of all six providers in both the `after` arm
+(the production plan on the shipping router's terms) and the `before` arm (the stack as it shipped
+before the query-construction work), 3 132 call records.
+
+**Grading stopped early.** 14 177 works were pooled; the grader had graded 7 826 when the inference
+account's balance ran out (`HTTP 402`), and the founders directed that no grading be performed or
+retried and that the analysis be recalibrated to the pairs available (deviation D5). A query is scored
+only if *every* work pooled for it has a grade — an ungraded pair is never scored as irrelevant and no
+grade is imputed. That leaves **Arabic 96 of 100 queries (all ten disciplines)** and **English 21 of
+100, from three disciplines** (`engineering_cs` 9, `medicine_health` 10, `natural_sciences` 2). Grading
+ran in ascending query-id order, so what is left out is decided by the ids and by nothing about how any
+arm performed — but it is not spread across disciplines. **The English results below describe those
+three disciplines and must not be read as the English result.** Each interval is printed with its `n`
+and the minimum effect that sample could have detected.
+
+### 12.2 The seven pre-registered contrasts (nDCG@10, ideal = the query's whole graded pool)
+
+Paired bootstrap, 10 000 resamples, Holm-adjusted as one family, α = 0.05.
+
+| | contrast | n | difference [95 % CI] | MDE | Holm p | verdict |
+|---|---|---|---|---|---|---|
+| T1 | Arabic: production − stack as it shipped | 96 | **−0.146** [−0.221, −0.069] | 0.108 | 0.0014 | **contradicted** |
+| T2 | English: production − stack as it shipped | 21 | −0.041 [−0.173, +0.100] | 0.201 | 0.537 | not confirmed; non-inferiority not establishable at this n (half-width 0.137 > margin 0.03) |
+| T3 | Arabic: production − OpenAlex alone | 96 | **−0.159** [−0.192, −0.125] | 0.048 | 0.0014 | **contradicted** |
+| T4 | Arabic: production − (production + translated PubMed/Springer/arXiv) | 82 | +0.038 [+0.022, +0.054] | 0.023 | 0.0014 | confirmed (removing them was right) |
+| T5 | English: production − (production + PubMed) | 21 | +0.043 [+0.001, +0.088] | 0.064 | 0.086 | not confirmed (unadjusted p = 0.043) |
+| T6 | Arabic: hosted reranker − no reranker | 96 | **+0.282** [+0.242, +0.323] | 0.058 | 0.0014 | confirmed |
+| T7 | English: hosted reranker − no reranker | 21 | **+0.350** [+0.272, +0.431] | 0.116 | 0.0014 | confirmed |
+
+Means: Arabic — shipped-before **0.431** [0.372, 0.490], production **0.285** [0.243, 0.327], OpenAlex
+alone **0.444** [0.391, 0.498], production + reranker **0.567** [0.513, 0.619]. English (21 queries) —
+before 0.404, production 0.363, OpenAlex alone 0.435, production + reranker 0.713.
+The discipline-clustered intervals agree on every sign (T1 [−0.246, −0.041], T3 [−0.203, −0.116]). Each
+production contrast was repeated on the page the shipping ranking stage recorded rather than the
+offline replay (`production_as_recorded`): the differences move by at most 0.0003.
+
+**The reading.** On held-out Arabic queries the OpenAlex + DOAJ + Crossref plan is worse than the stack
+it replaced, and worse than OpenAlex alone. Leave-one-out (`contribution`): OpenAlex **+0.173**
+[+0.142, +0.205]; **DOAJ −0.157** [−0.190, −0.124]; Crossref +0.001 [−0.003, +0.005]. DOAJ is also
+negative in the English plan (−0.112 [−0.165, −0.058], n = 21). §9 kept DOAJ "without a positive
+measurement… a graded run that includes it is owed"; this is that run, and it is negative. The
+tuning-era Arabic gain rested on the ad hoc translation prompt, not the shipping router (12.6); the two
+are not the same system. **Decision for the founders (pre-registration §9): keep, revert, or re-tune on
+a new held-out set.** The tool changes nothing on its own.
+
+### 12.3 The seven limitations §10 named — what happened to each
+
+| §10 item | disposition | evidence |
+|---|---|---|
+| 1. No held-out split | **Built and run.** Arabic 96/100 scored; English 21/100 scored (12.1) | 12.1, 12.2 |
+| 3. arXiv unmeasurable | **Reachable.** Measured on 386 of 386 asked cells after five retry passes (429 without `Retry-After` opens the circuit; passes ≥ 25 min apart complete it). English contribution **+0.015** [+0.0002, +0.031] (n = 21); as an Arabic extra it never changed a page. The historical refusals were `406` (probes), `429` (campaign), and the v1 `before` arm turned any non-200 into an empty list | `coverage`, deviation D4 |
+| 4. Reranker n = 12/language | **Measured as shipped:** `Qwen/Qwen3-Reranker-0.6B`, hosted, ≤ 40 passages, through the real `candidate_ranking.rank`: n = 96 / 21. The tuning figure measured a different model, in-process, at a bound of ten. Latency p50 **655 ms** Arabic (p90 887), **540 ms** English (p90 1 001); mean 16 015 / 10 942 input tokens per call; 117 of 117 reordered | T6, T7, `reranker` |
+| 5. Springer unquantified | **Quantified.** English (planned): −0.014 [−0.031, +0.002]; Arabic (extra): −0.038 [−0.053, −0.023]. Springer's no-hit answer is `404 "No data was found…"`, which the provider treated as a failure — fixed (F3) | `contribution` |
+| 6. Router outside `MeteredInference.Turn` | **Measured inside it** (`TurnRunner` on a scratch database): 300 decisions, cost and latency as metered — 12.5 | `router` |
+| 7. Per-provider latency not captured | **Captured and logged in production** (`academic_call_ms`, `academic_wait_ms`, `academic_failures` at INFO). Held-out `after` arm, vendor time p50/p90: OpenAlex 1 463 / 2 565 ms, PubMed 3 997 / 7 444, Springer 809 / 1 209, Crossref 538 / 975, arXiv 398 / 798 (**+ 1 652 ms mean pacing wait**), DOAJ 303 / 427 | `latency` |
+| 8. Credibility signals not in the campaign | **Recorded on every work** (citation count, year, DOAJ membership, retraction flag) and the tie order replayed exactly. Arabic: refinement changes 62 of 96 pages and moves nDCG **−0.012** [−0.020, −0.006] — over 3 401 exact-tie groups the signals resolve ties near the *worst* order (0.282 worst, 0.285 actual, 0.339 best). English (n = 21): −0.009 [−0.029, +0.011] | `credibility` |
+| 2. DOAJ page contribution | **Measured: negative** (12.2) | `contribution` |
+
+### 12.4 Defects found and fixed on the way
+
+- **F1 — retraction check ran before the candidate's own signals were stored** (`candidate_ranking.rank`):
+  a candidate flagged retracted by its own provider was not excluded on its first appearance.
+- **F2 — a truncated structured answer escaped as an exception** (`inference/structured.py`,
+  `IncompleteOutputException`): `Router.classify` failed the whole turn instead of falling back.
+- **F3 — Springer's `404` for a query with no hits was recorded as an outage** and counted toward the
+  pacer's failure threshold (`providers/__init__.py`, `providers/springer.py`).
+- **Observability** — `academic.py` now times each provider separately (wait, vendor call, failure) and
+  logs it; it previously mixed pacer wait, vendor time and the billing write and logged none of it.
+
+### 12.5 The router, inside its turn (300 decisions, 100 tuning + 200 held-out)
+
+Latency p50 **7.1 s** English / **7.6 s** Arabic, p90 12.5 s / 15.4 s; ≈ 345 / 715 output tokens per
+call. **Two Arabic held-out queries ran to the 16 000-token output ceiling on both attempts** (165 s and
+415 s) and fell back. `needs_retrieval` was false for 37 of 200 held-out questions (18.5 %), so those
+turns skip retrieval. **`detected_language` was null on all 300 decisions.**
+
+### 12.6 What the tuning campaign's translated arm actually tested
+
+The shipping router's terms share a Jaccard overlap of **0.435** [0.367, 0.504] with the ad hoc prompt's
+terms for the same 50 Arabic tuning questions (46 of 50 agree on whether any terms were produced). The
+tuning campaign's translated-arm result rested on the ad hoc prompt; the held-out result rests on the
+shipping router.
+
+### 12.7 Open for the founders (nothing below was changed unasked) — status after §13
+
+1. **T1 and T3 contradicted** — keep, revert or re-tune the Arabic plan; DOAJ's negative contribution
+   in both languages is the largest single factor.
+2. **English is 21 of 100** — a graded completion of the remaining 79 English queries needs inference
+   balance and a decision to lift the no-further-grading directive.
+3. `detected_language` is never populated, so dialect mirroring never fires and the per-language
+   metric is blind (`chat/turn.py`, `analytics/metrics.py`); the schema carries no field descriptions,
+   a hypothesis this round did not test.
+4. The router skips retrieval for 18.5 % of held-out questions, adds a p50 of ≈ 7 s per turn, and can
+   run away to its output ceiling.
+5. §10.7's credibility refinement slightly lowers Arabic nDCG on this evidence.
+
+**Status after §13.** (1) resolved — the plan was replaced, on a pre-registered rule (§13.3). (2) resolved
+— all 100 English questions are graded (§13.5). (3) resolved — `detected_language` is filled from the
+message's script (§13.6). (4) still the founders' — §13.8. (5) measured again: +0.0008 [−0.0049, +0.0064],
+a null, and kept (§13.7).
+
+## 13. C4 closed — retrieval that does not depend on the student's language (2026-09-30)
+
+### 13.1 What was wrong, and the principle that replaced it
+
+§12's Arabic failure was a defect, not a verdict on the providers. Before C4 every candidate returned for
+an Arabic question was checked against the question's language, and a work whose own text was English was
+**dropped**. Most scholarship is English, so the check removed the strongest evidence an Arabic student
+could have been given. It also hid the defect: the dropped works were in no pool file, so they could not be
+graded and did not appear as ungraded (twelve such works for English questions were found the same way and
+graded — deviation L3).
+
+The principle now in force (architecture §10.7, `eulen/knowledge/external/plans.py`): **the student's
+language decides how Eulen understands the question and how it answers; it does not decide which language
+the sources are in.** The router gives an English representation of the question; the same providers are
+asked in English whatever the question's language; the best papers are retrieved wherever they are
+written; the answer is written in the student's language. An Arabic question also asks one Arabic-native
+source (OpenAlex), because the evidence shows it finds regional work the English representation does not.
+A work's language is *resolved* from its own text (`LanguageResolver`) — a mislabelled work is relabelled
+and kept, and logged (`language_corrections`) — never dropped.
+
+### 13.2 Design and its guard rails
+
+Designed and frozen before any score was computed:
+`eval/papers/FREE_STACK_LANGUAGE_AGNOSTIC_PREREGISTRATION.md` (configurations A0–A5 and a 126-page
+lattice, nDCG@10 with the pooled ideal, paired bootstrap, Holm, leave-one-discipline-out, δ = 0.02, the
+fewest-sources rule). Eleven dated deviations (L1–L11) are appended there. The 7,826 grades the round had
+already paid for were reused; the close-out graded only what a pre-registered rule needed — 6,478 pairs
+for the English questions (≈ $0.13, L4), the works the old check had hidden (L3) and 28 pairs for L10.
+Every file the §12
+report reads is byte-identical to what it was published with (sha256-pinned in
+`tests/tools/test_free_stack_v2_evidence.py`).
+
+### 13.3 The decision
+
+Rule: among configurations statistically non-inferior to the best, the fewest sources; the reranked page
+governs (it is what a student sees). `eval/launch/free-stack-v2/decision.json`, regenerated by
+`uv run python -m tools.free_stack_decide --split heldout` and run in CI.
+
+| Arabic, held-out | fused page (n = 100) | reranked page (n = 95) |
+|---|---|---|
+| A0 — the plan as shipped in §12 | 0.2328 | 0.4681 |
+| **A4 — OpenAlex-en + Crossref-en, plus OpenAlex-ar** | **0.4370** | **0.6567** |
+| A4 − A0 | +0.2042 [+0.1656, +0.2421], Holm p = 0.001 | +0.1886 [+0.1395, +0.2381] |
+
+A4 is the best reranked configuration, every leave-one-discipline-out fold chooses it, and it is the plan
+in production. The fused page preferred the two-provider `L1:openalex+crossref`; the reranked page, which
+governs, preferred A4 (L9). The 95 is A0's page, which the §12 round ranked for the Arabic questions whose
+pools were complete then; it cannot be re-run under a check production no longer has (L11).
+
+### 13.4 Every other provider, tried beside the plan that ships
+
+| Added to A4 | reranked nDCG@10 | verdict |
+|---|---|---|
+| — (A4) | 0.6567 | the plan |
+| + arXiv | 0.6558 | no gain |
+| + DOAJ (English) | 0.6563 | no gain |
+| + DOAJ (Arabic) | 0.6417 | worse |
+| + Springer | 0.6419 | worse |
+| + PubMed | 0.6415 | worse |
+
+(L10.) Operational gates independently exclude two: arXiv's first-attempt availability lower bound is 0.854
+(< 0.90) and PubMed's p90 latency is 7.4 s (> 4 s). **DOAJ, arXiv, Springer and PubMed are parked:** their
+code, plans and tests are kept (`plans.PARKED`), they are not consulted, and re-admitting one is a table
+edit plus a measurement. Per-discipline routing was measured and no provider earned a home.
+
+### 13.5 English students
+
+English questions use the same plan without the Arabic-native source. The remaining 79 English questions
+were graded because the pre-registered guard (§8) could not otherwise be evaluated on the page a student
+sees (deviation L4), so all 100 are scored: the chosen plan against the English plan as shipped is **+0.0384 [+0.0165, +0.0613]**
+on the reranked page and +0.134 on the fused page. The pre-registered guard did not fire.
+
+### 13.6 The router and the reranker
+
+`detected_language` was null on all 300 decisions; it is now filled from the message's script when the
+model leaves it null (`routing.Router._with_language`), so dialect mirroring and the per-language metric
+work. The reranker's query is the student's own question: the English representation as reranker query
+measured −0.0033 [−0.0291, +0.0221] (D4), so the simpler choice stands.
+
+### 13.7 Credibility refinement
+
+The pre-registered rule (remove unless the lower bound of refined − unrefined ≥ +0.005) gave *remove*:
++0.0008 [−0.0049, +0.0064], a null. It is a founder-decided heuristic (UX blueprint §12.7) and costs one
+database round trip a turn, so it is kept and the finding is the founders' (L5).
+
+### 13.8 Operations, and what is still the founders'
+
+- **OpenAlex is the capacity constraint.** It is metered at $0.001 a search; the daily allowance is now a
+  setting (`openalex_daily_search_calls`, default 900, the free tier) and the pacer paces to it. At 10,000
+  turns a day the allowance gives ≈ 7 % participation; full participation would cost ≈ $12.83 a day
+  (`decision.json`, `operations.capacity`). Raising it is a budget line, not an engineering change.
+- **Router:** `needs_retrieval` is false for 18.5 % of questions; its p50 is ≈ 7 s and two Arabic
+  questions ran to the output ceiling (§12.5). Changing it is a product decision — not changed.
+- **Evidence staging:** a committed pool file is never rewritten — growing the pool adds a stage
+  (`tools.free_stack_data.POOL_STAGES`); the
+  pre-C4 plans are frozen in `tools/free_stack_plans_v1.py` so v1 and the §12 round still reproduce.
+
+### 13.9 Reproduce
+
+```
+uv run python -m tools.free_stack_manifest check
+uv run python -m tools.free_stack_decide --split heldout      # the decision, from committed evidence
+uv run python -m tools.free_stack_report --split heldout       # the §12 round, unchanged
+```
+
+---
+
+## 14. The plan re-opened — CORE and Semantic Scholar (2026-10-01)
+
+**Result: A4 keeps its place, by the pre-registered rule, on a sealed set it was never tuned on. CORE and
+Semantic Scholar are built, tested and parked — and the evidence says what the gate costs.** Every figure
+is from `eval/launch/free-stack-v3/decision-confirm.json`, regenerated by
+`uv run python -m tools.free_stack_topology --split confirm` and run in CI.
+
+### 14.1 What was done
+
+- **CORE and Semantic Scholar are native providers** (`providers/core.py`, `providers/semanticscholar.py`),
+  at the standard of the existing ones: settings (`CORE_API_KEY`, `SEMANTIC_SCHOLAR_API_KEY`), query
+  construction (CORE: fielded title/abstract expressions; Semantic Scholar: plain words, one request),
+  language resolution through the same `LanguageResolver` (nothing is dropped), deduplication, pacing rows,
+  per-attempt telemetry (`academic_attempts`), failure semantics, tests, and the evaluation harness.
+  Semantic Scholar's **1 request/second across all endpoints** is one pacing row (`1/1.1` a second, burst 1,
+  no interactive reserve), fleet-wide through the Redis gate.
+- **A third, sealed set** (`eval/websearch/queries-v3.json`, 200 questions, frozen) so that A4 — chosen on
+  the held-out set — could be *tested* rather than re-confirmed against the data that chose it. The
+  pre-registration (`eval/papers/FREE_STACK_CORE_S2_PREREGISTRATION.md`) was frozen before the sealed set
+  was scored; eight dated deviations (D1–D8) are appended in `FREE_STACK_CORE_S2_DEVIATIONS.md`.
+- **Every subset** of the recorded sources was scored on the exploration set (4 095 for an Arabic question,
+  255 for an English one); a pre-registered screening rule chose the shortlist the sealed set was scored on.
+  A joint plan is admissible only if it is **non-inferior in both languages** — one language is never
+  improved by silently degrading the other.
+
+### 14.2 Semantic Scholar's 429s were investigated before they were read as availability
+
+Documentation, the OpenAPI schema, the key, the request's spacing, the endpoint, the `User-Agent`, the
+community client library, and the network were each varied (pre-registration §3). The refusals come from
+the vendor's API gateway before its application, at a rate that does not move with Eulen's pacing (down to
+one request every 25 seconds), endpoint, client or address. They are load-shedding the vendor documents, so
+the integration treats them as transient: a 1.1-second cooldown and up to three attempts inside the
+provider's share. The one hypothesis not tested — a keyed request from a second network — is named there.
+No library was adopted: the community one sends the same request and is refused as often, and its only
+difference is a retry loop the rung already owns.
+
+### 14.3 The decision (sealed set, reranked page, n = 98 Arabic and 100 English)
+
+| | Arabic | English |
+|---|---|---|
+| Chosen plan: A4 (OpenAlex-en + Crossref-en, plus OpenAlex-ar for Arabic) | 0.5332 | 0.6191 |
+
+All ten leave-one-discipline-out folds choose it.
+
+A4 is the only plan the rule found admissible: **every plan containing CORE or Semantic Scholar was removed
+by an operational gate before any quality was compared** (§7 of the pre-registration), and the plans left
+(arXiv alone, Crossref alone, DOAJ alone…) are not non-inferior to A4 in either language.
+
+| Provider | answered within the production policy | lower 95 % bound (gate ≥ 0.90) | p90 call |
+|---|---|---|---|
+| CORE | 522 / 579 (0.902) | **0.875 — fails** | 3 699 ms (bound 4 000) |
+| Semantic Scholar | 513 / 579 (0.886) within 3 attempts; 0.580 at the first | **0.858 — fails** | 1 828 ms |
+| OpenAlex, Crossref, DOAJ, arXiv | ≥ 0.953 | pass | ≤ 1 964 ms |
+
+### 14.4 What the gate costs — descriptive, and the founders' to weigh
+
+Run again with every provider eligible, the same rule chooses an eight-source plan —
+`arxiv-en + core-ar + core-en + crossref-en + openalex-ar + openalex-en + semanticscholar-ar +
+semanticscholar-en` — which beats A4 by **+0.125 [+0.092, +0.158] nDCG@10 for Arabic** and **+0.103
+[+0.066, +0.142] for English**, in both languages, on a set A4 was never tuned on. Cross-validation does not
+agree on it (3 of 10 folds), so it is a ceiling and not a recommendation. It is **not** the decision: the
+gate protects a student from a source that fails a tenth of the time and from a plan whose tail latency is
+one provider's. The held-out set's pool shows the same shape — with CORE and Semantic Scholar pooled, the
+Arabic ceiling for every recorded source is 0.982 against 0.760 for A4's own sources (English 0.960 against
+0.816); the earlier finding that the headroom was in ranking came from a pool the old providers had built
+(D4).
+
+### 14.5 Blind spots, side by side
+
+`eval/launch/free-stack-v2/blindspots-{heldout,confirm}.json`. For both languages most relevant works any
+source returned are not on A4's page: A4's sources reach 1 620 of 4 115 (English) and 1 727 of 4 186
+(Arabic) held-out relevant works. On Arabic questions A4's page is 34 % Arabic-language works (331 of 968),
+relevant at 0.38 against 0.50 for its English ones, and 35 of the 100 questions score below 0.3 (11 of 100
+in English), almost all only partly served rather than missed (29 partial, 4 where no consulted source
+returned a relevant work, 2 where the ranking lost one). The principle is working — the best papers are found
+wherever they are written — and what remains is **source reach** (the new providers' value) and **ranking
+depth**.
+
+### 14.6 The reranker's shortlist depth
+
+Eighty candidates instead of forty: **+0.0215 [+0.0036, +0.0407] for Arabic, −0.0122 [−0.0252, +0.0003] for
+English**, the reranker's p90 at 868 / 774 ms (D7). The pre-registered rule requires a gain in both
+languages, so the depth stays at forty. A per-language depth would be a language-conditional setting, which
+the plan's principle does not provide; it is the founders' to decide, with the measurement.
+
+### 14.7 Left to the founders — nothing below was changed unasked (decided 2026-10-01: §15)
+
+1. **An availability tier.** CORE and Semantic Scholar would enter as a best-effort tier (a provider that
+   may be absent, never one a turn waits for) only by amending the gate, which is a product decision. The
+   value is above: +0.125 / +0.103.
+2. **The vendors' terms.** Semantic Scholar's licence requires attribution, forbids repackaging and may be
+   terminated at will; the "not approving new keys" caution in architecture §10.7 is superseded for the key
+   supplied, but the dependency risk is unchanged. **CORE's API terms require a licence for commercial
+   use.** Both are legal/commercial trade-offs.
+3. **CORE's tail latency**: p90 3.7 s against a 4 s bound, with latency proportional to page size.
+4. The keys supplied for this work are in a git-ignored local `.env` only; no committed file contains one
+   (a test scans the evidence), and they are to be rotated.
+
+### 14.8 Reproduce
+
+```
+uv run python -m tools.free_stack_manifest check
+uv run python -m tools.free_stack_decide   --split heldout     # C4's decision — unchanged
+uv run python -m tools.free_stack_explore  score --split heldout
+uv run python -m tools.free_stack_blindspots --split heldout   # and --split confirm
+uv run python -m tools.free_stack_topology --split confirm     # the decision of this section
+```
+
+---
+
+## 15. Best-effort enrichment and a rerank depth per language (2026-10-01)
+
+**Result.** CORE and Semantic Scholar are now a **best-effort enrichment tier above A4**: built, tested,
+**off until a founder names them**, and structurally unable to degrade the baseline. Where they
+answer, the page rises in both languages by an amount that dwarfs anything else measured in this work;
+the wait the tier may add to a turn is one setting, and its default is the point the pre-registered rule
+chose. **A rerank depth of 80 for Arabic was not established by the evidence and is not adopted** —
+the mechanism for a depth per language is built, and both languages stay at 40. The vendors' terms
+(§15.6) are the blocker to switching either provider on, and they are the founders'.
+
+Every figure is from `eval/launch/free-stack-v3/enrichment-confirm.json`, regenerated by
+`uv run python -m tools.free_stack_enrichment report --split confirm` and run in CI; the design is
+frozen in `eval/papers/FREE_STACK_ENRICHMENT_PREREGISTRATION.md`, with two dated deviations
+(`..._DEVIATIONS.md`). nDCG@10, reranked page, ideal = the query's whole graded pool; scores are
+within this work's pool, which is 223 graded works larger than §14's (D3 there), so A4 reads 0.529 and
+0.619 here.
+
+### 15.1 What was reused, and what was new
+
+| Claim | Source |
+|---|---|
+| A4 + CORE and A4 + Semantic Scholar raise the page in both languages | **Reused** from §14's graded pages (recomputed, not re-asked) |
+| Availability, latency, capacity, cost, failure behaviour of each provider | **Reused** (`decision-confirm.json`) |
+| A4's page when enrichment is absent | **By construction** — a property test, not a measurement |
+| A4 + **both** providers, per language | **New**: 2 configurations ranked, 223 works graded (≈ half a cent) |
+| The delivery window | **New analysis, no new data**: a replay of the recorded per-cell timings |
+| Rerank depth, per language, under enrichment | **New**: about 2 100 reranker calls |
+
+No provider was asked again.
+
+### 15.2 The tier
+
+`plans.ENRICHMENT` lists CORE and Semantic Scholar (the entries the campaign asked, held equal by a
+test). A provider is a *unit*: its English consultation and, for an Arabic question, its Arabic one,
+started with the baseline and **fused in only if every consultation answered**. The fan-out waits for
+the baseline as before and for enrichment only `retrieval_enrichment_grace_seconds` after it; a unit
+still running then is cancelled (a cancellation is Eulen's impatience, not a vendor failure) and
+left out. Guaranteed by tests against the real rung: an enrichment provider that errors, is
+refused, is throttled, answers one language and fails the other, is too slow, or never answers
+leaves **the baseline's candidates identical, score for score, to a harvest that never asked it**;
+an abandoned call is cancelled; a cancelled turn cancels the enrichment it started; an abandoned unit
+can neither make a failed baseline look empty nor an answered one look failed; enrichment is never
+the plan by itself. **Interactive turns only**: a background request (a sweep, a Deep Research batch)
+is never asked for enrichment, because its capacity is a few requests a second across the fleet
+(Semantic Scholar's is one) and the evidence is of turns a student waited on.
+
+### 15.3 What enrichment is worth, and what its wait costs (sealed set)
+
+With both providers present the page is higher by **+0.123 [+0.090, +0.158] (Arabic, n = 93)** and
+**+0.106 [+0.070, +0.145] (English, n = 100)**; each alone is +0.083 / +0.091 (Arabic) and +0.067 /
++0.075 (English, CORE / Semantic Scholar). The held-out set's fused page, which this work did not
+touch, agrees in direction (+0.096 and +0.034, both intervals above zero). Seven Arabic questions had
+no recorded timing and are out of the analysis set (counted, not imputed).
+
+But the providers are slower than A4 (A4's slowest member is at p90 2.0 s; CORE's p50 is 1.7 s,
+Semantic Scholar's 1.5 s), so what a turn gains depends on how long it waits. **The grace curve**
+(gain over A4 in nDCG@10, Arabic / English; share of turns each provider arrives in time, CORE / Semantic
+Scholar, Arabic):
+
+| grace after A4 | Arabic | English | added wait, p50 · p90 | arrives (Ar) |
+|---|---|---|---|---|
+| 0 ms | +0.029 [+0.012, +0.049] | +0.026 [+0.007, +0.049] | 0 · 0 | 14 % · 20 % |
+| 250 ms | +0.055 [+0.030, +0.081] | +0.041 [+0.021, +0.066] | 250 · 250 | 26 % · 38 % |
+| **500 ms** | **+0.072 [+0.045, +0.099]** | **+0.042 [+0.018, +0.068]** | 500 · 500 | 37 % · 44 % |
+| 1 000 ms | +0.088 [+0.060, +0.117] | +0.078 [+0.044, +0.113] | 1 000 · 1 000 | 59 % · 52 % |
+| 1 500 ms | +0.095 | +0.090 | 1 452 · 1 500 | 67 % · 69 % |
+| 2 000 ms | +0.108 | +0.094 | 1 452 · 2 000 | 68 % · 77 % |
+
+The pre-registered rule — gain above zero in both languages **and** the 90th percentile of the added
+wait at most 500 ms — admits 0, 250 and 500 ms and chooses **500 ms**, the default. It is a judgment of
+the pre-registration, not a measurement, and the curve above is the real trade: **at 500 ms more than
+half of turns wait the whole half second** (the median equals the grace) for enrichment that arrives
+in 28–44 % of them. A founder who values the turn's speed over the gain sets
+`RETRIEVAL_ENRICHMENT_GRACE_SECONDS` lower; one who values the gain sets it higher (a grace of 1 s
+roughly doubles the English gain). **Harm is real per query:** at 500 ms, 7.5 % (Arabic) and 9 %
+(English) of questions score more than 0.05 below A4, the worst by 0.23 — adding sources reorders a
+page, and a reorder is not always an improvement. The mean gain is large and its interval clears zero;
+no individual page is guaranteed better.
+
+### 15.4 Reranker depth per language
+
+| Depth (passages) | Arabic, policy pages | English, policy pages |
+|---|---|---|
+| 20 | — | −0.034 [−0.050, −0.019], Holm p 0.0004 |
+| 30 | — | −0.011 [−0.023, +0.001], Holm p 0.064 |
+| **40 (shipping)** | 0.600 | 0.661 |
+| 60 | +0.014 [+0.001, +0.028], Holm p 0.114 | — |
+| 80 | **+0.014 [−0.005, +0.034], Holm p 0.144** | — |
+| 120 | +0.021 [−0.002, +0.044], Holm p 0.144 | — |
+
+**`Arabic = 80 / English = 40` is not supported by this evidence under the rule it was tested by**:
+after correction for the three Arabic contrasts no depth qualifies (on A4's pages alone, 80 is +0.017
+[−0.001, +0.036]). The direction is consistently positive (+0.011 to +0.021 at every deeper depth)
+and §14.6's single contrast on a slightly different set was significant, so a small real effect is
+plausible and unproven; it is the founders' to buy, with
+`RETRIEVAL_RERANK_CANDIDATES_ARABIC=80`, knowing the reranker's latency rises with depth. **English
+at 40 is confirmed**: shallower is worse, significantly at 20.
+
+Two findings changed the method (D1): the hosted reranker's shortlist is counted in **passages**, not
+works (1.54 passages a work on average), and **the reranker is not deterministic** — handed the very
+same input twice it gave a different top ten on 2 of 14 queries. So a depth cannot be derived from
+another depth's page (the derivation failed its pre-registered check, 82–92 % of top tens differing)
+and was measured; and any two-depth comparison carries run-to-run noise that is part of its variance.
+The reranker's latencies here were taken with eight jobs in parallel and are upper bounds (D2).
+
+### 15.5 What shipped
+
+`plans.ENRICHMENT` and `select_enrichment`; `AcademicSource` (`enrichment`, `enrichment_grace_seconds`,
+`arabic_rerank_ceiling`); settings `RETRIEVAL_ENRICHMENT_PROVIDERS` (**empty — nothing is switched on**;
+boot failure on an unknown name; `DISABLED_RETRIEVAL_PROVIDERS` overrides it),
+`RETRIEVAL_ENRICHMENT_GRACE_SECONDS` (0.5) and `RETRIEVAL_RERANK_CANDIDATES_ARABIC` (40, same as the
+shared one); the `academic_enrichment` log field (`delivered` / `left_out` per consulted provider) and an
+`abandoned` disposition beside the existing ones; the ranking stage's `depth<N>` variants; the analysis
+`tools.free_stack_enrichment`, its output, and the evidence views (`*-enriched.*`) that keep every
+earlier output byte-identical. C4's decision and §14's are unchanged.
+
+### 15.6 The vendors' terms, and what the founders must do before switching either on
+
+Read from the vendors' own texts on 2026-10-01 (not legal advice; the founders' counsel should read the
+originals).
+
+**What Eulen does with a provider's data** — which is what the terms bind: it retrieves each
+candidate's title, abstract and identifiers; **stores them in the shared `corpus_chunks` table** so a
+passage can be cited and a quotation verified against the stored span; shows a student quoted
+passages with a link; and never records *which provider* supplied a work (a fused candidate
+has no provider identity — a deliberate decoupling, architecture §26.3).
+
+| | Semantic Scholar | CORE |
+|---|---|---|
+| **Which text governs** | **Two published licence texts disagree.** The current *API License Agreement* (updated 17 May 2023, `semanticscholar.org/product/api/license`): use "solely in operation with compatible third-party platforms … to access and display" S2 data. The older *Dataset License Agreement* (`api.semanticscholar.org/license`): use "limited to … internal use … for … non-commercial, research and/or educational purposes", with an "expanded license" for commercial use, and "prohibited commercial use includes … embedding the API into products for Licensee's own commercial gain". Which one binds the key we hold cannot be told from either page. | *Terms & Conditions*, §3: the API needs a licence; **contact CORE "if you are developing … a product, service or software using CORE data which might be monetised now or in the future"**. The free licences cover individuals in a personal capacity and public research organisations, and a company with paid tiers is neither. |
+| **Commercial use** | **Unresolved** (above) — on the older text, a commercial product needs the expanded licence. | **Needs CORE's agreement**: the key held is, as far as can be told, a free one. |
+| **Data licences** | S2 data "is separately governed by the licenses that accompany" it, "such as CC BY-NC or ODC-BY", **and by the licences of third-party content** — abstracts may be non-commercial. | "CORE does not claim ownership"; the data is "for machine processing only", "in no way intended for the purposes of reading the original publications"; CORE says it is **reviewing its data-licensing framework** (abstracts and full texts to conditional access). |
+| **Attribution** | Required: "Semantic Scholar" on the website or in published materials for contributions from S2; the older text requires the name **and logo** and a link back with `utm_source=api` on public displays of the data. | Required: a "powered by CORE" attribution on the project's main page, **and a provenance link back to the CORE record where individual resources are fed into a third-party system**. |
+| **Storage, redistribution** | No repackaging, selling, leasing, distributing or sublicensing the API; older text also forbids sharing or commercialising the data with third parties. Whether a shared cache is "distribution" is a question for counsel. | The licence "does not authorise reproduction, distribution, or other uses of the underlying works beyond what is permitted by law". |
+| **Termination** | **At will, any reason, without notice or liability**; 60 days' notice only if the whole API is discontinued. Suspension for volume. Our indemnity of them is not capped in the text; their liability to us is capped at $100. Washington law, King County. | **30 days' notice** to withdraw approval. |
+| **Rate limits** | 1 request a second on all endpoints (enforced, §14.2). | A per-key limit, not stated beyond the header. |
+
+**Founder and counsel actions, in order — none is engineering:**
+
+1. **Semantic Scholar**: write to `s2-api@semanticscholar.org` and `legal@allenai.org` asking which
+   agreement governs the key, whether a paid, commercial product is covered, whether the abstracts it
+   returns may be stored in a shared corpus and quoted to students, and what attribution is required
+   (name, logo, link). If it is not covered, obtain the expanded commercial licence. **Do not name
+   `semanticscholar` in `RETRIEVAL_ENRICHMENT_PROVIDERS` before the answer is in writing.**
+2. **CORE**: contact CORE (`core.ac.uk/about#contact`; "Bespoke contracts") for a commercial licence
+   before naming `core`; ask about storage of abstracts in a shared corpus given their licensing review.
+3. **Attribution is a product and copy decision.** Both want visible credit, and CORE wants a link
+   to the record. A "Sources" page crediting both would meet the site-level parts; a per-work
+   provenance link needs the provider carried through fusion to the citation, which the architecture
+   deliberately does not do (§26.3), and the voice rules forbid disclosing retrieval internals. A founder
+   decides which wins; nothing here changes either rule.
+4. **Termination is designed for**: both vendors can end access at will or on 30 days' notice, which
+   is exactly the case the tier handles — the page falls back to A4 with no code change.
+5. **Switching on** is `RETRIEVAL_ENRICHMENT_PROVIDERS='["core","semanticscholar"]'` (or one of them);
+   switching off is emptying it, and `DISABLED_RETRIEVAL_PROVIDERS` is the kill switch that overrides it.
+   Key rotation is the founders', as stated.
+
+### 15.7 Reproduce
+
+```
+uv run python -m tools.free_stack_manifest check
+uv run python -m tools.free_stack_enrichment plan --language ar|en        # what the ranking stage ran
+uv run python -m tools.free_stack_enrichment report --split confirm       # the analysis
+```

@@ -1,0 +1,1417 @@
+{
+  "set": "websearch-queries-v2-heldout",
+  "split": "heldout",
+  "authored": "2026-09-30",
+  "size": {
+    "ar": 100,
+    "en": 100
+  },
+  "purpose": "The held-out (confirmatory) split for the free academic stack's evaluation (C4). `eval/websearch/queries-v1.json` is the tuning set: every production decision recorded in FREE_STACK_RETRIEVAL_FINAL_REPORT.md was chosen on it, so no number computed on it can confirm those decisions. This set was authored after those decisions were frozen and before any provider was asked any of its questions.",
+  "shape": "Same population as v1 -- what a Jordanian undergraduate types into a study assistant: a question or a bare topic, not a paper title -- across the same ten disciplines, ten queries per discipline per language (v1 has five). Each query also carries a `shape` (concept, comparison, procedure, applied) so a result can be read by kind of question.",
+  "disjointness": "No query repeats a v1 topic. The rule is enforced two ways: a normalised character-n-gram similarity bound against every v1 query (tests/tools/test_free_stack_split.py), and a topic screen at authoring time, recorded here because a similarity score cannot see that two differently worded questions ask about the same concept.",
+  "pairing": "As in v1, the Arabic and English sets are independent authored sets, not translations.",
+  "authorship_note": "Authored directly, not sampled from traffic, because there is no production traffic to sample. It bounds external validity, not internal validity: every arm and every provider receives the identical set. Authored by the model assisting the engineering work, without querying any provider, retrieval index or grader with any of these questions first.",
+  "spent_for": "Once a decision is tuned on this set it is no longer held out for that decision. Any later change to the stack's topology, weights or plan that is chosen by reading this set's results requires a new held-out set (v3), not a reuse of this one.",
+  "queries": [
+    {
+      "id": "ho-en-001",
+      "language": "en",
+      "discipline": "medicine_health",
+      "shape": "concept",
+      "text": "mechanism of action of statins and their side effects"
+    },
+    {
+      "id": "ho-en-002",
+      "language": "en",
+      "discipline": "medicine_health",
+      "shape": "comparison",
+      "text": "difference between asthma and copd pathophysiology"
+    },
+    {
+      "id": "ho-en-003",
+      "language": "en",
+      "discipline": "medicine_health",
+      "shape": "comparison",
+      "text": "difference between ischemic and hemorrhagic stroke"
+    },
+    {
+      "id": "ho-en-004",
+      "language": "en",
+      "discipline": "medicine_health",
+      "shape": "procedure",
+      "text": "how to interpret an ecg step by step"
+    },
+    {
+      "id": "ho-en-005",
+      "language": "en",
+      "discipline": "medicine_health",
+      "shape": "concept",
+      "text": "antibiotic resistance mechanisms in hospital acquired infections"
+    },
+    {
+      "id": "ho-en-006",
+      "language": "en",
+      "discipline": "medicine_health",
+      "shape": "applied",
+      "text": "management of preeclampsia in pregnancy"
+    },
+    {
+      "id": "ho-en-007",
+      "language": "en",
+      "discipline": "medicine_health",
+      "shape": "concept",
+      "text": "physiology of the baroreceptor reflex"
+    },
+    {
+      "id": "ho-en-008",
+      "language": "en",
+      "discipline": "medicine_health",
+      "shape": "concept",
+      "text": "causes of chronic kidney disease progression"
+    },
+    {
+      "id": "ho-en-009",
+      "language": "en",
+      "discipline": "medicine_health",
+      "shape": "applied",
+      "text": "childhood vaccination schedule in jordan"
+    },
+    {
+      "id": "ho-en-010",
+      "language": "en",
+      "discipline": "medicine_health",
+      "shape": "comparison",
+      "text": "cohort study versus randomized controlled trial strengths and weaknesses"
+    },
+    {
+      "id": "ho-en-011",
+      "language": "en",
+      "discipline": "engineering_cs",
+      "shape": "concept",
+      "text": "how does rsa public key encryption work"
+    },
+    {
+      "id": "ho-en-012",
+      "language": "en",
+      "discipline": "engineering_cs",
+      "shape": "comparison",
+      "text": "difference between a process and a thread in operating systems"
+    },
+    {
+      "id": "ho-en-013",
+      "language": "en",
+      "discipline": "engineering_cs",
+      "shape": "procedure",
+      "text": "dijkstra shortest path algorithm step by step"
+    },
+    {
+      "id": "ho-en-014",
+      "language": "en",
+      "discipline": "engineering_cs",
+      "shape": "procedure",
+      "text": "how to design a voltage divider circuit"
+    },
+    {
+      "id": "ho-en-015",
+      "language": "en",
+      "discipline": "engineering_cs",
+      "shape": "concept",
+      "text": "finite element method basic idea for beam deflection"
+    },
+    {
+      "id": "ho-en-016",
+      "language": "en",
+      "discipline": "engineering_cs",
+      "shape": "comparison",
+      "text": "sql inner join versus left join with examples"
+    },
+    {
+      "id": "ho-en-017",
+      "language": "en",
+      "discipline": "engineering_cs",
+      "shape": "concept",
+      "text": "how does a transformer step up voltage"
+    },
+    {
+      "id": "ho-en-018",
+      "language": "en",
+      "discipline": "engineering_cs",
+      "shape": "concept",
+      "text": "how does a compiler turn source code into machine code"
+    },
+    {
+      "id": "ho-en-019",
+      "language": "en",
+      "discipline": "engineering_cs",
+      "shape": "applied",
+      "text": "solar photovoltaic system sizing for a house in jordan"
+    },
+    {
+      "id": "ho-en-020",
+      "language": "en",
+      "discipline": "engineering_cs",
+      "shape": "concept",
+      "text": "what is deadlock and how to prevent it"
+    },
+    {
+      "id": "ho-en-021",
+      "language": "en",
+      "discipline": "natural_sciences",
+      "shape": "concept",
+      "text": "how do enzymes lower activation energy"
+    },
+    {
+      "id": "ho-en-022",
+      "language": "en",
+      "discipline": "natural_sciences",
+      "shape": "concept",
+      "text": "natural selection evidence and mechanism darwin"
+    },
+    {
+      "id": "ho-en-023",
+      "language": "en",
+      "discipline": "natural_sciences",
+      "shape": "concept",
+      "text": "periodic trends in ionization energy"
+    },
+    {
+      "id": "ho-en-024",
+      "language": "en",
+      "discipline": "natural_sciences",
+      "shape": "concept",
+      "text": "how does a laser produce coherent light"
+    },
+    {
+      "id": "ho-en-025",
+      "language": "en",
+      "discipline": "natural_sciences",
+      "shape": "concept",
+      "text": "doppler effect derivation and applications"
+    },
+    {
+      "id": "ho-en-026",
+      "language": "en",
+      "discipline": "natural_sciences",
+      "shape": "procedure",
+      "text": "acid base titration curve and buffer region"
+    },
+    {
+      "id": "ho-en-027",
+      "language": "en",
+      "discipline": "natural_sciences",
+      "shape": "concept",
+      "text": "greenhouse effect and radiative forcing explained"
+    },
+    {
+      "id": "ho-en-028",
+      "language": "en",
+      "discipline": "natural_sciences",
+      "shape": "concept",
+      "text": "what is the standard model of particle physics"
+    },
+    {
+      "id": "ho-en-029",
+      "language": "en",
+      "discipline": "natural_sciences",
+      "shape": "concept",
+      "text": "ocean acidification and the carbon cycle"
+    },
+    {
+      "id": "ho-en-030",
+      "language": "en",
+      "discipline": "natural_sciences",
+      "shape": "applied",
+      "text": "origin of phosphate deposits in jordan geology"
+    },
+    {
+      "id": "ho-en-031",
+      "language": "en",
+      "discipline": "mathematics_statistics",
+      "shape": "procedure",
+      "text": "how to compute a determinant by cofactor expansion"
+    },
+    {
+      "id": "ho-en-032",
+      "language": "en",
+      "discipline": "mathematics_statistics",
+      "shape": "concept",
+      "text": "central limit theorem intuition and conditions"
+    },
+    {
+      "id": "ho-en-033",
+      "language": "en",
+      "discipline": "mathematics_statistics",
+      "shape": "comparison",
+      "text": "difference between permutations and combinations"
+    },
+    {
+      "id": "ho-en-034",
+      "language": "en",
+      "discipline": "mathematics_statistics",
+      "shape": "concept",
+      "text": "linear regression assumptions and how to check them"
+    },
+    {
+      "id": "ho-en-035",
+      "language": "en",
+      "discipline": "mathematics_statistics",
+      "shape": "procedure",
+      "text": "proof by mathematical induction examples"
+    },
+    {
+      "id": "ho-en-036",
+      "language": "en",
+      "discipline": "mathematics_statistics",
+      "shape": "concept",
+      "text": "correct interpretation of a confidence interval"
+    },
+    {
+      "id": "ho-en-037",
+      "language": "en",
+      "discipline": "mathematics_statistics",
+      "shape": "concept",
+      "text": "fourier series of a square wave"
+    },
+    {
+      "id": "ho-en-038",
+      "language": "en",
+      "discipline": "mathematics_statistics",
+      "shape": "procedure",
+      "text": "maximum likelihood estimation for a normal distribution"
+    },
+    {
+      "id": "ho-en-039",
+      "language": "en",
+      "discipline": "mathematics_statistics",
+      "shape": "procedure",
+      "text": "chi square test of independence step by step"
+    },
+    {
+      "id": "ho-en-040",
+      "language": "en",
+      "discipline": "mathematics_statistics",
+      "shape": "concept",
+      "text": "taylor series approximation error bound"
+    },
+    {
+      "id": "ho-en-041",
+      "language": "en",
+      "discipline": "law",
+      "shape": "comparison",
+      "text": "difference between void and voidable contracts"
+    },
+    {
+      "id": "ho-en-042",
+      "language": "en",
+      "discipline": "law",
+      "shape": "concept",
+      "text": "doctrine of separation of powers"
+    },
+    {
+      "id": "ho-en-043",
+      "language": "en",
+      "discipline": "law",
+      "shape": "comparison",
+      "text": "arbitration versus litigation advantages and disadvantages"
+    },
+    {
+      "id": "ho-en-044",
+      "language": "en",
+      "discipline": "law",
+      "shape": "applied",
+      "text": "intellectual property protection for software in jordan"
+    },
+    {
+      "id": "ho-en-045",
+      "language": "en",
+      "discipline": "law",
+      "shape": "comparison",
+      "text": "burden of proof in civil versus criminal cases"
+    },
+    {
+      "id": "ho-en-046",
+      "language": "en",
+      "discipline": "law",
+      "shape": "concept",
+      "text": "principle of legality nullum crimen sine lege"
+    },
+    {
+      "id": "ho-en-047",
+      "language": "en",
+      "discipline": "law",
+      "shape": "concept",
+      "text": "negligence duty of care breach and causation"
+    },
+    {
+      "id": "ho-en-048",
+      "language": "en",
+      "discipline": "law",
+      "shape": "applied",
+      "text": "electronic evidence under the jordanian cybercrime law"
+    },
+    {
+      "id": "ho-en-049",
+      "language": "en",
+      "discipline": "law",
+      "shape": "concept",
+      "text": "constitutional court judicial review powers"
+    },
+    {
+      "id": "ho-en-050",
+      "language": "en",
+      "discipline": "law",
+      "shape": "concept",
+      "text": "sharia as a source of legislation in arab civil codes"
+    },
+    {
+      "id": "ho-en-051",
+      "language": "en",
+      "discipline": "business_economics",
+      "shape": "procedure",
+      "text": "how to calculate net present value and internal rate of return"
+    },
+    {
+      "id": "ho-en-052",
+      "language": "en",
+      "discipline": "business_economics",
+      "shape": "concept",
+      "text": "keynesian multiplier effect explained"
+    },
+    {
+      "id": "ho-en-053",
+      "language": "en",
+      "discipline": "business_economics",
+      "shape": "comparison",
+      "text": "difference between perfect competition and monopoly"
+    },
+    {
+      "id": "ho-en-054",
+      "language": "en",
+      "discipline": "business_economics",
+      "shape": "concept",
+      "text": "limitations of swot analysis in strategic management"
+    },
+    {
+      "id": "ho-en-055",
+      "language": "en",
+      "discipline": "business_economics",
+      "shape": "procedure",
+      "text": "break even analysis formula with example"
+    },
+    {
+      "id": "ho-en-056",
+      "language": "en",
+      "discipline": "business_economics",
+      "shape": "concept",
+      "text": "effect of minimum wage on employment economic debate"
+    },
+    {
+      "id": "ho-en-057",
+      "language": "en",
+      "discipline": "business_economics",
+      "shape": "concept",
+      "text": "marketing mix four ps for a small business"
+    },
+    {
+      "id": "ho-en-058",
+      "language": "en",
+      "discipline": "business_economics",
+      "shape": "applied",
+      "text": "why the jordanian dinar is pegged to the us dollar"
+    },
+    {
+      "id": "ho-en-059",
+      "language": "en",
+      "discipline": "business_economics",
+      "shape": "concept",
+      "text": "causes of the bullwhip effect in supply chains"
+    },
+    {
+      "id": "ho-en-060",
+      "language": "en",
+      "discipline": "business_economics",
+      "shape": "concept",
+      "text": "loss aversion and prospect theory in behavioral economics"
+    },
+    {
+      "id": "ho-en-061",
+      "language": "en",
+      "discipline": "education",
+      "shape": "concept",
+      "text": "criticisms of piaget stages of cognitive development"
+    },
+    {
+      "id": "ho-en-062",
+      "language": "en",
+      "discipline": "education",
+      "shape": "procedure",
+      "text": "how to design a grading rubric for assignments"
+    },
+    {
+      "id": "ho-en-063",
+      "language": "en",
+      "discipline": "education",
+      "shape": "concept",
+      "text": "flipped classroom effectiveness evidence"
+    },
+    {
+      "id": "ho-en-064",
+      "language": "en",
+      "discipline": "education",
+      "shape": "concept",
+      "text": "differentiated instruction strategies for mixed ability classes"
+    },
+    {
+      "id": "ho-en-065",
+      "language": "en",
+      "discipline": "education",
+      "shape": "procedure",
+      "text": "classroom management techniques for primary school"
+    },
+    {
+      "id": "ho-en-066",
+      "language": "en",
+      "discipline": "education",
+      "shape": "concept",
+      "text": "self determination theory and student motivation"
+    },
+    {
+      "id": "ho-en-067",
+      "language": "en",
+      "discipline": "education",
+      "shape": "applied",
+      "text": "challenges of online learning for university students in the arab world"
+    },
+    {
+      "id": "ho-en-068",
+      "language": "en",
+      "discipline": "education",
+      "shape": "concept",
+      "text": "what is scaffolding in teaching"
+    },
+    {
+      "id": "ho-en-069",
+      "language": "en",
+      "discipline": "education",
+      "shape": "concept",
+      "text": "models of teacher professional development"
+    },
+    {
+      "id": "ho-en-070",
+      "language": "en",
+      "discipline": "education",
+      "shape": "concept",
+      "text": "validity and reliability of standardized tests"
+    },
+    {
+      "id": "ho-en-071",
+      "language": "en",
+      "discipline": "humanities_islamic",
+      "shape": "concept",
+      "text": "themes in the novels of naguib mahfouz"
+    },
+    {
+      "id": "ho-en-072",
+      "language": "en",
+      "discipline": "humanities_islamic",
+      "shape": "comparison",
+      "text": "difference between fard and sunnah in worship"
+    },
+    {
+      "id": "ho-en-073",
+      "language": "en",
+      "discipline": "humanities_islamic",
+      "shape": "concept",
+      "text": "the abbasid translation movement in baghdad"
+    },
+    {
+      "id": "ho-en-074",
+      "language": "en",
+      "discipline": "humanities_islamic",
+      "shape": "concept",
+      "text": "maqasid al sharia objectives of islamic law"
+    },
+    {
+      "id": "ho-en-075",
+      "language": "en",
+      "discipline": "humanities_islamic",
+      "shape": "concept",
+      "text": "ibn sina contributions to philosophy and medicine"
+    },
+    {
+      "id": "ho-en-076",
+      "language": "en",
+      "discipline": "humanities_islamic",
+      "shape": "concept",
+      "text": "sufism and the concept of tasawwuf in islamic thought"
+    },
+    {
+      "id": "ho-en-077",
+      "language": "en",
+      "discipline": "humanities_islamic",
+      "shape": "concept",
+      "text": "andalusian civilization in cordoba"
+    },
+    {
+      "id": "ho-en-078",
+      "language": "en",
+      "discipline": "humanities_islamic",
+      "shape": "concept",
+      "text": "principles of quranic exegesis tafsir"
+    },
+    {
+      "id": "ho-en-079",
+      "language": "en",
+      "discipline": "humanities_islamic",
+      "shape": "concept",
+      "text": "edward said orientalism main argument"
+    },
+    {
+      "id": "ho-en-080",
+      "language": "en",
+      "discipline": "humanities_islamic",
+      "shape": "concept",
+      "text": "development of arabic grammar and sibawayh"
+    },
+    {
+      "id": "ho-en-081",
+      "language": "en",
+      "discipline": "social_sciences",
+      "shape": "concept",
+      "text": "criticisms of maslow hierarchy of needs"
+    },
+    {
+      "id": "ho-en-082",
+      "language": "en",
+      "discipline": "social_sciences",
+      "shape": "concept",
+      "text": "social stratification and social mobility"
+    },
+    {
+      "id": "ho-en-083",
+      "language": "en",
+      "discipline": "social_sciences",
+      "shape": "concept",
+      "text": "symbolic interactionism in sociology"
+    },
+    {
+      "id": "ho-en-084",
+      "language": "en",
+      "discipline": "social_sciences",
+      "shape": "applied",
+      "text": "effects of social media on adolescent mental health"
+    },
+    {
+      "id": "ho-en-085",
+      "language": "en",
+      "discipline": "social_sciences",
+      "shape": "concept",
+      "text": "agents of political socialization"
+    },
+    {
+      "id": "ho-en-086",
+      "language": "en",
+      "discipline": "social_sciences",
+      "shape": "comparison",
+      "text": "probability versus non probability sampling methods"
+    },
+    {
+      "id": "ho-en-087",
+      "language": "en",
+      "discipline": "social_sciences",
+      "shape": "applied",
+      "text": "causes of youth unemployment in jordan"
+    },
+    {
+      "id": "ho-en-088",
+      "language": "en",
+      "discipline": "social_sciences",
+      "shape": "concept",
+      "text": "bandura social learning theory and the bobo doll experiment"
+    },
+    {
+      "id": "ho-en-089",
+      "language": "en",
+      "discipline": "social_sciences",
+      "shape": "concept",
+      "text": "social effects of rapid urbanization in developing countries"
+    },
+    {
+      "id": "ho-en-090",
+      "language": "en",
+      "discipline": "social_sciences",
+      "shape": "procedure",
+      "text": "ethnography and participant observation method"
+    },
+    {
+      "id": "ho-en-091",
+      "language": "en",
+      "discipline": "agriculture_environment",
+      "shape": "concept",
+      "text": "precision agriculture sensors and yield mapping"
+    },
+    {
+      "id": "ho-en-092",
+      "language": "en",
+      "discipline": "agriculture_environment",
+      "shape": "concept",
+      "text": "nitrogen fixation by legumes in crop rotation"
+    },
+    {
+      "id": "ho-en-093",
+      "language": "en",
+      "discipline": "agriculture_environment",
+      "shape": "concept",
+      "text": "effect of climate change on wheat production"
+    },
+    {
+      "id": "ho-en-094",
+      "language": "en",
+      "discipline": "agriculture_environment",
+      "shape": "applied",
+      "text": "health risks of using treated wastewater for irrigation"
+    },
+    {
+      "id": "ho-en-095",
+      "language": "en",
+      "discipline": "agriculture_environment",
+      "shape": "concept",
+      "text": "causes of biodiversity loss and conservation strategies"
+    },
+    {
+      "id": "ho-en-096",
+      "language": "en",
+      "discipline": "agriculture_environment",
+      "shape": "comparison",
+      "text": "organic versus chemical fertilizers and soil health"
+    },
+    {
+      "id": "ho-en-097",
+      "language": "en",
+      "discipline": "agriculture_environment",
+      "shape": "applied",
+      "text": "desertification causes and control in the middle east"
+    },
+    {
+      "id": "ho-en-098",
+      "language": "en",
+      "discipline": "agriculture_environment",
+      "shape": "procedure",
+      "text": "life cycle assessment of plastic bags"
+    },
+    {
+      "id": "ho-en-099",
+      "language": "en",
+      "discipline": "agriculture_environment",
+      "shape": "applied",
+      "text": "date palm cultivation in the jordan valley"
+    },
+    {
+      "id": "ho-en-100",
+      "language": "en",
+      "discipline": "agriculture_environment",
+      "shape": "concept",
+      "text": "particulate matter air pollution health effects"
+    },
+    {
+      "id": "ho-ar-001",
+      "language": "ar",
+      "discipline": "medicine_health",
+      "shape": "concept",
+      "text": "أسباب ارتفاع ضغط الدم وطرق الوقاية منه"
+    },
+    {
+      "id": "ho-ar-002",
+      "language": "ar",
+      "discipline": "medicine_health",
+      "shape": "concept",
+      "text": "مراحل نمو الجنين والتطور الجنيني"
+    },
+    {
+      "id": "ho-ar-003",
+      "language": "ar",
+      "discipline": "medicine_health",
+      "shape": "concept",
+      "text": "وظائف الكبد وأسباب الكبد الدهني"
+    },
+    {
+      "id": "ho-ar-004",
+      "language": "ar",
+      "discipline": "medicine_health",
+      "shape": "concept",
+      "text": "أعراض قصور الغدة الدرقية وتشخيصه"
+    },
+    {
+      "id": "ho-ar-005",
+      "language": "ar",
+      "discipline": "medicine_health",
+      "shape": "concept",
+      "text": "آلية عمل اللقاحات وتكوين المناعة"
+    },
+    {
+      "id": "ho-ar-006",
+      "language": "ar",
+      "discipline": "medicine_health",
+      "shape": "comparison",
+      "text": "الفرق بين السكتة الدماغية والنوبة القلبية"
+    },
+    {
+      "id": "ho-ar-007",
+      "language": "ar",
+      "discipline": "medicine_health",
+      "shape": "concept",
+      "text": "تشريح القلب وصماماته ووظيفتها"
+    },
+    {
+      "id": "ho-ar-008",
+      "language": "ar",
+      "discipline": "medicine_health",
+      "shape": "applied",
+      "text": "التغذية العلاجية لمرضى الفشل الكلوي"
+    },
+    {
+      "id": "ho-ar-009",
+      "language": "ar",
+      "discipline": "medicine_health",
+      "shape": "applied",
+      "text": "عوامل الخطر لسرطان الثدي والكشف المبكر"
+    },
+    {
+      "id": "ho-ar-010",
+      "language": "ar",
+      "discipline": "medicine_health",
+      "shape": "procedure",
+      "text": "الإسعافات الأولية للحروق وأنواعها"
+    },
+    {
+      "id": "ho-ar-011",
+      "language": "ar",
+      "discipline": "engineering_cs",
+      "shape": "comparison",
+      "text": "الفرق بين لغة البرمجة المفسرة والمترجمة"
+    },
+    {
+      "id": "ho-ar-012",
+      "language": "ar",
+      "discipline": "engineering_cs",
+      "shape": "concept",
+      "text": "مفهوم تطبيع قواعد البيانات العلائقية"
+    },
+    {
+      "id": "ho-ar-013",
+      "language": "ar",
+      "discipline": "engineering_cs",
+      "shape": "procedure",
+      "text": "حساب الأحمال في تصميم المنشآت المعدنية"
+    },
+    {
+      "id": "ho-ar-014",
+      "language": "ar",
+      "discipline": "engineering_cs",
+      "shape": "concept",
+      "text": "الحوسبة السحابية وأنواع خدماتها"
+    },
+    {
+      "id": "ho-ar-015",
+      "language": "ar",
+      "discipline": "engineering_cs",
+      "shape": "concept",
+      "text": "كيف يعمل المقوم لتحويل التيار المتردد إلى مستمر"
+    },
+    {
+      "id": "ho-ar-016",
+      "language": "ar",
+      "discipline": "engineering_cs",
+      "shape": "concept",
+      "text": "خوارزمية البحث الثنائي وتعقيدها الزمني"
+    },
+    {
+      "id": "ho-ar-017",
+      "language": "ar",
+      "discipline": "engineering_cs",
+      "shape": "comparison",
+      "text": "التشفير المتماثل وغير المتماثل في أمن المعلومات"
+    },
+    {
+      "id": "ho-ar-018",
+      "language": "ar",
+      "discipline": "engineering_cs",
+      "shape": "applied",
+      "text": "توليد الكهرباء من طاقة الرياح في الأردن"
+    },
+    {
+      "id": "ho-ar-019",
+      "language": "ar",
+      "discipline": "engineering_cs",
+      "shape": "concept",
+      "text": "معادلة برنولي وتطبيقاتها في ميكانيكا الموائع"
+    },
+    {
+      "id": "ho-ar-020",
+      "language": "ar",
+      "discipline": "engineering_cs",
+      "shape": "concept",
+      "text": "نموذج OSI وطبقاته السبع"
+    },
+    {
+      "id": "ho-ar-021",
+      "language": "ar",
+      "discipline": "natural_sciences",
+      "shape": "comparison",
+      "text": "الفرق بين الخلية النباتية والخلية الحيوانية"
+    },
+    {
+      "id": "ho-ar-022",
+      "language": "ar",
+      "discipline": "natural_sciences",
+      "shape": "concept",
+      "text": "قوانين نيوتن للحركة وتطبيقاتها"
+    },
+    {
+      "id": "ho-ar-023",
+      "language": "ar",
+      "discipline": "natural_sciences",
+      "shape": "procedure",
+      "text": "موازنة تفاعلات الأكسدة والاختزال"
+    },
+    {
+      "id": "ho-ar-024",
+      "language": "ar",
+      "discipline": "natural_sciences",
+      "shape": "concept",
+      "text": "نظرية التطور والانتقاء الطبيعي عند داروين"
+    },
+    {
+      "id": "ho-ar-025",
+      "language": "ar",
+      "discipline": "natural_sciences",
+      "shape": "concept",
+      "text": "خصائص الموجات الكهرومغناطيسية وأطيافها"
+    },
+    {
+      "id": "ho-ar-026",
+      "language": "ar",
+      "discipline": "natural_sciences",
+      "shape": "concept",
+      "text": "تدرج الخواص في الجدول الدوري"
+    },
+    {
+      "id": "ho-ar-027",
+      "language": "ar",
+      "discipline": "natural_sciences",
+      "shape": "concept",
+      "text": "دورة الماء في الطبيعة"
+    },
+    {
+      "id": "ho-ar-028",
+      "language": "ar",
+      "discipline": "natural_sciences",
+      "shape": "comparison",
+      "text": "الفرق بين الانشطار النووي والاندماج النووي"
+    },
+    {
+      "id": "ho-ar-029",
+      "language": "ar",
+      "discipline": "natural_sciences",
+      "shape": "concept",
+      "text": "أنواع الصخور الرسوبية والنارية والمتحولة"
+    },
+    {
+      "id": "ho-ar-030",
+      "language": "ar",
+      "discipline": "natural_sciences",
+      "shape": "concept",
+      "text": "مقياس الأس الهيدروجيني والحموض والقواعد"
+    },
+    {
+      "id": "ho-ar-031",
+      "language": "ar",
+      "discipline": "mathematics_statistics",
+      "shape": "procedure",
+      "text": "طرق التكامل بالتجزئة وبالتعويض"
+    },
+    {
+      "id": "ho-ar-032",
+      "language": "ar",
+      "discipline": "mathematics_statistics",
+      "shape": "concept",
+      "text": "معنى الانحراف المعياري والتباين"
+    },
+    {
+      "id": "ho-ar-033",
+      "language": "ar",
+      "discipline": "mathematics_statistics",
+      "shape": "comparison",
+      "text": "الفرق بين الارتباط والانحدار"
+    },
+    {
+      "id": "ho-ar-034",
+      "language": "ar",
+      "discipline": "mathematics_statistics",
+      "shape": "concept",
+      "text": "خصائص التوزيع الطبيعي"
+    },
+    {
+      "id": "ho-ar-035",
+      "language": "ar",
+      "discipline": "mathematics_statistics",
+      "shape": "procedure",
+      "text": "حل أنظمة المعادلات الخطية بطريقة غاوس"
+    },
+    {
+      "id": "ho-ar-036",
+      "language": "ar",
+      "discipline": "mathematics_statistics",
+      "shape": "concept",
+      "text": "مبادئ العد والتباديل والتوافيق"
+    },
+    {
+      "id": "ho-ar-037",
+      "language": "ar",
+      "discipline": "mathematics_statistics",
+      "shape": "concept",
+      "text": "نهايات الدوال والاتصال"
+    },
+    {
+      "id": "ho-ar-038",
+      "language": "ar",
+      "discipline": "mathematics_statistics",
+      "shape": "comparison",
+      "text": "توزيع ذي الحدين وتوزيع بواسون"
+    },
+    {
+      "id": "ho-ar-039",
+      "language": "ar",
+      "discipline": "mathematics_statistics",
+      "shape": "concept",
+      "text": "المتتاليات والمتسلسلات الحسابية والهندسية"
+    },
+    {
+      "id": "ho-ar-040",
+      "language": "ar",
+      "discipline": "mathematics_statistics",
+      "shape": "procedure",
+      "text": "تحليل التباين الأحادي ANOVA"
+    },
+    {
+      "id": "ho-ar-041",
+      "language": "ar",
+      "discipline": "law",
+      "shape": "concept",
+      "text": "مبدأ الفصل بين السلطات في الدستور الأردني"
+    },
+    {
+      "id": "ho-ar-042",
+      "language": "ar",
+      "discipline": "law",
+      "shape": "comparison",
+      "text": "الفرق بين الجناية والجنحة والمخالفة"
+    },
+    {
+      "id": "ho-ar-043",
+      "language": "ar",
+      "discipline": "law",
+      "shape": "concept",
+      "text": "أحكام الميراث في قانون الأحوال الشخصية"
+    },
+    {
+      "id": "ho-ar-044",
+      "language": "ar",
+      "discipline": "law",
+      "shape": "concept",
+      "text": "التحكيم التجاري وشروط اتفاق التحكيم"
+    },
+    {
+      "id": "ho-ar-045",
+      "language": "ar",
+      "discipline": "law",
+      "shape": "concept",
+      "text": "حماية الملكية الفكرية وبراءات الاختراع"
+    },
+    {
+      "id": "ho-ar-046",
+      "language": "ar",
+      "discipline": "law",
+      "shape": "concept",
+      "text": "شروط التعويض عن الضرر في المسؤولية التقصيرية"
+    },
+    {
+      "id": "ho-ar-047",
+      "language": "ar",
+      "discipline": "law",
+      "shape": "applied",
+      "text": "حماية البيانات الشخصية وخصوصية المعلومات"
+    },
+    {
+      "id": "ho-ar-048",
+      "language": "ar",
+      "discipline": "law",
+      "shape": "concept",
+      "text": "دعوى الإلغاء أمام القضاء الإداري"
+    },
+    {
+      "id": "ho-ar-049",
+      "language": "ar",
+      "discipline": "law",
+      "shape": "concept",
+      "text": "مفهوم السيادة في القانون الدولي العام"
+    },
+    {
+      "id": "ho-ar-050",
+      "language": "ar",
+      "discipline": "law",
+      "shape": "applied",
+      "text": "حقوق المستهلك وحمايته قانونيا"
+    },
+    {
+      "id": "ho-ar-051",
+      "language": "ar",
+      "discipline": "business_economics",
+      "shape": "procedure",
+      "text": "تحليل النسب المالية وتفسيرها"
+    },
+    {
+      "id": "ho-ar-052",
+      "language": "ar",
+      "discipline": "business_economics",
+      "shape": "comparison",
+      "text": "الفرق بين المنافسة التامة والاحتكار"
+    },
+    {
+      "id": "ho-ar-053",
+      "language": "ar",
+      "discipline": "business_economics",
+      "shape": "concept",
+      "text": "مفهوم الناتج المحلي الإجمالي وطرق قياسه"
+    },
+    {
+      "id": "ho-ar-054",
+      "language": "ar",
+      "discipline": "business_economics",
+      "shape": "applied",
+      "text": "إدارة المخاطر في المشاريع الصغيرة"
+    },
+    {
+      "id": "ho-ar-055",
+      "language": "ar",
+      "discipline": "business_economics",
+      "shape": "concept",
+      "text": "أدوات التسويق الرقمي"
+    },
+    {
+      "id": "ho-ar-056",
+      "language": "ar",
+      "discipline": "business_economics",
+      "shape": "concept",
+      "text": "أثر البطالة على النمو الاقتصادي"
+    },
+    {
+      "id": "ho-ar-057",
+      "language": "ar",
+      "discipline": "business_economics",
+      "shape": "concept",
+      "text": "القيمة الزمنية للنقود"
+    },
+    {
+      "id": "ho-ar-058",
+      "language": "ar",
+      "discipline": "business_economics",
+      "shape": "comparison",
+      "text": "الفرق بين الأسهم والسندات"
+    },
+    {
+      "id": "ho-ar-059",
+      "language": "ar",
+      "discipline": "business_economics",
+      "shape": "applied",
+      "text": "حاضنات الأعمال وريادة المشاريع في الأردن"
+    },
+    {
+      "id": "ho-ar-060",
+      "language": "ar",
+      "discipline": "business_economics",
+      "shape": "concept",
+      "text": "سياسات حماية الصناعة المحلية في التجارة الخارجية"
+    },
+    {
+      "id": "ho-ar-061",
+      "language": "ar",
+      "discipline": "education",
+      "shape": "concept",
+      "text": "نظرية برونر في التعلم بالاكتشاف"
+    },
+    {
+      "id": "ho-ar-062",
+      "language": "ar",
+      "discipline": "education",
+      "shape": "concept",
+      "text": "أنماط التعلم وأساليب المتعلمين"
+    },
+    {
+      "id": "ho-ar-063",
+      "language": "ar",
+      "discipline": "education",
+      "shape": "concept",
+      "text": "دور المعلم في إدارة الصف"
+    },
+    {
+      "id": "ho-ar-064",
+      "language": "ar",
+      "discipline": "education",
+      "shape": "applied",
+      "text": "معوقات التعليم الإلكتروني عن بعد"
+    },
+    {
+      "id": "ho-ar-065",
+      "language": "ar",
+      "discipline": "education",
+      "shape": "concept",
+      "text": "التعلم القائم على المشاريع"
+    },
+    {
+      "id": "ho-ar-066",
+      "language": "ar",
+      "discipline": "education",
+      "shape": "concept",
+      "text": "اختبارات الذكاء وحدودها"
+    },
+    {
+      "id": "ho-ar-067",
+      "language": "ar",
+      "discipline": "education",
+      "shape": "concept",
+      "text": "عوامل تعزيز الدافعية للتعلم"
+    },
+    {
+      "id": "ho-ar-068",
+      "language": "ar",
+      "discipline": "education",
+      "shape": "applied",
+      "text": "رعاية الطلبة الموهوبين وبرامجها"
+    },
+    {
+      "id": "ho-ar-069",
+      "language": "ar",
+      "discipline": "education",
+      "shape": "concept",
+      "text": "عناصر المنهج المدرسي"
+    },
+    {
+      "id": "ho-ar-070",
+      "language": "ar",
+      "discipline": "education",
+      "shape": "applied",
+      "text": "دمج ذوي الإعاقة في المدارس العادية"
+    },
+    {
+      "id": "ho-ar-071",
+      "language": "ar",
+      "discipline": "humanities_islamic",
+      "shape": "comparison",
+      "text": "الفرق بين الفرض والواجب في الفقه الحنفي"
+    },
+    {
+      "id": "ho-ar-072",
+      "language": "ar",
+      "discipline": "humanities_islamic",
+      "shape": "concept",
+      "text": "حركة الترجمة في العصر العباسي"
+    },
+    {
+      "id": "ho-ar-073",
+      "language": "ar",
+      "discipline": "humanities_islamic",
+      "shape": "concept",
+      "text": "مقاصد الشريعة عند الشاطبي"
+    },
+    {
+      "id": "ho-ar-074",
+      "language": "ar",
+      "discipline": "humanities_islamic",
+      "shape": "concept",
+      "text": "الموشحات والشعر الأندلسي"
+    },
+    {
+      "id": "ho-ar-075",
+      "language": "ar",
+      "discipline": "humanities_islamic",
+      "shape": "concept",
+      "text": "أسباب سقوط الأندلس"
+    },
+    {
+      "id": "ho-ar-076",
+      "language": "ar",
+      "discipline": "humanities_islamic",
+      "shape": "concept",
+      "text": "الفلسفة الإسلامية وابن رشد"
+    },
+    {
+      "id": "ho-ar-077",
+      "language": "ar",
+      "discipline": "humanities_islamic",
+      "shape": "comparison",
+      "text": "مدرسة البصرة ومدرسة الكوفة في النحو"
+    },
+    {
+      "id": "ho-ar-078",
+      "language": "ar",
+      "discipline": "humanities_islamic",
+      "shape": "concept",
+      "text": "رحلات ابن بطوطة وأهميتها"
+    },
+    {
+      "id": "ho-ar-079",
+      "language": "ar",
+      "discipline": "humanities_islamic",
+      "shape": "concept",
+      "text": "إسهامات الحضارة الإسلامية في الطب"
+    },
+    {
+      "id": "ho-ar-080",
+      "language": "ar",
+      "discipline": "humanities_islamic",
+      "shape": "concept",
+      "text": "علم البلاغة وأقسامه المعاني والبيان والبديع"
+    },
+    {
+      "id": "ho-ar-081",
+      "language": "ar",
+      "discipline": "social_sciences",
+      "shape": "concept",
+      "text": "نظرية الصراع الطبقي عند ماركس"
+    },
+    {
+      "id": "ho-ar-082",
+      "language": "ar",
+      "discipline": "social_sciences",
+      "shape": "concept",
+      "text": "مؤسسات التنشئة الاجتماعية"
+    },
+    {
+      "id": "ho-ar-083",
+      "language": "ar",
+      "discipline": "social_sciences",
+      "shape": "applied",
+      "text": "أثر وسائل التواصل الاجتماعي على الصحة النفسية للمراهقين"
+    },
+    {
+      "id": "ho-ar-084",
+      "language": "ar",
+      "discipline": "social_sciences",
+      "shape": "concept",
+      "text": "مراحل النمو النفسي الاجتماعي عند إريكسون"
+    },
+    {
+      "id": "ho-ar-085",
+      "language": "ar",
+      "discipline": "social_sciences",
+      "shape": "comparison",
+      "text": "الفرق بين المدرسة السلوكية والمدرسة المعرفية في علم النفس"
+    },
+    {
+      "id": "ho-ar-086",
+      "language": "ar",
+      "discipline": "social_sciences",
+      "shape": "applied",
+      "text": "أسباب تأخر سن الزواج في المجتمعات العربية"
+    },
+    {
+      "id": "ho-ar-087",
+      "language": "ar",
+      "discipline": "social_sciences",
+      "shape": "applied",
+      "text": "العنف الأسري أسبابه وآثاره"
+    },
+    {
+      "id": "ho-ar-088",
+      "language": "ar",
+      "discipline": "social_sciences",
+      "shape": "procedure",
+      "text": "منهج دراسة الحالة في البحث الاجتماعي"
+    },
+    {
+      "id": "ho-ar-089",
+      "language": "ar",
+      "discipline": "social_sciences",
+      "shape": "concept",
+      "text": "الوظيفية البنائية عند بارسونز"
+    },
+    {
+      "id": "ho-ar-090",
+      "language": "ar",
+      "discipline": "social_sciences",
+      "shape": "concept",
+      "text": "الهجرة الداخلية والتحضر في المدن العربية"
+    },
+    {
+      "id": "ho-ar-091",
+      "language": "ar",
+      "discipline": "agriculture_environment",
+      "shape": "concept",
+      "text": "الزراعة المائية بدون تربة"
+    },
+    {
+      "id": "ho-ar-092",
+      "language": "ar",
+      "discipline": "agriculture_environment",
+      "shape": "applied",
+      "text": "التصحر أسبابه وطرق مكافحته"
+    },
+    {
+      "id": "ho-ar-093",
+      "language": "ar",
+      "discipline": "agriculture_environment",
+      "shape": "concept",
+      "text": "أثر الأسمدة العضوية في خصوبة التربة"
+    },
+    {
+      "id": "ho-ar-094",
+      "language": "ar",
+      "discipline": "agriculture_environment",
+      "shape": "concept",
+      "text": "تلوث الهواء وآثاره الصحية"
+    },
+    {
+      "id": "ho-ar-095",
+      "language": "ar",
+      "discipline": "agriculture_environment",
+      "shape": "applied",
+      "text": "تقنيات حصاد مياه الأمطار في المناطق الجافة"
+    },
+    {
+      "id": "ho-ar-096",
+      "language": "ar",
+      "discipline": "agriculture_environment",
+      "shape": "concept",
+      "text": "أثر التغير المناخي على الأمن الغذائي"
+    },
+    {
+      "id": "ho-ar-097",
+      "language": "ar",
+      "discipline": "agriculture_environment",
+      "shape": "concept",
+      "text": "الزراعة العضوية ومزاياها وعيوبها"
+    },
+    {
+      "id": "ho-ar-098",
+      "language": "ar",
+      "discipline": "agriculture_environment",
+      "shape": "applied",
+      "text": "إدارة النفايات الصلبة وإعادة التدوير"
+    },
+    {
+      "id": "ho-ar-099",
+      "language": "ar",
+      "discipline": "agriculture_environment",
+      "shape": "applied",
+      "text": "إنتاج زيت الزيتون في الأردن"
+    },
+    {
+      "id": "ho-ar-100",
+      "language": "ar",
+      "discipline": "agriculture_environment",
+      "shape": "applied",
+      "text": "المحميات الطبيعية والتنوع الحيوي في الأردن"
+    }
+  ]
+}

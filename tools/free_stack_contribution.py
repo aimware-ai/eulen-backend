@@ -47,10 +47,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
-from eulen.knowledge.external import plans
 from eulen.knowledge.external.fusion import fuse
 from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.models import DocumentKind
+from tools import free_stack_plans_v1 as plans
 from tools.free_stack_ndcg import (
     BOOTSTRAP_SEED,
     exponential_gain,

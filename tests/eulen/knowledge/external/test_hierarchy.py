@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import Environment, load_settings
@@ -36,9 +37,10 @@ from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
 from eulen.knowledge import passages as passage_rendering
 from eulen.knowledge import retrieval
+from eulen.knowledge.external import plans
 from eulen.knowledge.external.academic import AcademicSource
 from eulen.knowledge.external.credibility import CredibilitySignals, CredibilityStore
-from eulen.knowledge.external.language import LanguageVerifier
+from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.external.models import SourceRecord
 from eulen.knowledge.external.pacing import (
@@ -51,7 +53,12 @@ from eulen.knowledge.external.pacing import (
 from eulen.knowledge.external.papers import PaperPassageSource
 from eulen.knowledge.external.plans import ProviderPlan
 from eulen.knowledge.external.query import QueryPlan
-from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
+from eulen.knowledge.models import (
+    CapabilityState,
+    CorpusDocument,
+    DocumentKind,
+    NotCheckedReason,
+)
 from eulen.knowledge.rerank import NoReranker
 from eulen.knowledge.sources import (
     DescentBudget,
@@ -86,6 +93,10 @@ class StubProvider:
     is_available: bool = True
     fails: bool = False
     calls: list[str] = field(default_factory=list)
+    by_language: dict[str, tuple[ExternalCandidate, ...]] = field(default_factory=dict)
+    """What the provider returns when asked in a given language, overriding `candidates`."""
+    asked_in: list[str] = field(default_factory=list)
+    """The language each call was planned in, in call order."""
 
     @property
     def name(self) -> str:
@@ -104,9 +115,16 @@ class StubProvider:
         timeout: float,
     ) -> tuple[ExternalCandidate, ...]:
         self.calls.append(plan.original)
+        self.asked_in.append(policy.language)
         if self.fails:
             raise RuntimeError(f"{self.provider_name} is down")
-        return self.candidates
+        return self.by_language.get(policy.language, self.candidates)
+
+
+REAL_PRIMARY = plans.PRIMARY
+"""The shipping plan, captured before any test widens it."""
+
+pytestmark = pytest.mark.usefixtures("every_provider_planned")
 
 
 def candidate(doi: str, title: str, text: str, *, language: str = "en") -> ExternalCandidate:
@@ -153,7 +171,7 @@ def academic(
         database=database,  # type: ignore[arg-type]
         metering=RecordingCredits().as_service(),
         reranker=NoReranker(),
-        verifier=LanguageVerifier(arabic_ratio=0.25),
+        resolver=LanguageResolver(arabic_ratio=0.25),
         english_configuration="english",
         arabic_configuration="arabic",
         candidate_limit=20,
@@ -250,6 +268,49 @@ async def test_a_result_set_of_only_retracted_papers_is_empty_rather_than_ok(
     assert outcome.passages == ()
 
 
+async def test_a_paper_a_provider_reports_retracted_cannot_ground_the_turn_that_found_it(
+    session: AsyncSession, database: object
+) -> None:
+    """The first encounter is the one that has to hold.
+
+    The store knows nothing of a paper it has never met, so a check against the store alone
+    passed it — and the upsert that catalogued its retraction ran after that check. The turn
+    that found a withdrawn paper cited it, and every later turn refused it. The provider's own
+    report has to count on the turn it is made, and it is recorded either way.
+    """
+    reported = ExternalCandidate(
+        canonical_id=f"doi:{RETRACTED_DOI}",
+        title="The original finding",
+        text=RETRACTED_TEXT,
+        language="en",
+        kind=DocumentKind.PAPER,
+        url=f"https://doi.org/{RETRACTED_DOI}",
+        signals=CredibilitySignals(doi=RETRACTED_DOI, retracted=True, year=2019),
+    )
+    provider = StubProvider(
+        "arxiv", candidates=(reported, candidate(SOUND_DOI, "A replication", SOUND_TEXT))
+    )
+
+    outcome = await academic(provider, database=database).search(request())
+
+    assert outcome.state is CapabilityState.OK
+    quoted = " ".join(passage.text for passage in outcome.passages)
+    assert "480 participants" not in quoted
+    assert "1,200 participants" in quoted
+    # Excluded from this turn's ranking and catalogued all the same, so a later turn that meets
+    # the paper through a provider that does not report the flag still refuses it.
+    recorded = await CredibilityStore().load(session, [f"doi:{RETRACTED_DOI}"])
+    assert recorded[f"doi:{RETRACTED_DOI}"].retracted is True
+    later = await academic(
+        StubProvider(
+            "crossref",
+            candidates=(candidate(RETRACTED_DOI, "The original finding", RETRACTED_TEXT),),
+        ),
+        database=database,
+    ).search(request())
+    assert later.state is CapabilityState.EMPTY
+
+
 async def test_a_paper_retracted_after_it_was_first_seen_stops_grounding(
     session: AsyncSession, database: object
 ) -> None:
@@ -327,17 +388,19 @@ async def test_a_rung_with_nothing_available_is_unavailable_rather_than_broken(
     assert not source.available()
 
 
-async def test_a_rung_whose_providers_are_all_unplanned_asked_nobody() -> None:
-    """A provider that is available but named by no plan for this language is never asked.
+async def test_a_rung_whose_providers_are_all_unplanned_asked_nobody(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A provider that is available but named by no plan is never asked.
 
-    `plans.select` narrows the usable set to the language's plan, so a rung whose only
-    usable provider is parked reaches `_harvest`'s empty-plan return: `pubmed` is built in
-    every deployment (`eulen/knowledge/runtime.py:215`) and named by no plan
-    (`plans.py:144-152`). **Nothing was asked of anybody, so the rung is
-    `not_checked`/`no_provider_selected`, never `empty`** — claiming the literature had
-    nothing would be a false statement about the student's coursework (§10.11). No database
-    is needed: the plan is empty before any provider, passage or row is reached.
+    `plans.select` narrows the usable set to the plan, so a rung whose only usable provider is
+    parked reaches `_harvest`'s empty-plan return: `pubmed` is built in every deployment
+    (`eulen/knowledge/runtime.py`) and named by no plan (`plans.PARKED`). **Nothing was asked of
+    anybody, so the rung is `not_checked`/`no_provider_selected`, never `empty`** — claiming the
+    literature had nothing would be a false statement about the student's coursework (§10.11). No
+    database is needed: the plan is empty before any provider, passage or row is reached.
     """
+    monkeypatch.setattr(plans, "PRIMARY", REAL_PRIMARY)
     source = academic(StubProvider("pubmed"), database=object())
 
     outcome = await source.search(request())
@@ -597,7 +660,7 @@ async def test_a_billed_call_whose_spend_cannot_be_recorded_still_grounds(
         database=database,  # type: ignore[arg-type]
         metering=RecordingCredits(fails=True).as_service(),
         reranker=NoReranker(),
-        verifier=LanguageVerifier(arabic_ratio=0.25),
+        resolver=LanguageResolver(arabic_ratio=0.25),
         english_configuration="english",
         arabic_configuration="arabic",
         candidate_limit=20,
@@ -609,25 +672,35 @@ async def test_a_billed_call_whose_spend_cannot_be_recorded_still_grounds(
     assert outcome.passages
 
 
-# --------------------------------------------------- the Arabic re-verification path ---
+# ------------------------------------------------------ the language-resolution path ---
 
 
 ARABIC_TEXT = (
     "هدفت هذه الدراسة إلى قياس أثر التعليم الإلكتروني على التحصيل الدراسي لدى طلبة "
     "الجامعات الأردنية خلال العام الدراسي الماضي."
 )
+ENGLISH_ABSTRACT = (
+    "We measure the effect of electronic learning on the academic achievement of university "
+    "students across two consecutive academic years."
+)
 
 
-async def test_a_mislabelled_english_record_is_dropped_from_an_arabic_result_set(
-    session: AsyncSession, database: object
+async def stored_language(database: Database, title: str) -> str | None:
+    async with database.session() as session:
+        found = await session.execute(
+            select(CorpusDocument.language).where(CorpusDocument.title == title)
+        )
+        return found.scalar_one_or_none()
+
+
+async def test_an_english_record_labelled_arabic_is_kept_and_stored_as_english(
+    session: AsyncSession, database: Database
 ) -> None:
-    """§10.7.1's mitigation, in the rung that applies it.
-
-    Both records sampled at random from OpenAlex's `filter=language:ar` during verification
-    were English-language false positives, so a candidate that fails its own language check is
-    dropped from the Arabic result set rather than surfaced.
-    """
-    false_positive = candidate(
+    """§10.7.1's label is resolved from the text, and nothing is dropped for the language it is
+    in (C4). The two records sampled from OpenAlex's `filter=language:ar` were English works with
+    a wrong label; an English work is ordinary evidence for an Arabic question, and what the
+    wrong label would have cost is the text-search configuration it is chunked under."""
+    mislabelled = candidate(
         "10.1/ggplot",
         "ggplot2",
         "Elegant graphics for data analysis using the grammar of graphics in R.",
@@ -636,13 +709,131 @@ async def test_a_mislabelled_english_record_is_dropped_from_an_arabic_result_set
     genuine = candidate("10.1/arabic", "أثر التعليم الإلكتروني", ARABIC_TEXT, language="ar")
 
     outcome = await academic(
-        StubProvider("openalex", candidates=(false_positive, genuine)), database=database
+        StubProvider("openalex", candidates=(mislabelled, genuine)), database=database
     ).search(request(language="ar"))
 
     assert outcome.state is CapabilityState.OK
     quoted = " ".join(passage.text for passage in outcome.passages)
-    assert "ggplot" not in quoted
+    assert "Elegant graphics" in quoted
     assert "التعليم الإلكتروني" in quoted
+    assert await stored_language(database, "ggplot2") == "en"
+    assert await stored_language(database, "أثر التعليم الإلكتروني") == "ar"
+
+
+async def test_an_english_abstract_from_a_provider_with_no_language_grounds_an_arabic_turn(
+    session: AsyncSession, database: Database
+) -> None:
+    """**The defect the held-out evaluation exposed.** PubMed and arXiv publish no language, so
+    their candidates carried the turn's — `ar` — and every English abstract failed a check it
+    could not pass: an Arabic turn structurally could not be grounded by them. Here the only
+    provider asked returns exactly that, and the turn is grounded."""
+    english = candidate("10.1/elearning", "Electronic learning", ENGLISH_ABSTRACT, language="ar")
+
+    outcome = await academic(
+        StubProvider("openalex", candidates=(english,)), database=database
+    ).search(request(language="ar"))
+
+    assert outcome.state is CapabilityState.OK
+    assert [passage.document_title for passage in outcome.passages] == ["Electronic learning"]
+    assert await stored_language(database, "Electronic learning") == "en"
+
+
+async def test_the_corrections_the_language_step_made_are_logged_per_turn(
+    session: AsyncSession, database: Database, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A defect that removed every English abstract from every Arabic turn went unseen because the
+    step that did it dropped candidates without saying how many. It now says how many it relabelled,
+    and from what to what, once per turn — a provider that starts mislabelling is visible there."""
+    english = candidate("10.1/elearning", "Electronic learning", ENGLISH_ABSTRACT, language="ar")
+    arabic = candidate("10.1/arabic", "أثر التعليم الإلكتروني", ARABIC_TEXT, language="ar")
+
+    with caplog.at_level("INFO", logger="eulen.knowledge.external.candidate_ranking"):
+        await academic(
+            StubProvider("openalex", candidates=(english, arabic)), database=database
+        ).search(request(language="ar"))
+
+    (record,) = [
+        r
+        for r in caplog.records
+        if r.getMessage() == "Candidate languages resolved from their own text"
+    ]
+    assert record.__dict__["language_corrections"] == {"ar->en": 1}
+    assert record.__dict__["candidates"] == 2
+
+
+async def test_a_turn_whose_labels_were_all_right_logs_no_correction(
+    session: AsyncSession, database: Database, caplog: pytest.LogCaptureFixture
+) -> None:
+    arabic = candidate("10.1/arabic", "أثر التعليم الإلكتروني", ARABIC_TEXT, language="ar")
+
+    with caplog.at_level("INFO", logger="eulen.knowledge.external.candidate_ranking"):
+        await academic(StubProvider("openalex", candidates=(arabic,)), database=database).search(
+            request(language="ar")
+        )
+
+    assert not [r for r in caplog.records if "resolved" in r.getMessage()]
+
+
+async def test_an_arabic_question_asks_openalex_in_english_and_in_arabic_and_fuses_both(
+    session: AsyncSession,
+    database: Database,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The same provider is asked twice and both answers reach the page: its key in the fusion, the
+    outcomes and the log is the provider **and the language**, because keyed by provider alone the
+    second answer would have overwritten the first."""
+    monkeypatch.setattr(plans, "PRIMARY", REAL_PRIMARY)
+    english = candidate("10.1/en", "Thylakoid membranes", SOUND_TEXT)
+    arabic = candidate("10.1/ar", "أغشية الثايلاكويد", ARABIC_TEXT, language="ar")
+    openalex = StubProvider("openalex", by_language={"en": (english,), "ar": (arabic,)})
+
+    with caplog.at_level("INFO", logger="eulen.knowledge.external.academic"):
+        outcome = await academic(openalex, database=database).search(
+            request(
+                language="ar",
+                query="كيف تعمل أغشية الثايلاكويد",
+                translated_terms=("thylakoid membrane", "photosynthesis"),
+            )
+        )
+
+    assert outcome.state is CapabilityState.OK
+    assert sorted(openalex.asked_in) == ["ar", "en"]
+    assert {p.document_title for p in outcome.passages} == {
+        "Thylakoid membranes",
+        "أغشية الثايلاكويد",
+    }
+    (record,) = [r for r in caplog.records if r.getMessage() == "Academic fan-out complete"]
+    assert set(record.__dict__["academic_dispositions"]) == {"openalex-en", "openalex-ar"}
+
+
+async def test_an_arabic_question_with_no_english_terms_is_asked_only_the_native_source(
+    session: AsyncSession, database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(plans, "PRIMARY", REAL_PRIMARY)
+    openalex = StubProvider("openalex", candidates=(candidate("10.1/ar", "عنوان", ARABIC_TEXT),))
+    crossref = StubProvider("crossref", candidates=(candidate("10.1/cr", "A title", SOUND_TEXT),))
+
+    outcome = await academic(openalex, crossref, database=database).search(
+        request(language="ar", query="كيف تعمل أغشية الثايلاكويد")
+    )
+
+    assert outcome.state is CapabilityState.OK
+    assert openalex.asked_in == ["ar"]
+    assert crossref.asked_in == []  # an English index is not asked a question it cannot read
+
+
+async def test_an_english_question_is_not_asked_the_arabic_native_source(
+    session: AsyncSession, database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(plans, "PRIMARY", REAL_PRIMARY)
+    openalex = StubProvider(
+        "openalex", candidates=(candidate(SOUND_DOI, "A replication", SOUND_TEXT),)
+    )
+
+    await academic(openalex, database=database).search(request())
+
+    assert openalex.asked_in == ["en"]
 
 
 # ---------------------------------------------------------------- deduplication ---
@@ -759,7 +950,7 @@ def paper_rung(firecrawl: StubFirecrawl, *, database: object) -> PaperPassageSou
         database=database,  # type: ignore[arg-type]
         metering=RecordingCredits().as_service(),
         reranker=NoReranker(),
-        verifier=LanguageVerifier(arabic_ratio=0.25),
+        resolver=LanguageResolver(arabic_ratio=0.25),
         english_configuration="english",
         arabic_configuration="arabic",
         candidate_limit=20,

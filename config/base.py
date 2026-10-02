@@ -628,6 +628,14 @@ class AppSettings(BaseSettings):
     callers: `ranking.rank` for the corpus rungs and `candidate_ranking.rank` for the external
     ones, and inert while no endpoint is configured."""
 
+    retrieval_rerank_candidates_arabic: int = Field(default=40, gt=0)
+    """The same bound for an Arabic question's academic rung, in passages.
+
+    A separate number because the evidence is: reranking a deeper shortlist helped Arabic questions
+    and not English ones (`FREE_STACK_ENRICHMENT_PREREGISTRATION.md` §7), and one setting for both
+    would be wrong for one of them. Read by the academic rung alone; the corpus rungs' and rung 4's
+    ceiling stays `retrieval_rerank_candidates`."""
+
     retrieval_reranker_type: str | None = None
     """Which `rerankers` backend loads `retrieval_reranker_model` on the **local** CPU path.
 
@@ -1054,9 +1062,9 @@ class AppSettings(BaseSettings):
     has to be something configuration can decide.
 
     Names are §32.73's vendor keys: `arxiv`, `doaj`, `pubmed`, `openalex`, `springer`,
-    `crossref`, `brave`, `tavily`, `firecrawl`. An unrecognised name is a boot
-    failure rather than a no-op, because a deployment that believed it had stopped calling a
-    vendor would otherwise still be calling it (§30.3). Supplied as a JSON array, e.g.
+    `crossref`, `core`, `semanticscholar`, `brave`, `tavily`, `firecrawl`. An unrecognised name is
+    a boot failure rather than a no-op, because a deployment that believed it had stopped calling
+    a vendor would otherwise still be calling it (§30.3). Supplied as a JSON array, e.g.
     `["arxiv"]`; the empty default disables nothing.
 
     What a disabled vendor reports depends on who owns it. Rung 4 and rung 5 have one vendor
@@ -1064,9 +1072,56 @@ class AppSettings(BaseSettings):
     simply one fewer in rung 3's fan-out, which is the same fact §10.7 already expresses for
     an unset key — fewer providers answered."""
 
+    retrieval_enrichment_providers: tuple[str, ...] = ()
+    """The best-effort enrichment providers this deployment switches on (`plans.ENRICHMENT`).
+
+    **Empty by default, and a credential's presence never fills it.** CORE and Semantic Scholar
+    raise the page a student sees (`eval/launch/free-stack-v3/enrichment-confirm.json`) and are
+    the founders' to switch on once their terms are settled — attribution, commercial use and
+    what may be stored are in `FREE_STACK_RETRIEVAL_FINAL_REPORT.md` §15 — so naming one is an
+    explicit, auditable act and an unnamed one is never called, whatever keys the environment
+    holds. Names are `core` and `semanticscholar`; an unrecognised one is a boot failure
+    (§30.3). Supplied as a JSON array, e.g. `["core", "semanticscholar"]`. A named provider
+    still needs its own key and must not be in `disabled_retrieval_providers`; it is then asked
+    beside the baseline and never waited for beyond `retrieval_enrichment_grace_seconds`."""
+
+    retrieval_enrichment_grace_seconds: float = Field(default=0.5, ge=0.0, le=4.0)
+    """How long the academic rung waits for enrichment after the baseline has finished.
+
+    **The one number that trades quality for speed**, and it adds to the turn at most this much: the
+    curve measured on the sealed set (`enrichment-confirm.json`, `languages.*.graces`) gives each
+    value's gain in nDCG@10, the share of turns that get each provider, and the 90th percentile of
+    the wait it adds. An enrichment provider still running when it ends is cancelled and left out,
+    and the page is then the baseline's exactly. Zero waits for no one, keeping only what had
+    already arrived."""
+
     openalex_api_key: str | None = None
     """OpenAlex credential. Metered since February 2026, so this is a real cost line
     rather than a free source (§10.7.2)."""
+
+    openalex_daily_search_calls: int = Field(default=900, gt=0)
+    """OpenAlex searches the fleet may make per UTC day, before pacing refuses the rest (§32.73).
+
+    **Sized for the $1 a day OpenAlex grants a key, and the one number the retrieval plan's
+    capacity turns on.** The plan asks OpenAlex on every academic turn — twice on an Arabic one,
+    once in English and once in Arabic — at about 1.3 searches a call, so 900 covers roughly 350
+    Arabic or 700 English turns a day. Past that OpenAlex is refused, the plan degrades to Crossref
+    alone, and the page a student sees is measurably worse (`eval/launch/free-stack-v2/
+    decision.json`, `operations.capacity`). Each search costs $0.001, so the allowance is a budget
+    you choose rather than a wall: 10 000 Arabic turns a day is about $26 (set this to 26 000), and
+    the spend fuse (`SPEND_CEILINGS_USD`) still bounds the day. Raise it with the load, not after
+    `academic_paced_out` starts naming `openalex-en`."""
+
+    core_api_key: str | None = None
+    """CORE credential (`https://core.ac.uk/services/api`). Sent as a bearer header, never in a URL.
+    Unset means the provider is unavailable, like OpenAlex's: an unkeyed deployment agreed no terms
+    (`eulen/knowledge/external/providers/core.py`)."""
+
+    semantic_scholar_api_key: str | None = None
+    """Semantic Scholar Academic Graph credential. Sent as `x-api-key` (case-sensitive). The key's
+    rate is one request a second across every endpoint, enforced fleet-wide by
+    `pacing.POLICIES["semanticscholar"]`; the anonymous pool was measured refusing nine requests in
+    ten, so unset means unavailable (`eulen/knowledge/external/providers/semanticscholar.py`)."""
 
     springer_nature_api_key: str | None = None
     """Springer Nature free-tier credential (§10.7)."""
@@ -1217,15 +1272,20 @@ class AppSettings(BaseSettings):
     Crossref's `update-type:retraction` filter (§10.7)."""
 
     arabic_verification_ratio: float = Field(default=0.25, ge=0.0, le=1.0)
-    """The share of letters that must be Arabic script for a candidate to survive
-    §10.7.1's local language re-verification.
+    """The share of letters that must be Arabic script for a text to be labelled Arabic.
 
-    **Both upstream Arabic flags are demonstrably noisy and neither may be trusted**
-    (§10.7.1): OpenAlex's `language` is `langdetect` run over an abstract -- both records
-    sampled at random from `filter=language:ar` during verification were English-language
-    false positives -- and DOAJ's article-level filter is the *journal's* declared language,
-    where the first sampled article from an Arabic-designated journal was Indonesian. So
-    Eulen re-verifies against each candidate's own title and abstract.
+    Applied to a student's message (`LanguageResolver.detect`) and to every external candidate's
+    own title and abstract (`LanguageResolver.resolve`, §10.7.1). **A candidate is relabelled by
+    it and never dropped for it** (C4): the student's language does not constrain the source
+    language, and an English paper is ordinary evidence for an Arabic question.
+
+    **The upstream language flags are demonstrably noisy and none may be trusted** (§10.7.1):
+    OpenAlex's `language` is `langdetect` run over an abstract -- both records sampled at random
+    from `filter=language:ar` during verification were English-language false positives -- DOAJ's
+    article-level filter is the *journal's* declared language, where the first sampled article from
+    an Arabic-designated journal was Indonesian, and PubMed, arXiv, Crossref and Springer publish
+    none on most records. So Eulen labels each candidate from its own title and abstract; the label
+    selects the text-search configuration it is chunked and lexed under.
 
     A quarter rather than a half, because a genuine Arabic abstract routinely carries Latin
     script -- an English title beside the Arabic one, transliterated author names, a DOI, a

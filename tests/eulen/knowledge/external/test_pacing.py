@@ -52,6 +52,7 @@ def pacer(
     reserve: int = 1,
     penalty: float = 60.0,
     threshold: int = 3,
+    rate_limit_penalty: float | None = None,
 ) -> ProviderPacer:
     """A gate over the real broker, with the product's table plus one test vendor."""
     return ProviderPacer(
@@ -67,6 +68,7 @@ def pacer(
                 interactive_reserve=reserve,
                 penalty_seconds=penalty,
                 failure_threshold=threshold,
+                rate_limit_penalty_seconds=rate_limit_penalty,
             ),
         },
     )
@@ -112,6 +114,7 @@ def test_the_table_is_internally_consistent() -> None:
         assert row.burst >= 1
         assert row.penalty_seconds > 0.0
         assert row.failure_threshold >= 1
+        assert row.rate_limit_penalty_seconds is None or row.rate_limit_penalty_seconds > 0.0
         assert 0 <= row.interactive_reserve <= row.burst
         if row.single_flight:
             assert row.burst == 1
@@ -120,6 +123,27 @@ def test_the_table_is_internally_consistent() -> None:
             assert row.burst >= row.requests_per_call
         if row.daily_calls is not None:
             assert row.daily_calls > 0
+
+
+async def test_the_openalex_allowance_is_the_one_row_an_operator_can_raise(
+    redis: RedisConnection,
+) -> None:
+    """The retrieval plan asks OpenAlex on every academic turn, so its $1 a day is the plan's
+    capacity; money removes that ceiling, and the operator chooses the number
+    (`openalex_daily_search_calls`). Nothing else in the table moves, and the default is the
+    table's own."""
+    from eulen.knowledge.runtime import build_provider_pacer
+
+    fuse = cast(Any, None)
+
+    raised = build_provider_pacer(redis, fuse, openalex_daily_calls=26_000)
+    default = build_provider_pacer(redis, fuse)
+
+    assert raised.policy("openalex").daily_calls == 26_000
+    assert default.policy("openalex").daily_calls == POLICIES["openalex"].daily_calls == 900
+    for vendor in KNOWN_VENDORS - {"openalex"}:
+        assert raised.policy(vendor) == POLICIES[vendor]
+    assert raised.policy("openalex").rate_per_second == POLICIES["openalex"].rate_per_second
 
 
 def test_an_unknown_vendor_is_refused_rather_than_defaulted() -> None:
@@ -263,6 +287,109 @@ async def test_a_rejected_credential_cools_the_vendor_down_at_once(
             raise ProviderRejectedError(VENDOR, 401)
 
     assert (await take(gate)).refusal is PacingRefusal.COOLDOWN
+
+
+async def test_a_bare_rate_limit_earns_the_row_s_own_short_cooldown(
+    redis: RedisConnection,
+) -> None:
+    """A vendor whose `429` was measured not to mean "too fast" (Semantic Scholar's) is not silenced
+    for a minute by one; a stated wait and a rejected key keep their full weight."""
+    await fresh(redis)
+    gate = pacer(redis, rate=100.0, burst=5, penalty=60.0, rate_limit_penalty=0.3)
+
+    with pytest.raises(ProviderRateLimitedError):
+        async with gate.reserve(VENDOR, timeout_seconds=1.0):
+            raise ProviderRateLimitedError(VENDOR, status=429, retry_after=None)
+
+    refused = await take(gate)
+    assert refused.refusal is PacingRefusal.COOLDOWN
+    assert refused.retry_in_ms is not None
+    assert refused.retry_in_ms <= 300
+    await asyncio.sleep(0.4)
+    assert (await take(gate)).allowed
+
+    await fresh(redis)
+    with pytest.raises(ProviderRateLimitedError):
+        async with gate.reserve(VENDOR, timeout_seconds=1.0):
+            raise ProviderRateLimitedError(VENDOR, status=429, retry_after="120")
+    stated = await take(gate)
+    assert stated.retry_in_ms is not None
+    assert stated.retry_in_ms > 60_000
+
+    await fresh(redis)
+    with pytest.raises(ProviderRejectedError):
+        async with gate.reserve(VENDOR, timeout_seconds=1.0):
+            raise ProviderRejectedError(VENDOR, 403)
+    rejected = await take(gate)
+    assert rejected.retry_in_ms is not None
+    assert rejected.retry_in_ms > 30_000
+
+
+async def test_the_default_cooldown_is_unchanged_for_a_row_that_does_not_set_one(
+    redis: RedisConnection,
+) -> None:
+    await fresh(redis)
+    gate = pacer(redis, rate=100.0, burst=5, penalty=30.0)
+
+    with pytest.raises(ProviderRateLimitedError):
+        async with gate.reserve(VENDOR, timeout_seconds=1.0):
+            raise ProviderRateLimitedError(VENDOR, status=429, retry_after=None)
+
+    refused = await take(gate)
+    assert refused.retry_in_ms is not None
+    assert refused.retry_in_ms > 20_000
+
+
+def test_the_retry_delay_is_the_longer_of_the_cooldown_and_one_refill() -> None:
+    quick = ProviderPolicy(
+        vendor="x", rate_per_second=1.0 / 1.1, burst=1, rate_limit_penalty_seconds=0.2
+    )
+    slow = ProviderPolicy(vendor="x", rate_per_second=100.0, burst=1, penalty_seconds=5.0)
+    keyed = ProviderPolicy(
+        vendor="x", rate_per_second=1.0, burst=1, keyed_rate_per_second=10.0, penalty_seconds=0.01
+    )
+
+    assert quick.retry_delay_seconds(authenticated=False) == pytest.approx(1.1)
+    assert slow.retry_delay_seconds(authenticated=False) == 5.0
+    assert keyed.retry_delay_seconds(authenticated=True) == pytest.approx(0.1)
+    assert keyed.retry_delay_seconds(authenticated=False) == pytest.approx(1.0)
+
+
+def test_semantic_scholar_s_row_is_its_published_limit_with_a_margin() -> None:
+    """ "1 RPS on all endpoints", cumulative: one token, refilled slower than once a second, so no
+    two requests can land inside one of the vendor's seconds."""
+    row = POLICIES["semanticscholar"]
+
+    assert row.burst == 1
+    assert row.rate_per_second < 1.0
+    assert 1.0 / row.rate_per_second == pytest.approx(1.1)
+    assert row.requests_per_call == 1
+    assert row.interactive_reserve == 0
+    assert row.rate_limit_penalty_seconds is not None
+    assert row.rate_limit_penalty_seconds < row.penalty_seconds
+
+
+async def test_semantic_scholar_is_admitted_once_a_second_fleet_wide(
+    redis: RedisConnection,
+) -> None:
+    """The real row against the real broker: five simultaneous requests, one admitted; and after
+    a refill interval, one more."""
+    from eulen.knowledge.external.pacing import POLICIES as TABLE
+
+    key_name = namespaced_key(KeyRole.CACHE, SEGMENT, "semanticscholar")
+    await cast(Awaitable[Any], redis.client.delete(key_name))
+    gate = ProviderPacer(redis, policies=TABLE)
+
+    async def ask() -> bool:
+        async with gate.reserve("semanticscholar", timeout_seconds=1.0) as decision:
+            return decision.allowed
+
+    first = await asyncio.gather(*(ask() for _ in range(5)))
+    assert first.count(True) == 1
+    assert await ask() is False
+    await asyncio.sleep(1.2)
+    assert await ask() is True
+    await cast(Awaitable[Any], redis.client.delete(key_name))
 
 
 async def test_our_own_failures_have_to_repeat_before_anything_changes(

@@ -98,8 +98,8 @@ class ArxivProvider:
         define. `AND`, `OR` and `ANDNOT` are documented; this sends them explicitly.
 
         **Arabic is not asked at all, and the routing says so rather than this module guessing.**
-        arXiv's corpus is effectively English; `plans.ARABIC` marks this provider
-        `requires_translation`, so an Arabic turn reaches it only with English terms. The old
+        arXiv's corpus is effectively English, so a question in another language reaches it only
+        as the English terms the router derived (`plans.select`). The old
         docstring argued that an Arabic query "simply reaches this provider like any other, ranks
         poorly, and falls through" — but a rung at one request per three seconds is not free to
         fall through, and it is the slowest provider in the stack.
@@ -213,10 +213,10 @@ def _as_candidate(entry: Any, *, language: str) -> ExternalCandidate | None:
         canonical_id=canonical,
         title=_text(entry, f"{_ATOM}title") or identifier,
         text=abstract,
-        # arXiv declares no per-item language and its corpus is effectively English. The
-        # turn's language is carried so the rung's re-verification sees the claim Eulen
-        # actually made rather than an invented one — and for an Arabic turn the check then
-        # drops the record, which is correct: it is not an Arabic source.
+        # arXiv declares no per-item language and its corpus is effectively English. The turn's
+        # language is only a placeholder here: the rung's `LanguageResolver` overwrites it with
+        # the language the abstract is written in, so an English preprint found for an Arabic
+        # question is an English candidate, kept, and not an "Arabic" one that then fails a check.
         language=language,
         kind=DocumentKind.PAPER,
         url=f"https://arxiv.org/abs/{identifier}",

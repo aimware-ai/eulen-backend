@@ -323,14 +323,14 @@ class SourceRequest:
     """
 
     translated_terms: tuple[str, ...] = ()
-    """§10.2's retrieval terms, expressed in the language the question is *not* in.
+    """§10.2's retrieval terms: the English representation of the question.
 
-    Carried so a provider whose corpus is English-only can be asked an Arabic question at all.
-    The measured alternative is not a worse answer: arXiv answered an Arabic query with `406`,
-    Springer's open-access API with `404`, and PMC with an arbitrary slice of its entire
+    What an English-native index is asked when the question is in another language. The measured
+    alternative to asking it these terms is not a worse answer: arXiv answered an Arabic query with
+    `406`, Springer's open-access API with `404`, and PMC with an arbitrary slice of its entire
     2.4-million-record subset, because it discards non-Latin terms and answers the rest of the
-    query. `plans.ARABIC` marks those providers `requires_translation`, so they are consulted
-    only when this is non-empty.
+    query. `plans.select` plans a non-English question on these terms and falls back to the
+    Arabic-native surface only when this is empty.
 
     **Empty is the normal case**, and it is not an error. Most turns are not translated, either
     because the question is already in the provider's language or because the router was

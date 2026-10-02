@@ -24,7 +24,7 @@ false positives** — one titled "ggplot2", one a 2006 paper on electrical imped
 tomography. A peer-reviewed assessment (arXiv:2409.10633, manual validation of 6,836
 articles) concludes the metadata "is not always accurate", overestimating English and
 underestimating other languages. This module therefore *asks* with the filter and never
-*trusts* the answer: `language.LanguageVerifier` runs over every candidate's own title and
+*trusts* the answer: `language.LanguageResolver` runs over every candidate's own title and
 abstract before it can ground anything.
 
 **Abstracts arrive as an inverted index and are reconstructed here.** OpenAlex publishes
@@ -321,9 +321,9 @@ def _as_candidate(item: object, *, language: str) -> ExternalCandidate | None:
         canonical_id=canonical,
         title=text_field(item, "display_name", "title") or canonical,
         text=abstract,
-        # The *declared* language, carried so the rung can re-verify it against the text
+        # The *declared* language, carried so the rung can resolve it against the text
         # above (§10.7.1). Never trusted here — this module's job is to ask, and
-        # `language.LanguageVerifier`'s is to check.
+        # `language.LanguageResolver`'s is to resolve it from the text.
         language=text_field(item, "language") or language,
         kind=DocumentKind.PAPER,
         url=text_field(item, "doi") or text_field(item, "id"),

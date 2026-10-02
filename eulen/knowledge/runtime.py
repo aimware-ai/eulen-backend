@@ -34,7 +34,7 @@ rather than an inconsistency.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Final
 
@@ -50,20 +50,22 @@ from eulen.inference.client import CredentialReference
 from eulen.inference.runtime import CREDENTIAL_ENTRY_POINT
 from eulen.inference.visual_embedding import VisualEmbeddingClient
 from eulen.knowledge import library, rerank
-from eulen.knowledge.external import pacing, websearch
+from eulen.knowledge.external import pacing, plans, websearch
 from eulen.knowledge.external.academic import AcademicSource
 from eulen.knowledge.external.cache import WebCache
 from eulen.knowledge.external.fetch import BrowserFetcher, FetchLadder, FetchPolicy
 from eulen.knowledge.external.firecrawl import NAME as FIRECRAWL
 from eulen.knowledge.external.firecrawl import FirecrawlClient
-from eulen.knowledge.external.language import LanguageVerifier
+from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.external.papers import PaperPassageSource
 from eulen.knowledge.external.providers import AcademicProvider
 from eulen.knowledge.external.providers.arxiv import ArxivProvider
+from eulen.knowledge.external.providers.core import CoreProvider
 from eulen.knowledge.external.providers.crossref import CrossrefProvider
 from eulen.knowledge.external.providers.doaj import DoajProvider
 from eulen.knowledge.external.providers.openalex import OpenAlexProvider
 from eulen.knowledge.external.providers.pubmed import PubMedProvider
+from eulen.knowledge.external.providers.semanticscholar import SemanticScholarProvider
 from eulen.knowledge.external.providers.springer import SpringerProvider
 from eulen.knowledge.external.throttle import HostThrottle
 from eulen.knowledge.rerank import Reranker
@@ -137,15 +139,24 @@ def build_host_throttle(settings: AppSettings, redis: RedisConnection) -> HostTh
     )
 
 
-def build_provider_pacer(redis: RedisConnection, fuse: SpendFuse) -> pacing.ProviderPacer:
+def build_provider_pacer(
+    redis: RedisConnection, fuse: SpendFuse, *, openalex_daily_calls: int | None = None
+) -> pacing.ProviderPacer:
     """§32.73's gate, built in exactly one place.
 
     Same reasoning as `build_host_throttle`: §33.1's evaluation harness paces its own provider
     calls with the object the request path uses, from the same policy table, rather than from
     a copy of the numbers. A harness that paced itself differently from the product would be
     measuring a limit the product does not have.
+
+    `openalex_daily_calls` overrides OpenAlex's allowance alone, because it is the one ceiling the
+    retrieval plan's capacity turns on and money removes (`openalex_daily_search_calls`); every
+    other row is the table's.
     """
-    return pacing.ProviderPacer(redis, fuse=fuse)
+    policies = dict(pacing.POLICIES)
+    if openalex_daily_calls is not None:
+        policies["openalex"] = replace(policies["openalex"], daily_calls=openalex_daily_calls)
+    return pacing.ProviderPacer(redis, policies=policies, fuse=fuse)
 
 
 def disabled_providers(settings: AppSettings) -> frozenset[str]:
@@ -160,6 +171,21 @@ def disabled_providers(settings: AppSettings) -> frozenset[str]:
     if unknown:
         raise pacing.UnknownProviderError(min(unknown))
     return disabled
+
+
+def enrichment_providers(settings: AppSettings) -> frozenset[str]:
+    """The best-effort enrichment providers this deployment switched on, validated.
+
+    The mirror image of `disabled_providers` and with the same rule: a name that is not an
+    enrichment provider is a boot failure, because a deployment that believed it had switched one on
+    would otherwise be running without it, and nothing would say so. A provider both named here and
+    disabled is not asked — disabling is the stronger statement and is never overridden.
+    """
+    named = frozenset(settings.retrieval_enrichment_providers)
+    unknown = named - {policy.provider for policy in plans.ENRICHMENT}
+    if unknown:
+        raise pacing.UnknownProviderError(min(unknown))
+    return named - disabled_providers(settings)
 
 
 def authenticated_providers(settings: AppSettings) -> frozenset[str]:
@@ -183,6 +209,10 @@ def authenticated_providers(settings: AppSettings) -> frozenset[str]:
         authenticated.add("pubmed")
     if settings.springer_nature_api_key:
         authenticated.add("springer")
+    if settings.core_api_key:
+        authenticated.add("core")
+    if settings.semantic_scholar_api_key:
+        authenticated.add("semanticscholar")
     return frozenset(authenticated)
 
 
@@ -193,8 +223,8 @@ def build_academic_providers(
 
     **The order decides nothing** — `AcademicSource` fans out concurrently and *fuses* — so
     this reads as an inventory rather than as a ranking. Every entry is free or free-tier;
-    JSTOR is excluded outright by §10.7 and has no module, and Semantic Scholar is
-    unavailable-until-confirmed with no ranking signal depending on it.
+    JSTOR is excluded outright by §10.7 and has no module. Semantic Scholar has one since a key
+    was issued (C4 close-out), and keeps the rule that no ranking signal depends on it.
 
     **Every identified client carries the same contact address.** OpenAlex's polite pool,
     Crossref's polite pool and NCBI's required `email` are the same idea — §21.4's rule that an
@@ -219,6 +249,8 @@ def build_academic_providers(
         ),
         ArxivProvider(client),
         SpringerProvider(client, api_key=settings.springer_nature_api_key),
+        CoreProvider(client, api_key=settings.core_api_key),
+        SemanticScholarProvider(client, api_key=settings.semantic_scholar_api_key),
     )
 
 
@@ -259,9 +291,11 @@ def build_knowledge_runtime(
         max_retries=settings.retrieval_reranker_max_retries,
         http_client=client,
     )
-    verifier = LanguageVerifier(arabic_ratio=settings.arabic_verification_ratio)
+    resolver = LanguageResolver(arabic_ratio=settings.arabic_verification_ratio)
     policy = build_fetch_policy(settings)
-    pacer = build_provider_pacer(redis, metering.fuse)
+    pacer = build_provider_pacer(
+        redis, metering.fuse, openalex_daily_calls=settings.openalex_daily_search_calls
+    )
     disabled = disabled_providers(settings)
     # A vendor Eulen has no catalogued price for is never called on a student's behalf
     # (§18.3): without one the scraper is unconfigured, so the paper rung reports `absent`
@@ -356,13 +390,16 @@ def build_knowledge_runtime(
             database=database,
             metering=metering,
             reranker=reranker,
-            verifier=verifier,
+            resolver=resolver,
             english_configuration=settings.retrieval_text_search_config_en,
             arabic_configuration=settings.retrieval_text_search_config_ar,
             candidate_limit=settings.retrieval_candidate_limit,
             disabled=disabled,
             authenticated=authenticated_providers(settings),
             rerank_ceiling=settings.retrieval_rerank_candidates,
+            arabic_rerank_ceiling=settings.retrieval_rerank_candidates_arabic,
+            enrichment=enrichment_providers(settings),
+            enrichment_grace_seconds=settings.retrieval_enrichment_grace_seconds,
         )
     )
     registry.register(
@@ -372,7 +409,7 @@ def build_knowledge_runtime(
             database=database,
             metering=metering,
             reranker=reranker,
-            verifier=verifier,
+            resolver=resolver,
             english_configuration=settings.retrieval_text_search_config_en,
             arabic_configuration=settings.retrieval_text_search_config_ar,
             # The same breadth rung 3 searches each of its own providers at (§10.7) —
@@ -414,7 +451,9 @@ def build_knowledge_runtime(
     )
 
     return KnowledgeRuntime(
-        router=Router(Cache(redis), ttl=timedelta(seconds=settings.router_cache_seconds)),
+        router=Router(
+            Cache(redis), ttl=timedelta(seconds=settings.router_cache_seconds), resolver=resolver
+        ),
         registry=registry,
         reranker=reranker,
         top_k=settings.retrieval_top_k,

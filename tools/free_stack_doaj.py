@@ -70,7 +70,7 @@ from config import load_settings
 from eulen.analytics.activity import Activity
 from eulen.knowledge.external.fusion import fuse
 from eulen.knowledge.external.materialise import ExternalCandidate
-from eulen.knowledge.external.plans import ProviderPlan, plans_for
+from eulen.knowledge.external.plans import ProviderPlan
 from eulen.knowledge.external.providers import ProviderRejectedError
 from eulen.knowledge.external.providers.doaj import ARTICLES_ENDPOINT, DoajProvider
 from eulen.knowledge.external.providers.doaj import NAME as DOAJ
@@ -79,6 +79,7 @@ from eulen.knowledge.external.query import Rung, build
 from eulen.knowledge.external.throttle import DEFAULT_USER_AGENT
 from eulen.knowledge.models import DocumentKind
 from tools import clients
+from tools.free_stack_plans_v1 import plans_for
 from tools.free_stack_retrieval import LIMIT, to_works
 from tools.paper_retrieval_comparison import (
     GRADE_BATCH,

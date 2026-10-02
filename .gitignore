@@ -72,3 +72,6 @@ eval/thinking/subagent/*/batch-*.json
 # `eval/launch/load_test_256k/` uses. The pilot's raw observations are kept locally for the
 # record rather than deleted, but they are not a result and are not committed.
 eval/launch/load_test_256k_pilot/
+
+# The v2 free-stack campaign's working texts (only the graded pool's texts are committed).
+eval/papers/free-stack-v2/scratch/
