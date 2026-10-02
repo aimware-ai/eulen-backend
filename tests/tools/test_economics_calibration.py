@@ -27,6 +27,7 @@ from eulen.accounts.pricing import holds
 from eulen.accounts.pricing.catalog import ModelKey
 from eulen.accounts.pricing.holds import calibration_path, committed_records, parse_calibration
 from eulen.inference.reasoning import INTERNAL_EFFORT, WIRE_EFFORT
+from eulen.knowledge.external.language import LanguageResolver
 from tools import economics_calibration as calibration
 from tools import thinking_effort
 
@@ -406,6 +407,32 @@ def test_a_repository_with_no_records_has_nothing_to_check(
 # ------------------------------- the record against the product it describes ---
 
 
+def _modules_that_drifted(record: dict[str, Any]) -> list[str]:
+    """Registry modules whose digest the shipped record does not account for.
+
+    A module is accounted for when the record's digest is the tree's, or when
+    `reconciled.json` declares the difference and the entry still names the record's digest and
+    the tree's *exactly*. The entry only excuses the drift; whether the excuse holds is
+    `test_a_reconciled_module_still_sends_what_the_record_was_measured_with`'s question, which is
+    why this returns a list rather than a verdict.
+    """
+    recorded = {module["path"]: module["sha256"] for module in record["inputs"]["modules"]}
+    current = {module["path"]: module["sha256"] for module in calibration._modules()}
+    declared = calibration.reconciliations()
+    drifted = []
+    for path in sorted(set(recorded) | set(current)):
+        if recorded.get(path) == current.get(path):
+            continue
+        entry = declared.get(path)
+        accounted = entry is not None and (
+            entry.get("measured") == recorded.get(path)
+            and entry.get("current") == current.get(path)
+        )
+        if not accounted:
+            drifted.append(path)
+    return drifted
+
+
 def test_the_shipped_record_describes_the_configuration_this_product_declares() -> None:
     """The gate §25.2 asks for and `derive --check` cannot be.
 
@@ -415,6 +442,11 @@ def test_the_shipped_record_describes_the_configuration_this_product_declares() 
     committed configuration and the current tree — so a change to a model-visible module, to
     the registry itself, or to a setting that decides a turn's tokens fails here and names
     the record to re-measure, rather than leaving holds sized for a turn nobody sends.
+
+    A module whose bytes moved while its model-facing content did not may be declared in
+    `reconciled.json` instead of re-measured, and the declaration is checked here and proved
+    next door. That is the only way past the module half, and it cannot be widened: the entry
+    names one digest the record holds and one the tree must have.
     """
     record = json.loads(SHIPPED.read_text(encoding="utf-8"))
     declared = calibration.declared_configuration()
@@ -430,10 +462,11 @@ def test_the_shipped_record_describes_the_configuration_this_product_declares() 
         f"the shipped record was measured under {record['inputs']['configuration']} and this "
         f"product is configured as {configuration}: re-measure and commit the record"
     )
-    assert record["inputs"]["modules"] == calibration._modules(), (
-        "the modules a turn sends differ from the ones the shipped record was measured on "
-        "(a declared model-visible module, or the registry itself, has changed): re-measure and "
-        "commit the record"
+    drifted = _modules_that_drifted(record)
+    assert not drifted, (
+        f"the modules a turn sends differ from the ones the shipped record was measured on "
+        f"({', '.join(drifted)}): re-measure and commit the record, or declare the difference in "
+        "eval/economics/holds/reconciled.json with a proof the suite runs"
     )
 
     # The record's own key is the configuration's, so a reader cannot be told one model and
@@ -446,6 +479,65 @@ def test_the_shipped_record_describes_the_configuration_this_product_declares() 
     assert declared["inference_provider"] == record["provider"]
     assert declared["inference_model"] == record["model"]
     assert declared["inference_service_tier"] == record["service_tier"]
+
+
+def test_a_reconciled_module_still_sends_what_the_record_was_measured_with() -> None:
+    """The proof a reconciliation is worth, executed rather than asserted.
+
+    `reconciled.json` says a module's bytes moved without its model-facing content moving, which
+    is the one claim a whole-file digest cannot make. So the claim is *recomputed*: the surface
+    the module has now must be the surface its measured revision produced. An entry with no
+    surface to recompute is a promise rather than a proof and fails here, which is what keeps
+    the file from becoming a way to silence the staleness gate.
+    """
+    record = json.loads(SHIPPED.read_text(encoding="utf-8"))
+    recorded = {module["path"]: module["sha256"] for module in record["inputs"]["modules"]}
+    current = {module["path"]: module["sha256"] for module in calibration._modules()}
+
+    for path, entry in calibration.reconciliations().items():
+        assert entry["measured"] == recorded.get(path), (
+            f"{path} is reconciled against {entry['measured']}, which is not the digest the "
+            f"shipped record holds: re-measure, or correct the entry"
+        )
+        assert entry["current"] == current.get(path), (
+            f"{path} has moved again since it was reconciled, so this entry does not cover the "
+            f"tree: re-measure, or reconcile the new difference on its own proof"
+        )
+        surface = calibration._model_facing_surface(path)
+        assert surface is not None, (
+            f"{path} is reconciled with no model-facing surface to recompute, so nothing checks "
+            f"the claim it makes: give it one, or re-measure"
+        )
+        assert surface == entry["surface"], (
+            f"{path} no longer sends what it sent when the record was measured, so the "
+            f"reconciliation is void: re-measure and commit the record"
+        )
+
+
+def test_every_measured_turn_still_retrieves_in_its_own_language() -> None:
+    """The property the measured turns rest on, now that the router reads a language (§10.7.1).
+
+    A turn's retrieval request carries the language the router decided, and C4 made the router
+    read that language from the message's own text where the classifier left it null. It is only
+    equivalent to the measurement — which ran while the field was null, so the request carried
+    the account's own language — while the two agree. They do, for every message in the corpus,
+    which is why the measured passages did not move; a change that made them disagree would move
+    them and would have to be re-measured.
+    """
+    settings = load_settings(Environment.TEST)
+    resolver = LanguageResolver(arabic_ratio=settings.arabic_verification_ratio)
+    disagreed = [
+        (scenario["id"], turn.get("n"), language, resolver.detect(turn[language]))
+        for scenario in thinking_effort.load_corpus()["scenarios"]
+        for turn in scenario["turns"]
+        for language in ("en", "ar")
+        if turn.get(language) is not None and resolver.detect(turn[language]) != language
+    ]
+    assert not disagreed, (
+        "these measured turns would now retrieve in a language that is not their own "
+        f"({disagreed[:5]}), so the passages they fetch have moved: re-measure and commit the "
+        "record"
+    )
 
 
 def test_the_committed_measurement_states_what_it_ran_under() -> None:

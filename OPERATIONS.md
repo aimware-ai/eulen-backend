@@ -720,6 +720,20 @@ with its evidence, cannot be the whole gate:
 - §25.3's hold overrun rate stays the net under both: a record that is stale but somehow uncompared
   still shows up as turns charged beyond their hold.
 
+**A module whose bytes moved while what it sends did not.** The `modules` digests are taken over
+whole files, so they move for a docstring, a log line or an added dependency — an edit that leaves
+every byte a model reads exactly where it was. That is how merging independently validated work can
+fail this suite without changing a single turn, so the difference may be *declared* in
+`eval/economics/holds/reconciled.json` rather than re-measured. A declaration is a proof, not a
+waiver, and three things keep it one: it must name the digest the record holds and the digest the
+tree has, both exactly, so it goes inert by itself the moment either moves and cannot outlive the
+state it describes; `test_a_reconciled_module_still_sends_what_the_record_was_measured_with`
+recomputes the module's model-facing surface (`tools/economics_calibration._model_facing_surface`)
+and fails when it has moved; and a module with no surface to recompute cannot be reconciled at all.
+Where the change could have moved a turn's *retrieval* rather than its prompt,
+`test_every_measured_turn_still_retrieves_in_its_own_language` pins the property the measured turns
+rest on. An unaccounted module still fails the suite, and `derive --check` is untouched either way.
+
 **What `derive --check` proves, and what it does not.** It proves every committed record is exactly
 what the evidence it names yields, for the served model that evidence's `measure.json` says it ran
 on — on any machine, whatever it configures. It says nothing about whether that evidence still

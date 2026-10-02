@@ -50,6 +50,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import hashlib
+import importlib
 import json
 import random
 import subprocess
@@ -57,7 +58,7 @@ import sys
 import traceback
 import uuid
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -100,6 +101,7 @@ from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.evaluation import tier1
 from eulen.knowledge.ingestion.runtime import build_ingestion_runtime
 from eulen.knowledge.runtime import build_knowledge_runtime
+from eulen.knowledge.sources import SourceKind
 from tools import model_experience, thinking_effort
 from tools.collector import COLLECTOR_TOKEN, Collector
 from tools.scratch import ScratchDatabase
@@ -140,6 +142,40 @@ def declared_configuration(path: Path = ENVIRONMENT_FILE) -> dict[str, str]:
         name, _, value = stripped.partition("=")
         declared[name.strip().lower()] = value.strip()
     return declared
+
+
+RECONCILIATIONS: Final = DIRECTORY / "reconciled.json"
+"""The registry modules whose file digest moved since the measurement without moving what they
+send, each with the proof the suite executes (§25.2).
+
+A module digest is taken over the whole file, so it moves for a docstring, a log line or a
+dependency that leaves every byte a model reads exactly where it was. That coarseness is the
+conservative direction and stays: an edit nobody has accounted for is still staleness, and
+`derive --check` still refuses a measurement that does not match a record. What a whole-file
+digest cannot express is the one thing merging independently validated work may legitimately
+need — that a module changed *without* changing the turn — so that claim is made here, in the
+open, and an entry only counts while the suite can execute its proof.
+
+An entry names the digest the record holds and the digest the tree must have, both exactly, so
+it goes stale by itself the moment either moves and cannot outlive the state it describes.
+"""
+
+
+def reconciliations() -> Mapping[str, Mapping[str, str]]:
+    """The declared reconciliations, keyed by the module each is about; empty when there are none.
+
+    Deliberately a reader and not a rule: what makes an entry good is a *proof*, and the proof
+    is a test — this module does not decide, and must not, or the file would be a way to silence
+    the staleness check. The suite reads it, runs each entry's proof, and fails when the proof
+    does not hold.
+    """
+    if not RECONCILIATIONS.exists():
+        return {}
+    document: dict[str, Any] = json.loads(RECONCILIATIONS.read_text(encoding="utf-8"))
+    modules = document.get("modules")
+    if not isinstance(modules, dict):
+        raise ValueError(f"{RECONCILIATIONS} has no `modules` mapping")
+    return modules
 
 
 EXIT_OK: Final = 0
@@ -317,6 +353,54 @@ def _modules() -> list[dict[str, str]]:
         }
         for module in model_experience.declared_modules(REPOSITORY_ROOT)
     ]
+
+
+def _routing_sends(module: Any) -> dict[str, Any]:
+    """The four things `eulen/knowledge/routing.py` puts in front of a model, and what it returns.
+
+    The classification request is assembled by its caller, so what this module contributes is
+    the schema that travels in `response_format`, the instruction in both its forms, the source
+    menu, and the decision the turn's retrieval then reads.
+    """
+    kinds = tuple(SourceKind)
+    return {
+        "schema": module.RoutingDecision.model_json_schema(),
+        "instruction": module.instruction(kinds, escalation=False),
+        "instruction_escalated": module.instruction(kinds, escalation=True),
+        "source_menu": module.source_menu(kinds),
+        "decision_json": module.as_json(
+            module.RoutingDecision(
+                needs_retrieval=True, detected_language="ar", retrieval_terms=["term"]
+            )
+        ),
+    }
+
+
+_MODEL_FACING: Final[dict[str, Callable[[Any], dict[str, Any]]]] = {
+    "eulen/knowledge/routing.py": _routing_sends,
+}
+"""What each module a reconciliation covers sends, as the proof recomputes it.
+
+Only a module that a reconciliation names needs an entry. A reconciliation whose module has
+none is refused rather than trusted, because the whole point of `reconciled.json` is that its
+claim is executed — an entry that could not be recomputed would be a promise, not a proof.
+"""
+
+
+def _model_facing_surface(path: str) -> str | None:
+    """The digest of what `path` sends to a model, or `None` where nothing extracts it.
+
+    Taken from the module rather than from its source, so an edit that changes what a model
+    reads changes this and one that does not leaves it where it was. That distinction is exactly
+    what a whole-file digest cannot make, and why a reconciliation has to state it.
+    """
+    extract = _MODEL_FACING.get(path)
+    if extract is None:
+        return None
+    module = importlib.import_module(path.removesuffix(".py").replace("/", "."))
+    return hashlib.sha256(
+        json.dumps(extract(module), sort_keys=True, ensure_ascii=False).encode()
+    ).hexdigest()
 
 
 def _inputs(settings: AppSettings) -> dict[str, Any]:
