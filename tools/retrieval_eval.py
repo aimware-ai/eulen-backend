@@ -52,6 +52,7 @@ from eulen.accounts.credits import CreditService
 from eulen.accounts.ledger import ModelCall, Purpose
 from eulen.analytics.activity import Activity
 from eulen.analytics.tinybird import build_cost_ledger_stream
+from eulen.chat.runtime import memory_lexing
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
 from eulen.knowledge.evaluation import gold as gold_set
@@ -83,8 +84,10 @@ async def _run_tier1(directory: Path, database_url: str, k: int) -> tuple[int, d
     gold = gold_set.load(directory)
     memory_gold = memory_set.load(memory_set.default_directory(REPOSITORY_ROOT))
     record = json.loads(MEMORY_RECORD.read_text(encoding="utf-8"))
-    selected = record["decisions"]["embedding"]["selected"]
-    vectors = memory_set.load_vectors(memory_set.vector_file(memory_gold_directory(), selected))
+    shipped = record["decisions"]["embedding"]["shipped"]
+    vectors = memory_set.load_vectors(
+        memory_set.vector_file(memory_gold_directory(), shipped["model"], shipped["variant"])
+    )
     scratch_database = ScratchDatabase(database_url, prefix="eulen_eval")
     await scratch_database.create()
     try:
@@ -97,7 +100,13 @@ async def _run_tier1(directory: Path, database_url: str, k: int) -> tuple[int, d
                 await tier1.load_corpus(session, gold)
             async with database.session() as session:
                 report = await tier1.score(session, gold, k=k)
-            memory_report = await memory_set.score(database, memory_gold, vectors)
+            memory_report = await memory_set.score(
+                database,
+                memory_gold,
+                vectors,
+                model=shipped["model"],
+                lexing=memory_lexing(settings),
+            )
         finally:
             await database.dispose()
     finally:

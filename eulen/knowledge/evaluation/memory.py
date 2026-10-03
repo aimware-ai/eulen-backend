@@ -173,6 +173,8 @@ class Expected:
     fact: str | None
     anchors: tuple[MemoryAnchor, ...] | None
     categories: tuple[MemoryCategory, ...] | None
+    standing: bool | None = None
+    """Whether an `add` should be marked as applying to every answer, where the case says."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -270,6 +272,7 @@ def _expected(row: Mapping[str, Any]) -> Expected:
             categories=(
                 tuple(MemoryCategory(value) for value in categories) if categories else None
             ),
+            standing=bool(row["standing"]) if row.get("standing") is not None else None,
         )
     except (KeyError, ValueError) as invalid:
         raise MemoryGoldError(f"malformed expectation {dict(row)!r}: {invalid}") from invalid
@@ -471,10 +474,19 @@ def decode_vector(text: str) -> tuple[float, ...]:
     return struct.unpack(f"<{len(raw) // 4}f", raw)
 
 
-def vector_file(directory: Path, model: str) -> Path:
-    """Where one model's recorded vectors live."""
-    slug = model.replace("/", "--")
+def vector_file(directory: Path, model: str, variant: str = "") -> Path:
+    """Where one model's recorded vectors live; `variant` names a way of calling it."""
+    slug = model.replace("/", "--") + (f"--{variant}" if variant else "")
     return directory / EVIDENCE_DIRECTORY / f"vectors-{slug}.jsonl.gz"
+
+
+def standing_ids(gold: MemoryGold, persona_id: str) -> frozenset[str]:
+    """A student's own standing facts — the only standing facts their store holds.
+
+    Other students' facts grown into a store stand in for the student's other facts and are
+    never standing (`PREREGISTRATION.md` D3).
+    """
+    return frozenset(fact.id for fact in gold.persona(persona_id).facts if fact.standing)
 
 
 def load_vectors(path: Path) -> dict[str, tuple[float, ...]]:
@@ -602,6 +614,9 @@ async def _seed_store(
     label: str,
     facts: Sequence[Fact],
     vectors: Mapping[str, Sequence[float]],
+    *,
+    model: str,
+    standing: frozenset[str],
 ) -> tuple[uuid.UUID, dict[uuid.UUID, str]]:
     """Write one student's store through the product and age it as the set says.
 
@@ -624,6 +639,8 @@ async def _seed_store(
                 category=fact.category,
                 source_turn_id=None,
                 embedding=vectors.get(fact.id),
+                embedding_model=model if fact.id in vectors else None,
+                standing=fact.id in standing,
             )
             written[memory.id] = fact.id
             stamps[memory.id] = updated_at(fact)
@@ -639,21 +656,30 @@ async def score(
     gold: MemoryGold,
     vectors: Mapping[str, Sequence[float]],
     *,
+    model: str,
+    lexing: service.Lexing,
     k: int = MEMORY_TOP_K,
 ) -> Report:
     """Score the production memory layer against the set (Tier 1).
 
-    Every monolingual query is ranked by `service.retrieve` at each gate size, with and
-    without its query vector; the cross-language queries are ranked at the largest size and
-    reported apart. The comparison set the judge would see is read through
-    `lifecycle.comparison_set` for every case that names a stored fact, at each comparison
-    size, over the same stores the queries were ranked against.
+    Every monolingual query is put to `service.retrieve` at each gate size, with and without
+    its query vector; the cross-language queries at the largest size, reported apart. The
+    selection is scored whole — the student's standing facts, then the ranked top `k` — at
+    the depth it can reach, `STANDING_LIMIT + k`. The comparison set the judge would see is
+    read through `lifecycle.comparison_set` for every case that names a stored fact, at each
+    comparison size, over the same stores.
     """
+    depth = service.STANDING_LIMIT + k
     seeded: dict[tuple[str, int], tuple[uuid.UUID, dict[uuid.UUID, str]]] = {}
     for persona in gold.personas:
         for size in sorted(set(GATE_SIZES) | set(COMPARISON_SIZES)):
             seeded[(persona.id, size)] = await _seed_store(
-                database, f"{persona.id}-{size}", store(gold, persona.id, size), vectors
+                database,
+                f"{persona.id}-{size}",
+                store(gold, persona.id, size),
+                vectors,
+                model=model,
+                standing=standing_ids(gold, persona.id),
             )
 
     per_cell: dict[str, list[tuple[float, float, float]]] = {}
@@ -671,14 +697,16 @@ async def score(
                         student,
                         query=query.text,
                         top_k=k,
+                        lexing=lexing,
                         embedding=vectors.get(query.id) if mode == HYBRID else None,
+                        embedding_model=model if mode == HYBRID else None,
                         now=REFERENCE_INSTANT,
                     )
                 ranked = [written[entry.id] for entry in selected]
                 row = (
-                    ndcg(ranked, labelled, k),
-                    recall(ranked, labelled, k),
-                    recall(ranked, labelled, k, minimum=TOPICAL_GRADE),
+                    ndcg(ranked, labelled, depth),
+                    recall(ranked, labelled, depth),
+                    recall(ranked, labelled, depth, minimum=TOPICAL_GRADE),
                 )
                 target = per_cross if query.crosslingual else per_cell
                 target.setdefault(f"{mode}/{size}/{query.language}", []).append(row)
@@ -695,6 +723,8 @@ async def score(
                     f"{case.id}-comparison-{size}",
                     store(gold, case.persona, size) + case.extra_facts,
                     vectors,
+                    model=model,
+                    standing=standing_ids(gold, case.persona),
                 )
             else:
                 student, written = seeded[(case.persona, size)]
@@ -751,6 +781,7 @@ __all__ = [
     "recall",
     "score",
     "split_of",
+    "standing_ids",
     "store",
     "summarise",
     "updated_at",

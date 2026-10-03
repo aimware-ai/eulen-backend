@@ -556,6 +556,7 @@ def _embedding(runtime: ChatRuntime, embed: object) -> ChatRuntime:
             context_budget=262_144,
             memory_lexing=memory_lexing(runtime.settings),
             embed=embed,  # type: ignore[arg-type]
+            embedding_model="test/embedding-model",
         ),
     )
 

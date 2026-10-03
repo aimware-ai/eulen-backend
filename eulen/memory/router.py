@@ -91,6 +91,7 @@ async def _render(
             ),
             major=majors.get(entry.memory.major_id) if entry.memory.major_id is not None else None,
             applies_now=entry.applies_now,
+            applies_to_every_answer=entry.memory.standing,
         )
         for entry in entries
     )
@@ -201,6 +202,7 @@ async def create_memory(
                 category=MemoryCategory.PREFERENCE,
                 source_turn_id=None,
                 anchored_to=service.tie(body.depends_on, context),
+                standing=body.applies_to_every_answer,
             )
         except service.MemoryFullError as full:
             # Refused, never paid for by giving up another fact (§32.77): the student asked
@@ -245,7 +247,13 @@ async def edit_memory(
                 raise refusal
             anchored_to = service.tie(patch.depends_on, context)
         merged = await session.merge(memory)
-        await service.edit(session, merged, content=patch.content, anchored_to=anchored_to)
+        await service.edit(
+            session,
+            merged,
+            content=patch.content,
+            anchored_to=anchored_to,
+            standing=patch.applies_to_every_answer,
+        )
         await session.refresh(merged)
         [rendered] = await _render(
             session,

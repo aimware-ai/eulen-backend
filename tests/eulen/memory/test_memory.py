@@ -286,6 +286,164 @@ async def test_recency_breaks_a_tie_toward_the_newer_fact(
     assert ranked[0].id == new.id
 
 
+async def _stand(
+    database: Database, student: uuid.UUID, content: str, *, age_days: int
+) -> UserMemory:
+    """A standing fact (§11.5, B6), last updated `age_days` ago."""
+    async with database.session() as session:
+        memory = await service.add(
+            session,
+            student,
+            content=content,
+            category=MemoryCategory.PREFERENCE,
+            source_turn_id=None,
+            standing=True,
+        )
+        memory.updated_at = datetime.now(UTC) - timedelta(days=age_days)
+        await session.flush()
+        session.expunge(memory)
+        return memory
+
+
+async def test_standing_facts_are_always_included_ahead_of_the_ranked_selection(
+    database: Database, student: uuid.UUID
+) -> None:
+    """B6 D3: relevance cannot find "always show the units", so it is never ranked for."""
+    await _stand(database, student, "Wants units carried through every calculation", age_days=90)
+    for index in range(5):
+        await _add(database, student, f"statics beam load note {index}")
+
+    async with database.session() as session:
+        ranked = await service.retrieve(
+            session, student, lexing=LEXING, query="statics beam load note", top_k=2
+        )
+
+    assert [entry.standing for entry in ranked] == [True, False, False]
+    assert ranked[0].content == "Wants units carried through every calculation"
+
+
+async def test_the_standing_slot_keeps_the_most_recent_and_ranks_the_rest(
+    database: Database, student: uuid.UUID
+) -> None:
+    """At most `STANDING_LIMIT` are pinned, newest first; an older one competes like any fact."""
+    limit = service.STANDING_LIMIT
+    stood = [
+        await _stand(database, student, f"answer style rule {index}", age_days=index + 1)
+        for index in range(limit + 1)
+    ]
+
+    async with database.session() as session:
+        ranked = await service.retrieve(
+            session, student, lexing=LEXING, query="nothing in common", top_k=1
+        )
+
+    pinned = [entry.id for entry in ranked if entry.standing]
+    assert pinned == [memory.id for memory in stood[:limit]]
+    assert [entry.id for entry in ranked if not entry.standing] == [stood[limit].id]
+
+
+async def test_the_keyword_arm_matches_an_inflected_word(
+    database: Database, student: uuid.UUID
+) -> None:
+    """Lexed by Postgres's own configuration (§10.5), so "studies" meets "studying"."""
+    await _add(database, student, "Studies thermodynamics problems at night")
+    await _add(database, student, "Lives near the campus gate")
+
+    async with database.session() as session:
+        ranked = await service.retrieve(
+            session, student, lexing=LEXING, query="I am studying a thermodynamic problem", top_k=1
+        )
+
+    assert ranked[0].content == "Studies thermodynamics problems at night"
+
+
+async def test_the_keyword_arm_lexes_arabic_with_the_arabic_configuration(
+    database: Database, student: uuid.UUID
+) -> None:
+    """§22.1: both languages are equal, so Arabic is stemmed as Arabic, not split on spaces."""
+    await _add(database, student, "يدرس مادة الإشارات والأنظمة")
+    await _add(database, student, "يسكن في الزرقاء")
+
+    async with database.session() as session:
+        ranked = await service.retrieve(
+            session, student, lexing=LEXING, query="أحتاج مساعدة في الإشارات", top_k=1
+        )
+
+    assert ranked[0].content == "يدرس مادة الإشارات والأنظمة"
+
+
+async def test_a_vector_from_another_model_never_ranks_a_fact(
+    database: Database, student: uuid.UUID
+) -> None:
+    """§32.14: two models' vectors are not comparable, so a stale one is not used at all."""
+    vector = [1.0] + [0.0] * (EMBEDDING_DIMENSIONS - 1)
+    async with database.session() as session:
+        stale = await service.add(
+            session,
+            student,
+            content="alpha",
+            category=MemoryCategory.PREFERENCE,
+            source_turn_id=None,
+            embedding=vector,
+            embedding_model="an/older-model",
+        )
+        current = await service.add(
+            session,
+            student,
+            content="beta",
+            category=MemoryCategory.PREFERENCE,
+            source_turn_id=None,
+            embedding=vector,
+            embedding_model=MODEL,
+        )
+        same_instant = datetime.now(UTC) - timedelta(days=1)
+        stale.updated_at = same_instant
+        current.updated_at = same_instant
+        await session.flush()
+
+    async with database.session() as session:
+        ranked = await service.retrieve(
+            session,
+            student,
+            lexing=LEXING,
+            query="unrelated",
+            top_k=2,
+            embedding=vector,
+            embedding_model=MODEL,
+        )
+
+    assert ranked[0].content == "beta"
+    assert ranked[0].score - ranked[1].score == pytest.approx(service.VECTOR_WEIGHT, abs=1e-6)
+
+
+async def test_a_vector_is_never_stored_without_the_model_that_made_it(
+    database: Database, student: uuid.UUID
+) -> None:
+    async with database.session() as session:
+        with pytest.raises(ValueError, match="model that made it"):
+            await service.add(
+                session,
+                student,
+                content="x",
+                category=MemoryCategory.PREFERENCE,
+                source_turn_id=None,
+                embedding=[0.1] * EMBEDDING_DIMENSIONS,
+            )
+
+
+async def test_editing_the_text_forgets_which_model_embedded_it(
+    database: Database, student: uuid.UUID
+) -> None:
+    memory = await _add(database, student, "old words", embedding=[0.5] * EMBEDDING_DIMENSIONS)
+    async with database.session() as session:
+        stored = await session.get(UserMemory, memory.id)
+        assert stored is not None
+        await service.edit(session, stored, content="new words", standing=True)
+        assert stored.embedding is None
+        assert stored.embedding_model is None
+        assert stored.standing is True
+
+
 # ---------------------------------------- the two deletions (§4.6, §11.3, §29.2) ---
 
 

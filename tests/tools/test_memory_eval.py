@@ -10,6 +10,7 @@ below writes facts through the product, asks the product, and compares the order
 
 from __future__ import annotations
 
+import dataclasses
 import random
 import uuid
 
@@ -71,6 +72,10 @@ def _facts() -> list[gold_set.Fact]:
     ]
 
 
+MODEL = "test/embedding-model"
+LEXING = service.Lexing(english="english", arabic="arabic")
+
+
 async def _seed(
     database: Database, facts: list[gold_set.Fact], vectors: dict[str, list[float]]
 ) -> tuple[uuid.UUID, dict[uuid.UUID, str]]:
@@ -87,6 +92,8 @@ async def _seed(
                 category=fact.category,
                 source_turn_id=None,
                 embedding=vectors[fact.id],
+                embedding_model=MODEL,
+                standing=fact.standing,
             )
             written[memory.id] = fact.id
             await session.execute(
@@ -97,8 +104,13 @@ async def _seed(
         return user.id, written
 
 
-async def test_the_replica_ranks_exactly_as_the_product(database: Database) -> None:
+async def test_the_replica_selects_exactly_as_the_product(database: Database) -> None:
+    """The replica the decisions are computed with, held to `service.retrieve`: the same
+    standing facts first, then the same ranked facts in the same order, with and without the
+    query's vector — lexemes from Postgres, cosine from pgvector."""
     facts = _facts()
+    facts[2] = dataclasses.replace(facts[2], standing=True)
+    facts[9] = dataclasses.replace(facts[9], standing=True)
     vectors = {fact.id: _vector(index) for index, fact in enumerate(facts)}
     # Correlated with one fact, so the vector arm decides something rather than clamping to 0.
     near = vectors[facts[3].id]
@@ -110,8 +122,22 @@ async def test_the_replica_ranks_exactly_as_the_product(database: Database) -> N
     )
     query = "How do I revise the rankine cycle for the thermodynamics exam with matlab?"
     student, written = await _seed(database, facts, vectors)
-    prepared = memory_eval.prepare("q", query, "en", facts, {}, vectors, {})
+    async with database.session() as session:
+        terms = await service._lexemes(session, [fact.content for fact in facts] + [query], LEXING)
+    lexemes = {fact.id: sorted(found) for fact, found in zip(facts, terms, strict=False)}
+    lexemes["q"] = sorted(terms[-1])
+    prepared = memory_eval.prepare(
+        "q",
+        query,
+        "en",
+        facts,
+        {},
+        vectors,
+        lexemes,
+        frozenset(fact.id for fact in facts if fact.standing),
+    )
     ranking = memory_eval.production_ranking()
+    top_k = 10
 
     for vector in (True, False):
         async with database.session() as session:
@@ -119,13 +145,16 @@ async def test_the_replica_ranks_exactly_as_the_product(database: Database) -> N
                 session,
                 student,
                 query=query,
-                top_k=len(facts),
+                top_k=top_k,
+                lexing=LEXING,
                 embedding=vectors["q"] if vector else None,
+                embedding_model=MODEL if vector else None,
                 now=gold_set.REFERENCE_INSTANT,
             )
         product = [written[entry.id] for entry in selected]
-        replica = memory_eval.rank(prepared, ranking, vector=vector, depth=len(facts))
+        replica = memory_eval.select(prepared, ranking, vector=vector, top_k=top_k)
         assert product == replica
+        assert [entry.standing for entry in selected[:2]] == [True, True]
 
 
 def test_the_incumbent_is_on_the_grid_and_in_the_constrained_region() -> None:
@@ -200,7 +229,22 @@ def test_a_delete_must_name_the_case_s_fact() -> None:
     assert not memory_eval.correct(case, wrong)
 
 
-def test_an_unwritten_revision_cannot_be_run() -> None:
-    with pytest.raises(ValueError, match="has not been written"):
-        memory_eval.Arm.parse("P1-similar")
-    assert memory_eval.Arm.parse("P0-similar").name == "P0-similar"
+def test_an_unknown_arm_cannot_be_run() -> None:
+    with pytest.raises(ValueError, match="unknown arm"):
+        memory_eval.Arm.parse("P9-similar")
+    assert memory_eval.Arm.parse("P1-similar").name == "P1-similar"
+
+
+def test_the_revision_s_standing_mark_is_scored_on_adds_only() -> None:
+    case = _case(actions=("add",))
+    case = dataclasses.replace(case, expected=dataclasses.replace(case.expected, standing=True))
+    marked = {"error": None, "action": "add", "content": "x", "standing": True, "shown": []}
+    assert memory_eval.standing_correct(case, marked)
+    assert not memory_eval.standing_correct(case, {**marked, "standing": False})
+    assert not memory_eval.standing_correct(case, {**marked, "content": None})
+
+
+def test_the_incumbent_arms_are_asked_the_incumbent_schema() -> None:
+    """D5: P1's new field must not change what the incumbent arms are asked."""
+    assert "applies_to_every_answer" not in memory_eval.IncumbentJudgement.model_fields
+    assert "applies_to_every_answer" in memory_eval.RevisedJudgement.model_fields

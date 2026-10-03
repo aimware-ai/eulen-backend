@@ -84,11 +84,18 @@ on:
         required: false
         default: none
         type: choice
-        options: [none, tune, holdout]
+        options: [none, tune, followup, holdout]
       memory_arms:
         description: The extraction arms a memory evaluation runs (tools/memory_eval.py).
         required: false
         default: P0-recent,P0-similar
+        type: string
+      memory_similar_vectors:
+        description: >-
+          The recorded vectors the similar comparison ordering ranks with, MODEL or
+          MODEL:VARIANT (tools/memory_eval.py).
+        required: false
+        default: BAAI/bge-m3
         type: string
 
 concurrency:
@@ -464,14 +471,16 @@ jobs:
           INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
           MEMORY_STAGE: ${{ inputs.memory_eval }}
           MEMORY_ARMS: ${{ inputs.memory_arms }}
+          MEMORY_SIMILAR_VECTORS: ${{ inputs.memory_similar_vectors }}
         run: |
-          if [ "$MEMORY_STAGE" = "tune" ]; then
-            set -- --embeddings --lexemes --latency --extraction tune
-          else
-            set -- --extraction holdout
-          fi
+          case "$MEMORY_STAGE" in
+            tune) set -- --embeddings --lexemes --latency --extraction tune ;;
+            followup) set -- --production-forms --corpus --latency --extraction tune ;;
+            *) set -- --extraction holdout ;;
+          esac
           uv run --frozen --env-file eval/economics/calibration.env \
-            python -m tools.memory_eval measure "$@" --arms "$MEMORY_ARMS" --run "$GITHUB_RUN_ID"
+            python -m tools.memory_eval measure "$@" --arms "$MEMORY_ARMS" \
+              --similar-vectors "$MEMORY_SIMILAR_VECTORS" --run "$GITHUB_RUN_ID"
 
       - name: Derive the decision record
         run: uv run --frozen python -m tools.memory_eval report
