@@ -1635,8 +1635,7 @@ def decide_cap(
         )
     )
     standing_recall = statistics.fmean(
-        gold_set.recall(pinned(entry), entry.labelled, service.STANDING_LIMIT)
-        for entry in holdout
+        gold_set.recall(pinned(entry), entry.labelled, service.STANDING_LIMIT) for entry in holdout
     )
     tokens = sorted(
         count_text(f"- {fact.content}") for persona in gold.personas for fact in persona.facts
