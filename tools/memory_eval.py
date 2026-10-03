@@ -978,6 +978,35 @@ def order_facts(
     raise ValueError(f"unknown ordering {ordering!r}")
 
 
+def shown_facts(
+    gold: MemoryGold,
+    case: Case,
+    facts: Sequence[Fact],
+    ordering: str,
+    limit: int,
+    vectors: Mapping[str, Sequence[float]] | None,
+    lexemes: Mapping[str, Sequence[str]],
+    ranking: Ranking,
+) -> list[str]:
+    """The facts the judge is shown for a case: the comparison set at `limit`.
+
+    `recent` is the incumbent's set, the most recently updated. `similar` is the product's
+    ranking against the student's message and, by D8, up to `service.NAMED_LIMIT` facts that
+    name a university or major in the reference list — chosen by the product's own `named`.
+    """
+    ordered = order_facts(ordering, facts, case.id, case.message, vectors, lexemes, ranking)
+    shown = ordered[:limit]
+    if ordering != "similar":
+        return shown
+    by_memory = {uuid.uuid5(_NAMESPACE, fact.id): fact.id for fact in facts}
+    extra = service.named(
+        [_memory(fact) for fact in facts],
+        gold_set.reference_names(gold),
+        gold_set.held_context(gold, case.persona),
+    )
+    return shown + [by_memory[memory.id] for memory in extra if by_memory[memory.id] not in shown]
+
+
 @dataclass(frozen=True, slots=True)
 class Arm:
     prompt: str
@@ -1042,8 +1071,9 @@ async def _judge_once(
 ) -> dict[str, Any]:
     facts = gold.case_store(case)
     by_id = {fact.id: fact for fact in facts}
-    ordered = order_facts(arm.ordering, facts, case.id, case.message, vectors, lexemes, ranking)
-    shown = ordered[: lifecycle.COMPARISON_LIMIT]
+    shown = shown_facts(
+        gold, case, facts, arm.ordering, lifecycle.COMPARISON_LIMIT, vectors, lexemes, ranking
+    )
     memories = [_memory(by_id[fact_id]) for fact_id in shown]
     reverse = {memory.id: fact_id for memory, fact_id in zip(memories, shown, strict=True)}
     persona = gold.persona(case.persona)
@@ -1871,12 +1901,12 @@ def comparison_recall(
                 else gold_set.store(gold, case.persona, SELECTION_SIZE) + case.extra_facts
             )
             for ordering in ORDERINGS:
-                ordered = order_facts(
-                    ordering, facts, case.id, case.message, vectors, lexemes, ranking
-                )
                 for limit in COMPARISON_LIMITS:
+                    shown = shown_facts(
+                        gold, case, facts, ordering, limit, vectors, lexemes, ranking
+                    )
                     hits.setdefault((size_label, ordering, limit), []).append(
-                        1.0 if case.expected.fact in ordered[:limit] else 0.0
+                        1.0 if case.expected.fact in shown else 0.0
                     )
     for (size_label, ordering, limit), values in sorted(hits.items()):
         out.setdefault(size_label, {}).setdefault(ordering, {})[str(limit)] = round(
@@ -2128,9 +2158,9 @@ def production_block(
             if case.expected.fact is None:
                 continue
             facts = gold_set.store(gold, case.persona, size) + case.extra_facts
-            ordered = order_facts(ordering, facts, case.id, case.message, vectors, lexemes, ranking)
+            shown = shown_facts(gold, case, facts, ordering, limit, vectors, lexemes, ranking)
             outcomes[gold_set.language_of(gold, case)].append(
-                1.0 if case.expected.fact in ordered[:limit] else 0.0
+                1.0 if case.expected.fact in shown else 0.0
             )
         for language, values in outcomes.items():
             comparison[f"{size}/{language}"] = round(statistics.fmean(values), 4)

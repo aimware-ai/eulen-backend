@@ -56,7 +56,7 @@ from __future__ import annotations
 import logging
 import math
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
@@ -67,7 +67,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
 from eulen.accounts.ledger import lock_account
-from eulen.accounts.models import User
+from eulen.accounts.models import Major, University, User
+from eulen.accounts.reference import normalise
 from eulen.analytics.streams import record_memory_event
 from eulen.knowledge import text as text_tools
 from eulen.memory.models import (
@@ -336,6 +337,75 @@ def unmet(anchor: MemoryAnchor, context: StudentContext) -> tuple[str, ...]:
     if anchor.ties_major and context.major_id is None:
         missing.append("major")
     return tuple(missing)
+
+
+NAMED_LIMIT: Final = 5
+"""The most facts naming a university or major the extraction judge is shown besides the
+ranked comparison set (§11.7, B6 D8).
+
+§11.7 asks the judge to retire a remembered fact that states where or what the student studies
+once the profile no longer says so. It cannot retire what it is not shown, and such a fact
+rarely ranks against an unrelated message — on §10.13's memory arm it was shown in one tuning
+case of four. So up to this many facts that name an entity in the reference tables are always
+added, those naming an entity the profile does not hold first, then the oldest. A student holds
+few facts of this kind; the bound keeps a store full of them from crowding the judge's prompt.
+"""
+
+
+def naming(content: str, names: Mapping[str, uuid.UUID]) -> frozenset[uuid.UUID]:
+    """The reference entities a fact's text names, as whole words of its normalised form.
+
+    Normalised by the reference resolver's own `normalise`, so a fact names "جامعة اليرموك"
+    however its alef or its teh marbuta was typed, exactly as a profile edit resolves it.
+    """
+    text = f" {normalise(content)} "
+    return frozenset(entity for name, entity in names.items() if f" {name} " in text)
+
+
+def named(
+    memories: Sequence[UserMemory],
+    names: Mapping[str, uuid.UUID],
+    context: StudentContext,
+    *,
+    limit: int = NAMED_LIMIT,
+) -> list[UserMemory]:
+    """The facts that name a university or major, those naming one the profile does not hold
+    first, then the oldest — up to `limit` (§11.7, D8)."""
+    held = {entity for entity in (context.university_id, context.major_id) if entity is not None}
+    found = [(memory, naming(memory.content, names)) for memory in memories]
+    ordered = sorted(
+        ((memory, entities) for memory, entities in found if entities),
+        key=lambda pair: (not (pair[1] - held), pair[0].updated_at, str(pair[0].id)),
+    )
+    return [memory for memory, _ in ordered[:limit]]
+
+
+async def reference_names(session: AsyncSession) -> dict[str, uuid.UUID]:
+    """Every name a university or major in the reference tables goes by, normalised (§4.2).
+
+    The canonical English and Arabic names, and the aliases of more than one word: a one-word
+    alias such as "JUST" is also an ordinary word, and matching it would name every fact that
+    says "I just".
+    """
+    names: dict[str, uuid.UUID] = {}
+    for entity_type in (University, Major):
+        found = await session.execute(
+            select(
+                entity_type.id,
+                entity_type.canonical_name_en,
+                entity_type.canonical_name_ar,
+                entity_type.aliases,
+            )
+        )
+        for entity, english, arabic, aliases in found.all():
+            for raw in (english, arabic):
+                if raw:
+                    names.setdefault(normalise(raw), entity)
+            for alias in aliases or ():
+                if " " in alias:
+                    names.setdefault(alias, entity)
+    names.pop("", None)
+    return names
 
 
 def holds(memory: UserMemory, context: StudentContext) -> bool:

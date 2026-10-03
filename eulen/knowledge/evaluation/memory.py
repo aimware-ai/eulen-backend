@@ -50,11 +50,12 @@ from typing import Any, Final
 from sqlalchemy import update
 
 from eulen.accounts.models import User
+from eulen.accounts.reference import normalise
 from eulen.data.engine import Database
 from eulen.inference.context import MEMORY_TOP_K
 from eulen.memory import lifecycle, service
 from eulen.memory.lifecycle import MemoryAction
-from eulen.memory.models import MemoryAnchor, MemoryCategory, UserMemory
+from eulen.memory.models import MemoryAnchor, MemoryCategory, StudentContext, UserMemory
 
 CURRENT_VERSION: Final = "v1"
 """The memory gold set CI gates on (`eval/memory/<version>/`)."""
@@ -81,6 +82,9 @@ the fact the question is about.
 
 REFERENCE_INSTANT: Final = datetime(2026, 10, 1, tzinfo=UTC)
 """The "now" every fact's age is measured from, fixed so recency is reproducible."""
+
+_REFERENCE_NAMESPACE: Final = uuid.UUID("2b0f6a6e-7d0c-4c3e-9f36-1f0d5a8b3c21")
+"""Turns a reference-list id into the uuid an entity carries, deterministically."""
 
 SEED: Final = 20261003
 """Seeds the distractor order and the bootstrap (`PREREGISTRATION.md` §3)."""
@@ -480,6 +484,36 @@ def vector_file(directory: Path, model: str, variant: str = "") -> Path:
     return directory / EVIDENCE_DIRECTORY / f"vectors-{slug}.jsonl.gz"
 
 
+def reference_names(gold: MemoryGold) -> dict[str, uuid.UUID]:
+    """The reference list (`manifest.json`, `reference_entities`) as `service.named` reads the
+    deployment's tables: every English and Arabic name, normalised, to an entity id."""
+    names: dict[str, uuid.UUID] = {}
+    for entity in gold.manifest.get("reference_entities", ()):
+        identity = uuid.uuid5(_REFERENCE_NAMESPACE, str(entity["id"]))
+        for raw in (entity.get("en"), entity.get("ar")):
+            if raw:
+                names.setdefault(normalise(str(raw)), identity)
+    return names
+
+
+def held_context(gold: MemoryGold, persona_id: str) -> StudentContext:
+    """The reference entities a student's profile names: their university and major."""
+    persona = gold.persona(persona_id)
+    names = reference_names(gold)
+    kinds = {
+        uuid.uuid5(_REFERENCE_NAMESPACE, str(entity["id"])): entity["kind"]
+        for entity in gold.manifest.get("reference_entities", ())
+    }
+    universities = [
+        e for e in service.naming(persona.university, names) if kinds[e] == "university"
+    ]
+    majors = [e for e in service.naming(persona.major, names) if kinds[e] == "major"]
+    return StudentContext(
+        university_id=universities[0] if len(universities) == 1 else None,
+        major_id=majors[0] if len(majors) == 1 else None,
+    )
+
+
 def standing_ids(gold: MemoryGold, persona_id: str) -> frozenset[str]:
     """A student's own standing facts — the only standing facts their store holds.
 
@@ -774,11 +808,13 @@ __all__ = [
     "default_directory",
     "encode_vector",
     "grades",
+    "held_context",
     "language_of",
     "load",
     "load_vectors",
     "ndcg",
     "recall",
+    "reference_names",
     "score",
     "split_of",
     "standing_ids",

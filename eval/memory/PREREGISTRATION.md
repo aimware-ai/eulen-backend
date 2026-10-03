@@ -280,3 +280,15 @@ the comparison set. Under `similar` the stale fact was shown in one of four tuni
 words with an unrelated message); under `recent` it is the oldest fact and falls outside the twenty.
 This is a property of the comparison set, not of any instruction, and is reported to the founders
 rather than resolved inside B6.
+
+**D8 (2026-10-03) — founder decision: fix the stale-profile gap inside B6.** The comparison set becomes
+the production ranking's top *L* facts against the student's message **and** up to `NAMED_LIMIT` (5)
+applicable facts that name a university or major in the reference tables — those naming an entity the
+profile does not hold first, then the oldest — matched on the reference resolver's own normalised
+text, as whole words, over canonical names and multi-word aliases (a one-word alias such as "JUST" is
+also an ordinary word). `NAMED_LIMIT` is an engineering bound: a student holds few facts that state
+where or what they study. The memory gold set gains a reference list (`manifest.json`,
+`reference_entities`) standing in for the tables — every university and major its students and its
+stale-profile cases name, in both languages. From P1b's tuning run on, every `similar` arm and the
+deterministic comparison recall use this set; Stage A's and P1's tuning rows record the set they were
+shown and are read as what they measured.
