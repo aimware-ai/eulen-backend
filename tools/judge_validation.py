@@ -3,6 +3,7 @@
 ```
 uv run python -m tools.judge_validation emit          # score the sample with the judge
 uv run python -m tools.judge_validation agree         # compare, and write the file
+uv run python -m tools.judge_validation population    # answer relevancy over every answer
 ```
 
 **Why this tool exists rather than a flag on `retrieval_eval`.** §32.45 obliges the
@@ -78,8 +79,10 @@ import argparse
 import asyncio
 import collections
 import json
+import math
 import statistics
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
@@ -109,6 +112,11 @@ dominated by a handful of items, and small enough that a second rater can score 
 of them attentively rather than skimming 424. §32.45 fixes no sample size.
 """
 
+RELEVANCY_DIR: Final = "relevancy"
+POPULATION_MARGIN: Final = 0.10
+"""How far beneath the worse language's mean `tier2_answer_relevancy` sits (§22.1): the margin
+every Tier-2 floor is set with (`manifest.json`, `tier2_thresholds_note`)."""
+
 BANDS: Final[tuple[float, float]] = (1 / 3, 2 / 3)
 """The two cut points that make three bands of the `[0, 1]` scale."""
 
@@ -137,8 +145,11 @@ def _validation_dir(directory: Path) -> Path:
     return path
 
 
-def load_samples(directory: Path, *, grounded_only: bool = True) -> tuple[tier2.Sample, ...]:
-    """The Arabic samples from the generation pass, in pair-id order.
+def load_samples(
+    directory: Path, *, grounded_only: bool = True, language: str | None = gold_set.ARABIC
+) -> tuple[tier2.Sample, ...]:
+    """The samples from the generation pass in `language` — every language for `None` — in
+    pair-id order.
 
     `grounded_only` drops the turns that retrieved nothing — see this module's docstring
     for why a sample with no contexts cannot discriminate between judges.
@@ -149,7 +160,7 @@ def load_samples(directory: Path, *, grounded_only: bool = True) -> tuple[tier2.
     rows = [
         json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
     ]
-    arabic = [row for row in rows if row["language"] == gold_set.ARABIC]
+    arabic = [row for row in rows if language is None or row["language"] == language]
     if grounded_only:
         arabic = [row for row in arabic if row["retrieved_contexts"]]
     arabic.sort(key=lambda row: str(row["pair_id"]))
@@ -397,6 +408,7 @@ def agree(directory: Path, *, write: bool) -> tuple[int, dict[str, Any]]:
         "bands": [0.0, BANDS[0], BANDS[1], 1.0],
         "minimum_agreement": tier2.MINIMUM_AGREEMENT,
         "judge_model": judge_blob.get("judge_model"),
+        "embedding_model": judge_blob.get("embedding_model"),
         "evaluator": evaluator_blob.get("evaluator"),
         **result,
     }
@@ -429,6 +441,7 @@ def agree(directory: Path, *, write: bool) -> tuple[int, dict[str, Any]]:
                     ),
                     "measured_at": evaluator_blob.get("scored_at"),
                     "judge_model": judge_blob.get("judge_model"),
+                    "embedding_model": judge_blob.get("embedding_model"),
                     "evaluator": evaluator_blob.get("evaluator"),
                     "statistic": "three-band judgment agreement",
                     "judgments": result["judgments"],
@@ -449,11 +462,96 @@ def agree(directory: Path, *, write: bool) -> tuple[int, dict[str, Any]]:
     }
 
 
+def population_floor(means: dict[str, float]) -> float:
+    """`tier2_answer_relevancy`: `POPULATION_MARGIN` beneath the worse language, to the cent
+    beneath it rather than above, so the floor never sits nearer the mean than the margin."""
+    return math.floor((min(means.values()) - POPULATION_MARGIN) * 100 + 1e-9) / 100
+
+
+def population_file(directory: Path, embedding_model: str) -> Path:
+    """Where one embedding model's population lives, beside the ones before it."""
+    slug = embedding_model.replace("/", "--")
+    return directory / VALIDATION_DIR / RELEVANCY_DIR / f"population-{slug}.json"
+
+
+async def population(directory: Path) -> tuple[int, dict[str, Any]]:
+    """`answer_relevancy` over every answer in both languages: the population
+    `tier2_answer_relevancy` is derived from, measured with the configured judge.
+
+    Every answer rather than the grounded ones, because relevancy needs no retrieved context.
+    The floor is reported, not written: `manifest.json` moves in a change that says why.
+    """
+    samples = load_samples(directory, grounded_only=False, language=None)
+    if not samples:
+        return EXIT_UNRUNNABLE, {"error": "No answers.jsonl. Run `python -m tools.gold_answers`."}
+    settings = load_settings(Environment.LOCAL)
+    if (
+        settings.inference_base_url is None
+        or settings.inference_model is None
+        or not settings.inference_api_key
+    ):
+        return EXIT_UNRUNNABLE, {"error": "The inference provider is not configured."}
+    if settings.embedding_model is None:
+        return EXIT_UNRUNNABLE, {"error": "EMBEDDING_MODEL is not set; relevancy needs one."}
+
+    client = tier2.MeasuredClient(clients.model(settings))
+    metric = tier2.build_judge(
+        client=client.client,
+        model=settings.inference_model,
+        embedding_model=settings.embedding_model,
+    )[tier2.ANSWER_RELEVANCY]
+    scores: list[dict[str, Any]] = []
+    spend: dict[str, object] = {}
+    try:
+        for sample in samples:
+            value = await tier2.score_one(tier2.ANSWER_RELEVANCY, metric, sample)
+            if value is not None:
+                scores.append(
+                    {"pair_id": sample.pair_id, "language": sample.language, "value": value}
+                )
+    finally:
+        # The same activity, through the same path, as `emit` — see there.
+        spend = await record_tier2_spend(settings, client.usage)
+
+    by_language: dict[str, list[float]] = collections.defaultdict(list)
+    for score in scores:
+        by_language[score["language"]].append(score["value"])
+    means = {
+        language: round(statistics.fmean(values), 4)
+        for language, values in sorted(by_language.items())
+    }
+    if set(means) != {gold_set.ARABIC, gold_set.ENGLISH}:
+        return EXIT_UNRUNNABLE, {"error": "Both languages must be scored.", "means": means}
+    manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+    payload: dict[str, Any] = {
+        "what": (
+            "answer_relevancy over every answer in both languages, measured with the "
+            "calibrated metric: the basis for tier2_answer_relevancy in manifest.json."
+        ),
+        "measured_on": datetime.now(UTC).date().isoformat(),
+        "means": means,
+        "scored": {language: len(values) for language, values in sorted(by_language.items())},
+        "answers": len(samples),
+        "derived_floor": population_floor(means),
+        "previous_floor": manifest.get("tier2_answer_relevancy"),
+        "judge_model": settings.inference_model,
+        "embedding_model": settings.embedding_model,
+        "usage": client.usage.as_json(),
+        "spend": spend,
+        "scores": scores,
+        "derived_for": manifest.get("version"),
+    }
+    path = population_file(directory, settings.embedding_model)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return EXIT_OK, {key: value for key, value in payload.items() if key != "scores"}
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="judge_validation", description="§32.45's Arabic judge validation."
     )
-    parser.add_argument("command", choices=("emit", "agree"))
+    parser.add_argument("command", choices=("emit", "agree", "population"))
     parser.add_argument("--gold", type=Path, default=None)
     parser.add_argument("--size", type=int, default=DEFAULT_SAMPLE)
     parser.add_argument(
@@ -469,6 +567,8 @@ def main(argv: list[str] | None = None) -> int:
     directory = arguments.gold or gold_set.default_directory(REPOSITORY_ROOT)
     if arguments.command == "emit":
         status, payload = asyncio.run(emit(directory, size=arguments.size))
+    elif arguments.command == "population":
+        status, payload = asyncio.run(population(directory))
     else:
         status, payload = agree(directory, write=not arguments.no_write)
     print(json.dumps(payload, ensure_ascii=False, indent=2))  # noqa: T201 — this is a CLI

@@ -168,7 +168,14 @@ class TestAgree:
         target = directory / judge_validation.VALIDATION_DIR
         target.mkdir(parents=True, exist_ok=True)
         (target / judge_validation.JUDGE_SCORES).write_text(
-            json.dumps({"judge_model": "m", "samples": ["a", "b"], "scores": judge}),
+            json.dumps(
+                {
+                    "judge_model": "m",
+                    "embedding_model": "e/m",
+                    "samples": ["a", "b"],
+                    "scores": judge,
+                }
+            ),
             encoding="utf-8",
         )
         (target / judge_validation.EVALUATOR_SCORES).write_text(
@@ -188,6 +195,10 @@ class TestAgree:
         written = json.loads((tmp_path / tier2.AGREEMENT_FILE).read_text(encoding="utf-8"))
         assert written["agreement"]["ar"] == 1.0
         assert written["evaluator"] == "e"
+        assert tier2.read_validated_configuration(tmp_path) == {
+            "judge_model": "m",
+            "embedding_model": "e/m",
+        }
 
     def test_the_gate_file_publishes_a_metric_that_fell_below_the_floor(
         self, tmp_path: Path
@@ -270,6 +281,23 @@ class TestAgree:
         assert judge_validation.EVALUATOR_SCORES in str(payload["error"])
 
 
+class TestPopulationFloor:
+    def test_the_floor_is_the_margin_beneath_the_worse_language(self) -> None:
+        """The rule `manifest.json` states, on the two populations it was set from."""
+        assert judge_validation.population_floor({"ar": 0.661, "en": 0.5624}) == 0.46
+        assert judge_validation.population_floor({"ar": 0.5376, "en": 0.522}) == 0.42
+
+    def test_the_floor_rounds_down_rather_than_nearer_the_mean(self) -> None:
+        assert judge_validation.population_floor({"ar": 0.70, "en": 0.5799}) == 0.47
+        assert judge_validation.population_floor({"ar": 0.70, "en": 0.58}) == 0.48
+
+    def test_each_embedding_model_s_population_has_its_own_file(self, tmp_path: Path) -> None:
+        first = judge_validation.population_file(tmp_path, "BAAI/bge-m3")
+        second = judge_validation.population_file(tmp_path, "Qwen/Qwen3-Embedding-0.6B")
+        assert first != second
+        assert first.name == "population-BAAI--bge-m3.json"
+
+
 class TestLoadSamples:
     def _answers(self, directory: Path, rows: list[dict[str, Any]]) -> None:
         (directory / "answers.jsonl").write_text(
@@ -296,6 +324,16 @@ class TestLoadSamples:
         )
 
         assert [s.pair_id for s in judge_validation.load_samples(tmp_path)] == ["ar-1"]
+
+    def test_the_population_reads_every_answer_in_both_languages(self, tmp_path: Path) -> None:
+        """Relevancy needs no retrieved context, so its population is every answer."""
+        self._answers(
+            tmp_path,
+            [self._row("en-1", "en", []), self._row("ar-1", "ar", ["c"])],
+        )
+
+        drawn = judge_validation.load_samples(tmp_path, grounded_only=False, language=None)
+        assert [s.pair_id for s in drawn] == ["ar-1", "en-1"]
 
     def test_turns_that_retrieved_nothing_are_excluded(self, tmp_path: Path) -> None:
         """Three of the four metrics ask about the retrieved contexts, so a turn with none

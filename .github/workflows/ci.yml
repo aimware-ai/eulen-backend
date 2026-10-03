@@ -86,6 +86,15 @@ on:
         default: none
         type: choice
         options: [none, tune, followup, tune-extraction, holdout, confirm, report]
+      judge_validation:
+        description: >-
+          Re-validate the Arabic Tier-2 judge on the committed configuration (§32.45): score
+          the validation sample, compare it with the recorded second rater, and measure answer
+          relevancy over every answer for its floor. Spends provider credit, so it is never
+          implied by a push.
+        required: false
+        default: false
+        type: boolean
       memory_arms:
         description: The extraction arms a memory evaluation runs (tools/memory_eval.py).
         required: false
@@ -508,6 +517,91 @@ jobs:
           git add --force eval/memory/v1/evidence
           git add --force eval/launch/memory_parameters.json || true
           git commit --message "Memory evaluation run ${GITHUB_RUN_ID} at ${GITHUB_SHA}: measure, report"
+          git push origin "$branch"
+
+  # §32.45's judge validation, on an explicit dispatch only (`judge_validation`). An agreement
+  # rate describes the judge and embedding models it was measured on, and Tier 2 refuses Arabic
+  # on any other (`tier2.require_validated_judge`), so a change to either is followed by this.
+  # It calls the live provider under the committed serving configuration, the hold
+  # calibration's, and its evidence leaves the runner as a commit to `judge-evidence/<run>`,
+  # written whether the rate cleared the floor or not.
+  judge-validation:
+    name: Judge validation
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.judge_validation }}
+    needs: type-check
+    runs-on: namespace-profile-eulen
+    timeout-minutes: 120
+    permissions:
+      contents: write
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: eulen
+          POSTGRES_PASSWORD: eulen
+          POSTGRES_DB: eulen
+          POSTGRES_INITDB_ARGS: "--locale-provider=builtin --builtin-locale=C.UTF-8"
+        options: >-
+          --health-cmd "pg_isready -U eulen"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+        ports:
+          - 5432:5432
+
+      redis:
+        image: redis:8-alpine
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+        ports:
+          - 6379:6379
+
+    env:
+      DATABASE_URL: postgresql://eulen:eulen@127.0.0.1:5432/eulen
+      REDIS_URL: redis://127.0.0.1:6379
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen --all-groups
+
+      - name: Score the validation sample
+        env:
+          INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
+        run: |
+          uv run --frozen --env-file eval/economics/calibration.env \
+            python -m tools.judge_validation emit
+
+      - name: Compare with the second rater
+        run: uv run --frozen python -m tools.judge_validation agree
+
+      - name: Answer relevancy over every answer
+        if: ${{ always() }}
+        env:
+          INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
+        run: |
+          uv run --frozen --env-file eval/economics/calibration.env \
+            python -m tools.judge_validation population
+
+      - name: Preserve the evidence
+        if: ${{ always() }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          branch="judge-evidence/${GITHUB_RUN_ID}"
+          git checkout -b "$branch"
+          git add --force eval/gold/v2/validation eval/gold/v2/judge_agreement.json
+          git commit --message "Judge validation run ${GITHUB_RUN_ID} at ${GITHUB_SHA}: emit, agree, population"
           git push origin "$branch"
 
   # Evidence, on dispatch only. The evaluation records a decision cites are produced by the

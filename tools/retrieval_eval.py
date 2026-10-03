@@ -186,7 +186,13 @@ async def _run_tier2(directory: Path, languages: tuple[str, ...]) -> tuple[int, 
     rather than the one that ships.
     """
     gold = gold_set.load(directory)
-    agreement = tier2.require_validated_judge(directory, languages)
+    settings = load_settings(Environment.LOCAL)
+    agreement = tier2.require_validated_judge(
+        directory,
+        languages,
+        judge_model=settings.inference_model,
+        embedding_model=settings.embedding_model,
+    )
 
     samples_path = directory / "answers.jsonl"
     if not samples_path.exists():
@@ -198,7 +204,6 @@ async def _run_tier2(directory: Path, languages: tuple[str, ...]) -> tuple[int, 
             ),
         }
 
-    settings = load_settings(Environment.LOCAL)
     # A key is part of being configured: the SDK refuses to build a client without one,
     # which would otherwise surface as its traceback rather than this refusal.
     if (
