@@ -241,16 +241,11 @@ async def emit(directory: Path, *, size: int) -> tuple[int, dict[str, Any]]:
         return EXIT_UNRUNNABLE, {"error": str(gone)}
     drawn = rated if rated is not None else draw(samples, size)
     client = tier2.MeasuredClient(clients.model(settings))
-    try:
-        metrics = tier2.build_judge(
-            client=client.client,
-            model=settings.inference_model,
-            embedding_model=settings.embedding_model,
-        )
-    except tier2.MetricsUnavailableError as unavailable:
-        # A validation measured over a narrower metric set than Tier 2 runs would certify a
-        # judge that was never asked the question the gate asks.
-        return EXIT_UNRUNNABLE, {"error": str(unavailable)}
+    metrics = tier2.build_judge(
+        client=client.client,
+        model=settings.inference_model,
+        embedding_model=tier2.JUDGE_EMBEDDING_MODEL,
+    )
 
     scores: list[dict[str, Any]] = []
     spend: dict[str, object] = {}
@@ -276,7 +271,7 @@ async def emit(directory: Path, *, size: int) -> tuple[int, dict[str, Any]]:
         json.dumps(
             {
                 "judge_model": settings.inference_model,
-                "embedding_model": settings.embedding_model,
+                "embedding_model": tier2.JUDGE_EMBEDDING_MODEL,
                 "metrics": sorted(metrics),
                 "samples": [sample.pair_id for sample in drawn],
                 "grounded_available": len(samples),
@@ -517,14 +512,12 @@ async def population(directory: Path) -> tuple[int, dict[str, Any]]:
         or not settings.inference_api_key
     ):
         return EXIT_UNRUNNABLE, {"error": "The inference provider is not configured."}
-    if settings.embedding_model is None:
-        return EXIT_UNRUNNABLE, {"error": "EMBEDDING_MODEL is not set; relevancy needs one."}
 
     client = tier2.MeasuredClient(clients.model(settings))
     metric = tier2.build_judge(
         client=client.client,
         model=settings.inference_model,
-        embedding_model=settings.embedding_model,
+        embedding_model=tier2.JUDGE_EMBEDDING_MODEL,
     )[tier2.ANSWER_RELEVANCY]
     scores: list[dict[str, Any]] = []
     spend: dict[str, object] = {}
@@ -561,13 +554,13 @@ async def population(directory: Path) -> tuple[int, dict[str, Any]]:
         "derived_floor": population_floor(means),
         "previous_floor": manifest.get("thresholds", {}).get("tier2_answer_relevancy"),
         "judge_model": settings.inference_model,
-        "embedding_model": settings.embedding_model,
+        "embedding_model": tier2.JUDGE_EMBEDDING_MODEL,
         "usage": client.usage.as_json(),
         "spend": spend,
         "scores": scores,
         "derived_for": manifest.get("version"),
     }
-    path = population_file(directory, settings.embedding_model)
+    path = population_file(directory, tier2.JUDGE_EMBEDDING_MODEL)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return EXIT_OK, {key: value for key, value in payload.items() if key != "scores"}

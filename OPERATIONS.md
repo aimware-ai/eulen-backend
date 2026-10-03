@@ -816,9 +816,13 @@ differently, and the judge is markedly harsher than the rater (0.764 against 0.9
 
 **When to re-run it.** The rate is recorded beside the gold set because it is only
 meaningful for the set it was measured over. Re-run after a change to the gold set, to
-`INFERENCE_MODEL`, to `EMBEDDING_MODEL`, or to the judge prompts. Two of those are enforced:
+`INFERENCE_MODEL`, to `tier2.JUDGE_EMBEDDING_MODEL`, or to the judge prompts. Two of those are enforced:
 the file records the judge and embedding models it was measured on, and Tier 2 refuses Arabic
-when either differs from the configured one (`JudgeConfigurationChangedError`). Re-run in CI —
+when either differs from the one Tier 2 runs (`JudgeConfigurationChangedError`). The embedding
+model is the instrument's own, `tier2.JUDGE_EMBEDDING_MODEL` (`BAAI/bge-m3`), not
+`EMBEDDING_MODEL`: re-validated on the product's Qwen model after B6, `answer_relevancy` agreement
+fell from 0.80 to 0.625, so the judge was kept on the model it was tuned on (founder decision,
+2026-10-03; `eval/gold/v2/validation/relevancy/README.md`). Re-run in CI —
 `gh workflow run ci.yml --ref <branch> -f judge_validation=true -f tests=<a short selection>` —
 which scores the sample (`emit`), compares it with the recorded second rater (`agree`), measures
 answer relevancy over every answer (`population`, the basis for `tier2_answer_relevancy`), and

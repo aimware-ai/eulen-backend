@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +23,8 @@ import pytest
 
 from eulen.analytics.activity import Activity
 from eulen.knowledge.evaluation import tier2
-from tools import judge_validation
+from tests.conftest import REPOSITORY_ROOT
+from tools import economics_calibration, judge_validation
 
 
 def _sample(pair_id: str) -> tier2.Sample:
@@ -586,25 +588,6 @@ class TestUnrunnable:
             assert status == judge_validation.EXIT_UNRUNNABLE
             assert "not configured" in str(payload["error"])
 
-    def test_a_judge_missing_a_metric_is_unrunnable_rather_than_narrower(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        self._grounded(tmp_path)
-
-        class _Settings:
-            inference_base_url = "https://provider.invalid"
-            inference_model = "model"
-            inference_api_key = "key"
-            embedding_model = None
-
-        monkeypatch.setattr(judge_validation, "load_settings", lambda _environment: _Settings())
-
-        status, payload = asyncio.run(judge_validation.emit(tmp_path, size=5))
-
-        assert status == judge_validation.EXIT_UNRUNNABLE
-        assert "answer_relevancy" in str(payload["error"])
-        assert not (tmp_path / judge_validation.VALIDATION_DIR).exists()
-
     def test_agreeing_before_the_judge_has_scored_is_unrunnable(self, tmp_path: Path) -> None:
         status, payload = judge_validation.agree(tmp_path, write=True)
 
@@ -650,3 +633,37 @@ class TestCommandLine:
 
         assert status == judge_validation.EXIT_UNRUNNABLE
         assert json.loads(capsys.readouterr().out)["arabic_rows"] == 0
+
+
+class TestCommittedValidation:
+    """The published Arabic agreement is what `agree` computes from the committed scores, on
+    the judge configuration Tier 2 runs — not a figure carried forward by hand."""
+
+    GOLD = REPOSITORY_ROOT / "eval" / "gold" / "v2"
+
+    def test_the_gate_file_is_what_agree_computes(self, tmp_path: Path) -> None:
+        target = tmp_path / judge_validation.VALIDATION_DIR
+        target.mkdir()
+        for name in (judge_validation.JUDGE_SCORES, judge_validation.EVALUATOR_SCORES):
+            shutil.copy(self.GOLD / judge_validation.VALIDATION_DIR / name, target / name)
+
+        status, _ = judge_validation.agree(tmp_path, write=True)
+
+        assert status == judge_validation.EXIT_OK
+        for produced, committed in (
+            (tmp_path / tier2.AGREEMENT_FILE, self.GOLD / tier2.AGREEMENT_FILE),
+            (
+                target / judge_validation.AGREEMENT_EVIDENCE,
+                self.GOLD / judge_validation.VALIDATION_DIR / judge_validation.AGREEMENT_EVIDENCE,
+            ),
+        ):
+            mine = json.loads(produced.read_text(encoding="utf-8"))
+            theirs = json.loads(committed.read_text(encoding="utf-8"))
+            assert {key: theirs.get(key) for key in mine} == mine
+
+    def test_the_validation_is_of_the_judge_tier_two_runs(self) -> None:
+        """The deployment's model as the judge, and the instrument's own embedding model."""
+        assert tier2.read_validated_configuration(self.GOLD) == {
+            "judge_model": economics_calibration.declared_configuration()["inference_model"],
+            "embedding_model": tier2.JUDGE_EMBEDDING_MODEL,
+        }

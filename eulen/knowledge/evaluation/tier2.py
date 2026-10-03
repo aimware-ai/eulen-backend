@@ -103,6 +103,17 @@ Generous rather than exact, because the cost of being slightly too high is a few
 tokens and the cost of being too low is a metric that disappears without saying so.
 """
 
+JUDGE_EMBEDDING_MODEL: Final = "BAAI/bge-m3"
+"""The embedding model answer relevancy reads — the instrument's, not the deployment's.
+
+An instrument that moved whenever the product did would measure the product with something
+new every time. Relevancy was tuned on this model (`relevancy.py`) and its Arabic agreement was
+validated on it (0.80); re-validated on the product's `Qwen/Qwen3-Embedding-0.6B` after B6 it
+fell to 0.625, beneath `MINIMUM_AGREEMENT` (`eval/gold/v2/validation/relevancy/`). So the judge
+keeps this model whatever `EMBEDDING_MODEL` names (founder decision, B6, 2026-10-03), and a
+change to it is a change to the instrument that `tools.judge_validation` must re-validate.
+"""
+
 FAITHFULNESS: Final = "faithfulness"
 ANSWER_RELEVANCY: Final = "answer_relevancy"
 CONTEXT_PRECISION: Final = "context_precision"
@@ -590,6 +601,7 @@ __all__ = [
     "CONTEXT_PRECISION",
     "CONTEXT_RECALL",
     "FAITHFULNESS",
+    "JUDGE_EMBEDDING_MODEL",
     "METRICS",
     "MINIMUM_AGREEMENT",
     "ArabicJudgeUnvalidatedError",

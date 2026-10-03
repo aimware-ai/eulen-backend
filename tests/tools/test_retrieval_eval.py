@@ -395,21 +395,33 @@ def test_tier_two_without_a_usable_provider_is_unrunnable(
     assert "not configured" in str(payload["error"])
 
 
-def test_tier_two_without_an_embedding_model_refuses_rather_than_scoring_three(
+def test_tier_two_judges_relevancy_with_its_own_embedding_model(
     api_settings: AppSettings,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    """The instrument does not move with the deployment: whatever `EMBEDDING_MODEL` names, or
+    none, relevancy is read with the model the judge was validated on."""
     _minimal_gold(tmp_path)
     _answers(tmp_path)
-    settings = _tier_two_settings(api_settings, embedding_model=None)
-    monkeypatch.setattr(retrieval_eval, "load_settings", lambda environment: settings)
+    asked: list[str | None] = []
 
-    status, payload = _run(capsys, ["--tier", "2", "--gold", str(tmp_path), "--language", "en"])
+    def judged(*, client: object, model: str, embedding_model: str | None) -> dict[str, object]:
+        asked.append(embedding_model)
+        raise tier2.MetricsUnavailableError([tier2.ANSWER_RELEVANCY])
 
-    assert status == retrieval_eval.EXIT_UNRUNNABLE
-    assert "answer_relevancy" in str(payload["error"])
+    monkeypatch.setattr(tier2, "build_judge", judged)
+    for configured in ("Qwen/Qwen3-Embedding-0.6B", None):
+        settings = _tier_two_settings(api_settings, embedding_model=configured)
+        monkeypatch.setattr(
+            retrieval_eval, "load_settings", lambda environment, chosen=settings: chosen
+        )
+
+        status, _ = _run(capsys, ["--tier", "2", "--gold", str(tmp_path), "--language", "en"])
+
+        assert status == retrieval_eval.EXIT_UNRUNNABLE
+    assert asked == [tier2.JUDGE_EMBEDDING_MODEL, tier2.JUDGE_EMBEDDING_MODEL]
 
 
 def test_a_judge_that_answers_nothing_usable_is_a_breach_and_its_spend_is_filed(

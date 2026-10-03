@@ -191,7 +191,7 @@ async def _run_tier2(directory: Path, languages: tuple[str, ...]) -> tuple[int, 
         directory,
         languages,
         judge_model=settings.inference_model,
-        embedding_model=settings.embedding_model,
+        embedding_model=tier2.JUDGE_EMBEDDING_MODEL,
     )
 
     samples_path = directory / "answers.jsonl"
@@ -222,7 +222,7 @@ async def _run_tier2(directory: Path, languages: tuple[str, ...]) -> tuple[int, 
     metrics = tier2.build_judge(
         client=client.client,
         model=settings.inference_model,
-        embedding_model=settings.embedding_model,
+        embedding_model=tier2.JUDGE_EMBEDDING_MODEL,
     )
     samples = tuple(
         tier2.Sample(
