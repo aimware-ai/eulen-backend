@@ -192,9 +192,7 @@ async def run(settings: AppSettings) -> ReembedReport:
         "Re-embedding finished",
         extra={"reembedded_memories": memories, "reembedded_chunks": chunks},
     )
-    return ReembedReport(
-        memories=memories, chunks=chunks, failed=memories_failed or chunks_failed
-    )
+    return ReembedReport(memories=memories, chunks=chunks, failed=memories_failed or chunks_failed)
 
 
 def main() -> int:
