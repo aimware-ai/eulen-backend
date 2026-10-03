@@ -1,11 +1,12 @@
 """B6's decision record and the product agree (§11.5, `eval/launch/memory_parameters.json`).
 
-Two halves, each failing loudly rather than drifting quietly. The record must derive byte for
-byte from the committed evidence under the pre-registered rules, so a decision cannot outlive
-the evidence it cites; and every value the record decides must be the value the product runs
-with, so a constant cannot be edited — or a configuration moved — without the decision moving
-in the same change. Tier 1 (`tools/retrieval_eval.py`) adds the third half: the product must
-score on the gold set what the record says the decided configuration scores.
+Every value the record decides must be the value the product runs with, so a constant cannot
+be edited — or a configuration moved — without the decision moving in the same change. Two
+CI steps beside this hold the rest: `tools.memory_eval report --check` re-derives the record
+from the committed evidence byte for byte, so a decision cannot outlive the evidence it cites
+(a step rather than a test, because its grid search under coverage tracing outruns any
+reasonable test timeout); and Tier 1 (`tools/retrieval_eval.py`) holds that the product scores
+on the gold set what the record says the decided configuration scores.
 """
 
 from __future__ import annotations
@@ -13,7 +14,6 @@ from __future__ import annotations
 import hashlib
 import json
 
-import pytest
 
 from eulen.inference.context import MEMORY_TOP_K
 from eulen.knowledge.evaluation import memory as gold_set
@@ -24,14 +24,6 @@ from tools import economics_calibration, memory_eval
 
 RECORD = json.loads(memory_eval.RECORD.read_text(encoding="utf-8"))
 DECISIONS = RECORD["decisions"]
-
-
-@pytest.mark.timeout(900)
-def test_the_decision_record_derives_from_its_evidence() -> None:
-    """`report --check`: re-deriving the record changes no byte of it."""
-    status, payload = memory_eval.report(check=True)
-
-    assert status == memory_eval.EXIT_OK, payload
 
 
 def test_the_product_ranks_with_the_decided_configuration() -> None:

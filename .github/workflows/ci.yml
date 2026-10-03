@@ -307,6 +307,14 @@ jobs:
       - name: Retrieval evaluation (Tier 1)
         run: uv run --frozen python -m tools.retrieval_eval --tier 1
 
+      # B6's decision record, re-derived from the committed evidence under the pre-registered
+      # rules and compared byte for byte (`eval/launch/memory_parameters.json`). Deterministic and
+      # network-free, and a step rather than a test because its grid search under coverage tracing
+      # would outrun any per-test timeout; the agreement between the record and the product's
+      # constants is the test half (`tests/tools/test_memory_parameters.py`).
+      - name: Memory decision record (B6)
+        run: uv run --frozen python -m tools.memory_eval report --check
+
       - uses: actions/upload-artifact@v6
         if: ${{ !cancelled() && hashFiles('coverage.xml') != '' }}
         with:
