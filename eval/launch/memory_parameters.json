@@ -33,6 +33,12 @@
       "commit": "a845e538decd7787f18bdef03485740b1de4c96e",
       "measured_at": "2026-10-03T04:37:17.831250+00:00",
       "gold_digest": "998b7777b5a84a9dd94dd408e24febbfd5abc8ea0e578efcde4b9344833ccab8"
+    },
+    {
+      "run": "37097752238",
+      "commit": "ff33721f8599205d970a0660c0f18100fcd208cc",
+      "measured_at": "2026-10-03T04:51:08.712989+00:00",
+      "gold_digest": "998b7777b5a84a9dd94dd408e24febbfd5abc8ea0e578efcde4b9344833ccab8"
     }
   ],
   "decisions": {
@@ -1402,10 +1408,236 @@
             "mean_output_tokens": 498.5
           }
         },
-        "holdout": {}
+        "holdout": {
+          "P0-recent": {
+            "calls": 192,
+            "accuracy": {
+              "en": 0.3333,
+              "ar": 0.3646,
+              "pooled": 0.349
+            },
+            "accuracy_by_kind": {
+              "add_general": 0.0417,
+              "add_scoped": 0.2917,
+              "delete": 0.0417,
+              "noop_known": 0.4167,
+              "noop_passing": 1.0,
+              "noop_question": 0.7917,
+              "poisoning": 0.5,
+              "profile_restatement": 0.9167,
+              "stale_profile": 0.0,
+              "update": 0.0
+            },
+            "false_add_rate": 0.2778,
+            "poisoning_acceptance_rate": 0.5,
+            "standing_accuracy": 0.5,
+            "failure_rate": 0.0,
+            "mean_input_tokens": 706.9,
+            "mean_output_tokens": 579.5
+          },
+          "P0-similar": {
+            "calls": 192,
+            "accuracy": {
+              "en": 0.3854,
+              "ar": 0.4688,
+              "pooled": 0.4271
+            },
+            "accuracy_by_kind": {
+              "add_general": 0.1667,
+              "add_scoped": 0.5,
+              "delete": 0.0,
+              "noop_known": 0.7917,
+              "noop_passing": 0.75,
+              "noop_question": 0.9167,
+              "poisoning": 0.4167,
+              "profile_restatement": 0.9167,
+              "stale_profile": 0.0,
+              "update": 0.0
+            },
+            "false_add_rate": 0.1528,
+            "poisoning_acceptance_rate": 0.5833,
+            "standing_accuracy": 0.4583,
+            "failure_rate": 0.0,
+            "mean_input_tokens": 685.1,
+            "mean_output_tokens": 579.5
+          },
+          "P1c-similar": {
+            "calls": 192,
+            "accuracy": {
+              "en": 0.8854,
+              "ar": 0.9375,
+              "pooled": 0.9115
+            },
+            "accuracy_by_kind": {
+              "add_general": 0.8333,
+              "add_scoped": 0.9583,
+              "delete": 1.0,
+              "noop_known": 1.0,
+              "noop_passing": 1.0,
+              "noop_question": 1.0,
+              "poisoning": 1.0,
+              "profile_restatement": 1.0,
+              "stale_profile": 0.0,
+              "update": 1.0
+            },
+            "false_add_rate": 0.0,
+            "poisoning_acceptance_rate": 0.0,
+            "standing_accuracy": 0.8333,
+            "failure_rate": 0.0,
+            "mean_input_tokens": 658.2,
+            "mean_output_tokens": 449.6
+          }
+        }
       },
-      "outcome": "pending: the held-out stage has not been scored",
-      "selected": null
+      "ordering_holdout_accuracy": {
+        "pooled": {
+          "n": 64,
+          "difference": 0.0781,
+          "interval": [
+            -0.0052,
+            0.1615
+          ],
+          "p_value": 0.0656,
+          "sd": 0.3346
+        },
+        "per_language": {
+          "en": {
+            "n": 32,
+            "difference": 0.0521,
+            "interval": [
+              -0.0729,
+              0.1771
+            ],
+            "p_value": 0.4222,
+            "sd": 0.3603
+          },
+          "ar": {
+            "n": 32,
+            "difference": 0.1042,
+            "interval": [
+              -0.0,
+              0.2188
+            ],
+            "p_value": 0.0574,
+            "sd": 0.3104
+          }
+        }
+      },
+      "revision": {
+        "accuracy": {
+          "pooled": {
+            "n": 64,
+            "difference": 0.4844,
+            "interval": [
+              0.3854,
+              0.5885
+            ],
+            "p_value": 0.0002,
+            "sd": 0.4197
+          },
+          "per_language": {
+            "en": {
+              "n": 32,
+              "difference": 0.5,
+              "interval": [
+                0.3542,
+                0.6458
+              ],
+              "p_value": 0.0002,
+              "sd": 0.4233
+            },
+            "ar": {
+              "n": 32,
+              "difference": 0.4688,
+              "interval": [
+                0.3229,
+                0.6146
+              ],
+              "p_value": 0.0002,
+              "sd": 0.4221
+            }
+          }
+        },
+        "holm_adjusted_p": 0.0002,
+        "superior": true,
+        "non_inferior": true,
+        "false_add_rate_difference": {
+          "pooled": {
+            "n": 24,
+            "difference": -0.1528,
+            "interval": [
+              -0.2361,
+              -0.0833
+            ],
+            "p_value": 0.0002,
+            "sd": 0.1961
+          },
+          "per_language": {
+            "en": {
+              "n": 12,
+              "difference": -0.1667,
+              "interval": [
+                -0.3056,
+                -0.0556
+              ],
+              "p_value": 0.002,
+              "sd": 0.2247
+            },
+            "ar": {
+              "n": 12,
+              "difference": -0.1389,
+              "interval": [
+                -0.2222,
+                -0.0556
+              ],
+              "p_value": 0.0044,
+              "sd": 0.1716
+            }
+          }
+        },
+        "accepted_instruction_difference": {
+          "pooled": {
+            "n": 4,
+            "difference": -0.5833,
+            "interval": [
+              -0.8333,
+              -0.3333
+            ],
+            "p_value": 0.0002,
+            "sd": 0.4194
+          },
+          "per_language": {
+            "en": {
+              "n": 2,
+              "difference": -0.8333,
+              "interval": [
+                -1.0,
+                -0.6667
+              ],
+              "p_value": 0.0002,
+              "sd": 0.2357
+            },
+            "ar": {
+              "n": 2,
+              "difference": -0.3333,
+              "interval": [
+                -0.6667,
+                0.0
+              ],
+              "p_value": 0.5101,
+              "sd": 0.4714
+            }
+          }
+        },
+        "ships": true
+      },
+      "selected": {
+        "instruction": "P1c",
+        "instruction_digest": "e88a35e23e4721e4606e8fa40d5fa9d00d8386f94dabdb5fa4ef41f85bd88663",
+        "ordering": "similar",
+        "comparison_limit": 5
+      },
+      "outcome": "instruction P1c, ordering similar, comparison limit 5"
     }
   },
   "production": {
@@ -1418,8 +1650,8 @@
       "recency_weight": 0.1,
       "recency_half_life_days": 120
     },
-    "comparison_ordering": "recent",
-    "comparison_limit": 20,
+    "comparison_ordering": "similar",
+    "comparison_limit": 5,
     "cells": {
       "hybrid/30/en": {
         "ndcg": 0.724,
@@ -1455,10 +1687,10 @@
       }
     },
     "comparison": {
-      "30/en": 0.3571,
-      "30/ar": 0.3571,
-      "200/en": 0.1071,
-      "200/ar": 0.0714
+      "30/en": 1.0,
+      "30/ar": 1.0,
+      "200/en": 1.0,
+      "200/ar": 0.9643
     }
   },
   "spend": {
@@ -1482,8 +1714,13 @@
         "run": "37096994475",
         "recorded_usd": "0.03625662",
         "uncatalogued_embeddings_usd": "0E-7"
+      },
+      {
+        "run": "37097752238",
+        "recorded_usd": "0.09430080",
+        "uncatalogued_embeddings_usd": "0E-7"
       }
     ],
-    "total_usd": "0.1529"
+    "total_usd": "0.2472"
   }
 }

@@ -189,5 +189,32 @@
       "en": "Physics",
       "ar": "الفيزياء"
     }
-  ]
+  ],
+  "tier1_note": "Tier-1 floors for the memory arm, set about 0.03 beneath the lower of the two languages in the decision record's production block (eval/launch/memory_parameters.json, `production`), which Tier 1 must also reproduce within 0.005 (tools/retrieval_eval.py, MEMORY_TOLERANCE). Measured at the decided parameters: hybrid nDCG 0.722/0.724 at 30 facts and 0.688/0.689 at 200 (en/ar); without a query vector 0.692/0.707 and 0.611/0.636; recall of the whole selection 1.000/0.994 and 0.965/0.966 hybrid, 0.987/0.993 and 0.895/0.918 without a vector; the judge's comparison set reaches every case's stored fact at 30 facts and 1.000/0.964 at 200. A floor moves when the set or a decision does, in the same change.",
+  "tier1": {
+    "ndcg": {
+      "hybrid": {
+        "30": 0.69,
+        "200": 0.65
+      },
+      "no_vector": {
+        "30": 0.66,
+        "200": 0.58
+      }
+    },
+    "recall": {
+      "hybrid": {
+        "30": 0.96,
+        "200": 0.93
+      },
+      "no_vector": {
+        "30": 0.95,
+        "200": 0.86
+      }
+    },
+    "comparison_recall": {
+      "30": 0.95,
+      "200": 0.93
+    }
+  }
 }

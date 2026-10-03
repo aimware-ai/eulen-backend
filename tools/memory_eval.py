@@ -189,6 +189,33 @@ exactly, and keys a configuration by integers rather than by floats that print d
 HALF_LIVES: Final[tuple[int, ...]] = (14, 30, 60, 120, 240)
 KEYWORDS: Final[tuple[str, ...]] = ("whitespace", "lexeme")
 
+INCUMBENT_INSTRUCTION: Final = (
+    "Consider only what the student said in their most recent message. Decide whether it "
+    "contains a durable fact worth remembering about them — something that would still "
+    "be useful weeks from now, such as how they prefer answers, how they study, or what "
+    "they are working toward. Passing details, the content of their question, and "
+    "anything you inferred rather than were told are not durable facts.\n\n"
+    "Their university and major are kept in their profile, shown above, and the student "
+    "manages them there. Never remember either as a fact. If a remembered fact states "
+    "where or what they study and no longer matches the profile, it is out of date: mark "
+    "it superseded.\n\n"
+    "Compare any such fact against what is already remembered, listed above. Then choose "
+    "exactly one action: add a new fact, update an existing one that is now wrong or "
+    "incomplete, mark an existing one superseded because it no longer holds, or do "
+    "nothing. Doing nothing is the right answer most of the time.\n\n"
+    "For any fact you add or update, say what it depends on. Say general if it would be "
+    "just as true wherever and whatever they study: how they like answers shaped, how they "
+    "study, where they live, what they did before. Say university if it is about their "
+    "university itself: its campus, its rules, its staff. Say major if it is about their "
+    "field of study. Say university_and_major if it is about their programme there: its "
+    "courses, its instructors, its coursework. A fact that depends on where or what they "
+    "study is set aside while they study something else and returns if they come back, so "
+    "when you are unsure, say what it depends on rather than general.\n\n"
+    "Write any fact in plain language, in one sentence, as a statement about the student. "
+    "A fact about their past is written in the past tense and is general."
+)
+"""The extraction instruction as it shipped before B6, verbatim — what the P0 arms are asked."""
+
 REVISED_INSTRUCTION: Final = (
     "Consider only what the student said in their most recent message. Decide whether it "
     "contains a durable fact worth remembering about them — something that would still be "
@@ -275,7 +302,7 @@ AMENDED_INSTRUCTION: Final = (
 
 
 PROMPTS: Final[dict[str, str | None]] = {
-    "P0": lifecycle.EXTRACTION_INSTRUCTION,
+    "P0": INCUMBENT_INSTRUCTION,
     "P1": REVISED_INSTRUCTION,
     "P1b": AMENDED_INSTRUCTION,
     "P1c": AMENDED_INSTRUCTION,
@@ -1063,10 +1090,16 @@ class Arm:
 def instruction_body(
     prompt: str, memories: Sequence[UserMemory], case_persona: gold_set.Persona
 ) -> str:
-    """The trailing instruction message. The incumbent is the product's own function."""
+    """The trailing instruction message, in the shape `lifecycle.instruction_message` builds:
+    the profile, the facts, then the instruction. The incumbent's facts are rendered as it
+    rendered them; every revision marks standing facts."""
     if prompt == "P0":
-        return lifecycle.instruction_message(
-            memories, university=case_persona.university, major=case_persona.major
+        return (
+            f"{lifecycle.render_profile(case_persona.university, case_persona.major)}"
+            + chr(10) * 2
+            + render_incumbent(memories)
+            + chr(10) * 2
+            + INCUMBENT_INSTRUCTION
         )
     instruction = PROMPTS[prompt]
     if instruction is None:
@@ -1075,6 +1108,23 @@ def instruction_body(
         f"{lifecycle.render_profile(case_persona.university, case_persona.major)}\n\n"
         f"{render_marked(memories)}\n\n{instruction}"
     )
+
+
+def render_incumbent(memories: Sequence[UserMemory]) -> str:
+    """The existing facts, as the judge reads them.
+
+    Each carries its id, because `update` and `delete` name one and a judge that could
+    not address a fact could only ever add — and what it depends on, so an update can keep
+    or change that deliberately rather than by not knowing it was there.
+    """
+    if not memories:
+        return "Nothing is remembered about this student yet."
+    lines = [
+        f"- ({memory.id}) [{memory.category.value}; "
+        f"{MemoryAnchor.of(memory.university_id, memory.major_id).value}] {memory.content}"
+        for memory in memories
+    ]
+    return "Already remembered about this student:\n" + "\n".join(lines)
 
 
 def render_marked(memories: Sequence[UserMemory]) -> str:

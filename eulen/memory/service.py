@@ -13,8 +13,8 @@ university and major it depends on, and `holds` decides from the student's profi
 stands when the fact is read* whether it applies now. Nothing is written when the profile
 changes — a fact from another context is simply not applied, is still listed in the panel
 with what it depends on, and applies again if the student returns to that context. Every
-read that feeds the model (`applicable_now`, and through it `retrieve` and the extraction
-judge's comparison set) goes through that one predicate, so no path can show the model a
+read that feeds the model (`retrieve`, and the extraction judge's `comparison_set`) goes
+through that one predicate, so no path can show the model a
 fact from a context the student has left.
 
 **Retrieval is a capped top-k selection, never bulk injection** (§11.5). The cap is a
@@ -455,15 +455,59 @@ async def held(session: AsyncSession, user_id: uuid.UUID) -> list[Held]:
     ]
 
 
-async def applicable_now(session: AsyncSession, user_id: uuid.UUID) -> list[UserMemory]:
-    """The facts that hold in the student's present context, most recently updated first.
+async def _in_context(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    embedding: Sequence[float] | None,
+    embedding_model: str | None,
+) -> list[tuple[UserMemory, float | None]]:
+    """The student's active facts that hold in their present context, each with its cosine
+    against `embedding` — computed by pgvector, and only for a vector the same model made."""
+    columns: list[Any] = [UserMemory, User.university_id, User.major_id]
+    if embedding is not None and embedding_model is not None:
+        similarity = literal(1.0) - UserMemory.embedding.cosine_distance(list(embedding))
+        columns.append(case((UserMemory.embedding_model == embedding_model, similarity)))
+    else:
+        columns.append(null())
+    found = await session.execute(
+        select(*columns)
+        .join(User, User.id == UserMemory.user_id)
+        .where(UserMemory.user_id == user_id, UserMemory.status == MemoryStatus.ACTIVE)
+        .options(defer(UserMemory.embedding))
+    )
+    rows: list[tuple[UserMemory, float | None]] = []
+    withheld = 0
+    for memory, university, major, cosine in found.all():
+        if holds(memory, StudentContext(university_id=university, major_id=major)):
+            rows.append((memory, _similarity(None if cosine is None else float(cosine))))
+        else:
+            withheld += 1
+    if withheld:
+        logger.info(
+            "Facts from another context withheld",
+            extra={"withheld_count": withheld, "stored_count": withheld + len(rows)},
+        )
+    return rows
 
-    What the model may be shown, and what the extraction judge compares a new statement
-    against. The judge must not see a fact from another context: shown one, it could
-    `update` it with what the student now says, rewriting the old context's record with the
-    new context's truth and leaving the new fact filed where it will never apply.
-    """
-    return [entry.memory for entry in await held(session, user_id) if entry.applies_now]
+
+async def _scores(
+    session: AsyncSession,
+    rows: Sequence[tuple[UserMemory, float | None]],
+    query: str,
+    lexing: Lexing,
+    moment: datetime,
+) -> list[float]:
+    """§11.5's hybrid score of each row against `query`: keyword, then recency, then vector."""
+    terms = await _lexemes(session, [memory.content for memory, _ in rows] + [query], lexing)
+    asked = terms[-1]
+    scores: list[float] = []
+    for (memory, cosine), fact_terms in zip(rows, terms, strict=False):
+        score = KEYWORD_WEIGHT * _keyword_score(fact_terms, asked)
+        score += RECENCY_WEIGHT * _recency_score(memory.updated_at, moment)
+        if cosine is not None:
+            score += VECTOR_WEIGHT * cosine
+        scores.append(score)
+    return scores
 
 
 async def retrieve(
@@ -497,47 +541,18 @@ async def retrieve(
     place from a fact that applies. They are counted in the log, not in the selection.
     """
     moment = now if now is not None else datetime.now(UTC)
-    columns: list[Any] = [UserMemory, User.university_id, User.major_id]
-    if embedding is not None and embedding_model is not None:
-        similarity = literal(1.0) - UserMemory.embedding.cosine_distance(list(embedding))
-        columns.append(case((UserMemory.embedding_model == embedding_model, similarity)))
-    else:
-        columns.append(null())
-    found = await session.execute(
-        select(*columns)
-        .join(User, User.id == UserMemory.user_id)
-        .where(UserMemory.user_id == user_id, UserMemory.status == MemoryStatus.ACTIVE)
-        .options(defer(UserMemory.embedding))
-    )
-    rows: list[tuple[UserMemory, float | None]] = []
-    withheld = 0
-    for memory, university, major, cosine in found.all():
-        if not holds(memory, StudentContext(university_id=university, major_id=major)):
-            withheld += 1
-        elif applicable(memory):
-            rows.append((memory, _similarity(None if cosine is None else float(cosine))))
-    if withheld:
-        logger.info(
-            "Facts from another context withheld from a turn",
-            extra={"withheld_count": withheld, "stored_count": withheld + len(rows)},
-        )
+    rows = [
+        row
+        for row in await _in_context(session, user_id, embedding, embedding_model)
+        if applicable(row[0])
+    ]
     if not rows:
         return ()
-
-    terms = await _lexemes(session, [memory.content for memory, _ in rows] + [query], lexing)
-    asked = terms[-1]
-    scored: list[RankedMemory] = []
-    for (memory, cosine), fact_terms in zip(rows, terms, strict=False):
-        score = KEYWORD_WEIGHT * _keyword_score(fact_terms, asked)
-        score += RECENCY_WEIGHT * _recency_score(memory.updated_at, moment)
-        if cosine is not None:
-            score += VECTOR_WEIGHT * cosine
-        scored.append(
-            RankedMemory(
-                id=memory.id, content=memory.content, category=memory.category, score=score
-            )
-        )
-
+    scores = await _scores(session, rows, query, lexing, moment)
+    scored = [
+        RankedMemory(id=memory.id, content=memory.content, category=memory.category, score=score)
+        for (memory, _), score in zip(rows, scores, strict=True)
+    ]
     standing = sorted(
         (memory for memory, _ in rows if memory.standing),
         key=lambda memory: (memory.updated_at, str(memory.id)),
@@ -551,6 +566,51 @@ async def retrieve(
         key=lambda entry: (-entry.score, str(entry.id)),
     )
     return (*pinned, *ranked[:top_k])
+
+
+async def comparison_set(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    *,
+    message: str,
+    limit: int,
+    lexing: Lexing,
+    names: Mapping[str, uuid.UUID],
+    context: StudentContext,
+    embedding: Sequence[float] | None = None,
+    embedding_model: str | None = None,
+    now: datetime | None = None,
+) -> list[UserMemory]:
+    """The facts the extraction judge compares a message against (§11.3, B6).
+
+    The `limit` facts the production ranking puts closest to the message — what
+    `EULEN_MEMORY_ARCHITECTURE.md` §2.3 calls comparing against "existing similar memories" —
+    and, after them, up to `NAMED_LIMIT` facts that name a university or major (`named`), so
+    §11.7's retirement of a fact the profile contradicts has the fact in front of it. Every
+    fact that holds in the student's present context is a candidate, `safety_sensitive` ones
+    included: the judge may need to revise one, and it is the turn, not the judge, that a
+    guardrail protects (§8.5).
+
+    **No fact from another context is ever shown** (§11.7): shown one, the judge could
+    `update` it with what the student now says, rewriting the old context's record with the
+    new context's truth and leaving the new fact filed where it will never apply.
+    """
+    moment = now if now is not None else datetime.now(UTC)
+    rows = await _in_context(session, user_id, embedding, embedding_model)
+    if not rows:
+        return []
+    scores = await _scores(session, rows, message, lexing, moment)
+    ordered = sorted(
+        zip(rows, scores, strict=True), key=lambda pair: (-pair[1], str(pair[0][0].id))
+    )
+    shown = [memory for (memory, _), _ in ordered[:limit]]
+    chosen = {memory.id for memory in shown}
+    extra = [
+        memory
+        for memory in named([memory for memory, _ in rows], names, context)
+        if memory.id not in chosen
+    ]
+    return shown + extra
 
 
 async def add(

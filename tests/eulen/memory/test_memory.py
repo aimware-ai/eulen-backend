@@ -569,7 +569,15 @@ async def test_the_panel_read_lists_a_fact_that_is_set_aside_and_says_so(
 
     async with database.session() as session:
         entries = await service.held(session, student)
-        applied = await service.applicable_now(session, student)
+        applied = await service.comparison_set(
+            session,
+            student,
+            message="the library",
+            limit=10,
+            lexing=LEXING,
+            names={},
+            context=StudentContext(university_id=yarmouk),
+        )
 
     assert {entry.memory.content: entry.applies_now for entry in entries} == {
         "the library closes at ten": False,
@@ -998,7 +1006,15 @@ async def test_an_add_at_the_ceiling_supersedes_the_least_recent(
         await _add(database, student, f"fact {index}", learned_from=uuid.uuid4())
 
     async with database.session() as session:
-        shown = lifecycle.comparison_set(await service.applicable_now(session, student))
+        shown = await service.comparison_set(
+            session,
+            student,
+            message="a new fact",
+            limit=lifecycle.COMPARISON_LIMIT,
+            lexing=LEXING,
+            names={},
+            context=StudentContext(),
+        )
         assert len(shown) < service.PER_USER_CEILING, "the judge sees only part of the store"
         outcome = await lifecycle.apply(
             session,

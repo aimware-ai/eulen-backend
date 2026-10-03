@@ -27,7 +27,7 @@ bytes on every machine, which is the property Tier 1 exists to have.
 **Scored through the product, not a copy of it.** Facts enter through `service.add` — the
 one function that writes a fact — vectors through `service.apply_embedding`, and the
 selection is `service.retrieve` with the production cap. The comparison set the extraction
-judge would see is `lifecycle.comparison_set` over `service.applicable_now`. A harness that
+judge would see is `service.comparison_set`. A harness that
 re-implemented any of these would measure the re-implementation.
 """
 
@@ -700,7 +700,7 @@ async def score(
     its query vector; the cross-language queries at the largest size, reported apart. The
     selection is scored whole — the student's standing facts, then the ranked top `k` — at
     the depth it can reach, `STANDING_LIMIT + k`. The comparison set the judge would see is
-    read through `lifecycle.comparison_set` for every case that names a stored fact, at each
+    read through `service.comparison_set` for every case that names a stored fact, at each
     comparison size, over the same stores.
     """
     depth = service.STANDING_LIMIT + k
@@ -763,7 +763,18 @@ async def score(
             else:
                 student, written = seeded[(case.persona, size)]
             async with database.session() as session:
-                shown = lifecycle.comparison_set(await service.applicable_now(session, student))
+                shown = await service.comparison_set(
+                    session,
+                    student,
+                    message=case.message,
+                    limit=lifecycle.COMPARISON_LIMIT,
+                    lexing=lexing,
+                    names=reference_names(gold),
+                    context=held_context(gold, case.persona),
+                    embedding=vectors.get(case.id),
+                    embedding_model=model if case.id in vectors else None,
+                    now=REFERENCE_INSTANT,
+                )
             seen = {written[memory.id] for memory in shown}
             hits[language_of(gold, case)].append(case.expected.fact in seen)
         for language, outcomes in hits.items():
