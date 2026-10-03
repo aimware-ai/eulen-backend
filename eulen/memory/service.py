@@ -143,7 +143,7 @@ well on what remains. Recency is the smallest term: a fact does not become more 
 newer, but between two equally relevant facts the one said more recently is the one meant.
 """
 
-RECENCY_HALF_LIFE: Final = timedelta(days=60)
+RECENCY_HALF_LIFE: Final = timedelta(days=120)
 """How fast the recency term decays — decided with the weights (B6, `decisions.ranking`)."""
 
 STANDING_LIMIT: Final = 6

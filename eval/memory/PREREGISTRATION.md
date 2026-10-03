@@ -263,3 +263,20 @@ incumbent's own answer schema, so their measurement is unchanged by P1's new fie
 **D6 (2026-10-03) — the comparison set is chosen by the production ranking.** §8's rule is applied
 as written on the deterministic half (`similar` 0.857 against `recent` 0.089 at 20, S = 200) and on
 Stage B's held-out accuracy; `similar` is ranked with D1's vectors and the adopted weights.
+
+**D7 (2026-10-03) — P1 amended once more, before the held-out split was touched.** P1's tuning run
+(CI run 37089111446) showed two mechanical failures, not judgement ones: every `add` and `update` left
+`anchor` empty (so every scoped fact was filed as general), and the `update`s that named no fact left
+`target_id` empty (so production dropped them). P1 says "say what the fact depends on" and "give its id"
+without ever naming the answer's fields. P1b is P1 with each field it refers to named — `action`,
+`target_id`, `content`, `category`, `anchor`, `applies_to_every_answer` — and nothing else changed. This
+is a second iteration on the tuning split, which §8 allowed once; it is recorded here, P1b is scored on
+the tuning split before Stage B, and Stage B scores P1b, not P1, against the incumbent under D5's rules.
+P1's own tuning rows stay in the evidence under their arm name.
+
+**Finding (2026-10-03), not a deviation — the judge rarely sees a stale profile fact.** §11.7's
+instruction to retire a remembered fact that contradicts the profile cannot fire unless that fact is in
+the comparison set. Under `similar` the stale fact was shown in one of four tuning cases (it shares no
+words with an unrelated message); under `recent` it is the oldest fact and falls outside the twenty.
+This is a property of the comparison set, not of any instruction, and is reported to the founders
+rather than resolved inside B6.

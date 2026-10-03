@@ -84,7 +84,7 @@ on:
         required: false
         default: none
         type: choice
-        options: [none, tune, followup, holdout, report]
+        options: [none, tune, followup, tune-extraction, holdout, report]
       memory_arms:
         description: The extraction arms a memory evaluation runs (tools/memory_eval.py).
         required: false
@@ -478,6 +478,7 @@ jobs:
           case "$MEMORY_STAGE" in
             tune) set -- --embeddings --lexemes --latency --extraction tune ;;
             followup) set -- --production-forms --corpus --latency --extraction tune ;;
+            tune-extraction) set -- --extraction tune ;;
             *) set -- --extraction holdout ;;
           esac
           uv run --frozen --env-file eval/economics/calibration.env \

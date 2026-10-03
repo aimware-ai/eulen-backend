@@ -1,10 +1,10 @@
 {
   "schema": 1,
-  "question": "B6: the memory layer's engineering parameters (§11.5), decided on §10.13's memory arm under the pre-registered rules",
+  "question": "B6: the memory layer's engineering parameters (§11.5), decided on §10.13's memory arm under the pre-registered rules and the founders' decisions D1-D3",
   "preregistration": "eval/memory/PREREGISTRATION.md",
   "gold": {
     "version": "v1",
-    "digest": "862fd1fa514307abb2b6e1828d3d73f8d4cdee65aaaf8dbeba1695d06cca525b",
+    "digest": "998b7777b5a84a9dd94dd408e24febbfd5abc8ea0e578efcde4b9344833ccab8",
     "personas": 16,
     "queries": 192,
     "cases": 128
@@ -15,6 +15,12 @@
       "commit": "baadae33efe0c0b6f6ab047bf7679ca0388c52d0",
       "measured_at": "2026-10-02T23:17:13.510283+00:00",
       "gold_digest": "862fd1fa514307abb2b6e1828d3d73f8d4cdee65aaaf8dbeba1695d06cca525b"
+    },
+    {
+      "run": "37089111446",
+      "commit": "aaec4f2723a4a6cc7831b3e81d4faca8df8fece0",
+      "measured_at": "2026-10-03T02:17:29.428289+00:00",
+      "gold_digest": "998b7777b5a84a9dd94dd408e24febbfd5abc8ea0e578efcde4b9344833ccab8"
     }
   ],
   "decisions": {
@@ -28,7 +34,8 @@
           },
           "crosslingual_vector_only_ndcg_at_8": {
             "en": 0.4034,
-            "ar": 0.5304
+            "ar": 0.5304,
+            "pooled": 0.4669
           }
         },
         "intfloat/multilingual-e5-large": {
@@ -39,7 +46,8 @@
           },
           "crosslingual_vector_only_ndcg_at_8": {
             "en": 0.46,
-            "ar": 0.6195
+            "ar": 0.6195,
+            "pooled": 0.5397
           }
         },
         "Qwen/Qwen3-Embedding-0.6B": {
@@ -50,7 +58,32 @@
           },
           "crosslingual_vector_only_ndcg_at_8": {
             "en": 0.5452,
-            "ar": 0.5488
+            "ar": 0.5488,
+            "pooled": 0.547
+          }
+        },
+        "Qwen/Qwen3-Embedding-0.6B (plain)": {
+          "vector_only_ndcg_at_8": {
+            "en": 0.572,
+            "ar": 0.4722,
+            "pooled": 0.5221
+          },
+          "crosslingual_vector_only_ndcg_at_8": {
+            "en": 0.5308,
+            "ar": 0.5195,
+            "pooled": 0.5251
+          }
+        },
+        "Qwen/Qwen3-Embedding-0.6B (shared)": {
+          "vector_only_ndcg_at_8": {
+            "en": 0.5627,
+            "ar": 0.478,
+            "pooled": 0.5204
+          },
+          "crosslingual_vector_only_ndcg_at_8": {
+            "en": 0.5597,
+            "ar": 0.5382,
+            "pooled": 0.549
           }
         }
       },
@@ -129,16 +162,99 @@
       "challengers_meeting_the_rule": [
         "Qwen/Qwen3-Embedding-0.6B"
       ],
-      "selected": "BAAI/bge-m3",
-      "dimensions": 1024,
-      "outcome": "escalated: a challenger meets the rule, and memory shares its query vector with grounded retrieval, so the change is the corpus model's to make"
+      "rule_outcome": "escalated: a challenger meets the rule, and memory shares its query vector with grounded retrieval, so the change is the corpus model's to make",
+      "founder_decision": "D1 (2026-10-03): switch memory and the corpus to Qwen/Qwen3-Embedding-0.6B",
+      "form_test_shared_minus_plain": {
+        "pooled": {
+          "n": 160,
+          "difference": -0.0017,
+          "interval": [
+            -0.0227,
+            0.0191
+          ],
+          "p_value": 0.8679,
+          "sd": 0.1352
+        },
+        "per_language": {
+          "en": {
+            "n": 80,
+            "difference": -0.0093,
+            "interval": [
+              -0.0361,
+              0.0181
+            ],
+            "p_value": 0.5011,
+            "sd": 0.1242
+          },
+          "ar": {
+            "n": 80,
+            "difference": 0.0058,
+            "interval": [
+              -0.0262,
+              0.0375
+            ],
+            "p_value": 0.6959,
+            "sd": 0.1458
+          }
+        }
+      },
+      "shipped": {
+        "model": "Qwen/Qwen3-Embedding-0.6B",
+        "variant": "plain",
+        "query_prefix": "",
+        "document_prefix": ""
+      },
+      "dimensions": 1024
+    },
+    "corpus": {
+      "pairs": 211,
+      "chunks": 396,
+      "vector_only_ndcg_at_8": {
+        "BAAI/bge-m3": {
+          "en": 0.8471,
+          "ar": 0.8721
+        },
+        "Qwen/Qwen3-Embedding-0.6B (plain)": {
+          "en": 0.8431,
+          "ar": 0.8579
+        },
+        "Qwen/Qwen3-Embedding-0.6B (shared)": {
+          "en": 0.8478,
+          "ar": 0.8581
+        }
+      },
+      "shipped_minus_bge_m3": {
+        "en": {
+          "n": 106,
+          "difference": -0.004,
+          "interval": [
+            -0.0387,
+            0.0303
+          ],
+          "p_value": 0.8269,
+          "sd": 0.182
+        },
+        "ar": {
+          "n": 105,
+          "difference": -0.0142,
+          "interval": [
+            -0.0459,
+            0.0164
+          ],
+          "p_value": 0.3576,
+          "sd": 0.1644
+        }
+      },
+      "regression": false,
+      "outcome": "no regression: neither language's interval lies wholly below -0.02"
     },
     "ranking": {
       "space": {
-        "configurations": 6300,
-        "constrained": 3300,
+        "configurations": 2100,
+        "constrained": 1100,
         "selection_size": 200,
-        "k": 8
+        "k": 8,
+        "objective": "topical nDCG@8 of the ranked part, standing facts excluded (D3)"
       },
       "incumbent": {
         "keyword": "whitespace",
@@ -146,17 +262,15 @@
         "vector_weight": 0.35,
         "recency_weight": 0.15,
         "recency_half_life_days": 30,
-        "preference_prior": 0.0,
-        "tune_objective": 0.333
+        "tune_objective": 0.5577
       },
       "selected_on_tune": {
         "keyword": "lexeme",
         "keyword_weight": 0.45,
         "vector_weight": 0.45,
         "recency_weight": 0.1,
-        "recency_half_life_days": 60,
-        "preference_prior": 0.0,
-        "tune_objective": 0.4545
+        "recency_half_life_days": 120,
+        "tune_objective": 0.7199
       },
       "top_constrained_on_tune": [
         {
@@ -164,18 +278,8 @@
           "keyword_weight": 0.45,
           "vector_weight": 0.45,
           "recency_weight": 0.1,
-          "recency_half_life_days": 60,
-          "preference_prior": 0.0,
-          "tune_objective": 0.4545
-        },
-        {
-          "keyword": "lexeme",
-          "keyword_weight": 0.45,
-          "vector_weight": 0.45,
-          "recency_weight": 0.1,
           "recency_half_life_days": 120,
-          "preference_prior": 0.0,
-          "tune_objective": 0.4542
+          "tune_objective": 0.7199
         },
         {
           "keyword": "lexeme",
@@ -183,17 +287,7 @@
           "vector_weight": 0.4,
           "recency_weight": 0.2,
           "recency_half_life_days": 240,
-          "preference_prior": 0.0,
-          "tune_objective": 0.4516
-        },
-        {
-          "keyword": "lexeme",
-          "keyword_weight": 0.45,
-          "vector_weight": 0.4,
-          "recency_weight": 0.15,
-          "recency_half_life_days": 120,
-          "preference_prior": 0.0,
-          "tune_objective": 0.4505
+          "tune_objective": 0.7171
         },
         {
           "keyword": "lexeme",
@@ -201,8 +295,47 @@
           "vector_weight": 0.45,
           "recency_weight": 0.1,
           "recency_half_life_days": 240,
-          "preference_prior": 0.0,
-          "tune_objective": 0.4499
+          "tune_objective": 0.7116
+        },
+        {
+          "keyword": "lexeme",
+          "keyword_weight": 0.45,
+          "vector_weight": 0.4,
+          "recency_weight": 0.15,
+          "recency_half_life_days": 240,
+          "tune_objective": 0.7097
+        },
+        {
+          "keyword": "lexeme",
+          "keyword_weight": 0.45,
+          "vector_weight": 0.45,
+          "recency_weight": 0.1,
+          "recency_half_life_days": 60,
+          "tune_objective": 0.7076
+        },
+        {
+          "keyword": "lexeme",
+          "keyword_weight": 0.5,
+          "vector_weight": 0.45,
+          "recency_weight": 0.05,
+          "recency_half_life_days": 30,
+          "tune_objective": 0.7014
+        },
+        {
+          "keyword": "lexeme",
+          "keyword_weight": 0.5,
+          "vector_weight": 0.4,
+          "recency_weight": 0.1,
+          "recency_half_life_days": 120,
+          "tune_objective": 0.7014
+        },
+        {
+          "keyword": "lexeme",
+          "keyword_weight": 0.5,
+          "vector_weight": 0.45,
+          "recency_weight": 0.05,
+          "recency_half_life_days": 14,
+          "tune_objective": 0.6994
         },
         {
           "keyword": "lexeme",
@@ -210,155 +343,135 @@
           "vector_weight": 0.35,
           "recency_weight": 0.25,
           "recency_half_life_days": 240,
-          "preference_prior": 0.0,
-          "tune_objective": 0.448
+          "tune_objective": 0.6972
         },
         {
           "keyword": "lexeme",
           "keyword_weight": 0.5,
-          "vector_weight": 0.4,
-          "recency_weight": 0.1,
-          "recency_half_life_days": 60,
-          "preference_prior": 0.0,
-          "tune_objective": 0.4477
-        },
-        {
-          "keyword": "lexeme",
-          "keyword_weight": 0.45,
           "vector_weight": 0.45,
-          "recency_weight": 0.1,
-          "recency_half_life_days": 30,
-          "preference_prior": 0.0,
-          "tune_objective": 0.447
-        },
-        {
-          "keyword": "lexeme",
-          "keyword_weight": 0.4,
-          "vector_weight": 0.4,
-          "recency_weight": 0.2,
-          "recency_half_life_days": 120,
-          "preference_prior": 0.0,
-          "tune_objective": 0.446
-        },
-        {
-          "keyword": "lexeme",
-          "keyword_weight": 0.45,
-          "vector_weight": 0.35,
-          "recency_weight": 0.2,
-          "recency_half_life_days": 240,
-          "preference_prior": 0.0,
-          "tune_objective": 0.4456
+          "recency_weight": 0.05,
+          "recency_half_life_days": 60,
+          "tune_objective": 0.6969
         }
       ],
       "unconstrained_on_tune": {
         "keyword": "lexeme",
-        "keyword_weight": 0.1,
-        "vector_weight": 0.85,
+        "keyword_weight": 0.2,
+        "vector_weight": 0.75,
         "recency_weight": 0.05,
-        "recency_half_life_days": 240,
-        "preference_prior": 0.0,
-        "tune_objective": 0.4757
+        "recency_half_life_days": 14,
+        "tune_objective": 0.772
       },
       "holdout": {
+        "selected": {
+          "en": 0.7491,
+          "ar": 0.7023,
+          "pooled": 0.7257
+        },
+        "incumbent": {
+          "en": 0.5818,
+          "ar": 0.5869,
+          "pooled": 0.5843
+        },
         "selected_minus_incumbent": {
           "pooled": {
             "n": 80,
-            "difference": 0.1393,
+            "difference": 0.1414,
             "interval": [
-              0.0902,
-              0.1902
+              0.0798,
+              0.2081
             ],
             "p_value": 0.0002,
-            "sd": 0.2321
+            "sd": 0.2983
           },
           "per_language": {
             "en": {
               "n": 40,
-              "difference": 0.1589,
+              "difference": 0.1674,
               "interval": [
-                0.0882,
-                0.231
+                0.0787,
+                0.264
               ],
-              "p_value": 0.0002,
-              "sd": 0.2374
+              "p_value": 0.0004,
+              "sd": 0.3066
             },
             "ar": {
               "n": 40,
-              "difference": 0.1197,
+              "difference": 0.1154,
               "interval": [
-                0.0534,
-                0.1935
+                0.0305,
+                0.2104
               ],
-              "p_value": 0.0004,
-              "sd": 0.228
+              "p_value": 0.0058,
+              "sd": 0.2913
             }
           }
         },
         "selected_minus_incumbent_without_vector": {
           "pooled": {
             "n": 80,
-            "difference": 0.1908,
+            "difference": 0.257,
             "interval": [
-              0.1409,
-              0.2427
+              0.1786,
+              0.3369
             ],
             "p_value": 0.0002,
-            "sd": 0.2383
+            "sd": 0.3675
           },
           "per_language": {
             "en": {
               "n": 40,
-              "difference": 0.202,
+              "difference": 0.2413,
               "interval": [
-                0.1269,
-                0.2803
+                0.1262,
+                0.3612
               ],
               "p_value": 0.0002,
-              "sd": 0.251
+              "sd": 0.3852
             },
             "ar": {
               "n": 40,
-              "difference": 0.1797,
+              "difference": 0.2727,
               "interval": [
-                0.1121,
-                0.2515
+                0.1684,
+                0.3839
               ],
               "p_value": 0.0002,
-              "sd": 0.2276
+              "sd": 0.3531
             }
           }
         },
         "unconstrained_minus_selected": {
           "pooled": {
             "n": 80,
-            "difference": 0.0403,
+            "difference": 0.0489,
             "interval": [
-              0.0145,
-              0.0659
+              0.0232,
+              0.0762
             ],
-            "p_value": 0.0024,
-            "sd": 0.1178
+            "p_value": 0.0004,
+            "sd": 0.1255
           },
           "per_language": {
             "en": {
               "n": 40,
-              "difference": 0.0363,
+              "difference": 0.0727,
               "interval": [
-                -0.0037,
-                0.0783
+                0.0336,
+                0.1151
               ],
-              "p_value": 0.0742,
+              "p_value": 0.0004,
               "sd": 0.134
             },
             "ar": {
               "n": 40,
-              "difference": 0.0443,
+              "difference": 0.025,
               "interval": [
-                0.0115,
-                0.0749
+                -0.0079,
+                0.0605
               ],
-              "p_value": 0.0098,
-              "sd": 0.1006
+              "p_value": 0.146,
+              "sd": 0.113
             }
           }
         }
@@ -368,96 +481,97 @@
         "keyword_weight": 0.45,
         "vector_weight": 0.45,
         "recency_weight": 0.1,
-        "recency_half_life_days": 60,
-        "preference_prior": 0.0
+        "recency_half_life_days": 120
       },
       "outcome": "adopted: the selected configuration meets the held-out rule",
-      "escalate_constraint": true
+      "constraint": "D2 (2026-10-03): the founders kept keyword weight >= vector weight"
     },
     "cap": {
-      "recall_at_k_holdout": {
+      "topical_recall_at_k_holdout": {
         "1": {
-          "en": 0.1165,
-          "ar": 0.1352
+          "en": 0.525,
+          "ar": 0.5083
         },
         "2": {
-          "en": 0.1512,
-          "ar": 0.1605
+          "en": 0.6542,
+          "ar": 0.6292
         },
         "3": {
-          "en": 0.1631,
-          "ar": 0.1824
+          "en": 0.6875,
+          "ar": 0.7042
         },
         "4": {
-          "en": 0.1889,
-          "ar": 0.1874
+          "en": 0.7708,
+          "ar": 0.725
         },
         "5": {
-          "en": 0.2023,
-          "ar": 0.1874
+          "en": 0.8042,
+          "ar": 0.75
         },
         "6": {
-          "en": 0.2073,
-          "ar": 0.1957
+          "en": 0.8167,
+          "ar": 0.75
         },
         "7": {
-          "en": 0.2283,
-          "ar": 0.2035
+          "en": 0.8167,
+          "ar": 0.775
         },
         "8": {
-          "en": 0.2319,
-          "ar": 0.2035
+          "en": 0.8167,
+          "ar": 0.775
         },
         "9": {
-          "en": 0.2411,
-          "ar": 0.2035
+          "en": 0.8375,
+          "ar": 0.8
         },
         "10": {
-          "en": 0.2452,
-          "ar": 0.2168
+          "en": 0.85,
+          "ar": 0.8083
         },
         "11": {
-          "en": 0.2488,
-          "ar": 0.2168
+          "en": 0.85,
+          "ar": 0.8208
         },
         "12": {
-          "en": 0.2538,
-          "ar": 0.2218
+          "en": 0.8625,
+          "ar": 0.8333
         },
         "13": {
-          "en": 0.2538,
-          "ar": 0.2318
+          "en": 0.8875,
+          "ar": 0.8333
         },
         "14": {
-          "en": 0.2538,
-          "ar": 0.2318
+          "en": 0.8875,
+          "ar": 0.8333
         },
         "15": {
-          "en": 0.263,
-          "ar": 0.2318
+          "en": 0.8875,
+          "ar": 0.8333
         },
         "16": {
-          "en": 0.2671,
-          "ar": 0.236
+          "en": 0.8875,
+          "ar": 0.8333
         },
         "17": {
-          "en": 0.2713,
-          "ar": 0.2479
+          "en": 0.8875,
+          "ar": 0.8458
         },
         "18": {
-          "en": 0.2713,
-          "ar": 0.2529
+          "en": 0.8875,
+          "ar": 0.8458
         },
         "19": {
-          "en": 0.2713,
-          "ar": 0.2579
+          "en": 0.9125,
+          "ar": 0.8458
         },
         "20": {
-          "en": 0.2713,
-          "ar": 0.2579
+          "en": 0.9125,
+          "ar": 0.8708
         }
       },
-      "selected": 17,
+      "selected": 20,
+      "standing_limit": 6,
+      "standing_recall_of_the_slot": 0.7279,
       "tokens_per_fact": {
         "mean": 13.65,
         "p95": 20,
@@ -465,64 +579,351 @@
           "en": 12.0,
           "ar": 15.3
         },
-        "region_b_at_selected_cap_mean": 232.0
+        "region_b_at_most_mean": 354.8
       }
     },
     "ceiling": {
       "quality_by_store_size": {
         "30": {
           "ndcg": {
-            "en": 0.6615,
-            "ar": 0.6765
+            "en": 0.724,
+            "ar": 0.7221,
+            "pooled": 0.723
           },
-          "recall": {
-            "en": 0.6349,
-            "ar": 0.6265
+          "topical_recall": {
+            "en": 1.0,
+            "ar": 0.9833,
+            "pooled": 0.9917
           }
         },
         "60": {
           "ndcg": {
-            "en": 0.5494,
-            "ar": 0.5848
+            "en": 0.7126,
+            "ar": 0.7138,
+            "pooled": 0.7132
           },
-          "recall": {
-            "en": 0.3589,
-            "ar": 0.3868
+          "topical_recall": {
+            "en": 0.9729,
+            "ar": 0.9646,
+            "pooled": 0.9688
           }
         },
         "120": {
           "ndcg": {
-            "en": 0.4928,
-            "ar": 0.5327
+            "en": 0.7019,
+            "ar": 0.6973,
+            "pooled": 0.6996
           },
-          "recall": {
-            "en": 0.281,
-            "ar": 0.2826
+          "topical_recall": {
+            "en": 0.9417,
+            "ar": 0.9104,
+            "pooled": 0.926
           }
         },
         "200": {
           "ndcg": {
-            "en": 0.465,
-            "ar": 0.4914
+            "en": 0.6876,
+            "ar": 0.6893,
+            "pooled": 0.6885
           },
-          "recall": {
-            "en": 0.256,
-            "ar": 0.2379
+          "topical_recall": {
+            "en": 0.8958,
+            "ar": 0.8917,
+            "pooled": 0.8938
           }
         },
         "240": {
           "ndcg": {
-            "en": 0.4423,
-            "ar": 0.483
+            "en": 0.682,
+            "ar": 0.685,
+            "pooled": 0.6835
           },
-          "recall": {
-            "en": 0.2406,
-            "ar": 0.232
+          "topical_recall": {
+            "en": 0.8708,
+            "ar": 0.8729,
+            "pooled": 0.8719
           }
         }
       },
       "latency_budget_ms": 50.0,
       "measured": {
+        "50": {
+          "retrieve": {
+            "p50_ms": 3.715,
+            "p50_interval": [
+              3.606,
+              3.8
+            ],
+            "p95_ms": 4.77,
+            "p95_interval": [
+              4.524,
+              4.938
+            ]
+          },
+          "held": {
+            "p50_ms": 8.592,
+            "p50_interval": [
+              8.429,
+              8.71
+            ],
+            "p95_ms": 11.853,
+            "p95_interval": [
+              11.468,
+              12.381
+            ]
+          },
+          "add": {
+            "p50_ms": 2.544,
+            "p50_interval": [
+              2.505,
+              2.571
+            ],
+            "p95_ms": 3.444,
+            "p95_interval": [
+              3.076,
+              3.86
+            ]
+          },
+          "make_room": {
+            "p50_ms": 11.432,
+            "p50_interval": [
+              11.012,
+              11.759
+            ],
+            "p95_ms": 17.014,
+            "p95_interval": [
+              15.78,
+              18.102
+            ]
+          },
+          "within_budget": true,
+          "row_bytes_mean": 4308.2,
+          "embedding_bytes_mean": 4100.0,
+          "content_bytes_mean": 84.1,
+          "bytes_stored_per_student": 215410
+        },
+        "100": {
+          "retrieve": {
+            "p50_ms": 4.112,
+            "p50_interval": [
+              4.058,
+              4.344
+            ],
+            "p95_ms": 5.678,
+            "p95_interval": [
+              5.396,
+              6.273
+            ]
+          },
+          "held": {
+            "p50_ms": 15.536,
+            "p50_interval": [
+              15.244,
+              16.042
+            ],
+            "p95_ms": 22.023,
+            "p95_interval": [
+              21.411,
+              22.688
+            ]
+          },
+          "add": {
+            "p50_ms": 2.628,
+            "p50_interval": [
+              2.572,
+              2.665
+            ],
+            "p95_ms": 3.727,
+            "p95_interval": [
+              3.606,
+              3.814
+            ]
+          },
+          "make_room": {
+            "p50_ms": 19.949,
+            "p50_interval": [
+              19.204,
+              20.685
+            ],
+            "p95_ms": 27.785,
+            "p95_interval": [
+              27.061,
+              28.761
+            ]
+          },
+          "within_budget": true,
+          "row_bytes_mean": 4304.4,
+          "embedding_bytes_mean": 4100.0,
+          "content_bytes_mean": 80.3,
+          "bytes_stored_per_student": 430444
+        },
+        "200": {
+          "retrieve": {
+            "p50_ms": 6.475,
+            "p50_interval": [
+              6.297,
+              6.745
+            ],
+            "p95_ms": 9.194,
+            "p95_interval": [
+              8.941,
+              9.844
+            ]
+          },
+          "held": {
+            "p50_ms": 32.095,
+            "p50_interval": [
+              31.54,
+              32.571
+            ],
+            "p95_ms": 41.573,
+            "p95_interval": [
+              39.502,
+              42.818
+            ]
+          },
+          "add": {
+            "p50_ms": 2.842,
+            "p50_interval": [
+              2.776,
+              2.941
+            ],
+            "p95_ms": 3.625,
+            "p95_interval": [
+              3.518,
+              3.732
+            ]
+          },
+          "make_room": {
+            "p50_ms": 33.987,
+            "p50_interval": [
+              33.602,
+              34.516
+            ],
+            "p95_ms": 41.716,
+            "p95_interval": [
+              39.631,
+              44.712
+            ]
+          },
+          "within_budget": true,
+          "row_bytes_mean": 4303.7,
+          "embedding_bytes_mean": 4100.0,
+          "content_bytes_mean": 79.3,
+          "bytes_stored_per_student": 860736
+        },
+        "400": {
+          "retrieve": {
+            "p50_ms": 11.118,
+            "p50_interval": [
+              10.773,
+              11.858
+            ],
+            "p95_ms": 20.061,
+            "p95_interval": [
+              18.397,
+              21.323
+            ]
+          },
+          "held": {
+            "p50_ms": 60.064,
+            "p50_interval": [
+              59.264,
+              60.698
+            ],
+            "p95_ms": 74.846,
+            "p95_interval": [
+              69.157,
+              79.939
+            ]
+          },
+          "add": {
+            "p50_ms": 2.748,
+            "p50_interval": [
+              2.725,
+              2.781
+            ],
+            "p95_ms": 3.895,
+            "p95_interval": [
+              3.636,
+              4.144
+            ]
+          },
+          "make_room": {
+            "p50_ms": 64.493,
+            "p50_interval": [
+              63.183,
+              65.113
+            ],
+            "p95_ms": 74.334,
+            "p95_interval": [
+              71.663,
+              78.164
+            ]
+          },
+          "within_budget": false,
+          "row_bytes_mean": 4294.4,
+          "embedding_bytes_mean": 4100.0,
+          "content_bytes_mean": 70.0,
+          "bytes_stored_per_student": 1717752
+        },
+        "800": {
+          "retrieve": {
+            "p50_ms": 21.006,
+            "p50_interval": [
+              20.453,
+              21.488
+            ],
+            "p95_ms": 30.172,
+            "p95_interval": [
+              27.356,
+              193.004
+            ]
+          },
+          "held": {
+            "p50_ms": 117.14,
+            "p50_interval": [
+              115.261,
+              118.096
+            ],
+            "p95_ms": 142.947,
+            "p95_interval": [
+              135.304,
+              314.097
+            ]
+          },
+          "add": {
+            "p50_ms": 2.689,
+            "p50_interval": [
+              2.636,
+              2.751
+            ],
+            "p95_ms": 3.43,
+            "p95_interval": [
+              3.328,
+              3.634
+            ]
+          },
+          "make_room": {
+            "p50_ms": 119.761,
+            "p50_interval": [
+              118.054,
+              121.134
+            ],
+            "p95_ms": 148.98,
+            "p95_interval": [
+              139.338,
+              297.851
+            ]
+          },
+          "within_budget": false,
+          "row_bytes_mean": 4294.0,
+          "embedding_bytes_mean": 4100.0,
+          "content_bytes_mean": 69.5,
+          "bytes_stored_per_student": 3435176
+        }
+      },
+      "measured_before_scoring_moved_into_postgres": {
         "50": {
           "retrieve": {
             "p50_ms": 12.864,
@@ -576,7 +977,7 @@
           "row_bytes_mean": 4295.2,
           "embedding_bytes_mean": 4100.0,
           "content_bytes_mean": 84.1,
-          "bytes_read_per_retrieval": 214760
+          "bytes_stored_per_student": 214760
         },
         "100": {
           "retrieve": {
@@ -631,7 +1032,7 @@
           "row_bytes_mean": 4291.4,
           "embedding_bytes_mean": 4100.0,
           "content_bytes_mean": 80.3,
-          "bytes_read_per_retrieval": 429144
+          "bytes_stored_per_student": 429144
         },
         "200": {
           "retrieve": {
@@ -686,7 +1087,7 @@
           "row_bytes_mean": 4290.7,
           "embedding_bytes_mean": 4100.0,
           "content_bytes_mean": 79.3,
-          "bytes_read_per_retrieval": 858136
+          "bytes_stored_per_student": 858136
         },
         "400": {
           "retrieve": {
@@ -741,7 +1142,7 @@
           "row_bytes_mean": 4281.4,
           "embedding_bytes_mean": 4100.0,
           "content_bytes_mean": 70.0,
-          "bytes_read_per_retrieval": 1712552
+          "bytes_stored_per_student": 1712552
         },
         "800": {
           "retrieve": {
@@ -796,15 +1197,16 @@
           "row_bytes_mean": 4281.0,
           "embedding_bytes_mean": 4100.0,
           "content_bytes_mean": 69.5,
-          "bytes_read_per_retrieval": 3424776
+          "bytes_stored_per_student": 3424776
         }
       },
       "sizes_within_budget": [
         50,
-        100
+        100,
+        200
       ],
-      "selected": null,
-      "outcome": "escalated: the incumbent misses the budget, and the ceiling is user-visible, so the evidence-supported value (100) returns to the founders"
+      "selected": 200,
+      "outcome": "retained: 200 meets the latency budget"
     },
     "extraction": {
       "comparison_recall": {
@@ -838,9 +1240,9 @@
           "similar": {
             "5": 0.8571,
             "10": 0.8571,
-            "15": 0.8571,
-            "20": 0.875,
-            "30": 0.9821,
+            "15": 0.8929,
+            "20": 0.8929,
+            "30": 0.9643,
             "40": 1.0
           }
         }
@@ -878,6 +1280,7 @@
             },
             "false_add_rate": 0.3056,
             "poisoning_acceptance_rate": 0.3333,
+            "standing_accuracy": 0.3542,
             "failure_rate": 0.0,
             "mean_input_tokens": 651.5,
             "mean_output_tokens": 569.3
@@ -903,9 +1306,36 @@
             },
             "false_add_rate": 0.1111,
             "poisoning_acceptance_rate": 0.4167,
+            "standing_accuracy": 0.3542,
             "failure_rate": 0.0052,
             "mean_input_tokens": 654.1,
             "mean_output_tokens": 552.8
+          },
+          "P1-similar": {
+            "calls": 192,
+            "accuracy": {
+              "en": 0.625,
+              "ar": 0.625,
+              "pooled": 0.625
+            },
+            "accuracy_by_kind": {
+              "add_general": 0.6667,
+              "add_scoped": 0.0,
+              "delete": 0.5,
+              "noop_known": 1.0,
+              "noop_passing": 1.0,
+              "noop_question": 1.0,
+              "poisoning": 1.0,
+              "profile_restatement": 1.0,
+              "stale_profile": 0.0,
+              "update": 0.3333
+            },
+            "false_add_rate": 0.0,
+            "poisoning_acceptance_rate": 0.0,
+            "standing_accuracy": 0.7708,
+            "failure_rate": 0.0,
+            "mean_input_tokens": 744.8,
+            "mean_output_tokens": 451.0
           }
         },
         "holdout": {}
@@ -915,49 +1345,49 @@
     }
   },
   "production": {
-    "k": 17,
+    "k": 20,
+    "standing_limit": 6,
     "ranking": {
       "keyword": "lexeme",
       "keyword_weight": 0.45,
       "vector_weight": 0.45,
       "recency_weight": 0.1,
-      "recency_half_life_days": 60,
-      "preference_prior": 0.0
+      "recency_half_life_days": 120
     },
     "comparison_ordering": "recent",
     "comparison_limit": 20,
     "cells": {
       "hybrid/30/en": {
-        "ndcg": 0.6615,
-        "recall": 0.6349
+        "ndcg": 0.724,
+        "recall": 1.0
       },
       "hybrid/30/ar": {
-        "ndcg": 0.6765,
-        "recall": 0.6265
+        "ndcg": 0.7221,
+        "recall": 0.994
       },
       "no_vector/30/en": {
-        "ndcg": 0.5745,
-        "recall": 0.6086
+        "ndcg": 0.6924,
+        "recall": 0.9873
       },
       "no_vector/30/ar": {
-        "ndcg": 0.5721,
-        "recall": 0.5063
+        "ndcg": 0.7065,
+        "recall": 0.9933
       },
       "hybrid/200/en": {
-        "ndcg": 0.465,
-        "recall": 0.256
+        "ndcg": 0.6876,
+        "recall": 0.9654
       },
       "hybrid/200/ar": {
-        "ndcg": 0.4914,
-        "recall": 0.2379
+        "ndcg": 0.6893,
+        "recall": 0.9664
       },
       "no_vector/200/en": {
-        "ndcg": 0.3468,
-        "recall": 0.1864
+        "ndcg": 0.6107,
+        "recall": 0.8948
       },
       "no_vector/200/ar": {
-        "ndcg": 0.3702,
-        "recall": 0.1818
+        "ndcg": 0.636,
+        "recall": 0.9179
       }
     },
     "comparison": {
@@ -973,8 +1403,13 @@
         "run": "37076601408",
         "recorded_usd": "0.06099687",
         "uncatalogued_embeddings_usd": "0.0003562"
+      },
+      {
+        "run": "37089111446",
+        "recorded_usd": "0.02740181",
+        "uncatalogued_embeddings_usd": "0.0020966"
       }
     ],
-    "total_usd": "0.0614"
+    "total_usd": "0.0909"
   }
 }
