@@ -16,7 +16,7 @@
   "scenarios": 18,
   "units": 108,
   "turns_indexed": 324,
-  "calls_collected": 1484,
+  "calls_collected": 1805,
   "calls_refused": 0,
   "seed": 20260921,
   "concurrency": 10,
@@ -24,10 +24,10 @@
   "service_tier": "standard",
   "model": "deepseek-ai/DeepSeek-V4-Flash-0731",
   "revision": {
-    "commit": "b6b49fc4dbe8a6f77d19543d089480866e707ba0",
+    "commit": "c200397bf5896c807802d195329b99fdb28278ee",
     "dirty": false
   },
-  "run": "36949559917",
+  "run": "37132939410",
   "inputs": {
     "configuration": {
       "provider": "deepinfra",
@@ -48,14 +48,14 @@
       "retrieval_top_k": 8,
       "ingestion_chunk_characters": 1400,
       "ingestion_chunk_overlap_characters": 150,
-      "embedding_model": "BAAI/bge-m3",
+      "embedding_model": "Qwen/Qwen3-Embedding-0.6B",
       "visual_embedding_model": "nvidia/llama-nemotron-embed-vl-1b-v2",
       "retrieval_reranker_model": "Qwen/Qwen3-Reranker-0.6B"
     },
     "modules": [
       {
         "path": "eulen/inference/context.py",
-        "sha256": "962582d8c3eb855b43b26446f74f2a5d7cd924c063032ee65597e447aaa952b5"
+        "sha256": "6376d99fd3ef49cb0776f17c944e0a74bc396c62c1c53e22f544d2a53deee3fc"
       },
       {
         "path": "eulen/inference/prompt.py",
@@ -91,11 +91,11 @@
       },
       {
         "path": "eulen/knowledge/routing.py",
-        "sha256": "ffead4aa37461dcbede15f28081ff70a7941a05c8c4e9a0947078202d16f5784"
+        "sha256": "92f9d2804cb47cdca21a5e997a2516fb2da5a222182191d5775dfeb4e3a23821"
       },
       {
         "path": "eulen/memory/lifecycle.py",
-        "sha256": "c1e1a754aeea33c00e1810c2b7a31a0eb4ce0bd58333044c5e1aac86c578ff2e"
+        "sha256": "cbbf5b128706cd7bd1e1226f7ab30a68fb42a47afc5080b157fde406318553dc"
       },
       {
         "path": "eulen/retention/recap.py",
