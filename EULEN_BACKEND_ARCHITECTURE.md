@@ -1159,7 +1159,7 @@ After a turn completes — **never blocking the response** — an LLM call (`pur
 
 An edit re-embeds asynchronously; the row remains readable and rankable with its previous embedding in the interim.
 
-The panel lists **every active fact Eulen holds, applied or not**, each marked `applies_now` and naming what it depends on (`depends_on`, `university`, `major`). A fact set aside because the student moved (§11.7) is still stored, so it is still theirs to see, correct, re-tie or hard-delete. A student writing a fact says what it depends on (`depends_on`, `general` unless stated); naming a university or major the profile does not hold is refused with the request-shape `invalid_scope` (§26.3) rather than filed under nothing. Changing only what a fact depends on leaves its text and embedding alone. **A full panel refuses a new entry** (`409 memory_full`, §11.5) rather than making room by giving up another fact: the student can delete any fact, applied or set aside, and ask again.
+The panel lists **every active fact Eulen holds, applied or not**, each marked `applies_now` and naming what it depends on (`depends_on`, `university`, `major`). A fact set aside because the student moved (§11.7) is still stored, so it is still theirs to see, correct, re-tie or hard-delete. A student writing a fact says what it depends on (`depends_on`, `general` unless stated); naming a university or major the profile does not hold is refused with the request-shape `invalid_scope` (§26.3) rather than filed under nothing. Changing only what a fact depends on leaves its text and embedding alone. A student marks a fact `applies_to_every_answer` to have it included on every turn rather than ranked (§11.5). **A full panel refuses a new entry** (`409 memory_full`, §11.5) rather than making room by giving up another fact: the student can delete any fact, applied or set aside, and ask again.
 
 ### 11.5 Retrieval
 
@@ -2324,7 +2324,7 @@ A versioned REST + SSE API under `/v1`, OpenAPI-documented by FastAPI's own sche
 | Generations | `GET /v1/generations/{id}/stream` (reattach and follow live, `Last-Event-ID`), `POST /v1/generations/{id}/cancel` (Stop, §7.9) |
 | Deep Research | `POST /v1/threads/{id}/deep-research`, `GET /v1/deep-research/{id}` |
 | Council | `POST /v1/council/sessions`, `GET /v1/council/sessions/{id}` |
-| Memory | `GET/POST /v1/memories`, `PATCH/DELETE /v1/memories/{id}` — every fact carries `depends_on`, `university`, `major` and `applies_now` (§11.7) |
+| Memory | `GET/POST /v1/memories`, `PATCH/DELETE /v1/memories/{id}` — every fact carries `depends_on`, `university`, `major` and `applies_now` (§11.7), and `applies_to_every_answer` (§11.5's standing slot; the student may set it on create or patch) |
 | Library | `GET/POST /v1/library`, `POST /v1/library/import/{vendor}`, `DELETE /v1/library/{id}` |
 | Attachments | `POST /v1/attachments` (presigned upload), `GET /v1/attachments/{id}` |
 | Writer | `GET/POST /v1/documents`, `GET/PATCH /v1/documents/{id}`, `GET /v1/documents/{id}/revisions` |
