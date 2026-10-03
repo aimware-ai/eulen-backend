@@ -188,7 +188,7 @@ def rated_sample(
     gold v2's removal of one pair shifts nine of forty — and silently shrink the judgments
     the rate rests on. A rated sample no longer in the set is refused rather than dropped.
     """
-    path = _validation_dir(directory) / EVALUATOR_SCORES
+    path = directory / VALIDATION_DIR / EVALUATOR_SCORES
     if not path.exists():
         return None
     rated = {str(score["pair_id"]) for score in json.loads(path.read_text("utf-8"))["scores"]}
