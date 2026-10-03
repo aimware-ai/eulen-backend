@@ -1267,13 +1267,13 @@
       },
       "similar_minus_recent_at_200_limit_20": {
         "n": 56,
-        "difference": 0.9107,
+        "difference": 0.9464,
         "interval": [
-          0.8214,
-          0.9821
+          0.875,
+          1.0
         ],
         "p_value": 0.0002,
-        "sd": 0.2877
+        "sd": 0.2272
       },
       "stages": {
         "tune": {
