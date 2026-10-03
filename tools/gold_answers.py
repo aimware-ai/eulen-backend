@@ -325,7 +325,7 @@ async def generate(
                     await tier1.load_corpus(session, gold)
                 students = await _students(database, gold)
 
-                from eulen.chat.runtime import build_embedder
+                from eulen.chat.runtime import build_embedder, memory_lexing
 
                 runner = RecordingRunner(
                     database=database,
@@ -333,7 +333,9 @@ async def generate(
                     stream=GenerationStream(redis),
                     knowledge=knowledge,
                     context_budget=scratch.context_budget_tokens,
+                    memory_lexing=memory_lexing(scratch),
                     embed=build_embedder(scratch, inference),
+                    embedding_model=scratch.embedding_model,
                 )
 
                 for pair in pairs:

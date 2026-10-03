@@ -75,7 +75,7 @@ from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.chat import service as chat_service
 from eulen.chat.models import Generation
-from eulen.chat.runtime import build_embedder
+from eulen.chat.runtime import build_embedder, memory_lexing
 from eulen.chat.streaming import EventKind, GenerationStream
 from eulen.chat.turn import Prepared, TurnRunner
 from eulen.data.engine import Database
@@ -584,7 +584,9 @@ async def sweep(
                         stream=GenerationStream(redis),
                         knowledge=knowledge,
                         context_budget=scratch.context_budget_tokens,
+                        memory_lexing=memory_lexing(scratch),
                         embed=build_embedder(scratch, inference),
+                        embedding_model=scratch.embedding_model,
                     )
 
                 queue: asyncio.Queue[Unit] = asyncio.Queue()
