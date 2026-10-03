@@ -281,6 +281,50 @@ class TestAgree:
         assert judge_validation.EVALUATOR_SCORES in str(payload["error"])
 
 
+class TestRatedSample:
+    def _write(self, directory: Path, pair_ids: list[str]) -> None:
+        target = directory / judge_validation.VALIDATION_DIR
+        target.mkdir(parents=True, exist_ok=True)
+        (target / judge_validation.EVALUATOR_SCORES).write_text(
+            json.dumps(
+                {"scores": [{"pair_id": p, "metric": "faithfulness", "value": 1} for p in pair_ids]}
+            ),
+            encoding="utf-8",
+        )
+
+    def _samples(self, pair_ids: list[str]) -> tuple[tier2.Sample, ...]:
+        return tuple(
+            tier2.Sample(
+                pair_id=p,
+                language="ar",
+                question="q",
+                answer="a",
+                retrieved_contexts=("c",),
+                reference="r",
+            )
+            for p in pair_ids
+        )
+
+    def test_a_re_validation_scores_exactly_what_the_rater_scored(self, tmp_path: Path) -> None:
+        """Not a fresh draw: the set changed since the rater scored, so a draw would differ."""
+        self._write(tmp_path, ["ar-1", "ar-4"])
+        samples = self._samples(["ar-1", "ar-2", "ar-3", "ar-4"])
+
+        rated = judge_validation.rated_sample(tmp_path, samples)
+
+        assert rated is not None
+        assert [sample.pair_id for sample in rated] == ["ar-1", "ar-4"]
+
+    def test_with_no_rater_yet_the_sample_is_drawn(self, tmp_path: Path) -> None:
+        assert judge_validation.rated_sample(tmp_path, self._samples(["ar-1"])) is None
+
+    def test_a_rated_sample_the_set_lost_is_refused(self, tmp_path: Path) -> None:
+        self._write(tmp_path, ["ar-1", "ar-9"])
+
+        with pytest.raises(ValueError, match="ar-9"):
+            judge_validation.rated_sample(tmp_path, self._samples(["ar-1"]))
+
+
 class TestPopulationFloor:
     def test_the_floor_is_the_margin_beneath_the_worse_language(self) -> None:
         """The rule `manifest.json` states, on the two populations it was set from."""

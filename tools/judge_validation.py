@@ -177,6 +177,28 @@ def load_samples(
     )
 
 
+def rated_sample(
+    directory: Path, samples: tuple[tier2.Sample, ...]
+) -> tuple[tier2.Sample, ...] | None:
+    """The samples the second rater scored, where it has scored any — else `None`.
+
+    The rater's side is collected once and never re-elicited, so a re-validation (a changed
+    judge or embedding model) must put the judge to exactly those samples. Drawing afresh
+    would compare the two raters on different samples wherever the set had changed since —
+    gold v2's removal of one pair shifts nine of forty — and silently shrink the judgments
+    the rate rests on. A rated sample no longer in the set is refused rather than dropped.
+    """
+    path = _validation_dir(directory) / EVALUATOR_SCORES
+    if not path.exists():
+        return None
+    rated = {str(score["pair_id"]) for score in json.loads(path.read_text("utf-8"))["scores"]}
+    found = tuple(sample for sample in samples if sample.pair_id in rated)
+    missing = rated - {sample.pair_id for sample in found}
+    if missing:
+        raise ValueError(f"the rater scored samples the set no longer holds: {sorted(missing)}")
+    return found
+
+
 def draw(samples: tuple[tier2.Sample, ...], size: int) -> tuple[tier2.Sample, ...]:
     """`size` samples, evenly spaced over the ordered set.
 
@@ -213,7 +235,11 @@ async def emit(directory: Path, *, size: int) -> tuple[int, dict[str, Any]]:
     ):
         return EXIT_UNRUNNABLE, {"error": "The inference provider is not configured."}
 
-    drawn = draw(samples, size)
+    try:
+        rated = rated_sample(directory, samples)
+    except ValueError as gone:
+        return EXIT_UNRUNNABLE, {"error": str(gone)}
+    drawn = rated if rated is not None else draw(samples, size)
     client = tier2.MeasuredClient(clients.model(settings))
     try:
         metrics = tier2.build_judge(
@@ -533,7 +559,7 @@ async def population(directory: Path) -> tuple[int, dict[str, Any]]:
         "scored": {language: len(values) for language, values in sorted(by_language.items())},
         "answers": len(samples),
         "derived_floor": population_floor(means),
-        "previous_floor": manifest.get("tier2_answer_relevancy"),
+        "previous_floor": manifest.get("thresholds", {}).get("tier2_answer_relevancy"),
         "judge_model": settings.inference_model,
         "embedding_model": settings.embedding_model,
         "usage": client.usage.as_json(),
