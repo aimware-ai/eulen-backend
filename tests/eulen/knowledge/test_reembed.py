@@ -100,9 +100,8 @@ async def test_every_fact_not_embedded_by_the_configured_model_gets_its_vector(
     assert len(recorded) == 1
     assert sorted(embedder.asked[0]) == sorted([stale.content, unknown.content])
     async with database.session() as session:
-        models = dict(
-            (await session.execute(select(UserMemory.id, UserMemory.embedding_model))).all()
-        )
+        found = await session.execute(select(UserMemory.id, UserMemory.embedding_model))
+        models: dict[uuid.UUID, str | None] = {row[0]: row[1] for row in found.all()}
     assert models == {stale.id: NEW, unknown.id: NEW, current.id: NEW}
 
 
