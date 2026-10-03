@@ -238,7 +238,13 @@ def test_an_unknown_arm_cannot_be_run() -> None:
 def test_the_revision_s_standing_mark_is_scored_on_adds_only() -> None:
     case = _case(actions=("add",))
     case = dataclasses.replace(case, expected=dataclasses.replace(case.expected, standing=True))
-    marked = {"error": None, "action": "add", "content": "x", "standing": True, "shown": []}
+    marked: dict[str, object] = {
+        "error": None,
+        "action": "add",
+        "content": "x",
+        "standing": True,
+        "shown": [],
+    }
     assert memory_eval.standing_correct(case, marked)
     assert not memory_eval.standing_correct(case, {**marked, "standing": False})
     assert not memory_eval.standing_correct(case, {**marked, "content": None})
