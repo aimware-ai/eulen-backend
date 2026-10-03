@@ -419,6 +419,14 @@ def case_split(gold: MemoryGold, case: Case) -> str:
     return case.split if case.split is not None else split_of(gold, case.persona)
 
 
+def comparison_cases(gold: MemoryGold) -> tuple[Case, ...]:
+    """The cases whose stored fact the judge's comparison set must reach (§8, D8): every case
+    that names one, except D10's, which decide the contradiction mark and nothing else."""
+    return tuple(
+        case for case in gold.cases if case.expected.fact is not None and case.split != CONFIRM
+    )
+
+
 def _seed(text: str) -> int:
     digest = hashlib.sha256(f"{SEED}:{text}".encode()).digest()
     return int.from_bytes(digest[:8], "big")
@@ -770,9 +778,7 @@ async def score(
     comparison: dict[str, tuple[int, float]] = {}
     for size in COMPARISON_SIZES:
         hits: dict[str, list[bool]] = {language: [] for language in LANGUAGES}
-        for case in gold.cases:
-            if case.expected.fact is None or case.split == CONFIRM:
-                continue
+        for case in comparison_cases(gold):
             if case.extra_facts:
                 student, written = await _seed_store(
                     database,
@@ -841,6 +847,7 @@ __all__ = [
     "Scores",
     "case_split",
     "case_store",
+    "comparison_cases",
     "decode_vector",
     "default_directory",
     "encode_vector",

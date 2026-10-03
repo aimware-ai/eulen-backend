@@ -130,6 +130,19 @@ def test_every_update_and_delete_case_names_a_fact_in_its_store(
             assert case.expected.fact in {fact.id for fact in gold.case_store(case)}
 
 
+def test_the_comparison_gate_leaves_the_confirmation_cases_out(
+    gold: gold_set.MemoryGold,
+) -> None:
+    """Tier 1 and the decision record count the same cases, or the record's comparison recall
+    is a different statistic from the one the product is held to."""
+    counted = gold_set.comparison_cases(gold)
+    assert counted
+    assert all(case.split is None and case.expected.fact is not None for case in counted)
+    assert len(counted) == sum(
+        1 for case in gold.cases if case.split is None and case.expected.fact is not None
+    )
+
+
 def test_every_confirmation_fact_names_what_the_profile_does_not_hold(
     gold: gold_set.MemoryGold,
 ) -> None:

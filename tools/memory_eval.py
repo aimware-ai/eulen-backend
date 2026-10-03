@@ -2067,9 +2067,7 @@ def comparison_recall(
     """Whether each case's stored fact is inside the set the judge is shown (§8)."""
     out: dict[str, Any] = {}
     hits: dict[tuple[str, str, int], list[float]] = {}
-    for case in gold.cases:
-        if case.expected.fact is None or case.split == gold_set.CONFIRM:
-            continue
+    for case in gold_set.comparison_cases(gold):
         for size_label in ("case", str(SELECTION_SIZE)):
             facts = (
                 gold.case_store(case)
@@ -2367,9 +2365,7 @@ def production_block(
     comparison: dict[str, float] = {}
     for size in gold_set.COMPARISON_SIZES:
         outcomes: dict[str, list[float]] = {language: [] for language in gold_set.LANGUAGES}
-        for case in gold.cases:
-            if case.expected.fact is None:
-                continue
+        for case in gold_set.comparison_cases(gold):
             facts = gold_set.case_store(gold, case, size)
             shown = shown_facts(gold, case, facts, ordering, limit, vectors, lexemes, ranking)
             outcomes[gold_set.language_of(gold, case)].append(
