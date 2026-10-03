@@ -435,6 +435,13 @@ def store(gold: MemoryGold, persona_id: str, size: int) -> tuple[Fact, ...]:
     return persona.facts + tuple(pool[:wanted])
 
 
+def case_store(gold: MemoryGold, case: Case, size: int) -> tuple[Fact, ...]:
+    """A case's store grown toward `size`: its student's store and the facts the case adds,
+    never past the ceiling, because the product refuses a write there (§32.77)."""
+    room = min(size, service.PER_USER_CEILING) - len(case.extra_facts)
+    return store(gold, case.persona, max(room, FACTS_PER_PERSONA)) + case.extra_facts
+
+
 def updated_at(fact: Fact) -> datetime:
     """When the fact last changed: its age, plus a per-fact offset under an hour so that no
     two facts share an instant and a tie never falls to a random row id."""
@@ -755,7 +762,7 @@ async def score(
                 student, written = await _seed_store(
                     database,
                     f"{case.id}-comparison-{size}",
-                    store(gold, case.persona, size) + case.extra_facts,
+                    case_store(gold, case, size),
                     vectors,
                     model=model,
                     standing=standing_ids(gold, case.persona),
@@ -815,6 +822,7 @@ __all__ = [
     "Query",
     "Report",
     "Scores",
+    "case_store",
     "decode_vector",
     "default_directory",
     "encode_vector",

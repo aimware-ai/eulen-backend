@@ -1982,7 +1982,7 @@ def comparison_recall(
             facts = (
                 gold.case_store(case)
                 if size_label == "case"
-                else gold_set.store(gold, case.persona, SELECTION_SIZE) + case.extra_facts
+                else gold_set.case_store(gold, case, SELECTION_SIZE)
             )
             for ordering in ORDERINGS:
                 for limit in COMPARISON_LIMITS:
@@ -2241,7 +2241,7 @@ def production_block(
         for case in gold.cases:
             if case.expected.fact is None:
                 continue
-            facts = gold_set.store(gold, case.persona, size) + case.extra_facts
+            facts = gold_set.case_store(gold, case, size)
             shown = shown_facts(gold, case, facts, ordering, limit, vectors, lexemes, ranking)
             outcomes[gold_set.language_of(gold, case)].append(
                 1.0 if case.expected.fact in shown else 0.0
