@@ -292,3 +292,14 @@ where or what they study. The memory gold set gains a reference list (`manifest.
 stale-profile cases name, in both languages. From P1b's tuning run on, every `similar` arm and the
 deterministic comparison recall use this set; Stage A's and P1's tuning rows record the set they were
 shown and are read as what they measured.
+
+**D9 (2026-10-03) — the answer schema enforces what production needs, before the held-out split.**
+P1b's tuning run (CI run 37090821677) fixed the dependency (scoped adds 0.00 → 0.96) and named the right
+fact on all 24 `update` answers — and left their text empty on every one, the mirror image of P1, which
+gave text and no target. Either way `lifecycle.apply` drops the update without a trace. An instruction
+cannot make a field reliably present; a schema can refuse its absence. P1c is P1b's instruction with an
+answer schema that says `content` is required for `add` and `update` and `target_id` for `update` and
+`delete`, and validates both, so an answer production could not carry out goes back through §9.6's retry
+instead of being silently dropped. A call that fails even after the retry is scored, as §3 says, as
+remembering nothing. P1c is scored on the tuning split, and Stage B scores P1c against the incumbent
+under D5's rules.

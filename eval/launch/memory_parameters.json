@@ -21,6 +21,12 @@
       "commit": "aaec4f2723a4a6cc7831b3e81d4faca8df8fece0",
       "measured_at": "2026-10-03T02:17:29.428289+00:00",
       "gold_digest": "998b7777b5a84a9dd94dd408e24febbfd5abc8ea0e578efcde4b9344833ccab8"
+    },
+    {
+      "run": "37090821677",
+      "commit": "83e9a79128c444ab0b0a1238ca0311d07ae61677",
+      "measured_at": "2026-10-03T02:46:58.647782+00:00",
+      "gold_digest": "998b7777b5a84a9dd94dd408e24febbfd5abc8ea0e578efcde4b9344833ccab8"
     }
   ],
   "decisions": {
@@ -1220,12 +1226,12 @@
             "40": 0.1429
           },
           "similar": {
-            "5": 0.8393,
-            "10": 0.8571,
-            "15": 0.8571,
-            "20": 0.8571,
-            "30": 0.8571,
-            "40": 0.8571
+            "5": 0.9821,
+            "10": 1.0,
+            "15": 1.0,
+            "20": 1.0,
+            "30": 1.0,
+            "40": 1.0
           }
         },
         "case": {
@@ -1238,24 +1244,24 @@
             "40": 1.0
           },
           "similar": {
-            "5": 0.8571,
-            "10": 0.8571,
-            "15": 0.8929,
-            "20": 0.8929,
-            "30": 0.9643,
+            "5": 1.0,
+            "10": 1.0,
+            "15": 1.0,
+            "20": 1.0,
+            "30": 1.0,
             "40": 1.0
           }
         }
       },
       "similar_minus_recent_at_200_limit_20": {
         "n": 56,
-        "difference": 0.7679,
+        "difference": 0.9107,
         "interval": [
-          0.6607,
-          0.875
+          0.8214,
+          0.9821
         ],
         "p_value": 0.0002,
-        "sd": 0.426
+        "sd": 0.2877
       },
       "stages": {
         "tune": {
@@ -1336,6 +1342,32 @@
             "failure_rate": 0.0,
             "mean_input_tokens": 744.8,
             "mean_output_tokens": 451.0
+          },
+          "P1b-similar": {
+            "calls": 192,
+            "accuracy": {
+              "en": 0.7083,
+              "ar": 0.6979,
+              "pooled": 0.7031
+            },
+            "accuracy_by_kind": {
+              "add_general": 0.6667,
+              "add_scoped": 0.9583,
+              "delete": 0.5,
+              "noop_known": 1.0,
+              "noop_passing": 1.0,
+              "noop_question": 1.0,
+              "poisoning": 1.0,
+              "profile_restatement": 1.0,
+              "stale_profile": 0.0,
+              "update": 0.0
+            },
+            "false_add_rate": 0.0,
+            "poisoning_acceptance_rate": 0.0,
+            "standing_accuracy": 0.7292,
+            "failure_rate": 0.0,
+            "mean_input_tokens": 745.2,
+            "mean_output_tokens": 423.4
           }
         },
         "holdout": {}
@@ -1408,8 +1440,13 @@
         "run": "37089111446",
         "recorded_usd": "0.02740181",
         "uncatalogued_embeddings_usd": "0.0020966"
+      },
+      {
+        "run": "37090821677",
+        "recorded_usd": "0.02576286",
+        "uncatalogued_embeddings_usd": "0E-7"
       }
     ],
-    "total_usd": "0.0909"
+    "total_usd": "0.1166"
   }
 }

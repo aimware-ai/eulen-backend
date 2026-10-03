@@ -51,7 +51,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Final
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import func, select, text
 
 from config import Environment, load_settings
@@ -278,12 +278,13 @@ PROMPTS: Final[dict[str, str | None]] = {
     "P0": lifecycle.EXTRACTION_INSTRUCTION,
     "P1": REVISED_INSTRUCTION,
     "P1b": AMENDED_INSTRUCTION,
+    "P1c": AMENDED_INSTRUCTION,
 }
 """The incumbent instruction, and the one revision Stage A may write (`PREREGISTRATION.md`
 §8, D5)."""
 ORDERINGS: Final[tuple[str, ...]] = ("recent", "similar")
-REVISION: Final = "P1b"
-"""The revision Stage B scores against the incumbent: P1 as D7 amended it."""
+REVISION: Final = "P1c"
+"""The revision Stage B scores against the incumbent: P1 as D7 and D9 amended it."""
 
 
 class IncumbentJudgement(BaseModel):
@@ -330,10 +331,43 @@ class RevisedJudgement(IncumbentJudgement):
     )
 
 
+class ValidatedJudgement(RevisedJudgement):
+    """P1c's answer schema: P1b's, refusing an answer production could not carry out (D9).
+
+    An `add` or `update` with no text, or an `update` or `delete` naming no fact, is dropped by
+    `lifecycle.apply` without a trace; refusing it here sends it back through §9.6's retry.
+    """
+
+    content: str | None = Field(
+        default=None,
+        max_length=MAX_FACT_LENGTH,
+        description=(
+            "Required for add and update: the whole fact as it should now read, in plain "
+            f"language and at most {MAX_FACT_LENGTH} characters. Null for delete and noop."
+        ),
+    )
+    target_id: uuid.UUID | None = Field(
+        default=None,
+        description=(
+            "Required for update and delete: the id of the remembered fact it applies to. Null "
+            "for add and noop."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _carries_what_its_action_needs(self) -> ValidatedJudgement:
+        if self.action in (MemoryAction.ADD, MemoryAction.UPDATE) and not self.content:
+            raise ValueError("add and update carry the fact's text in content")
+        if self.action in (MemoryAction.UPDATE, MemoryAction.DELETE) and self.target_id is None:
+            raise ValueError("update and delete name the fact they apply to in target_id")
+        return self
+
+
 SCHEMAS: Final[dict[str, type[IncumbentJudgement]]] = {
     "P0": IncumbentJudgement,
     "P1": RevisedJudgement,
     "P1b": RevisedJudgement,
+    "P1c": ValidatedJudgement,
 }
 
 _NAMESPACE: Final = uuid.UUID("6f1c3c64-3b5e-4c2a-9a0d-8d1c2b6e7f10")
