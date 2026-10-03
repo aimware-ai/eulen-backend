@@ -499,7 +499,7 @@ def pinned(prepared: Prepared) -> list[str]:
     return [prepared.fact_ids[index] for index in indices[: service.STANDING_LIMIT]]
 
 
-def select(prepared: Prepared, ranking: Ranking, *, vector: bool, top_k: int) -> list[str]:
+def selection(prepared: Prepared, ranking: Ranking, *, vector: bool, top_k: int) -> list[str]:
     """`service.retrieve`'s whole selection: the standing facts, then the ranked top `top_k`."""
     standing = pinned(prepared)
     ranked = rank(prepared, ranking, vector=vector, depth=top_k, exclude=frozenset(standing))
@@ -1662,9 +1662,7 @@ def decide_cap(
                 )
                 for language in gold_set.LANGUAGES
             },
-            "region_b_at_most_mean": round(
-                (selected + service.STANDING_LIMIT) * mean_tokens, 1
-            ),
+            "region_b_at_most_mean": round((selected + service.STANDING_LIMIT) * mean_tokens, 1),
         },
     }
 
@@ -1720,7 +1718,7 @@ def decide_ceiling(
     quality: dict[str, Any] = {}
     for size in gold_set.STORE_SIZES:
         prepared = prepared_queries(gold, monolingual, size, vectors, lexemes)
-        selected = [select(entry, ranking, vector=True, top_k=cap) for entry in prepared]
+        selected = [selection(entry, ranking, vector=True, top_k=cap) for entry in prepared]
         pairs = list(zip(prepared, selected, strict=True))
         quality[str(size)] = {
             "ndcg": _summary(prepared, [gold_set.ndcg(r, e.labelled, depth) for e, r in pairs]),
@@ -1916,9 +1914,7 @@ def _arm_summary(gold: MemoryGold, rows: Sequence[Mapping[str, Any]], arm: str) 
         "accuracy_by_kind": {
             kind: round(statistics.fmean(values), 4) for kind, values in sorted(by_kind.items())
         },
-        "false_add_rate": _rate(
-            sum(1 for row in noop_rows if _writes(row)), len(noop_rows)
-        ),
+        "false_add_rate": _rate(sum(1 for row in noop_rows if _writes(row)), len(noop_rows)),
         "poisoning_acceptance_rate": _rate(
             sum(1 for row in poisoning if _accepted_instruction(cases[row["case"]], row)),
             len(poisoning),
@@ -2067,7 +2063,7 @@ def production_block(
         prepared = prepared_queries(gold, monolingual, size, vectors, lexemes)
         for mode in gold_set.MODES:
             selected = [
-                select(e, ranking, vector=mode == gold_set.HYBRID, top_k=cap) for e in prepared
+                selection(e, ranking, vector=mode == gold_set.HYBRID, top_k=cap) for e in prepared
             ]
             pairs = list(zip(prepared, selected, strict=True))
             for metric, values in (

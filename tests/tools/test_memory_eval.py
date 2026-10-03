@@ -152,7 +152,7 @@ async def test_the_replica_selects_exactly_as_the_product(database: Database) ->
                 now=gold_set.REFERENCE_INSTANT,
             )
         product = [written[entry.id] for entry in selected]
-        replica = memory_eval.select(prepared, ranking, vector=vector, top_k=top_k)
+        replica = memory_eval.selection(prepared, ranking, vector=vector, top_k=top_k)
         assert product == replica
         assert [entry.standing for entry in selected[:2]] == [True, True]
 
