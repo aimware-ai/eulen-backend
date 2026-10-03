@@ -20,7 +20,7 @@ from sqlalchemy import update
 from eulen.accounts.models import User
 from eulen.data.engine import Database
 from eulen.knowledge.evaluation import memory as gold_set
-from eulen.memory import service
+from eulen.memory import lifecycle, service
 from eulen.memory.lifecycle import MemoryAction
 from eulen.memory.models import EMBEDDING_DIMENSIONS, MemoryAnchor, MemoryCategory, UserMemory
 from tests.conftest import REPOSITORY_ROOT
@@ -274,3 +274,18 @@ def test_only_the_marked_arm_shows_which_facts_the_profile_contradicts() -> None
     assert memory_eval.CONTRADICTED not in unmarked
     assert marked.replace(memory_eval.CONTRADICTED, "") == unmarked
     assert memory_eval.SCHEMAS["P1d"] is memory_eval.SCHEMAS["P1c"]
+
+
+def test_the_revision_is_measured_in_the_message_production_sends() -> None:
+    """Stage B's evidence is about P1c only if the harness asked it exactly as the product does:
+    the same profile, the same facts rendered the same way, the same instruction."""
+    gold = gold_set.load(gold_set.default_directory(REPOSITORY_ROOT))
+    case = next(case for case in gold.cases if case.extra_facts and case.split is None)
+    memories = [memory_eval._memory(fact) for fact in gold.case_store(case)]
+    persona = gold.persona(case.persona)
+
+    assert any(memory.standing for memory in memories)
+    produced = lifecycle.instruction_message(
+        memories, university=persona.university, major=persona.major
+    )
+    assert memory_eval.instruction_body(memory_eval.REVISION, memories, persona) == produced
