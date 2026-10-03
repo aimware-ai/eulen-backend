@@ -284,10 +284,11 @@ def test_memory_beyond_the_cap_never_reaches_the_assembler() -> None:
     """§11.5: the cap is a property of the selection, not of the budget running out.
 
     The assembler trims only where region B genuinely will not fit; the top-k selection
-    happens in the memory layer, which is why `MEMORY_TOP_K` is small and why a turn with
-    eight facts and a turn with eight hundred cost the same.
+    happens in the memory layer, which is why a turn's memory costs the same whether the
+    student holds thirty facts or the ceiling's two hundred. The cap is B6's decision
+    (`eval/launch/memory_parameters.json`, `decisions.cap`).
     """
-    assert MEMORY_TOP_K == 8
+    assert MEMORY_TOP_K == 20
 
     assembled = _assemble(memories=tuple(f"fact {i}" for i in range(MEMORY_TOP_K)))
 
