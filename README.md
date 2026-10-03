@@ -579,7 +579,8 @@ uv run ruff check . && uv run ruff format --check .
 uv run mypy                              # --strict
 uv run python -m tools.model_experience  # the §9.8 declaration rule
 uv run coverage run -m pytest && uv run coverage report
-uv run python -m tools.retrieval_eval --tier 1   # §10.13's merge gate
+uv run python -m tools.retrieval_eval --tier 1   # §10.13's merge gate, memory arm included
+uv run python -m tools.memory_eval report --check # B6's memory decision record
 uv run python -m tools.gold_answers              # the answers Tier 2 judges
 uv run python -m tools.judge_validation emit     # §32.45's Arabic judge validation
 uv run python -m tools.retrieval_eval --tier 2   # §10.13's release gate

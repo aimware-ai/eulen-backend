@@ -1097,7 +1097,9 @@ This tier runs in seconds, costs nothing per run, is fully deterministic, and is
 - **Judging Arabic answers with an English-tuned judge model is not obviously sound.** Before any Arabic Tier-2 number is treated as meaningful, the judge configuration is validated against a human-scored sample and its agreement rate reported. An unvalidated Arabic judge produces numbers that look like evidence and are not.
 - **Tier 2's own spend appears in the cost ledger under `activity = retrieval_eval_tier2`** (§25.2, §32.72, Group D of §18.9), so evaluation cost is visible rather than buried in a CI bill — and separable from every other development activity.
 
-**What the harness gates:** chunking parameters, silo boost weights, reranker inclusion, embedding-model changes, and any parser or OCR engine change from §10.3.4 — including the bake-off's own outcome, which is scored on this harness rather than on a vendor benchmark.
+**What the harness gates:** chunking parameters, silo boost weights, reranker inclusion, embedding-model changes, and any parser or OCR engine change from §10.3.4 — including the bake-off's own outcome, which is scored on this harness rather than on a vendor benchmark — and §11's memory parameters.
+
+**The memory arm (B6, 2026-10-03).** §11.5 delegates the memory layer's cap, ranking, embedding model, ceiling and extraction prompt to this harness, which until B6 measured corpus retrieval only. Its memory arm is an authored, bilingual gold set (`eval/memory/v1/`: 16 students, 480 facts, 192 queries, 128 extraction cases — authored because no production memory store exists to sample, and said so in `eval/memory/README.md`), a pre-registration (`eval/memory/PREREGISTRATION.md`, with every later deviation dated in its §9), and two halves on this section's two cadences. **Tier 1 scores the product's memory layer on every merge** — `service.retrieve` and `service.comparison_set` over facts written through `service.add` — per language, with and without a query vector, at 30 and at 200 stored facts, against floors in `manifest.json`; it stays deterministic and inference-free by reading the embedding vectors the live half recorded rather than calling the provider, and it fails when the product stops scoring what the decision record says the decided configuration scores. **The live half** (`tools/memory_eval.py`, dispatched in CI as `memory_eval`) embeds, lexes, times and puts cases to the judge, filing its spend under `activity = retrieval_eval_tier2`; `report` derives every decision from that evidence into `eval/launch/memory_parameters.json`, which CI re-derives byte for byte on every merge.
 
 ---
 
@@ -1124,19 +1126,26 @@ user_memories
   edited_by_student_at timestamptz, nullable
                                   -- when the student last corrected or re-tied it; with
                                   -- `source_turn_id`, what makes a fact theirs (§11.5)
+  standing        boolean         -- says how every answer should be shaped; always
+                                  -- included, up to a limit, rather than ranked (§11.5)
+  embedding_model text, nullable  -- the model that made `embedding`; a vector from any
+                                  -- other model is never ranked with (§32.14)
   embedding       vector(N)       -- pgvector, from `content`; secondary ranking only,
                                   -- never the primary record of truth
   created_at      timestamptz
   updated_at      timestamptz
 ```
 
-**[DECIDED — `EULEN_MEMORY_ARCHITECTURE.md` §2.1; the two anchor columns ARCHITECTURE — §32.46, migration 0020]**
+**[DECIDED — `EULEN_MEMORY_ARCHITECTURE.md` §2.1; the two anchor columns ARCHITECTURE — §32.46, migration 0020; `standing` and `embedding_model` ARCHITECTURE — §32.79, migration 0022]**
 
 The embedding lives on the row here (unlike corpus chunks, §4.2, which separate it) because memory rows are few per user and are read as whole rows by the panel; splitting would add a join to the panel's simplest query for no benefit.
 
 ### 11.3 Lifecycle
 
 After a turn completes — **never blocking the response** — an LLM call (`purpose = memory_lifecycle`, on the internal reasoning rung — §9.5) compares any candidate new fact against existing similar memories and chooses **ADD / UPDATE / DELETE / NOOP**. **[DECIDED — `EULEN_MEMORY_ARCHITECTURE.md` §2.3]**
+
+- **The facts it compares against** are the `COMPARISON_LIMIT` (5) the §11.5 ranking puts closest to the student's message — the message is embedded for it, charged to the turn's retention — and up to `NAMED_LIMIT` (5) applicable facts that name a university or major in the reference tables, so a fact the profile contradicts is in front of the judge (§11.7). **[ARCHITECTURE — §32.79]**
+- **Its answer is refused unless production can carry it out**: an `add` or `update` carries the fact's text, an `update` or `delete` names the fact. A refused answer takes §9.6's one retry rather than being dropped without a trace. It also says whether a preference applies to every answer, which sets `standing`. **[ARCHITECTURE — §32.79]**
 
 - A **user-initiated** delete from the panel is always a real, immediate `DELETE`.
 - A **system-initiated** staleness resolution sets `status = 'superseded'`, preserving an audit trail for exactly the question a student might later raise ("why does it think I'm still in my old major"). It means the fact **stopped being true**. A fact that is true but belongs to a university or major the student has left is not superseded — it is set aside by its anchors (§11.7).
@@ -1156,7 +1165,20 @@ The panel lists **every active fact Eulen holds, applied or not**, each marked `
 
 Per turn, memory retrieval is a **capped top-k selection** using hybrid keyword+vector ranking weighted by recency and relevance — **never "inject everything stored about this student."** This is what lets memory compete correctly inside the one shared, dynamically budgeted context window. **[DECIDED — `EULEN_MEMORY_ARCHITECTURE.md` §2.5]**
 
-The cap, the exact ranking weights, the embedding model and its dimensionality, the per-user stored-fact ceiling, and the extraction-prompt design are all **implementation-phase engineering**, explicitly not product decisions — tuned against §10.13's harness rather than fixed here. **[DECIDED as open engineering — `EULEN_MEMORY_ARCHITECTURE.md` §3]**
+**The parameters §3 of the memory architecture left open were settled by B6 on §10.13's memory arm** (2026-10-03; the record is `eval/launch/memory_parameters.json`, the method `eval/memory/PREREGISTRATION.md`, the decision §32.79):
+
+| Parameter | Value |
+|---|---|
+| Embedding model and dimensionality | `Qwen/Qwen3-Embedding-0.6B`, plain text on both sides, 1024 dimensions — for memory **and** the corpus, which share one query vector per turn (founder decision on B6's escalation) |
+| Keyword arm | The share of a fact's lexemes the message carries, lexed by Postgres under the corpus's own text-search configuration for each text's script |
+| Ranking weights | keyword 0.45, vector 0.45, recency 0.10, recency half-life 120 days; keyword never below vector (founder decision) |
+| Per-turn cap | Up to `STANDING_LIMIT` (6) standing facts, newest first, then the `MEMORY_TOP_K` (20) best-ranked of the rest |
+| Per-user ceiling | 200 stored active facts (retained: every memory function within 50 ms p95 at 200) |
+| Extraction prompt | The revised instruction and validating answer schema in `memory/lifecycle.py`; comparison set as §11.3 states |
+
+**A standing fact is always included** (founder decision, B6): a fact that says how the student wants every answer shaped matches no question in particular, so relevance ranking almost never surfaced one in a grown store. Up to `STANDING_LIMIT` are included ahead of the ranked selection on every turn, and priority-5 trimming (§8.4) drops ranked facts before standing ones. The judge marks standing preferences it learns; the student marks their own in the panel (`applies_to_every_answer`).
+
+**Scored in the database.** Retrieval asks Postgres for each fact's lexeme overlap and pgvector for its cosine, so no vector leaves the database on a turn, and a fact's vector is ranked with only when the query's was made by the same model (`embedding_model`); otherwise it ranks on its keyword and recency arms (§11.6). An embedding-model change is followed by `python -m eulen.knowledge.reembed`, which gives every fact and corpus chunk the configured model's vector as Eulen's cost.
 
 **The ceiling is a bound on what a student holds, enforced at the write.** `PER_USER_CEILING` (200) counts every stored active fact — applied or set aside (§11.7) — and is checked in `memory.service.add`, the one function that writes a fact, under the student's lock (`accounts.ledger.lock_account`), so no route, job or interleaving of them can exceed it. What happens at the ceiling depends on who is writing, and the difference is the design: **a student's own entry is refused** (`409 memory_full`, with `limit` and `stored` in `details`, copy in both languages, never an upgrade prompt), because superseding a fact removes it from the panel and would destroy something the student may have wanted to satisfy a request they did not know had a price; **Eulen's own inference makes room** by superseding one fact — but only a fact the system wrote and the student never corrected or re-tied (`source_turn_id` set, `edited_by_student_at` null), one set aside by a change of context before one that applies, then the least recently updated — and **learns nothing when there is none**. Deleting a fact frees exactly one place; editing never meets the ceiling. A fact's text is bounded at 500 characters, whoever wrote it, so the ceiling bounds size as well as number. **[ARCHITECTURE — §32.77]**
 
@@ -1178,7 +1200,7 @@ Memory events (created/edited/superseded/deleted) stream to Tinybird as an appen
 |---|---|
 | Where is the dependency recorded? | At write time, from the student's profile as it stands. The judge (§11.3) says what each fact depends on — `general`, `university`, `major`, or `university_and_major` — and the application, not the model, turns that into ids. The answer is a classification, not a memory decision: it is applied deterministically afterwards, like §8.5's precedence. |
 | Historical versus current | A fact about the past ("studied engineering for two years before transferring") is written in the past tense and depends on nothing, so it survives every change — exactly what a student would want remembered. |
-| Who owns university and major? | The profile. The judge is told never to remember either as a fact, and to retire a remembered fact that states where or what they study and no longer matches the profile (a row written before this rule, or typed into the panel), so a contradiction is repaired on the next turn rather than left to contaminate answers. |
+| Who owns university and major? | The profile. The judge is told never to remember either as a fact, and to retire a remembered fact that states where or what they study and no longer matches the profile (a row written before this rule, or typed into the panel). Since B6 the judge is always shown such facts (§11.3's named facts); **measured, it still declined to retire them** (0 of 24 judge calls, eight cases, on §10.13's memory arm), so until that is resolved a contradiction of this kind is repaired by the student in the panel, not reliably by the next turn. |
 | Which axis does a change touch? | Only its own. A transfer keeps `major` facts; a change of major keeps `university` facts; a fact about the programme itself (`university_and_major`) needs both unchanged. |
 | The judge, after a move | It is shown only the facts that apply now, so a new statement can never revise a record that belongs to a context the student has left. |
 | A turn written before a move | The job reads the profile as it stands when it runs, so a message sent before `users.context_changed_at` would have its facts filed under the wrong context. It is declined before anything is spent; an answer the judge gave while the profile moved is dropped (and charged — the call happened). |
@@ -3166,6 +3188,15 @@ rather than leaving it to whichever phase notices.
 **Accepted consequence.** A student can spend credits on silence; they are told the price before (`check_credits`) and the cost after (`credits_settled`). A check skipped because the absorbed budget is spent counts as a failed check toward the task's self-pause, like every other skip, and the allowance recovers within the rolling 5 days. A crash between a change being delivered and the check's charge closing may put one change in front of the student twice — charged once — rather than lose it; the fingerprint moves in the same transaction as the charge, so the change is never reported as silence.
 **Governs.** §14.2, §14.3, §18.5, §18.8, §18.9, §18.11, §33.2.
 
+### 32.79 The memory layer's engineering parameters are measured, not chosen (B6)
+**Decision.** The values in §11.5's table, each settled on §10.13's memory arm under `eval/memory/PREREGISTRATION.md`: the embedding model (`Qwen/Qwen3-Embedding-0.6B`, 1024), the keyword arm (Postgres lexemes) and weights (0.45 / 0.45 / 0.10, 120-day half-life), the standing slot (6) and ranked cap (20), the ceiling (200, retained), and the extraction design — the revised instruction, an answer schema that refuses what `apply` could not carry out, and a comparison set of the five facts closest to the message plus up to five that name a university or major. Two new columns on `user_memories` (migration 0022): `standing`, and `embedding_model`. **[ARCHITECTURE — 2026-10-03, with founder decisions D1–D3 and D8 recorded in the pre-registration]**
+**Constraint.** §11.5 delegated all five to this harness, and before B6 each was a figure in code with no evidence. The harness had no memory arm, so one was built: an authored bilingual set (no production store exists to sample), a Tier-1 gate over the product, and a live half spending under `retrieval_eval_tier2`.
+**What the measurement found.** Vector-only, Qwen3-Embedding-0.6B beat bge-m3 (+0.049 nDCG@8 pooled; English +0.106, Arabic flat) and did not regress the corpus gold set; because memory and the corpus share one query vector, that was escalated and the founders chose to switch both. The lexeme arm and the adopted weights beat the shipped ranking on held-out queries by +0.141 nDCG@8 (+0.257 with no query vector). Standing preferences were almost never retrievable by relevance, which the founders answered by changing §11.5's mechanism rather than by raising the cap. Retrieval at 200 facts took 57.8 ms p95 when it read every vector into the application; scored in Postgres it takes 9.2 ms, so the ceiling stands. The extraction judge's instruction left the fields it asked for unnamed and most updates were dropped by `apply`; the revision is right on 91% of held-out cases against 43%, with no false additions and no instruction aimed at the model remembered.
+**Ruled out.** (a) *A second embedding call per turn for memory* — one more provider round trip on every turn to keep two models (founder decision). (b) *Vector-led weights* — significantly better on the set, but the founders kept the plain-language row as the stronger signal (D2). (c) *Pinning every `preference`* — the panel files every student entry as a preference, so it would pin anything a student types; standing is its own mark. (d) *Superseding a fact deterministically because it names a university the profile does not hold* — a fact about the past ("studied at Yarmouk before transferring") is true and would be destroyed.
+**Accepted consequence.** A switch of embedding model leaves vectors that are never ranked with until `knowledge.reembed` runs. Region B grows to up to 26 facts (about 350 tokens) for a student whose store has grown. The judge costs §9.6's retry on about a fifth of its calls.
+**Open.** The judge does not retire a fact the profile contradicts even when shown it (§11.7). Escalated to the founders with B6's close-out.
+**Governs.** §10.13, §11.2–§11.7, §32.14, §8.4.
+
 ## 33. Open Items
 
 The founder decision round of **2026-08-21** closed nine of the sixteen items this register previously carried, and changed the character of the rest. What remains divides into two kinds, and conflating them is how an open item stops being tracked:
@@ -3188,6 +3219,7 @@ The founder decision round of **2026-08-21** closed nine of the sixteen items th
 | 7 | **Web-search provider, Arabic side** | Tavily vs. Brave (§32.11) | **Settled 2026-09-17 — Brave primary, Tavily secondary.** Arabic `rung_yield` saturated (0.92–1.00 everywhere) and its +0.080 [+0.020, +0.160] gap is under the pre-registered 0.15 bar, so the primary metric did not decide; Tier 2 could not run for want of an inference credential; the third tie-break, **Arabic p95, separated 6.2× (728 ms vs 4,531 ms)**. `reachable_at_3` corroborates at +0.580 [+0.340, +0.820]. A pre-existing defect was fixed on the way — neither provider was being told the turn's language, and Brave **defaults `search_lang` to `en`**, so Arabic turns were searched as English. **Legal/commercial compatibility cleared 2026-09-17: both providers COMPATIBLE**, Brave attribution is optional and §10.10's cache is permitted. **CLOSED — no remaining precondition** |
 | 8 | **Arabic language-verification thresholds** | **Closed 2026-09-30.** The check no longer drops anything (§10.7.1); the resolver's threshold (`arabic_verification_ratio`) only decides which label a work carries, and the campaign measured the plan without a drop | Nothing |
 | 9 | **OpenAlex: metered API vs. self-hosted bulk snapshot** | Whether academic search carries a per-query fee or a storage-plus-refresh cost (§10.7.2) | Measure the router's real OpenAlex invocation rate once live, price it against $1/1,000 searches, and compare with the snapshot's storage and refresh cost. The snapshot additionally moves language re-verification from per-query to once-at-ingestion |
+| 10 | **Memory-layer engineering parameters** (B6) | §11.5's cap, ranking weights, embedding model and dimensionality, per-user ceiling and extraction prompt | **CLOSED 2026-10-03** on §10.13's memory arm — values in §11.5, decision §32.79, record `eval/launch/memory_parameters.json`, method and deviations `eval/memory/PREREGISTRATION.md`. The judge's retirement of a fact the profile contradicts remains open (§11.7) |
 
 **Where each item stands, and the evidence behind it, is kept in `OPERATIONS.md` §7** — a result belongs beside the command that re-runs it, and this register records what each item decides and how it is settled.
 
