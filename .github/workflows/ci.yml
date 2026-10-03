@@ -84,7 +84,7 @@ on:
         required: false
         default: none
         type: choice
-        options: [none, tune, followup, holdout]
+        options: [none, tune, followup, holdout, report]
       memory_arms:
         description: The extraction arms a memory evaluation runs (tools/memory_eval.py).
         required: false
@@ -466,7 +466,9 @@ jobs:
       # The serving configuration is the committed one the hold calibration also runs under,
       # so the judge measured is the deployment's. The stage and arms reach the shell as
       # environment variables, never as interpolated script.
+      # `report` re-derives the record from the committed evidence and measures nothing.
       - name: Measure
+        if: ${{ inputs.memory_eval != 'report' }}
         env:
           INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
           MEMORY_STAGE: ${{ inputs.memory_eval }}

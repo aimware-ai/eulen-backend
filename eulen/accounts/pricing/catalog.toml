@@ -118,3 +118,15 @@ effective_from = "2026-09-27T00:00:00Z"
 per_million_seconds = "3.33"
 source = "DeepInfra's own models API, metadata.pricing.input_seconds = 0.00000333 USD per second of audio; read 2026-09-27"
 evidence = "eval/launch/price_catalog_evidence.json"
+
+# --------------------------------------------- embeddings adopted after launch pricing ---
+
+[[model]]
+provider = "deepinfra"
+model = "Qwen/Qwen3-Embedding-0.6B"
+service_tier = "standard"
+kind = "embedding"
+effective_from = "2026-10-03T00:00:00Z"
+input_per_million = "0.01"
+source = "DeepInfra's own models API, metadata.pricing.input_tokens; read 2026-10-03 during the memory evaluation that preceded its adoption (B6, founder decision D1)"
+evidence = "eval/memory/v1/evidence/measure-37076601408.json"

@@ -360,13 +360,18 @@ async def test_the_keyword_arm_matches_an_inflected_word(
 async def test_the_keyword_arm_lexes_arabic_with_the_arabic_configuration(
     database: Database, student: uuid.UUID
 ) -> None:
-    """§22.1: both languages are equal, so Arabic is stemmed as Arabic, not split on spaces."""
+    """§22.1: both languages are equal, so Arabic is lexed by the Arabic configuration.
+
+    The query shares no word with the other fact: Postgres's stock `arabic` configuration keeps
+    particles such as «في», so a shared particle would count as overlap — a property of the
+    configuration the corpus's lexical arm uses too, measured on §10.13's memory arm.
+    """
     await _add(database, student, "يدرس مادة الإشارات والأنظمة")
     await _add(database, student, "يسكن في الزرقاء")
 
     async with database.session() as session:
         ranked = await service.retrieve(
-            session, student, lexing=LEXING, query="أحتاج مساعدة في الإشارات", top_k=1
+            session, student, lexing=LEXING, query="أراجع الإشارات اليوم", top_k=1
         )
 
     assert ranked[0].content == "يدرس مادة الإشارات والأنظمة"

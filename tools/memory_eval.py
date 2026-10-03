@@ -2106,9 +2106,10 @@ def _spend(headers: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         uncatalogued = Decimal(0)
         prices = header.get("provider_prices") or {}
         for block in ("embeddings", "production_forms", "corpus"):
-            for summary in (header.get(block) or {}).values():
+            for label, summary in (header.get(block) or {}).items():
                 if not summary.get("catalogued"):
-                    rate = (prices.get(summary["model"]) or {}).get("input_tokens")
+                    model = summary.get("model", label)
+                    rate = (prices.get(model) or {}).get("input_tokens")
                     if rate is not None:
                         tokens = Decimal(summary["input_tokens"])
                         uncatalogued += Decimal(str(rate)) * tokens / Decimal(1_000_000)
