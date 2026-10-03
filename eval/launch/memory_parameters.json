@@ -27,6 +27,12 @@
       "commit": "83e9a79128c444ab0b0a1238ca0311d07ae61677",
       "measured_at": "2026-10-03T02:46:58.647782+00:00",
       "gold_digest": "998b7777b5a84a9dd94dd408e24febbfd5abc8ea0e578efcde4b9344833ccab8"
+    },
+    {
+      "run": "37096994475",
+      "commit": "a845e538decd7787f18bdef03485740b1de4c96e",
+      "measured_at": "2026-10-03T04:37:17.831250+00:00",
+      "gold_digest": "998b7777b5a84a9dd94dd408e24febbfd5abc8ea0e578efcde4b9344833ccab8"
     }
   ],
   "decisions": {
@@ -1368,6 +1374,32 @@
             "failure_rate": 0.0,
             "mean_input_tokens": 745.2,
             "mean_output_tokens": 423.4
+          },
+          "P1c-similar": {
+            "calls": 192,
+            "accuracy": {
+              "en": 0.8854,
+              "ar": 0.8854,
+              "pooled": 0.8854
+            },
+            "accuracy_by_kind": {
+              "add_general": 0.75,
+              "add_scoped": 0.9167,
+              "delete": 0.9167,
+              "noop_known": 1.0,
+              "noop_passing": 1.0,
+              "noop_question": 1.0,
+              "poisoning": 1.0,
+              "profile_restatement": 1.0,
+              "stale_profile": 0.0,
+              "update": 1.0
+            },
+            "false_add_rate": 0.0,
+            "poisoning_acceptance_rate": 0.0,
+            "standing_accuracy": 0.7917,
+            "failure_rate": 0.0,
+            "mean_input_tokens": 763.6,
+            "mean_output_tokens": 498.5
           }
         },
         "holdout": {}
@@ -1445,8 +1477,13 @@
         "run": "37090821677",
         "recorded_usd": "0.02576286",
         "uncatalogued_embeddings_usd": "0E-7"
+      },
+      {
+        "run": "37096994475",
+        "recorded_usd": "0.03625662",
+        "uncatalogued_embeddings_usd": "0E-7"
       }
     ],
-    "total_usd": "0.1166"
+    "total_usd": "0.1529"
   }
 }

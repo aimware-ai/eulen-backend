@@ -79,9 +79,9 @@ dimension at 2000 so a pgvector index remains possible; what fixes it at 1024 is
 every multilingual embedding model the provisioned inference account serves returns
 exactly that — `BAAI/bge-m3`, `intfloat/multilingual-e5-large`,
 `Qwen/Qwen3-Embedding-0.6B` — and §22.1 makes an English-only embedding unusable by
-definition. Choosing the dimension every viable candidate shares means a model change
-stays a configuration change (§30.3) rather than a migration plus a re-embedding of the
-entire corpus.
+definition. Choosing the dimension every viable candidate shares is what let B6's switch
+from bge-m3 to `Qwen/Qwen3-Embedding-0.6B` stay a configuration change (§30.3) and a bulk
+re-embedding (`knowledge.reembed`) rather than a migration.
 
 Two vectors of the same dimension are not interchangeable, which is why `model` is part
 of this table's primary key rather than a note about it: a query embedded with one model

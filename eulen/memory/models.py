@@ -65,16 +65,15 @@ EMBEDDING_DIMENSIONS: Final = 1024
 
 **1024, and the number is a schema commitment rather than a preference**: a `vector(N)`
 column fixes N at migration time, so changing it later is a migration plus a re-embedding
-of every row. §11.5 delegates the choice to implementation explicitly — "the embedding
-model and its dimensionality ... are implementation-phase engineering, explicitly not
-product decisions" — and §32.14 caps it at 2000.
+of every row. §32.14 caps it at 2000.
 
-What settled it: §22.1 makes an English-only embedding unusable by definition, so the
-candidates were the multilingual models the already-provisioned inference account serves.
-Every one of them — `BAAI/bge-m3`, `intfloat/multilingual-e5-large`,
-`Qwen/Qwen3-Embedding-0.6B` — returns 1024 dimensions, verified by live call on
-2026-08-26. Choosing the dimension every viable candidate shares means a model change
-stays a configuration change (§30.3) rather than a migration.
+Decided by B6 (`eval/launch/memory_parameters.json`, `decisions.embedding`): the configured
+model is `Qwen/Qwen3-Embedding-0.6B`, called with plain text on both sides, whose native
+output is 1024. §22.1 makes an English-only embedding unusable by definition, and every
+multilingual candidate the provisioned inference account serves — `BAAI/bge-m3`,
+`intfloat/multilingual-e5-large`, `Qwen/Qwen3-Embedding-0.6B` — returns 1024, so the switch
+from bge-m3 was a configuration change (§30.3) and a re-embedding (`knowledge.reembed`),
+not a migration.
 """
 
 
