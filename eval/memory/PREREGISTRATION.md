@@ -323,4 +323,4 @@ per marked fact than P1c's), and the judge answered both arms identically: it re
 fact in 24 calls under each (0.042), and kept every past-tense control under each (1.000). The
 stale-accuracy difference is 0.000 [−0.125, 0.125], so the mark does not ship, the product is
 unchanged, and the gap is reported to the founders with B6's close-out. Across Stage A, Stage B and
-D10 the judge has now declined this retirement in 47 of 48 calls whatever it was shown.
+D10 the judge has now declined this retirement in 70 of 72 calls, under every form it was shown.
