@@ -270,4 +270,3 @@ async def test_a_run_without_a_provider_does_nothing(
     settings = load_settings(Environment.TEST).model_copy(update={"embedding_model": NEW})
 
     assert await reembed.run(settings) == reembed.ReembedReport()
-
