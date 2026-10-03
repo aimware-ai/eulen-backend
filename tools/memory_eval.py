@@ -89,6 +89,7 @@ from eulen.memory.models import (
     MemoryAnchor,
     MemoryCategory,
     MemoryStatus,
+    StudentContext,
     UserMemory,
 )
 from tools import clients
@@ -1142,6 +1143,17 @@ class Arm:
         return Arm(prompt=prompt, ordering=ordering)
 
 
+def contradicting(
+    memories: Sequence[UserMemory], names: Mapping[str, uuid.UUID], context: StudentContext
+) -> frozenset[uuid.UUID]:
+    """The shown facts that name a university or major the profile does not hold: the ones
+    `MARKED` marks (D10), found by the product's own `service.naming`."""
+    held = {entity for entity in (context.university_id, context.major_id) if entity is not None}
+    return frozenset(
+        memory.id for memory in memories if service.naming(memory.content, names) - held
+    )
+
+
 def instruction_body(
     prompt: str,
     memories: Sequence[UserMemory],
@@ -1225,7 +1237,7 @@ async def _judge_once(
     memories = [_memory(by_id[fact_id]) for fact_id in shown]
     reverse = {memory.id: fact_id for memory, fact_id in zip(memories, shown, strict=True)}
     persona = gold.persona(case.persona)
-    contradicted = service.contradicting(
+    contradicted = contradicting(
         memories, gold_set.reference_names(gold), gold_set.held_context(gold, case.persona)
     )
     messages = (

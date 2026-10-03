@@ -262,7 +262,7 @@ def test_only_the_marked_arm_shows_which_facts_the_profile_contradicts() -> None
     gold = gold_set.load(gold_set.default_directory(REPOSITORY_ROOT))
     case = next(case for case in gold.cases if case.split == gold_set.CONFIRM)
     memories = [memory_eval._memory(fact) for fact in gold.case_store(case)]
-    contradicted = service.contradicting(
+    contradicted = memory_eval.contradicting(
         memories, gold_set.reference_names(gold), gold_set.held_context(gold, case.persona)
     )
     persona = gold.persona(case.persona)

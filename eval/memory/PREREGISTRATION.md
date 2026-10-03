@@ -317,3 +317,10 @@ shipped revision, unmarked) and P1d (the same instruction and schema, marked). *
 if P1d's accuracy on the eight stale cases exceeds P1c's with an interval excluding zero and its accuracy
 on the eight controls does not lie wholly below −0.10 of P1c's; otherwise the gap stays open and is
 reported to the founders. These 16 cases inform nothing else.
+
+*D10 outcome (run 37132468754).* Null. P1d's calls carried the mark (about eleven more input tokens
+per marked fact than P1c's), and the judge answered both arms identically: it retired one stale
+fact in 24 calls under each (0.042), and kept every past-tense control under each (1.000). The
+stale-accuracy difference is 0.000 [−0.125, 0.125], so the mark does not ship, the product is
+unchanged, and the gap is reported to the founders with B6's close-out. Across Stage A, Stage B and
+D10 the judge has now declined this retirement in 47 of 48 calls whatever it was shown.
